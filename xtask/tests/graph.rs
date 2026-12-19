@@ -96,8 +96,11 @@ fn violations<'a>(metadata: &'a Value) -> Vec<String> {
 fn the_workspace_keeps_the_rules() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    // Without --all-features, the resolved graph leaves out an optional
+    // dependency that no feature turns on.
     let output = Command::new(cargo)
-        .args(["metadata", "--format-version", "1", "--manifest-path"])
+        .args(["metadata", "--format-version", "1", "--all-features"])
+        .arg("--manifest-path")
         .arg(root.join("Cargo.toml"))
         .output()
         .expect("cargo metadata starts");
