@@ -27,12 +27,15 @@ Participation is covered by the [Code of Conduct](CODE_OF_CONDUCT.md).
 ## Development
 
 The Rust toolchain is pinned in `rust-toolchain.toml`; rustup installs it on
-the first `cargo` command.
+the first `cargo` command. The first build downloads the files of the
+specification that `spec.lock` pins into `rnclang/`, with `curl` and `tar`.
 
 ```sh
+cargo xtask spec
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo deny check
 ```
 
 ## Commit messages

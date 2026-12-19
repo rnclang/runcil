@@ -1,0 +1,11 @@
+[package]
+name = "rcl-toolchain"
+description = "Finds, fetches and verifies kits and packs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

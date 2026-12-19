@@ -24,10 +24,33 @@ several changes are in progress. Do not touch changes that are not yours.
   rnclang/rnclang first and link it from the pull request.
 - The conformance cases of the specification are the shared tests of every
   implementation.
+- The files of the specification are in `rnclang/`, which is downloaded and
+  is not in git. `spec.lock` pins a commit of rnclang/rnclang and the SHA-256
+  of every file. `cargo build` fetches the files by itself, and
+  `cargo xtask spec` does it alone. A file that an issue calls
+  `spec/diagnostics.yaml` or `conformance/syntax/...` is
+  `rnclang/spec/diagnostics.yaml` or `rnclang/conformance/syntax/...` here.
+  Build scripts find the files with `rcl_spec::for_build()`, and tests with
+  `rcl_spec::dir()`. Do not edit the files in `rnclang/`: the next build
+  restores them.
+- A change of the pin is a pull request that changes `spec.lock`, written by
+  `cargo xtask spec update <tag, branch or commit>`, together with the code
+  that the new files need. `cargo xtask spec check` verifies the lock.
+- `RUNCIL_SPEC_DIR` points the build at another directory, such as a checkout
+  of the specification, without verification. `RUNCIL_OFFLINE=1` turns
+  downloads off. The archives are cached in `~/.cache/rnclang/spec/`.
 
 ## Rust code
 
-- The toolchain is pinned once, in `rust-toolchain.toml`.
+- The toolchain is pinned once, in `rust-toolchain.toml`, to the release of
+  rnclang/runtime.
+- The runtime is no dependency of this workspace: `runcil` builds programs
+  from packs and does not load the runtime. Two crates of rnclang/runtime are
+  used as git dependencies with a fixed `rev`: `rcl-spec`, a build tool, and
+  later `rcl-value`, with which the checker folds constants.
+- `rcl-plan` depends on no crate of the workspace but `rcl-diag`, and no crate
+  depends on `rcl-rt`, `llvm-sys` or `inkwell`. The test `xtask/tests/graph.rs`
+  checks this.
 - `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` pass. An
   `#[allow(...)]` names the lint and says why in a comment.
 - Every crate and every public item has a doc comment.

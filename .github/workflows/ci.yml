@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Fetch the pinned files of the specification
+        run: cargo xtask spec
+
+      - name: Verify spec.lock against the archive of its commit
+        run: cargo xtask spec check
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --all-features
+
+      # A new checkout has no rnclang/. Its build takes the files of the
+      # specification from the cache of archives that the steps above filled,
+      # and cargo and rcl-spec are told not to use the network.
+      - name: Build a new checkout with the network off
+        env:
+          CARGO_NET_OFFLINE: "true"
+          RUNCIL_OFFLINE: "1"
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/new" HEAD
+          cd "$RUNNER_TEMP/new"
+          test ! -e rnclang
+          cargo build --locked --offline
+          test -f rnclang/spec/diagnostics.yaml
+
+  deny:
+    name: Licenses and advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Check the workspace
+        run: cargo deny check
+
+      - name: A license that is not on the list fails the check
+        run: |
+          if cargo deny --manifest-path tests/deny-fixture/Cargo.toml --config deny.toml check licenses 2> deny.log; then
+            cat deny.log
+            echo "cargo deny accepted a crate with the license GPL-3.0-only"
+            exit 1
+          fi
+          cat deny.log
+          grep -q 'GPL-3.0-only' deny.log
