@@ -1,0 +1,371 @@
+//! The tree of a source file, for the grammar of slice 1.
+//!
+//! Short forms have nodes of their own, or a flag, so that the formatter sees
+//! what the author wrote: a caption is a [`Caption`], and properties on the
+//! line of a head set [`Invoke::line`]. The checker turns them into the
+//! canonical form.
+
+use rcl_diag::Span;
+
+/// A source file: `Decl* Item* Output? EOF`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    /// The parameters, which come before every other statement.
+    pub params: Vec<Param>,
+    /// The `values` blocks and the invocations, in the order of the source.
+    pub items: Vec<Item>,
+    /// The output of the scenario, after all steps.
+    pub output: Option<Output>,
+    /// The whole file.
+    pub span: Span,
+}
+
+/// A name and where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ident {
+    /// The name.
+    pub name: String,
+    /// The name in the source.
+    pub span: Span,
+}
+
+/// `param name: type = default`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Param {
+    /// The name of the parameter.
+    pub name: Ident,
+    /// The name of its type.
+    pub ty: Ident,
+    /// The default, after `=`.
+    pub default: Option<Expr>,
+    /// From `param` to the end of the default.
+    pub span: Span,
+}
+
+/// A statement of the sequence of steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    /// A `values` block.
+    Values(Values),
+    /// An invocation of an operation, with its caption.
+    Invoke(Invoke),
+}
+
+/// `values:` and its bindings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Values {
+    /// The bindings, in the order of the source.
+    pub bindings: Vec<Binding>,
+    /// Whether the bindings stand on the line of `values:` (short form S2).
+    pub line: bool,
+    /// From `values` to the end of the last binding.
+    pub span: Span,
+}
+
+/// `name: value` in a `values` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    /// The name that the binding declares.
+    pub name: Ident,
+    /// The value.
+    pub value: Expr,
+    /// From the name to the end of the value.
+    pub span: Span,
+}
+
+/// A caption: a string literal on the line before an invocation, which is
+/// its description (short form S1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caption {
+    /// The string literal.
+    pub text: Str,
+    /// The literal in the source.
+    pub span: Span,
+}
+
+/// An invocation: `Head Expr? Alias? Tail`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invoke {
+    /// The caption on the line before the head.
+    pub caption: Option<Caption>,
+    /// The parts of the head, such as `fs` and `read`.
+    pub head: Vec<Ident>,
+    /// The primary argument.
+    pub primary: Option<Expr>,
+    /// The name after `as`.
+    pub alias: Option<Ident>,
+    /// The properties, in the order of the source.
+    pub props: Vec<Property>,
+    /// Whether the properties stand on the line of the head (short form
+    /// S2). The nodes are the same as in a block.
+    pub line: bool,
+    /// From the head to the end of the last property; without the caption.
+    pub span: Span,
+}
+
+/// A property of an invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Property {
+    /// `when: guard`.
+    When {
+        /// The word `when`.
+        key: Span,
+        /// The guard.
+        value: Expr,
+    },
+    /// `description: text`.
+    Description {
+        /// The word `description`.
+        key: Span,
+        /// The description.
+        value: Expr,
+    },
+    /// `output: value` or `output: type = value`.
+    Output(Output),
+    /// `name: value`, an argument of the operation.
+    Arg {
+        /// The name of the argument.
+        name: Ident,
+        /// Its value.
+        value: ArgValue,
+    },
+}
+
+impl Property {
+    /// The property in the source, from its name to the end of its value.
+    pub fn span(&self) -> Span {
+        match self {
+            Property::When { key, value } | Property::Description { key, value } => {
+                key.to(value.span())
+            }
+            Property::Output(output) => output.span,
+            Property::Arg { name, value } => name.span.to(value.span()),
+        }
+    }
+}
+
+/// `output: value` or `output: type = value`, of an invocation or of the
+/// scenario.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    /// The word `output`.
+    pub key: Span,
+    /// The type before `=`.
+    pub ty: Option<Ident>,
+    /// The value.
+    pub value: Expr,
+    /// From `output` to the end of the value.
+    pub span: Span,
+}
+
+/// The value of an argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArgValue {
+    /// An expression.
+    Expr(Expr),
+    /// A block of fields that builds a map (language.md, section 11.2).
+    Fields(Fields),
+}
+
+impl ArgValue {
+    /// The value in the source.
+    pub fn span(&self) -> Span {
+        match self {
+            ArgValue::Expr(expr) => expr.span(),
+            ArgValue::Fields(fields) => fields.span,
+        }
+    }
+}
+
+/// A block of fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fields {
+    /// The fields, in the order of the source.
+    pub fields: Vec<Field>,
+    /// Whether the fields stand on the line of the name of the argument.
+    pub line: bool,
+    /// From the first key to the end of the last value.
+    pub span: Span,
+}
+
+/// `key: value` in a block of fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    /// The key.
+    pub key: Key,
+    /// The value.
+    pub value: Expr,
+    /// From the key to the end of the value.
+    pub span: Span,
+}
+
+/// The key of a field: an identifier or a string literal without
+/// insertions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Key {
+    /// An identifier, the key as its text.
+    Name(Ident),
+    /// A string literal, the key as its value.
+    Str(Str),
+}
+
+impl Key {
+    /// The key in the source.
+    pub fn span(&self) -> Span {
+        match self {
+            Key::Name(id) => id.span,
+            Key::Str(s) => s.span,
+        }
+    }
+}
+
+/// An expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expr {
+    /// An integer literal.
+    Int(Span),
+    /// A number with a fraction.
+    Float(Span),
+    /// A duration, such as `1m30s`.
+    Duration(Span),
+    /// A string literal.
+    Str(Box<Str>),
+    /// `true` or `false`.
+    Bool(bool, Span),
+    /// `null`.
+    Null(Span),
+    /// A name.
+    Name(Ident),
+    /// `base.name`.
+    Field {
+        /// The value whose field is read.
+        base: Box<Expr>,
+        /// The name of the field.
+        name: Ident,
+    },
+    /// `[a, b]`.
+    List {
+        /// The elements.
+        items: Vec<Expr>,
+        /// From `[` to `]`.
+        span: Span,
+    },
+    /// `(inner)`.
+    Paren {
+        /// The expression in the parentheses.
+        inner: Box<Expr>,
+        /// From `(` to `)`.
+        span: Span,
+    },
+    /// `not operand`.
+    Not {
+        /// The word `not`.
+        op: Span,
+        /// The operand.
+        operand: Box<Expr>,
+    },
+    /// `left op right`.
+    Binary {
+        /// The operator.
+        op: BinOp,
+        /// The operator in the source.
+        op_span: Span,
+        /// The left operand.
+        left: Box<Expr>,
+        /// The right operand.
+        right: Box<Expr>,
+    },
+}
+
+impl Expr {
+    /// The expression in the source.
+    pub fn span(&self) -> Span {
+        match self {
+            Expr::Int(s) | Expr::Float(s) | Expr::Duration(s) | Expr::Null(s) => *s,
+            Expr::Bool(_, s) => *s,
+            Expr::Str(s) => s.span,
+            Expr::Name(id) => id.span,
+            Expr::Field { base, name } => base.span().to(name.span),
+            Expr::List { span, .. } | Expr::Paren { span, .. } => *span,
+            Expr::Not { op, operand } => op.to(operand.span()),
+            Expr::Binary { left, right, .. } => left.span().to(right.span()),
+        }
+    }
+}
+
+/// A binary operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    /// `or`
+    Or,
+    /// `and`
+    And,
+    /// `==`
+    Eq,
+    /// `!=`
+    NotEq,
+    /// `+`
+    Add,
+}
+
+impl BinOp {
+    /// The text of the operator.
+    pub fn text(self) -> &'static str {
+        match self {
+            BinOp::Or => "or",
+            BinOp::And => "and",
+            BinOp::Eq => "==",
+            BinOp::NotEq => "!=",
+            BinOp::Add => "+",
+        }
+    }
+}
+
+/// A string literal in double or in single quotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Str {
+    /// The pieces, in the order of the source.
+    pub pieces: Vec<Piece>,
+    /// Whether the literal is in single quotes.
+    pub raw: bool,
+    /// The literal with its quotes.
+    pub span: Span,
+}
+
+impl Str {
+    /// Whether the literal inserts a value.
+    pub fn has_insertion(&self) -> bool {
+        self.pieces
+            .iter()
+            .any(|p| matches!(p, Piece::Name(_) | Piece::Insert { .. }))
+    }
+}
+
+/// A piece of a string literal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Piece {
+    /// Characters as they stand in the source.
+    Text {
+        /// The characters.
+        text: String,
+        /// Where they stand.
+        span: Span,
+    },
+    /// One character from an escape, `$$` or `''`. It has the position of
+    /// the first byte of the escape.
+    Escape {
+        /// The character.
+        ch: char,
+        /// The escape.
+        span: Span,
+    },
+    /// `$name`. The span of the identifier covers the name without `$`.
+    Name(Ident),
+    /// `$(expression)`.
+    Insert {
+        /// The expression.
+        expr: Expr,
+        /// From `$(` to `)`.
+        span: Span,
+    },
+}

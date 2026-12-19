@@ -1,0 +1,1092 @@
+//! The parser: recursive descent over the tokens of the lexer, by the
+//! grammar of slice 1 and the constraints of language.md, section 33.15.
+//!
+//! After an error the parser goes on at the next statement, so that a file
+//! gives all its syntax errors at once. It reports nothing at a token of the
+//! kind [`Kind::Error`]: the lexer has reported that place.
+
+use rcl_diag::{Code, Diagnostic, Position, Source, Span};
+
+use crate::ast::{
+    ArgValue, BinOp, Binding, Caption, Expr, Field, Fields, File, Ident, Invoke, Item, Key, Output,
+    Param, Piece, Property, Str, Values,
+};
+use crate::lexer::lex;
+use crate::token::{Comment, Kind, StrLit, StrPart, Token};
+
+/// The result of [`parse`].
+#[derive(Debug, Clone)]
+pub struct Parsed {
+    /// The source.
+    pub source: Source,
+    /// The tokens of the lexer.
+    pub tokens: Vec<Token>,
+    /// The comments.
+    pub comments: Vec<Comment>,
+    /// The tree. After an error it holds the statements that could be read.
+    pub file: File,
+    /// The diagnostics of the lexer and the parser, in the order of their
+    /// positions. The first one is normative.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// The most expressions that can stand inside each other, counting every
+/// operator of a chain such as `a + b + c` as one level. A deeper one is
+/// `RCL1102`. values.md, section 18, asks for at least 64 levels.
+pub const MAX_DEPTH: usize = 128;
+
+/// Words that cannot stand as a name in an expression (`VarWord`).
+const VAR_WORDS: [&str; 15] = [
+    "true", "false", "null", "as", "not", "and", "or", "if", "else", "is", "has", "in", "missing",
+    "present", "match",
+];
+
+/// Words that cannot start the head of an invocation (`RootWord`).
+const ROOT_WORDS: [&str; 24] = [
+    "import",
+    "primary",
+    "param",
+    "params",
+    "secret",
+    "session",
+    "type",
+    "values",
+    "resources",
+    "sessions",
+    "defaults",
+    "handler",
+    "template",
+    "test",
+    "group",
+    "embed",
+    "match",
+    "output",
+    "outputs",
+    "include",
+    "slot",
+    "fill",
+    "trait",
+    "use",
+];
+
+/// Words that cannot be a type (`TypeWord`).
+const TYPE_WORDS: [&str; 4] = ["collect", "missing", "present", "null"];
+
+/// Words that cannot be the name of an argument (`PropertyWord`).
+const PROPERTY_WORDS: [&str; 13] = [
+    "each",
+    "concurrency",
+    "maxFailures",
+    "when",
+    "description",
+    "sensitive",
+    "using",
+    "always",
+    "policy",
+    "notify",
+    "args",
+    "output",
+    "outputs",
+];
+
+/// Words reserved for later use, which cannot be declared (section 3.3).
+const RESERVED: [&str; 5] = ["include", "slot", "fill", "trait", "use"];
+
+/// Parses the file `name` with the content `bytes`.
+pub fn parse(name: &str, bytes: &[u8]) -> Parsed {
+    let lexed = lex(name, bytes);
+    let mut parser = Parser {
+        tokens: &lexed.tokens,
+        pos: 0,
+        source: &lexed.source,
+        comments: &lexed.comments,
+        diagnostics: Vec::new(),
+        depth: 0,
+        last_end: 0,
+    };
+    let file = parser.file();
+    let mut diagnostics = lexed.diagnostics.clone();
+    diagnostics.append(&mut parser.diagnostics);
+    rcl_diag::sort(&mut diagnostics);
+    Parsed {
+        source: lexed.source,
+        tokens: lexed.tokens,
+        comments: lexed.comments,
+        file,
+        diagnostics,
+    }
+}
+
+/// A diagnostic was reported, and the statement is given up.
+struct Stop;
+
+type R<T> = Result<T, Stop>;
+
+struct Parser<'a> {
+    tokens: &'a [Token],
+    pos: usize,
+    source: &'a Source,
+    comments: &'a [Comment],
+    diagnostics: Vec<Diagnostic>,
+    /// The number of expressions around the current one.
+    depth: usize,
+    /// The end of the last token that was taken, other than `NL`, `IN` and
+    /// `OUT`.
+    last_end: u32,
+}
+
+impl<'a> Parser<'a> {
+    // ---- Tokens ---------------------------------------------------------
+
+    fn peek(&self) -> &'a Token {
+        &self.tokens[self.pos.min(self.tokens.len() - 1)]
+    }
+
+    fn nth(&self, n: usize) -> &'a Token {
+        &self.tokens[(self.pos + n).min(self.tokens.len() - 1)]
+    }
+
+    /// Takes the next token. The parser never moves past `Eof`.
+    fn bump(&mut self) -> &'a Token {
+        let token = self.peek();
+        if token.kind != Kind::Eof {
+            self.pos += 1;
+            if !matches!(token.kind, Kind::Newline | Kind::Indent | Kind::Dedent) {
+                self.last_end = token.span.end;
+            }
+        }
+        token
+    }
+
+    fn text(&self, span: Span) -> &'a str {
+        &self.source.text()[span.start as usize..span.end as usize]
+    }
+
+    fn is_word(&self, token: &Token, word: &str) -> bool {
+        token.kind == Kind::Ident && self.text(token.span) == word
+    }
+
+    fn ident(&self, token: &Token) -> Ident {
+        Ident {
+            name: self.text(token.span).to_owned(),
+            span: token.span,
+        }
+    }
+
+    // ---- Diagnostics ----------------------------------------------------
+
+    /// The position of a token. `EOF`, and an `OUT` at the end, stand at
+    /// column 1 of the line after the last one (language.md, section 33.13).
+    fn position_of(&self, token: &Token) -> Position {
+        self.position(
+            token.span.start,
+            matches!(token.kind, Kind::Eof | Kind::Dedent),
+        )
+    }
+
+    fn position(&self, offset: u32, at_end: bool) -> Position {
+        let text = self.source.text();
+        let mut position = self.source.position(offset);
+        if at_end && offset as usize == text.len() && !text.is_empty() && !text.ends_with('\n') {
+            position.line += 1;
+            position.column = 1;
+        }
+        position
+    }
+
+    fn report(&mut self, code: Code, position: Position, message: impl Into<String>) {
+        self.diagnostics
+            .push(Diagnostic::new(code, position, message));
+    }
+
+    /// Reports that `token` cannot continue the source (`RCL1101`), unless
+    /// the lexer has reported it.
+    fn unexpected(&mut self, token: &Token, wanted: &str) -> Stop {
+        if token.kind != Kind::Error {
+            let found = match &token.kind {
+                Kind::Ident => format!("{:?}", self.text(token.span)),
+                kind => kind.describe().to_owned(),
+            };
+            let position = self.position_of(token);
+            self.report(
+                Code::UnexpectedToken,
+                position,
+                format!("{wanted} is expected here, not {found}"),
+            );
+        }
+        Stop
+    }
+
+    fn expect(&mut self, kind: Kind, wanted: &str) -> R<&'a Token> {
+        if self.peek().kind == kind {
+            Ok(self.bump())
+        } else {
+            Err(self.unexpected(self.peek(), wanted))
+        }
+    }
+
+    fn expect_ident(&mut self, wanted: &str) -> R<Ident> {
+        let token = self.expect(Kind::Ident, wanted)?;
+        Ok(self.ident(token))
+    }
+
+    /// Checks a name that a statement declares (`RCL1205`).
+    fn declared(&mut self, name: &Ident) {
+        if VAR_WORDS.contains(&name.name.as_str()) || RESERVED.contains(&name.name.as_str()) {
+            let position = self.source.position(name.span.start);
+            self.report(
+                Code::ReservedName,
+                position,
+                format!("{:?} is a reserved word and cannot be declared", name.name),
+            );
+        }
+    }
+
+    // ---- Recovery -------------------------------------------------------
+
+    /// Skips the rest of the logical line, and the block that it opens.
+    fn recover(&mut self) {
+        if self.peek().kind == Kind::Indent {
+            self.skip_block();
+            return;
+        }
+        loop {
+            match self.peek().kind {
+                Kind::Eof | Kind::Dedent => return,
+                Kind::Newline => {
+                    self.bump();
+                    break;
+                }
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+        if self.peek().kind == Kind::Indent {
+            self.skip_block();
+        }
+    }
+
+    /// Skips the block that starts at the `IN` at hand.
+    fn skip_block(&mut self) {
+        let mut depth = 0usize;
+        loop {
+            match self.bump().kind {
+                Kind::Indent => depth += 1,
+                Kind::Dedent => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return;
+                    }
+                }
+                Kind::Eof => return,
+                _ => {}
+            }
+        }
+    }
+
+    /// Reads the lines of a block after `:` and `NL`. `colon` is the end of
+    /// the colon that opens it. A block without lines is `RCL1002` after the
+    /// colon. `None` if the block has no lines.
+    fn block<T>(&mut self, colon: u32, mut line: impl FnMut(&mut Self) -> R<T>) -> Option<Vec<T>> {
+        match self.peek().kind {
+            Kind::Indent => {
+                self.bump();
+            }
+            Kind::Error => return None,
+            _ => {
+                let position = self.position(colon, false);
+                self.report(
+                    Code::InvalidIndentation,
+                    position,
+                    "the block has no lines: indent the lines of the block",
+                );
+                return None;
+            }
+        }
+        let mut items = Vec::new();
+        loop {
+            match self.peek().kind {
+                Kind::Dedent => {
+                    self.bump();
+                    break;
+                }
+                Kind::Eof => break,
+                Kind::Indent => self.unexpected_indent(),
+                Kind::Error => {
+                    self.recover();
+                }
+                _ => match line(self) {
+                    Ok(item) => items.push(item),
+                    Err(Stop) => self.recover(),
+                },
+            }
+        }
+        Some(items)
+    }
+
+    /// Reports an indented line where no block can start, and skips it.
+    fn unexpected_indent(&mut self) {
+        let token = self.peek();
+        let position = self.position_of(token);
+        self.report(
+            Code::InvalidIndentation,
+            position,
+            "the line is indented further, but no block starts here",
+        );
+        self.skip_block();
+    }
+
+    // ---- Statements -----------------------------------------------------
+
+    /// `File = Decl* Item* Output? EOF`.
+    fn file(&mut self) -> File {
+        let mut file = File {
+            params: Vec::new(),
+            items: Vec::new(),
+            output: None,
+            span: Span::new(0, self.source.text().len() as u32),
+        };
+        // 0: parameters may follow; 1: steps; 2: after the output.
+        let mut phase = 0;
+        let mut caption: Option<(Caption, &'a Token)> = None;
+        loop {
+            let token = self.peek();
+            // A caption belongs to the invocation that follows it.
+            let starts_invoke = token.kind == Kind::Ident
+                && phase < 2
+                && !VAR_WORDS.contains(&self.text(token.span))
+                && !ROOT_WORDS.contains(&self.text(token.span));
+            if let Some((cap, quote)) = caption.take() {
+                let silent = matches!(token.kind, Kind::Indent | Kind::Error);
+                if starts_invoke && self.only_comments_between(quote, token) {
+                    match self.invoke(Some(cap)) {
+                        Ok(invoke) => file.items.push(Item::Invoke(invoke)),
+                        Err(Stop) => self.recover(),
+                    }
+                    continue;
+                }
+                if !silent {
+                    let position = self.position_of(quote);
+                    self.report(
+                        Code::MissingPart,
+                        position,
+                        "the caption is not followed by an invocation on the next line",
+                    );
+                }
+            }
+            let statement = if phase < 2 {
+                "a statement"
+            } else {
+                "the end of the file"
+            };
+            match &token.kind {
+                Kind::Eof => break,
+                Kind::Newline | Kind::Dedent => {
+                    self.bump();
+                }
+                Kind::Indent => self.unexpected_indent(),
+                Kind::Error => self.recover(),
+                Kind::Str(_) | Kind::Raw(_) if phase < 2 => {
+                    phase = 1;
+                    match self.caption() {
+                        Ok(cap) => caption = Some((cap, token)),
+                        Err(Stop) => self.recover(),
+                    }
+                }
+                Kind::Ident => {
+                    let word = self.text(token.span);
+                    let result = match word {
+                        "param" if phase == 0 => self.param().map(|p| file.params.push(p)),
+                        "values" if phase < 2 => {
+                            phase = 1;
+                            self.values().map(|v| file.items.push(Item::Values(v)))
+                        }
+                        "output" if phase < 2 => {
+                            phase = 2;
+                            self.output().map(|o| file.output = Some(o))
+                        }
+                        _ if starts_invoke => {
+                            phase = 1;
+                            self.invoke(None).map(|i| file.items.push(Item::Invoke(i)))
+                        }
+                        _ => Err(self.unexpected(token, statement)),
+                    };
+                    if result.is_err() {
+                        self.recover();
+                    }
+                }
+                _ => {
+                    self.unexpected(token, statement);
+                    self.recover();
+                }
+            }
+        }
+        file
+    }
+
+    /// Whether the lines between the caption at `quote` and `next` are all
+    /// comment lines (language.md, section 39.2).
+    fn only_comments_between(&self, quote: &Token, next: &Token) -> bool {
+        let first = self.source.position(quote.span.start).line;
+        let last = self.source.position(next.span.start).line;
+        let comments = self
+            .comments
+            .iter()
+            .filter(|c| c.own_line)
+            .map(|c| self.source.position(c.span.start).line)
+            .filter(|line| *line > first && *line < last)
+            .count();
+        comments as u32 + 1 == last - first
+    }
+
+    /// `Caption = (STR | RAW) NL`.
+    fn caption(&mut self) -> R<Caption> {
+        let token = self.bump();
+        let text = self.string(token)?;
+        self.expect(Kind::Newline, "the end of the line after a caption")?;
+        Ok(Caption {
+            span: token.span,
+            text,
+        })
+    }
+
+    /// `Param = "param" ID ":" Type Init? NL`.
+    fn param(&mut self) -> R<Param> {
+        let start = self.bump().span;
+        let name = self.expect_ident("the name of the parameter")?;
+        self.declared(&name);
+        self.expect(Kind::Colon, "\":\" after the name of the parameter")?;
+        let ty = self.type_name()?;
+        let default = if self.peek().kind == Kind::Assign {
+            self.bump();
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        let end = default.as_ref().map_or(ty.span, Expr::span);
+        self.expect(Kind::Newline, "the end of the line")?;
+        Ok(Param {
+            name,
+            ty,
+            default,
+            span: start.to(end),
+        })
+    }
+
+    /// `Type = TID`.
+    fn type_name(&mut self) -> R<Ident> {
+        let token = self.peek();
+        if self.is_type(token) {
+            self.bump();
+            Ok(self.ident(token))
+        } else {
+            Err(self.unexpected(token, "a type"))
+        }
+    }
+
+    /// Whether `token` can be a type: `TID`.
+    fn is_type(&self, token: &Token) -> bool {
+        let word = self.text(token.span);
+        token.kind == Kind::Ident && !VAR_WORDS.contains(&word) && !TYPE_WORDS.contains(&word)
+    }
+
+    /// `Values = "values" ":" Bindings`.
+    fn values(&mut self) -> R<Values> {
+        let start = self.bump().span;
+        let colon = self.expect(Kind::Colon, "\":\" after values")?.span.end;
+        if self.peek().kind == Kind::Newline {
+            self.bump();
+            let bindings = self
+                .block(colon, |p| {
+                    let binding = p.binding()?;
+                    p.expect(Kind::Newline, "the end of the line")?;
+                    Ok(binding)
+                })
+                .unwrap_or_default();
+            let end = bindings.last().map_or(start, |b| b.span);
+            return Ok(Values {
+                bindings,
+                line: false,
+                span: start.to(end),
+            });
+        }
+        let mut bindings = vec![self.binding()?];
+        while self.peek().kind == Kind::Comma {
+            self.bump();
+            bindings.push(self.binding()?);
+        }
+        self.expect(Kind::Newline, "\",\" or the end of the line")?;
+        let end = bindings.last().map_or(start, |b| b.span);
+        Ok(Values {
+            bindings,
+            line: true,
+            span: start.to(end),
+        })
+    }
+
+    /// `Binding = ID ":" Expr`, without the end of the line.
+    fn binding(&mut self) -> R<Binding> {
+        let name = self.expect_ident("the name of a value")?;
+        self.declared(&name);
+        self.expect(Kind::Colon, "\":\" after the name of a value")?;
+        let value = self.expr()?;
+        Ok(Binding {
+            span: name.span.to(value.span()),
+            name,
+            value,
+        })
+    }
+
+    /// `Output = "output" ":" (Type "=")? Value`.
+    fn output(&mut self) -> R<Output> {
+        let output = self.output_value(true)?;
+        self.expect(Kind::Newline, "the end of the line")?;
+        Ok(output)
+    }
+
+    /// `output: value`, with a type if `typed`, without the end of the line.
+    fn output_value(&mut self, typed: bool) -> R<Output> {
+        let key = self.bump().span;
+        self.expect(Kind::Colon, "\":\" after output")?;
+        // `output: null = 1` has no type: `null` is the value, and `=` the
+        // first token that cannot continue.
+        let ty = if typed && self.is_type(self.peek()) && self.nth(1).kind == Kind::Assign {
+            let ty = self.type_name()?;
+            self.bump();
+            Some(ty)
+        } else {
+            None
+        };
+        let value = self.expr()?;
+        Ok(Output {
+            key,
+            span: key.to(value.span()),
+            ty,
+            value,
+        })
+    }
+
+    // ---- Invocations ----------------------------------------------------
+
+    /// `Invoke = Head Expr? Alias? Tail`.
+    fn invoke(&mut self, caption: Option<Caption>) -> R<Invoke> {
+        let first = self.bump();
+        let mut head = vec![self.ident(first)];
+        while self.peek().kind == Kind::Dot {
+            self.bump();
+            head.push(self.expect_ident("the name of an operation after \".\"")?);
+        }
+        let mut primary = None;
+        if self.starts_expr(self.peek()) {
+            let token = self.peek();
+            if token.span.start == self.last_end {
+                return Err(self.unexpected(
+                    token,
+                    "a space between the head of the invocation and its argument",
+                ));
+            }
+            primary = Some(self.expr()?);
+        }
+        let mut alias = None;
+        if self.is_word(self.peek(), "as") {
+            self.bump();
+            let name = self.expect_ident("a name after as")?;
+            self.declared(&name);
+            alias = Some(name);
+        }
+        let mut invoke = Invoke {
+            caption,
+            span: head[0].span.to(Span::new(self.last_end, self.last_end)),
+            head,
+            primary,
+            alias,
+            props: Vec::new(),
+            line: false,
+        };
+        let token = self.peek();
+        match token.kind {
+            Kind::Newline => {
+                self.bump();
+            }
+            Kind::Colon => {
+                let colon = self.bump().span.end;
+                let result = if self.peek().kind == Kind::Newline {
+                    self.bump();
+                    invoke.props = self.block(colon, Self::part).unwrap_or_default();
+                    Ok(())
+                } else {
+                    invoke.line = true;
+                    self.line_parts(&mut invoke.props)
+                };
+                // The properties before an error are checked too: an error
+                // of a constraint can stand before the error of the grammar.
+                self.check_props(&invoke);
+                result?;
+                invoke.span = invoke.span.to(Span::new(self.last_end, self.last_end));
+            }
+            _ => {
+                return Err(self.unexpected(token, "\":\" or the end of the line"));
+            }
+        }
+        Ok(invoke)
+    }
+
+    /// `LinePart ("," LinePart)* NL`.
+    fn line_parts(&mut self, props: &mut Vec<Property>) -> R<()> {
+        loop {
+            props.push(self.line_part()?);
+            if self.peek().kind != Kind::Comma {
+                break;
+            }
+            self.bump();
+        }
+        self.expect(Kind::Newline, "\",\" or the end of the line")?;
+        Ok(())
+    }
+
+    /// Checks that `when`, `description` and `output` occur at most once
+    /// (`RCL1201`), and that a caption has no `description` (`RCL1203`).
+    fn check_props(&mut self, invoke: &Invoke) {
+        let mut seen: Vec<&str> = Vec::new();
+        for prop in &invoke.props {
+            let (word, key) = match prop {
+                Property::When { key, .. } => ("when", *key),
+                Property::Description { key, .. } => ("description", *key),
+                Property::Output(o) => ("output", o.key),
+                Property::Arg { .. } => continue,
+            };
+            if word == "description" && invoke.caption.is_some() {
+                let position = self.source.position(key.start);
+                self.report(
+                    Code::ConflictingParts,
+                    position,
+                    "the invocation has a caption and a description",
+                );
+            }
+            if seen.contains(&word) {
+                let position = self.source.position(key.start);
+                self.report(Code::Repeated, position, format!("{word} is given twice"));
+            }
+            seen.push(word);
+        }
+    }
+
+    /// A line of the block of an invocation:
+    /// `Guard | Describe | Output | ArgKey ":" (Fields | Value)`. A block of
+    /// fields ends with its `OUT`; every other part with `NL`.
+    fn part(&mut self) -> R<Property> {
+        let token = self.peek();
+        if token.kind != Kind::Ident {
+            return Err(self.unexpected(token, "the name of a property"));
+        }
+        let prop = match self.text(token.span) {
+            "when" | "description" => self.guard_or_description()?,
+            "output" => Property::Output(self.output_value(true)?),
+            word if PROPERTY_WORDS.contains(&word) => {
+                return Err(self.unexpected(token, "the name of an argument"));
+            }
+            _ => {
+                let token = self.bump();
+                let name = self.ident(token);
+                let colon = self.expect(Kind::Colon, "\":\" after the name of an argument")?;
+                if self.peek().kind == Kind::Newline {
+                    self.bump();
+                    let fields = self
+                        .block(colon.span.end, |p| {
+                            let field = p.field()?;
+                            p.expect(Kind::Newline, "the end of the line")?;
+                            Ok(field)
+                        })
+                        .unwrap_or_default();
+                    let span = match (fields.first(), fields.last()) {
+                        (Some(a), Some(b)) => a.span.to(b.span),
+                        _ => colon.span,
+                    };
+                    return Ok(Property::Arg {
+                        name,
+                        value: ArgValue::Fields(Fields {
+                            fields,
+                            line: false,
+                            span,
+                        }),
+                    });
+                }
+                self.arg_value(name)?
+            }
+        };
+        self.expect(Kind::Newline, "the end of the line")?;
+        Ok(prop)
+    }
+
+    /// The value of an argument in a block, after its colon: a block of
+    /// fields on the line, or an expression.
+    fn arg_value(&mut self, name: Ident) -> R<Property> {
+        let value = if self.starts_field() {
+            let mut fields = vec![self.field()?];
+            while self.peek().kind == Kind::Comma {
+                self.bump();
+                fields.push(self.field()?);
+            }
+            let span = fields[0].span.to(fields[fields.len() - 1].span);
+            ArgValue::Fields(Fields {
+                fields,
+                line: true,
+                span,
+            })
+        } else {
+            ArgValue::Expr(self.expr()?)
+        };
+        Ok(Property::Arg { name, value })
+    }
+
+    /// `when: expr` or `description: expr`.
+    fn guard_or_description(&mut self) -> R<Property> {
+        let key = self.bump();
+        let word = self.text(key.span);
+        self.expect(Kind::Colon, "\":\"")?;
+        let value = self.expr()?;
+        Ok(if word == "when" {
+            Property::When {
+                key: key.span,
+                value,
+            }
+        } else {
+            Property::Description {
+                key: key.span,
+                value,
+            }
+        })
+    }
+
+    /// A property on the line of a head:
+    /// `("when" | "description" | "output" | ArgKey) ":" Expr`.
+    fn line_part(&mut self) -> R<Property> {
+        let token = self.peek();
+        if token.kind != Kind::Ident {
+            return Err(self.unexpected(token, "the name of a property"));
+        }
+        match self.text(token.span) {
+            "when" | "description" => self.guard_or_description(),
+            "output" => Ok(Property::Output(self.output_value(false)?)),
+            word if PROPERTY_WORDS.contains(&word) => {
+                Err(self.unexpected(token, "the name of an argument"))
+            }
+            _ => {
+                let token = self.bump();
+                let name = self.ident(token);
+                self.expect(Kind::Colon, "\":\" after the name of an argument")?;
+                let value = ArgValue::Expr(self.expr()?);
+                Ok(Property::Arg { name, value })
+            }
+        }
+    }
+
+    /// Whether the tokens at hand start a field: a key and a colon.
+    fn starts_field(&self) -> bool {
+        matches!(self.peek().kind, Kind::Ident | Kind::Str(_) | Kind::Raw(_))
+            && self.nth(1).kind == Kind::Colon
+    }
+
+    /// `Field = Key ":" Expr`, without the end of the line.
+    fn field(&mut self) -> R<Field> {
+        let token = self.peek();
+        let key = match &token.kind {
+            Kind::Ident => {
+                self.bump();
+                Key::Name(self.ident(token))
+            }
+            Kind::Str(_) | Kind::Raw(_) => {
+                self.bump();
+                let text = self.string(token)?;
+                if text.has_insertion() {
+                    let position = self.source.position(token.span.start);
+                    self.report(
+                        Code::NotStatic,
+                        position,
+                        "a key inserts no value: write $$ for a dollar sign",
+                    );
+                }
+                Key::Str(text)
+            }
+            _ => return Err(self.unexpected(token, "a key")),
+        };
+        self.expect(Kind::Colon, "\":\" after a key")?;
+        let value = self.expr()?;
+        Ok(Field {
+            span: key.span().to(value.span()),
+            key,
+            value,
+        })
+    }
+
+    // ---- Expressions ----------------------------------------------------
+
+    /// Whether `token` can start an expression.
+    fn starts_expr(&self, token: &Token) -> bool {
+        match &token.kind {
+            Kind::Int
+            | Kind::Float
+            | Kind::Duration
+            | Kind::Str(_)
+            | Kind::Raw(_)
+            | Kind::LParen
+            | Kind::LBracket => true,
+            Kind::Ident => {
+                let word = self.text(token.span);
+                matches!(word, "true" | "false" | "null" | "not") || !VAR_WORDS.contains(&word)
+            }
+            _ => false,
+        }
+    }
+
+    /// Counts one more level of nesting; `RCL1102` past [`MAX_DEPTH`].
+    fn enter(&mut self) -> R<()> {
+        if self.depth >= MAX_DEPTH {
+            let token = self.peek();
+            if token.kind != Kind::Error {
+                let position = self.position_of(token);
+                self.report(
+                    Code::TooDeep,
+                    position,
+                    format!("more than {MAX_DEPTH} expressions stand inside each other"),
+                );
+            }
+            return Err(Stop);
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    /// `Expr = Or`.
+    fn expr(&mut self) -> R<Expr> {
+        self.enter()?;
+        let result = self.or();
+        self.depth -= 1;
+        result
+    }
+
+    fn binary(&mut self, op: BinOp, op_span: Span, left: Expr, right: Expr) -> Expr {
+        Expr::Binary {
+            op,
+            op_span,
+            left: Box::new(left),
+            right: Box::new(right),
+        }
+    }
+
+    /// Reads `operand (op operand)*`, where `op` is the operator at hand
+    /// if `op_at` gives one. Each operator is one level of nesting.
+    fn chain(
+        &mut self,
+        operand: fn(&mut Self) -> R<Expr>,
+        op_at: fn(&Self) -> Option<BinOp>,
+    ) -> R<Expr> {
+        let mut left = operand(self)?;
+        let depth = self.depth;
+        let result = loop {
+            let Some(op) = op_at(self) else {
+                break Ok(left);
+            };
+            if let Err(stop) = self.enter() {
+                break Err(stop);
+            }
+            let op_span = self.bump().span;
+            match operand(self) {
+                Ok(right) => left = self.binary(op, op_span, left, right),
+                Err(stop) => break Err(stop),
+            }
+        };
+        self.depth = depth;
+        result
+    }
+
+    /// `Or = And ("or" And)*`.
+    fn or(&mut self) -> R<Expr> {
+        self.chain(Self::and, |p| {
+            p.is_word(p.peek(), "or").then_some(BinOp::Or)
+        })
+    }
+
+    /// `And = Not ("and" Not)*`.
+    fn and(&mut self) -> R<Expr> {
+        self.chain(Self::not, |p| {
+            p.is_word(p.peek(), "and").then_some(BinOp::And)
+        })
+    }
+
+    /// `Not = "not" Not | Test`.
+    fn not(&mut self) -> R<Expr> {
+        if !self.is_word(self.peek(), "not") {
+            return self.test();
+        }
+        let op = self.bump().span;
+        self.enter()?;
+        let operand = self.not();
+        self.depth -= 1;
+        Ok(Expr::Not {
+            op,
+            operand: Box::new(operand?),
+        })
+    }
+
+    /// `Test = Sum (Compare Sum)?`.
+    fn test(&mut self) -> R<Expr> {
+        let left = self.sum()?;
+        let op = match self.peek().kind {
+            Kind::Eq => BinOp::Eq,
+            Kind::NotEq => BinOp::NotEq,
+            _ => return Ok(left),
+        };
+        let op_span = self.bump().span;
+        let right = self.sum()?;
+        Ok(self.binary(op, op_span, left, right))
+    }
+
+    /// `Sum = Postfix ("+" Postfix)*`.
+    fn sum(&mut self) -> R<Expr> {
+        self.chain(Self::postfix, |p| {
+            (p.peek().kind == Kind::Plus).then_some(BinOp::Add)
+        })
+    }
+
+    /// `Postfix = Atom ("." ID)*`. Each field is one level of nesting.
+    fn postfix(&mut self) -> R<Expr> {
+        let mut expr = self.atom()?;
+        let depth = self.depth;
+        let result = self.fields(&mut expr);
+        self.depth = depth;
+        result.map(|()| expr)
+    }
+
+    /// Reads the fields `.name` after `expr`.
+    fn fields(&mut self, expr: &mut Expr) -> R<()> {
+        while self.peek().kind == Kind::Dot {
+            self.enter()?;
+            self.bump();
+            let name = self.expect_ident("the name of a field")?;
+            let base = std::mem::replace(expr, Expr::Null(name.span));
+            *expr = Expr::Field {
+                base: Box::new(base),
+                name,
+            };
+        }
+        Ok(())
+    }
+
+    /// `Atom = Literal | VAR | "(" Expr ")" | "[" ExprList? "]"`.
+    fn atom(&mut self) -> R<Expr> {
+        let token = self.peek();
+        match &token.kind {
+            Kind::Int => {
+                self.bump();
+                Ok(Expr::Int(token.span))
+            }
+            Kind::Float => {
+                self.bump();
+                Ok(Expr::Float(token.span))
+            }
+            Kind::Duration => {
+                self.bump();
+                Ok(Expr::Duration(token.span))
+            }
+            Kind::Str(_) | Kind::Raw(_) => {
+                self.bump();
+                Ok(Expr::Str(Box::new(self.string(token)?)))
+            }
+            Kind::Ident => match self.text(token.span) {
+                "true" | "false" => {
+                    self.bump();
+                    Ok(Expr::Bool(self.text(token.span) == "true", token.span))
+                }
+                "null" => {
+                    self.bump();
+                    Ok(Expr::Null(token.span))
+                }
+                word if VAR_WORDS.contains(&word) => Err(self.unexpected(token, "a value")),
+                _ => {
+                    self.bump();
+                    Ok(Expr::Name(self.ident(token)))
+                }
+            },
+            Kind::LParen => {
+                let open = self.bump().span;
+                let inner = self.expr()?;
+                let close = self.expect(Kind::RParen, "\")\"")?.span;
+                Ok(Expr::Paren {
+                    inner: Box::new(inner),
+                    span: open.to(close),
+                })
+            }
+            Kind::LBracket => {
+                let open = self.bump().span;
+                let mut items = Vec::new();
+                while self.peek().kind != Kind::RBracket {
+                    items.push(self.expr()?);
+                    if self.peek().kind != Kind::Comma {
+                        break;
+                    }
+                    self.bump();
+                }
+                let close = self.expect(Kind::RBracket, "\",\" or \"]\"")?.span;
+                Ok(Expr::List {
+                    items,
+                    span: open.to(close),
+                })
+            }
+            _ => Err(self.unexpected(token, "a value")),
+        }
+    }
+
+    /// The string literal of `token`, with its insertions parsed.
+    fn string(&mut self, token: &'a Token) -> R<Str> {
+        let (lit, raw): (&'a StrLit, bool) = match &token.kind {
+            Kind::Str(lit) => (lit, false),
+            Kind::Raw(lit) => (lit, true),
+            _ => return Err(self.unexpected(token, "a string")),
+        };
+        let mut pieces = Vec::new();
+        for part in &lit.parts {
+            pieces.push(match part {
+                StrPart::Text { text, span } => Piece::Text {
+                    text: text.clone(),
+                    span: *span,
+                },
+                StrPart::Escape { ch, span } => Piece::Escape {
+                    ch: *ch,
+                    span: *span,
+                },
+                StrPart::Name { span } => {
+                    let name = Span::new(span.start + 1, span.end);
+                    Piece::Name(Ident {
+                        name: self.text(name).to_owned(),
+                        span: name,
+                    })
+                }
+                StrPart::Expr { tokens, span } => Piece::Insert {
+                    expr: self.insertion(tokens)?,
+                    span: *span,
+                },
+            });
+        }
+        Ok(Str {
+            pieces,
+            raw,
+            span: token.span,
+        })
+    }
+
+    /// Parses the tokens of an insertion `$(…)`: one expression, then the
+    /// closing parenthesis, which is `Eof` there.
+    fn insertion(&mut self, tokens: &'a [Token]) -> R<Expr> {
+        let saved = (self.tokens, self.pos, self.last_end);
+        self.tokens = tokens;
+        self.pos = 0;
+        let result = self.expr().and_then(|expr| {
+            self.expect(Kind::Eof, "\")\"")?;
+            Ok(expr)
+        });
+        (self.tokens, self.pos, self.last_end) = saved;
+        result
+    }
+}
