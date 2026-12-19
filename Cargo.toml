@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 rcl-conformance = { path = "crates/rcl-conformance" }
 rcl-diag = { path = "crates/rcl-diag" }
+rcl-syntax = { path = "crates/rcl-syntax" }
 # Fetches the pinned files of the specification. A build tool from the runtime
 # repository; the runtime itself is no dependency of this workspace.
 rcl-spec = { git = "https://github.com/rnclang/runtime", rev = "14bab707882749b8fbb2fcc0da71d65bdf2fc0f5" }

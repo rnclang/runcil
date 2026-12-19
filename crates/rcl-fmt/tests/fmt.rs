@@ -1,0 +1,132 @@
+//! Tests of the formatter: the formatted cases of slice 1, and formatting
+//! twice.
+
+use rcl_fmt::format;
+
+fn format_ok(source: &str) -> String {
+    format("main.rcl", source.as_bytes()).unwrap_or_else(|d| panic!("{source:?}: {d:?}"))
+}
+
+#[test]
+fn formatted_cases_of_slice_1() {
+    let path = rcl_spec::dir().join("conformance/syntax/slice1.yaml");
+    let cases = rcl_conformance::syntax_cases(&path).expect("the cases of slice 1");
+    let mut checked = 0;
+    let mut failed = Vec::new();
+    for case in &cases {
+        let Some(want) = &case.formatted else {
+            continue;
+        };
+        checked += 1;
+        let got = format_ok(&case.source);
+        if &got != want {
+            failed.push(format!("{}:\n got {got:?}\nwant {want:?}", case.name));
+        }
+    }
+    assert!(checked >= 30, "only {checked} formatted cases");
+    assert!(
+        failed.is_empty(),
+        "{} cases fail:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+#[test]
+fn formatting_twice_changes_nothing() {
+    let path = rcl_spec::dir().join("conformance/syntax/slice1.yaml");
+    let cases = rcl_conformance::syntax_cases(&path).expect("the cases of slice 1");
+    let mut failed = Vec::new();
+    for case in cases.iter().filter(|c| c.error.is_none()) {
+        let once = format_ok(&case.source);
+        match format("main.rcl", once.as_bytes()) {
+            Ok(twice) if twice == once => {}
+            Ok(twice) => failed.push(format!("{}:\n once {once:?}\ntwice {twice:?}", case.name)),
+            Err(d) => failed.push(format!("{}: {once:?} does not parse: {d:?}", case.name)),
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} cases fail:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+#[test]
+fn comments_are_kept() {
+    let rows = [
+        (
+            "a comment at the end of a line",
+            "exec  \"a\"   # why\n",
+            "exec \"a\" # why\n",
+        ),
+        (
+            "a comment line after a block stays in it",
+            "exec \"a\":\n    when: b\n    # last\nexec \"c\"\n",
+            "exec \"a\":\n    when: b\n    # last\nexec \"c\"\n",
+        ),
+        (
+            "a comment line after a block, not indented for it",
+            "exec \"a\":\n    when: b\n# next\nexec \"c\"\n",
+            "exec \"a\": when: b\n# next\nexec \"c\"\n",
+        ),
+        (
+            "a comment at the end of a property line keeps the block",
+            "exec \"a\":\n    when: b # why\n",
+            "exec \"a\":\n    when: b # why\n",
+        ),
+        (
+            "a comment at the end of a head line keeps the block",
+            "exec \"a\": # why\n    when: b\n",
+            "exec \"a\": # why\n    when: b\n",
+        ),
+        (
+            "a line with a comment inside stands as it is",
+            "values:\n    a: [1,   # one  \r\n        2]\n",
+            "values:\n    a: [1,   # one\n        2]\n",
+        ),
+        (
+            "a step without properties with a comment inside",
+            "c [#,\n]\n",
+            "c [#,\n]\n",
+        ),
+        (
+            "a head with a comment inside",
+            "exec [\"a\", # one\n  \"b\"]:\n    when: c\n",
+            "exec [\"a\", # one\n  \"b\"]:\n    when: c\n",
+        ),
+        (
+            "a comment before a description that becomes a caption",
+            "exec \"a\":\n    # why\n    description: \"A\"\n    when: b\n",
+            "\"A\"\nexec \"a\":\n    # why\n    when: b\n",
+        ),
+        (
+            "a description with only a comment stays a property",
+            "exec \"a\":\n    # why\n    description: \"A\"\n",
+            "exec \"a\":\n    # why\n    description: \"A\"\n",
+        ),
+        (
+            "a comment line at the end of the file",
+            "exec \"a\"\n\n\n# end\n",
+            "exec \"a\"\n\n# end\n",
+        ),
+        (
+            "comment lines in a block of fields",
+            "exec \"a\":\n    env:\n        A: \"1\"\n            # deeper\n        B: \"2\"\n    # after env\n",
+            "exec \"a\":\n    env:\n        A: \"1\"\n        # deeper\n        B: \"2\"\n    # after env\n",
+        ),
+        ("a file of comments", "# a\n\n\n## b\n", "# a\n\n## b\n"),
+    ];
+    for (name, source, want) in rows {
+        let once = format_ok(source);
+        assert_eq!(once, want, "{name}");
+        assert_eq!(format_ok(&once), once, "{name}: twice");
+    }
+}
+
+#[test]
+fn a_file_with_an_error_is_not_formatted() {
+    let errors = format("main.rcl", b"exec \"a\" \"b\"\n").expect_err("an error");
+    assert_eq!(errors[0].code.to_string(), "RCL1101");
+}
