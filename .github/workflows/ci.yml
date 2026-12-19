@@ -92,3 +92,25 @@ jobs:
           fi
           cat deny.log
           grep -q 'GPL-3.0-only' deny.log
+
+  fuzz:
+    name: Fuzz the lexer
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install a nightly toolchain
+        run: rustup toolchain install nightly --profile minimal
+
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+
+      # The acceptance run of the lexer was ten minutes. A pull request runs
+      # one minute, so that a new panic shows early. The prebuilt cargo-fuzz
+      # targets musl by default, which has no sanitizer runtime here.
+      - name: Fuzz for one minute
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu lex -- -max_total_time=60

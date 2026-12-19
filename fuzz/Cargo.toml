@@ -1,0 +1,29 @@
+# Fuzz targets, run with cargo-fuzz on a nightly toolchain:
+#
+#     cargo +nightly fuzz run lex
+#
+# The directory is a workspace of its own, so that the nightly-only
+# dependencies stay out of the main workspace.
+[package]
+name = "runcil-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+rcl-syntax = { path = "../crates/rcl-syntax" }
+
+[[bin]]
+name = "lex"
+path = "fuzz_targets/lex.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

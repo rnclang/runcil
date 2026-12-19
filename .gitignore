@@ -9,3 +9,7 @@
 /rnclang.new/
 /rnclang.old/
 /rnclang.lock
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/coverage/

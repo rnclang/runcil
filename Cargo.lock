@@ -107,6 +107,9 @@ version = "0.0.0"
 [[package]]
 name = "rcl-conformance"
 version = "0.0.0"
+dependencies = [
+ "saphyr-parser",
+]
 
 [[package]]
 name = "rcl-contract"
@@ -155,6 +158,11 @@ dependencies = [
 [[package]]
 name = "rcl-syntax"
 version = "0.0.0"
+dependencies = [
+ "rcl-conformance",
+ "rcl-diag",
+ "rcl-spec",
+]
 
 [[package]]
 name = "rcl-toolchain"
