@@ -226,7 +226,6 @@ syntax/errors.yaml	case after else
 syntax/errors.yaml	case after else in a value
 syntax/errors.yaml	case without steps
 syntax/errors.yaml	chained comparison
-syntax/errors.yaml	collect without an item
 syntax/errors.yaml	comma without a pattern
 syntax/errors.yaml	description of a group
 syntax/errors.yaml	else as the first case of a match

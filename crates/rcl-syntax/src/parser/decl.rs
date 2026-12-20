@@ -2,8 +2,8 @@
 
 use super::{Parser, R, RESERVED, VAR_WORDS};
 use crate::ast::{
-    ArgValue, Asset, Each, Expr, Ident, Import, NamedValue, Resources, Section, SectionPart, Str,
-    Template, TemplatePart, Test,
+    ArgValue, Asset, Collect, Each, Expr, Ident, Import, NamedValue, Resources, Section,
+    SectionPart, Str, Template, TemplatePart, Test,
 };
 use crate::token::Kind;
 use rcl_diag::{Code, Span};
@@ -186,6 +186,75 @@ impl Parser<'_> {
         self.bump();
         let items = self.expr()?;
         Ok(Each { key, names, items })
+    }
+
+    pub(super) fn collect_value(&mut self) -> R<Expr> {
+        self.enter()?;
+        let result = self.collect_body();
+        self.depth -= 1;
+        result
+    }
+
+    fn collect_body(&mut self) -> R<Expr> {
+        let marker = self.bump().span;
+        self.expect(Kind::Newline, "the end of collect")?;
+        let mut each = None;
+        let mut when = None;
+        let mut key = None;
+        let mut item = None;
+        self.block(marker.end, |p| {
+            let token = p.peek();
+            let word = p.text(token.span);
+            if !matches!(word, "each" | "when" | "key" | "item") {
+                return Err(p.unexpected(token, "a part of collect"));
+            }
+            let at = p.bump().span;
+            if word == "item" {
+                p.expect(Kind::Colon, "\":\" after item")?;
+                let value = p.value_expr(true)?;
+                if item.replace(value).is_some() {
+                    p.issue(Code::Repeated, at, "item appears twice in collect");
+                }
+            } else {
+                p.expect(Kind::Colon, "\":\" after the part")?;
+                match word {
+                    "each" => {
+                        let value = p.each(at)?;
+                        if each.replace(value).is_some() {
+                            p.issue(Code::Repeated, at, "each appears twice in collect");
+                        }
+                    }
+                    "when" => {
+                        let value = p.expr()?;
+                        if when.replace((at, value)).is_some() {
+                            p.issue(Code::Repeated, at, "when appears twice in collect");
+                        }
+                    }
+                    _ => {
+                        let value = p.expr()?;
+                        if key.replace((at, value)).is_some() {
+                            p.issue(Code::Repeated, at, "key appears twice in collect");
+                        }
+                    }
+                }
+            }
+            if !matches!(item, Some(Expr::Collect(_))) || word != "item" {
+                p.expect(Kind::Newline, "the end of the part")?;
+            }
+            Ok(())
+        });
+        if each.is_none() || item.is_none() {
+            self.issue(Code::MissingPart, marker, "collect needs each and item");
+            return Err(super::Stop);
+        }
+        Ok(Expr::Collect(Box::new(Collect {
+            marker,
+            each: each.expect("checked"),
+            when,
+            key,
+            item: Box::new(item.expect("checked")),
+            span: Span::new(marker.start, self.last_end),
+        })))
     }
 
     fn section(&mut self) -> R<Option<Section>> {

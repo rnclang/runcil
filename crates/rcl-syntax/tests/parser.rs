@@ -567,3 +567,60 @@ fn calls_and_indexes_stop_at_the_nesting_limit() {
         assert_eq!(errors(&p)[0].0, "RCL1102");
     }
 }
+
+#[test]
+fn collect_parts_and_local_names_are_parsed() {
+    let source = "output: collect\n    each: i, x in items\n    when: x != 0\n    key: str(i)\n    item: x\n";
+    let parsed = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&parsed), []);
+    let Expr::Collect(collect) = &parsed.file.output.as_ref().unwrap().value else {
+        panic!("collect value")
+    };
+    assert_eq!(
+        text(&parsed, collect.span),
+        source.trim_start_matches("output: ").trim_end()
+    );
+    assert_eq!(
+        collect
+            .each
+            .names
+            .iter()
+            .map(|n| n.name.as_str())
+            .collect::<Vec<_>>(),
+        ["i", "x"]
+    );
+    assert_eq!(text(&parsed, collect.each.items.span()), "items");
+    assert_eq!(
+        text(&parsed, collect.when.as_ref().unwrap().1.span()),
+        "x != 0"
+    );
+    assert_eq!(
+        text(&parsed, collect.key.as_ref().unwrap().1.span()),
+        "str(i)"
+    );
+    assert_eq!(text(&parsed, collect.item.span()), "x");
+}
+
+#[test]
+fn collect_requires_each_and_item_and_rejects_repeated_parts() {
+    for source in [
+        "output: collect\n    each: x in xs\n",
+        "output: collect\n    item: x\n",
+    ] {
+        let parsed = parse("main.rcl", source.as_bytes());
+        assert_eq!(errors(&parsed)[0].0, "RCL1202");
+    }
+    let parsed = parse(
+        "main.rcl",
+        b"output: collect\n    each: x in xs\n    each: y in ys\n    item: y\n",
+    );
+    assert_eq!(errors(&parsed)[0].0, "RCL1201");
+}
+
+#[test]
+fn collect_can_be_nested_in_an_item_and_record_field() {
+    let nested = "values:\n    nested: collect\n        each: row in rows\n        item: collect\n            each: value in row\n            item: value\n";
+    assert_eq!(errors(&parse("main.rcl", nested.as_bytes())), []);
+    let field = "template t:\n    data:\n        nested: collect\n            each: value in values\n            item: value\n";
+    assert_eq!(errors(&parse("main.rcl", field.as_bytes())), []);
+}

@@ -55,7 +55,7 @@ struct Printer<'a> {
 }
 
 fn is_block(expr: &Expr) -> bool {
-    matches!(expr, Expr::Str(s) if s.block.is_some())
+    matches!(expr, Expr::Str(s) if s.block.is_some()) || matches!(expr, Expr::Collect(_))
 }
 
 impl Printer<'_> {
@@ -128,7 +128,23 @@ impl Printer<'_> {
         {
             let text = self.src(Span::new(start, end)).replace("\r\n", "\n");
             let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-            self.put(indent, &lines.join("\n"));
+            let source_indent = self.column(start) as usize - 1;
+            for (i, part) in lines.iter().enumerate() {
+                if i > 0 {
+                    self.out.push('\n');
+                }
+                if part.is_empty() {
+                    continue;
+                }
+                let leading = part.bytes().take_while(|b| *b == b' ').count();
+                if i == 0 {
+                    self.put(indent, part);
+                } else if leading >= source_indent {
+                    self.put(indent + leading - source_indent, &part[leading..]);
+                } else {
+                    self.out.push_str(part);
+                }
+            }
         } else {
             for (i, part) in line.split('\n').enumerate() {
                 if i > 0 {
@@ -572,6 +588,27 @@ impl Printer<'_> {
                 head
             }
             Expr::Field { base, name } => format!("{}.{}", self.expr(base), name.name),
+            Expr::Collect(collect) => {
+                let each = &collect.each;
+                let names = each
+                    .names
+                    .iter()
+                    .map(|n| n.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut out = format!("collect\n    each: {names} in {}", self.expr(&each.items));
+                if let Some((_, when)) = &collect.when {
+                    out.push_str(&format!("\n    when: {}", self.expr(when)));
+                }
+                if let Some((_, key)) = &collect.key {
+                    out.push_str(&format!("\n    key: {}", self.expr(key)));
+                }
+                out.push_str(&format!(
+                    "\n    item: {}",
+                    self.expr(&collect.item).replace('\n', "\n    ")
+                ));
+                out
+            }
             Expr::List { items, span } => {
                 let items = items.iter().map(|e| (e.span(), self.expr(e))).collect();
                 self.bracketed(*span, '[', ']', items)
