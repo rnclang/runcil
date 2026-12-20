@@ -1,0 +1,234 @@
+//! Tests of the commands check, fmt, version, run and build: they start the
+//! binary in a directory of sources and compare standard output, standard
+//! error and the exit status.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// A directory with sources, removed at the end.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(name: &str) -> Temp {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("commands-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (path, text) in SOURCES {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            fs::write(path, text).expect("write a source");
+        }
+        Temp(dir)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The sources of every test.
+const SOURCES: [(&str, &str); 5] = [
+    ("good.rcl", "message \"hi\"\n"),
+    ("quote.rcl", "exec \"echo 'a b\"\n"),
+    ("syntax.rcl", "message \"x\n"),
+    ("dir/ugly.rcl", "message   \"hi\"\n"),
+    ("dir/sub/good.rcl", "message \"hi\"\n"),
+];
+
+/// The output of `runcil` with `args` and `stdin` in `dir`: the status,
+/// standard output and standard error.
+fn runcil(dir: &Path, args: &[&str], stdin: &str) -> (i32, String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_runcil"))
+        .args(args)
+        .current_dir(dir)
+        .env_remove("RUNCIL_TOOLCHAIN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start runcil");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write stdin");
+    let out = child.wait_with_output().expect("wait for runcil");
+    (
+        out.status.code().expect("an exit status"),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+const QUOTE: &str = "quote.rcl:1:12: error RCL2501: the quote is not closed
+1 | exec \"echo 'a b\"
+  |            ^
+";
+
+const SYNTAX: &str = "syntax.rcl:1:9: error RCL1004: the string is not closed on its line
+1 | message \"x
+  |         ^
+";
+
+const DIFF: &str = "--- dir/ugly.rcl (as it is)
++++ dir/ugly.rcl (canonical)
+@@ -1 +1 @@
+-message   \"hi\"
++message \"hi\"
+";
+
+#[test]
+fn commands_give_their_output_and_status() {
+    let temp = Temp::new("table");
+    let version = format!(
+        "runcil {}\nlanguage 1\nspecification {}\n",
+        env!("CARGO_PKG_VERSION"),
+        rcl_llvm::SPEC_COMMIT
+    );
+    let stdin_syntax = SYNTAX.replace("syntax.rcl", "<stdin>");
+    // Each row: the arguments, standard input, the status, standard output,
+    // and standard error. A standard error that ends with "..." is compared
+    // up to there, because the usage text follows.
+    let rows: Vec<(&[&str], &str, i32, &str, &str)> = vec![
+        (&["check", "good.rcl"], "", 0, "", ""),
+        (&["check", "quote.rcl"], "", 3, "", QUOTE),
+        (&["check", "syntax.rcl"], "", 3, "", SYNTAX),
+        (&["check", "good.rcl", "quote.rcl"], "", 3, "", QUOTE),
+        (&["check", "dir"], "", 0, "", ""),
+        (
+            &["check", "missing.rcl"],
+            "",
+            2,
+            "",
+            "runcil: missing.rcl: No such file or directory (os error 2)\n",
+        ),
+        (&["check"], "", 2, "", "runcil: check needs a path\n..."),
+        (
+            &["check", "--fast", "good.rcl"],
+            "",
+            2,
+            "",
+            "runcil: unknown option \"--fast\" of check\n...",
+        ),
+        (
+            &["fmt", "--check", "good.rcl", "dir"],
+            "",
+            1,
+            "dir/ugly.rcl\n",
+            "",
+        ),
+        (&["fmt", "--check", "good.rcl"], "", 0, "", ""),
+        (
+            &["fmt", "--check", "syntax.rcl", "dir"],
+            "",
+            3,
+            "dir/ugly.rcl\n",
+            SYNTAX,
+        ),
+        (&["fmt", "--diff", "dir"], "", 0, DIFF, ""),
+        (&["fmt", "-"], "message   \"x\"\n", 0, "message \"x\"\n", ""),
+        (&["fmt", "-"], "message \"x\n", 3, "", &stdin_syntax),
+        (
+            &["fmt", "-", "good.rcl"],
+            "",
+            2,
+            "",
+            "runcil: fmt -: - must be the only argument\n...",
+        ),
+        (&["version"], "", 0, &version, ""),
+        (&["--version"], "", 0, &version, ""),
+        (
+            &["run", "good.rcl"],
+            "",
+            2,
+            "",
+            "runcil: runcil run is not implemented yet\n",
+        ),
+        (
+            &["build", "good.rcl"],
+            "",
+            2,
+            "",
+            "runcil: runcil build is not implemented yet\n",
+        ),
+        (
+            &["build", "--lang", "native", "good.rcl"],
+            "",
+            2,
+            "",
+            "runcil: runcil build is not implemented yet\n",
+        ),
+        (
+            &["build", "--lang", "c", "good.rcl"],
+            "",
+            2,
+            "",
+            "runcil: --lang c: the option is reserved for other target languages; native is its only value\n...",
+        ),
+        (
+            &["build", "--lang=wasm", "good.rcl"],
+            "",
+            2,
+            "",
+            "runcil: --lang wasm: the option is reserved for other target languages; native is its only value\n...",
+        ),
+        (&[], "", 2, "", "runcil: no command\n..."),
+        (
+            &["bogus"],
+            "",
+            2,
+            "",
+            "runcil: unknown command \"bogus\"\n...",
+        ),
+    ];
+    for (args, stdin, status, stdout, stderr) in rows {
+        let (got_status, got_stdout, got_stderr) = runcil(&temp.0, args, stdin);
+        assert_eq!(got_status, status, "{args:?}: {got_stderr}");
+        assert_eq!(got_stdout, stdout, "{args:?}");
+        match stderr.strip_suffix("...") {
+            Some(start) => assert!(got_stderr.starts_with(start), "{args:?}: {got_stderr}"),
+            None => assert_eq!(got_stderr, stderr, "{args:?}"),
+        }
+    }
+    // Nothing above changed a file.
+    for (path, text) in SOURCES {
+        assert_eq!(fs::read_to_string(temp.0.join(path)).expect("read"), text);
+    }
+}
+
+#[test]
+fn help_goes_to_standard_output() {
+    let temp = Temp::new("help");
+    for args in [
+        &["--help"][..],
+        &["help"],
+        &["check", "--help"],
+        &["fmt", "-h"],
+        &["toolchain", "--help"],
+    ] {
+        let (status, stdout, stderr) = runcil(&temp.0, args, "");
+        assert_eq!(status, 0, "{args:?}");
+        assert!(stdout.starts_with("usage: runcil"), "{args:?}: {stdout}");
+        assert_eq!(stderr, "", "{args:?}");
+    }
+}
+
+#[test]
+fn fmt_rewrites_files_that_are_not_canonical() {
+    let temp = Temp::new("write");
+    let (status, stdout, stderr) = runcil(&temp.0, &["fmt", "dir", "syntax.rcl"], "");
+    assert_eq!(status, 3);
+    assert_eq!(stdout, "dir/ugly.rcl\n");
+    assert_eq!(stderr, SYNTAX);
+    let read = |p: &str| fs::read_to_string(temp.0.join(p)).expect("read");
+    assert_eq!(read("dir/ugly.rcl"), "message \"hi\"\n");
+    assert_eq!(read("syntax.rcl"), "message \"x\n");
+
+    let (status, stdout, _) = runcil(&temp.0, &["fmt", "dir"], "");
+    assert_eq!((status, stdout.as_str()), (0, ""));
+}

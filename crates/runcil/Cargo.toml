@@ -12,4 +12,11 @@ workspace = true
 
 [dependencies]
 rcl-cache.workspace = true
+rcl-check.workspace = true
+rcl-contract.workspace = true
+rcl-diag.workspace = true
+rcl-fmt.workspace = true
+rcl-llvm.workspace = true
+rcl-syntax.workspace = true
 rcl-toolchain.workspace = true
+similar = { version = "3.3.0", default-features = false, features = ["text"] }

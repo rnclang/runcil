@@ -1,14 +1,27 @@
 //! The command `runcil`: checks, formats, lints, runs and builds Runcil
 //! scenarios.
+//!
+//! The commands and the exit statuses follow `spec/tool.md` of
+//! rnclang/rnclang. `run` and `build` exist and are not implemented yet.
 
-use std::path::PathBuf;
+mod source;
+mod toolchain;
+
 use std::process::ExitCode;
-
-use rcl_toolchain::{Entry, Kind, Part, Target, Toolchain};
 
 const USAGE: &str = "usage: runcil <command> [arguments]
 
 Commands:
+  check path...         Check scenarios: each file, or every .rcl file below a
+                        directory
+  fmt path...           Rewrite files in their canonical text
+  fmt --check path...   Print the files that are not in their canonical text
+  fmt --diff path...    Print how each file differs from its canonical text
+  fmt -                 Format standard input to standard output
+  run scenario.rcl [arguments]
+                        Build a scenario for this machine and run it
+  build scenario.rcl    Build a scenario into a program
+  version               Print the versions of runcil and of the language
   toolchain list        Show the packs and kits that are present, and the
                         archives of toolchain.lock that are missing
   toolchain fetch [--target os/arch | --all] [--offline]
@@ -21,48 +34,139 @@ Commands:
                         digests in its pack.json or kit.json
   help                  Print this text
 
+`runcil <command> --help` prints the help of a command.
+
 Variables: RUNCIL_CACHE names the cache directory. RUNCIL_TOOLCHAIN names
 directories with unpacked packs and kits, separated by ':', which are used
 first and are not verified. RUNCIL_OFFLINE=1 forbids downloads.
 ";
 
-/// The exit status of a command that failed.
-const FAILURE: u8 = 1;
-/// The exit status of a command line that is not valid.
-const USAGE_ERROR: u8 = 2;
+/// The exit statuses of `spec/tool.md`, section "Exit status".
+pub mod status {
+    /// The command did its work.
+    pub const OK: u8 = 0;
+    /// The command failed, or `fmt --check` found a file that would change.
+    pub const FAILED: u8 = 1;
+    /// The command line is not valid, or a file cannot be read.
+    pub const USAGE: u8 = 2;
+    /// A scenario has errors of syntax or of the check.
+    pub const INVALID: u8 = 3;
+}
+
+/// The help of each command.
+const HELP: [(&str, &str); 6] = [
+    (
+        "check",
+        "usage: runcil check path...
+
+Checks each file as the entry file of a scenario, with the profile of this
+machine. A directory means every .rcl file below it. Diagnostics go to
+standard error. The status is 0 without an error and 3 with one.
+",
+    ),
+    (
+        "fmt",
+        "usage: runcil fmt path...
+       runcil fmt --check path...
+       runcil fmt --diff path...
+       runcil fmt -
+
+fmt rewrites every file that is not in its canonical text and prints its
+path. --check changes nothing, prints the path of every file that would
+change, and ends with 1 if there is one. --diff changes nothing and prints
+the differences. - reads one source from standard input and writes its
+canonical text to standard output. A file with a syntax error is not
+changed, and the status is 3.
+",
+    ),
+    (
+        "run",
+        "usage: runcil run [options] scenario.rcl [arguments of the scenario]
+
+Not implemented yet.
+",
+    ),
+    (
+        "build",
+        "usage: runcil build [--lang native] scenario.rcl
+
+Not implemented yet. --lang is reserved for other target languages; native
+is its only value.
+",
+    ),
+    (
+        "version",
+        "usage: runcil version
+
+Prints the version of runcil, the language version, and the commit of the
+specification that runcil was built with.
+",
+    ),
+    (
+        "toolchain",
+        "usage: runcil toolchain list
+       runcil toolchain fetch [--target os/arch | --all] [--offline]
+       runcil toolchain install <file>...
+       runcil toolchain verify
+",
+    ),
+];
+
+/// The language version that this `runcil` implements (`spec/tool.md`
+/// belongs to language.md, language version 1).
+const LANGUAGE: u32 = 1;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        [] | ["help" | "--help" | "-h"] => {
+        [] => Err(Failure::Usage("no command".to_owned())),
+        ["help" | "--help" | "-h"] => {
             print!("{USAGE}");
-            return ExitCode::SUCCESS;
+            Ok(status::OK)
         }
-        ["toolchain", rest @ ..] => toolchain(rest),
-        _ => Err(Failure::Usage(format!(
-            "unknown command {:?}",
-            args.join(" ")
-        ))),
+        ["--version"] => version(&[]),
+        [command, rest @ ..] => match HELP.iter().find(|(name, _)| name == command) {
+            Some((_, help)) if rest.first().is_some_and(|a| matches!(*a, "--help" | "-h")) => {
+                print!("{help}");
+                Ok(status::OK)
+            }
+            Some(_) => match *command {
+                "check" => source::check(rest),
+                "fmt" => source::fmt(rest),
+                "run" => not_yet("run"),
+                "build" => build(rest),
+                "version" => version(rest),
+                _ => toolchain::toolchain(rest).map(|()| status::OK),
+            },
+            None => Err(Failure::Usage(format!("unknown command {command:?}"))),
+        },
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
+    let code = match result {
+        Ok(code) => code,
         Err(Failure::Usage(msg)) => {
             eprintln!("runcil: {msg}\n\n{USAGE}");
-            ExitCode::from(USAGE_ERROR)
+            status::USAGE
+        }
+        Err(Failure::Input(msg)) => {
+            eprintln!("runcil: {msg}");
+            status::USAGE
         }
         Err(Failure::Error(msg)) => {
             eprintln!("runcil: {msg}");
-            ExitCode::from(FAILURE)
+            status::FAILED
         }
-        Err(Failure::Reported) => ExitCode::from(FAILURE),
-    }
+        Err(Failure::Reported) => status::FAILED,
+    };
+    ExitCode::from(code)
 }
 
 /// Why a command failed.
-enum Failure {
+pub enum Failure {
     /// The command line is not valid.
     Usage(String),
+    /// A path of the command line does not exist or cannot be read.
+    Input(String),
     /// The command failed with a message.
     Error(String),
     /// The command failed and has printed why.
@@ -75,171 +179,53 @@ impl From<rcl_toolchain::Error> for Failure {
     }
 }
 
-/// `runcil toolchain …`.
-fn toolchain(args: &[&str]) -> Result<(), Failure> {
-    let (command, rest) = args
-        .split_first()
-        .ok_or_else(|| Failure::Usage("toolchain needs a command".to_owned()))?;
-    let mut offline = false;
-    let mut target = None;
-    let mut all = false;
-    let mut files = Vec::new();
-    let mut rest = rest.iter();
+/// `runcil version`.
+fn version(args: &[&str]) -> Result<u8, Failure> {
+    if let Some(arg) = args.first() {
+        return Err(Failure::Usage(format!(
+            "unknown argument {arg:?} of version"
+        )));
+    }
+    println!("runcil {}", env!("CARGO_PKG_VERSION"));
+    println!("language {LANGUAGE}");
+    println!("specification {}", rcl_llvm::SPEC_COMMIT);
+    if let Ok(lock) = rcl_toolchain::Lock::parse(rcl_toolchain::LOCK) {
+        if let Some(runtime) = lock.runtime {
+            println!("runtime {runtime}");
+        }
+        if let Some(rust) = lock.rust {
+            println!("rust {rust}");
+        }
+    }
+    Ok(status::OK)
+}
+
+/// `runcil build`: the option `--lang`, and nothing else yet.
+fn build(args: &[&str]) -> Result<u8, Failure> {
+    let mut rest = args.iter();
     while let Some(arg) = rest.next() {
-        match (*command, *arg) {
-            ("fetch", "--offline") => offline = true,
-            ("fetch", "--all") => all = true,
-            ("fetch", "--target") => {
-                let name = rest
+        let lang = match *arg {
+            "--lang" => Some(
+                *rest
                     .next()
-                    .ok_or_else(|| Failure::Usage("--target needs os/arch".to_owned()))?;
-                target = Some(Target::parse(name).map_err(|e| Failure::Usage(e.0))?);
-            }
-            ("install", file) if !file.starts_with('-') => files.push(PathBuf::from(file)),
-            _ => {
-                return Err(Failure::Usage(format!(
-                    "unknown argument {arg:?} of toolchain {command}"
-                )));
-            }
+                    .ok_or_else(|| Failure::Usage("--lang needs a value".to_owned()))?,
+            ),
+            a => a.strip_prefix("--lang="),
+        };
+        if let Some(lang) = lang
+            && lang != "native"
+        {
+            return Err(Failure::Usage(format!(
+                "--lang {lang}: the option is reserved for other target languages; \
+                 native is its only value"
+            )));
         }
     }
-    if all && target.is_some() {
-        return Err(Failure::Usage(
-            "toolchain fetch takes --target or --all, not both".to_owned(),
-        ));
-    }
-    let cache = rcl_cache::dir().map_err(Failure::Error)?;
-    let toolchain = Toolchain::from_env(&cache, offline)?;
-    match *command {
-        "list" => {
-            let entries = toolchain.list()?;
-            if entries.is_empty() {
-                eprintln!("runcil: no pack and no kit: toolchain.lock of this runcil names none");
-            }
-            let rows: Vec<[String; 4]> = entries.iter().map(row).collect();
-            print_rows(&rows);
-            warn(entries.iter().filter_map(|e| match e {
-                Entry::Present(p) => Some(p),
-                Entry::Missing(..) => None,
-            }));
-            Ok(())
-        }
-        "fetch" => {
-            let targets: Vec<Target> = if all {
-                Target::all().collect()
-            } else {
-                vec![target.map_or_else(Target::host, Ok)?]
-            };
-            let parts = toolchain.fetch(&targets)?;
-            let rows: Vec<[String; 4]> = parts.iter().map(part_row).collect();
-            print_rows(&rows);
-            Ok(())
-        }
-        "install" => {
-            if files.is_empty() {
-                return Err(Failure::Usage(
-                    "toolchain install needs one archive or more".to_owned(),
-                ));
-            }
-            let mut failed = false;
-            for file in &files {
-                match toolchain.install(file) {
-                    Ok(part) => print_rows(&[part_row(&part)]),
-                    Err(e) => {
-                        eprintln!("runcil: {e}");
-                        failed = true;
-                    }
-                }
-            }
-            if failed {
-                Err(Failure::Reported)
-            } else {
-                Ok(())
-            }
-        }
-        "verify" => {
-            let parts = toolchain.present()?;
-            if parts.is_empty() {
-                eprintln!("runcil: no part is present");
-            }
-            let mut failed = false;
-            for part in &parts {
-                let problems = part.verify();
-                let state = if problems.is_empty() { "ok" } else { "failed" };
-                println!(
-                    "{state} {} {} {}",
-                    part.kind,
-                    part.label(),
-                    part.dir.display()
-                );
-                for p in &problems {
-                    println!("  {p}");
-                }
-                failed |= !problems.is_empty();
-            }
-            if failed {
-                Err(Failure::Reported)
-            } else {
-                Ok(())
-            }
-        }
-        other => Err(Failure::Usage(format!("unknown command toolchain {other}"))),
-    }
+    not_yet("build")
 }
 
-/// A line of `toolchain list`: the kind, the target or host, the source and
-/// the place.
-fn row(entry: &Entry) -> [String; 4] {
-    match entry {
-        Entry::Present(part) => part_row(part),
-        Entry::Missing(archive, url) => {
-            let label = Target::all()
-                .find_map(|t| match archive.kind {
-                    Kind::Pack if t.pack_archive() == archive.name => Some(t.name()),
-                    Kind::Kit if t.kit_archive() == archive.name => Some(t.kit_host()),
-                    _ => None,
-                })
-                .map_or_else(|| archive.name.clone(), str::to_owned);
-            [
-                archive.kind.to_string(),
-                label,
-                "missing".to_owned(),
-                url.clone(),
-            ]
-        }
-    }
-}
-
-fn part_row(part: &Part) -> [String; 4] {
-    [
-        part.kind.to_string(),
-        part.label(),
-        part.source.as_str().to_owned(),
-        part.dir.display().to_string(),
-    ]
-}
-
-/// Prints rows with their columns aligned.
-fn print_rows(rows: &[[String; 4]]) {
-    let mut widths = [0; 3];
-    for row in rows {
-        for (w, cell) in widths.iter_mut().zip(row) {
-            *w = (*w).max(cell.chars().count());
-        }
-    }
-    for [a, b, c, d] in rows {
-        println!(
-            "{a:<wa$}  {b:<wb$}  {c:<wc$}  {d}",
-            wa = widths[0],
-            wb = widths[1],
-            wc = widths[2]
-        );
-    }
-}
-
-/// Prints the warning of every part that is not verified.
-fn warn<'a>(parts: impl Iterator<Item = &'a Part>) {
-    for warning in parts.filter_map(Part::warning) {
-        eprintln!("runcil: {warning}");
-    }
+/// A command that exists and is not implemented.
+fn not_yet(command: &str) -> Result<u8, Failure> {
+    eprintln!("runcil: runcil {command} is not implemented yet");
+    Ok(status::USAGE)
 }
