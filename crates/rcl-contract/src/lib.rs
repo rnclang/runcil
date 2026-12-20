@@ -91,6 +91,35 @@ pub struct SessionType {
     pub implements: Vec<String>,
 }
 
+/// How a successful operation reports a change before policies apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// The operation cannot change the target.
+    Never,
+    /// The operation cannot tell whether it changed the target.
+    Unknown,
+    /// The operation determines the value for each call.
+    Computed,
+}
+
+/// How to read an argument written as a string literal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Literal {
+    /// Split the literal into words for a command line.
+    Command,
+    /// Keep a script for the selected shell.
+    Script,
+}
+
+/// A limit from a contract, in the unit of its argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Limit {
+    /// An integer bound.
+    Int(i64),
+    /// The text of a duration in the value notation.
+    Duration(String),
+}
+
 /// An operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Operation {
@@ -100,6 +129,12 @@ pub struct Operation {
     pub name: String,
     /// The interface that it belongs to, if any.
     pub interface: Option<String>,
+    /// The underlying operation for a specialized form such as `probe`.
+    pub form_of: Option<String>,
+    /// How the operation reports changes.
+    pub changed: Change,
+    /// An explicit default duration or `none`. Absent for the standard deadline.
+    pub timeout: Option<String>,
     /// The argument that a primary argument binds.
     pub primary: Option<String>,
     /// The arguments in the order of the file.
@@ -127,16 +162,18 @@ pub struct Argument {
     pub required: bool,
     /// The strings that a `string` argument can have; empty for any.
     pub one_of: Vec<String>,
-    /// The smallest value of an `int` argument.
-    pub minimum: Option<i64>,
-    /// The largest value of an `int` argument.
-    pub maximum: Option<i64>,
+    /// The smallest value of an integer or duration argument.
+    pub minimum: Option<Limit>,
+    /// The largest value of an integer or duration argument.
+    pub maximum: Option<Limit>,
     /// The smallest length of a list argument.
     pub min_items: Option<u64>,
     /// Whether a single element can stand for a list in this argument.
     pub single: bool,
-    /// Whether a string literal in its place is a command line.
-    pub command: bool,
+    /// How to interpret a string literal, if it has a special meaning.
+    pub literal: Option<Literal>,
+    /// Whether a string supplies its UTF-8 bytes to a bytes argument.
+    pub utf8: bool,
 }
 
 /// What a target provides.
@@ -350,14 +387,80 @@ pub fn profile(name: &str) -> Option<Profile> {
     profiles().into_iter().find(|p| p.name == name)
 }
 
+/// Validate the spelling of a duration in the contract schema. Evaluation
+/// of the value and range belongs to the language checker.
+fn duration(text: &str, positive: bool) -> bool {
+    let mut rest = text;
+    if text.is_empty() || positive && !text.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+        return false;
+    }
+    while !rest.is_empty() {
+        let digits = |c: char| c.is_ascii_digit();
+        let tail = rest.trim_start_matches(digits);
+        if rest.len() == tail.len() {
+            return false;
+        }
+        rest = tail;
+        if let Some(fraction) = rest.strip_prefix('.') {
+            rest = fraction.trim_start_matches(digits);
+            if rest.len() == fraction.len() {
+                return false;
+            }
+        }
+        let Some(tail) = ["ns", "us", "ms", "s", "m", "h"]
+            .iter()
+            .find_map(|unit| rest.strip_prefix(unit))
+        else {
+            return false;
+        };
+        rest = tail;
+    }
+    true
+}
+
 fn operation(
     contract: &str,
     interface: Option<&String>,
     name: &str,
     decl: &Node,
 ) -> Result<Operation, Error> {
-    let allowed = ["receiver", "primary", "arguments", "result", "capabilities"];
+    let allowed = [
+        "receiver",
+        "primary",
+        "arguments",
+        "result",
+        "capabilities",
+        "formOf",
+        "changed",
+        "timeout",
+    ];
     keys(decl, name, &allowed)?;
+    let changed = match text_of(decl, "changed")? {
+        "false" => Change::Never,
+        "null" => Change::Unknown,
+        "computed" => Change::Computed,
+        _ => {
+            return Err(Error(format!(
+                "{name}.changed must be false, null or computed"
+            )));
+        }
+    };
+    let form_of = decl
+        .get("formOf")
+        .map(|_| text_of(decl, "formOf"))
+        .transpose()?;
+    if form_of.is_some_and(|op| op != "exec") {
+        return Err(Error(format!("{name}.formOf must be exec")));
+    }
+    let timeout = decl
+        .get("timeout")
+        .map(|_| text_of(decl, "timeout"))
+        .transpose()?;
+    if timeout.is_some_and(|value| value != "none" && !duration(value, true)) {
+        return Err(Error(format!(
+            "{name}.timeout must be none or a positive duration"
+        )));
+    }
     let mut args = Vec::new();
     for (arg, decl) in map(decl, "arguments")? {
         let allowed = [
@@ -371,6 +474,7 @@ fn operation(
             "single",
             "sensitive",
             "literal",
+            "utf8",
         ];
         keys(decl, arg, &allowed)?;
         let at = |key: &str| format!("{name}.{arg}.{key}");
@@ -383,14 +487,41 @@ fn operation(
                 })
                 .transpose()
         };
-        let literal = decl
+        let ty = text_of(decl, "type")?;
+        let limit = |key: &str| -> Result<Option<Limit>, Error> {
+            if ty != "duration" {
+                return Ok(int(key)?.map(Limit::Int));
+            }
+            let Some(node) = decl.get(key) else {
+                return Ok(None);
+            };
+            keys(node, &at(key), &["$duration"])?;
+            let value = text_of(node, "$duration")?;
+            if !duration(value, false) {
+                return Err(Error(format!("{} is not a duration", at(key))));
+            }
+            Ok(Some(Limit::Duration(value.to_owned())))
+        };
+        let literal = match decl
             .get("literal")
             .map(|_| text_of(decl, "literal"))
-            .transpose()?;
-        if literal.is_some_and(|l| l != "command") {
-            return Err(Error(format!("{} is not \"command\"", at("literal"))));
+            .transpose()?
+        {
+            Some("command") if ty == "list[string]" => Some(Literal::Command),
+            Some("script") if ty == "string" => Some(Literal::Script),
+            Some(_) => return Err(Error(format!("{} is invalid for {ty}", at("literal")))),
+            None => None,
+        };
+        let utf8 = flag(decl, "utf8")?;
+        if decl.get("utf8").is_some() && (!utf8 || ty != "bytes") {
+            return Err(Error(format!(
+                "{} must be true on a bytes argument",
+                at("utf8")
+            )));
         }
-        let ty = text_of(decl, "type")?;
+        if decl.get("required").is_some() && decl.get("default").is_some() {
+            return Err(Error(format!("{name}.{arg} has both required and default")));
+        }
         let single = flag(decl, "single")?;
         if single && !(ty.starts_with("list[") && ty.ends_with(']')) {
             return Err(Error(format!("{} needs a list argument", at("single"))));
@@ -401,12 +532,13 @@ fn operation(
             single,
             required: flag(decl, "required")?,
             one_of: names(decl.get("enum"))?,
-            minimum: int("minimum")?,
-            maximum: int("maximum")?,
+            minimum: limit("minimum")?,
+            maximum: limit("maximum")?,
             min_items: int("minItems")?
                 .map(|n| u64::try_from(n).map_err(|_| Error(at("minItems"))))
                 .transpose()?,
-            command: literal.is_some(),
+            literal,
+            utf8,
         });
     }
     let mut result = Vec::new();
@@ -428,6 +560,9 @@ fn operation(
         contract: contract.to_owned(),
         name: name.to_owned(),
         interface: interface.cloned(),
+        form_of: form_of.map(str::to_owned),
+        changed,
+        timeout: timeout.map(str::to_owned),
         primary: primary.map(str::to_owned),
         args,
         result,

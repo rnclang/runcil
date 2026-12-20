@@ -1,6 +1,6 @@
 //! Tests of the contracts and profiles of the specification.
 
-use rcl_contract::{Contract, Profile};
+use rcl_contract::{Change, Contract, Limit, Literal, Profile};
 
 #[test]
 fn the_contracts_of_the_specification_load() {
@@ -14,8 +14,21 @@ fn the_contracts_of_the_specification_load() {
     assert_eq!(exec.primary.as_deref(), Some("cmd"));
     let cmd = exec.arg("cmd").expect("cmd");
     assert_eq!(
-        (cmd.ty.as_str(), cmd.required, cmd.min_items, cmd.command),
-        ("list[string]", true, Some(1), true)
+        (cmd.ty.as_str(), cmd.required, cmd.min_items, cmd.literal),
+        ("list[string]", true, Some(1), Some(Literal::Command))
+    );
+    assert_eq!(exec.changed, Change::Unknown);
+    assert!(exec.arg("stdin").unwrap().utf8);
+    let probe = core.operation("probe").unwrap();
+    assert_eq!(probe.form_of.as_deref(), Some("exec"));
+    assert_eq!(probe.changed, Change::Never);
+    let sh = core.operation("sh").unwrap();
+    assert_eq!(sh.arg("script").unwrap().literal, Some(Literal::Script));
+    let sleep = core.operation("sleep").unwrap();
+    assert_eq!(sleep.timeout.as_deref(), Some("none"));
+    assert_eq!(
+        sleep.arg("duration").unwrap().minimum,
+        Some(Limit::Duration("0s".into()))
     );
     let fields: Vec<&str> = exec.result.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(fields, ["stdout", "stderr", "exitCode", "text"]);
@@ -51,7 +64,7 @@ fn the_profiles_of_the_specification_load() {
 
 #[test]
 fn an_embedded_contract_preserves_single_on_a_list_argument() {
-    let source = "contract: 1\nname: test\ncommands:\n  install:\n    arguments:\n      names:\n        type: list[string]\n        single: true\n";
+    let source = "contract: 1\nname: test\ncommands:\n  install:\n    changed: computed\n    arguments:\n      names:\n        type: list[string]\n        single: true\n";
     let node = rcl_contract::yaml::parse(source).unwrap();
     let contract = Contract::from_node(&node).unwrap();
     assert!(
@@ -73,11 +86,11 @@ fn broken_files_are_refused() {
         ("contract: 2\nname: x\n", "format 1"),
         ("contract: 1\nname: x\nextra: 1\n", "unknown key \"extra\""),
         (
-            "contract: 1\nname: x\ncommands:\n  a:\n    primary: b\n",
+            "contract: 1\nname: x\ncommands:\n  a:\n    changed: false\n    primary: b\n",
             "primary argument \"b\"",
         ),
         (
-            "contract: 1\nname: x\ncommands:\n  a:\n    arguments:\n      b:\n        type: int\n        minimum: low\n",
+            "contract: 1\nname: x\ncommands:\n  a:\n    changed: false\n    arguments:\n      b:\n        type: int\n        minimum: low\n",
             "a.b.minimum is not an integer",
         ),
         (
@@ -92,4 +105,30 @@ fn broken_files_are_refused() {
     let err = Profile::parse("profile: 1\nname: x\ncontracts:\n  core:\n    ops: []\n")
         .expect_err("an unknown key");
     assert!(err.0.contains("unknown key \"ops\""), "{err}");
+}
+
+#[test]
+fn process_metadata_is_checked_at_load_time() {
+    let contract = |fields: &str| format!("contract: 1\nname: x\ncommands:\n  a: {{{fields}}}\n");
+    let good =
+        contract("changed: computed, timeout: 1m0.5s, arguments: {a: {type: bytes, utf8: true}}");
+    let parsed = Contract::parse(&good).unwrap();
+    let op = parsed.operation("a").unwrap();
+    assert_eq!(op.changed, Change::Computed);
+    assert_eq!(op.timeout.as_deref(), Some("1m0.5s"));
+    for fields in [
+        "timeout: 1m",
+        "changed: true",
+        "changed: false, formOf: other",
+        "changed: false, timeout: 0.0ms",
+        "changed: false, timeout: 1.2",
+        "changed: false, arguments: {x: {type: bytes, utf8: false}}",
+        "changed: false, arguments: {x: {type: string, utf8: true}}",
+        "changed: false, arguments: {x: {type: string, literal: command}}",
+        "changed: false, arguments: {x: {type: int, literal: script}}",
+        "changed: false, arguments: {x: {type: int, required: true, default: 1}}",
+        "changed: false, arguments: {x: {type: duration, minimum: {$duration: 3q}}}",
+    ] {
+        assert!(Contract::parse(&contract(fields)).is_err(), "{fields}");
+    }
 }

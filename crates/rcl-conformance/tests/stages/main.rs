@@ -1,4 +1,4 @@
-//! The syntax, check and tool stages of the pinned specification.
+//! The syntax, check, tool and test stages of the pinned specification.
 //! Each stage owns its part of the list of expected failures.
 
 mod tool;
@@ -32,7 +32,7 @@ impl Results {
                 .expect("a path and name separated by a tab");
             let (part, path) = file.split_once('/').expect("a stage and file");
             assert!(
-                matches!(part, "syntax" | "check" | "tool"),
+                matches!(part, "syntax" | "check" | "tool" | "test"),
                 "unknown stage in {line:?}"
             );
             assert!(
@@ -184,9 +184,17 @@ fn check_cases_of_the_specification() {
 
 #[test]
 fn tool_cases_of_the_specification() {
-    let cli = tool::Runner::new();
+    let cli = tool::Runner::new("tool");
     stage("tool", rcl_conformance::tool_cases, |case| {
         (&case.name, cli.check(case))
+    });
+}
+
+#[test]
+fn test_projects_of_the_specification() {
+    let cli = tool::Runner::new("test");
+    stage("test", rcl_conformance::test_cases, |case| {
+        (&case.name, cli.project(case))
     });
 }
 

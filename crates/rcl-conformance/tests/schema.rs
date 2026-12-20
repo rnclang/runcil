@@ -140,3 +140,52 @@ fn an_expanded_alias_has_the_same_depth_limit_as_inline_data() {
         assert!(yaml::parse(&doc).unwrap_err().contains("nested too deeply"));
     }
 }
+
+#[test]
+fn the_test_stage_requires_project_paths_and_consistent_results() {
+    let path =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("test-{}.yaml", std::process::id()));
+    for (fields, want) in [
+        (
+            "files: {../x: text}, paths: [], status: 0, failed: []",
+            "invalid project path",
+        ),
+        (
+            "files: {x: code, x/y: data}, paths: [], status: 0, failed: []",
+            "both a file",
+        ),
+        (
+            "files: {}, paths: [a/../../x], status: 0, failed: []",
+            "invalid project path",
+        ),
+        (
+            "files: {}, paths: [/x], status: 0, failed: []",
+            "invalid project path",
+        ),
+        (
+            "files: {}, paths: [], status: 1, failed: []",
+            "nonempty failed",
+        ),
+        ("files: {}, paths: [], status: 3, failed: []", "diagnostic"),
+        ("files: {}, paths: [], status: 4, failed: []", "status"),
+        (
+            "files: {}, paths: [], status: 1, failed: [{file: x, at: '2:1', name: x}]",
+            "unknown project file",
+        ),
+        (
+            "files: {x: text}, paths: [], status: 1, failed: [{file: x, at: '0:1', name: x}]",
+            "positive",
+        ),
+        (
+            "files: {}, paths: [], status: 0, failed: [], extra: true",
+            "unknown key",
+        ),
+    ] {
+        check(
+            &path,
+            rcl_conformance::test_cases,
+            &[(&format!("cases: [{{name: x, {fields}}}]"), want)],
+        );
+    }
+    fs::remove_file(path).unwrap();
+}

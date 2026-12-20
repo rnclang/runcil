@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use rcl_contract::{Argument, Contract, Operation as Contracted};
+use rcl_contract::{Argument, Contract, Limit, Literal, Operation as Contracted};
 use rcl_diag::{Code, Span};
 use rcl_plan::{Arg, Expr, ExprKind, Field, MapEntry, Operation, RecordType, Type, VarId};
 use rcl_syntax::ast::{self, ArgValue, Key, Property};
@@ -227,7 +227,9 @@ impl<'a> Checker<'a> {
         let start = value.span();
         let value = match value {
             ArgValue::Fields(fields) => self.map(fields, &ty, place)?,
-            ArgValue::Expr(ast::Expr::Str(s)) if arg.command => self.command(s, place)?,
+            ArgValue::Expr(ast::Expr::Str(s)) if arg.literal == Some(Literal::Command) => {
+                self.command(s, place)?
+            }
             ArgValue::Expr(expr) => self.value(expr, place, Some(&ty))?,
         };
         if let Some(constant) = self.constant(&value) {
@@ -339,7 +341,8 @@ impl<'a> Checker<'a> {
         let outside = match value {
             Value::Str(s) => !arg.one_of.is_empty() && !arg.one_of.contains(s),
             Value::Int(n) => {
-                arg.minimum.is_some_and(|m| *n < m) || arg.maximum.is_some_and(|m| *n > m)
+                matches!(&arg.minimum, Some(Limit::Int(m)) if n < m)
+                    || matches!(&arg.maximum, Some(Limit::Int(m)) if n > m)
             }
             Value::List(items) => arg
                 .min_items
