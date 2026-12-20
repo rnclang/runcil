@@ -16,6 +16,8 @@ rcl-check = { path = "crates/rcl-check" }
 rcl-conformance = { path = "crates/rcl-conformance" }
 rcl-contract = { path = "crates/rcl-contract" }
 rcl-diag = { path = "crates/rcl-diag" }
+rcl-fmt = { path = "crates/rcl-fmt" }
+rcl-llvm = { path = "crates/rcl-llvm" }
 rcl-plan = { path = "crates/rcl-plan" }
 rcl-syntax = { path = "crates/rcl-syntax" }
 rcl-toolchain = { path = "crates/rcl-toolchain" }
