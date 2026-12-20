@@ -63,8 +63,9 @@ fn tree_of_a_scenario() {
     assert_eq!(parsed.diagnostics, []);
     let file = &parsed.file;
 
-    let [param] = &file.params[..] else {
-        panic!("{:?}", file.params)
+    let params: Vec<_> = file.params().collect();
+    let [param] = params.as_slice() else {
+        panic!("{params:?}")
     };
     assert_eq!(param.name.name, "host");
     assert_eq!(param.ty.name, "string");
@@ -312,11 +313,12 @@ fn parameter_groups_and_type_arguments_keep_their_source() {
     let source = "params:\n    primary servers: lib.Host[map[string?], int,]?\n    primary: string\noutput: lib.Result[string] = servers\n";
     let p = parse("main.rcl", source.as_bytes());
     assert_eq!(errors(&p), []);
-    let first = &p.file.params[0];
+    let params: Vec<_> = p.file.params().collect();
+    let first = params[0];
     assert_eq!(text(&p, first.primary.unwrap()), "primary");
     assert_eq!(text(&p, first.group.unwrap()), "params:");
-    assert_eq!(first.group, p.file.params[1].group);
-    assert!(p.file.params[1].primary.is_none());
+    assert_eq!(first.group, params[1].group);
+    assert!(params[1].primary.is_none());
     assert_eq!(first.ty.to_string(), "lib.Host[map[string?], int]?");
     assert_eq!(text(&p, first.ty.name_span), "lib.Host");
     assert_eq!(text(&p, first.ty.args[0].span), "map[string?]");
@@ -362,7 +364,7 @@ fn nested_types_stop_at_the_limit_and_the_parser_recovers() {
         errors(&p),
         [("RCL1102".into(), 1, (10 + 5 * MAX_DEPTH) as u32)]
     );
-    assert_eq!(p.file.params[0].name.name, "b");
+    assert_eq!(p.file.params().next().unwrap().name.name, "b");
     for ty in ["list[]", "list[?]", "list[int,,]", "map[null]"] {
         let source = format!("param v: {ty}\n");
         assert_eq!(
@@ -370,4 +372,119 @@ fn nested_types_stop_at_the_limit_and_the_parser_recovers() {
             "RCL1101"
         );
     }
+}
+
+#[test]
+fn templates_keep_their_own_names_and_source_positions() {
+    use rcl_syntax::ast::{Decl, SectionPart, TemplatePart};
+    let source = r#"import "./lib.rcl" as lib
+resources:
+    notice: text "./file"
+
+template greeting returns string:
+    param name: string = "world"
+    section lines:
+        each: i, word in ["a", "b"]
+        when: true
+        separator: ", "
+        text: "$word"
+    text: "Hello, $name!"
+
+test "greeting":
+    template: lib.greeting
+    input:
+        name: "Ada"
+    expect: "Hello, Ada!"
+"#;
+    let p = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&p), []);
+    let [
+        Decl::Import(import),
+        Decl::Resources(files),
+        Decl::Template(template),
+        Decl::Test(test),
+    ] = p.file.declarations.as_slice()
+    else {
+        panic!("missing declaration: {:?}", p.file);
+    };
+    assert!(p.file.params().next().is_none());
+    assert_eq!(import.alias.name, "lib");
+    assert_eq!(files.assets[0].path.literal().as_deref(), Some("./file"));
+    assert_eq!(template.result.as_ref().unwrap().name, "string");
+    let [TemplatePart::Param(param), TemplatePart::Section(section)] = template.parts.as_slice()
+    else {
+        panic!("missing template part");
+    };
+    assert_eq!(param.name.name, "name");
+    assert_eq!(section.name.name, "lines");
+    let SectionPart::Each(each) = &section.parts[0] else {
+        panic!("missing each");
+    };
+    assert_eq!(each.names[1].name, "word");
+    assert_eq!(text(&p, test.header), r#"test "greeting":"#);
+    assert_eq!(test.target[1].name, "greeting");
+    assert_eq!(
+        text(&p, test.input.as_ref().unwrap().value.span()),
+        r#"name: "Ada""#
+    );
+}
+
+#[test]
+fn missing_repeated_and_dynamic_declaration_parts_have_positions() {
+    let rows = [
+        ("test \"a\":\n    template: t\n", "RCL1202", 1, 6),
+        ("test \"a\":\n    expect: 1\n", "RCL1202", 1, 6),
+        (
+            "test \"a\":\n    template: t\n    template: t\n    expect: 1\n",
+            "RCL1201",
+            3,
+            5,
+        ),
+        (
+            "test \"a\":\n    template: t\n    input: a: 1\n    input: a: 2\n    expect: 1\n",
+            "RCL1201",
+            4,
+            5,
+        ),
+        (
+            "test \"a\":\n    template: t\n    expect: 1\n    expect: 2\n",
+            "RCL1201",
+            4,
+            5,
+        ),
+        (
+            "template t:\n    section s:\n        when: true\n    text: \"x\"\n",
+            "RCL1202",
+            2,
+            13,
+        ),
+        (
+            "template t:\n    section s:\n        text: \"x\"\n        text: \"y\"\n    text: \"z\"\n",
+            "RCL1201",
+            4,
+            9,
+        ),
+        ("template t:\n    source: \"$file\"\n", "RCL1204", 2, 13),
+        ("resources:\n    data: bytes \"$file\"\n", "RCL1204", 2, 17),
+        (
+            "test \"$name\":\n    template: t\n    expect: 1\n",
+            "RCL1204",
+            1,
+            6,
+        ),
+        ("import \"$module\"\n", "RCL1204", 1, 8),
+        ("import \"./lib.rcl\" as if\n", "RCL1205", 1, 23),
+        (
+            "template t:\n    text: \"x\"\nimport \"std/apt\"\n",
+            "RCL1101",
+            3,
+            1,
+        ),
+    ];
+    for (source, code, line, column) in rows {
+        let p = parse("main.rcl", source.as_bytes());
+        assert_eq!(errors(&p), [(code.to_owned(), line, column)], "{source}");
+    }
+    let p = parse("main.rcl", b"test \"a\":\n    template: t\nparam b: int\n");
+    assert_eq!(p.file.params().next().unwrap().name.name, "b");
 }

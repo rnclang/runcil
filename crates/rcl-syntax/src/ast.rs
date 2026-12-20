@@ -1,4 +1,4 @@
-//! The tree of a source file, for the grammar of slice 1.
+//! The syntax tree of a source file.
 //!
 //! Short forms have nodes of their own, or a flag, so that the formatter sees
 //! what the author wrote: a caption is a [`Caption`], and properties on the
@@ -7,17 +7,30 @@
 
 use rcl_diag::Span;
 
+mod decl;
+pub use decl::*;
+
 /// A source file: `Decl* Item* Output? EOF`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct File {
-    /// The parameters, which come before every other statement.
-    pub params: Vec<Param>,
+    /// Imports and declarations, in source order.
+    pub declarations: Vec<Decl>,
     /// The `values` blocks and the invocations, in the order of the source.
     pub items: Vec<Item>,
     /// The output of the scenario, after all steps.
     pub output: Option<Output>,
     /// The whole file.
     pub span: Span,
+}
+
+impl File {
+    /// Scenario parameters in declaration order, including grouped entries.
+    pub fn params(&self) -> impl Iterator<Item = &Param> {
+        self.declarations.iter().flat_map(|decl| match decl {
+            Decl::Params(entries) => entries.as_slice(),
+            _ => &[],
+        })
+    }
 }
 
 /// A name and where it stands.
@@ -375,6 +388,19 @@ pub struct Str {
 }
 
 impl Str {
+    /// The decoded text of a literal with no insertions.
+    pub fn literal(&self) -> Option<String> {
+        let mut text = String::new();
+        for piece in &self.pieces {
+            match piece {
+                Piece::Text { text: part, .. } => text.push_str(part),
+                Piece::Escape { ch, .. } => text.push(*ch),
+                Piece::Name(_) | Piece::Insert { .. } => return None,
+            }
+        }
+        Some(text)
+    }
+
     /// Whether the literal inserts a value.
     pub fn has_insertion(&self) -> bool {
         self.pieces

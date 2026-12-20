@@ -58,6 +58,26 @@ You can also pass `--hosts web01 --hosts web02` in place of the positional
 arguments. Each key can appear once. Options replace whole collections
 from `--args-file`. Use the file for nested collections.
 
+## Format a template and its tests
+
+Save the following as `greeting.rcl`. Use `runcil fmt greeting.rcl` to
+format it or `runcil fmt --check greeting.rcl` to check the formatting.
+
+```rcl
+template greeting:
+    param name: string
+    text: "Hello, $name!"
+
+test "Basic greeting":
+    template: greeting
+    input:
+        name: "Ada"
+    expect: "Hello, Ada!"
+```
+
+The formatter also handles imports, resources and sections. Checking
+templates and running their tests are still in development.
+
 ## Check language conformance
 
 Build a host kit and a runtime pack as described in [Packs and kits](AGENTS.md#packs-and-kits).

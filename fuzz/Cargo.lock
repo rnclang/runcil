@@ -164,7 +164,7 @@ dependencies = [
 [[package]]
 name = "rcl-spec"
 version = "0.0.0"
-source = "git+https://github.com/rnclang/runtime?rev=14bab707882749b8fbb2fcc0da71d65bdf2fc0f5#14bab707882749b8fbb2fcc0da71d65bdf2fc0f5"
+source = "git+https://github.com/rnclang/runtime?rev=d0edf07406be599b78c25605bd9cd127eb3805a3#d0edf07406be599b78c25605bd9cd127eb3805a3"
 dependencies = [
  "sha2",
 ]

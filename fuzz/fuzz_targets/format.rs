@@ -26,5 +26,9 @@ fuzz_target!(|data: &[u8]| {
     let twice = rcl_fmt::format("fuzz.rcl", once.as_bytes())
         .unwrap_or_else(|d| panic!("the formatted text does not parse: {once:?}: {d:?}"));
     assert_eq!(once, twice, "formatting twice changes the text");
-    assert_eq!(comments(data), comments(once.as_bytes()), "a comment is lost");
+    assert_eq!(
+        comments(data),
+        comments(once.as_bytes()),
+        "a comment is lost"
+    );
 });

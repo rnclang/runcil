@@ -1,0 +1,298 @@
+//! Parse module inputs, templates and tests before the first step.
+
+use super::{Parser, R, RESERVED, VAR_WORDS};
+use crate::ast::{
+    ArgValue, Asset, Each, Expr, Ident, Import, NamedValue, Resources, Section, SectionPart, Str,
+    Template, TemplatePart, Test,
+};
+use crate::token::Kind;
+use rcl_diag::{Code, Span};
+
+fn alias_for(path: &str) -> Option<&str> {
+    let last = path.rsplit('/').next()?;
+    let name = last.strip_suffix(".rcl").unwrap_or(last);
+    let mut bytes = name.bytes();
+    let first = bytes.next()?;
+    (matches!(first, b'a'..=b'z' | b'A'..=b'Z' | b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !VAR_WORDS.contains(&name)
+        && !RESERVED.contains(&name))
+    .then_some(name)
+}
+
+impl Parser<'_> {
+    fn issue(&mut self, code: Code, span: Span, message: impl Into<String>) {
+        self.report(code, self.source.position(span.start), message);
+    }
+
+    fn static_string(&mut self, what: &str) -> R<Str> {
+        let token = self.peek();
+        if !matches!(token.kind, Kind::Str(_) | Kind::Raw(_)) {
+            return Err(self.unexpected(token, what));
+        }
+        self.bump();
+        let value = self.string(token)?;
+        if value.has_insertion() {
+            self.issue(
+                Code::NotStatic,
+                token.span,
+                format!("{what} cannot contain an insertion"),
+            );
+        }
+        Ok(value)
+    }
+
+    pub(super) fn import(&mut self) -> R<Import> {
+        let start = self.bump().span;
+        let path = self.static_string("a module path")?;
+        let text = path.literal();
+        let default = text.as_deref().and_then(alias_for);
+        let alias = if self.is_word(self.peek(), "as") {
+            self.bump();
+            let id = self.expect_ident("a module alias")?;
+            self.declared(&id);
+            id
+        } else {
+            if default.is_none() && text.is_some() {
+                self.issue(
+                    Code::MissingPart,
+                    path.span,
+                    "this path needs an explicit module alias",
+                );
+            }
+            Ident {
+                name: default.unwrap_or_default().into(),
+                span: path.span,
+            }
+        };
+        self.expect(Kind::Newline, "the end of the import")?;
+        Ok(Import {
+            span: start.to(alias.span),
+            default_alias: default == Some(&alias.name),
+            alias,
+            path,
+        })
+    }
+
+    fn header(&mut self, start: Span) -> R<Span> {
+        let colon = self.expect(Kind::Colon, "\":\" at the end of the header")?;
+        self.expect(Kind::Newline, "the end of the opening line")?;
+        Ok(start.to(colon.span))
+    }
+
+    pub(super) fn resources(&mut self) -> R<Resources> {
+        let key = self.bump().span;
+        let header = self.header(key)?;
+        let assets = self
+            .block(header.end, |p| {
+                let name = p.expect_ident("the name of a resource")?;
+                p.declared(&name);
+                p.expect(Kind::Colon, "\":\" after the resource name")?;
+                if !p.is_word(p.peek(), "text") && !p.is_word(p.peek(), "bytes") {
+                    return Err(p.unexpected(p.peek(), "\"text\" or \"bytes\""));
+                }
+                let kind = p.expect_ident("a resource kind")?;
+                let path = p.static_string("a resource path")?;
+                p.expect(Kind::Newline, "the end of the resource")?;
+                Ok(Asset { name, kind, path })
+            })
+            .unwrap_or_default();
+        Ok(Resources { header, assets })
+    }
+
+    fn named_value(&mut self) -> R<NamedValue> {
+        let key = self.expect_ident("a property name")?;
+        let colon = self
+            .expect(Kind::Colon, "\":\" after the property name")?
+            .span;
+        let value = if key.name == "source" {
+            let path = self.static_string("a template path")?;
+            self.expect(Kind::Newline, "the end of the source path")?;
+            ArgValue::Expr(Expr::Str(Box::new(path)))
+        } else {
+            self.arg_value(colon)?
+        };
+        Ok(NamedValue { key, value })
+    }
+
+    pub(super) fn template(&mut self) -> R<Option<Template>> {
+        let key = self.bump().span;
+        let name = self.expect_ident("the name of a template")?;
+        self.declared(&name);
+        let result = if self.is_word(self.peek(), "returns") {
+            self.bump();
+            Some(self.type_name()?)
+        } else {
+            None
+        };
+        let header = self.header(key)?;
+        let mut parts = Vec::new();
+        let mut body = None;
+        let errors = self.diagnostics.len();
+        self.block(header.end, |p| {
+            let token = p.peek();
+            match p.text(token.span) {
+                "text" | "source" | "data" => {
+                    let value = p.named_value()?;
+                    if body.replace(value).is_some() {
+                        p.issue(
+                            Code::ConflictingParts,
+                            name.span,
+                            "a template has only one body",
+                        );
+                    }
+                }
+                "param" if body.is_none() => {
+                    parts.push(TemplatePart::Param(Box::new(p.param(None, &mut false)?)));
+                }
+                "values" if body.is_none() => parts.push(TemplatePart::Values(p.values()?)),
+                "section" if body.is_none() => {
+                    if let Some(section) = p.section()? {
+                        parts.push(TemplatePart::Section(section));
+                    }
+                }
+                _ => return Err(p.unexpected(token, "a template declaration or body")),
+            }
+            Ok(())
+        });
+        if body.is_none() && self.diagnostics.len() == errors {
+            self.issue(
+                Code::MissingPart,
+                name.span,
+                "a template needs text, data or source",
+            );
+        }
+        Ok(body.map(|body| Template {
+            header,
+            name,
+            result,
+            parts,
+            body,
+        }))
+    }
+
+    fn each(&mut self, key: Span) -> R<Each> {
+        let mut names = vec![self.expect_ident("the name of an element")?];
+        if self.peek().kind == Kind::Comma {
+            self.bump();
+            names.push(self.expect_ident("the name after the comma")?);
+        }
+        for name in &names {
+            self.declared(name);
+        }
+        if !self.is_word(self.peek(), "in") {
+            return Err(self.unexpected(self.peek(), "\"in\" after the names"));
+        }
+        self.bump();
+        let items = self.expr()?;
+        Ok(Each { key, names, items })
+    }
+
+    fn section(&mut self) -> R<Option<Section>> {
+        let key = self.bump().span;
+        let name = self.expect_ident("the name of a section")?;
+        self.declared(&name);
+        let header = self.header(key)?;
+        let mut parts = Vec::new();
+        let mut text = None;
+        let mut seen = Vec::new();
+        let errors = self.diagnostics.len();
+        self.block(header.end, |p| {
+            let token = p.peek();
+            let word = p.text(token.span);
+            if !matches!(word, "each" | "when" | "separator" | "text") {
+                return Err(p.unexpected(token, "a property of a section"));
+            }
+            if seen.contains(&word) {
+                p.issue(
+                    Code::Repeated,
+                    token.span,
+                    format!("{word} appears twice in this section"),
+                );
+            } else {
+                seen.push(word);
+            }
+            if word == "text" {
+                text = Some(p.named_value()?);
+                return Ok(());
+            }
+            if text.is_some() {
+                return Err(p.unexpected(token, "a property of a section"));
+            }
+            let key = p.bump().span;
+            p.expect(Kind::Colon, "\":\" after the property name")?;
+            parts.push(match word {
+                "each" => SectionPart::Each(p.each(key)?),
+                "when" => SectionPart::When(key, p.expr()?),
+                _ => SectionPart::Separator(key, p.expr()?),
+            });
+            p.expect(Kind::Newline, "the end of the property")?;
+            Ok(())
+        });
+        if text.is_none() && self.diagnostics.len() == errors {
+            self.issue(Code::MissingPart, name.span, "a section needs text");
+        }
+        Ok(text.map(|text| Section {
+            header,
+            name,
+            parts,
+            text,
+        }))
+    }
+
+    pub(super) fn test_decl(&mut self) -> R<Option<Test>> {
+        let start = self.bump().span;
+        let name = self.static_string("a test name")?;
+        let header = self.header(start)?;
+        let mut target = None;
+        let mut input = None;
+        let mut expect = None;
+        let errors = self.diagnostics.len();
+        self.block(header.end, |p| {
+            let token = p.peek();
+            let word = p.text(token.span);
+            let duplicate = match word {
+                "template" if input.is_none() && expect.is_none() => {
+                    let key = p.bump().span;
+                    p.expect(Kind::Colon, "\":\" after template")?;
+                    let mut path = vec![p.expect_ident("the template name")?];
+                    while p.peek().kind == Kind::Dot {
+                        p.bump();
+                        path.push(p.expect_ident("the name after the dot")?);
+                    }
+                    p.expect(Kind::Newline, "the end of the template name")?;
+                    target.replace((key, path)).is_some()
+                }
+                "input" if expect.is_none() => input.replace(p.named_value()?).is_some(),
+                "expect" => expect.replace(p.named_value()?).is_some(),
+                _ => return Err(p.unexpected(token, "template, input or expect, in that order")),
+            };
+            if duplicate {
+                p.issue(
+                    Code::Repeated,
+                    token.span,
+                    format!("{word} appears twice in this test"),
+                );
+            }
+            Ok(())
+        });
+        let (Some((key, target)), Some(expect)) = (target, expect) else {
+            if self.diagnostics.len() == errors {
+                self.issue(
+                    Code::MissingPart,
+                    name.span,
+                    "a test needs template and expect",
+                );
+            }
+            return Ok(None);
+        };
+        Ok(Some(Test {
+            header,
+            name,
+            key,
+            target,
+            input,
+            expect,
+        }))
+    }
+}

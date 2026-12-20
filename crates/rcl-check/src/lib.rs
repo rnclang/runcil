@@ -47,6 +47,15 @@ pub fn check(
         return Err(parsed.diagnostics.clone());
     }
     let mut checker = Checker::new(parsed, contracts, profile);
+    for decl in &parsed.file.declarations {
+        if let Some(header) = decl.header() {
+            checker.error(
+                Code::NotSupported,
+                header,
+                "checking this declaration needs the project loader",
+            );
+        }
+    }
     let scenario = checker.scenario(&parsed.file);
     let mut diags = std::mem::take(&mut checker.diags);
     if !diags.is_empty() {
@@ -197,7 +206,7 @@ impl<'a> Checker<'a> {
         // declaration is RCL2009 and not RCL2001.
         let mut param_vars = Vec::new();
         let mut options = HashSet::new();
-        for param in &file.params {
+        for param in file.params() {
             let var = self.declare(&param.name, VarKind::Param, 0, false);
             if let Some(var) = var {
                 let name = &param.name.name;
@@ -243,7 +252,7 @@ impl<'a> Checker<'a> {
         }
 
         let mut params = Vec::new();
-        for (param, var) in file.params.iter().zip(param_vars) {
+        for (param, var) in file.params().zip(param_vars) {
             let ty = self.type_name(&param.ty);
             if let (Some(var), Some(ty)) = (var, &ty) {
                 self.set_type(var, ty.clone());
@@ -431,7 +440,7 @@ impl<'a> Checker<'a> {
         let command_line = self
             .params
             .iter()
-            .zip(&parsed.file.params)
+            .zip(parsed.file.params())
             .map(|(&param, source)| {
                 let var = &self.vars[param as usize];
                 CliOption {
