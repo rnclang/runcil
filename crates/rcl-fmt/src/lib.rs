@@ -385,13 +385,20 @@ impl Printer<'_> {
         }
     }
 
-    /// An argument whose value is a block of fields.
+    /// An argument whose value is a block of fields. Two or three entries
+    /// stand on the line of the name if they fit (format.md, section 9.3),
+    /// and so does one entry whose key is in quotes or in parentheses,
+    /// because such a key has no dotted form.
     fn fields(&mut self, name: &str, name_span: Span, fields: &Fields, indent: usize) {
         let head_col = self.column(name_span.start);
         let lines: Vec<String> = fields.fields.iter().map(|f| self.field(f)).collect();
         let line = format!("{name}: {}", lines.join(", "));
         let end = fields.span.end.max(name_span.end);
-        if (2..=3).contains(&lines.len())
+        let fit = match fields.fields.as_slice() {
+            [one] => !matches!(one.key, Key::Name(_)),
+            all => (2..=3).contains(&all.len()),
+        };
+        if fit
             && !self.has_comment(name_span.start, end, fields.line, head_col)
             && Self::fits(indent, &line)
         {
@@ -405,10 +412,13 @@ impl Printer<'_> {
         self.block_end(head_col, indent + INDENT);
     }
 
+    /// A field. The formatter never changes a key: it prints it as the
+    /// source has it.
     fn field(&self, field: &Field) -> String {
         let key = match &field.key {
             Key::Name(id) => id.name.clone(),
             Key::Str(s) => self.src(s.span).to_owned(),
+            Key::Expr(e) => self.src(e.span()).to_owned(),
         };
         format!("{key}: {}", self.expr(&field.value))
     }

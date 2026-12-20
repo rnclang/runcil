@@ -199,14 +199,19 @@ pub struct Field {
     pub span: Span,
 }
 
-/// The key of a field: an identifier or a string literal without
-/// insertions.
+/// The key of a field (language.md, section 11.2). The expected type of
+/// the block decides what it means: in a block that builds a map, a key is
+/// an expression of the type `string`; in every other block, it is a name,
+/// and an insertion or parentheses are the error `RCL1204` of the check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Key {
-    /// An identifier, the key as its text.
+    /// An identifier. In a map, the name of a value of the program; in
+    /// every other block, the key as its text.
     Name(Ident),
-    /// A string literal, the key as its value.
+    /// A string literal, which can insert values.
     Str(Str),
+    /// An expression in parentheses: an [`Expr::Paren`].
+    Expr(Expr),
 }
 
 impl Key {
@@ -215,6 +220,7 @@ impl Key {
         match self {
             Key::Name(id) => id.span,
             Key::Str(s) => s.span,
+            Key::Expr(e) => e.span(),
         }
     }
 }

@@ -37,19 +37,29 @@ pub(crate) fn is_constant(expr: &Expr) -> bool {
         ExprKind::Not { operand } => is_constant(operand),
         ExprKind::Binary { left, right, .. } => is_constant(left) && is_constant(right),
         ExprKind::List { items } | ExprKind::Text { parts: items } => items.iter().all(is_constant),
-        ExprKind::Map { entries } => entries.iter().all(|e| is_constant(&e.value)),
+        ExprKind::Map { entries } => entries
+            .iter()
+            .all(|e| is_constant(&e.key) && is_constant(&e.value)),
         ExprKind::Command { words } => words.iter().all(|w| is_constant(&w.value)),
     }
 }
 
 /// Evaluates a constant expression. A map has no value here: no limit of
-/// this part applies to one.
+/// this part applies to one. Its keys and values are evaluated for their
+/// errors.
 pub(crate) fn eval(expr: &Expr) -> Result<Option<Value>, Diagnostic> {
     Ok(Some(match &expr.kind {
         ExprKind::String { value } => Value::Str(value.clone()),
         ExprKind::Int { value } => Value::Int(*value),
         ExprKind::Bool { value } => Value::Bool(*value),
-        ExprKind::Var { .. } | ExprKind::Field { .. } | ExprKind::Map { .. } => return Ok(None),
+        ExprKind::Var { .. } | ExprKind::Field { .. } => return Ok(None),
+        ExprKind::Map { entries } => {
+            for entry in entries {
+                eval(&entry.key)?;
+                eval(&entry.value)?;
+            }
+            return Ok(None);
+        }
         ExprKind::Not { operand } => match eval(operand)? {
             Some(Value::Bool(b)) => Value::Bool(!b),
             _ => return Ok(None),
@@ -160,6 +170,7 @@ impl Checker<'_> {
             }
             ExprKind::Map { entries } => {
                 for entry in entries {
+                    self.constant(&entry.key);
                     self.constant(&entry.value);
                 }
             }

@@ -402,10 +402,15 @@
               "kind": "map",
               "entries": [
                 {
-                  "key": "LANG",
+                  "key": {
+                    "type": "string",
+                    "at": "main.rcl:12:9",
+                    "kind": "string",
+                    "value": "LANG"
+                  },
                   "value": {
                     "type": "string",
-                    "at": "main.rcl:12:15",
+                    "at": "main.rcl:12:17",
                     "kind": "string",
                     "value": "C"
                   }

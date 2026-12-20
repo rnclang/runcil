@@ -26,6 +26,12 @@ fn the_contracts_of_the_specification_load() {
         Some("local")
     );
     assert_eq!(core.types[0].name, "Error");
+    let functions = contracts
+        .iter()
+        .find(|c| c.name == "functions")
+        .expect("the contract functions");
+    assert!(functions.functions.iter().any(|f| f == "trim"));
+    assert_eq!(functions.operations, []);
 }
 
 #[test]

@@ -255,7 +255,7 @@ fn a_name_that_the_pack_does_not_know_stops_the_build() {
 
 #[test]
 fn a_map_is_not_written_yet() {
-    let plan = plan("exec \"env\":\n    env:\n        A: \"1\"\n");
+    let plan = plan("exec \"env\":\n    env:\n        \"A\": \"1\"\n");
     let error = generate(&plan, &pack()).expect_err("a map");
     assert_eq!(
         error.0,

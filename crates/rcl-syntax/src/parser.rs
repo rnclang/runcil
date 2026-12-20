@@ -782,13 +782,37 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether the tokens at hand start a field: a key and a colon.
+    /// Whether the tokens at hand start a field: a key and a colon. A key
+    /// in parentheses is followed by a colon after its closing parenthesis.
     fn starts_field(&self) -> bool {
-        matches!(self.peek().kind, Kind::Ident | Kind::Str(_) | Kind::Raw(_))
-            && self.nth(1).kind == Kind::Colon
+        match self.peek().kind {
+            Kind::Ident | Kind::Str(_) | Kind::Raw(_) => self.nth(1).kind == Kind::Colon,
+            Kind::LParen => {
+                let mut depth = 0usize;
+                let mut n = 0;
+                loop {
+                    match self.nth(n).kind {
+                        Kind::LParen => depth += 1,
+                        Kind::RParen => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return self.nth(n + 1).kind == Kind::Colon;
+                            }
+                        }
+                        Kind::Newline | Kind::Eof => return false,
+                        _ => {}
+                    }
+                    n += 1;
+                }
+            }
+            _ => false,
+        }
     }
 
-    /// `Field = Key ":" Expr`, without the end of the line.
+    /// `Field = Key ":" Expr`, without the end of the line, with
+    /// `Key = ID | STR | RAW | "(" Expr ")"`. Whether a key may insert or
+    /// be an expression depends on the expected type of the block, so the
+    /// checker decides it.
     fn field(&mut self) -> R<Field> {
         let token = self.peek();
         let key = match &token.kind {
@@ -798,17 +822,9 @@ impl<'a> Parser<'a> {
             }
             Kind::Str(_) | Kind::Raw(_) => {
                 self.bump();
-                let text = self.string(token)?;
-                if text.has_insertion() {
-                    let position = self.source.position(token.span.start);
-                    self.report(
-                        Code::NotStatic,
-                        position,
-                        "a key inserts no value: write $$ for a dollar sign",
-                    );
-                }
-                Key::Str(text)
+                Key::Str(self.string(token)?)
             }
+            Kind::LParen => Key::Expr(self.atom()?),
             _ => return Err(self.unexpected(token, "a key")),
         };
         self.expect(Kind::Colon, "\":\" after a key")?;

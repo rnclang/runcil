@@ -1,7 +1,7 @@
 //! Loads contract files and profiles.
 //!
-//! A contract file describes operations, session interfaces, session types
-//! and types, with the types of the language only
+//! A contract file describes operations, session interfaces, session types,
+//! types and functions, with the types of the language only
 //! (`rnclang/spec/contracts/README.md`). A profile says what a target
 //! provides (`rnclang/spec/profiles/README.md`). Both are data: the checker
 //! takes them as inputs and knows no operation and no target by its name.
@@ -48,6 +48,9 @@ pub struct Contract {
     /// Every operation: those of the interfaces, then those under
     /// `commands`, each in the order of the file.
     pub operations: Vec<Operation>,
+    /// The names of the functions under `functions`, in the order of the
+    /// file. Slice 1 has no call, so their signatures are not read yet.
+    pub functions: Vec<String>,
 }
 
 /// A record type of a contract.
@@ -238,6 +241,7 @@ impl Contract {
             "interfaces",
             "sessions",
             "commands",
+            "functions",
         ];
         keys(&node, "a contract", &top)?;
         if text_of(&node, "contract")? != "1" {
@@ -250,6 +254,7 @@ impl Contract {
             interfaces: Vec::new(),
             sessions: Vec::new(),
             operations: Vec::new(),
+            functions: Vec::new(),
         };
         for (type_name, decl) in map(&node, "types")? {
             keys(decl, type_name, &["fields", "scalar"])?;
@@ -286,6 +291,9 @@ impl Contract {
         }
         for (op, decl) in map(&node, "commands")? {
             contract.operations.push(operation(&name, None, op, decl)?);
+        }
+        for (function, _) in map(&node, "functions")? {
+            contract.functions.push(function.clone());
         }
         Ok(contract)
     }

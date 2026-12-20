@@ -383,10 +383,14 @@ pub enum ExprKind {
         /// The elements.
         items: Vec<Expr>,
     },
-    /// A block of fields that builds a map. The entries are evaluated in
-    /// the order of the source; the map orders them by key.
+    /// A block of fields that builds a map. For each entry, in the order
+    /// of the source, the key is evaluated and then the value. The map
+    /// orders them by key. Two entries whose keys are equal when the
+    /// scenario runs are the error `RCL4007` at the position of the second
+    /// key.
     Map {
-        /// The entries in the order of the source. No key occurs twice.
+        /// The entries in the order of the source. No two keys are equal
+        /// constants.
         entries: Vec<MapEntry>,
     },
     /// A string with insertions: the text forms of the parts, joined. A
@@ -428,8 +432,10 @@ pub enum BinaryOp {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MapEntry {
-    /// The key.
-    pub key: String,
+    /// The key: an expression of the type `string`. Its position is the
+    /// position of the key in the source: a string literal, a name, or an
+    /// expression in parentheses (language.md, section 11.2).
+    pub key: Expr,
     /// The value.
     pub value: Expr,
 }
@@ -810,9 +816,19 @@ impl<'a> Validator<'a> {
             ExprKind::Map { entries } => {
                 let mut keys = BTreeSet::new();
                 for entry in entries {
-                    if !keys.insert(&entry.key) {
-                        fail!("{} has the key {:?} twice", expr.at, entry.key);
+                    if entry.key.ty != Type::String {
+                        fail!(
+                            "{}: a key of a map has the type {}, not string",
+                            entry.key.at,
+                            entry.key.ty
+                        );
                     }
+                    if let ExprKind::String { value } = &entry.key.kind
+                        && !keys.insert(value)
+                    {
+                        fail!("{} has the key {value:?} twice", expr.at);
+                    }
+                    self.expr(&entry.key)?;
                     self.expr(&entry.value)?;
                 }
                 Ok(())
