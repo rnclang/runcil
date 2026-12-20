@@ -74,6 +74,10 @@ several changes are in progress. Do not touch changes that are not yours.
   `// SAFETY:` comment.
 - Change dependencies with `cargo add` or `cargo update`, and commit
   `Cargo.lock`.
+- Pin `rcl-spec`, `rcl-value` and the runtime pack to one runtime commit.
+  Update the CI runtime revision, LLVM fixture and generated output in the
+  same pull request. Renovate excludes the two crates because it cannot
+  update the pack and its generated files on its own.
 
 ## Tests
 

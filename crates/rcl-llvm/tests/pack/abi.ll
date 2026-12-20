@@ -1,6 +1,8 @@
 ; The functions and the operations of the runtime, interface 1. Written by
 ; `cargo xtask pack` from rt.bc.
 declare void @rcl_abi_1()
+declare void @rcl_block_build(ptr, i64, ptr, i64, ptr)
+declare i32 @rcl_collect(ptr, i32, ptr, ptr, ptr, ptr, ptr, ptr)
 declare void @rcl_eq(ptr, ptr, ptr)
 declare i32 @rcl_fn_len(ptr, i32, ptr, ptr, i64, ptr)
 declare i32 @rcl_fn_parse(ptr, i32, ptr, ptr, i64, ptr)
