@@ -1,7 +1,7 @@
 //! Checking a graph of parsed files. The loader owns file identity and
 //! reading. Here each edge is the index of the file that an import names.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use rcl_contract::{Contract, Profile};
@@ -21,6 +21,8 @@ pub struct Module {
     pub imports: Vec<usize>,
     /// A resolved file for each resource declaration, in source order.
     pub resources: Vec<rcl_plan::Resource>,
+    /// External template bodies, keyed by their declaration names.
+    pub external: HashMap<String, rcl_syntax::TemplateFile>,
 }
 
 impl Module {
@@ -62,7 +64,13 @@ pub fn check_project(
     };
     let mut diags: Vec<_> = modules
         .iter()
-        .flat_map(|m| m.parsed.diagnostics.iter().cloned())
+        .flat_map(|m| {
+            m.parsed.diagnostics.iter().cloned().chain(
+                m.external
+                    .values()
+                    .flat_map(|f| f.diagnostics.iter().cloned()),
+            )
+        })
         .collect();
     if !diags.is_empty() {
         rcl_diag::sort(&mut diags);
@@ -121,7 +129,13 @@ pub fn check_project(
             .iter()
             .map(|(alias, &target)| (alias.clone(), Rc::clone(&exports[target])))
             .collect();
-        let (bindings, tests) = checker.declarations(parsed, imports, i, &modules[i].resources);
+        let (bindings, tests) = checker.declarations(
+            parsed,
+            imports,
+            i,
+            &modules[i].resources,
+            &modules[i].external,
+        );
         exports[i] = Rc::clone(&checker.catalog.local);
         templates.extend(bindings);
         let scenario = checker.scenario(&parsed.file);
@@ -146,8 +160,23 @@ pub fn check_project(
         selected.ok_or_else(|| vec![entry.problem(Code::ModuleNotFound, 0, "no entry module")])?;
     checked.plan.files = modules
         .iter()
-        .map(|m| m.parsed.source.name().into())
+        .flat_map(|m| {
+            std::iter::once(m.parsed.source.name().into()).chain(
+                m.parsed
+                    .file
+                    .declarations
+                    .iter()
+                    .filter_map(|decl| match decl {
+                        Decl::Template(t) => {
+                            m.external.get(&t.name.name).map(|f| f.source.name().into())
+                        }
+                        _ => None,
+                    }),
+            )
+        })
         .collect();
+    let mut seen = HashSet::new();
+    checked.plan.files.retain(|name| seen.insert(name.clone()));
     checked.plan.templates = templates;
     checked.plan.resources = modules
         .iter()

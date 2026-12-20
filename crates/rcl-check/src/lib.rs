@@ -77,7 +77,8 @@ pub fn check_with_tests(
         return Err(parsed.diagnostics.clone());
     }
     let mut checker = Checker::new(parsed, contracts, profile);
-    let (templates, tests) = checker.declarations(parsed, HashMap::new(), 0, &[]);
+    let external = HashMap::new();
+    let (templates, tests) = checker.declarations(parsed, HashMap::new(), 0, &[], &external);
     let scenario = checker.scenario(&parsed.file);
     let mut diags = std::mem::take(&mut checker.diags);
     if !diags.is_empty() {

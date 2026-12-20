@@ -127,8 +127,10 @@ impl Project {
                     Err(problem) => problems.push(problem.diagnostic(at, &path)),
                 }
             }
-            modules[current].resources =
+            let (resources, external) =
                 assets(parsed, &mut reader, &mut loaded, &mut store, &mut problems);
+            modules[current].resources = resources;
+            modules[current].external = external;
             modules[current].imports = imports;
             modules.extend(next);
             current += 1;
@@ -157,7 +159,9 @@ impl Project {
     pub fn source(&self, name: &str) -> Option<&Source> {
         self.modules
             .iter()
-            .map(|m| &m.parsed.source)
+            .flat_map(|m| {
+                std::iter::once(&m.parsed.source).chain(m.external.values().map(|f| &f.source))
+            })
             .find(|src| src.name() == name)
     }
 
@@ -196,6 +200,7 @@ fn module(name: &str, data: &[u8]) -> Module {
         parsed: rcl_syntax::parse(name, data),
         imports: Vec::new(),
         resources: Vec::new(),
+        external: HashMap::new(),
     }
 }
 
@@ -207,9 +212,10 @@ fn assets(
     loaded: &mut HashMap<String, Resource>,
     store: &mut ResourceStore,
     problems: &mut Vec<Diagnostic>,
-) -> Vec<Resource> {
+) -> (Vec<Resource>, HashMap<String, rcl_syntax::TemplateFile>) {
     use rcl_syntax::ast::{ArgValue, Expr};
     let mut resources = Vec::new();
+    let mut external = HashMap::new();
     for decl in &parsed.file.declarations {
         let mut read = |literal: &rcl_syntax::ast::Str, text: bool, external: bool| {
             let path = literal.literal()?;
@@ -255,14 +261,20 @@ fn assets(
                 }
             }
             Decl::Template(t) if t.body.key.name == "source" => {
-                if let ArgValue::Expr(Expr::Str(s)) = &t.body.value {
-                    let _ = read(s, true, true);
+                if let ArgValue::Expr(Expr::Str(s)) = &t.body.value
+                    && let Some(resource) = read(s, false, false)
+                {
+                    let bytes = store.get(&resource).expect("a loaded external file");
+                    external.insert(
+                        t.name.name.clone(),
+                        rcl_syntax::parse_template(&resource.path, bytes),
+                    );
                 }
             }
             _ => {}
         }
     }
-    resources
+    (resources, external)
 }
 
 impl Problem {
