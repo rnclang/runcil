@@ -113,6 +113,7 @@ fn generator<'a>(
         parameter_slots: BTreeMap::new(),
         types: BTreeMap::new(),
         key_arrays: 0,
+        block_arrays: 0,
         templates: plan.templates.iter().map(|t| (&t.id, t)).collect(),
         template_ids: BTreeMap::new(),
         pending: Vec::new(),
@@ -186,6 +187,8 @@ struct Gen<'a> {
     types: BTreeMap<Type, String>,
     /// The number of arrays of positions of keys of maps.
     key_arrays: usize,
+    /// Number of emitted arrays of block fragment rows.
+    block_arrays: usize,
     templates: BTreeMap<&'a TemplateId, &'a Template>,
     template_ids: BTreeMap<TemplateId, usize>,
     pending: Vec<&'a Template>,
@@ -831,6 +834,30 @@ impl<'a> Gen<'a> {
                 let items: Vec<&Expr> = items.iter().collect();
                 let (first, count) = self.values(body, &items)?;
                 self.call(body, "rcl_list_new", &[&first, &count, dest])?;
+            }
+            ExprKind::Block { parts, fragments } => {
+                let name = format!("fragments.{}", self.block_arrays);
+                self.block_arrays += 1;
+                let rows: Vec<_> = fragments
+                    .iter()
+                    .map(|f| {
+                        vec![
+                            ("index", Word::Int(u64::from(f.index))),
+                            ("indent", Word::Ptr(self.strings.get(&f.indent))),
+                            ("indent_len", Word::Int(f.indent.len() as u64)),
+                            ("line_feed", Word::Int(u64::from(f.line_feed))),
+                            ("separator", Word::Int(0)),
+                        ]
+                    })
+                    .collect();
+                let (table, count) = self.array(&name, "rcl_fragment", &rows)?;
+                let parts: Vec<_> = parts.iter().collect();
+                let (first, len) = self.values(body, &parts)?;
+                self.call(
+                    body,
+                    "rcl_block_build",
+                    &[&first, &len, &table.typed().1, &count.to_string(), dest],
+                )?;
             }
             ExprKind::Text { parts } => {
                 let parts: Vec<&Expr> = parts.iter().collect();

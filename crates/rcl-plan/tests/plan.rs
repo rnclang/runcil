@@ -7,9 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use rcl_plan::{
-    Arg, BinaryOp, CliOption, Entry, Expr, ExprKind, Field, Level, MapEntry, Operation, Param,
-    Plan, Pos, Presence, RecordType, Resource, Scenario, Step, Type, Values, VarId, VarKind,
-    Variable, Word,
+    Arg, BinaryOp, BlockFragment, CliOption, Entry, Expr, ExprKind, Field, Level, MapEntry,
+    Operation, Param, Plan, Pos, Presence, RecordType, Resource, Scenario, Step, Type, Values,
+    VarId, VarKind, Variable, Word,
 };
 
 fn dir() -> PathBuf {
@@ -563,6 +563,58 @@ fn every_plan_writes_back_to_the_same_bytes() {
         count += 1;
     }
     assert!(count >= 3, "found {count} plans");
+}
+
+#[test]
+fn block_fragment_rows_are_validated() {
+    let list = node(
+        Type::list(Type::String),
+        at(1, 1),
+        ExprKind::List {
+            items: vec![string(at(1, 1), "x")],
+        },
+    );
+    let block =
+        |parts, fragments| node(Type::String, at(1, 1), ExprKind::Block { parts, fragments });
+    let row = || BlockFragment {
+        index: 1,
+        indent: "  ".into(),
+        line_feed: true,
+    };
+    let mut plan = message();
+    plan.scenario.output = Some(block(
+        vec![string(at(1, 1), "a"), list.clone()],
+        vec![row()],
+    ));
+    plan.validate().unwrap();
+    let json = plan.to_json();
+    assert_eq!(Plan::from_json(&json).unwrap(), plan);
+    for (parts, fragments) in [
+        (vec![string(at(1, 1), "a"), list.clone()], vec![]),
+        (
+            vec![string(at(1, 1), "a"), list.clone()],
+            vec![BlockFragment { index: 2, ..row() }],
+        ),
+        (
+            vec![string(at(1, 1), "a"), list.clone()],
+            vec![row(), row()],
+        ),
+        (
+            vec![string(at(1, 1), "a"), list.clone()],
+            vec![BlockFragment {
+                indent: "\t".into(),
+                ..row()
+            }],
+        ),
+        (vec![list.clone(), list.clone()], vec![row()]),
+        (
+            vec![string(at(1, 1), "a"), string(at(1, 1), "b")],
+            vec![row()],
+        ),
+    ] {
+        plan.scenario.output = Some(block(parts, fragments));
+        assert!(plan.validate().is_err());
+    }
 }
 
 #[test]

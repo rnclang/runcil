@@ -15,7 +15,8 @@ pub fn is_constant(expr: &Expr) -> bool {
         | ExprKind::Record { .. }
         | ExprKind::Var { .. }
         | ExprKind::Field { .. }
-        | ExprKind::Render { .. } => false,
+        | ExprKind::Render { .. }
+        | ExprKind::Block { .. } => false,
         ExprKind::Call { args, .. } => args.iter().all(is_constant),
         ExprKind::Parse { text: operand } | ExprKind::Not { operand } => is_constant(operand),
         ExprKind::Binary { left, right, .. } => is_constant(left) && is_constant(right),
@@ -65,7 +66,8 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         | ExprKind::Record { .. }
         | ExprKind::Var { .. }
         | ExprKind::Field { .. }
-        | ExprKind::Render { .. } => {
+        | ExprKind::Render { .. }
+        | ExprKind::Block { .. } => {
             unreachable!("a name or render is not constant")
         }
         ExprKind::Call { function, args } => {

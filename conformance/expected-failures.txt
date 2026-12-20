@@ -198,7 +198,6 @@ check/templates.yaml	data that can be missing
 check/templates.yaml	data that does not fit the declared type
 check/templates.yaml	data without a type of its own
 check/templates.yaml	expected value of a test that needs the type of the result
-check/templates.yaml	fragments that are no list of strings
 check/templates.yaml	insertion in a literal of one line
 check/templates.yaml	insertion next to other text
 check/templates.yaml	parameter and section of a template with one name

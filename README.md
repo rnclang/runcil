@@ -153,6 +153,23 @@ text uses a literal line break. The `-` on both markers drops the final line
 feed. Omit it to keep one final line feed or use `+` to keep trailing
 empty lines too.
 
+To insert a list of strings as separate lines, put `$[names]` alone on
+a line in an `f|` or `f>` block. Spaces before the dollar sign indent
+each nonempty inserted line. An empty list removes the insertion line.
+
+```rcl
+template hosts:
+    param names: list[string]
+    text: f|
+        hosts:
+          $[names]
+
+output: render(hosts, ["web01", "web02"])
+```
+
+This prints `"hosts:\n  web01\n  web02\n"`. The same insertion
+works in a `.rclt` template file.
+
 ## Import a template
 
 Put the `template greeting` declaration above in `lib.rcl` and save
