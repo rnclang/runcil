@@ -51,6 +51,10 @@ several changes are in progress. Do not touch changes that are not yours.
   by `:`, such as `target/packs` of the runtime. These parts are used first
   and are not verified, and `runcil` warns about them. A `runcil` built with
   `RUNCIL_RELEASE=1` refuses the variable.
+- `cargo xtask kit --host <triple>` builds the kit of a host from the Rust
+  release of `rust-toolchain.toml` into `target/kits/`, so
+  `RUNCIL_TOOLCHAIN=target/kits:<runtime>/target/packs` gives a build both
+  parts. It needs `tar` with xz and `zstd`.
 
 ## Rust code
 

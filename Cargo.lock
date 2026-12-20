@@ -629,6 +629,7 @@ dependencies = [
  "rcl-spec",
  "rcl-toolchain",
  "serde_json",
+ "tar",
 ]
 
 [[package]]
