@@ -589,3 +589,22 @@ fn test_checks_its_options_and_all_sources_before_it_needs_a_kit() {
     );
     assert!(!temp.0.join("cache").exists());
 }
+
+#[test]
+fn discovery_reports_broken_scenario_links_before_any_file_is_processed() {
+    let temp = Temp::new("dangling");
+    let dir = temp.0.join("dir");
+    std::os::unix::fs::symlink("missing.rcl", dir.join("absent.rcl")).expect("link");
+    for command in ["test", "check", "fmt"] {
+        let (code, out, err) = runcil(&temp.0, &[command, "dir"], "");
+        assert_eq!(code, 2, "{command}: {err}");
+        assert!(
+            out.is_empty() && err.contains("dir/absent.rcl"),
+            "{command}: {err}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("ugly.rcl")).expect("scenario"),
+        "message   \"hi\"\n"
+    );
+}

@@ -105,8 +105,9 @@ Run `runcil test greeting.rcl` to execute the test. The command builds a
 separate native program for the selected tests and caches it. It runs no
 scenario steps and needs no scenario arguments. Without a path,
 `runcil test` looks for `.rcl` files below the current directory. Files
-selected more than once contribute their tests once. Imports are always
-checked and their tests run only when you select those files too.
+selected through several paths or links contribute tests once. The first
+path identifies failures. Imports are always checked and their tests run
+only when you select those files too.
 
 Change the expectation to `"Hi, Ada!"` and run the test again. The command
 prints the following line on standard error and exits with status 1.

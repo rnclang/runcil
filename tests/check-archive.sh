@@ -168,6 +168,12 @@ compare suite-first suite-steps
 capture suite-merged "$runcil" test --link=merged --no-cache count.rcl suite
 compare suite-first suite-merged
 
+# Select one physical file three ways. Keep the first spelling in reports.
+ln -s other.rcl suite/alias.rcl
+ln suite/other.rcl suite/hard.rcl
+capture aliases "$runcil" test count.rcl suite/other.rcl suite
+compare suite-first aliases
+
 # Resolve each path from its declaring module, keep test inputs out of
 # the executable, and invalidate a cached run after a dependency changes.
 mkdir -p cards

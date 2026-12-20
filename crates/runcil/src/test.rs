@@ -1,6 +1,7 @@
 //! Run one native suite for all selected test declarations (spec/tool.md).
 
 use std::collections::HashSet;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use rcl_llvm::{LinkMode, TestFile};
@@ -65,9 +66,13 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
             continue;
         };
         let checked = input.checked;
-        // Different spellings of the project root can lead to the same entry.
-        let name = input.root.join(checked.plan.scenario.file.as_ref());
-        if !checked.tests.is_empty() && selected.insert(name) {
+        if checked.tests.is_empty() {
+            continue;
+        }
+        // Check each module with its own relative imports. Select tests by
+        // physical file, keeping the first path for reports (tool.md, test).
+        let metadata = path.metadata().map_err(|e| source::unreadable(&path, &e))?;
+        if selected.insert((metadata.dev(), metadata.ino())) {
             inputs.push((checked, prefix(&cwd, &input.root)));
         }
     }

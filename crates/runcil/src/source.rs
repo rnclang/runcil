@@ -197,7 +197,12 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Failure> {
         let kind = entry.file_type().map_err(|e| unreadable(&path, &e))?;
         if kind.is_dir() {
             walk(&path, out)?;
-        } else if path.extension().is_some_and(|e| e == "rcl") && path.is_file() {
+        } else if path.extension().is_some_and(|e| e == "rcl")
+            && path
+                .metadata()
+                .map_err(|e| unreadable(&path, &e))?
+                .is_file()
+        {
             out.push(path);
         }
     }
