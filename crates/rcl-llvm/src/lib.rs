@@ -1,2 +1,37 @@
 //! Writes LLVM IR for a plan and runs the kit. One function goes from a plan
 //! and a target to a program.
+//!
+//! Part 1 writes the text of the module for slice 1
+//! (design/architecture.md, sections 4.2 and 5, of rnclang/rnclang). The
+//! module starts with the triple and the data layout of the pack and with
+//! its `abi.ll`. It holds constants for text and positions, one function
+//! for each expression, a table for each step and each sequence, the
+//! command-line table, and `main`, which calls `rcl_run`.
+//!
+//! The generator learns every runtime function, table and operation from
+//! `abi.json` of the pack. It builds a table by the names of its fields and
+//! calls a function with the types that `abi.json` gives. A name that the
+//! pack does not know is an error of the build, and so is an operation, an
+//! argument or a result field of the plan that the pack does not know.
+
+mod ir;
+mod module;
+mod pack;
+
+pub use module::generate;
+pub use pack::{Abi, Function, Operation, Pack, Table, TableField};
+
+/// The commit of the specification that `spec.lock` of runcil pins.
+pub const SPEC_COMMIT: &str = env!("RCL_SPEC_COMMIT");
+
+/// An error of the build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error(pub String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}

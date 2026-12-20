@@ -1,0 +1,684 @@
+//! The generator: a plan and a pack give the text of a module.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use rcl_plan::{BinaryOp, Expr, ExprKind, Plan, Pos, Step, Type, VarId, VarKind};
+
+use crate::ir::{Arg, Body, Strings, Word};
+use crate::pack::{self, Pack};
+use crate::{Error, SPEC_COMMIT};
+
+/// The number of the interface that this generator writes.
+const INTERFACE: u32 = 1;
+
+/// Writes the module of `plan` for `pack`. The same plan and the same pack
+/// give the same bytes.
+pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
+    plan.validate()
+        .map_err(|e| Error(format!("the plan is not valid: {e}")))?;
+    if pack.abi.abi != INTERFACE {
+        return Err(Error(format!(
+            "the pack {} has the interface {}; this runcil writes the interface {INTERFACE}",
+            pack.name, pack.abi.abi
+        )));
+    }
+    let mut g = Gen {
+        plan,
+        pack,
+        strings: Strings::default(),
+        positions: Vec::new(),
+        position_index: BTreeMap::new(),
+        functions: Vec::new(),
+        tables: String::new(),
+        slots: Vec::new(),
+        slot_count: 0,
+        layouts: BTreeMap::new(),
+    };
+    g.slots_and_layouts()?;
+
+    let mut steps = Vec::new();
+    for step in &plan.scenario.steps {
+        g.step(step, &mut steps)?;
+    }
+    let steps = g.array("steps", "rcl_step", &steps)?;
+    let mut params = Vec::new();
+    for param in &plan.scenario.params {
+        params.push(g.param(param)?);
+    }
+    let params = g.array("params", "rcl_param", &params)?;
+    let output = match &plan.scenario.output {
+        Some(e) => Word::Ptr(g.thunk(e)?),
+        None => Word::Null,
+    };
+
+    let positions = std::mem::take(&mut g.positions);
+    let mut rows = Vec::new();
+    for pos in &positions {
+        let file = g.strings.get(&pos.file);
+        rows.push(vec![
+            ("file", Word::Ptr(file)),
+            ("file_len", Word::Int(len(&pos.file))),
+            ("line", Word::Int(pos.line.into())),
+            ("column", Word::Int(pos.column.into())),
+        ]);
+    }
+    let positions = g.array("positions", "rcl_position", &rows)?;
+    let program = g.row(
+        "rcl_program",
+        &[
+            ("positions", positions.0),
+            ("position_count", Word::Int(positions.1)),
+            ("params", params.0),
+            ("param_count", Word::Int(params.1)),
+            ("slots", Word::Int(g.slot_count)),
+            ("steps", steps.0),
+            ("step_count", Word::Int(steps.1)),
+            ("output", output),
+        ],
+    )?;
+    let _ = writeln!(
+        g.tables,
+        "@program = private unnamed_addr constant {} {}",
+        program.0, program.1
+    );
+    let main = g.main()?;
+
+    let mut out = String::new();
+    let _ = writeln!(out, "target datalayout = \"{}\"", pack.datalayout);
+    let _ = writeln!(out, "target triple = \"{}\"\n", pack.triple);
+    out.push_str(&pack.abi_ll);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push('\n');
+    g.strings.write(&mut out);
+    out.push('\n');
+    out.push_str(&g.tables);
+    for function in &g.functions {
+        out.push('\n');
+        out.push_str(function);
+    }
+    out.push('\n');
+    out.push_str(&main);
+    Ok(out)
+}
+
+/// The length of a text as a word.
+fn len(text: &str) -> u64 {
+    u64::try_from(text.len()).expect("a text is shorter than 2^64 bytes")
+}
+
+struct Gen<'a> {
+    plan: &'a Plan,
+    pack: &'a Pack,
+    strings: Strings,
+    positions: Vec<Pos>,
+    position_index: BTreeMap<Pos, u64>,
+    functions: Vec<String>,
+    tables: String,
+    /// The slot of each variable in the frame of the scenario.
+    slots: Vec<Option<u64>>,
+    slot_count: u64,
+    /// The operation and the form of the result that a variable holds:
+    /// with an output or without.
+    layouts: BTreeMap<VarId, (&'a pack::Operation, bool)>,
+}
+
+/// A row of a table: the values of the fields that the generator knows.
+type Row = Vec<(&'static str, Word)>;
+
+impl<'a> Gen<'a> {
+    /// The error for a name that the pack does not know.
+    fn unknown(&self, what: &str) -> Error {
+        Error(format!(
+            "the pack {} does not know {what}; the pack pins the specification at {}, runcil at {SPEC_COMMIT}",
+            self.pack.name, self.pack.spec_commit
+        ))
+    }
+
+    /// An error for a part of the plan that this generator cannot write yet.
+    fn unsupported(&self, at: &Pos, what: &str) -> Error {
+        Error(format!(
+            "{at}: {what} needs a function that the interface {INTERFACE} of the runtime does not have"
+        ))
+    }
+
+    /// The operation of the pack for a contract name such as `core/exec`.
+    fn operation(&self, contract: &str) -> Result<&'a pack::Operation, Error> {
+        let name = contract.rsplit('/').next().unwrap_or(contract);
+        let pack: &'a Pack = self.pack;
+        pack.operation(name)
+            .ok_or_else(|| self.unknown(&format!("the operation {name}")))
+    }
+
+    /// Gives every variable that the frame holds a slot, and finds the form
+    /// of every result.
+    fn slots_and_layouts(&mut self) -> Result<(), Error> {
+        let mut alias = BTreeMap::new();
+        for step in &self.plan.scenario.steps {
+            let Step::Operation(op) = step else {
+                continue;
+            };
+            let abi = self.operation(&op.contract)?;
+            let with_output = op.output.is_some();
+            let fields = if with_output {
+                &abi.result_with_output
+            } else {
+                &abi.result
+            };
+            if let Type::Record(name) = &op.result_type
+                && let Some(record) = self.plan.record(name)
+            {
+                for field in &record.fields {
+                    if !fields.contains(&field.name) {
+                        return Err(self
+                            .unknown(&format!("the result field {} of {}", field.name, abi.name)));
+                    }
+                }
+            }
+            for arg in &op.args {
+                if !abi.args.contains(&arg.name) {
+                    return Err(self.unknown(&format!("the argument {} of {}", arg.name, abi.name)));
+                }
+            }
+            if let Some(name) = op.name {
+                self.layouts.insert(name, (abi, with_output));
+            }
+            if let Some(binding) = op.result {
+                // The engine stores the result with its output field in
+                // the slot of the step before it evaluates the output.
+                self.layouts.insert(binding, (abi, true));
+                if let Some(name) = op.name {
+                    alias.insert(binding, name);
+                }
+            }
+        }
+        self.slots = vec![None; self.plan.variables.len()];
+        for var in &self.plan.variables {
+            let id = var.id as usize;
+            match var.kind {
+                VarKind::Param | VarKind::Value | VarKind::Result => {}
+                VarKind::ResultBinding => {
+                    if let Some(name) = alias.get(&var.id) {
+                        self.slots[id] = self.slots[*name as usize];
+                        continue;
+                    }
+                }
+                VarKind::Args | VarKind::Params => continue,
+            }
+            self.slots[id] = Some(self.slot_count);
+            self.slot_count += 1;
+        }
+        Ok(())
+    }
+
+    /// The index of a position in the table of positions.
+    fn pos(&mut self, at: &Pos) -> u64 {
+        if let Some(n) = self.position_index.get(at) {
+            return *n;
+        }
+        let n = len_of(&self.positions);
+        self.positions.push(at.clone());
+        self.position_index.insert(at.clone(), n);
+        n
+    }
+
+    /// A row of `table` as its LLVM type and its value.
+    fn row(&self, table: &str, words: &[(&'static str, Word)]) -> Result<(String, String), Error> {
+        let (ty, mut values) = self.rows(table, &[words.to_vec()])?;
+        Ok((ty, values.remove(0)))
+    }
+
+    /// Rows of `table` as their one LLVM type and their values. A field
+    /// that the table does not have is an error, and so is a required
+    /// field that a row does not give. A field that no row gives is zero.
+    fn rows(&self, table: &str, rows: &[Row]) -> Result<(String, Vec<String>), Error> {
+        let t = self
+            .pack
+            .table(table)
+            .ok_or_else(|| self.unknown(&format!("the table {table}")))?;
+        for (name, _) in rows.iter().flatten() {
+            if !t.fields.iter().any(|f| f.name == *name) {
+                return Err(self.unknown(&format!("the field {name} of the table {table}")));
+            }
+        }
+        // A field is a pointer in every row if it is one in any row.
+        let types: Vec<&str> = t
+            .fields
+            .iter()
+            .map(|f| {
+                let pointer = rows
+                    .iter()
+                    .flatten()
+                    .any(|(n, w)| *n == f.name && matches!(w, Word::Ptr(_) | Word::Null));
+                if pointer { "ptr" } else { "i64" }
+            })
+            .collect();
+        let mut values = Vec::new();
+        for row in rows {
+            let mut words = Vec::new();
+            for (field, ty) in t.fields.iter().zip(&types) {
+                let value = match row.iter().find(|(n, _)| *n == field.name) {
+                    Some((_, word)) => word.typed().1,
+                    None if field.optional && *ty == "ptr" => "null".to_owned(),
+                    None if field.optional => "0".to_owned(),
+                    None => {
+                        return Err(Error(format!(
+                            "the pack {} requires the field {} of the table {table}, which this runcil does not know",
+                            self.pack.name, field.name
+                        )));
+                    }
+                };
+                words.push(format!("{ty} {value}"));
+            }
+            values.push(format!("{{ {} }}", words.join(", ")));
+        }
+        Ok((format!("{{ {} }}", types.join(", ")), values))
+    }
+
+    /// A constant array of rows of `table` named `name`. It gives the
+    /// address of the array, or null for no rows, and the number of rows.
+    fn array(&mut self, name: &str, table: &str, rows: &[Row]) -> Result<(Word, u64), Error> {
+        if rows.is_empty() {
+            if self.pack.table(table).is_none() {
+                return Err(self.unknown(&format!("the table {table}")));
+            }
+            return Ok((Word::Null, 0));
+        }
+        let (ty, values) = self.rows(table, rows)?;
+        let values: Vec<String> = values.iter().map(|v| format!("  {ty} {v}")).collect();
+        let _ = writeln!(
+            self.tables,
+            "@{name} = private unnamed_addr constant [{} x {ty}] [\n{}\n]",
+            rows.len(),
+            values.join(",\n")
+        );
+        Ok((Word::Ptr(name.to_owned()), len_of(rows)))
+    }
+
+    /// The rows of a step.
+    fn step(&mut self, step: &Step, rows: &mut Vec<Row>) -> Result<(), Error> {
+        let kind = |name: &str| {
+            self.pack
+                .abi
+                .kinds
+                .get(name)
+                .copied()
+                .ok_or_else(|| self.unknown(&format!("the kind {name} of a step")))
+        };
+        match step {
+            Step::Values(values) => {
+                let value = kind("value")?;
+                for entry in &values.entries {
+                    let var = self.plan.var(entry.var);
+                    let pos = self.pos(&var.at);
+                    let expr = self.thunk(&entry.value)?;
+                    let slot = self.slots[entry.var as usize].expect("a value has a slot");
+                    rows.push(vec![
+                        ("kind", Word::Int(value)),
+                        ("pos", Word::Int(pos)),
+                        ("slot", Word::Int(slot)),
+                        ("expr", Word::Ptr(expr)),
+                    ]);
+                }
+            }
+            Step::Operation(op) => {
+                let invocation = kind("invocation")?;
+                let abi = self.operation(&op.contract)?;
+                let pos = self.pos(&op.at);
+                let slot = op
+                    .name
+                    .or(op.result)
+                    .and_then(|v| self.slots[v as usize])
+                    .map_or(0, |s| s + 1);
+                let guard = self.optional(op.guard.as_ref())?;
+                let description = self.optional(op.description.as_ref())?;
+                let output = self.optional(op.output.as_ref())?;
+                let mut args = Vec::new();
+                for arg in &op.args {
+                    let name = self.strings.get(&arg.name);
+                    let pos = self.pos(&arg.at);
+                    let thunk = self.thunk(&arg.value)?;
+                    args.push(vec![
+                        ("name", Word::Ptr(name)),
+                        ("name_len", Word::Int(len(&arg.name))),
+                        ("pos", Word::Int(pos)),
+                        ("thunk", Word::Ptr(thunk)),
+                    ]);
+                }
+                let table = format!("args.{}", rows.len());
+                let (args, count) = self.array(&table, "rcl_arg", &args)?;
+                rows.push(vec![
+                    ("kind", Word::Int(invocation)),
+                    ("op", Word::Ptr(abi.symbol.clone())),
+                    ("pos", Word::Int(pos)),
+                    ("slot", Word::Int(slot)),
+                    ("guard", guard),
+                    ("description", description),
+                    ("args", args),
+                    ("arg_count", Word::Int(count)),
+                    ("expr", output),
+                ]);
+            }
+        }
+        Ok(())
+    }
+
+    fn optional(&mut self, expr: Option<&Expr>) -> Result<Word, Error> {
+        Ok(match expr {
+            Some(e) => Word::Ptr(self.thunk(e)?),
+            None => Word::Null,
+        })
+    }
+
+    /// The row of a parameter.
+    fn param(&mut self, param: &rcl_plan::Param) -> Result<Row, Error> {
+        let plan = self.plan;
+        let var = plan.var(param.var);
+        let option = plan
+            .command_line
+            .iter()
+            .find(|o| o.param == param.var)
+            .ok_or_else(|| Error(format!("the parameter {} has no option", var.name)))?;
+        let ty = var.ty.to_string();
+        let mut row = vec![
+            ("name", Word::Ptr(self.strings.get(&var.name))),
+            ("name_len", Word::Int(len(&var.name))),
+            ("option", Word::Ptr(self.strings.get(&option.option))),
+            ("option_len", Word::Int(len(&option.option))),
+            ("ty", Word::Ptr(self.strings.get(&ty))),
+            ("ty_len", Word::Int(len(&ty))),
+            ("primary", Word::Int(option.primary.into())),
+            (
+                "slot",
+                Word::Int(self.slots[param.var as usize].expect("a parameter has a slot")),
+            ),
+        ];
+        if let Some(doc) = &option.doc {
+            row.push(("doc", Word::Ptr(self.strings.get(doc))));
+            row.push(("doc_len", Word::Int(len(doc))));
+        }
+        if let Some(default) = &param.default {
+            if let Some(text) = source(default) {
+                row.push(("default_text", Word::Ptr(self.strings.get(&text))));
+                row.push(("default_len", Word::Int(len(&text))));
+            }
+            row.push(("default", Word::Ptr(self.thunk(default)?)));
+        }
+        Ok(row)
+    }
+
+    /// `main`, which calls `rcl_abi_1` and `rcl_run`.
+    fn main(&self) -> Result<String, Error> {
+        let mut body = Body::new();
+        self.call(&mut body, &format!("rcl_abi_{INTERFACE}"), &[])?;
+        let status = self
+            .call(&mut body, "rcl_run", &["%argc", "%argv", "@program"])?
+            .ok_or_else(|| self.unknown("rcl_run with a result"))?;
+        Ok(body.finish_main(&status))
+    }
+
+    /// A call of a runtime function with the types of `abi.json`.
+    fn call(&self, body: &mut Body, name: &str, values: &[&str]) -> Result<Option<String>, Error> {
+        let f = self
+            .pack
+            .function(name)
+            .ok_or_else(|| self.unknown(&format!("the function {name}")))?;
+        if f.params.len() != values.len() {
+            return Err(Error(format!(
+                "the pack {} gives the function {name} {} parameters; this runcil passes {}",
+                self.pack.name,
+                f.params.len(),
+                values.len()
+            )));
+        }
+        let args: Vec<Arg> = f
+            .params
+            .iter()
+            .zip(values)
+            .map(|(ty, v)| Arg {
+                ty: ty.clone(),
+                value: (*v).to_owned(),
+            })
+            .collect();
+        Ok(body.call(&f.result, name, &args))
+    }
+
+    /// A call of a function that can fail. The function stops on a status
+    /// that is not 0.
+    fn call_checked(&self, body: &mut Body, name: &str, values: &[&str]) -> Result<(), Error> {
+        let status = self
+            .call(body, name, values)?
+            .ok_or_else(|| self.unknown(&format!("{name} with a status")))?;
+        body.check(&status);
+        Ok(())
+    }
+
+    /// The function of an expression. It gives its symbol.
+    fn thunk(&mut self, expr: &Expr) -> Result<String, Error> {
+        let name = format!("e.{}", self.functions.len());
+        // Reserve the name, so that a nested expression gets another.
+        self.functions.push(String::new());
+        let index = self.functions.len() - 1;
+        let mut body = Body::new();
+        self.eval(&mut body, expr, "%out")?;
+        if self.pack.function("rcl_v_drop").is_none() {
+            return Err(self.unknown("the function rcl_v_drop"));
+        }
+        self.functions[index] = body.finish(&name, "rcl_v_drop");
+        Ok(name)
+    }
+
+    /// A pointer to the slot of a variable in the frame.
+    fn variable(&self, body: &mut Body, var: VarId) -> Result<String, Error> {
+        let Some(slot) = self.slots[var as usize] else {
+            let v = self.plan.var(var);
+            return Err(Error(format!(
+                "{}: the value {} as a whole is not supported yet",
+                v.at, v.name
+            )));
+        };
+        let slot = slot.to_string();
+        self.call(body, "rcl_frame_get", &["%frame", "0", &slot])?
+            .ok_or_else(|| self.unknown("rcl_frame_get with a result"))
+    }
+
+    /// The index of a field of a result in the order of the pack.
+    fn field_index(&self, base: &Expr, field: &str) -> Result<u64, Error> {
+        let layout = match &base.kind {
+            ExprKind::Var { var } => self.layouts.get(var),
+            _ => None,
+        };
+        let Some((op, with_output)) = layout else {
+            return Err(Error(format!(
+                "{}: a field of this value is not supported yet",
+                base.at
+            )));
+        };
+        let fields = if *with_output {
+            &op.result_with_output
+        } else {
+            &op.result
+        };
+        fields
+            .iter()
+            .position(|f| f == field)
+            .map(|i| u64::try_from(i).expect("a small index"))
+            .ok_or_else(|| self.unknown(&format!("the result field {field} of {}", op.name)))
+    }
+
+    /// Writes the code that evaluates `expr` into the value at `dest`.
+    fn eval(&mut self, body: &mut Body, expr: &Expr, dest: &str) -> Result<(), Error> {
+        match &expr.kind {
+            ExprKind::String { value } => {
+                let s = format!("@{}", self.strings.get(value));
+                self.call(body, "rcl_v_str", &[&s, &len(value).to_string(), dest])?;
+            }
+            ExprKind::Int { value } => {
+                self.call(body, "rcl_v_int", &[&value.to_string(), dest])?;
+            }
+            ExprKind::Bool { value } => {
+                let b = if *value { "1" } else { "0" };
+                self.call(body, "rcl_v_bool", &[b, dest])?;
+            }
+            ExprKind::Var { var } => {
+                let p = self.variable(body, *var)?;
+                self.call(body, "rcl_v_copy", &[&p, dest])?;
+            }
+            ExprKind::Field { base, name, .. } => {
+                let index = self.field_index(base, name)?.to_string();
+                let ExprKind::Var { var } = &base.kind else {
+                    unreachable!("field_index takes only a variable");
+                };
+                let p = self.variable(body, *var)?;
+                self.call(body, "rcl_rec_get", &[&p, &index, dest])?;
+            }
+            ExprKind::Not { operand } => {
+                let t = self.temp(body);
+                self.eval(body, operand, &t)?;
+                self.call(body, "rcl_not", &[&t, dest])?;
+            }
+            ExprKind::Binary { op, left, right } => match op {
+                BinaryOp::And | BinaryOp::Or => {
+                    self.eval(body, left, dest)?;
+                    let truth = self
+                        .call(body, "rcl_v_truth", &[dest])?
+                        .ok_or_else(|| self.unknown("rcl_v_truth with a result"))?;
+                    let is_true = body.name("c");
+                    let right_block = body.name("right");
+                    let done = body.name("done");
+                    body.line(&format!("{is_true} = icmp ne i32 {truth}, 0"));
+                    let (then, other) = if *op == BinaryOp::And {
+                        (&right_block, &done)
+                    } else {
+                        (&done, &right_block)
+                    };
+                    body.line(&format!("br i1 {is_true}, label {then}, label {other}"));
+                    body.block(&right_block);
+                    self.eval(body, right, dest)?;
+                    body.line(&format!("br label {done}"));
+                    body.block(&done);
+                }
+                BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Add | BinaryOp::Concat => {
+                    let first = body.reserve(2);
+                    let a = body.slot(first);
+                    let b = body.slot(first + 1);
+                    self.eval(body, left, &a)?;
+                    self.eval(body, right, &b)?;
+                    match op {
+                        BinaryOp::Eq => self.call(body, "rcl_eq", &[&a, &b, dest]).map(drop)?,
+                        BinaryOp::Ne => self.call(body, "rcl_ne", &[&a, &b, dest]).map(drop)?,
+                        BinaryOp::Concat => {
+                            self.call(body, "rcl_str_concat", &[&a, &b, dest])
+                                .map(drop)?;
+                        }
+                        _ => {
+                            let pos = self.pos(&expr.at).to_string();
+                            self.call_checked(body, "rcl_int_add", &["%ctx", &pos, &a, &b, dest])?;
+                        }
+                    }
+                }
+            },
+            ExprKind::List { items } => {
+                let (first, count) = self.values(body, items)?;
+                self.call(body, "rcl_list_new", &[&first, &count, dest])?;
+            }
+            ExprKind::Text { parts } => {
+                let (first, count) = self.values(body, parts)?;
+                let pos = self.pos(&expr.at).to_string();
+                self.call_checked(body, "rcl_str_build", &["%ctx", &pos, &first, &count, dest])?;
+            }
+            ExprKind::Command { words } => {
+                if words.iter().any(|w| w.spread) {
+                    return Err(self.unsupported(&expr.at, "a list in a command line"));
+                }
+                let words: Vec<Expr> = words.iter().map(|w| w.value.clone()).collect();
+                let (first, count) = self.values(body, &words)?;
+                self.call(body, "rcl_list_new", &[&first, &count, dest])?;
+            }
+            ExprKind::Map { .. } => return Err(self.unsupported(&expr.at, "a map")),
+        }
+        Ok(())
+    }
+
+    /// A slot for one temporary value.
+    fn temp(&self, body: &mut Body) -> String {
+        let n = body.reserve(1);
+        body.slot(n)
+    }
+
+    /// Evaluates `exprs` into adjacent temporary slots. It gives the
+    /// pointer to the first, or null for none, and the number.
+    fn values(&mut self, body: &mut Body, exprs: &[Expr]) -> Result<(String, String), Error> {
+        if exprs.is_empty() {
+            return Ok(("null".to_owned(), "0".to_owned()));
+        }
+        let first = body.reserve(exprs.len());
+        let pointers: Vec<String> = (0..exprs.len()).map(|i| body.slot(first + i)).collect();
+        for (e, p) in exprs.iter().zip(&pointers) {
+            self.eval(body, e, p)?;
+        }
+        Ok((pointers[0].clone(), exprs.len().to_string()))
+    }
+}
+
+fn len_of<T>(items: &[T]) -> u64 {
+    u64::try_from(items.len()).expect("fewer than 2^64 items")
+}
+
+/// The source text of a default, for the help text. Only constant
+/// expressions occur in a default of slice 1.
+fn source(expr: &Expr) -> Option<String> {
+    Some(match &expr.kind {
+        ExprKind::String { value } => format!("\"{}\"", quote(value)),
+        ExprKind::Int { value } => value.to_string(),
+        ExprKind::Bool { value } => value.to_string(),
+        ExprKind::Not { operand } => format!("not {}", source(operand)?),
+        ExprKind::Binary { op, left, right } => {
+            let op = match op {
+                BinaryOp::Or => "or",
+                BinaryOp::And => "and",
+                BinaryOp::Eq => "==",
+                BinaryOp::Ne => "!=",
+                BinaryOp::Add | BinaryOp::Concat => "+",
+            };
+            format!("{} {op} {}", source(left)?, source(right)?)
+        }
+        ExprKind::List { items } => {
+            let items: Option<Vec<String>> = items.iter().map(source).collect();
+            format!("[{}]", items?.join(", "))
+        }
+        ExprKind::Text { parts } => {
+            let mut text = String::from("\"");
+            for part in parts {
+                match &part.kind {
+                    ExprKind::String { value } => text.push_str(&quote(value)),
+                    _ => {
+                        let _ = write!(text, "$({})", source(part)?);
+                    }
+                }
+            }
+            text.push('"');
+            text
+        }
+        _ => return None,
+    })
+}
+
+/// The text of a string literal without its quotes.
+fn quote(value: &str) -> String {
+    let mut out = String::new();
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '$' => out.push_str("$$"),
+            c => out.push(c),
+        }
+    }
+    out
+}

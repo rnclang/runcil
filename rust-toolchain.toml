@@ -2,4 +2,4 @@
 # release, so it must match the release that built the packs.
 [toolchain]
 channel = "1.100.1"
-components = ["rustfmt", "clippy"]
+components = ["rustfmt", "clippy", "llvm-tools"]

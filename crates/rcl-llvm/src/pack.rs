@@ -1,0 +1,162 @@
+//! A runtime pack as the generator sees it: `pack.json`, `abi.json` and
+//! `abi.ll` (docs/pack.md and docs/abi.md of rnclang/runtime).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::Deserialize;
+
+use crate::Error;
+
+/// The interface between a generated module and the runtime, from
+/// `abi.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Abi {
+    /// The number of the interface.
+    pub abi: u32,
+    /// The exported functions.
+    pub functions: Vec<Function>,
+    /// The tables, with their fields in their order.
+    pub tables: Vec<Table>,
+    /// The numbers of the kinds of a step, by name.
+    pub kinds: BTreeMap<String, u64>,
+    /// The operations.
+    pub operations: Vec<Operation>,
+}
+
+/// An exported function with the LLVM types of its parameters and result.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Function {
+    /// The symbol.
+    pub name: String,
+    /// The types of the parameters, such as `ptr` or `i64`.
+    pub params: Vec<String>,
+    /// The type of the result, or `void`.
+    pub result: String,
+}
+
+/// A table: an array of words.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Table {
+    /// The name, such as `rcl_step`.
+    pub name: String,
+    /// The fields in their order.
+    pub fields: Vec<TableField>,
+}
+
+/// A field of a table.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TableField {
+    /// The name.
+    pub name: String,
+    /// Whether all bits zero is a valid value.
+    pub optional: bool,
+}
+
+/// An operation of the runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Operation {
+    /// The data symbol, such as `rcl_op_exec`.
+    pub symbol: String,
+    /// The name in its contract, such as `exec`.
+    pub name: String,
+    /// The names of the arguments.
+    pub args: Vec<String>,
+    /// The fields of the result in their order, without an output.
+    pub result: Vec<String>,
+    /// The fields of the result in their order, with an output.
+    pub result_with_output: Vec<String>,
+}
+
+/// A pack for one target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pack {
+    /// The name for messages, such as `darwin-arm64`.
+    pub name: String,
+    /// The LLVM target triple.
+    pub triple: String,
+    /// The LLVM data layout.
+    pub datalayout: String,
+    /// The commit of the specification that the runtime pins.
+    pub spec_commit: String,
+    /// The content of `abi.json`.
+    pub abi: Abi,
+    /// The content of `abi.ll`: the declarations of the functions and of
+    /// the data symbols.
+    pub abi_ll: String,
+}
+
+#[derive(Deserialize)]
+struct PackJson {
+    triple: String,
+    datalayout: String,
+    abi: u32,
+    spec: SpecJson,
+}
+
+#[derive(Deserialize)]
+struct SpecJson {
+    commit: String,
+}
+
+impl Pack {
+    /// Reads the pack in `dir`. Its name is the name of the directory.
+    pub fn load(dir: &Path) -> Result<Pack, Error> {
+        let read = |file: &str| {
+            let path = dir.join(file);
+            std::fs::read_to_string(&path).map_err(|e| Error(format!("{}: {e}", path.display())))
+        };
+        let name = dir.file_name().map_or_else(
+            || dir.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        Pack::from_parts(
+            &name,
+            &read("pack.json")?,
+            &read("abi.json")?,
+            &read("abi.ll")?,
+        )
+    }
+
+    /// Makes a pack from the text of its three files.
+    pub fn from_parts(
+        name: &str,
+        pack_json: &str,
+        abi_json: &str,
+        abi_ll: &str,
+    ) -> Result<Pack, Error> {
+        let pack: PackJson = serde_json::from_str(pack_json)
+            .map_err(|e| Error(format!("the pack {name}: pack.json: {e}")))?;
+        let abi: Abi = serde_json::from_str(abi_json)
+            .map_err(|e| Error(format!("the pack {name}: abi.json: {e}")))?;
+        if pack.abi != abi.abi {
+            return Err(Error(format!(
+                "the pack {name}: pack.json gives the interface {} and abi.json {}",
+                pack.abi, abi.abi
+            )));
+        }
+        Ok(Pack {
+            name: name.to_owned(),
+            triple: pack.triple,
+            datalayout: pack.datalayout,
+            spec_commit: pack.spec.commit,
+            abi,
+            abi_ll: abi_ll.to_owned(),
+        })
+    }
+
+    /// An exported function.
+    pub fn function(&self, name: &str) -> Option<&Function> {
+        self.abi.functions.iter().find(|f| f.name == name)
+    }
+
+    /// A table.
+    pub fn table(&self, name: &str) -> Option<&Table> {
+        self.abi.tables.iter().find(|t| t.name == name)
+    }
+
+    /// An operation by its name in its contract.
+    pub fn operation(&self, name: &str) -> Option<&Operation> {
+        self.abi.operations.iter().find(|o| o.name == name)
+    }
+}
