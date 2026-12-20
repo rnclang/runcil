@@ -2,6 +2,8 @@
 //! against its contract (language.md, section 12.9), the structural
 //! properties, and the result.
 
+use std::collections::BTreeSet;
+
 use rcl_contract::{Argument, Contract, Operation as Contracted};
 use rcl_diag::{Code, Span};
 use rcl_plan::{Arg, Expr, ExprKind, Field, MapEntry, Operation, RecordType, Type, VarId};
@@ -258,7 +260,7 @@ impl<'a> Checker<'a> {
             );
             return None;
         };
-        let mut seen: Vec<Same> = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut entries = Vec::new();
         let mut failed = false;
         for field in &fields.fields {
@@ -279,24 +281,21 @@ impl<'a> Checker<'a> {
                     },
                     _ => None,
                 };
-                if let Some(same) = same {
-                    if seen.contains(&same) {
-                        let span = field.key.span();
-                        let shown = match &same {
-                            Same::Var(_) => self.source.text()
-                                [span.start as usize..span.end as usize]
-                                .to_owned(),
-                            Same::Str(s) => format!("{s:?}"),
-                        };
-                        self.error(
-                            Code::DuplicateBinding,
-                            field.key.span(),
-                            format!("the key {shown} occurs twice"),
-                        );
-                        failed = true;
-                        continue;
-                    }
-                    seen.push(same);
+                if let Some(same) = same.and_then(|key| seen.replace(key)) {
+                    let span = field.key.span();
+                    let shown = match &same {
+                        Same::Var(_) => {
+                            self.source.text()[span.start as usize..span.end as usize].to_owned()
+                        }
+                        Same::Str(s) => format!("{s:?}"),
+                    };
+                    self.error(
+                        Code::DuplicateBinding,
+                        field.key.span(),
+                        format!("the key {shown} occurs twice"),
+                    );
+                    failed = true;
+                    continue;
                 }
             }
             let value = self.value(&field.value, place, Some(element));
@@ -466,7 +465,7 @@ impl<'a> Checker<'a> {
 }
 
 /// What makes two keys of a map the same before the scenario runs.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Same {
     /// A constant string.
     Str(String),
