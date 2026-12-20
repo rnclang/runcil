@@ -197,8 +197,6 @@ check/templates.yaml	condition of a section that reads the element
 check/templates.yaml	data that can be missing
 check/templates.yaml	data that does not fit the declared type
 check/templates.yaml	data without a type of its own
-check/templates.yaml	error in a template that a template file uses
-check/templates.yaml	error of syntax in a template file
 check/templates.yaml	expected value of a test that needs the type of the result
 check/templates.yaml	fragments that are no list of strings
 check/templates.yaml	insertion in a literal of one line
@@ -207,9 +205,6 @@ check/templates.yaml	parameter and section of a template with one name
 check/templates.yaml	presence in the text of a section
 check/templates.yaml	render in the default of a field
 check/templates.yaml	separator that is no string
-check/templates.yaml	template file that returns no string
-check/templates.yaml	templates in files that use each other
-check/templates.yaml	unknown name in a template file
 check/templates.yaml	value and section of a template with one name
 check/templates.yaml	value piped into render
 check/templates.yaml	values and sections that use each other

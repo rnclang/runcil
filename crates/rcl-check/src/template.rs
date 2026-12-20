@@ -52,6 +52,7 @@ impl<'a> Checker<'a> {
         imports: HashMap<String, Exports>,
         module: usize,
         resources: &[rcl_plan::Resource],
+        external: &'a HashMap<String, rcl_syntax::TemplateFile>,
     ) -> (Vec<Template>, Vec<TemplateTest>) {
         let file = &parsed.file;
         let mut catalog = Catalog {
@@ -111,10 +112,13 @@ impl<'a> Checker<'a> {
         for t in &sources {
             let mut checker = self.isolated(parsed);
             let signature = &self.catalog.local[&t.name.name];
-            if let Some((bindings, body)) = checker.template(t, signature) {
+            let at = checker.pos(t.name.span);
+            if let Some((bindings, body)) =
+                checker.template(t, signature, external.get(&t.name.name))
+            {
                 templates.push(Template {
                     id: signature.id.clone(),
-                    at: checker.pos(t.name.span),
+                    at,
                     variables: checker.vars,
                     bindings,
                     body,
@@ -186,7 +190,7 @@ impl<'a> Checker<'a> {
             .as_ref()
             .and_then(|ty| self.type_name(ty))
             .unwrap_or(Type::String);
-        if t.body.key.name == "text"
+        if matches!(t.body.key.name.as_str(), "text" | "source")
             && result != Type::String
             && let Some(ty) = &t.result
         {
@@ -206,7 +210,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn template(&mut self, t: &ast::Template, sig: &Signature) -> Option<(Vec<Entry>, Expr)> {
+    fn template(
+        &mut self,
+        t: &ast::Template,
+        sig: &Signature,
+        external: Option<&'a rcl_syntax::TemplateFile>,
+    ) -> Option<(Vec<Entry>, Expr)> {
         let params: Vec<_> = t
             .parts
             .iter()
@@ -278,6 +287,26 @@ impl<'a> Checker<'a> {
         }
         if let Some(values) = self.values(&locals, t.header, 0, &vars) {
             bindings.extend(values.entries);
+        }
+        if t.body.key.name == "source" {
+            let Some(external) = external else {
+                self.error(
+                    Code::NotSupported,
+                    t.body.key.span,
+                    "checking an external template needs a project loader",
+                );
+                return None;
+            };
+            let body = external.body.as_ref()?;
+            self.source = &external.source;
+            self.file = external.source.name().into();
+            let body = self.value(
+                &ast::Expr::Str(Box::new(body.clone())),
+                Place::End,
+                Some(&Type::String),
+            )?;
+            self.constant(&body);
+            return Some((bindings, body));
         }
         if t.body.key.name != "text" {
             self.error(

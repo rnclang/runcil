@@ -176,6 +176,33 @@ Use `--project-root DIR`, `--max-file-size 256MiB` or
 `run` to override the root or the default limits. Sizes are positive
 integers with an optional unit of B, KiB, MiB, GiB or TiB.
 
+## Render a template file
+
+Use `source` to keep a template body in a separate `.rclt` file.
+The file uses the same `$name`, `$(expression)` and whole-line
+`$[fragments]` insertions as a formatted block. Its own final line
+break is preserved.
+
+```rcl
+template notice:
+    param name: string
+    source: "./notice.rclt"
+
+test "Notice":
+    template: notice
+    input:
+        name: "Ada"
+    expect: "Hello Ada!\n"
+
+output: render(notice, "Ada")
+```
+
+Save `Hello $name!` followed by a line break in `notice.rclt`.
+Save the scenario as `main.rcl`, then run `runcil test main.rcl`
+or `runcil run main.rcl`. The external file is checked
+with the scenario, and errors cite the file and line. Built programs
+carry its rendered code, so the file is no longer needed to run them.
+
 ## Embed static files
 
 Use `resources` to ship a file inside a built program. For example, write
