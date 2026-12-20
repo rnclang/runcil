@@ -65,18 +65,38 @@ impl Checker<'_> {
     }
 
     fn lookup<'c>(&mut self, catalog: &'c Catalog, path: &[ast::Ident]) -> Option<&'c Signature> {
-        let first = path.first()?;
-        if path.len() == 1
-            && let Some(sig) = catalog.local.get(&first.name)
-        {
-            return Some(sig);
+        let (templates, name) = match path {
+            [name] => (&catalog.local, name),
+            [alias, name, ..] => {
+                let Some(imported) = catalog.imports.get(&alias.name) else {
+                    self.error(
+                        Code::UnknownName,
+                        alias.span,
+                        format!("no module named {}", alias.name),
+                    );
+                    return None;
+                };
+                (imported, name)
+            }
+            [] => return None,
+        };
+        let Some(sig) = templates.get(&name.name) else {
+            self.error(
+                Code::UnknownName,
+                name.span,
+                format!("no template named {}", name.name),
+            );
+            return None;
+        };
+        if let Some(extra) = path.get(2) {
+            self.error(
+                Code::UnknownName,
+                extra.span,
+                "a template name ends after the module and name",
+            );
+            return None;
         }
-        self.error(
-            Code::UnknownName,
-            first.span,
-            format!("no template or module named {}", first.name),
-        );
-        None
+        Some(sig)
     }
 
     pub(super) fn test(&mut self, test: &ast::Test, name: String) -> Option<TemplateTest> {

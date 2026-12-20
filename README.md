@@ -101,8 +101,31 @@ Run `runcil check greeting.rcl` to check the scenario and the test.
 parameters and values. It cannot read a parameter of the scenario unless
 you pass the value in the call.
 
-An ordinary program contains no tests. The test command, imports,
-resources and sections are still in development.
+An ordinary program contains no tests. The test command, rendering
+external templates, resources and sections are still in development.
+
+## Import a template
+
+Put the `template greeting` declaration above in `lib.rcl` and save
+the following as `main.rcl` beside it. Run `runcil run main.rcl`.
+
+```rcl
+import "./lib.rcl"
+
+output: render(lib.greeting, "Ada")
+```
+
+A path starts at the file containing the import. The project root is
+the nearest ancestor with a `runcil.yaml`, starting at the entry's
+directory. Without a manifest the entry's directory is the root.
+A path must stay inside the project, even through symbolic links.
+The checker reads every reachable module and checks its tests without
+running its scenario.
+
+Use `--project-root DIR`, `--max-file-size 256MiB` or
+`--max-project-size 1GiB` with `check`, `build` or before the path in
+`run` to override the root or the default limits. Sizes are positive
+integers with an optional unit of B, KiB, MiB, GiB or TiB.
 
 ## Check language conformance
 

@@ -1,0 +1,145 @@
+//! Checking a graph of parsed files. The loader owns file identity and
+//! reading. Here each edge is the index of the file that an import names.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use rcl_contract::{Contract, Profile};
+use rcl_diag::{Code, Diagnostic};
+use rcl_syntax::{
+    Parsed,
+    ast::{Decl, Import},
+};
+
+use crate::{Checked, Checker, order::order, template::Exports};
+
+/// A module with its local imports resolved by the project loader.
+pub struct Module {
+    /// The module's syntax tree, with a project-relative source name.
+    pub parsed: Parsed,
+    /// The index of the target of each import in source order.
+    pub imports: Vec<usize>,
+}
+
+impl Module {
+    fn declarations(&self) -> impl Iterator<Item = &Import> {
+        self.parsed
+            .file
+            .declarations
+            .iter()
+            .filter_map(|decl| match decl {
+                Decl::Import(import) => Some(import),
+                _ => None,
+            })
+    }
+
+    fn problem(&self, code: Code, offset: u32, message: impl Into<String>) -> Diagnostic {
+        Diagnostic::new(code, self.parsed.source.position(offset), message)
+    }
+}
+
+/// Check the reachable modules of a project, starting with the entry at
+/// index zero. Only its scenario and tests are selected. All files
+/// contribute their templates, each under its own name.
+///
+/// # Errors
+///
+/// Return syntax errors first. Otherwise, report cycles at every member
+/// import and errors of the check at the positions of their own files.
+pub fn check_project(
+    modules: &[Module],
+    contracts: &[Contract],
+    profile: &Profile,
+) -> Result<Checked, Vec<Diagnostic>> {
+    let Some(entry) = modules.first() else {
+        return Err(vec![Diagnostic::new(
+            Code::ModuleNotFound,
+            rcl_diag::Source::new("main.rcl", "").position(0),
+            "the project has no entry module",
+        )]);
+    };
+    let mut diags: Vec<_> = modules
+        .iter()
+        .flat_map(|m| m.parsed.diagnostics.iter().cloned())
+        .collect();
+    if !diags.is_empty() {
+        rcl_diag::sort(&mut diags);
+        return Err(diags);
+    }
+    for m in modules {
+        if m.imports.len() != m.declarations().count()
+            || m.imports.iter().any(|&i| i >= modules.len())
+        {
+            return Err(vec![m.problem(
+                Code::ModuleNotFound,
+                0,
+                "an import has no resolved module",
+            )]);
+        }
+    }
+
+    let reads: Vec<_> = modules.iter().map(|m| m.imports.clone()).collect();
+    let schedule = order(&reads);
+    let mut aliases = Vec::new();
+    for (index, module) in modules.iter().enumerate() {
+        let mut names = HashMap::new();
+        for (import, &target) in module.declarations().zip(&module.imports) {
+            if schedule.component[index] == schedule.component[target] {
+                diags.push(module.problem(
+                    Code::DependencyCycle,
+                    import.path.span.start,
+                    "the import is part of a cycle",
+                ));
+            }
+            if names.insert(import.alias.name.clone(), target).is_some() {
+                diags.push(module.problem(
+                    Code::DuplicateDeclaration,
+                    import.alias.span.start,
+                    format!("the alias {} is already declared", import.alias.name),
+                ));
+            }
+        }
+        aliases.push(names);
+    }
+    if !diags.is_empty() {
+        rcl_diag::sort(&mut diags);
+        return Err(diags);
+    }
+
+    // Dependencies precede their callers. Only local templates are
+    // exported. Sharing a signature table keeps a diamond inexpensive.
+    let mut exports: Vec<Exports> = vec![Rc::default(); modules.len()];
+    let mut templates = Vec::new();
+    let mut selected = None;
+    for i in schedule.ready {
+        let parsed = &modules[i].parsed;
+        let mut checker = Checker::new(parsed, contracts, profile);
+        let imports = aliases[i]
+            .iter()
+            .map(|(alias, &target)| (alias.clone(), Rc::clone(&exports[target])))
+            .collect();
+        let (bindings, tests) = checker.declarations(parsed, imports);
+        exports[i] = Rc::clone(&checker.catalog.local);
+        templates.extend(bindings);
+        let scenario = checker.scenario(&parsed.file);
+        diags.append(&mut checker.diags);
+        if i == 0 && diags.is_empty() {
+            selected = Some(Checked {
+                plan: checker.plan(scenario, parsed),
+                tests,
+            });
+        }
+    }
+    if !diags.is_empty() {
+        rcl_diag::sort(&mut diags);
+        return Err(diags);
+    }
+    let mut checked =
+        selected.ok_or_else(|| vec![entry.problem(Code::ModuleNotFound, 0, "no entry module")])?;
+    checked.plan.files = modules
+        .iter()
+        .map(|m| m.parsed.source.name().into())
+        .collect();
+    checked.plan.templates = templates;
+    Ok(checked)
+}

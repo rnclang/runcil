@@ -158,13 +158,15 @@ fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
         .profile
         .clone()
         .unwrap_or_else(|| Profile::all(&contracts));
-    let parsed = rcl_syntax::parse("main.rcl", case.source.as_bytes());
-    let got = rcl_check::check(&parsed, &contracts, &profile);
-    // Until the project loader handles imports and external templates,
-    // a successful check of the entry alone cannot prove a project valid.
-    if got.is_ok() && !case.files.is_empty() {
-        return Some("expected a project check, got only the entry file".into());
-    }
+    let project = match rcl_project::Project::memory(
+        &case.source,
+        &case.files,
+        rcl_project::Limits::default(),
+    ) {
+        Ok(project) => project,
+        Err(error) => return Some(format!("cannot load the project: {error}")),
+    };
+    let got = project.check(&contracts, &profile);
     let error = got.as_ref().err().and_then(|d| d.first());
     diagnostic(case.error.as_ref(), error)
 }

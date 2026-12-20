@@ -9,18 +9,73 @@ use rcl_diag::{Diagnostic, Source};
 
 use crate::{Failure, status};
 
+/// Project options before the scenario path are consumed by the tool.
+pub const PROJECT_OPTIONS: [&str; 3] = ["--project-root", "--max-file-size", "--max-project-size"];
+
+pub fn project_option(
+    options: &mut rcl_project::Options,
+    name: &str,
+    value: &str,
+) -> Result<(), Failure> {
+    if name == "--project-root" {
+        if value.is_empty() {
+            return Err(Failure::Usage("--project-root needs a directory".into()));
+        }
+        options.root = Some(PathBuf::from(value));
+        return Ok(());
+    }
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    let unit = match &value[digits..] {
+        "" | "B" => 1,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        "TiB" => 1 << 40,
+        _ => 0,
+    };
+    let bytes = value[..digits]
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(unit))
+        .filter(|&n| n != 0)
+        .ok_or_else(|| {
+            Failure::Usage(format!(
+                "{name} needs a positive size in B, KiB, MiB, GiB or TiB"
+            ))
+        })?;
+    match name {
+        "--max-file-size" => options.limits.file = bytes,
+        "--max-project-size" => options.limits.project = bytes,
+        _ => return Err(Failure::Usage(format!("unknown option {name}"))),
+    }
+    Ok(())
+}
+
 /// `runcil check path...`.
 pub fn check(args: &[&str]) -> Result<u8, Failure> {
-    let files = files(args, "check")?;
+    let mut options = rcl_project::Options::default();
+    let mut paths = Vec::new();
+    let mut rest = args.iter().copied();
+    while let Some(arg) = rest.next() {
+        let (key, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        if PROJECT_OPTIONS.contains(&key) {
+            let value = inline
+                .or_else(|| rest.next())
+                .ok_or_else(|| Failure::Usage(format!("{key} needs a value")))?;
+            project_option(&mut options, key, value)?;
+        } else {
+            paths.push(arg);
+        }
+    }
+    let files = files(&paths, "check")?;
     let contracts = rcl_contract::spec();
     let profile = profile()?;
     let mut code = status::OK;
     for file in &files {
-        let (name, bytes) = read(file)?;
-        let parsed = rcl_syntax::parse(&name, &bytes);
-        if let Err(diags) = rcl_check::check(&parsed, &contracts, &profile) {
-            report(&diags, &parsed.source);
-            code = code.max(status::INVALID);
+        if checked(file, &options, &contracts, &profile)?.is_none() {
+            code = status::INVALID;
         }
     }
     Ok(code)
@@ -164,25 +219,59 @@ fn io(e: std::io::Error) -> Failure {
     Failure::Error(format!("standard output: {e}"))
 }
 
-/// A standalone scenario is rooted in its own directory. Keep only the
-/// entry name in the plan, including all its positions. A diagnostic of
-/// the command still refers to the path the user gave.
-pub fn checked_plan(path: &Path, os: &str) -> Result<Option<rcl_plan::Plan>, Failure> {
-    let (name, bytes) = read(path)?;
-    let profile = profile_of(os)?;
-    let entry = path.file_name().unwrap_or_default().to_string_lossy();
-    let parsed = rcl_syntax::parse(&entry, &bytes);
-    match rcl_check::check(&parsed, &rcl_contract::spec(), &profile) {
-        Ok(plan) => Ok(Some(plan)),
+/// A checked program and the directory that anchors its file names.
+pub struct Input {
+    pub checked: rcl_check::Checked,
+    pub root: PathBuf,
+}
+
+/// Check an entry with its imports against the target profile.
+pub fn checked_plan(
+    path: &Path,
+    os: &str,
+    options: &rcl_project::Options,
+) -> Result<Option<Input>, Failure> {
+    checked(path, options, &rcl_contract::spec(), &profile_of(os)?)
+}
+
+pub fn checked(
+    path: &Path,
+    options: &rcl_project::Options,
+    contracts: &[rcl_contract::Contract],
+    profile: &rcl_contract::Profile,
+) -> Result<Option<Input>, Failure> {
+    let project = rcl_project::Project::load(path, options).map_err(|e| unreadable(path, &e))?;
+    let root = project.root().to_path_buf();
+    match project.check(contracts, profile) {
+        Ok(checked) => Ok(Some(Input { checked, root })),
         Err(mut diags) => {
-            let file: Arc<str> = name.into();
-            for d in &mut diags {
-                d.position.file = file.clone();
-                if let Some(note) = &mut d.second {
-                    note.position.file = file.clone();
+            // Keep the command's spelling for its entry. Never relabel
+            // diagnostics from an imported file with the name of the caller.
+            let display = |name: &str| -> Arc<str> {
+                if name == project.entry() {
+                    path.to_string_lossy().into()
+                } else {
+                    let p = root.join(name);
+                    let cwd = std::env::current_dir().ok();
+                    cwd.as_deref()
+                        .and_then(|d| p.strip_prefix(d).ok())
+                        .unwrap_or(&p)
+                        .to_string_lossy()
+                        .into()
                 }
+            };
+            for group in diags.chunk_by_mut(|a, b| a.position.file == b.position.file) {
+                let name = group[0].position.file.clone();
+                let file = display(&name);
+                let text = project.source(&name).map_or("", Source::text);
+                for d in group.iter_mut() {
+                    d.position.file = file.clone();
+                    if let Some(note) = &mut d.second {
+                        note.position.file = display(&note.position.file);
+                    }
+                }
+                report(group, &Source::new(file, text));
             }
-            report(&diags, &Source::new(file, parsed.source.text()));
             Ok(None)
         }
     }

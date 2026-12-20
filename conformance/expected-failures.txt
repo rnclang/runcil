@@ -197,7 +197,6 @@ check/short-forms.yaml	one name where a list is expected
 check/short-forms.yaml	parameter of the element type
 check/short-forms.yaml	result field wins over a field of the output
 check/short-forms.yaml	value that can be null
-check/templates.yaml	byte order mark in a template file
 check/templates.yaml	condition of a section that reads the element
 check/templates.yaml	data that can be missing
 check/templates.yaml	data that does not fit the declared type
@@ -208,20 +207,16 @@ check/templates.yaml	expected value of a test that needs the type of the result
 check/templates.yaml	fragments that are no list of strings
 check/templates.yaml	insertion in a literal of one line
 check/templates.yaml	insertion next to other text
-check/templates.yaml	name of a template with three parts
 check/templates.yaml	parameter and section of a template with one name
 check/templates.yaml	presence in the text of a section
 check/templates.yaml	render in the default of a field
 check/templates.yaml	resource declared twice
-check/templates.yaml	resource that does not exist
 check/templates.yaml	section of the template in the default of a parameter
 check/templates.yaml	separator that is no string
-check/templates.yaml	template file that does not exist
 check/templates.yaml	template file that returns no string
 check/templates.yaml	templates in files that use each other
 check/templates.yaml	unknown name in a template file
 check/templates.yaml	unknown resource
-check/templates.yaml	unknown template of a module
 check/templates.yaml	value and section of a template with one name
 check/templates.yaml	value piped into render
 check/templates.yaml	values and sections that use each other

@@ -49,6 +49,7 @@ struct Options<'a> {
     link: LinkMode,
     offline: bool,
     no_cache: bool,
+    project: rcl_project::Options,
     /// The path of the scenario, as given.
     path: &'a str,
     /// The options of the program that stand before the path, as given.
@@ -77,7 +78,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
     let path = Path::new(options.path);
     let target = Target::host()?;
     let os = target.name().split('/').next().unwrap_or_default();
-    let Some(plan) = checked_plan(path, os)? else {
+    let Some(input) = checked_plan(path, os, &options.project)? else {
         return Ok(status::INVALID);
     };
 
@@ -85,7 +86,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
     let cache = open_cache(&dir)?;
     let toolchain = Toolchain::from_env(&dir, options.offline)?;
     let set = Toolset::resolve(&toolchain, target)?;
-    let ir = rcl_llvm::generate(&plan, &set.pack).map_err(llvm)?;
+    let ir = rcl_llvm::generate(&input.checked.plan, &set.pack).map_err(llvm)?;
     let show = !events_json(&options.program) && !events_json(options.scenario);
     let build = |work: &Path| progress(path, show, || set.link(&ir, options.link, work));
 
@@ -124,6 +125,7 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
     let mut link = None;
     let mut offline = false;
     let mut no_cache = false;
+    let mut project = rcl_project::Options::default();
     let mut program = Vec::new();
     let mut rest = args.iter().enumerate();
     while let Some((i, arg)) = rest.next() {
@@ -132,6 +134,7 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
                 link: link_mode(link, LinkMode::Objects)?,
                 offline,
                 no_cache,
+                project,
                 path: arg,
                 program,
                 scenario: &args[i + 1..],
@@ -152,6 +155,9 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
             "--no-cache" if inline.is_none() => no_cache = true,
             "--offline" if inline.is_none() => offline = true,
             "--link" => link = Some(parse_link(value()?)?),
+            key if crate::source::PROJECT_OPTIONS.contains(&key) => {
+                crate::source::project_option(&mut project, key, value()?)?
+            }
             n if FLAG_OPTIONS.contains(&n) && inline.is_none() => program.push(*arg),
             n if VALUE_OPTIONS.contains(&n) => {
                 program.push(*arg);

@@ -204,10 +204,10 @@ dependencies = [
 name = "rcl-conformance"
 version = "0.0.0"
 dependencies = [
- "rcl-check",
  "rcl-contract",
  "rcl-diag",
  "rcl-fmt",
+ "rcl-project",
  "rcl-spec",
  "rcl-syntax",
  "saphyr-parser",
@@ -279,6 +279,12 @@ dependencies = [
 [[package]]
 name = "rcl-project"
 version = "0.0.0"
+dependencies = [
+ "rcl-check",
+ "rcl-contract",
+ "rcl-diag",
+ "rcl-syntax",
+]
 
 [[package]]
 name = "rcl-spec"
@@ -351,6 +357,7 @@ dependencies = [
  "rcl-fmt",
  "rcl-llvm",
  "rcl-plan",
+ "rcl-project",
  "rcl-syntax",
  "rcl-toolchain",
  "similar",

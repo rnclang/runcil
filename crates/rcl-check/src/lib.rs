@@ -20,7 +20,10 @@ mod consts;
 mod expr;
 mod invoke;
 mod order;
+mod project;
 mod template;
+
+pub use project::{Module, check_project};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -73,7 +76,7 @@ pub fn check_with_tests(
         return Err(parsed.diagnostics.clone());
     }
     let mut checker = Checker::new(parsed, contracts, profile);
-    let (templates, tests) = checker.declarations(parsed);
+    let (templates, tests) = checker.declarations(parsed, HashMap::new());
     let scenario = checker.scenario(&parsed.file);
     let mut diags = std::mem::take(&mut checker.diags);
     if !diags.is_empty() {

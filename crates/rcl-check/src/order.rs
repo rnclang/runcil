@@ -9,6 +9,8 @@ pub(super) struct Order {
     pub ready: Vec<usize>,
     /// The first entry in source order of each cyclic component.
     pub cycles: Vec<usize>,
+    /// Equal for two declarations exactly when they reach each other.
+    pub component: Vec<usize>,
 }
 
 pub(super) fn order(reads: &[Vec<usize>]) -> Order {
@@ -38,6 +40,7 @@ pub(super) fn order(reads: &[Vec<usize>]) -> Order {
     }
     let mut cyclic = vec![false; n];
     let mut cycles = Vec::new();
+    let mut groups = vec![0; n];
     let mut component = Vec::new();
     let mut todo = Vec::new();
     for &root in finish.iter().rev() {
@@ -49,6 +52,7 @@ pub(super) fn order(reads: &[Vec<usize>]) -> Order {
         while let Some(i) = todo.pop() {
             if std::mem::replace(&mut seen[i], false) {
                 component.push(i);
+                groups[i] = root;
                 todo.extend(&readers[i]);
             }
         }
@@ -85,7 +89,11 @@ pub(super) fn order(reads: &[Vec<usize>]) -> Order {
             }
         }
     }
-    Order { ready, cycles }
+    Order {
+        ready,
+        cycles,
+        component: groups,
+    }
 }
 
 #[cfg(test)]
