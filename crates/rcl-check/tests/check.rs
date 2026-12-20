@@ -26,7 +26,7 @@ fn round_trip(name: &str, plan: &Plan) {
 }
 
 #[test]
-fn the_scenario_checker_reports_declarations_it_cannot_check() {
+fn a_checked_test_is_separate_from_the_scenario() {
     let source = r#"template greeting:
     text: "Hello"
 
@@ -34,10 +34,20 @@ test "Greeting":
     template: greeting
     expect: "Hello"
 "#;
-    let errors = check_all(source).unwrap_err();
-    let found: Vec<_> = errors.iter().map(|d| (d.position.line, d.code)).collect();
-    use rcl_diag::Code::NotSupported;
-    assert_eq!(found, [(1, NotSupported), (4, NotSupported)]);
+    let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+    let cs = contracts();
+    let checked = rcl_check::check_with_tests(&parsed, &cs, &Profile::all(&cs)).unwrap();
+    assert_eq!(checked.tests.len(), 1);
+    let test = &checked.tests[0];
+    assert_eq!(test.name, "Greeting");
+    assert_eq!((test.at.line, test.at.column), (4, 1));
+    assert_eq!(test.expect.ty, Type::String);
+    assert_eq!(checked.plan, check_all(source).unwrap());
+    assert_eq!(
+        checked.plan,
+        check_all(source.split("test ").next().unwrap()).unwrap()
+    );
+    round_trip("template", &checked.plan);
 }
 
 #[test]
@@ -604,4 +614,90 @@ fn a_plan_cannot_change_the_signature_of_a_call_or_an_operator() {
     };
     text.ty = Type::Int;
     assert!(p.validate().is_err());
+}
+
+#[test]
+fn template_slots_are_local_and_initializers_follow_their_dependencies() {
+    let source = r#"param first: string
+template calc:
+    param first: int = second + 1
+    param second: int = 2
+    param third: int
+    values:
+        label: "[$count]"
+        count: first * third
+    text: label
+
+output: render(calc, third: 3, second: 4)
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("render", &p);
+    let t = &p.templates[0];
+    assert_eq!(t.param_count(), 3);
+    assert_eq!(p.variables.len(), 1);
+    assert_eq!(t.variables.len(), 5);
+    assert_eq!(
+        t.bindings.iter().map(|b| b.var).collect::<Vec<_>>(),
+        [1, 0, 4, 3]
+    );
+    let output = p.scenario.output.as_ref().unwrap();
+    let ExprKind::Render { target, args } = &output.kind else {
+        panic!("{output:?}")
+    };
+    assert_eq!(target, &t.id);
+    assert_eq!(args.iter().map(|arg| arg.slot).collect::<Vec<_>>(), [2, 1]);
+    let mut broken = p.clone();
+    broken.templates[0].bindings[0].var = 4;
+    assert!(broken.validate().is_err());
+    let mut broken = p.clone();
+    broken.templates.clear();
+    assert!(broken.validate().is_err());
+    for slot in [0, 1, 3, 10] {
+        let mut broken = p.clone();
+        let ExprKind::Render { args, .. } = &mut broken.scenario.output.as_mut().unwrap().kind
+        else {
+            unreachable!()
+        };
+        args[0].slot = slot;
+        assert!(broken.validate().is_err(), "slot {slot}");
+    }
+}
+
+#[test]
+fn template_references_in_defaults_and_tests_obey_their_own_scope() {
+    for (source, code, line, column) in [
+        (
+            "template a:\n    param x: string = render(b)\n    text: x\ntemplate b:\n    text: render(a)\n",
+            "RCL2008",
+            1,
+            10,
+        ),
+        (
+            "param secretValue: string\ntemplate a:\n    text: \"x\"\ntest \"a\":\n    template: a\n    expect: secretValue\n",
+            "RCL2009",
+            6,
+            13,
+        ),
+        (
+            "template a:\n    param x: string\n    text: x\ntest \"a\":\n    template: a\n    input:\n        x: params.x\n    expect: \"x\"\n",
+            "RCL2009",
+            7,
+            12,
+        ),
+        (
+            "template a:\n    param x: int\n    text: \"$x\"\noutput: render(a, parse[int](\"oops\"))\n",
+            "RCL4006",
+            4,
+            19,
+        ),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        let d = &errors[0];
+        assert_eq!(
+            (d.code.to_string(), d.position.line, d.position.column),
+            (code.to_owned(), line, column),
+            "{source}: {errors:?}"
+        );
+    }
 }

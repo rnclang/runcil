@@ -31,6 +31,11 @@ impl Checker<'_> {
                 self.constant(left);
                 self.constant(right);
             }
+            ExprKind::Render { args, .. } => {
+                for arg in args {
+                    self.constant(&arg.value);
+                }
+            }
             ExprKind::Field { base, .. } => {
                 self.constant(base);
             }

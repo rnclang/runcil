@@ -1,9 +1,13 @@
 //! The generator: a plan and a pack give the text of a module.
 
+mod template;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use rcl_plan::{BinaryOp, Expr, ExprKind, MapEntry, Plan, Pos, Step, Type, VarId, VarKind};
+use rcl_plan::{
+    BinaryOp, Expr, ExprKind, MapEntry, Plan, Pos, Step, Template, TemplateId, Type, VarId, VarKind,
+};
 
 use crate::ir::{Arg, Body, POSITION, Strings, Word};
 use crate::pack::{self, Pack};
@@ -37,6 +41,9 @@ pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
         parameter_slots: BTreeMap::new(),
         types: BTreeMap::new(),
         key_arrays: 0,
+        templates: plan.templates.iter().map(|t| (&t.id, t)).collect(),
+        template_ids: BTreeMap::new(),
+        pending: Vec::new(),
     };
     g.slots_and_results()?;
     g.parameter_types()?;
@@ -56,6 +63,7 @@ pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
         None => Word::Null,
     };
 
+    g.template_tables()?;
     let positions = std::mem::take(&mut g.positions);
     let mut rows = Vec::new();
     for pos in &positions {
@@ -133,6 +141,9 @@ struct Gen<'a> {
     types: BTreeMap<Type, String>,
     /// The number of arrays of positions of keys of maps.
     key_arrays: usize,
+    templates: BTreeMap<&'a TemplateId, &'a Template>,
+    template_ids: BTreeMap<TemplateId, usize>,
+    pending: Vec<&'a Template>,
 }
 
 /// A row of a table: the values of the fields that the generator knows.
@@ -671,6 +682,10 @@ impl<'a> Gen<'a> {
                 let t = self.temp(body);
                 self.eval(body, operand, &t)?;
                 self.call(body, "rcl_not", &[&t, dest])?;
+            }
+            ExprKind::Render { target, args } => {
+                let pos = self.pos(&expr.at).to_string();
+                self.render(body, target, args, &pos, dest)?;
             }
             ExprKind::Parse { text } => {
                 let (args, count) = self.values(body, &[text])?;

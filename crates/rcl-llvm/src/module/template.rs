@@ -1,0 +1,82 @@
+//! Write only the templates reached by the program being built.
+//! The queue keeps generation iterative even for a long chain of calls.
+
+use std::fmt::Write as _;
+
+use rcl_plan::{TemplateArg, TemplateId};
+
+use super::{Body, Error, Gen, Word, len_of};
+
+impl Gen<'_> {
+    /// Evaluate into the caller's temporaries in source order. The
+    /// temporary array itself is in the declaration order of the callee.
+    /// Slots the caller leaves zeroed hold the missing value.
+    pub(super) fn render(
+        &mut self,
+        body: &mut Body,
+        target: &TemplateId,
+        args: &[TemplateArg],
+        pos: &str,
+        dest: &str,
+    ) -> Result<(), Error> {
+        let template = self.templates[target];
+        let index = *self.template_ids.entry(target.clone()).or_insert_with(|| {
+            let id = self.pending.len();
+            self.pending.push(template);
+            id
+        });
+        let count = template.param_count();
+        let pointer = if count == 0 {
+            "null".to_owned()
+        } else {
+            let first = body.reserve(count);
+            for arg in args {
+                let ptr = body.slot(first + arg.slot as usize);
+                self.eval(body, &arg.value, &ptr)?;
+            }
+            body.slot(first)
+        };
+        let name = format!("@template.{index}");
+        self.call_checked(body, "rcl_render", &["%ctx", pos, &name, &pointer, dest])
+    }
+
+    /// The thunks for each template use local slots starting at zero.
+    /// Their expressions can append templates to the same queue.
+    pub(super) fn template_tables(&mut self) -> Result<(), Error> {
+        let scenario = std::mem::take(&mut self.slots);
+        let mut i = 0;
+        while let Some(&template) = self.pending.get(i) {
+            self.slots = template
+                .variables
+                .iter()
+                .map(|v| Some(u64::from(v.id)))
+                .collect();
+            let mut rows = Vec::new();
+            for entry in &template.bindings {
+                rows.push(vec![
+                    ("slot", Word::Int(entry.var.into())),
+                    ("init", Word::Ptr(self.thunk(&entry.value)?)),
+                ]);
+            }
+            let bindings = self.array(&format!("bindings.{i}"), "rcl_binding", &rows)?;
+            let body = self.thunk(&template.body)?;
+            let (ty, value) = self.row(
+                "rcl_template",
+                &[
+                    ("param_count", Word::Int(template.param_count() as u64)),
+                    ("slots", Word::Int(len_of(&template.variables))),
+                    ("bindings", bindings.0),
+                    ("binding_count", Word::Int(bindings.1)),
+                    ("body", Word::Ptr(body)),
+                ],
+            )?;
+            let _ = writeln!(
+                self.tables,
+                "@template.{i} = private unnamed_addr constant {ty} {value}"
+            );
+            i += 1;
+        }
+        self.slots = scenario;
+        Ok(())
+    }
+}

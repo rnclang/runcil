@@ -1,0 +1,213 @@
+//! Bind both the implicit call in a test and an explicit render call.
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use rcl_diag::{Code, Span};
+use rcl_plan::{Expr, ExprKind, TemplateArg, TemplateTest, VarId};
+use rcl_syntax::ast::{self, ArgValue, Key};
+
+use super::{Catalog, Signature};
+use crate::{Checker, Place, expr};
+
+struct Input<'a> {
+    label: Option<ast::Ident>,
+    value: &'a ast::Expr,
+}
+
+impl Checker<'_> {
+    pub(crate) fn render(&mut self, call: &ast::Call, place: Place) -> Option<Expr> {
+        let at = call.path[0].span;
+        if let Some(ty) = call.types.first() {
+            self.error(
+                Code::InvalidTypeArguments,
+                ty.span,
+                "render takes no type arguments",
+            );
+            return None;
+        }
+        let Some((first, rest)) = call
+            .args
+            .split_first()
+            .filter(|(arg, _)| arg.name.is_none())
+        else {
+            self.error(
+                Code::MissingArgument,
+                at,
+                "render needs the name of a template",
+            );
+            return None;
+        };
+        let path = match &first.value {
+            ast::Expr::Name(id) => vec![id.clone()],
+            ast::Expr::Field { base, name } if let ast::Expr::Name(alias) = base.as_ref() => {
+                vec![alias.clone(), name.clone()]
+            }
+            other => {
+                self.error(
+                    Code::UnknownName,
+                    other.span(),
+                    "expected the name of a template",
+                );
+                return None;
+            }
+        };
+        let catalog = Rc::clone(&self.catalog);
+        let sig = self.lookup(&catalog, &path)?;
+        let args = rest
+            .iter()
+            .map(|arg| Input {
+                label: arg.name.clone(),
+                value: &arg.value,
+            })
+            .collect();
+        self.bind(sig, at, args, place)
+    }
+
+    fn lookup<'c>(&mut self, catalog: &'c Catalog, path: &[ast::Ident]) -> Option<&'c Signature> {
+        let first = path.first()?;
+        if path.len() == 1
+            && let Some(sig) = catalog.local.get(&first.name)
+        {
+            return Some(sig);
+        }
+        self.error(
+            Code::UnknownName,
+            first.span,
+            format!("no template or module named {}", first.name),
+        );
+        None
+    }
+
+    pub(super) fn test(&mut self, test: &ast::Test, name: String) -> Option<TemplateTest> {
+        let catalog = Rc::clone(&self.catalog);
+        let sig = self.lookup(&catalog, &test.target)?;
+        let mut args = Vec::new();
+        if let Some(input) = &test.input {
+            let ArgValue::Fields(fields) = &input.value else {
+                self.error(
+                    Code::TypeMismatch,
+                    input.value.span(),
+                    "input needs a block of parameters",
+                );
+                return None;
+            };
+            for field in &fields.fields {
+                self.name_key(&field.key);
+                let name = match &field.key {
+                    Key::Name(label) => label.clone(),
+                    Key::Str(text) => ast::Ident {
+                        name: text.literal()?,
+                        span: text.span,
+                    },
+                    Key::Expr(_) => return None,
+                };
+                args.push(Input {
+                    label: Some(name),
+                    value: &field.value,
+                });
+            }
+        }
+        let at = test.target.first()?.span;
+        let actual = self.bind(sig, at, args, Place::End);
+        if let Some(value) = &actual {
+            self.constant(value);
+        }
+        let expect = self.template_value(&test.expect.value, &sig.result);
+        Some(TemplateTest {
+            name,
+            at: self.pos(test.header),
+            actual: actual?,
+            expect: expect?,
+        })
+    }
+
+    fn bind(
+        &mut self,
+        sig: &Signature,
+        at: Span,
+        args: Vec<Input<'_>>,
+        place: Place,
+    ) -> Option<Expr> {
+        self.calls.push(sig.id.clone());
+        // Check every argument before diagnosing the call itself. Lists
+        // without elements acquire their type after binding.
+        let mut values = Vec::new();
+        let mut failed = false;
+        for arg in &args {
+            if expr::is_empty_list(arg.value) {
+                values.push(None);
+            } else {
+                let value = self.expr(arg.value, place, None);
+                failed |= value.is_none();
+                values.push(value);
+            }
+        }
+        if failed {
+            return None;
+        }
+
+        let mut slots = Vec::new();
+        let mut supplied = HashSet::new();
+        for (i, arg) in args.iter().enumerate() {
+            let slot = if let Some(label) = &arg.label {
+                let Some(slot) = sig.params.iter().position(|p| p.name == label.name) else {
+                    self.error(
+                        Code::UnknownArgument,
+                        label.span,
+                        format!("no parameter named {}", label.name),
+                    );
+                    return None;
+                };
+                if supplied.contains(&slot) {
+                    self.error(
+                        Code::DuplicateBinding,
+                        label.span,
+                        format!("parameter {} given twice", label.name),
+                    );
+                    return None;
+                }
+                slot
+            } else if i < sig.params.len() {
+                i
+            } else {
+                self.error(
+                    Code::TooManyArguments,
+                    arg.value.span(),
+                    format!("too many arguments for {}", sig.id.name),
+                );
+                return None;
+            };
+            supplied.insert(slot);
+            slots.push(slot);
+        }
+        for (i, param) in sig.params.iter().enumerate() {
+            if param.required && !supplied.contains(&i) {
+                self.error(
+                    Code::MissingArgument,
+                    at,
+                    format!("{} requires {}", sig.id.name, param.name),
+                );
+                return None;
+            }
+        }
+        let mut bound = Vec::new();
+        for ((arg, value), index) in args.iter().zip(values).zip(slots) {
+            let expected = Some(&sig.params[index].ty);
+            let value = match value {
+                Some(value) => self.fits(arg.value.span(), value, expected)?,
+                None => self.value(arg.value, place, expected)?,
+            };
+            let slot = VarId::try_from(index).expect("fewer than 2^32 parameters");
+            bound.push(TemplateArg { slot, value });
+        }
+        Some(Expr {
+            at: self.pos(at),
+            ty: sig.result.clone(),
+            kind: ExprKind::Render {
+                target: sig.id.clone(),
+                args: bound,
+            },
+        })
+    }
+}

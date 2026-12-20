@@ -77,7 +77,7 @@ the target type. A failed conversion reports `RCL4006`. Integer overflow
 reports `RCL4001`. The checker evaluates constant expressions, so
 `runcil check` reports both errors when all inputs are constant.
 
-## Format a template and its tests
+## Render a text template
 
 Save the following as `greeting.rcl`. Use `runcil fmt greeting.rcl` to
 format it or `runcil fmt --check greeting.rcl` to check the formatting.
@@ -92,10 +92,17 @@ test "Basic greeting":
     input:
         name: "Ada"
     expect: "Hello, Ada!"
+
+output: render(greeting, name: "Ada")
 ```
 
-The formatter also handles imports, resources and sections. Checking
-templates and running their tests are still in development.
+Run `runcil check greeting.rcl` to check the scenario and the test.
+`runcil run greeting.rcl` prints `"Hello, Ada!"`. A template has its own
+parameters and values. It cannot read a parameter of the scenario unless
+you pass the value in the call.
+
+An ordinary program contains no tests. The test command, imports,
+resources and sections are still in development.
 
 ## Check language conformance
 

@@ -197,65 +197,32 @@ check/short-forms.yaml	one name where a list is expected
 check/short-forms.yaml	parameter of the element type
 check/short-forms.yaml	result field wins over a field of the output
 check/short-forms.yaml	value that can be null
-check/templates.yaml	args in a template
-check/templates.yaml	argument of a template given twice
-check/templates.yaml	argument of the wrong type
 check/templates.yaml	byte order mark in a template file
 check/templates.yaml	condition of a section that reads the element
 check/templates.yaml	data that can be missing
 check/templates.yaml	data that does not fit the declared type
 check/templates.yaml	data without a type of its own
-check/templates.yaml	defaults of a template that read each other
 check/templates.yaml	error in a template that a template file uses
 check/templates.yaml	error of syntax in a template file
 check/templates.yaml	expected value of a test that needs the type of the result
-check/templates.yaml	expected value of the wrong type in a test
 check/templates.yaml	fragments that are no list of strings
-check/templates.yaml	input of a test that is no block
 check/templates.yaml	insertion in a literal of one line
 check/templates.yaml	insertion next to other text
-check/templates.yaml	missing argument of a template
 check/templates.yaml	name of a template with three parts
-check/templates.yaml	named first argument of render
 check/templates.yaml	parameter and section of a template with one name
-check/templates.yaml	parameter and value of a template with one name
-check/templates.yaml	parameter of the module in a template
-check/templates.yaml	params in a template
 check/templates.yaml	presence in the text of a section
 check/templates.yaml	render in the default of a field
-check/templates.yaml	render with type arguments
-check/templates.yaml	render without arguments
 check/templates.yaml	resource declared twice
 check/templates.yaml	resource that does not exist
-check/templates.yaml	result in a template
-check/templates.yaml	same parameter names in a template and in the module
 check/templates.yaml	section of the template in the default of a parameter
 check/templates.yaml	separator that is no string
-check/templates.yaml	template and value of the same name
-check/templates.yaml	template declared twice
 check/templates.yaml	template file that does not exist
 check/templates.yaml	template file that returns no string
 check/templates.yaml	templates in files that use each other
-check/templates.yaml	templates that use each other
-check/templates.yaml	test of a template
-check/templates.yaml	test without input
-check/templates.yaml	test without input of a required parameter
-check/templates.yaml	text of a template that is no string
-check/templates.yaml	text template that returns a string
-check/templates.yaml	text template that returns no string
-check/templates.yaml	too many arguments for a template
-check/templates.yaml	two tests with one name
-check/templates.yaml	unknown argument of a template
-check/templates.yaml	unknown input in a test
-check/templates.yaml	unknown module of a template
 check/templates.yaml	unknown name in a template file
 check/templates.yaml	unknown resource
-check/templates.yaml	unknown template
-check/templates.yaml	unknown template in a test
 check/templates.yaml	unknown template of a module
 check/templates.yaml	value and section of a template with one name
-check/templates.yaml	value in the place of a template
-check/templates.yaml	value of the template in the default of a parameter
 check/templates.yaml	value piped into render
 check/templates.yaml	values and sections that use each other
 syntax/accepted.yaml	fields named like declarations

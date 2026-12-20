@@ -67,6 +67,47 @@ capture skipped ./merged --name=
 test "$(cat skipped.status)" = 0
 test "$(cat skipped.out)" = '"skipped"'
 
+# The ordinary program must render the nested template and ignore the
+# deliberate mismatch. An explicit argument skips the failing default.
+cat >count.rcl <<'EOF'
+param text: string
+
+template describe:
+    param num: string
+    text: "Result $(render(count, text: num))"
+
+template count:
+    param twice: int = parse[int](text) * 2
+    param text: string
+    values:
+        suffix: "$number!"
+        number: twice
+    text: suffix
+
+test "separate":
+    template: count
+    input:
+        text: "wrong"
+    expect: "mismatch"
+
+output: render(describe, text) + render(count, text: "bad", twice: 7)
+EOF
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "count-$mode" count.rcl
+    capture "count-$mode-ok" "./count-$mode" --text 3
+    test "$(cat "count-$mode-ok.status")" = 0
+    test "$(cat "count-$mode-ok.out")" = '"Result 6!7!"'
+    capture "count-$mode-bad" "./count-$mode" --text invalid
+    test "$(cat "count-$mode-bad.status")" = 1
+    test ! -s "count-$mode-bad.out"
+    grep -Fq 'RCL4006 ConversionFailed at count.rcl:8:24' "count-$mode-bad.log"
+    grep -Fq 'count.rcl:5:21: called render here' "count-$mode-bad.log"
+    grep -Fq 'count.rcl:21:9: called render here' "count-$mode-bad.log"
+    if grep -Fq invalid "count-$mode-bad.log"; then exit 1; fi
+done
+compare count-merged-ok count-objects-ok
+compare count-merged-bad count-objects-bad
+
 case "$(uname -s)" in
     Linux) other=linux/arm64; runner=("$(type -P qemu-aarch64)") ;;
     Darwin) other=darwin/amd64; runner=(/usr/bin/arch -x86_64) ;;

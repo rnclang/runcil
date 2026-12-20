@@ -318,7 +318,7 @@ impl<'a> Checker<'a> {
 
     /// Reports `RCL1204` for a key of a block that is not a map, if it
     /// inserts a value or is an expression in parentheses.
-    fn name_key(&mut self, key: &Key) {
+    pub(super) fn name_key(&mut self, key: &Key) {
         match key {
             Key::Name(_) => {}
             Key::Str(s) if !s.has_insertion() => {}

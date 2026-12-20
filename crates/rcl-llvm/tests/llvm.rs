@@ -538,3 +538,39 @@ param required: string
     }
     assert!(!ir.contains("outside the default"));
 }
+
+#[test]
+fn reachable_templates_have_one_body_and_tests_have_no_ordinary_code() {
+    let source = r#"template a:
+    param resultText: string = render(b)
+    text: "[$resultText]"
+
+template b:
+    text: "used"
+
+template c:
+    text: "test only"
+
+test "fails separately":
+    template: c
+    expect: "mismatch"
+
+output: render(a) + render(a)
+"#;
+    let ir = generate(&plan(source), &pack()).unwrap();
+    assert_eq!(ir.matches("call i32 @rcl_render(").count(), 3);
+    assert_eq!(
+        ir.lines().filter(|l| l.starts_with("@template.")).count(),
+        2
+    );
+    assert!(ir.contains("used"));
+    for text in [
+        "test only",
+        "fails separately",
+        "mismatch",
+        "call i32 @rcl_run_tests",
+    ] {
+        assert!(!ir.contains(text), "{text}");
+    }
+    assemble(&llvm_as(), "templates", &ir).unwrap();
+}
