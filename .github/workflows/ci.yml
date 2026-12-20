@@ -47,7 +47,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Test
-        run: cargo test --workspace --all-features
+        # The tool stage needs a native kit and pack. It runs in each kit job.
+        run: cargo test --workspace --all-features -- --skip tool_cases_of_the_specification
 
       # A new checkout has no rnclang/. Its build takes the files of the
       # specification from the cache of archives that the steps above filled,
@@ -171,7 +172,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 87f062ad9c6524b1e804f0e61d45f5d3565a8687
+      RUNTIME_REVISION: bbedf202996cdc15b71275038014138710aa4044
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}
@@ -222,6 +223,11 @@ jobs:
           cargo xtask kit --host "$HOST"
           cargo xtask spec
           cargo build -p runcil
+
+      - name: Run every syntax, check and tool case
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          cargo test --locked -p rcl-conformance -- --nocapture
 
       - name: runcil finds the packs and the kit in two directories
         run: |

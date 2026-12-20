@@ -1,0 +1,207 @@
+//! The syntax, check and tool stages of the pinned specification.
+//! Each stage owns its part of the list of expected failures.
+
+mod tool;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use rcl_conformance::{CheckCase, Expected, SyntaxCase, check_cases, syntax_cases};
+use rcl_contract::{Contract, Profile};
+use rcl_diag::Diagnostic;
+
+const FAILURES: &str = include_str!("../../../../conformance/expected-failures.txt");
+
+struct Results {
+    pending: BTreeSet<String>,
+    problems: Vec<String>,
+    total: usize,
+    failed: usize,
+}
+
+impl Results {
+    fn new(stage: &str, failures: &str) -> Self {
+        let mut pending = BTreeSet::new();
+        for line in failures
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let (file, name) = line
+                .split_once('\t')
+                .expect("a path and name separated by a tab");
+            let (part, path) = file.split_once('/').expect("a stage and file");
+            assert!(
+                matches!(part, "syntax" | "check" | "tool"),
+                "unknown stage in {line:?}"
+            );
+            assert!(
+                path.ends_with(".yaml")
+                    && path != "slice1.yaml"
+                    && !name.is_empty()
+                    && !name.contains('\t'),
+                "invalid expected failure {line:?}"
+            );
+            if part == stage {
+                assert!(
+                    pending.insert(line.to_owned()),
+                    "duplicate expected failure {line:?}"
+                );
+            }
+        }
+        Self {
+            pending,
+            problems: vec![],
+            total: 0,
+            failed: 0,
+        }
+    }
+
+    fn observe(&mut self, file: &str, name: &str, mismatch: Option<String>) {
+        let id = format!("{file}\t{name}");
+        self.total += 1;
+        let known = self.pending.remove(&id);
+        if mismatch.is_some() {
+            self.failed += 1;
+        }
+        match (known, mismatch) {
+            (true, Some(reason)) => println!("{id}\t{reason}"),
+            (false, Some(reason)) => self.problems.push(format!("{id}\t{reason}")),
+            (true, None) => self
+                .problems
+                .push(format!("{id}\texpected a known failure, got a pass")),
+            _ => {}
+        }
+    }
+
+    fn finish(mut self, stage: &str) {
+        for missing in self.pending {
+            self.problems.push(format!(
+                "{missing}\texpected a known failure, found no case"
+            ));
+        }
+        assert!(self.total > 0, "{stage} has no cases");
+        println!(
+            "{stage}: {} cases, {} passed, {} failed",
+            self.total,
+            self.total - self.failed,
+            self.failed
+        );
+        assert!(
+            self.problems.is_empty(),
+            "{} unexpected results:\n{}",
+            self.problems.len(),
+            self.problems.join("\n")
+        );
+    }
+}
+
+fn stage<T>(
+    part: &str,
+    read: fn(&Path) -> Result<Vec<T>, String>,
+    mut check: impl FnMut(&T) -> (&str, Option<String>),
+) {
+    let dir = rcl_spec::dir().join("conformance").join(part);
+    let mut files = fs::read_dir(&dir)
+        .expect("a stage directory")
+        .map(|entry| entry.expect("a case file").path())
+        .filter(|p| p.extension().is_some_and(|s| s == "yaml"))
+        .collect::<Vec<_>>();
+    files.sort();
+    let mut results = Results::new(part, FAILURES);
+    for path in files {
+        let file = format!("{part}/{}", path.file_name().unwrap().to_str().unwrap());
+        let cases = read(&path).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!cases.is_empty(), "empty case file {file}");
+        for case in &cases {
+            let (name, mismatch) = check(case);
+            results.observe(&file, name, mismatch);
+        }
+    }
+    results.finish(part);
+}
+
+fn diagnostic(want: Option<&Expected>, got: Option<&Diagnostic>) -> Option<String> {
+    let expected = want
+        .map(|e| format!("{} at {}:{}:{}", e.code, e.file, e.line, e.column))
+        .unwrap_or_else(|| "acceptance".into());
+    let actual = got
+        .map(|e| format!("{} at {}", e.code, e.position))
+        .unwrap_or_else(|| "acceptance".into());
+    (expected != actual).then(|| format!("expected {expected}, got {actual}"))
+}
+
+fn syntax(case: &SyntaxCase) -> Option<String> {
+    let parsed = rcl_syntax::parse("main.rcl", case.source.as_bytes());
+    if let Some(reason) = diagnostic(case.error.as_ref(), parsed.diagnostics.first()) {
+        return Some(reason);
+    }
+    let want = case.formatted.as_ref()?;
+    let format = |source: &str| rcl_fmt::format("main.rcl", source.as_bytes());
+    let once = match format(&case.source) {
+        Ok(s) if s == *want => s,
+        Ok(s) => return Some(format!("expected {want:?}, got {s:?}")),
+        Err(d) => return Some(format!("expected {want:?}, got {d:?}")),
+    };
+    match format(&once) {
+        Ok(twice) if twice == once => None,
+        other => Some(format!(
+            "expected {once:?} after reformatting, got {other:?}"
+        )),
+    }
+}
+
+fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
+    let mut contracts = standard.to_vec();
+    contracts.extend_from_slice(&case.contracts);
+    let profile = case
+        .profile
+        .clone()
+        .unwrap_or_else(|| Profile::all(&contracts));
+    let parsed = rcl_syntax::parse("main.rcl", case.source.as_bytes());
+    let got = rcl_check::check(&parsed, &contracts, &profile);
+    // Until the project loader handles imports and external templates,
+    // a successful check of the entry alone cannot prove a project valid.
+    if got.is_ok() && !case.files.is_empty() {
+        return Some("expected a project check, got only the entry file".into());
+    }
+    let error = got.as_ref().err().and_then(|d| d.first());
+    diagnostic(case.error.as_ref(), error)
+}
+
+#[test]
+fn syntax_cases_of_the_specification() {
+    stage("syntax", syntax_cases, |case| (&case.name, syntax(case)));
+}
+
+#[test]
+fn check_cases_of_the_specification() {
+    let contracts = rcl_contract::spec();
+    stage("check", check_cases, |case| {
+        (&case.name, check(case, &contracts))
+    });
+}
+
+#[test]
+fn tool_cases_of_the_specification() {
+    let cli = tool::Runner::new();
+    stage("tool", rcl_conformance::tool_cases, |case| {
+        (&case.name, cli.check(case))
+    });
+}
+
+#[test]
+fn a_new_failure_an_unexpected_pass_and_a_removed_case_all_fail_the_suite() {
+    let mut results = Results::new(
+        "syntax",
+        "syntax/file.yaml\told\nsyntax/file.yaml\tremoved\n",
+    );
+    results.observe("syntax/file.yaml", "old", None);
+    results.observe(
+        "syntax/file.yaml",
+        "new",
+        Some("expected acceptance, got an error".into()),
+    );
+    assert_eq!(results.problems.len(), 2);
+    assert!(results.pending.contains("syntax/file.yaml\tremoved"));
+}

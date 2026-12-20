@@ -133,6 +133,8 @@ pub struct Argument {
     pub maximum: Option<i64>,
     /// The smallest length of a list argument.
     pub min_items: Option<u64>,
+    /// Whether a single element can stand for a list in this argument.
+    pub single: bool,
     /// Whether a string literal in its place is a command line.
     pub command: bool,
 }
@@ -232,7 +234,15 @@ impl Contract {
     /// If the text is not a contract file of format 1, or uses a key that
     /// `rnclang/spec/contracts/README.md` does not define.
     pub fn parse(text: &str) -> Result<Contract, Error> {
-        let node = yaml::parse(text).map_err(Error)?;
+        Self::from_node(&yaml::parse(text).map_err(Error)?)
+    }
+
+    /// Reads an embedded contract, for example in a conformance case.
+    ///
+    /// # Errors
+    ///
+    /// The same format and key checks as [`Contract::parse`] apply.
+    pub fn from_node(node: &Node) -> Result<Contract, Error> {
         let top = [
             "contract",
             "name",
@@ -243,11 +253,11 @@ impl Contract {
             "commands",
             "functions",
         ];
-        keys(&node, "a contract", &top)?;
-        if text_of(&node, "contract")? != "1" {
+        keys(node, "a contract", &top)?;
+        if text_of(node, "contract")? != "1" {
             return Err(Error("a contract file has the format 1".to_owned()));
         }
-        let name = text_of(&node, "name")?.to_owned();
+        let name = text_of(node, "name")?.to_owned();
         let mut contract = Contract {
             name: name.clone(),
             types: Vec::new(),
@@ -256,7 +266,7 @@ impl Contract {
             operations: Vec::new(),
             functions: Vec::new(),
         };
-        for (type_name, decl) in map(&node, "types")? {
+        for (type_name, decl) in map(node, "types")? {
             keys(decl, type_name, &["fields", "scalar"])?;
             let mut fields = Vec::new();
             for (field, decl) in map(decl, "fields")? {
@@ -267,7 +277,7 @@ impl Contract {
                 fields,
             });
         }
-        for (interface, decl) in map(&node, "interfaces")? {
+        for (interface, decl) in map(node, "interfaces")? {
             keys(decl, interface, &["commands", "default"])?;
             for (op, decl) in map(decl, "commands")? {
                 let op = operation(&name, Some(interface), op, decl)?;
@@ -282,17 +292,17 @@ impl Contract {
                     .map(str::to_owned),
             });
         }
-        for (session, decl) in map(&node, "sessions")? {
+        for (session, decl) in map(node, "sessions")? {
             keys(decl, session, &["implements", "arguments", "capabilities"])?;
             contract.sessions.push(SessionType {
                 name: session.clone(),
                 implements: names(decl.get("implements"))?,
             });
         }
-        for (op, decl) in map(&node, "commands")? {
+        for (op, decl) in map(node, "commands")? {
             contract.operations.push(operation(&name, None, op, decl)?);
         }
-        for (function, _) in map(&node, "functions")? {
+        for (function, _) in map(node, "functions")? {
             contract.functions.push(function.clone());
         }
         Ok(contract)
@@ -358,6 +368,7 @@ fn operation(
             "minimum",
             "maximum",
             "minItems",
+            "single",
             "sensitive",
             "literal",
         ];
@@ -379,9 +390,15 @@ fn operation(
         if literal.is_some_and(|l| l != "command") {
             return Err(Error(format!("{} is not \"command\"", at("literal"))));
         }
+        let ty = text_of(decl, "type")?;
+        let single = flag(decl, "single")?;
+        if single && !(ty.starts_with("list[") && ty.ends_with(']')) {
+            return Err(Error(format!("{} needs a list argument", at("single"))));
+        }
         args.push(Argument {
             name: arg.clone(),
-            ty: text_of(decl, "type")?.to_owned(),
+            ty: ty.to_owned(),
+            single,
             required: flag(decl, "required")?,
             one_of: names(decl.get("enum"))?,
             minimum: int("minimum")?,

@@ -203,7 +203,14 @@ dependencies = [
 name = "rcl-conformance"
 version = "0.0.0"
 dependencies = [
+ "rcl-check",
+ "rcl-contract",
+ "rcl-diag",
+ "rcl-fmt",
+ "rcl-spec",
+ "rcl-syntax",
  "saphyr-parser",
+ "serde_json",
 ]
 
 [[package]]
@@ -270,7 +277,7 @@ version = "0.0.0"
 [[package]]
 name = "rcl-spec"
 version = "0.0.0"
-source = "git+https://github.com/rnclang/runtime?rev=87f062ad9c6524b1e804f0e61d45f5d3565a8687#87f062ad9c6524b1e804f0e61d45f5d3565a8687"
+source = "git+https://github.com/rnclang/runtime?rev=bbedf202996cdc15b71275038014138710aa4044#bbedf202996cdc15b71275038014138710aa4044"
 dependencies = [
  "sha2",
 ]

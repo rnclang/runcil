@@ -8,6 +8,7 @@ use std::path::Path;
 
 pub mod yaml;
 
+use rcl_contract::{Contract, Profile};
 use yaml::Node;
 
 /// A case of the stage `syntax`.
@@ -26,6 +27,8 @@ pub struct SyntaxCase {
 /// An expected error: its code and its position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expected {
+    /// The file name, relative to the project root.
+    pub file: String,
     /// The code, such as `RCL1101`.
     pub code: String,
     /// The line, counted from 1.
@@ -36,17 +39,20 @@ pub struct Expected {
 
 /// Reads a file of cases of the stage `syntax`.
 pub fn syntax_cases(path: &Path) -> Result<Vec<SyntaxCase>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let at = |e: String| format!("{}: {e}", path.display());
-    let doc = yaml::parse(&text).map_err(at)?;
-    let cases = doc
-        .get("cases")
-        .and_then(Node::as_seq)
-        .ok_or_else(|| at("no list cases".to_owned()))?;
-    cases
-        .iter()
-        .map(|case| syntax_case(case).map_err(at))
-        .collect()
+    cases(path, |name, case| {
+        keys(case, &["name", "source", "formatted", "error"])?;
+        let error = expected(case, false)?;
+        let formatted = optional_text(case, "formatted")?;
+        if error.is_some() && formatted.is_some() {
+            return Err("a rejected source cannot have formatted text".into());
+        }
+        Ok(SyntaxCase {
+            name,
+            source: text(case, "source")?,
+            error,
+            formatted,
+        })
+    })
 }
 
 /// A case of the stage `check`.
@@ -54,10 +60,14 @@ pub fn syntax_cases(path: &Path) -> Result<Vec<SyntaxCase>, String> {
 pub struct CheckCase {
     /// The name of the case.
     pub name: String,
-    /// The text of the `.rcl` file.
+    /// The source text of `main.rcl`.
     pub source: String,
+    /// The other files of the project, in their original order.
+    pub files: Vec<(String, String)>,
+    /// Additional contracts for the checker.
+    pub contracts: Vec<Contract>,
     /// The profile of the case, if it has one.
-    pub profile: Option<Node>,
+    pub profile: Option<Profile>,
     /// Whether the source must be accepted.
     pub ok: bool,
     /// The first error, if the source is rejected.
@@ -66,86 +76,236 @@ pub struct CheckCase {
 
 /// Reads a file of cases of the stage `check`.
 pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
-    let at = |e: String| format!("{}: {e}", path.display());
-    cases(path)?
-        .iter()
-        .map(|case| {
-            let (name, source) = name_and_source(case)?;
-            let ok = case.get("ok").and_then(Node::as_str) == Some("true");
-            let error = expected(&name, case)?;
-            if ok == error.is_some() {
-                return Err(format!("{name}: a case has ok: true or an error"));
-            }
-            Ok(CheckCase {
-                name,
-                source,
-                profile: case.get("profile").cloned(),
-                ok,
-                error,
-            })
+    cases(path, |name, case| {
+        keys(
+            case,
+            &[
+                "name",
+                "source",
+                "files",
+                "contracts",
+                "profile",
+                "ok",
+                "error",
+            ],
+        )?;
+        let error = expected(case, true)?;
+        let ok = matches!(case.get("ok"), Some(Node::Scalar(s)) if s == "true");
+        if ok == error.is_some() || (!ok && case.get("ok").is_some()) {
+            return Err("expected either ok: true or an error".into());
+        }
+        let (source, files) = project(case)?;
+        let contracts = match case.get("contracts") {
+            Some(Node::Seq(items)) => items
+                .iter()
+                .map(|n| Contract::from_node(&n.into()).map_err(|e| e.to_string()))
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err("expected a list of contracts".into()),
+            None => Vec::new(),
+        };
+        let profile = case
+            .get("profile")
+            .map(|n| Profile::from_node(&n.into()).map_err(|e| e.to_string()))
+            .transpose()?;
+        Ok(CheckCase {
+            name,
+            source,
+            files,
+            contracts,
+            profile,
+            ok,
+            error,
         })
-        .collect::<Result<_, String>>()
-        .map_err(at)
+    })
 }
 
-/// The name and the source of every case of a file of any stage.
+fn project(case: &Node) -> Result<(String, Vec<(String, String)>), String> {
+    match (case.get("source"), case.get("files")) {
+        (Some(_), None) => Ok((text(case, "source")?, vec![])),
+        (None, Some(Node::Map(files))) => {
+            let mut source = None;
+            let mut other = Vec::new();
+            for (file, value) in files {
+                let content = value.as_str().ok_or("expected file contents")?.to_owned();
+                if file == "main.rcl" {
+                    source = Some(content);
+                } else {
+                    other.push((file.clone(), content));
+                }
+            }
+            Ok((source.ok_or("no main.rcl in files")?, other))
+        }
+        _ => Err("expected either source or files".into()),
+    }
+}
+
+/// A case of the stage `tool`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCase {
+    /// The name of the case.
+    pub name: String,
+    /// The scenario that declares the parameters.
+    pub source: String,
+    /// Arguments after the path of the scenario.
+    pub argv: Vec<String>,
+    /// The name and contents of an argument file, if any.
+    pub args_file: Option<(String, String)>,
+    /// The expected arguments or exit status.
+    pub result: ToolResult,
+}
+
+/// The two possible assertions of a tool case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolResult {
+    /// A valid invocation binds these arguments.
+    Arguments(Node),
+    /// An invalid invocation, help or version exits before any step runs.
+    Status(i32),
+}
+
+/// Reads a file of cases of the stage `tool`.
+pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
+    cases(path, |name, case| {
+        keys(
+            case,
+            &["name", "source", "argv", "argsFile", "args", "status"],
+        )?;
+        let source = text(case, "source")?;
+        let argv = case
+            .get("argv")
+            .and_then(Node::as_seq)
+            .ok_or("expected an argv list")?
+            .iter()
+            .map(|arg| {
+                arg.as_str()
+                    .map(str::to_owned)
+                    .ok_or("expected a scalar argument")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let args_file = match case.get("argsFile") {
+            None => None,
+            Some(f) => {
+                keys(f, &["name", "text"])?;
+                let file = text(f, "name")?;
+                if !matches!(
+                    Path::new(&file).components().next(),
+                    Some(std::path::Component::Normal(_))
+                ) || Path::new(&file).components().count() != 1
+                    || file == "main.rcl"
+                {
+                    return Err(format!("invalid argument file name {file:?}"));
+                }
+                Some((file, text(f, "text")?))
+            }
+        };
+        let result = match (case.get("args"), case.get("status")) {
+            (Some(args @ Node::Map(_)), None) => ToolResult::Arguments(args.clone()),
+            (None, Some(Node::Scalar(s))) if s == "0" || s == "2" => {
+                ToolResult::Status(if s == "0" { 0 } else { 2 })
+            }
+            _ => return Err("expected either an args mapping or status 0 or 2".into()),
+        };
+        Ok(ToolCase {
+            name,
+            source,
+            argv,
+            args_file,
+            result,
+        })
+    })
+}
+
+/// The name and the source of every single-file case of a file of any stage.
 pub fn sources(path: &Path) -> Result<Vec<(String, String)>, String> {
-    let at = |e: String| format!("{}: {e}", path.display());
-    cases(path)?
-        .iter()
-        .map(name_and_source)
-        .collect::<Result<_, String>>()
-        .map_err(at)
+    cases(path, |name, case| Ok((name, text(case, "source")?)))
 }
 
-fn cases(path: &Path) -> Result<Vec<Node>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let at = |e: String| format!("{}: {e}", path.display());
-    let doc = yaml::parse(&text).map_err(at)?;
+fn cases<T>(
+    path: &Path,
+    read: impl Fn(String, &Node) -> Result<T, String>,
+) -> Result<Vec<T>, String> {
+    let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    read_cases(&source, read).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn read_cases<T>(
+    source: &str,
+    read: impl Fn(String, &Node) -> Result<T, String>,
+) -> Result<Vec<T>, String> {
+    let doc = yaml::parse(source)?;
+    keys(&doc, &["cases"])?;
+    let mut names = std::collections::BTreeSet::new();
     doc.get("cases")
         .and_then(Node::as_seq)
-        .map(<[Node]>::to_vec)
-        .ok_or_else(|| at("no list cases".to_owned()))
+        .ok_or("expected a cases list")?
+        .iter()
+        .map(|case| {
+            let name = text(case, "name")?;
+            if name.trim().is_empty() || name.contains(['\n', '\r', '\t']) {
+                return Err(format!("invalid case name {name:?}"));
+            }
+            if !names.insert(name.clone()) {
+                return Err(format!("duplicate case name {name:?}"));
+            }
+            read(name.clone(), case).map_err(|e| format!("{name}: {e}"))
+        })
+        .collect()
 }
 
-fn name_and_source(case: &Node) -> Result<(String, String), String> {
-    let text = |key: &str| case.get(key).and_then(Node::as_str).map(str::to_owned);
-    let name = text("name").ok_or("a case without a name")?;
-    let source = text("source").ok_or_else(|| format!("{name}: no source"))?;
-    Ok((name, source))
-}
-
-fn syntax_case(case: &Node) -> Result<SyntaxCase, String> {
-    let text = |key: &str| case.get(key).and_then(Node::as_str).map(str::to_owned);
-    let (name, source) = name_and_source(case)?;
-    let error = expected(&name, case)?;
-    Ok(SyntaxCase {
-        name,
-        source,
-        error,
-        formatted: text("formatted"),
-    })
-}
-
-/// The key `error` of a case.
-fn expected(name: &str, case: &Node) -> Result<Option<Expected>, String> {
-    Ok(match case.get("error") {
-        None => None,
-        Some(e) => {
-            let code = e.get("code").and_then(Node::as_str);
-            let at = e.get("at").and_then(Node::as_str);
-            let (Some(code), Some(at)) = (code, at) else {
-                return Err(format!("{name}: an error needs code and at"));
-            };
-            let (line, column) = at
-                .split_once(':')
-                .and_then(|(l, c)| Some((l.parse().ok()?, c.parse().ok()?)))
-                .ok_or_else(|| format!("{name}: {at:?} is not line:column"))?;
-            Some(Expected {
-                code: code.to_owned(),
-                line,
-                column,
-            })
+fn keys(node: &Node, known: &[&str]) -> Result<(), String> {
+    let Node::Map(fields) = node else {
+        return Err("expected a mapping".into());
+    };
+    for (key, _) in fields {
+        if !known.contains(&key.as_str()) {
+            return Err(format!("unknown key {key:?}"));
         }
-    })
+    }
+    Ok(())
+}
+
+fn text(case: &Node, key: &str) -> Result<String, String> {
+    case.get(key)
+        .and_then(Node::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("expected text for {key}"))
+}
+
+fn optional_text(case: &Node, key: &str) -> Result<Option<String>, String> {
+    case.get(key).map(|_| text(case, key)).transpose()
+}
+
+fn expected(case: &Node, allow_file: bool) -> Result<Option<Expected>, String> {
+    let Some(e) = case.get("error") else {
+        return Ok(None);
+    };
+    keys(
+        e,
+        if allow_file {
+            &["code", "at", "file"]
+        } else {
+            &["code", "at"]
+        },
+    )?;
+    let code = text(e, "code")?;
+    if code.len() != 7
+        || !code
+            .strip_prefix("RCL")
+            .is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(format!("invalid diagnostic code {code:?}"));
+    }
+    let at = text(e, "at")?;
+    let coordinate = |s: &str| s.parse::<u32>().ok().filter(|n| *n > 0);
+    let (line, column) = at
+        .split_once(':')
+        .and_then(|(l, c)| Some((coordinate(l)?, coordinate(c)?)))
+        .ok_or_else(|| format!("{at:?} is not a positive line:column"))?;
+    let file = optional_text(e, "file")?.unwrap_or_else(|| "main.rcl".into());
+    Ok(Some(Expected {
+        file,
+        code,
+        line,
+        column,
+    }))
 }
