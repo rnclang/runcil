@@ -9,6 +9,11 @@ use rcl_syntax::ast::{Decl, Item, TemplatePart};
 use rcl_syntax::parse;
 
 fuzz_target!(|data: &[u8]| {
+    let template = rcl_syntax::parse_template("fuzz.rclt", data);
+    assert_eq!(template.body.is_some(), template.diagnostics.is_empty());
+    for diagnostic in &template.diagnostics {
+        let _ = diagnostic.render(std::slice::from_ref(&template.source), true);
+    }
     let parsed = parse("fuzz.rcl", data);
     let len = parsed.source.text().len() as u32;
     let inside = |span: rcl_diag::Span| span.start <= span.end && span.end <= len;

@@ -6,6 +6,8 @@
 //! it cannot make a token, it reports a diagnostic and puts a token of the
 //! kind [`Kind::Error`] there, so that the parser stays silent at that place.
 
+mod block;
+
 use rcl_diag::{Code, Diagnostic, Source, Span};
 
 use crate::token::{Comment, Kind, StrLit, StrPart, Token};
@@ -38,6 +40,14 @@ impl Lexed {
 ///
 /// If the file has 4 GiB or more.
 pub fn lex(name: &str, bytes: &[u8]) -> Lexed {
+    lex_with(name, bytes, |lexer| lexer.run())
+}
+
+pub(crate) fn lex_template(name: &str, bytes: &[u8]) -> Lexed {
+    lex_with(name, bytes, |lexer| lexer.template())
+}
+
+fn lex_with(name: &str, bytes: &[u8], run: impl FnOnce(&mut Lexer<'_>)) -> Lexed {
     let end = first_invalid(bytes);
     let source = Source::new(name, String::from_utf8_lossy(bytes).into_owned());
     let mut lexer = Lexer {
@@ -54,7 +64,7 @@ pub fn lex(name: &str, bytes: &[u8]) -> Lexed {
         stopped: false,
         depth: 0,
     };
-    lexer.run();
+    run(&mut lexer);
     let Lexer {
         tokens,
         comments,
@@ -298,6 +308,9 @@ impl Lexer<'_> {
                 }
                 b'#' => self.comment(!physical_has_token),
                 _ => {
+                    if self.brackets.is_empty() && self.block(first) {
+                        break;
+                    }
                     physical_has_token = true;
                     let mut brackets = std::mem::take(&mut self.brackets);
                     let result = self.token(self.pos, &mut brackets, false);
@@ -628,43 +641,50 @@ impl Lexer<'_> {
                 }
                 b'$' => {
                     flush(&mut parts, text, p, src);
-                    match self.byte(p + 1) {
-                        Some(b'$') => {
-                            parts.push(StrPart::Escape {
-                                ch: '$',
-                                span: span(p, p + 2),
-                            });
-                            p += 2;
-                        }
-                        Some(b) if is_letter(b) => {
-                            let mut e = p + 2;
-                            while self.byte(e).is_some_and(is_word) {
-                                e += 1;
-                            }
-                            parts.push(StrPart::Name { span: span(p, e) });
-                            p = e;
-                        }
-                        Some(b'(') => {
-                            let (tokens, e) = self.insertion(p)?;
-                            parts.push(StrPart::Expr {
-                                tokens,
-                                span: span(p, e),
-                            });
-                            p = e;
-                        }
-                        _ => {
-                            return Err(Fail::At {
-                                code: Code::InvalidInsertion,
-                                offset: p,
-                                message: "\"$\" is followed by neither a name, \"(\" nor \"$\": write $$ for a dollar sign".to_owned(),
-                                resume: p + 1,
-                            });
-                        }
-                    }
+                    let (part, end) = self.scalar(p)?;
+                    parts.push(part);
+                    p = end;
                     text = p;
                 }
                 _ => p += src[p..].chars().next().map_or(1, char::len_utf8),
             }
+        }
+    }
+
+    /// The dollar forms shared by double quotes, formatted blocks and template files.
+    fn scalar(&mut self, p: usize) -> Result<(StrPart, usize), Fail> {
+        match self.byte(p + 1) {
+            Some(b'$') => Ok((
+                StrPart::Escape {
+                    ch: '$',
+                    span: span(p, p + 2),
+                },
+                p + 2,
+            )),
+            Some(b) if is_letter(b) => {
+                let mut e = p + 2;
+                while self.byte(e).is_some_and(is_word) {
+                    e += 1;
+                }
+                Ok((StrPart::Name { span: span(p, e) }, e))
+            }
+            Some(b'(') => {
+                let (tokens, e) = self.insertion(p)?;
+                Ok((
+                    StrPart::Expr {
+                        tokens,
+                        span: span(p, e),
+                    },
+                    e,
+                ))
+            }
+            _ => Err(Fail::At {
+                code: Code::InvalidInsertion,
+                offset: p,
+                message: "expected a name or an insertion after \"$\", write $$ for a dollar sign"
+                    .to_owned(),
+                resume: p + 1,
+            }),
         }
     }
 
@@ -729,8 +749,8 @@ impl Lexer<'_> {
         Some(value)
     }
 
-    /// Reads the insertion `$(…)` at the dollar sign `p`: its tokens, which
-    /// end with `Eof` at the closing parenthesis, and the offset after that.
+    /// Reads `$(…)` or `$[…]` at the dollar sign `p`. The last token is
+    /// `Eof` at the matching delimiter.
     fn insertion(&mut self, p: usize) -> Result<(Vec<Token>, usize), Fail> {
         if self.depth >= MAX_INSERTION_DEPTH {
             return Err(Fail::At {
@@ -751,6 +771,11 @@ impl Lexer<'_> {
     fn insertion_tokens(&mut self, p: usize) -> Result<(Vec<Token>, usize), Fail> {
         let mut tokens = Vec::new();
         let mut brackets = Vec::new();
+        let closer = if self.byte(p + 1) == Some(b'[') {
+            b']'
+        } else {
+            b')'
+        };
         let mut i = p + 2;
         loop {
             let Some(b) = self.byte(i) else {
@@ -763,7 +788,7 @@ impl Lexer<'_> {
             match b {
                 b'\n' | b'\r' => return Err(Fail::Unclosed),
                 b' ' => i += 1,
-                b')' if brackets.is_empty() => {
+                b if b == closer && brackets.is_empty() => {
                     tokens.push(Token {
                         kind: Kind::Eof,
                         span: span(i, i),

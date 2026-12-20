@@ -7,5 +7,5 @@ pub mod parser;
 pub mod token;
 
 pub use lexer::{Lexed, lex};
-pub use parser::{Parsed, parse};
+pub use parser::{Parsed, TemplateFile, parse, parse_template};
 pub use token::{Comment, Kind, StrLit, StrPart, Token};

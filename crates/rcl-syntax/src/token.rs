@@ -29,6 +29,8 @@ pub enum Kind {
     Str(Box<StrLit>),
     /// A string in single quotes, which has neither.
     Raw(Box<StrLit>),
+    /// A block literal with its original source lines.
+    Block(Box<BlockLit>),
     /// `:`
     Colon,
     /// `,`
@@ -98,6 +100,7 @@ impl Kind {
             Kind::Int | Kind::Float => "a number",
             Kind::Duration => "a duration",
             Kind::Str(_) | Kind::Raw(_) => "a string",
+            Kind::Block(_) => "a block literal",
             Kind::Colon => "\":\"",
             Kind::Comma => "\",\"",
             Kind::Dot => "\".\"",
@@ -130,6 +133,26 @@ impl Kind {
     }
 }
 
+/// Source spans for printing a block literal without altering its contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    /// The marker including its chomping modifier.
+    pub marker: Span,
+    /// The comment on the marker line, if present.
+    pub comment: Option<Span>,
+    /// Original lines after removing the margin and before folding.
+    pub lines: Vec<Span>,
+}
+
+/// A block literal and the text and insertions it gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockLit {
+    /// The marker and lines.
+    pub block: Block,
+    /// The parts after folding and chomping.
+    pub literal: StrLit,
+}
+
 /// A string literal: its parts in the order of the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrLit {
@@ -139,12 +162,15 @@ pub struct StrLit {
 }
 
 impl StrLit {
-    /// Whether the string inserts a value: `$name` or `$(…)`. `$$` inserts
+    /// Whether the string inserts a value or fragments. `$$` inserts
     /// nothing.
     pub fn has_insertion(&self) -> bool {
-        self.parts
-            .iter()
-            .any(|p| matches!(p, StrPart::Name { .. } | StrPart::Expr { .. }))
+        self.parts.iter().any(|p| {
+            matches!(
+                p,
+                StrPart::Name { .. } | StrPart::Expr { .. } | StrPart::Fragments { .. }
+            )
+        })
     }
 
     /// The text of a string without insertions, after its escapes. `None` if
@@ -155,7 +181,9 @@ impl StrLit {
             match part {
                 StrPart::Text { text, .. } => out.push_str(text),
                 StrPart::Escape { ch, .. } => out.push(*ch),
-                StrPart::Name { .. } | StrPart::Expr { .. } => return None,
+                StrPart::Name { .. } | StrPart::Expr { .. } | StrPart::Fragments { .. } => {
+                    return None;
+                }
             }
         }
         Some(out)
@@ -186,6 +214,17 @@ pub enum StrPart {
     Name {
         /// `$name`.
         span: Span,
+    },
+    /// A whole line containing `$[expression]`.
+    Fragments {
+        /// The tokens up to and including the terminating `Eof`.
+        tokens: Vec<Token>,
+        /// The insertion, excluding indentation and trailing spaces.
+        span: Span,
+        /// Spaces before the dollar sign beyond the margin.
+        indent: String,
+        /// Whether a line feed follows this insertion after chomping.
+        line_feed: bool,
     },
     /// `$(expression)`. The span covers `$(` up to `)`.
     Expr {

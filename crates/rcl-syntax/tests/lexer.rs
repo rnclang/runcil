@@ -155,7 +155,7 @@ fn escapes_keep_the_position_of_their_source() {
             StrPart::Text { text, span } => format!("text {text:?} {}", span.start),
             StrPart::Escape { ch, span } => format!("escape {ch:?} {}..{}", span.start, span.end),
             StrPart::Name { span } => format!("name {}", lexed.text(*span)),
-            StrPart::Expr { tokens, span } => {
+            StrPart::Expr { tokens, span } | StrPart::Fragments { tokens, span, .. } => {
                 format!("expr {} with {} tokens", lexed.text(*span), tokens.len())
             }
         })

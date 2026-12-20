@@ -120,6 +120,39 @@ An evaluation error also fails the test and reports a diagnostic. In both
 cases the command continues with the remaining tests. All selected files
 must pass the check before any test runs.
 
+## Write a multiline string
+
+A block starts four spaces beyond its key. Use `|` to preserve line breaks
+or `>` to join ordinary lines into paragraphs. Prefix the marker with `f`
+to insert values. Without that prefix, even `$name` stays literal.
+
+```rcl
+template welcome:
+    param name: string
+
+    text: f>-
+        Hello,
+        $name!
+
+        Ready.
+
+test "Greeting on two lines":
+    template: welcome
+    input:
+        name: "Ada"
+    expect: |-
+        Hello, Ada!
+        Ready.
+
+output: render(welcome, "Ada")
+```
+
+Save this as `welcome.rcl` and run `runcil test welcome.rcl`.
+The blank line in the folded block separates two paragraphs. The expected
+text uses a literal line break. The `-` on both markers drops the final line
+feed. Omit it to keep one final line feed or use `+` to keep trailing
+empty lines too.
+
 ## Import a template
 
 Put the `template greeting` declaration above in `lib.rcl` and save
