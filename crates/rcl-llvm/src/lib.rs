@@ -3,12 +3,15 @@
 //! program. The caller keeps the module in between: its digest is part of
 //! the key of the build cache.
 //!
-//! Part 1 writes the text of the module for slice 1
+//! The generator writes the module for slice 1
 //! (design/architecture.md, sections 4.2 and 5, of rnclang/rnclang). The
 //! module starts with the triple and the data layout of the pack and with
 //! its `abi.ll`. It holds constants for text and positions, one function
 //! for each expression, a table for each step and each sequence, the
 //! command-line table, and `main`, which calls `rcl_run`.
+//! It keeps the positions of map keys for diagnostics, joins the parts of
+//! a command that spreads lists, and uses the result layout of the pack
+//! for field reads, including fields reached through a step's output.
 //!
 //! The generator learns every runtime function, table and operation from
 //! `abi.json` of the pack. It builds a table by the names of its fields and

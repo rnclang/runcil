@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use rcl_plan::{BinaryOp, Expr, ExprKind, Plan, Pos, Step, Type, VarId, VarKind};
+use rcl_plan::{BinaryOp, Expr, ExprKind, MapEntry, Plan, Pos, Step, Type, VarId, VarKind};
 
-use crate::ir::{Arg, Body, Strings, Word};
+use crate::ir::{Arg, Body, POSITION, Strings, Word};
 use crate::pack::{self, Pack};
 use crate::{Error, SPEC_COMMIT};
 
@@ -33,9 +33,10 @@ pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
         tables: String::new(),
         slots: Vec::new(),
         slot_count: 0,
-        layouts: BTreeMap::new(),
+        results: BTreeMap::new(),
+        key_arrays: 0,
     };
-    g.slots_and_layouts()?;
+    g.slots_and_results()?;
 
     let mut steps = Vec::new();
     for step in &plan.scenario.steps {
@@ -120,9 +121,11 @@ struct Gen<'a> {
     /// The slot of each variable in the frame of the scenario.
     slots: Vec<Option<u64>>,
     slot_count: u64,
-    /// The operation and the form of the result that a variable holds:
-    /// with an output or without.
-    layouts: BTreeMap<VarId, (&'a pack::Operation, bool)>,
+    /// The operation of each record type of a result, by the name of the
+    /// type.
+    results: BTreeMap<&'a str, &'a pack::Operation>,
+    /// The number of arrays of positions of keys of maps.
+    key_arrays: usize,
 }
 
 /// A row of a table: the values of the fields that the generator knows.
@@ -137,58 +140,34 @@ impl<'a> Gen<'a> {
         ))
     }
 
-    /// An error for a part of the plan that this generator cannot write yet.
-    fn unsupported(&self, at: &Pos, what: &str) -> Error {
-        Error(format!(
-            "{at}: {what} needs a function that the interface {INTERFACE} of the runtime does not have"
-        ))
-    }
-
-    /// The operation of the pack for a contract name such as `core/exec`.
+    /// The operation of the pack for its name in the plan, such as
+    /// `core/exec`.
     fn operation(&self, contract: &str) -> Result<&'a pack::Operation, Error> {
-        let name = contract.rsplit('/').next().unwrap_or(contract);
         let pack: &'a Pack = self.pack;
-        pack.operation(name)
-            .ok_or_else(|| self.unknown(&format!("the operation {name}")))
+        pack.operation(contract)
+            .ok_or_else(|| self.unknown(&format!("the operation {contract}")))
     }
 
-    /// Gives every variable that the frame holds a slot, and finds the form
-    /// of every result.
-    fn slots_and_layouts(&mut self) -> Result<(), Error> {
+    /// Gives every variable that the frame holds a slot, and finds the
+    /// operation of every record type of a result.
+    fn slots_and_results(&mut self) -> Result<(), Error> {
+        let plan: &'a Plan = self.plan;
         let mut alias = BTreeMap::new();
-        for step in &self.plan.scenario.steps {
+        for step in &plan.scenario.steps {
             let Step::Operation(op) = step else {
                 continue;
             };
             let abi = self.operation(&op.contract)?;
-            let with_output = op.output.is_some();
-            let fields = if with_output {
-                &abi.result_with_output
-            } else {
-                &abi.result
-            };
-            if let Type::Record(name) = &op.result_type
-                && let Some(record) = self.plan.record(name)
-            {
-                for field in &record.fields {
-                    if !fields.contains(&field.name) {
-                        return Err(self
-                            .unknown(&format!("the result field {} of {}", field.name, abi.name)));
-                    }
-                }
-            }
             for arg in &op.args {
                 if !abi.args.contains(&arg.name) {
                     return Err(self.unknown(&format!("the argument {} of {}", arg.name, abi.name)));
                 }
             }
-            if let Some(name) = op.name {
-                self.layouts.insert(name, (abi, with_output));
-            }
+            self.result_type(&op.result_type, abi)?;
             if let Some(binding) = op.result {
-                // The engine stores the result with its output field in
-                // the slot of the step before it evaluates the output.
-                self.layouts.insert(binding, (abi, true));
+                // `result` has the type of the result without `output`. The
+                // engine keeps it in the slot of the step.
+                self.result_type(&plan.var(binding).ty, abi)?;
                 if let Some(name) = op.name {
                     alias.insert(binding, name);
                 }
@@ -210,6 +189,25 @@ impl<'a> Gen<'a> {
             self.slots[id] = Some(self.slot_count);
             self.slot_count += 1;
         }
+        Ok(())
+    }
+
+    /// Notes that a value of the record type `ty` is a result of `abi`. The
+    /// pack must know every field of the type.
+    fn result_type(&mut self, ty: &'a Type, abi: &'a pack::Operation) -> Result<(), Error> {
+        let Some(name) = ty.record() else {
+            return Ok(());
+        };
+        if let Some(record) = self.plan.record(name) {
+            for field in &record.fields {
+                if !abi.result.contains(&field.name) {
+                    return Err(
+                        self.unknown(&format!("the result field {} of {}", field.name, abi.name))
+                    );
+                }
+            }
+        }
+        self.results.insert(name, abi);
         Ok(())
     }
 
@@ -484,24 +482,16 @@ impl<'a> Gen<'a> {
             .ok_or_else(|| self.unknown("rcl_frame_get with a result"))
     }
 
-    /// The index of a field of a result in the order of the pack.
+    /// The index of a field of a result in the list `result` of its
+    /// operation in the pack.
     fn field_index(&self, base: &Expr, field: &str) -> Result<u64, Error> {
-        let layout = match &base.kind {
-            ExprKind::Var { var } => self.layouts.get(var),
-            _ => None,
-        };
-        let Some((op, with_output)) = layout else {
+        let Some(op) = base.ty.record().and_then(|name| self.results.get(name)) else {
             return Err(Error(format!(
                 "{}: a field of this value is not supported yet",
                 base.at
             )));
         };
-        let fields = if *with_output {
-            &op.result_with_output
-        } else {
-            &op.result
-        };
-        fields
+        op.result
             .iter()
             .position(|f| f == field)
             .map(|i| u64::try_from(i).expect("a small index"))
@@ -528,10 +518,15 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Field { base, name, .. } => {
                 let index = self.field_index(base, name)?.to_string();
-                let ExprKind::Var { var } = &base.kind else {
-                    unreachable!("field_index takes only a variable");
+                // A variable is read in place; another value is evaluated
+                // into a temporary slot first.
+                let p = if let ExprKind::Var { var } = &base.kind {
+                    self.variable(body, *var)?
+                } else {
+                    let t = self.temp(body);
+                    self.eval(body, base, &t)?;
+                    t
                 };
-                let p = self.variable(body, *var)?;
                 self.call(body, "rcl_rec_get", &[&p, &index, dest])?;
             }
             ExprKind::Not { operand } => {
@@ -581,25 +576,86 @@ impl<'a> Gen<'a> {
                 }
             },
             ExprKind::List { items } => {
-                let (first, count) = self.values(body, items)?;
+                let items: Vec<&Expr> = items.iter().collect();
+                let (first, count) = self.values(body, &items)?;
                 self.call(body, "rcl_list_new", &[&first, &count, dest])?;
             }
             ExprKind::Text { parts } => {
-                let (first, count) = self.values(body, parts)?;
+                let parts: Vec<&Expr> = parts.iter().collect();
+                let (first, count) = self.values(body, &parts)?;
                 let pos = self.pos(&expr.at).to_string();
                 self.call_checked(body, "rcl_str_build", &["%ctx", &pos, &first, &count, dest])?;
             }
+            ExprKind::Command { words } if words.iter().any(|w| w.spread) => {
+                self.spread(body, words, dest)?;
+            }
             ExprKind::Command { words } => {
-                if words.iter().any(|w| w.spread) {
-                    return Err(self.unsupported(&expr.at, "a list in a command line"));
-                }
-                let words: Vec<Expr> = words.iter().map(|w| w.value.clone()).collect();
+                let words: Vec<&Expr> = words.iter().map(|w| &w.value).collect();
                 let (first, count) = self.values(body, &words)?;
                 self.call(body, "rcl_list_new", &[&first, &count, dest])?;
             }
-            ExprKind::Map { .. } => return Err(self.unsupported(&expr.at, "a map")),
+            ExprKind::Map { entries } => {
+                // Each key before its value: the pairs lie in adjacent slots.
+                let pairs: Vec<&Expr> = entries.iter().flat_map(|e| [&e.key, &e.value]).collect();
+                let (first, _) = self.values(body, &pairs)?;
+                let positions = self.key_positions(entries);
+                let count = entries.len().to_string();
+                self.call_checked(
+                    body,
+                    "rcl_map_new",
+                    &["%ctx", &positions, &first, &count, dest],
+                )?;
+            }
         }
         Ok(())
+    }
+
+    /// A command line in which a list spreads into words. Each run of plain
+    /// words becomes a list, and `rcl_list_concat` joins these lists and the
+    /// spread values in the order of the source.
+    fn spread(
+        &mut self,
+        body: &mut Body,
+        words: &[rcl_plan::Word],
+        dest: &str,
+    ) -> Result<(), Error> {
+        let parts: Vec<&[rcl_plan::Word]> = words.chunk_by(|a, b| !a.spread && !b.spread).collect();
+        let first = body.reserve(parts.len());
+        let pointers: Vec<String> = (0..parts.len()).map(|i| body.slot(first + i)).collect();
+        for (part, p) in parts.iter().zip(&pointers) {
+            match part {
+                [word] if word.spread => self.eval(body, &word.value, p)?,
+                _ => {
+                    let values: Vec<&Expr> = part.iter().map(|w| &w.value).collect();
+                    let (items, count) = self.values(body, &values)?;
+                    self.call(body, "rcl_list_new", &[&items, &count, p])?;
+                }
+            }
+        }
+        let count = parts.len().to_string();
+        self.call(body, "rcl_list_concat", &[&pointers[0], &count, dest])?;
+        Ok(())
+    }
+
+    /// A constant array with the position index of each key of a map. It
+    /// gives its address, or null for no keys.
+    fn key_positions(&mut self, entries: &[MapEntry]) -> String {
+        if entries.is_empty() {
+            return "null".to_owned();
+        }
+        let indexes: Vec<String> = entries
+            .iter()
+            .map(|e| format!("{POSITION} {}", self.pos(&e.key.at)))
+            .collect();
+        let name = format!("keys.{}", self.key_arrays);
+        self.key_arrays += 1;
+        let _ = writeln!(
+            self.tables,
+            "@{name} = private unnamed_addr constant [{} x {POSITION}] [{}]",
+            entries.len(),
+            indexes.join(", ")
+        );
+        format!("@{name}")
     }
 
     /// A slot for one temporary value.
@@ -610,7 +666,7 @@ impl<'a> Gen<'a> {
 
     /// Evaluates `exprs` into adjacent temporary slots. It gives the
     /// pointer to the first, or null for none, and the number.
-    fn values(&mut self, body: &mut Body, exprs: &[Expr]) -> Result<(String, String), Error> {
+    fn values(&mut self, body: &mut Body, exprs: &[&Expr]) -> Result<(String, String), Error> {
         if exprs.is_empty() {
             return Ok(("null".to_owned(), "0".to_owned()));
         }

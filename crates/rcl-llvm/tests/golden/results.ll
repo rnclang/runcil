@@ -7,7 +7,9 @@ declare void @rcl_abi_1()
 declare void @rcl_eq(ptr, ptr, ptr)
 declare ptr @rcl_frame_get(ptr, i64, i64)
 declare i32 @rcl_int_add(ptr, i32, ptr, ptr, ptr)
+declare void @rcl_list_concat(ptr, i64, ptr)
 declare void @rcl_list_new(ptr, i64, ptr)
+declare i32 @rcl_map_new(ptr, ptr, ptr, i64, ptr)
 declare void @rcl_ne(ptr, ptr, ptr)
 declare void @rcl_not(ptr, ptr)
 declare void @rcl_rec_get(ptr, i64, ptr)
@@ -78,7 +80,7 @@ entry:
   %p.3 = getelementptr inbounds [2 x i64], ptr %t, i64 2
   %p.4 = getelementptr inbounds [2 x i64], ptr %t, i64 3
   %v.5 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 0)
-  call void @rcl_rec_get(ptr %v.5, i64 11, ptr %p.3)
+  call void @rcl_rec_get(ptr %v.5, i64 12, ptr %p.3)
   call void @rcl_v_int(i64 0, ptr %p.4)
   call void @rcl_eq(ptr %p.3, ptr %p.4, ptr %p.2)
   %v.6 = call i32 @rcl_str_build(ptr %ctx, i32 3, ptr %p.1, i64 2, ptr %out)
@@ -111,9 +113,9 @@ entry:
   %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
   %p.2 = getelementptr inbounds [2 x i64], ptr %t, i64 1
   %v.3 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 0)
-  call void @rcl_rec_get(ptr %v.3, i64 12, ptr %p.1)
+  call void @rcl_rec_get(ptr %v.3, i64 13, ptr %p.1)
   %v.4 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 0)
-  call void @rcl_rec_get(ptr %v.4, i64 10, ptr %p.2)
+  call void @rcl_rec_get(ptr %v.4, i64 11, ptr %p.2)
   call void @rcl_str_concat(ptr %p.1, ptr %p.2, ptr %out)
   br label %exit
 exit:

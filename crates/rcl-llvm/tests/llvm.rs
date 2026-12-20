@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 5d0e3cb3d54e. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 61dcba1fa613. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::path::{Path, PathBuf};
@@ -92,7 +92,7 @@ fn assemble(llvm_as: &Path, name: &str, ir: &str) -> Result<(), String> {
     }
 }
 
-const GOLDEN: [(&str, &str); 5] = [
+const GOLDEN: [(&str, &str); 8] = [
     (
         "message",
         "## Who to greet.\nparam name: string = \"world\"\nmessage \"Hello, $name\"\n",
@@ -112,6 +112,18 @@ const GOLDEN: [(&str, &str); 5] = [
     (
         "results",
         "exec [\"true\"] as t\n\"Exit $(t.exitCode == 0)\"\nmessage t.text + t.stderr\n",
+    ),
+    (
+        "maps",
+        "param stage: string\nparam variable: string\n\nexec \"make install\":\n    env:\n        \"PREFIX\": \"/opt/app\"\n        variable: \"2\"\n        (stage + \"_DIR\"): \"/srv/$stage\"\n    workdir: \"/srv/app\"\n",
+    ),
+    (
+        "spread",
+        "values:\n    packages: [\"nginx\", \"lib x\"]\n\nexec \"apt-get install $packages --yes $packages\"\n",
+    ),
+    (
+        "output",
+        "exec \"nproc\" as cpus:\n    output: result\n\nmessage \"Status \" + cpus.output.status\n\noutput: cpus.output.outcome + cpus.stdout\n",
     ),
 ];
 
@@ -149,8 +161,7 @@ fn golden_modules_assemble() {
 }
 
 /// Every source of slice 1 that the checker accepts gives a module that
-/// `llvm-as` accepts, the same bytes twice. A map and a list in a command
-/// line need functions that the interface 1 does not have yet.
+/// `llvm-as` accepts, the same bytes twice.
 #[test]
 fn accepted_sources_of_slice_1_assemble() {
     let spec = rcl_spec::dir();
@@ -163,7 +174,7 @@ fn accepted_sources_of_slice_1_assemble() {
     let all = Profile::all(&contracts);
     let pack = pack();
     let llvm_as = llvm_as();
-    let (mut built, mut missing, mut failed) = (0, Vec::new(), Vec::new());
+    let (mut built, mut failed) = (0, Vec::new());
     for (name, source) in &sources {
         let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
         let Ok(plan) = rcl_check::check(&parsed, &contracts, &all) else {
@@ -179,18 +190,11 @@ fn accepted_sources_of_slice_1_assemble() {
                     failed.push(format!("{name}: {e}"));
                 }
             }
-            Err(e) if e.0.contains("the interface 1 of the runtime does not have") => {
-                missing.push(name.clone());
-            }
             Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
-    assert!(
-        built >= 35,
-        "only {built} modules; {missing:?} need maps or lists"
-    );
-    assert!(missing.len() <= 5, "{missing:?} need maps or lists");
+    assert!(built >= 40, "only {built} modules");
 }
 
 #[test]
@@ -199,7 +203,10 @@ fn a_name_that_the_pack_does_not_know_stops_the_build() {
     let remove = |field: &'static str, name: &'static str| {
         move |abi: &mut serde_json::Value| {
             let ops = abi["operations"].as_array_mut().expect("operations");
-            let exec = ops.iter_mut().find(|o| o["name"] == "exec").expect("exec");
+            let exec = ops
+                .iter_mut()
+                .find(|o| o["name"] == "core/exec")
+                .expect("exec");
             let list = exec[field].as_array_mut().expect("a list");
             list.retain(|a| a != name);
         }
@@ -208,12 +215,12 @@ fn a_name_that_the_pack_does_not_know_stops_the_build() {
         (
             "an argument",
             pack_with(remove("args", "workdir")),
-            "the argument workdir of exec",
+            "the argument workdir of core/exec",
         ),
         (
             "a result field",
             pack_with(remove("result", "exitCode")),
-            "the result field exitCode of exec",
+            "the result field exitCode of core/exec",
         ),
         (
             "an operation",
@@ -221,9 +228,9 @@ fn a_name_that_the_pack_does_not_know_stops_the_build() {
                 abi["operations"]
                     .as_array_mut()
                     .expect("operations")
-                    .retain(|o| o["name"] != "exec");
+                    .retain(|o| o["name"] != "core/exec");
             }),
-            "the operation exec",
+            "the operation core/exec",
         ),
         (
             "a field of a table",
@@ -253,14 +260,55 @@ fn a_name_that_the_pack_does_not_know_stops_the_build() {
     }
 }
 
+/// A pack from before maps and joined lists stops the build of a scenario
+/// that needs them, with a message that names the pack.
 #[test]
-fn a_map_is_not_written_yet() {
-    let plan = plan("exec \"env\":\n    env:\n        \"A\": \"1\"\n");
-    let error = generate(&plan, &pack()).expect_err("a map");
-    assert_eq!(
-        error.0,
-        "main.rcl:3:9: a map needs a function that the interface 1 of the runtime does not have"
-    );
+fn a_pack_without_a_function_of_maps_or_lists_stops_the_build() {
+    let rows = [
+        (
+            "rcl_map_new",
+            "exec \"env\":\n    env:\n        \"A\": \"1\"\n",
+        ),
+        (
+            "rcl_list_concat",
+            "values:\n    a: [\"x\"]\n\nexec \"echo $a\"\n",
+        ),
+    ];
+    for (function, source) in rows {
+        let pack = pack_with(|abi| {
+            abi["functions"]
+                .as_array_mut()
+                .expect("functions")
+                .retain(|f| f["name"] != function);
+        });
+        let error = generate(&plan(source), &pack).expect_err(function).0;
+        let want = format!(
+            "the pack broken does not know the function {function}; the pack pins the specification at {}, runcil at {}",
+            pack.spec_commit,
+            rcl_llvm::SPEC_COMMIT
+        );
+        assert_eq!(error, want, "{function}");
+        generate(&plan(source), &self::pack()).expect(function);
+    }
+}
+
+/// A field of a result has one index, whether the value comes from a step
+/// with an output or from `result` in an output.
+#[test]
+fn a_field_of_a_result_has_the_index_of_the_pack() {
+    let pack = pack();
+    let exec = pack.operation("core/exec").expect("exec");
+    let text = exec.result.iter().position(|f| f == "text").expect("text");
+    let call = format!("@rcl_rec_get(ptr %v.1, i64 {text}, ptr %out)");
+    let sources = [
+        "exec \"true\" as t\n\noutput: t.text\n",
+        "exec \"true\" as t:\n    output: result.text\n\noutput: t.text\n",
+        "exec \"true\":\n    output: result.text\n",
+    ];
+    for source in sources {
+        let ir = generate(&plan(source), &pack).expect(source);
+        assert!(ir.contains(&call), "{source:?}:\n{ir}");
+    }
 }
 
 /// A work directory of a test, removed at the end.

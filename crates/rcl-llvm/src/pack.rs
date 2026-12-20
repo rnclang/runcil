@@ -58,14 +58,15 @@ pub struct TableField {
 pub struct Operation {
     /// The data symbol, such as `rcl_op_exec`.
     pub symbol: String,
-    /// The name in its contract, such as `exec`.
+    /// The name as a plan has it: the contract and the operation, such as
+    /// `core/exec`.
     pub name: String,
     /// The names of the arguments.
     pub args: Vec<String>,
-    /// The fields of the result in their order, without an output.
+    /// The fields of every result of the operation in their order: the
+    /// common fields, `output`, and the fields of the contract. A result
+    /// has this layout whether its step has an output or not.
     pub result: Vec<String>,
-    /// The fields of the result in their order, with an output.
-    pub result_with_output: Vec<String>,
 }
 
 /// A pack for one target.
@@ -179,7 +180,7 @@ impl Pack {
         self.abi.tables.iter().find(|t| t.name == name)
     }
 
-    /// An operation by its name in its contract.
+    /// An operation by its name in the plan, such as `core/exec`.
     pub fn operation(&self, name: &str) -> Option<&Operation> {
         self.abi.operations.iter().find(|o| o.name == name)
     }
