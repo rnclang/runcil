@@ -135,7 +135,10 @@ impl Printer<'_> {
         self.prev_end = Some(end);
         if let Some(c) = self.comments.get(self.next)
             && !c.own_line
+            // A block head ends before its colon. If another token follows
+            // on the same line, the comment belongs to that later unit.
             && !self.text[end as usize..c.span.start as usize].contains('\n')
+            && matches!(self.text[end as usize..c.span.start as usize].trim(), "" | ":")
         {
             let text = self.src(c.span).trim_end().to_owned();
             self.out.push(' ');
