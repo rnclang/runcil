@@ -16,6 +16,16 @@
       "result": "void"
     },
     {
+      "name": "rcl_frame_arg",
+      "params": [
+        "ptr",
+        "i64",
+        "i64",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
       "name": "rcl_frame_get",
       "params": [
         "ptr",
@@ -86,6 +96,15 @@
       "params": [
         "ptr",
         "i64",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_rec_new",
+      "params": [
+        "ptr",
+        "ptr",
         "ptr"
       ],
       "result": "void"
@@ -403,6 +422,40 @@
         }
       ],
       "name": "rcl_program"
+    },
+    {
+      "fields": [
+        {
+          "name": "ptr",
+          "optional": false
+        },
+        {
+          "name": "len",
+          "optional": false
+        }
+      ],
+      "name": "rcl_field"
+    },
+    {
+      "fields": [
+        {
+          "name": "name",
+          "optional": false
+        },
+        {
+          "name": "name_len",
+          "optional": false
+        },
+        {
+          "name": "fields",
+          "optional": false
+        },
+        {
+          "name": "count",
+          "optional": false
+        }
+      ],
+      "name": "rcl_record"
     }
   ]
 }

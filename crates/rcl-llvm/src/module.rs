@@ -34,9 +34,11 @@ pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
         slots: Vec::new(),
         slot_count: 0,
         results: BTreeMap::new(),
+        parameter_slots: BTreeMap::new(),
         key_arrays: 0,
     };
     g.slots_and_results()?;
+    g.parameter_types()?;
 
     let mut steps = Vec::new();
     for step in &plan.scenario.steps {
@@ -124,6 +126,8 @@ struct Gen<'a> {
     /// The operation of each record type of a result, by the name of the
     /// type.
     results: BTreeMap<&'a str, &'a pack::Operation>,
+    /// Slots in field order for each of the predeclared records.
+    parameter_slots: BTreeMap<VarId, Vec<u64>>,
     /// The number of arrays of positions of keys of maps.
     key_arrays: usize,
 }
@@ -188,6 +192,67 @@ impl<'a> Gen<'a> {
             }
             self.slots[id] = Some(self.slot_count);
             self.slot_count += 1;
+        }
+        Ok(())
+    }
+
+    /// Describe each predeclared record once. The plan lists parameters
+    /// in default evaluation order, while its record types name fields
+    /// in declaration order.
+    fn parameter_types(&mut self) -> Result<(), Error> {
+        let plan = self.plan;
+        let mut records = plan
+            .variables
+            .iter()
+            .filter(|v| matches!(v.kind, VarKind::Args | VarKind::Params))
+            .peekable();
+        if records.peek().is_none() {
+            return Ok(());
+        }
+        let params: BTreeMap<_, _> = plan
+            .scenario
+            .params
+            .iter()
+            .map(|p| {
+                let slot = self.slots[p.var as usize].expect("a parameter has a slot");
+                (plan.var(p.var).name.as_str(), slot)
+            })
+            .collect();
+        for var in records {
+            let ty = var
+                .ty
+                .record()
+                .and_then(|n| plan.record(n))
+                .ok_or_else(|| Error(format!("{} has no record type", var.name)))?;
+            let mut rows = Vec::new();
+            let mut slots = Vec::new();
+            for field in &ty.fields {
+                let slot = params
+                    .get(field.name.as_str())
+                    .ok_or_else(|| Error(format!("{} has no parameter {}", ty.name, field.name)))?;
+                slots.push(*slot);
+                rows.push(vec![
+                    ("ptr", Word::Ptr(self.strings.get(&field.name))),
+                    ("len", Word::Int(len(&field.name))),
+                ]);
+            }
+            let (fields, count) = self.array(&format!("fields.{}", var.id), "rcl_field", &rows)?;
+            let name = self.strings.get(&ty.name);
+            let (layout, value) = self.row(
+                "rcl_record",
+                &[
+                    ("name", Word::Ptr(name)),
+                    ("name_len", Word::Int(len(&ty.name))),
+                    ("fields", fields),
+                    ("count", Word::Int(count)),
+                ],
+            )?;
+            let _ = writeln!(
+                self.tables,
+                "@record.{} = private unnamed_addr constant {layout} {value}",
+                var.id
+            );
+            self.parameter_slots.insert(var.id, slots);
         }
         Ok(())
     }
@@ -469,27 +534,46 @@ impl<'a> Gen<'a> {
     }
 
     /// A pointer to the slot of a variable in the frame.
-    fn variable(&self, body: &mut Body, var: VarId) -> Result<String, Error> {
-        let Some(slot) = self.slots[var as usize] else {
-            let v = self.plan.var(var);
-            return Err(Error(format!(
-                "{}: the value {} as a whole is not supported yet",
-                v.at, v.name
-            )));
-        };
-        let slot = slot.to_string();
-        self.call(body, "rcl_frame_get", &["%frame", "0", &slot])?
+    fn variable(&self, body: &mut Body, slot: u64) -> Result<String, Error> {
+        self.call(body, "rcl_frame_get", &["%frame", "0", &slot.to_string()])?
             .ok_or_else(|| self.unknown("rcl_frame_get with a result"))
     }
 
-    /// The index of a field of a result in the list `result` of its
-    /// operation in the pack.
-    fn field_index(&self, base: &Expr, field: &str) -> Result<u64, Error> {
+    /// Read the supplied arguments or the bound parameters. Missing
+    /// values keep their field indexes and disappear only at output.
+    fn parameter_record(&self, body: &mut Body, var: VarId, dest: &str) -> Result<(), Error> {
+        let slots = &self.parameter_slots[&var];
+        let first = body.reserve(slots.len());
+        let mut fields = "null".to_owned();
+        for (index, &slot) in slots.iter().enumerate() {
+            let field = body.slot(first + index);
+            if index == 0 {
+                fields.clone_from(&field);
+            }
+            if self.plan.var(var).kind == VarKind::Args {
+                self.call(
+                    body,
+                    "rcl_frame_arg",
+                    &["%frame", "0", &slot.to_string(), &field],
+                )?;
+            } else {
+                let p = self.variable(body, slot)?;
+                self.call(body, "rcl_v_copy", &[&p, &field])?;
+            }
+        }
+        self.call(
+            body,
+            "rcl_rec_new",
+            &[&format!("@record.{var}"), &fields, dest],
+        )?;
+        Ok(())
+    }
+
+    /// Operation results use the layout of the pack. Other records use
+    /// the field index that the checker verified against the plan.
+    fn field_index(&self, base: &Expr, field: &str, index: u32) -> Result<u64, Error> {
         let Some(op) = base.ty.record().and_then(|name| self.results.get(name)) else {
-            return Err(Error(format!(
-                "{}: a field of this value is not supported yet",
-                base.at
-            )));
+            return Ok(index.into());
         };
         op.result
             .iter()
@@ -513,15 +597,21 @@ impl<'a> Gen<'a> {
                 self.call(body, "rcl_v_bool", &[b, dest])?;
             }
             ExprKind::Var { var } => {
-                let p = self.variable(body, *var)?;
-                self.call(body, "rcl_v_copy", &[&p, dest])?;
+                if let Some(slot) = self.slots[*var as usize] {
+                    let p = self.variable(body, slot)?;
+                    self.call(body, "rcl_v_copy", &[&p, dest])?;
+                } else {
+                    self.parameter_record(body, *var, dest)?;
+                }
             }
-            ExprKind::Field { base, name, .. } => {
-                let index = self.field_index(base, name)?.to_string();
-                // A variable is read in place; another value is evaluated
-                // into a temporary slot first.
-                let p = if let ExprKind::Var { var } = &base.kind {
-                    self.variable(body, *var)?
+            ExprKind::Field { base, name, index } => {
+                let index = self.field_index(base, name, *index)?.to_string();
+                // Read a frame slot in place. Compute any other base in
+                // a temporary slot, including a predeclared record.
+                let p = if let ExprKind::Var { var } = &base.kind
+                    && let Some(slot) = self.slots[*var as usize]
+                {
+                    self.variable(body, slot)?
                 } else {
                     let t = self.temp(body);
                     self.eval(body, base, &t)?;
