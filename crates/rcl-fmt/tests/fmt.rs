@@ -57,6 +57,31 @@ fn formatting_twice_changes_nothing() {
 fn comments_are_kept() {
     let rows = [
         (
+            "a comment inside an inline argument is printed once",
+            "ul:b:[#\n#e\n]\n\n##\nU#&\n",
+            "ul:\n    b:[#\n#e\n]\n\n##\nU #&\n",
+        ),
+        (
+            "a comment inside a binding stays in its list",
+            "values:b:[# list\n 1]\n",
+            "values:\n    b:[# list\n 1]\n",
+        ),
+        (
+            "a comment inside a field stays in its list",
+            "ul:\n    a:b:[# list\n     1]\n",
+            "ul:\n    a:\n        b:[# list\n     1]\n",
+        ),
+        (
+            "a trailing comment follows the last property after expansion",
+            "ul: b:1,c:2,d:3,f:4 # end\n",
+            "ul:\n    b: 1\n    c: 2\n    d: 3\n    f: 4 # end\n",
+        ),
+        (
+            "a comment immediately after a colon belongs to the head",
+            "values : # head\n    a: 2\n",
+            "values: # head\n    a: 2\n",
+        ),
+        (
             "a comment at the end of a line",
             "exec  \"a\"   # why\n",
             "exec \"a\" # why\n",
