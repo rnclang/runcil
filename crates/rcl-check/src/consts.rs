@@ -39,7 +39,10 @@ impl Checker<'_> {
             ExprKind::Field { base, .. } => {
                 self.constant(base);
             }
-            ExprKind::List { items } | ExprKind::Text { parts: items } => {
+            ExprKind::Record { fields: items }
+            | ExprKind::Call { args: items, .. }
+            | ExprKind::List { items }
+            | ExprKind::Text { parts: items } => {
                 for item in items {
                     self.constant(item);
                 }
@@ -55,7 +58,8 @@ impl Checker<'_> {
                     self.constant(&word.value);
                 }
             }
-            ExprKind::String { .. }
+            ExprKind::Resource { .. }
+            | ExprKind::String { .. }
             | ExprKind::Int { .. }
             | ExprKind::Bool { .. }
             | ExprKind::Var { .. } => {}

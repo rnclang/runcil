@@ -11,6 +11,7 @@ use path::{Files, Problem, Reader};
 use rcl_check::{Checked, Module};
 use rcl_contract::{Contract, Profile};
 use rcl_diag::{Code, Diagnostic, Source};
+use rcl_plan::{Resource, ResourceStore};
 use rcl_syntax::ast::Decl;
 
 /// Limits on the bytes read from a project (values.md, section 18).
@@ -45,7 +46,8 @@ pub struct Options {
 pub struct Project {
     root: PathBuf,
     modules: Vec<Module>,
-    assets: HashMap<String, Vec<u8>>,
+    assets: HashMap<String, Resource>,
+    store: ResourceStore,
     problems: Vec<Diagnostic>,
 }
 
@@ -89,6 +91,7 @@ impl Project {
         drop(bytes);
         let mut names = HashMap::from([(entry, 0)]);
         let mut loaded = HashMap::new();
+        let mut store = ResourceStore::default();
         let mut problems = Vec::new();
         let mut current = 0;
         while current < modules.len() {
@@ -124,7 +127,8 @@ impl Project {
                     Err(problem) => problems.push(problem.diagnostic(at, &path)),
                 }
             }
-            assets(parsed, &mut reader, &mut loaded, &mut problems);
+            modules[current].resources =
+                assets(parsed, &mut reader, &mut loaded, &mut store, &mut problems);
             modules[current].imports = imports;
             modules.extend(next);
             current += 1;
@@ -133,6 +137,7 @@ impl Project {
             root,
             modules,
             assets: loaded,
+            store,
             problems,
         })
     }
@@ -140,7 +145,12 @@ impl Project {
     /// Bytes of a static resource or an external template, keyed by its
     /// normalized name within the project.
     pub fn asset(&self, name: &str) -> Option<&[u8]> {
-        self.assets.get(name).map(Vec::as_slice)
+        self.store.get(self.assets.get(name)?)
+    }
+
+    /// Transfer the resources to a backend without rereading the file system.
+    pub fn into_resources(self) -> ResourceStore {
+        self.store
     }
 
     /// The source of a file under its logical name.
@@ -185,6 +195,7 @@ fn module(name: &str, data: &[u8]) -> Module {
     Module {
         parsed: rcl_syntax::parse(name, data),
         imports: Vec::new(),
+        resources: Vec::new(),
     }
 }
 
@@ -193,26 +204,27 @@ fn module(name: &str, data: &[u8]) -> Module {
 fn assets(
     parsed: &rcl_syntax::Parsed,
     reader: &mut Reader<'_>,
-    loaded: &mut HashMap<String, Vec<u8>>,
+    loaded: &mut HashMap<String, Resource>,
+    store: &mut ResourceStore,
     problems: &mut Vec<Diagnostic>,
-) {
+) -> Vec<Resource> {
     use rcl_syntax::ast::{ArgValue, Expr};
+    let mut resources = Vec::new();
     for decl in &parsed.file.declarations {
         let mut read = |literal: &rcl_syntax::ast::Str, text: bool, external: bool| {
-            let Some(path) = literal.literal() else {
-                return;
-            };
+            let path = literal.literal()?;
             let at = parsed.source.position(literal.span.start);
             let result = path::resolve(parsed.source.name(), &path).and_then(|name| {
                 if !loaded.contains_key(&name) {
                     let bytes = reader.read(&name)?;
-                    loaded.insert(name.clone(), bytes);
+                    loaded.insert(name.clone(), store.insert(name.clone(), bytes.into()));
                 }
                 Ok(name)
             });
             match result {
                 Ok(name) => {
-                    let data = &loaded[&name];
+                    let resource = &loaded[&name];
+                    let data = store.get(resource).expect("a loaded asset");
                     if text && std::str::from_utf8(data).is_err() {
                         problems.push(Diagnostic::new(
                             Code::InvalidText,
@@ -226,24 +238,31 @@ fn assets(
                             "unexpected byte order mark in a template",
                         ));
                     }
+                    Some(resource.clone())
                 }
-                Err(problem) => problems.push(problem.diagnostic(at, &path)),
+                Err(problem) => {
+                    problems.push(problem.diagnostic(at, &path));
+                    None
+                }
             }
         };
         match decl {
-            Decl::Resources(resources) => {
-                for asset in &resources.assets {
-                    read(&asset.path, asset.kind.name == "text", false);
+            Decl::Resources(block) => {
+                for asset in &block.assets {
+                    if let Some(resource) = read(&asset.path, asset.kind.name == "text", false) {
+                        resources.push(resource);
+                    }
                 }
             }
             Decl::Template(t) if t.body.key.name == "source" => {
                 if let ArgValue::Expr(Expr::Str(s)) = &t.body.value {
-                    read(s, true, true);
+                    let _ = read(s, true, true);
                 }
             }
             _ => {}
         }
     }
+    resources
 }
 
 impl Problem {

@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// The type of a variable, an expression or a field of a record.
 ///
 /// In JSON a type is a string in the type grammar of the language:
-/// `string`, `int`, `bool`, `duration`, `list[T]`, `map[T]` and `T?` for
+/// `string`, `bytes`, `int`, `bool`, `duration`, `list[T]`, `map[T]` and `T?` for
 /// the nullable form of `T`. A record type is the name of an entry of
 /// [`Plan::types`](crate::Plan::types), such as `core/exec.result`.
 ///
@@ -20,6 +20,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub enum Type {
     /// `string`: a sequence of Unicode scalar values.
     String,
+    /// `bytes`: an arbitrary sequence of octets.
+    Bytes,
     /// `int`: a whole number of 64 bits.
     Int,
     /// `bool`: `true` or `false`.
@@ -67,6 +69,7 @@ impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Type::String => f.write_str("string"),
+            Type::Bytes => f.write_str("bytes"),
             Type::Int => f.write_str("int"),
             Type::Bool => f.write_str("bool"),
             Type::Duration => f.write_str("duration"),
@@ -115,6 +118,7 @@ impl FromStr for Type {
         }
         Ok(match s {
             "string" => Type::String,
+            "bytes" => Type::Bytes,
             "int" => Type::Int,
             "bool" => Type::Bool,
             "duration" => Type::Duration,
@@ -139,7 +143,7 @@ fn record_name(s: &str) -> bool {
         && word.chars().all(plain)
         && !matches!(
             word,
-            "string" | "int" | "bool" | "duration" | "list" | "map"
+            "string" | "bytes" | "int" | "bool" | "duration" | "list" | "map"
         )
         && arg.is_none_or(|a| a.parse::<Type>().is_ok())
 }

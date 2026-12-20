@@ -425,6 +425,9 @@ impl Checker<'_> {
                 kind: ExprKind::Var { var },
             })
         };
+        if id.name == "resources" {
+            return Some(self.all_resources(id.span));
+        }
         if self.isolated
             && !self.names.contains_key(&id.name)
             && (crate::PREDECLARED.contains(&id.name.as_str())
@@ -568,6 +571,11 @@ impl Checker<'_> {
         name: &ast::Ident,
         place: Place,
     ) -> Option<Expr> {
+        if let ast::Expr::Name(root) = base
+            && root.name == "resources"
+        {
+            return self.resource(whole.span(), name);
+        }
         // A parameter through `params` or `args` reads the parameter.
         if !self.isolated
             && let ast::Expr::Name(root) = base

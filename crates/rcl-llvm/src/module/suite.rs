@@ -9,6 +9,8 @@ use super::{Body, Error, Gen, INTERFACE, Pack, Row, Word, finish, generator, len
 pub struct TestFile<'a> {
     /// Source files and template definitions available to these tests.
     pub plan: &'a Plan,
+    /// Snapshot of the files read for this entry.
+    pub store: &'a rcl_plan::ResourceStore,
     /// Only tests of the entry, in declaration order.
     pub tests: &'a [TemplateTest],
     /// Directory to prepend to project-relative paths in reports. This
@@ -28,7 +30,7 @@ pub fn generate_tests(files: &[TestFile<'_>], pack: &Pack) -> Result<String, Err
     let first = files
         .first()
         .ok_or_else(|| Error("building a test suite needs a file".into()))?;
-    let mut g = generator(first.plan, pack)?;
+    let mut g = generator(first.plan, pack, first.store)?;
     let mut tests = Vec::new();
     for (index, file) in files.iter().enumerate() {
         if index != 0 {
@@ -36,6 +38,7 @@ pub fn generate_tests(files: &[TestFile<'_>], pack: &Pack) -> Result<String, Err
                 .validate()
                 .map_err(|e| Error(format!("invalid plan: {e}")))?;
             g.plan = file.plan;
+            g.store = file.store;
             g.templates = file.plan.templates.iter().map(|t| (&t.id, t)).collect();
         }
         file.plan

@@ -19,6 +19,7 @@ use crate::{Checker, Place, expr, order::order};
 pub(super) struct Catalog {
     /// Scenario names that a template cannot capture.
     pub hidden: HashSet<String>,
+    pub(super) resources: crate::resource::Resources,
     pub(super) local: Exports,
     imports: HashMap<String, Exports>,
 }
@@ -49,9 +50,12 @@ impl<'a> Checker<'a> {
         &mut self,
         parsed: &'a Parsed,
         imports: HashMap<String, Exports>,
+        module: usize,
+        resources: &[rcl_plan::Resource],
     ) -> (Vec<Template>, Vec<TemplateTest>) {
         let file = &parsed.file;
         let mut catalog = Catalog {
+            resources: self.resources(file, module, resources),
             imports,
             ..Catalog::default()
         };
@@ -97,12 +101,7 @@ impl<'a> Checker<'a> {
                     import.span,
                     "checking imports needs the project loader",
                 ),
-                Decl::Resources(r) => self.error(
-                    Code::NotSupported,
-                    r.header,
-                    "checking resources needs the project loader",
-                ),
-                Decl::Params(_) | Decl::Test(_) => {}
+                Decl::Resources(_) | Decl::Params(_) | Decl::Test(_) => {}
             }
         }
         self.catalog = Rc::new(catalog);
@@ -129,6 +128,7 @@ impl<'a> Checker<'a> {
                     .filter_map(|id| indices.get(id.name.as_str()).copied())
                     .collect(),
             );
+            self.records.extend(checker.records);
             self.diags.extend(checker.diags);
         }
         for i in order(&reads).cycles {
@@ -165,6 +165,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        self.records.extend(checker.records);
         self.diags.extend(checker.diags);
         (templates, tests)
     }

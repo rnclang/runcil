@@ -73,7 +73,7 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
         // physical file, keeping the first path for reports (tool.md, test).
         let metadata = path.metadata().map_err(|e| source::unreadable(&path, &e))?;
         if selected.insert((metadata.dev(), metadata.ino())) {
-            inputs.push((checked, prefix(&cwd, &input.root)));
+            inputs.push((checked, input.store, prefix(&cwd, &input.root)));
         }
     }
     if invalid {
@@ -84,7 +84,8 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
     }
     let files: Vec<_> = inputs
         .iter()
-        .map(|(checked, prefix)| TestFile {
+        .map(|(checked, store, prefix)| TestFile {
+            store,
             plan: &checked.plan,
             tests: &checked.tests,
             prefix,

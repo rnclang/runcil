@@ -1,6 +1,5 @@
 # One known failure per line. Separate the stage/file.yaml and the exact case name with a tab.
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
-check/accepted.yaml	a value named like a function
 check/accepted.yaml	all type arguments
 check/accepted.yaml	and narrows its right side
 check/accepted.yaml	construction with a default
@@ -85,7 +84,6 @@ check/errors.yaml	cycle of record types
 check/errors.yaml	embed of a map
 check/errors.yaml	embedded field collides
 check/errors.yaml	embedded parameters with an optional field
-check/errors.yaml	empty list as an argument
 check/errors.yaml	emptyMap without a type
 check/errors.yaml	equality of a value that can be missing
 check/errors.yaml	equality of an int and a float
@@ -116,7 +114,6 @@ check/errors.yaml	narrowing does not reach a computed key
 check/errors.yaml	narrowing does not reach another key
 check/errors.yaml	narrowing does not survive the place
 check/errors.yaml	nested literal does not adapt
-check/errors.yaml	no signature fits
 check/errors.yaml	not in front of a number
 check/errors.yaml	null as a default
 check/errors.yaml	null as an argument
@@ -143,7 +140,6 @@ check/errors.yaml	sortBy of a list of numbers
 check/errors.yaml	too many arguments
 check/errors.yaml	two errors in one call
 check/errors.yaml	two iteration variables with one name
-check/errors.yaml	type argument for a function without one
 check/errors.yaml	type before presence
 check/errors.yaml	type parameter twice
 check/errors.yaml	type parameter with a built-in name
@@ -210,13 +206,10 @@ check/templates.yaml	insertion next to other text
 check/templates.yaml	parameter and section of a template with one name
 check/templates.yaml	presence in the text of a section
 check/templates.yaml	render in the default of a field
-check/templates.yaml	resource declared twice
-check/templates.yaml	section of the template in the default of a parameter
 check/templates.yaml	separator that is no string
 check/templates.yaml	template file that returns no string
 check/templates.yaml	templates in files that use each other
 check/templates.yaml	unknown name in a template file
-check/templates.yaml	unknown resource
 check/templates.yaml	value and section of a template with one name
 check/templates.yaml	value piped into render
 check/templates.yaml	values and sections that use each other
