@@ -1,0 +1,158 @@
+//! Types in the plan.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// The type of a variable, an expression or a field of a record.
+///
+/// In JSON a type is a string in the type grammar of the language:
+/// `string`, `int`, `bool`, `duration`, `list[T]`, `map[T]` and `T?` for
+/// the nullable form of `T`. A record type is the name of an entry of
+/// [`Plan::types`](crate::Plan::types), such as `core/exec.result`.
+///
+/// The name of a record type is a word and an optional type in parentheses:
+/// `core/exec.result(list[string])`. The word has no white space and none of
+/// the characters `[`, `]`, `(`, `)` and `?`, and it is none of the names of
+/// the other types. So the text of a type reads back to the same type.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Type {
+    /// `string`: a sequence of Unicode scalar values.
+    String,
+    /// `int`: a whole number of 64 bits.
+    Int,
+    /// `bool`: `true` or `false`.
+    Bool,
+    /// `duration`. Slice 1 has no value of this type: it is the type of the
+    /// common result field `duration`, which a scenario cannot read yet.
+    Duration,
+    /// `list[T]`: a list of values of the type `T`.
+    List(Box<Type>),
+    /// `map[T]`: a map from strings to values of the type `T`.
+    Map(Box<Type>),
+    /// `T?`: a value of the type `T`, or null.
+    Nullable(Box<Type>),
+    /// A record type of [`Plan::types`](crate::Plan::types), by its name.
+    Record(String),
+}
+
+impl Type {
+    /// `list[item]`.
+    pub fn list(item: Type) -> Type {
+        Type::List(Box::new(item))
+    }
+
+    /// `map[value]`.
+    pub fn map(value: Type) -> Type {
+        Type::Map(Box::new(value))
+    }
+
+    /// `inner?`.
+    pub fn nullable(inner: Type) -> Type {
+        Type::Nullable(Box::new(inner))
+    }
+
+    /// The name of the record type, if this is one.
+    pub fn record(&self) -> Option<&str> {
+        match self {
+            Type::Record(name) => Some(name),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Type {
+    /// Writes the type in the type grammar, such as `list[string]`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::String => f.write_str("string"),
+            Type::Int => f.write_str("int"),
+            Type::Bool => f.write_str("bool"),
+            Type::Duration => f.write_str("duration"),
+            Type::List(item) => write!(f, "list[{item}]"),
+            Type::Map(value) => write!(f, "map[{value}]"),
+            Type::Nullable(inner) => write!(f, "{inner}?"),
+            Type::Record(name) => f.write_str(name),
+        }
+    }
+}
+
+/// The error of reading a text that is not a type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadType(pub String);
+
+impl fmt::Display for BadType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?} is not a type", self.0)
+    }
+}
+
+impl std::error::Error for BadType {}
+
+impl FromStr for Type {
+    type Err = BadType;
+
+    /// Reads a type that [`Display`](fmt::Display) wrote.
+    fn from_str(s: &str) -> Result<Type, BadType> {
+        let bad = || BadType(s.to_owned());
+        if let Some(inner) = s.strip_suffix('?') {
+            let inner: Type = inner.parse().map_err(|_| bad())?;
+            // A nullable type of a nullable type has no text of its own.
+            if matches!(inner, Type::Nullable(_)) {
+                return Err(bad());
+            }
+            return Ok(Type::nullable(inner));
+        }
+        if let Some(rest) = s.strip_suffix(']') {
+            if let Some(item) = rest.strip_prefix("list[") {
+                return Ok(Type::list(item.parse().map_err(|_| bad())?));
+            }
+            if let Some(value) = rest.strip_prefix("map[") {
+                return Ok(Type::map(value.parse().map_err(|_| bad())?));
+            }
+            return Err(bad());
+        }
+        Ok(match s {
+            "string" => Type::String,
+            "int" => Type::Int,
+            "bool" => Type::Bool,
+            "duration" => Type::Duration,
+            _ if record_name(s) => Type::Record(s.to_owned()),
+            _ => return Err(bad()),
+        })
+    }
+}
+
+/// Whether `s` is the name of a record type: a word, then optionally a type
+/// in parentheses.
+fn record_name(s: &str) -> bool {
+    let (word, arg) = match s.split_once('(') {
+        Some((word, rest)) => match rest.strip_suffix(')') {
+            Some(arg) => (word, Some(arg)),
+            None => return false,
+        },
+        None => (s, None),
+    };
+    let plain = |c: char| !c.is_whitespace() && !"[]()?".contains(c);
+    !word.is_empty()
+        && word.chars().all(plain)
+        && !matches!(
+            word,
+            "string" | "int" | "bool" | "duration" | "list" | "map"
+        )
+        && arg.is_none_or(|a| a.parse::<Type>().is_ok())
+}
+
+impl Serialize for Type {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Type {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Type, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}

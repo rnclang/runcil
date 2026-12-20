@@ -1,0 +1,337 @@
+{
+  "version": 0,
+  "files": [
+    "main.rcl"
+  ],
+  "resources": [
+    {
+      "path": "files/app.conf",
+      "size": 42,
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    }
+  ],
+  "types": [
+    {
+      "name": "core/Error",
+      "fields": [
+        {
+          "name": "code",
+          "type": "string"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "message",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "core/exec.result",
+      "fields": [
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "outcome",
+          "type": "string"
+        },
+        {
+          "name": "succeeded",
+          "type": "bool"
+        },
+        {
+          "name": "failed",
+          "type": "bool"
+        },
+        {
+          "name": "skipped",
+          "type": "bool"
+        },
+        {
+          "name": "changed",
+          "type": "bool?"
+        },
+        {
+          "name": "attempts",
+          "type": "int"
+        },
+        {
+          "name": "duration",
+          "type": "duration"
+        },
+        {
+          "name": "error",
+          "type": "core/Error?"
+        },
+        {
+          "name": "stdout",
+          "type": "string",
+          "optional": true
+        },
+        {
+          "name": "stderr",
+          "type": "string",
+          "optional": true
+        },
+        {
+          "name": "exitCode",
+          "type": "int?",
+          "optional": true
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "optional": true
+        }
+      ]
+    }
+  ],
+  "variables": [
+    {
+      "id": 0,
+      "name": "count",
+      "kind": "param",
+      "type": "int",
+      "presence": "present",
+      "level": "public",
+      "at": "main.rcl:1:7"
+    },
+    {
+      "id": 1,
+      "name": "packages",
+      "kind": "value",
+      "type": "list[string]",
+      "presence": "present",
+      "level": "public",
+      "at": "main.rcl:4:5"
+    },
+    {
+      "id": 2,
+      "name": "more",
+      "kind": "value",
+      "type": "int",
+      "presence": "present",
+      "level": "public",
+      "at": "main.rcl:5:5"
+    },
+    {
+      "id": 3,
+      "name": "install",
+      "kind": "result",
+      "type": "core/exec.result",
+      "presence": "present",
+      "level": "public",
+      "at": "main.rcl:7:42"
+    }
+  ],
+  "scenario": {
+    "file": "main.rcl",
+    "params": [
+      {
+        "var": 0,
+        "default": {
+          "type": "int",
+          "at": "main.rcl:1:20",
+          "kind": "int",
+          "value": 2
+        }
+      }
+    ],
+    "steps": [
+      {
+        "kind": "values",
+        "at": "main.rcl:3:1",
+        "entries": [
+          {
+            "var": 1,
+            "value": {
+              "type": "list[string]",
+              "at": "main.rcl:4:15",
+              "kind": "list",
+              "items": [
+                {
+                  "type": "string",
+                  "at": "main.rcl:4:16",
+                  "kind": "string",
+                  "value": "nginx"
+                },
+                {
+                  "type": "string",
+                  "at": "main.rcl:4:25",
+                  "kind": "string",
+                  "value": "curl"
+                }
+              ]
+            }
+          },
+          {
+            "var": 2,
+            "value": {
+              "type": "int",
+              "at": "main.rcl:5:17",
+              "kind": "binary",
+              "op": "add",
+              "left": {
+                "type": "int",
+                "at": "main.rcl:5:11",
+                "kind": "var",
+                "var": 0
+              },
+              "right": {
+                "type": "int",
+                "at": "main.rcl:5:19",
+                "kind": "int",
+                "value": 1
+              }
+            }
+          }
+        ]
+      },
+      {
+        "kind": "operation",
+        "contract": "core/exec",
+        "at": "main.rcl:7:1",
+        "result_type": "core/exec.result",
+        "name": 3,
+        "guard": {
+          "type": "bool",
+          "at": "main.rcl:8:42",
+          "kind": "binary",
+          "op": "or",
+          "left": {
+            "type": "bool",
+            "at": "main.rcl:8:27",
+            "kind": "binary",
+            "op": "and",
+            "left": {
+              "type": "bool",
+              "at": "main.rcl:8:11",
+              "kind": "not",
+              "operand": {
+                "type": "bool",
+                "at": "main.rcl:8:21",
+                "kind": "binary",
+                "op": "eq",
+                "left": {
+                  "type": "int",
+                  "at": "main.rcl:8:16",
+                  "kind": "var",
+                  "var": 2
+                },
+                "right": {
+                  "type": "int",
+                  "at": "main.rcl:8:24",
+                  "kind": "int",
+                  "value": 3
+                }
+              }
+            },
+            "right": {
+              "type": "bool",
+              "at": "main.rcl:8:37",
+              "kind": "binary",
+              "op": "ne",
+              "left": {
+                "type": "int",
+                "at": "main.rcl:8:31",
+                "kind": "var",
+                "var": 0
+              },
+              "right": {
+                "type": "int",
+                "at": "main.rcl:8:40",
+                "kind": "int",
+                "value": 0
+              }
+            }
+          },
+          "right": {
+            "type": "bool",
+            "at": "main.rcl:8:45",
+            "kind": "bool",
+            "value": false
+          }
+        },
+        "args": [
+          {
+            "name": "cmd",
+            "at": "main.rcl:7:6",
+            "value": {
+              "type": "list[string]",
+              "at": "main.rcl:7:6",
+              "kind": "command",
+              "words": [
+                {
+                  "value": {
+                    "type": "string",
+                    "at": "main.rcl:7:7",
+                    "kind": "string",
+                    "value": "apt-get"
+                  }
+                },
+                {
+                  "value": {
+                    "type": "string",
+                    "at": "main.rcl:7:15",
+                    "kind": "string",
+                    "value": "install"
+                  }
+                },
+                {
+                  "value": {
+                    "type": "string",
+                    "at": "main.rcl:7:23",
+                    "kind": "string",
+                    "value": "--yes"
+                  }
+                },
+                {
+                  "spread": true,
+                  "value": {
+                    "type": "list[string]",
+                    "at": "main.rcl:7:30",
+                    "kind": "var",
+                    "var": 1
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "okCodes",
+            "at": "main.rcl:9:14",
+            "value": {
+              "type": "list[int]",
+              "at": "main.rcl:9:14",
+              "kind": "list",
+              "items": [
+                {
+                  "type": "int",
+                  "at": "main.rcl:9:15",
+                  "kind": "int",
+                  "value": 0
+                },
+                {
+                  "type": "int",
+                  "at": "main.rcl:9:18",
+                  "kind": "int",
+                  "value": 100
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "command_line": [
+    {
+      "param": 0,
+      "option": "count"
+    }
+  ]
+}
