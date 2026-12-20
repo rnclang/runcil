@@ -92,7 +92,6 @@ check/errors.yaml	equality of an int and a float
 check/errors.yaml	equality of an int and a string
 check/errors.yaml	explicit type argument missing
 check/errors.yaml	explicit type argument missing in a pipeline
-check/errors.yaml	field read on a map
 check/errors.yaml	forward of a field with another type
 check/errors.yaml	forward of a missing field to a required one
 check/errors.yaml	forward of a record that can be null
@@ -100,7 +99,6 @@ check/errors.yaml	forward only a field that the target does not have
 check/errors.yaml	index of a wrong type
 check/errors.yaml	index on a number
 check/errors.yaml	inferred type breaks the constraint
-check/errors.yaml	innermost part of a default
 check/errors.yaml	int and float operands
 check/errors.yaml	is missing does not narrow if it is true
 check/errors.yaml	is null does not make present
@@ -169,20 +167,6 @@ check/keys.yaml	name and the same name in quotes in a record
 check/keys.yaml	parentheses in a key of a block of the type any
 check/keys.yaml	parentheses in a key of a record
 check/keys.yaml	secret as a key of a map
-check/options.yaml	name that ends with an underscore
-check/options.yaml	name that holds two underscores
-check/options.yaml	name that starts with an underscore
-check/options.yaml	parameter with an option that a later part defines
-check/options.yaml	parameter with the option forks
-check/options.yaml	parameter with the option help
-check/options.yaml	parameter with the option limit
-check/options.yaml	parameter with the option max-failures
-check/options.yaml	parameter with the option of the argument file
-check/options.yaml	parameter with the option of the handlers
-check/options.yaml	parameter with the option of the record of runs
-check/options.yaml	parameter with the option verbose
-check/options.yaml	third parameter with the option of the first
-check/options.yaml	two parameters with one option
 check/short-forms.yaml	argument in defaults without for
 check/short-forms.yaml	argument that is not marked
 check/short-forms.yaml	default that reads a parameter
@@ -197,7 +181,6 @@ check/short-forms.yaml	field of the output read through the result
 check/short-forms.yaml	field that the output does not have
 check/short-forms.yaml	key that two dotted keys repeat
 check/short-forms.yaml	name after for that is no operation
-check/short-forms.yaml	no conversion outside a contract
 check/short-forms.yaml	one name for package
 check/short-forms.yaml	one name where a list is expected
 check/short-forms.yaml	parameter of the element type
@@ -307,7 +290,6 @@ syntax/errors.yaml	pattern with an interpolation
 syntax/errors.yaml	pipeline into something that is not a function
 syntax/errors.yaml	pipeline stage after a block literal
 syntax/errors.yaml	positional argument after a named one
-syntax/errors.yaml	primary session
 syntax/errors.yaml	sensitive given twice
 syntax/errors.yaml	sensitive on a group
 syntax/errors.yaml	sensitive with a block
@@ -317,8 +299,6 @@ syntax/errors.yaml	shallow text of a block literal
 syntax/errors.yaml	string with a minus sign as a pattern
 syntax/errors.yaml	template with two bodies
 syntax/errors.yaml	template without a body
-syntax/errors.yaml	two primary parameters
-syntax/errors.yaml	two primary parameters in a block
 syntax/errors.yaml	type named match
 syntax/errors.yaml	unknown property of a group
 syntax/format.yaml	arguments of a call on several lines
@@ -395,25 +375,3 @@ syntax/short-forms.yaml	path whose last part is a word of the language
 syntax/short-forms.yaml	path whose last part is no identifier
 syntax/short-forms.yaml	path with an insertion
 syntax/short-forms.yaml	values on the line of a case
-tool/options.yaml	empty list from the argument file
-tool/options.yaml	list as repeated options
-tool/options.yaml	list as the primary parameter
-tool/options.yaml	list as the primary parameter both ways
-tool/options.yaml	list from the command line replaces the list of the file
-tool/options.yaml	list of integers
-tool/options.yaml	map as repeated options
-tool/options.yaml	map entry split at the first equals sign
-tool/options.yaml	map entry without an equals sign
-tool/options.yaml	map key given twice
-tool/options.yaml	map key given twice with the same value
-tool/options.yaml	map keys that differ in case
-tool/options.yaml	map of integers
-tool/options.yaml	option after the end of the options
-tool/options.yaml	options around the positional argument
-tool/options.yaml	positional argument with a hyphen after the end of the options
-tool/options.yaml	positional argument with a hyphen before the end of the options
-tool/options.yaml	primary parameter as the positional argument
-tool/options.yaml	primary parameter both ways
-tool/options.yaml	primary parameter by its option
-tool/options.yaml	single hyphen as the positional argument
-tool/options.yaml	two positional arguments for a primary parameter that is not a list

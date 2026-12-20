@@ -371,14 +371,14 @@ fn the_plan_of_a_scenario() {
     let source = "\
 ## The unit to restart.
 param unit: string
-param dryRun: bool = false
+param skipRestart: bool = false
 
 values:
     command: \"systemctl restart $unit\"
 
 \"Restarting $unit\"
 exec \"systemctl restart '$unit'\" as restart:
-    when: not dryRun
+    when: not skipRestart
     output: result.text
 
 output: restart.skipped
@@ -393,7 +393,7 @@ output: restart.skipped
         names,
         [
             ("unit", VarKind::Param),
-            ("dryRun", VarKind::Param),
+            ("skipRestart", VarKind::Param),
             ("command", VarKind::Value),
             ("restart", VarKind::Result),
             ("result", VarKind::ResultBinding),
@@ -406,7 +406,10 @@ output: restart.skipped
         .collect();
     assert_eq!(
         options,
-        [("unit", Some("The unit to restart.")), ("dry-run", None)]
+        [
+            ("unit", Some("The unit to restart.")),
+            ("skip-restart", None)
+        ]
     );
     let Some(Step::Operation(op)) = plan.scenario.steps.get(1) else {
         panic!("the second step is an operation");
@@ -457,5 +460,40 @@ fn accepted_syntax_cases_do_not_stop_the_checker() {
         if let Ok(plan) = check_all(&case.source) {
             round_trip(&case.name, &plan);
         }
+    }
+}
+
+#[test]
+fn the_command_line_keeps_primary_and_nested_type_information() {
+    let source = "params:\n    ## Host names.\n    primary servers: list[string]\n    labels: map[list[int?]]?\nparam timeout: duration\noutput: list[string] = servers\n";
+    let plan = check_all(source).unwrap();
+    let options = &plan.command_line;
+    assert_eq!(options.len(), 3);
+    assert!(options[0].primary);
+    assert_eq!(options[0].doc.as_deref(), Some("Host names."));
+    assert!(options[1..].iter().all(|o| !o.primary));
+    assert_eq!(
+        plan.var(options[1].param).ty.to_string(),
+        "map[list[int?]]?"
+    );
+    assert_eq!(plan.var(options[2].param).ty, Type::Duration);
+    round_trip("parameters", &plan);
+}
+
+#[test]
+fn wrong_type_arguments_and_reserved_options_point_to_the_cause() {
+    for (decl, code, column) in [
+        ("v: list", "RCL2305", 10),
+        ("v: int[string]", "RCL2305", 14),
+        ("v: map[int, string]", "RCL2305", 19),
+        ("v: list[Unknown]", "RCL2005", 15),
+        ("dryRun: bool", "RCL2210", 7),
+        ("secret_env: string", "RCL2210", 7),
+        ("version: int", "RCL2210", 7),
+    ] {
+        let errors = check_all(&format!("param {decl}\n")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{decl}: {errors:?}");
+        assert_eq!(errors[0].code.to_string(), code, "{decl}");
+        assert_eq!(errors[0].position.column, column, "{decl}");
     }
 }

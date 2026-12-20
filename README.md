@@ -35,6 +35,29 @@ verified local packs and a host kit. The [offline check](tests/check-archive.sh)
 uses that layout with only `echo` on the scenario's path. It checks both
 link modes, a second run from the cache and a program for another CPU.
 
+## Pass lists and maps to a scenario
+
+Use `primary` for the parameter that takes positional arguments. For
+example, save this scenario as `hosts.rcl`.
+
+```rcl
+params:
+    ## Hosts to deploy to.
+    primary hosts: list[string]
+    label: map[string]
+
+output: args
+```
+
+```sh
+runcil run hosts.rcl web01 web02 --label env=prod --label tier=web
+```
+
+The program prints `{"hosts":["web01","web02"],"label":{"env":"prod","tier":"web"}}`.
+You can also pass `--hosts web01 --hosts web02` in place of the positional
+arguments. Each key can appear once. Options replace whole collections
+from `--args-file`. Use the file for nested collections.
+
 ## Check language conformance
 
 Build a host kit and a runtime pack as described in [Packs and kits](AGENTS.md#packs-and-kits).

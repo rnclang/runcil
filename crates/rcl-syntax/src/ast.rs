@@ -29,16 +29,52 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// `param name: type = default`.
+/// A type written in the source, such as `map[list[string]?]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeRef {
+    /// The name, including any qualifiers.
+    pub name: String,
+    /// The name before the arguments and optional question mark.
+    pub name_span: Span,
+    /// The arguments inside brackets, in order.
+    pub args: Vec<TypeRef>,
+    /// Whether a question mark follows the type.
+    pub nullable: bool,
+    /// The whole type.
+    pub span: Span,
+}
+
+impl std::fmt::Display for TypeRef {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.name)?;
+        if let Some((first, rest)) = self.args.split_first() {
+            write!(out, "[{first}")?;
+            for arg in rest {
+                write!(out, ", {arg}")?;
+            }
+            out.write_str("]")?;
+        }
+        if self.nullable {
+            out.write_str("?")?;
+        }
+        Ok(())
+    }
+}
+
+/// A `param` declaration or an entry of a `params` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
+    /// The `params` header for an entry in a block.
+    pub group: Option<Span>,
+    /// The `primary` keyword, when present.
+    pub primary: Option<Span>,
     /// The name of the parameter.
     pub name: Ident,
-    /// The name of its type.
-    pub ty: Ident,
+    /// The declared type.
+    pub ty: TypeRef,
     /// The default, after `=`.
     pub default: Option<Expr>,
-    /// From `param` to the end of the default.
+    /// From the first word of the declaration or entry to the type or default.
     pub span: Span,
 }
 
@@ -151,7 +187,7 @@ pub struct Output {
     /// The word `output`.
     pub key: Span,
     /// The type before `=`.
-    pub ty: Option<Ident>,
+    pub ty: Option<TypeRef>,
     /// The value.
     pub value: Expr,
     /// From `output` to the end of the value.

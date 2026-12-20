@@ -177,3 +177,16 @@ fn keys_are_printed_as_written() {
         assert_eq!(format_ok(source), want, "{source:?}");
     }
 }
+
+#[test]
+fn formatted_parameters_keep_blocks_comments_and_nested_types() {
+    let source = "params : # group\n  ## Names\n  primary   host:list [ string , ] # names\n  tags: map[ list[int?], ]?\nparams:\n  primary:string\nparam count:int=3\noutput:list[string]=host\n";
+    let want = "params: # group\n    ## Names\n    primary host: list[string] # names\n    tags: map[list[int?]]?\nparams:\n    primary: string\nparam count: int = 3\noutput: list[string] = host\n";
+    let once = format_ok(source);
+    assert_eq!(once, want);
+    assert_eq!(format_ok(&once), once);
+    assert_eq!(
+        format_ok("primary param value: int\noutput:args.value\n"),
+        "primary param value: int\noutput: args.value\n"
+    );
+}
