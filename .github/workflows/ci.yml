@@ -147,19 +147,25 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   toolchain:
-    name: Link with a kit and packs (${{ matrix.host }})
+    name: Build programs with a kit and packs (${{ matrix.host }})
     strategy:
       fail-fast: false
       matrix:
         include:
+          # targets: the packs, by their Rust targets. build: the targets of
+          # runcil build. run: the programs that the runner starts, the
+          # arm64 Linux one under user-mode emulation and the amd64 macOS
+          # one under Rosetta.
           - os: ubuntu-latest
             host: x86_64-unknown-linux-gnu
-            run: linux-amd64
             targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+            build: linux/amd64 linux/arm64
+            run: linux/amd64 linux/arm64
           - os: macos-latest
             host: aarch64-apple-darwin
-            run: darwin-arm64
             targets: aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+            build: darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
+            run: darwin/arm64 darwin/amd64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
@@ -168,6 +174,8 @@ jobs:
       RUNTIME_REVISION: 5d0e3cb3d54ea7e035d2510c720b2065fa4cbe2c
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
+      BUILD: ${{ matrix.build }}
+      RUN: ${{ matrix.run }}
       RUNCIL_CACHE: ${{ github.workspace }}/target/runcil-cache
     steps:
       - name: Checkout code
@@ -226,45 +234,89 @@ jobs:
           test "$(grep -c 'comes from RUNCIL_TOOLCHAIN and is not verified' warnings.txt)" = "$((packs + 1))"
           target/debug/runcil toolchain verify
 
-      # The two-step sample of the pack tests of the runtime, linked in both
-      # modes for every pack with the programs of the kit, as runcil build
-      # will do it. The program for this runner runs.
-      - name: The kit assembles and links the sample for every pack
+      - name: Install user-mode emulation or Rosetta
         run: |
-          kit="target/kits/$HOST"
-          llvm_as="$kit/$(jq -r '.programs["llvm-as"]' "$kit/kit.json")"
-          lld="$kit/$(jq -r '.programs.lld' "$kit/kit.json")"
-          "$llvm_as" --version
-          mkdir -p target/sample
-          for pack in runtime/target/packs/*/; do
-            pack=${pack%/}
-            [ -f "$pack/pack.json" ] || continue
-            name=$(basename "$pack")
-            manifest="$pack/pack.json"
-            test "$(jq -r .llvm "$manifest")" = "$(jq -r .llvm "$kit/kit.json")"
-            {
-              printf 'target datalayout = "%s"\ntarget triple = "%s"\n\n' \
-                "$(jq -r .datalayout "$manifest")" "$(jq -r .triple "$manifest")"
-              cat "$pack/abi.ll"
-              echo
-              cat runtime/crates/rcl-rt-pack/tests/abi.ll
-            } > "target/sample/$name.ll"
-            "$llvm_as" "target/sample/$name.ll" -o "target/sample/$name.bc"
-            for mode in merged objects; do
-              out="target/sample/$name-$mode"
-              args=()
-              while IFS= read -r arg; do
-                arg=${arg//\{pack\}/$pack}
-                arg=${arg//\{input\}/target/sample/$name.bc}
-                arg=${arg//\{output\}/$out}
-                args+=("$arg")
-              done < <(jq -r ".link.${mode}[]" "$manifest")
-              "$lld" -flavor "$(jq -r .link.flavor "$manifest")" "${args[@]}"
-              file "$out"
-              if [ "$name" = "${{ matrix.run }}" ]; then
-                "$out"
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get install -y qemu-user
+          elif ! arch -x86_64 /usr/bin/true 2> /dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+
+      # The acceptance of runcil build: a program for every target in both
+      # link modes, the same bytes from two builds, the expected file type,
+      # no debug sections, no symbol of exec in a program whose scenario
+      # does not use it, and the same output and status in both modes for
+      # the programs that the runner starts.
+      - name: runcil build makes programs for every target
+        run: |
+          bin="$(rustc --print sysroot)/lib/rustlib/$HOST/bin"
+          runcil="$PWD/target/debug/runcil"
+          mkdir -p target/programs
+          cd target/programs
+          # A relative search path must keep working when a child changes directory.
+          export RUNCIL_TOOLCHAIN="../../runtime/target/packs:../kits"
+          printf 'message "Hello, world"\n' > hello.rcl
+          printf 'exec "echo hi" as r\n\noutput: r.text\n' > exec.rcl
+          runcil_build() {
+            if ! "$runcil" build "$@" 2> build.err; then
+              cat build.err
+              exit 1
+            fi
+          }
+          start() {
+            case "$1" in
+              linux/arm64) qemu-aarch64 "./$2" ;;
+              darwin/amd64) arch -x86_64 "./$2" ;;
+              *) "./$2" ;;
+            esac
+          }
+          for target in $BUILD; do
+            name=${target/\//-}
+            case "$target" in
+              linux/amd64) type='ELF 64-bit LSB executable, x86-64,.* statically linked' ;;
+              linux/arm64) type='ELF 64-bit LSB executable, ARM aarch64,.* statically linked' ;;
+              darwin/arm64) type='Mach-O 64-bit executable arm64' ;;
+              darwin/amd64) type='Mach-O 64-bit executable x86_64' ;;
+            esac
+            for scenario in hello exec; do
+              for mode in merged objects; do
+                program="$scenario-$name-$mode"
+                runcil_build --target "$target" --link "$mode" -o "$program" "$scenario.rcl"
+                file "$program"
+                file "$program" | grep -Eq "$type"
+                "$bin/llvm-objdump" --section-headers "$program" > sections.txt
+                if grep -qi debug sections.txt; then
+                  echo "$program has debug sections"
+                  exit 1
+                fi
+                "$bin/llvm-nm" "$program" > symbols.txt
+                symbols=$(awk '/rcl_op_exec$/ { n++ } END { print n+0 }' symbols.txt)
+                if [ "$scenario" = hello ]; then want=0; else want=1; fi
+                if [ "$symbols" != "$want" ]; then
+                  echo "$program has $symbols symbols of exec, want $want"
+                  exit 1
+                fi
+              done
+              runcil_build --target "$target" -o "$scenario-$name-again" "$scenario.rcl"
+              cmp "$scenario-$name-merged" "$scenario-$name-again"
+              if [[ " $RUN " == *" $target "* ]]; then
+                for mode in merged objects; do
+                  status=0
+                  start "$target" "$scenario-$name-$mode" > "$scenario-$name-$mode.out" 2> "$scenario-$name-$mode.err" || status=$?
+                  echo "$status" >> "$scenario-$name-$mode.out"
+                  cat "$scenario-$name-$mode.out" "$scenario-$name-$mode.err"
+                  test "$status" = 0
+                  sed -E 's/ \(([0-9]+\.[0-9]+|[0-9]+m[0-9]+)s\)$//; s/ in ([0-9]+\.[0-9]+|[0-9]+m[0-9]+)s$/ in TIME/' \
+                    "$scenario-$name-$mode.err" > "$scenario-$name-$mode.log"
+                done
+                cmp "$scenario-$name-merged.out" "$scenario-$name-objects.out"
+                cmp "$scenario-$name-merged.log" "$scenario-$name-objects.log"
               fi
             done
+            if [[ " $RUN " == *" $target "* ]]; then
+              grep -q '^Hello, world$' "hello-$name-merged.err"
+              test "$(cat "exec-$name-merged.out")" = "$(printf '"hi"\n0')"
+            fi
           done
 
       - name: A release build refuses RUNCIL_TOOLCHAIN

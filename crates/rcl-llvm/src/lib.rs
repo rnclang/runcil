@@ -13,13 +13,18 @@
 //! calls a function with the types that `abi.json` gives. A name that the
 //! pack does not know is an error of the build, and so is an operation, an
 //! argument or a result field of the plan that the pack does not know.
+//!
+//! [`build`] goes on from the module to a program: it runs `llvm-as` and
+//! `lld` of a kit with the link arguments of the pack.
 
+mod build;
 mod ir;
 mod module;
 mod pack;
 
+pub use build::{BITCODE, IR, LinkMode, PROGRAM, Stop, Tools, build, link_args};
 pub use module::generate;
-pub use pack::{Abi, Function, Operation, Pack, Table, TableField};
+pub use pack::{Abi, Function, Link, Operation, Pack, Table, TableField};
 
 /// The commit of the specification that `spec.lock` of runcil pins.
 pub const SPEC_COMMIT: &str = env!("RCL_SPEC_COMMIT");

@@ -2,8 +2,10 @@
 //! scenarios.
 //!
 //! The commands and the exit statuses follow `spec/tool.md` of
-//! rnclang/rnclang. `run` and `build` exist and are not implemented yet.
+//! rnclang/rnclang. `build` follows design/architecture.md, section 4.
+//! `run` exists and is not implemented yet.
 
+mod build;
 mod source;
 mod toolchain;
 
@@ -20,7 +22,9 @@ Commands:
   fmt -                 Format standard input to standard output
   run scenario.rcl [arguments]
                         Build a scenario for this machine and run it
-  build scenario.rcl    Build a scenario into a program
+  build [options] scenario.rcl
+                        Build a scenario into a program for this machine or
+                        another target
   version               Print the versions of runcil and of the language
   toolchain list        Show the packs and kits that are present, and the
                         archives of toolchain.lock that are missing
@@ -88,10 +92,22 @@ Not implemented yet.
     ),
     (
         "build",
-        "usage: runcil build [--lang native] scenario.rcl
+        "usage: runcil build [-o file] [--target os/arch] [--emit kind]
+                    [--link mode] [--offline] scenario.rcl
 
-Not implemented yet. --lang is reserved for other target languages; native
-is its only value.
+Checks the scenario with the profile of the target and builds a program.
+
+  -o file            The output. Without it, the name of the scenario
+                     without .rcl in the working directory, with .plan.json,
+                     .ll or .bc for the kinds plan, llvm-ir and llvm-bc
+  --target os/arch   linux/amd64, linux/arm64, darwin/arm64 or darwin/amd64.
+                     Without it, this machine
+  --emit kind        plan, llvm-ir, llvm-bc or bin, the default
+  --link mode        merged, the default, or objects. RUNCIL_LINK sets
+                     another default
+  --offline          Never fetch a kit or a pack
+  --lang native      Reserved for other target languages; native is its only
+                     value
 ",
     ),
     (
@@ -135,7 +151,7 @@ fn main() -> ExitCode {
                 "check" => source::check(rest),
                 "fmt" => source::fmt(rest),
                 "run" => not_yet("run"),
-                "build" => build(rest),
+                "build" => build::build(rest),
                 "version" => version(rest),
                 _ => toolchain::toolchain(rest).map(|()| status::OK),
             },
@@ -198,30 +214,6 @@ fn version(args: &[&str]) -> Result<u8, Failure> {
         }
     }
     Ok(status::OK)
-}
-
-/// `runcil build`: the option `--lang`, and nothing else yet.
-fn build(args: &[&str]) -> Result<u8, Failure> {
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        let lang = match *arg {
-            "--lang" => Some(
-                *rest
-                    .next()
-                    .ok_or_else(|| Failure::Usage("--lang needs a value".to_owned()))?,
-            ),
-            a => a.strip_prefix("--lang="),
-        };
-        if let Some(lang) = lang
-            && lang != "native"
-        {
-            return Err(Failure::Usage(format!(
-                "--lang {lang}: the option is reserved for other target languages; \
-                 native is its only value"
-            )));
-        }
-    }
-    not_yet("build")
 }
 
 /// A command that exists and is not implemented.

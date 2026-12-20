@@ -2,7 +2,7 @@
 //! `abi.ll` (docs/pack.md and docs/abi.md of rnclang/runtime).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -84,6 +84,24 @@ pub struct Pack {
     /// The content of `abi.ll`: the declarations of the functions and of
     /// the data symbols.
     pub abi_ll: String,
+    /// How `lld` links a program for the target.
+    pub link: Link,
+    /// The directory of the pack, which `{pack}` in the arguments of the
+    /// link names. A pack from [`Pack::from_parts`] has none.
+    pub dir: Option<PathBuf>,
+}
+
+/// The `link` object of `pack.json`: the flavor of `lld` and its arguments
+/// for each link mode. `{pack}`, `{input}` and `{output}` stand for the
+/// directory of the pack, the bitcode of the scenario and the program.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Link {
+    /// The flavor of `lld`: `gnu` or `darwin`.
+    pub flavor: String,
+    /// The arguments with the runtime as bitcode, `rt.bc`.
+    pub merged: Vec<String>,
+    /// The arguments with the runtime as native objects, `rt.a`.
+    pub objects: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +110,7 @@ struct PackJson {
     datalayout: String,
     abi: u32,
     spec: SpecJson,
+    link: Link,
 }
 
 #[derive(Deserialize)]
@@ -110,12 +129,15 @@ impl Pack {
             || dir.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
-        Pack::from_parts(
+        let mut pack = Pack::from_parts(
             &name,
             &read("pack.json")?,
             &read("abi.json")?,
             &read("abi.ll")?,
-        )
+        )?;
+        pack.dir =
+            Some(std::path::absolute(dir).map_err(|e| Error(format!("{}: {e}", dir.display())))?);
+        Ok(pack)
     }
 
     /// Makes a pack from the text of its three files.
@@ -142,6 +164,8 @@ impl Pack {
             spec_commit: pack.spec.commit,
             abi,
             abi_ll: abi_ll.to_owned(),
+            link: pack.link,
+            dir: None,
         })
     }
 

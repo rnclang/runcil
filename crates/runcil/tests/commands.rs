@@ -42,10 +42,26 @@ const SOURCES: [(&str, &str); 5] = [
 /// The output of `runcil` with `args` and `stdin` in `dir`: the status,
 /// standard output and standard error.
 fn runcil(dir: &Path, args: &[&str], stdin: &str) -> (i32, String, String) {
+    runcil_with(dir, args, stdin, &[])
+}
+
+/// [`runcil`] with the variables `env`. The cache is a directory below
+/// `dir`, and no variable of the environment of the test sets the toolchain
+/// or the link mode.
+fn runcil_with(
+    dir: &Path,
+    args: &[&str],
+    stdin: &str,
+    env: &[(&str, &str)],
+) -> (i32, String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_runcil"))
         .args(args)
         .current_dir(dir)
         .env_remove("RUNCIL_TOOLCHAIN")
+        .env_remove("RUNCIL_LINK")
+        .env_remove("RUNCIL_OFFLINE")
+        .env("RUNCIL_CACHE", dir.join("cache"))
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -149,19 +165,13 @@ fn commands_give_their_output_and_status() {
             "",
             "runcil: runcil run is not implemented yet\n",
         ),
+        (&["build", "quote.rcl"], "", 3, "", QUOTE),
         (
-            &["build", "good.rcl"],
+            &["build", "--lang", "native", "quote.rcl"],
             "",
-            2,
+            3,
             "",
-            "runcil: runcil build is not implemented yet\n",
-        ),
-        (
-            &["build", "--lang", "native", "good.rcl"],
-            "",
-            2,
-            "",
-            "runcil: runcil build is not implemented yet\n",
+            QUOTE,
         ),
         (
             &["build", "--lang", "c", "good.rcl"],
@@ -231,4 +241,193 @@ fn fmt_rewrites_files_that_are_not_canonical() {
 
     let (status, stdout, _) = runcil(&temp.0, &["fmt", "dir"], "");
     assert_eq!((status, stdout.as_str()), (0, ""));
+}
+
+#[test]
+fn build_preserves_its_source() {
+    let temp = Temp::new("source");
+    let input = temp.0.join("good.rcl");
+    let source = fs::read(&input).expect("source");
+    fs::write(temp.0.join("no_extension"), &source).expect("extensionless");
+    fs::hard_link(&input, temp.0.join("same")).expect("alias");
+    for (path, output) in [
+        ("good.rcl", Some("good.rcl")),
+        ("good.rcl", Some("./dir/../good.rcl")),
+        ("good.rcl", Some("same")),
+        ("no_extension", None),
+    ] {
+        let mut args = vec!["build", path];
+        if let Some(output) = output {
+            args.extend(["--emit=plan", "-o", output]);
+        }
+        let (status, _, error) = runcil_with(&temp.0, &args, "", &[("RUNCIL_OFFLINE", "1")]);
+        assert_eq!(
+            fs::read(temp.0.join(path)).expect("source"),
+            source,
+            "{args:?}"
+        );
+        assert_eq!(status, 2, "{args:?}: {error}");
+        assert!(error.contains("same file"), "{error}");
+    }
+}
+
+#[test]
+fn plan_uses_the_entry_name_and_errors_use_the_input_path() {
+    let temp = Temp::new("entry");
+    let build = |path| runcil(&temp.0, &["build", "--emit=plan", path], "");
+    let plan = temp.0.join("good.plan.json");
+    assert_eq!(build("good.rcl").0, 0);
+    let first = fs::read(&plan).expect("first plan");
+    let other = temp.0.join("dir/sub/good.rcl");
+    assert_eq!(build(other.to_str().expect("path")).0, 0);
+    assert_eq!(fs::read(plan).expect("second plan"), first);
+
+    let bad = temp.0.join("quote.rcl");
+    let (status, _, error) = build(bad.to_str().expect("path"));
+    assert_eq!(status, 3);
+    assert!(error.contains(&format!("{}:", bad.display())), "{error}");
+}
+
+/// The first line of the error of an offline build for `target` with an
+/// empty cache. It depends on the lock that the binary was built with,
+/// which `cargo xtask lock --from` can change: a lock without archives says
+/// that this runcil has no released toolchain, and a lock with archives
+/// names the archives to install or the part that it lacks. The library
+/// gives the message.
+fn no_toolchain(target: &str, cache: &Path, pack_only: bool) -> String {
+    let toolchain = rcl_toolchain::Toolchain {
+        lock: rcl_toolchain::Lock::parse(rcl_toolchain::LOCK).expect("the lock of this runcil"),
+        development: Vec::new(),
+        release: None,
+        cache: cache.join("toolchain"),
+        offline: true,
+    };
+    let target = rcl_toolchain::Target::parse(target).expect("a target");
+    let err = if pack_only {
+        toolchain.pack(target).expect_err("no pack")
+    } else {
+        toolchain.resolve(target).expect_err("no toolchain")
+    };
+    format!("runcil: {}", err.0.lines().next().unwrap_or_default())
+}
+
+/// A row of [`build_without_a_toolchain`]: the arguments, the variables,
+/// the status and the beginning of standard error.
+type BuildRow<'a> = (&'static [&'static str], Env, i32, &'a str);
+
+/// Variables of the environment.
+type Env = &'static [(&'static str, &'static str)];
+
+#[test]
+fn build_without_a_toolchain() {
+    let temp = Temp::new("build");
+    let host = rcl_toolchain::Target::host().expect("the host");
+    let cache = temp.0.join("cache");
+    let no_arm64 = &no_toolchain("linux/arm64", &cache, false);
+    let no_pack = &no_toolchain(host.name(), &cache, true);
+    let no_toolchain = &no_toolchain(host.name(), &cache, false);
+    // Each row: the arguments, the variables, the status and the beginning
+    // of standard error. Standard output stays empty. Every row runs
+    // offline, so a lock with archives does not reach the network.
+    let rows: Vec<BuildRow<'_>> = vec![
+        (&["build", "--emit", "plan", "good.rcl"], &[], 0, ""),
+        (
+            &["build", "--emit=plan", "-o", "out.json", "dir/ugly.rcl"],
+            &[],
+            0,
+            "",
+        ),
+        (&["build", "good.rcl"], &[], 1, no_toolchain),
+        (&["build", "--emit", "llvm-ir", "good.rcl"], &[], 1, no_pack),
+        (
+            &[
+                "build",
+                "--target",
+                "linux/arm64",
+                "--link",
+                "objects",
+                "good.rcl",
+            ],
+            &[],
+            1,
+            no_arm64,
+        ),
+        (&["build", "--offline", "good.rcl"], &[], 1, no_toolchain),
+        (&["build", "syntax.rcl"], &[], 3, SYNTAX),
+        (
+            &["build"],
+            &[],
+            2,
+            "runcil: build needs the path of a scenario\n",
+        ),
+        (
+            &["build", "good.rcl", "dir/ugly.rcl"],
+            &[],
+            2,
+            "runcil: build takes one scenario\n",
+        ),
+        (
+            &["build", "missing.rcl"],
+            &[],
+            2,
+            "runcil: missing.rcl: No such file or directory",
+        ),
+        (
+            &["build", "--emit", "exe", "good.rcl"],
+            &[],
+            2,
+            "runcil: --emit exe: the kind is plan, llvm-ir, llvm-bc or bin\n",
+        ),
+        (
+            &["build", "--link=fast", "good.rcl"],
+            &[],
+            2,
+            "runcil: --link fast: the mode is merged or objects\n",
+        ),
+        (
+            &["build", "--target", "windows/amd64", "good.rcl"],
+            &[],
+            2,
+            "runcil: ",
+        ),
+        (&["build", "-o"], &[], 2, "runcil: -o needs a value\n"),
+        (
+            &["build", "--fast", "good.rcl"],
+            &[],
+            2,
+            "runcil: unknown option \"--fast\" of build\n",
+        ),
+        (
+            &["build", "good.rcl"],
+            &[("RUNCIL_LINK", "fast")],
+            2,
+            "runcil: RUNCIL_LINK=fast: the mode is merged or objects\n",
+        ),
+        (
+            &["build", "good.rcl"],
+            &[("RUNCIL_LINK", "objects")],
+            1,
+            no_toolchain,
+        ),
+    ];
+    for (args, env, status, stderr) in rows {
+        let env: Vec<(&str, &str)> = env
+            .iter()
+            .copied()
+            .chain([("RUNCIL_OFFLINE", "1")])
+            .collect();
+        let (got_status, got_stdout, got_stderr) = runcil_with(&temp.0, args, "", &env);
+        assert_eq!(got_status, status, "{args:?}: {got_stderr}");
+        assert_eq!(got_stdout, "", "{args:?}");
+        assert!(got_stderr.starts_with(stderr), "{args:?}: {got_stderr}");
+    }
+    let plan = |p: &str| {
+        let text = fs::read_to_string(temp.0.join(p)).expect("the plan");
+        rcl_plan::Plan::from_json(&text).unwrap_or_else(|e| panic!("{p}: {e:?}"))
+    };
+    plan("good.plan.json");
+    plan("out.json");
+    for missing in ["good", "good.ll", "good.bc", "syntax"] {
+        assert!(!temp.0.join(missing).exists(), "{missing}");
+    }
 }

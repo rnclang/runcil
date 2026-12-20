@@ -317,6 +317,7 @@ dependencies = [
  "rcl-diag",
  "rcl-fmt",
  "rcl-llvm",
+ "rcl-plan",
  "rcl-syntax",
  "rcl-toolchain",
  "similar",

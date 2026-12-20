@@ -3,6 +3,7 @@
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rcl_diag::{Diagnostic, Source};
 
@@ -150,17 +151,41 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Failure> {
 
 /// The name of a file for diagnostics and its bytes. A file that cannot be
 /// read ends the command with the status 2.
-fn read(path: &Path) -> Result<(String, Vec<u8>), Failure> {
+pub fn read(path: &Path) -> Result<(String, Vec<u8>), Failure> {
     let bytes = std::fs::read(path).map_err(|e| unreadable(path, &e))?;
     Ok((path.display().to_string(), bytes))
 }
 
-fn unreadable(path: &Path, e: &std::io::Error) -> Failure {
+pub fn unreadable(path: &Path, e: &std::io::Error) -> Failure {
     Failure::Input(format!("{}: {e}", path.display()))
 }
 
 fn io(e: std::io::Error) -> Failure {
     Failure::Error(format!("standard output: {e}"))
+}
+
+/// A standalone scenario is rooted in its own directory. Keep only the
+/// entry name in the plan, including all its positions. A diagnostic of
+/// the command still refers to the path the user gave.
+pub fn checked_plan(path: &Path, os: &str) -> Result<Option<rcl_plan::Plan>, Failure> {
+    let (name, bytes) = read(path)?;
+    let profile = profile_of(os)?;
+    let entry = path.file_name().unwrap_or_default().to_string_lossy();
+    let parsed = rcl_syntax::parse(&entry, &bytes);
+    match rcl_check::check(&parsed, &rcl_contract::spec(), &profile) {
+        Ok(plan) => Ok(Some(plan)),
+        Err(mut diags) => {
+            let file: Arc<str> = name.into();
+            for d in &mut diags {
+                d.position.file = file.clone();
+                if let Some(note) = &mut d.second {
+                    note.position.file = file.clone();
+                }
+            }
+            report(&diags, &Source::new(file, parsed.source.text()));
+            Ok(None)
+        }
+    }
 }
 
 /// The profile of this machine.
@@ -169,12 +194,17 @@ fn profile() -> Result<rcl_contract::Profile, Failure> {
         "macos" => "darwin",
         os => os,
     };
+    profile_of(os)
+}
+
+/// The profile of the operating system `os`, such as `linux`.
+pub fn profile_of(os: &str) -> Result<rcl_contract::Profile, Failure> {
     rcl_contract::profile(os)
         .ok_or_else(|| Failure::Error(format!("the specification has no profile for {os}")))
 }
 
 /// Prints diagnostics on standard error, with colors on a terminal.
-fn report(diags: &[Diagnostic], source: &Source) {
+pub fn report(diags: &[Diagnostic], source: &Source) {
     let color = std::io::stderr().is_terminal()
         && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let mut err = std::io::stderr().lock();
