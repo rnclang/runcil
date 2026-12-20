@@ -7,6 +7,31 @@
       "result": "void"
     },
     {
+      "name": "rcl_block_build",
+      "params": [
+        "ptr",
+        "i64",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_collect",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
       "name": "rcl_eq",
       "params": [
         "ptr",
@@ -638,6 +663,31 @@
         }
       ],
       "name": "rcl_template"
+    },
+    {
+      "fields": [
+        {
+          "name": "index",
+          "optional": false
+        },
+        {
+          "name": "indent",
+          "optional": false
+        },
+        {
+          "name": "indent_len",
+          "optional": false
+        },
+        {
+          "name": "line_feed",
+          "optional": false
+        },
+        {
+          "name": "separator",
+          "optional": false
+        }
+      ],
+      "name": "rcl_fragment"
     }
   ],
   "type_kinds": {
