@@ -6,7 +6,10 @@
 
 use std::path::Path;
 
+mod tests;
 pub mod yaml;
+
+pub use tests::{FailedTest, TestCase, test_cases};
 
 use rcl_contract::{Contract, Profile};
 use yaml::Node;
@@ -295,12 +298,7 @@ fn expected(case: &Node, allow_file: bool) -> Result<Option<Expected>, String> {
     {
         return Err(format!("invalid diagnostic code {code:?}"));
     }
-    let at = text(e, "at")?;
-    let coordinate = |s: &str| s.parse::<u32>().ok().filter(|n| *n > 0);
-    let (line, column) = at
-        .split_once(':')
-        .and_then(|(l, c)| Some((coordinate(l)?, coordinate(c)?)))
-        .ok_or_else(|| format!("{at:?} is not a positive line:column"))?;
+    let (line, column) = position(e)?;
     let file = optional_text(e, "file")?.unwrap_or_else(|| "main.rcl".into());
     Ok(Some(Expected {
         file,
@@ -308,4 +306,12 @@ fn expected(case: &Node, allow_file: bool) -> Result<Option<Expected>, String> {
         line,
         column,
     }))
+}
+
+fn position(node: &Node) -> Result<(u32, u32), String> {
+    let at = text(node, "at")?;
+    let coordinate = |s: &str| s.parse::<u32>().ok().filter(|n| *n > 0);
+    at.split_once(':')
+        .and_then(|(l, c)| Some((coordinate(l)?, coordinate(c)?)))
+        .ok_or_else(|| format!("{at:?} is not a positive line:column"))
 }

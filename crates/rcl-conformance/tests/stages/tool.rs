@@ -1,10 +1,10 @@
-//! Run the real CLI against a scenario that prints the arguments it receives.
+//! Run the built CLI on scenario arguments and template test projects.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-use rcl_conformance::{ToolCase, ToolResult, yaml::Node};
+use rcl_conformance::{TestCase, ToolCase, ToolResult, yaml::Node};
 use serde_json::Value;
 
 pub struct Runner {
@@ -13,7 +13,7 @@ pub struct Runner {
 }
 
 impl Runner {
-    pub fn new() -> Self {
+    pub fn new(stage: &str) -> Self {
         // Cargo supplies CARGO_BIN_EXE only to tests of the binary's own
         // package. Ask it for the actual path, including any target override.
         let build = Command::new(env!("CARGO"))
@@ -42,7 +42,7 @@ impl Runner {
             })
             .expect("Cargo reported the runcil executable");
         let work =
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("tool-{}", std::process::id()));
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{stage}-{}", std::process::id()));
         fs::create_dir(&work).expect("a new directory for the tool cases");
         Self { executable, work }
     }
@@ -55,6 +55,35 @@ impl Runner {
         if let Some((name, content)) = &case.args_file {
             fs::write(path.join(name), content).unwrap();
         }
+        let output = self
+            .command(&path)
+            .args(["run", "--link", "objects", "main.rcl"])
+            .args(&case.argv)
+            .output()
+            .expect("runcil run");
+        fs::remove_dir_all(path).unwrap();
+        compare(&case.result, &output)
+    }
+
+    pub fn project(&self, case: &TestCase) -> Option<String> {
+        let root = self.work.join("project");
+        fs::create_dir(&root).expect("a new project directory");
+        for (name, content) in &case.files {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        let output = self
+            .command(&root)
+            .arg("test")
+            .args(&case.paths)
+            .output()
+            .expect("runcil test");
+        fs::remove_dir_all(root).unwrap();
+        compare_project(case, &output)
+    }
+
+    fn command(&self, path: &Path) -> Command {
         let mut command = Command::new(&self.executable);
         if let Some(paths) = env::var_os("RUNCIL_TOOLCHAIN") {
             let from = env::current_dir().unwrap();
@@ -63,16 +92,63 @@ impl Runner {
                 env::join_paths(env::split_paths(&paths).map(|p| from.join(p))).unwrap(),
             );
         }
-        let output = command
-            .current_dir(&path)
-            .env("RUNCIL_CACHE", self.work.join("cache"))
-            .args(["run", "--link", "objects", "main.rcl"])
-            .args(&case.argv)
-            .output()
-            .expect("runcil run");
-        fs::remove_dir_all(path).unwrap();
-        compare(&case.result, &output)
+        command
+            .current_dir(path)
+            .env("RUNCIL_CACHE", self.work.join("cache"));
+        command
     }
+}
+
+fn compare_project(case: &TestCase, output: &std::process::Output) -> Option<String> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr
+        .lines()
+        .any(|line| line.starts_with("runcil: unknown command"))
+    {
+        return Some("runcil has no test command".into());
+    }
+    let status = output.status;
+    if status.code() != Some(case.status) || !output.stdout.is_empty() {
+        return Some(format!(
+            "expected status {} and empty stdout, got {status}, stdout {:?}, stderr {stderr:?}",
+            case.status,
+            String::from_utf8_lossy(&output.stdout)
+        ));
+    }
+    // A missing command and an invalid path both return status 2.
+    if case.status == 2 && !case.paths.iter().any(|path| stderr.contains(path)) {
+        return Some(format!("expected a path diagnostic, got {stderr:?}"));
+    }
+    if let Some(error) = &case.error {
+        let want = format!(
+            "{}:{}:{}: error {}:",
+            error.file, error.line, error.column, error.code
+        );
+        let line = stderr
+            .lines()
+            .find(|line| line.contains(": error RCL"))
+            .unwrap_or_default();
+        if !line.starts_with(&want) {
+            return Some(format!("expected {want}, got {stderr:?}"));
+        }
+    }
+    let mut want: Vec<_> = case
+        .failed
+        .iter()
+        .map(|test| {
+            format!(
+                "{}:{}:{}: test {:?} failed",
+                test.file, test.line, test.column, test.name
+            )
+        })
+        .collect();
+    let mut got: Vec<_> = stderr
+        .lines()
+        .filter(|l| l.contains(": test ") && l.ends_with(" failed"))
+        .collect();
+    want.sort_unstable();
+    got.sort_unstable();
+    (got != want).then(|| format!("expected failures {want:?}, got {got:?}, stderr {stderr:?}"))
 }
 
 fn compare(want: &ToolResult, output: &std::process::Output) -> Option<String> {
@@ -204,4 +280,63 @@ fn an_unexpected_exit_or_signal_is_a_case_mismatch() {
             );
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_test_command_must_report_exactly_the_expected_failures() {
+    use rcl_conformance::FailedTest;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+    let case = TestCase {
+        name: "two failures".into(),
+        files: Vec::new(),
+        paths: vec!["main.rcl".into()],
+        status: 1,
+        failed: ["one", "two"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| FailedTest {
+                file: "main.rcl".into(),
+                line: 4 * (i as u32 + 1),
+                column: 1,
+                name: name.into(),
+            })
+            .collect(),
+        error: None,
+    };
+    let output = |code: i32, stderr: &str| Output {
+        status: ExitStatus::from_raw(code << 8),
+        stdout: vec![],
+        stderr: stderr.as_bytes().to_vec(),
+    };
+    let one = "main.rcl:4:1: test \"one\" failed\n";
+    let two = "main.rcl:8:1: test \"two\" failed\n";
+    assert_eq!(
+        compare_project(&case, &output(1, &format!("{two}{one}"))),
+        None
+    );
+    for report in [
+        one.into(),
+        format!("{one}{one}"),
+        format!("{one}{two}{two}"),
+    ] {
+        assert!(compare_project(&case, &output(1, &report)).is_some());
+    }
+    let missing = TestCase {
+        status: 2,
+        failed: vec![],
+        ..case
+    };
+    assert!(
+        compare_project(
+            &missing,
+            &output(2, "runcil: unknown command \"test\"\nusage: main.rcl")
+        )
+        .is_some()
+    );
+    assert_eq!(
+        compare_project(&missing, &output(2, "runcil: main.rcl does not exist")),
+        None
+    );
 }

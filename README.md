@@ -74,7 +74,13 @@ canonical formatting and diagnostics. The tool stage builds `runcil` and
 calls `runcil run --link objects` on each scenario with `output: args` to
 compare supplied arguments or the exit status. It needs a pack and kit
 for the host. To work on the parser without those tools, add
-`--skip tool_cases_of_the_specification` after the `--` separator.
+`--skip tool_cases_of_the_specification --skip test_projects_of_the_specification`
+after the `--` separator.
+
+The `test` stage runs `runcil test` in a fresh directory for each project.
+It checks the exit status, empty stdout, all reported failures and the
+first diagnostic for an invalid project. The command is in development.
+A missing command counts as a failure even when a case expects status 2.
 
 [Known failures](conformance/expected-failures.txt) identify individual
 cases by file and name. New failures, unexpected passes and removed cases

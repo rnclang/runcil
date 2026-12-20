@@ -48,7 +48,7 @@ jobs:
 
       - name: Test
         # The tool stage needs a native kit and pack. It runs in each kit job.
-        run: cargo test --workspace --all-features -- --skip tool_cases_of_the_specification
+        run: cargo test --workspace --all-features -- --skip tool_cases_of_the_specification --skip test_projects_of_the_specification
 
       # A new checkout has no rnclang/. Its build takes the files of the
       # specification from the cache of archives that the steps above filled,

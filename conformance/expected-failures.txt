@@ -161,12 +161,26 @@ check/keys.yaml	insertion in a key of a record
 check/keys.yaml	key in quotes and dotted key with the same name in a record
 check/keys.yaml	key in quotes names a field
 check/keys.yaml	key that can be missing
+check/keys.yaml	key with an interpolation
 check/keys.yaml	keys of a typed construction of a map
 check/keys.yaml	member access as a key in parentheses
 check/keys.yaml	name and the same name in quotes in a record
 check/keys.yaml	parentheses in a key of a block of the type any
 check/keys.yaml	parentheses in a key of a record
 check/keys.yaml	secret as a key of a map
+check/policies.yaml	all policies of an operation and the policies of a group
+check/policies.yaml	backoff is no policy
+check/policies.yaml	dotted policy that a group cannot have
+check/policies.yaml	policy that a group cannot have
+check/policies.yaml	recovery is no policy
+check/policies.yaml	result in a group policy
+check/policies.yaml	timeout of zero
+check/processes.yaml	a probe accepts the input and working directory of exec
+check/processes.yaml	a probe skipped by removes can have no ok field
+check/processes.yaml	a script cannot insert a value after a here-document operator
+check/processes.yaml	a script with a constant argument and binary input
+check/processes.yaml	a variable cannot be the whole script
+check/processes.yaml	creates makes the text optional
 check/short-forms.yaml	argument in defaults without for
 check/short-forms.yaml	argument that is not marked
 check/short-forms.yaml	default that reads a parameter
@@ -275,7 +289,6 @@ syntax/errors.yaml	fragment inside a line
 syntax/errors.yaml	group without steps
 syntax/errors.yaml	interpolation that is not closed
 syntax/errors.yaml	is not
-syntax/errors.yaml	key with an interpolation
 syntax/errors.yaml	limit without repetition
 syntax/errors.yaml	match as an operand
 syntax/errors.yaml	match step without a colon
@@ -301,6 +314,14 @@ syntax/errors.yaml	template with two bodies
 syntax/errors.yaml	template without a body
 syntax/errors.yaml	type named match
 syntax/errors.yaml	unknown property of a group
+syntax/execution.yaml	dotted policy of a group
+syntax/execution.yaml	group with policies, values, a handler and hooks
+syntax/execution.yaml	group with two steps blocks
+syntax/execution.yaml	hook given twice
+syntax/execution.yaml	limits on the line of the head
+syntax/execution.yaml	on as the name of an argument
+syntax/execution.yaml	output and outputs
+syntax/execution.yaml	repetition and notification on the line of the head
 syntax/format.yaml	arguments of a call on several lines
 syntax/format.yaml	binary operators
 syntax/format.yaml	block literal in a list
@@ -321,6 +342,8 @@ syntax/format.yaml	dotted keys with the same first part become one block
 syntax/format.yaml	empty line between elements stays
 syntax/format.yaml	entries of defaults with a block
 syntax/format.yaml	entries of defaults with a dotted key
+syntax/format.yaml	groups are blocks
+syntax/format.yaml	handler after a parameter
 syntax/format.yaml	kept line breaks
 syntax/format.yaml	list on several lines
 syntax/format.yaml	list with a comment and no line break after the bracket
@@ -375,3 +398,12 @@ syntax/short-forms.yaml	path whose last part is a word of the language
 syntax/short-forms.yaml	path whose last part is no identifier
 syntax/short-forms.yaml	path with an insertion
 syntax/short-forms.yaml	values on the line of a case
+test/templates.yaml	a missing path prevents the tests from running
+test/templates.yaml	a project with no tests needs no scenario arguments
+test/templates.yaml	a test of a file that is only imported does not run
+test/templates.yaml	an evaluation error and a mismatch both reach the report
+test/templates.yaml	check all files before running any test
+test/templates.yaml	even an unselected test of an import is checked
+test/templates.yaml	no paths selects subdirectories
+test/templates.yaml	overlapping paths select each test once
+test/templates.yaml	the tests do not bind scenario arguments or run steps
