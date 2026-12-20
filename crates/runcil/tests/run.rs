@@ -463,6 +463,19 @@ fn run_fails_before_the_program_starts() {
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("chmod");
     let open = open.display().to_string();
     let packs = world.dir.join("packs").display().to_string();
+    // The kit is missing. What runcil says then depends on the lock that it
+    // was built with, which `cargo xtask lock --from` can change: a lock
+    // with archives names the archives to install, a lock without archives
+    // names RUNCIL_TOOLCHAIN. The library gives the expected message.
+    let no_kit = rcl_toolchain::Toolchain {
+        lock: rcl_toolchain::Lock::parse(rcl_toolchain::LOCK).expect("the lock of this runcil"),
+        development: vec![world.dir.join("packs")],
+        release: None,
+        cache: world.dir.join("cache/toolchain"),
+        offline: true,
+    }
+    .resolve(rcl_toolchain::Target::host().expect("the host"))
+    .expect_err("no kit");
     // Each row: the arguments, the variables, the status and the start of
     // standard error. Standard output stays empty, and nothing is built.
     let rows: Vec<FailRow> = vec![
@@ -520,13 +533,11 @@ fn run_fails_before_the_program_starts() {
             1,
             format!("runcil: {open}: other users can write the cache directory"),
         ),
-        // The kit is missing. A runcil with released parts names the
-        // archives to install; this one has none, so it names the variable.
         (
             &["run", "--offline", "hello.rcl"],
             vec![("RUNCIL_TOOLCHAIN", &packs)],
             1,
-            "runcil: this runcil has no released toolchain".to_owned(),
+            format!("runcil: {}", no_kit.0.lines().next().unwrap_or_default()),
         ),
     ];
     for (args, env, status, stderr) in rows {

@@ -110,6 +110,8 @@ fn commands_give_their_output_and_status() {
     // Each row: the arguments, standard input, the status, standard output,
     // and standard error. A standard error that ends with "..." is compared
     // up to there, because the usage text follows.
+    let host = rcl_toolchain::Target::host().expect("the host");
+    let no_toolchain = format!("{}...", no_toolchain(host.name(), &temp.0.join("cache")));
     let rows: Vec<(&[&str], &str, i32, &str, &str)> = vec![
         (&["check", "good.rcl"], "", 0, "", ""),
         (&["check", "quote.rcl"], "", 3, "", QUOTE),
@@ -158,13 +160,7 @@ fn commands_give_their_output_and_status() {
         ),
         (&["version"], "", 0, &version, ""),
         (&["--version"], "", 0, &version, ""),
-        (
-            &["run", "good.rcl"],
-            "",
-            1,
-            "",
-            "runcil: this runcil has no released toolchain...",
-        ),
+        (&["run", "--offline", "good.rcl"], "", 1, "", &no_toolchain),
         (&["run", "quote.rcl"], "", 3, "", QUOTE),
         (&["build", "quote.rcl"], "", 3, "", QUOTE),
         (
