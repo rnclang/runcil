@@ -999,7 +999,11 @@ impl<'a> Parser<'a> {
             let token = self.bump();
             return Ok(Expr::Str(Box::new(self.string(token)?)));
         }
-        if allow_block && self.is_word(self.peek(), "collect") {
+        if allow_block
+            && self.is_word(self.peek(), "collect")
+            && self.nth(1).kind == Kind::Newline
+            && self.nth(2).kind == Kind::Indent
+        {
             return self.collect_value();
         }
         self.expr()

@@ -624,3 +624,14 @@ fn collect_can_be_nested_in_an_item_and_record_field() {
     let field = "template t:\n    data:\n        nested: collect\n            each: value in values\n            item: value\n";
     assert_eq!(errors(&parse("main.rcl", field.as_bytes())), []);
 }
+
+#[test]
+fn collect_can_still_name_a_variable_without_a_block() {
+    let source = "param collect: int = 1\noutput: collect\n";
+    let parsed = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&parsed), []);
+    let Expr::Name(name) = &parsed.file.output.as_ref().unwrap().value else {
+        panic!("a variable reference")
+    };
+    assert_eq!(name.name, "collect");
+}
