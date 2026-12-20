@@ -11,6 +11,16 @@ pub(crate) fn names(expr: &ast::Expr, out: &mut Vec<String>) {
     match expr {
         ast::Expr::Name(id) => out.push(id.name.clone()),
         ast::Expr::Field { base, .. } => names(base, out),
+        ast::Expr::Index { base, index, .. } => {
+            names(base, out);
+            names(index, out);
+        }
+        ast::Expr::Call(call) => {
+            let first = usize::from(call.path.len() == 1 && call.path[0].name == "render");
+            for arg in call.args.iter().skip(first) {
+                names(&arg.value, out);
+            }
+        }
         ast::Expr::Str(s) => {
             for piece in &s.pieces {
                 match piece {
@@ -131,6 +141,14 @@ impl Checker<'_> {
             }
             ast::Expr::Str(s) => self.string(s, place),
             ast::Expr::Name(id) => self.name(id, place),
+            ast::Expr::Call(_) | ast::Expr::Index { .. } => {
+                self.error(
+                    Code::NotSupported,
+                    expr.span(),
+                    "checking calls and indexes is still in development",
+                );
+                None
+            }
             ast::Expr::Field { base, name } => self.field(expr, base, name, place),
             ast::Expr::List { items, span } => self.list(items, *span, place, expected),
             ast::Expr::Paren { inner, .. } => {
@@ -191,6 +209,14 @@ impl Checker<'_> {
                     BinaryOp::Or
                 };
                 build(Type::Bool, op, l?, r?)
+            }
+            BinOp::Mul => {
+                self.error(
+                    Code::NotSupported,
+                    op_span,
+                    "checking multiplication is still in development",
+                );
+                None
             }
             BinOp::Add => {
                 let l = self.value(left, place, None);

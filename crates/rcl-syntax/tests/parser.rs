@@ -488,3 +488,82 @@ fn missing_repeated_and_dynamic_declaration_parts_have_positions() {
     let p = parse("main.rcl", b"test \"a\":\n    template: t\nparam b: int\n");
     assert_eq!(p.file.params().next().unwrap().name.name, "b");
 }
+
+#[test]
+fn calls_indexes_and_products_keep_their_source() {
+    use rcl_syntax::ast::BinOp;
+    let source =
+        "output: 1 + json.decode[list[int]](body, at: \"/list\",)[i].port * parse[int](count)\n";
+    let p = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&p), []);
+    let Expr::Binary {
+        op: BinOp::Add,
+        right,
+        ..
+    } = &p.file.output.as_ref().unwrap().value
+    else {
+        panic!("addition comes last");
+    };
+    let Expr::Binary {
+        op: BinOp::Mul,
+        op_span,
+        left,
+        right,
+    } = right.as_ref()
+    else {
+        panic!("expected product");
+    };
+    assert_eq!(text(&p, *op_span), "*");
+    assert_eq!(text(&p, right.span()), "parse[int](count)");
+    let Expr::Field { base, name } = left.as_ref() else {
+        panic!("field")
+    };
+    assert_eq!(name.name, "port");
+    let Expr::Index {
+        base,
+        index,
+        brackets,
+    } = base.as_ref()
+    else {
+        panic!("index")
+    };
+    assert_eq!(text(&p, *brackets), "[i]");
+    assert_eq!(text(&p, index.span()), "i");
+    let Expr::Call(call) = base.as_ref() else {
+        panic!("call")
+    };
+    assert_eq!(call.name(), "json.decode");
+    assert_eq!(text(&p, call.path[1].span), "decode");
+    assert_eq!(text(&p, call.types[0].span), "list[int]");
+    assert_eq!(text(&p, call.parens), "(body, at: \"/list\",)");
+    assert!(call.args[0].name.is_none());
+    assert_eq!(call.args[1].name.as_ref().unwrap().name, "at");
+    assert_eq!(text(&p, call.args[1].value.span()), "\"/list\"");
+}
+
+#[test]
+fn a_call_and_an_index_inside_a_string() {
+    let source = r#"output: "$(parse[int](items[0]) * 2)""#;
+    let p = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&p), []);
+    let Expr::Str(s) = &p.file.output.as_ref().unwrap().value else {
+        panic!("string")
+    };
+    let [Piece::Insert { expr, .. }] = s.pieces.as_slice() else {
+        panic!("insertion")
+    };
+    assert_eq!(text(&p, expr.span()), "parse[int](items[0]) * 2");
+}
+
+#[test]
+fn calls_and_indexes_stop_at_the_nesting_limit() {
+    for (open, close) in [("f(", ")"), ("a[", "]")] {
+        let s = format!(
+            "output: {}1{}\n",
+            open.repeat(MAX_DEPTH + 1),
+            close.repeat(MAX_DEPTH + 1)
+        );
+        let p = parse("main.rcl", s.as_bytes());
+        assert_eq!(errors(&p)[0].0, "RCL1102");
+    }
+}

@@ -59,17 +59,17 @@ fn comments_are_kept() {
         (
             "a comment inside an inline argument is printed once",
             "ul:b:[#\n#e\n]\n\n##\nU#&\n",
-            "ul:\n    b:[#\n#e\n]\n\n##\nU #&\n",
+            "ul:\n    b: [    #\n        #e\n    ]\n\n##\nU #&\n",
         ),
         (
             "a comment inside a binding stays in its list",
             "values:b:[# list\n 1]\n",
-            "values:\n    b:[# list\n 1]\n",
+            "values:\n    b: [    # list\n        1,\n    ]\n",
         ),
         (
             "a comment inside a field stays in its list",
             "ul:\n    a:b:[# list\n     1]\n",
-            "ul:\n    a:\n        b:[# list\n     1]\n",
+            "ul:\n    a:\n        b: [    # list\n            1,\n        ]\n",
         ),
         (
             "a trailing comment follows the last property after expansion",
@@ -107,19 +107,19 @@ fn comments_are_kept() {
             "exec \"a\": # why\n    when: b\n",
         ),
         (
-            "a line with a comment inside stands as it is",
+            "a trailing comment follows the list element and its comma",
             "values:\n    a: [1,   # one  \r\n        2]\n",
-            "values:\n    a: [1,   # one\n        2]\n",
+            "values:\n    a: [\n        1,    # one\n        2,\n    ]\n",
         ),
         (
             "a step without properties with a comment inside",
             "c [#,\n]\n",
-            "c [#,\n]\n",
+            "c [    #,\n]\n",
         ),
         (
             "a head with a comment inside",
             "exec [\"a\", # one\n  \"b\"]:\n    when: c\n",
-            "exec [\"a\", # one\n  \"b\"]:\n    when: c\n",
+            "exec [\n    \"a\",    # one\n    \"b\",\n]:\n    when: c\n",
         ),
         (
             "a comment before a description that becomes a caption",
@@ -235,4 +235,60 @@ test 'example':
 "#;
     assert_eq!(format_ok(source), want);
     assert_eq!(format_ok(want), want);
+}
+
+#[test]
+fn calls_can_mix_named_arguments_with_indexes_and_multiplication() {
+    let source = r#"template times:
+    param x: string
+    text: render (
+        greet , name : parse[int] ( x )*2 ,)
+output: json.decode [list[ string ]](input)[0]
+"#;
+    let expected = r#"template times:
+    param x: string
+    text: render(
+        greet,
+        name: parse[int](x) * 2,
+    )
+output: json.decode[list[string]](input)[0]
+"#;
+    let formatted = format_ok(source);
+    assert_eq!(formatted, expected);
+    assert_eq!(format_ok(&formatted), formatted);
+}
+
+#[test]
+fn nested_arguments_keep_comments_once_and_in_order() {
+    let source = r#"message render(greeting, # template
+        name: join(["a", # first
+        "b"
+        ], ", "),
+        # last
+        size: 2)
+"#;
+    let want = r#"message render(
+    greeting,    # template
+    name: join(
+        [
+            "a",    # first
+            "b",
+        ],
+        ", ",
+    ),
+    # last
+    size: 2,
+)
+"#;
+    assert_eq!(format_ok(source), want);
+    assert_eq!(format_ok(want), want);
+    assert_eq!(format_ok("output: f(x,\n y,)\n"), "output: f(x, y)\n");
+}
+
+#[test]
+fn formatting_a_parenthesized_key_does_not_accumulate_indentation() {
+    let source = "s:\n    ece:(\n  t ):js\n # r";
+    let once = format_ok(source);
+    assert!(once.contains("(t): js"), "{once:?}");
+    assert_eq!(format_ok(&once), once);
 }

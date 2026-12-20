@@ -274,6 +274,41 @@ impl Key {
     }
 }
 
+/// One argument of a function call, in source order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallArg {
+    /// The argument label for a named argument.
+    pub name: Option<Ident>,
+    /// The expression after the optional label.
+    pub value: Expr,
+}
+
+/// A call to a named function, with optional explicit type arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    /// The nonempty path of the function.
+    pub path: Vec<Ident>,
+    /// Types between the brackets.
+    pub types: Vec<TypeRef>,
+    /// Value arguments, including any positional arguments first.
+    pub args: Vec<CallArg>,
+    /// From the opening to the closing parenthesis.
+    pub parens: Span,
+    /// From the name to the closing parenthesis.
+    pub span: Span,
+}
+
+impl Call {
+    /// The function name, with dots between its parts.
+    pub fn name(&self) -> String {
+        self.path
+            .iter()
+            .map(|part| part.name.as_str())
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+}
+
 /// An expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
@@ -291,6 +326,17 @@ pub enum Expr {
     Null(Span),
     /// A name.
     Name(Ident),
+    /// A named function call.
+    Call(Box<Call>),
+    /// A subscript on any expression.
+    Index {
+        /// The indexed value.
+        base: Box<Expr>,
+        /// The index or key.
+        index: Box<Expr>,
+        /// Both brackets and their contents.
+        brackets: Span,
+    },
     /// `base.name`.
     Field {
         /// The value whose field is read.
@@ -340,6 +386,8 @@ impl Expr {
             Expr::Bool(_, s) => *s,
             Expr::Str(s) => s.span,
             Expr::Name(id) => id.span,
+            Expr::Call(call) => call.span,
+            Expr::Index { base, brackets, .. } => base.span().to(*brackets),
             Expr::Field { base, name } => base.span().to(name.span),
             Expr::List { span, .. } | Expr::Paren { span, .. } => *span,
             Expr::Not { op, operand } => op.to(operand.span()),
@@ -361,6 +409,8 @@ pub enum BinOp {
     NotEq,
     /// `+`
     Add,
+    /// `*`
+    Mul,
 }
 
 impl BinOp {
@@ -372,6 +422,7 @@ impl BinOp {
             BinOp::Eq => "==",
             BinOp::NotEq => "!=",
             BinOp::Add => "+",
+            BinOp::Mul => "*",
         }
     }
 }
