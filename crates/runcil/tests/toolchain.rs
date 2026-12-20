@@ -1,5 +1,10 @@
 //! Tests of `runcil toolchain`: they start the binary and compare its
 //! output and exit status.
+//!
+//! The binary has the lock that it was built with, which `cargo xtask lock
+//! --from` can change. The expected output follows that lock: what a lock
+//! without archives gives is checked when the lock has none, and the
+//! library tests of `rcl-toolchain` check it with a lock of their own.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,6 +44,11 @@ fn runcil(args: &[&str], cache: &Path, vars: &[(&str, &str)]) -> Output {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The lock that the binary was built with.
+fn lock() -> rcl_toolchain::Lock {
+    rcl_toolchain::Lock::parse(rcl_toolchain::LOCK).expect("the lock of this runcil")
 }
 
 /// The target of this machine, as `runcil` names it, and the Rust target
@@ -100,12 +110,24 @@ fn list_finds_a_pack_and_a_kit_in_two_directories_and_warns() {
     let pack_dir = pack.display().to_string();
     let kit_dir = kit.display().to_string();
     assert_eq!(
-        lines,
+        lines[..2],
         [
             vec!["pack", target, "RUNCIL_TOOLCHAIN", pack_dir.as_str()],
             vec!["kit", kit_host, "RUNCIL_TOOLCHAIN", kit_dir.as_str()],
         ]
     );
+    // Then each archive of the lock, which the new cache does not have.
+    let lock = lock();
+    let missing: Vec<(&str, &str, String)> = lines[2..]
+        .iter()
+        .map(|l| (l[0], l[2], l[3..].join(" ")))
+        .collect();
+    let expected: Vec<(&str, &str, String)> = lock
+        .archives
+        .iter()
+        .map(|a| (a.kind.as_str(), "missing", lock.url(a)))
+        .collect();
+    assert_eq!(missing, expected);
     let stderr = text(&out.stderr);
     assert_eq!(
         stderr,
@@ -129,13 +151,7 @@ fn commands_without_a_released_toolchain() {
     let cache = temp.0.join("cache");
     // Each row: the arguments, the exit status, and a part of standard
     // error.
-    let rows: [(&[&str], i32, &str); 6] = [
-        (
-            &["toolchain", "fetch", "--offline"],
-            1,
-            "has no released toolchain",
-        ),
-        (&["toolchain", "list"], 0, "names none"),
+    let mut rows: Vec<(&[&str], i32, &str)> = vec![
         (&["toolchain", "verify"], 0, "no part is present"),
         (
             &["toolchain", "fetch", "--target", "plan9/arm"],
@@ -149,6 +165,16 @@ fn commands_without_a_released_toolchain() {
         ),
         (&["toolchain", "install"], 2, "needs one archive or more"),
     ];
+    if lock().archives.is_empty() {
+        rows.extend([
+            (
+                &["toolchain", "fetch", "--offline"][..],
+                1,
+                "has no released toolchain",
+            ),
+            (&["toolchain", "list"][..], 0, "names none"),
+        ]);
+    }
     for (args, status, message) in rows {
         let out = runcil(args, &cache, &[]);
         let stderr = text(&out.stderr);
@@ -161,7 +187,8 @@ fn commands_without_a_released_toolchain() {
 #[test]
 fn install_refuses_an_archive_that_the_lock_does_not_name() {
     let temp = Temp::new("install");
-    let file = temp.0.join("pack-linux-amd64.tar.zst");
+    // No lock names an archive of this name.
+    let file = temp.0.join("pack-of-no-target.tar.zst");
     fs::write(&file, b"not an archive of the lock").expect("write");
     let out = runcil(
         &["toolchain", "install", &file.display().to_string()],

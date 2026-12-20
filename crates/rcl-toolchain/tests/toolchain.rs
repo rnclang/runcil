@@ -250,6 +250,51 @@ fn fetch_downloads_checks_and_unpacks_read_only() {
     // Nothing is left in the work directory.
     let tmp = fs::read_dir(cache.0.join("toolchain/tmp")).expect("tmp");
     assert_eq!(tmp.count(), 0);
+
+    // A process that stopped between the rename and the change of the
+    // mode left a writable part. The next lookup makes it read-only.
+    let dir = &parts.pack.dir;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).expect("chmod");
+    toolchain.resolve(host()).expect("resolve");
+    assert_eq!(
+        fs::metadata(dir).expect("metadata").permissions().mode() & 0o777,
+        0o555
+    );
+}
+
+#[test]
+fn install_reads_the_archive_once() {
+    let archives = Temp::new("once-archives");
+    write_archives(&archives.0);
+    let lock = Toolchain::lock_from_dir(&archives.0).expect("a lock");
+    let cache = Temp::new("once-cache");
+    let toolchain = toolchain(lock, &cache.0);
+    // A named pipe gives its bytes once. An install that opened the file a
+    // second time, to unpack it after the check of its digest, would wait
+    // for ever, and could read other bytes than the checked ones.
+    let pack = host().pack_archive();
+    let bytes = fs::read(archives.0.join(&pack)).expect("read");
+    let fifo = archives.0.join("pipe.tar.zst");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(status.success());
+    let writer = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || fs::write(fifo, bytes).expect("write the pipe"))
+    };
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(toolchain.install(&fifo));
+    });
+    let part = receive
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("install reads the archive once and ends")
+        .expect("install");
+    writer.join().expect("the writer");
+    assert_eq!(part.kind, Kind::Pack);
+    assert_eq!(part.verify(), Vec::<String>::new());
 }
 
 #[test]
@@ -320,8 +365,17 @@ fn offline_fetch_names_the_files_to_install() {
 #[test]
 fn fetch_reads_a_file_address() {
     let archives = Temp::new("file-archives");
-    write_archives(&archives.0);
-    let lock = Toolchain::lock_from_dir(&archives.0).expect("a lock");
+    // The address of a directory with a space reads back from the text.
+    let dir = archives.0.join("toolchain parts");
+    fs::create_dir(&dir).expect("create the directory of the archives");
+    write_archives(&dir);
+    let lock = Toolchain::lock_from_dir(&dir).expect("a lock");
+    let lock = Lock::parse(&lock.to_string()).expect("the text of the lock");
+    assert!(
+        lock.packs
+            .as_deref()
+            .is_some_and(|a| a.ends_with("/toolchain parts"))
+    );
     let cache = Temp::new("file-cache");
     let all: Vec<Target> = [host(), Target::parse("linux/arm64").expect("a target")]
         .into_iter()
@@ -463,7 +517,12 @@ fn a_lock_without_archives_has_no_released_toolchain() {
         toolchain.fetch(&[host()]).expect_err("no toolchain"),
     ] {
         assert!(err.0.contains("has no released toolchain"), "{err}");
-        assert!(err.0.contains("RUNCIL_TOOLCHAIN"), "{err}");
+        // A release refuses RUNCIL_TOOLCHAIN, so it does not suggest it.
+        assert_eq!(
+            err.0.contains("RUNCIL_TOOLCHAIN"),
+            !rcl_toolchain::RELEASE,
+            "{err}"
+        );
     }
 }
 

@@ -3,7 +3,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +18,21 @@ use crate::Error;
 pub fn sha256_file(path: &Path) -> Result<String, Error> {
     let mut file = File::open(path).map_err(|e| Error::io(path, &e))?;
     copy_hashing(&mut file, &mut io::sink()).map_err(|e| Error::io(path, &e))
+}
+
+/// Copies the file `from` to the new file `to` and gives the SHA-256 of
+/// the bytes that were written.
+pub fn copy(from: &Path, to: &Path) -> Result<String, Error> {
+    let mut file = File::open(from).map_err(|e| Error::io(from, &e))?;
+    let mut out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)
+        .map_err(|e| Error::io(to, &e))?;
+    let digest = copy_hashing(&mut file, &mut out).map_err(|e| Error::io(from, &e))?;
+    out.sync_all().map_err(|e| Error::io(to, &e))?;
+    Ok(digest)
 }
 
 /// Copies `from` to `to` and gives the SHA-256 of the bytes.
@@ -225,12 +240,29 @@ fn set_mode(path: &Path, mode: u32) -> Result<(), Error> {
 /// Renames the unpacked part `part` to `place` and makes it read-only. If
 /// another process put a part there first, `part` is removed and the part
 /// that is there stays: it came from an archive with the same digest.
+///
+/// `part` stays writable until the rename, because a directory that moves
+/// to another parent must be writable to change its entry `..`. A process
+/// that stops between the rename and the change of the mode leaves a
+/// writable part; [`read_only`] repairs it when the part is found.
 pub fn publish(part: &Path, place: &Path) -> Result<(), Error> {
     match fs::rename(part, place) {
         Ok(()) => set_mode(place, 0o555),
         Err(_) if place.is_dir() => remove(part).map_err(|e| Error::io(part, &e)),
         Err(e) => Err(Error::io(place, &e)),
     }
+}
+
+/// Makes the top directory of a published part read-only if it is not.
+pub fn read_only(part: &Path) -> Result<(), Error> {
+    let mode = fs::metadata(part)
+        .map_err(|e| Error::io(part, &e))?
+        .permissions()
+        .mode();
+    if mode & 0o222 != 0 {
+        set_mode(part, 0o555)?;
+    }
+    Ok(())
 }
 
 /// Removes a directory tree that may hold read-only directories, such as
@@ -256,7 +288,8 @@ pub fn remove(path: &Path) -> io::Result<()> {
     fs::remove_dir_all(path)
 }
 
-/// A new directory below `parent` with a name that no other process uses.
+/// A new directory below `parent` with a name that no other process uses,
+/// which only its owner can read and write.
 pub fn new_dir(parent: &Path) -> Result<PathBuf, Error> {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(parent).map_err(|e| Error::io(parent, &e))?;
@@ -270,7 +303,7 @@ pub fn new_dir(parent: &Path) -> Result<PathBuf, Error> {
             COUNT.fetch_add(1, Ordering::Relaxed)
         );
         let dir = parent.join(name);
-        match fs::create_dir(&dir) {
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(Error::io(&dir, &e)),

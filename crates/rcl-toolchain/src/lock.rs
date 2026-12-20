@@ -79,7 +79,12 @@ impl Lock {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let words: Vec<&str> = line.split(' ').collect();
+            // An address is the rest of the line, because the path of a
+            // directory can hold spaces.
+            let words: Vec<&str> = match line.split_once(' ') {
+                Some((key @ ("packs" | "kits"), address)) => vec![key, address],
+                _ => line.split(' ').collect(),
+            };
             match words.as_slice() {
                 [key @ ("runtime" | "packs" | "rust" | "kits"), value] => {
                     if value.is_empty() {

@@ -80,8 +80,16 @@ fn lock(args: &[String]) -> Result<()> {
         return Err(format!("unknown arguments of lock: {args:?}\n\n{USAGE}"));
     };
     let lock = rcl_toolchain::Toolchain::lock_from_dir(Path::new(dir)).map_err(|e| e.0)?;
+    // The build script refuses a lock that does not read back, so such a
+    // lock never replaces the file.
+    let text = lock.to_string();
+    if rcl_toolchain::Lock::parse(&text).as_ref() != Ok(&lock) {
+        return Err(format!(
+            "the lock of {dir} does not read back the same; toolchain.lock is unchanged:\n{text}"
+        ));
+    }
     let path = root().join("toolchain.lock");
-    std::fs::write(&path, lock.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     print!("{lock}");
     Ok(())
 }

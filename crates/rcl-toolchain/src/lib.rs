@@ -499,6 +499,9 @@ impl Toolchain {
             let Some(root) = root else { continue };
             let dir = root.join(&archive.digest);
             if dir.is_dir() {
+                if source == Source::Cache {
+                    archive::read_only(&dir)?;
+                }
                 return self.load(archive, &dir, source).map(Some);
             }
         }
@@ -581,7 +584,18 @@ impl Toolchain {
     /// Checks an archive that was copied by hand against the lock and
     /// unpacks it into the cache.
     pub fn install(&self, file: &Path) -> Result<Part, Error> {
-        let digest = archive::sha256_file(file)?;
+        let work = archive::new_dir(&self.cache.join("tmp"))?;
+        let result = self.install_copy(file, &work);
+        let _ = archive::remove(&work);
+        result
+    }
+
+    /// Copies `file` into `work` and installs the copy. The bytes that are
+    /// checked against the lock are the bytes that are unpacked, even if
+    /// another process changes `file` in the meantime.
+    fn install_copy(&self, file: &Path, work: &Path) -> Result<Part, Error> {
+        let copy = work.join("archive");
+        let digest = archive::copy(file, &copy)?;
         let Some(archive) = self.lock.by_digest(&digest) else {
             let name = file.file_name().unwrap_or_default().to_string_lossy();
             let detail = match self.lock.by_name(&name) {
@@ -596,10 +610,7 @@ impl Toolchain {
         if let Some(part) = self.installed(archive)? {
             return Ok(part);
         }
-        let work = archive::new_dir(&self.cache.join("tmp"))?;
-        let result = self.unpack(archive, file, &work);
-        let _ = archive::remove(&work);
-        result
+        self.unpack(archive, &copy, work)
     }
 
     /// Unpacks a checked archive into `work` and renames the part to its
