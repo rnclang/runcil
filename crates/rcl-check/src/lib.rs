@@ -10,7 +10,7 @@
 //! operation and no target by its name (constraint B8 of
 //! `design/backends.md` in rnclang/rnclang). It knows the parts of the
 //! language: the common fields of a result (`operations.md`, section 1.1)
-//! and the predeclared names `args`, `params` and `result`.
+//! and the predeclared names `args`, `params`, `resources` and `result`.
 //!
 //! Diagnostics are ordered by position and then by code. An expression with
 //! an error has no type and causes no second diagnostic.
@@ -21,6 +21,7 @@ mod expr;
 mod invoke;
 mod order;
 mod project;
+mod resource;
 mod template;
 
 pub use project::{Module, check_project};
@@ -76,7 +77,7 @@ pub fn check_with_tests(
         return Err(parsed.diagnostics.clone());
     }
     let mut checker = Checker::new(parsed, contracts, profile);
-    let (templates, tests) = checker.declarations(parsed, HashMap::new());
+    let (templates, tests) = checker.declarations(parsed, HashMap::new(), 0, &[]);
     let scenario = checker.scenario(&parsed.file);
     let mut diags = std::mem::take(&mut checker.diags);
     if !diags.is_empty() {
@@ -149,7 +150,7 @@ struct Checker<'a> {
 }
 
 /// The names that every scenario predeclares (language.md, section 28.8).
-const PREDECLARED: [&str; 3] = ["args", "params", "result"];
+const PREDECLARED: [&str; 4] = ["args", "params", "resources", "result"];
 
 impl<'a> Checker<'a> {
     fn new(parsed: &'a Parsed, contracts: &'a [Contract], profile: &'a Profile) -> Checker<'a> {
@@ -347,6 +348,7 @@ impl<'a> Checker<'a> {
         }
         let ty = match id.name.as_str() {
             "string" => Type::String,
+            "bytes" => Type::Bytes,
             "int" => Type::Int,
             "bool" => Type::Bool,
             "duration" => Type::Duration,

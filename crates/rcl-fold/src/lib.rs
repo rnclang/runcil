@@ -11,7 +11,12 @@ pub use rcl_value::Value;
 pub fn is_constant(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => true,
-        ExprKind::Var { .. } | ExprKind::Field { .. } | ExprKind::Render { .. } => false,
+        ExprKind::Resource { .. }
+        | ExprKind::Record { .. }
+        | ExprKind::Var { .. }
+        | ExprKind::Field { .. }
+        | ExprKind::Render { .. } => false,
+        ExprKind::Call { args, .. } => args.iter().all(is_constant),
         ExprKind::Parse { text: operand } | ExprKind::Not { operand } => is_constant(operand),
         ExprKind::Binary { left, right, .. } => is_constant(left) && is_constant(right),
         ExprKind::List { items } | ExprKind::Text { parts: items } => items.iter().all(is_constant),
@@ -56,8 +61,20 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         ExprKind::String { value } => Value::str(value),
         ExprKind::Int { value } => Value::int(*value),
         ExprKind::Bool { value } => Value::bool(*value),
-        ExprKind::Var { .. } | ExprKind::Field { .. } | ExprKind::Render { .. } => {
+        ExprKind::Resource { .. }
+        | ExprKind::Record { .. }
+        | ExprKind::Var { .. }
+        | ExprKind::Field { .. }
+        | ExprKind::Render { .. } => {
             unreachable!("a name or render is not constant")
+        }
+        ExprKind::Call { function, args } => {
+            let input = evaluate(&args[0])?;
+            match function.as_str() {
+                "len" => func::collections::len(&input),
+                "trim" => func::text::trim(&input),
+                _ => unreachable!("a checked standard function"),
+            }
         }
         ExprKind::Parse { text } => {
             let input = evaluate(text)?;

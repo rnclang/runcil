@@ -115,3 +115,57 @@ fn total_size_counts_each_reached_name_once_and_the_limit_is_inclusive() {
     assert!(errors.iter().all(|d| d.code == Code::FileTooLarge));
     load(bytes).unwrap().check(&contracts, &profile).unwrap();
 }
+
+#[test]
+fn a_resource_is_local_to_its_module_and_not_a_constant() {
+    let input = r#"import "./dir/lib.rcl"
+
+resources:
+    note: text "./note"
+    data: bytes "./dir/../note"
+
+param count: int = parse[int](resources.note)
+
+output: render(lib.show) + trim(resources.note)
+"#;
+    let library = r#"resources:
+    note: text "./note"
+
+template show:
+    values:
+        files: resources
+    text: files.note
+"#;
+    let checked = check(
+        input,
+        &[
+            ("note", "entry contents"),
+            ("dir/lib.rcl", library),
+            ("dir/note", "module contents"),
+        ],
+    )
+    .unwrap();
+    let plan = checked.plan;
+    plan.validate().unwrap();
+    assert_eq!(
+        plan.resources
+            .iter()
+            .map(|r| r.path.as_str())
+            .collect::<Vec<_>>(),
+        ["dir/note", "note"]
+    );
+    let json = plan.to_json();
+    for hidden in ["entry contents", "module contents"] {
+        assert!(!json.contains(hidden));
+    }
+    assert_eq!(plan, rcl_plan::Plan::from_json(&json).unwrap());
+    // The argument to parse is invalid. Evaluating it during checking
+    // would have failed above.
+    assert!(plan.scenario.params[0].default.is_some());
+    let errors = check(
+        "import \"./lib.rcl\"\noutput: resources.note\n",
+        &[("lib.rcl", library), ("note", "other")],
+    )
+    .unwrap_err();
+    assert_eq!(errors[0].code, Code::UnknownField);
+}

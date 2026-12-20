@@ -16,7 +16,31 @@
       "result": "void"
     },
     {
+      "name": "rcl_fn_len",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
       "name": "rcl_fn_parse",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_trim",
       "params": [
         "ptr",
         "i32",
@@ -186,6 +210,15 @@
       "name": "rcl_v_bool",
       "params": [
         "i32",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_v_bytes",
+      "params": [
+        "ptr",
+        "i64",
         "ptr"
       ],
       "result": "void"

@@ -30,7 +30,7 @@ mod module;
 mod pack;
 
 pub use build::{BITCODE, IR, LinkMode, PROGRAM, Stop, Tools, build, link_args};
-pub use module::{TestFile, generate, generate_tests};
+pub use module::{TestFile, generate, generate_tests, generate_with_resources};
 pub use pack::{Abi, Function, Link, Operation, Pack, Table, TableField};
 
 /// The commit of the specification that `spec.lock` of runcil pins.

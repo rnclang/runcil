@@ -608,3 +608,35 @@ fn discovery_reports_broken_scenario_links_before_any_file_is_processed() {
         "message   \"hi\"\n"
     );
 }
+
+#[test]
+fn resource_contents_are_read_once_and_protected_from_build_output() {
+    let temp = Temp::new("resources");
+    let path = &temp.0;
+    fs::write(path.join("data"), b"\x00\xff").unwrap();
+    fs::hard_link(path.join("data"), path.join("alias")).unwrap();
+    fs::write(
+        path.join("bytes.rcl"),
+        "resources:\n    data: bytes \"./data\"\n\noutput: len(data: resources.data)\n",
+    )
+    .unwrap();
+    assert_eq!(runcil(path, &["check", "bytes.rcl"], "").0, 0);
+    for dest in ["data", "alias"] {
+        let (code, _, err) = runcil(
+            path,
+            &["build", "--emit", "plan", "-o", dest, "bytes.rcl"],
+            "",
+        );
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("same file"), "{err}");
+        assert_eq!(fs::read(path.join(dest)).unwrap(), b"\x00\xff");
+    }
+    fs::write(
+        path.join("text.rcl"),
+        "resources:\n    note: text \"./data\"\n\noutput: resources.note\n",
+    )
+    .unwrap();
+    let (code, _, err) = runcil(path, &["check", "text.rcl"], "");
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("text.rcl:2:16: error RCL1001"), "{err}");
+}

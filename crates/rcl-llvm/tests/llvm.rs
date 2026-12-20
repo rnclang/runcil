@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 36e5c929f2bf. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 7e1f21f70460. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::path::{Path, PathBuf};
@@ -600,16 +600,19 @@ output: "scenario output"
         rcl_check::check_with_tests(&parsed, &contracts, &Profile::all(&contracts))
             .expect("a template test")
     };
+    let store = rcl_plan::ResourceStore::default();
     let web = check("front end");
     let db = check("data store");
     let files = [
         TestFile {
             plan: &web.plan,
+            store: &store,
             tests: &web.tests,
             prefix: "web",
         },
         TestFile {
             plan: &db.plan,
+            store: &store,
             tests: &db.tests,
             prefix: "db",
         },
@@ -643,6 +646,7 @@ output: "scenario output"
         generate_tests(
             &[TestFile {
                 plan: &broken.plan,
+                store: &store,
                 tests: &broken.tests,
                 prefix: "",
             }],
@@ -651,4 +655,35 @@ output: "scenario output"
         .is_err()
     );
     assert!(generate_tests(&[], &pack).is_err());
+}
+
+#[test]
+fn resources_require_the_exact_contents_and_text_requires_utf8() {
+    use rcl_llvm::generate_with_resources;
+    use rcl_plan::{ExprKind, ResourceStore, Type};
+    let pack = pack();
+    let mut plan = plan("output: \"x\"\n");
+    let mut store = ResourceStore::default();
+    plan.resources
+        .push(store.insert("binary".into(), b"\0\xff"[..].into()));
+    let output = plan.scenario.output.as_mut().unwrap();
+    output.kind = ExprKind::Resource {
+        path: "binary".into(),
+    };
+    assert!(
+        generate_with_resources(&plan, &pack, &store)
+            .unwrap_err()
+            .0
+            .contains("UTF-8")
+    );
+    plan.scenario.output.as_mut().unwrap().ty = Type::Bytes;
+    assert!(generate(&plan, &pack).is_err());
+    let ir = generate_with_resources(&plan, &pack, &store).unwrap();
+    assert!(ir.contains(r#"c"\00\FF""#));
+    assert!(ir.contains("call void @rcl_v_bytes("));
+    assemble(&llvm_as(), "binary", &ir).expect("a binary constant");
+    plan.resources[0].size = 7;
+    assert!(generate_with_resources(&plan, &pack, &store).is_err());
+    plan.resources.clear();
+    assert!(plan.validate().is_err());
 }

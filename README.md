@@ -143,6 +143,35 @@ Use `--project-root DIR`, `--max-file-size 256MiB` or
 `run` to override the root or the default limits. Sizes are positive
 integers with an optional unit of B, KiB, MiB, GiB or TiB.
 
+## Embed static files
+
+Use `resources` to ship a file inside a built program. For example, write
+`printf 'web\r\n' >name.txt` and save this scenario as `page.rcl`.
+
+```rcl
+resources:
+    label: text "./name.txt"
+    raw: bytes "./name.txt"
+
+template page:
+    text: "$(trim(resources.label)) $(len(resources.raw))"
+
+test "server label":
+    template: page
+    expect: "web 5"
+
+output: render(page)
+```
+
+`runcil test page.rcl` verifies the label. `runcil run page.rcl` prints
+`"web 5"`. The text retains CRLF until `trim` removes it. `len` counts
+bytes for binary data and Unicode code points for strings.
+
+Paths are relative to the declaring file. Each module sees its own
+resources. The plan records paths, sizes and SHA-256 digests. The built
+program includes the contents it uses and can run without the files.
+Keep secrets out of static files.
+
 ## Check language conformance
 
 Build a host kit and a runtime pack as described in [Packs and kits](AGENTS.md#packs-and-kits).

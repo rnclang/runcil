@@ -206,6 +206,66 @@ capture changed "$runcil" run card.rcl
 test "$(cat changed.status)" = 0
 test "$(cat changed.out)" = '"Grace"'
 
+# A module sees its own resources. Text keeps CRLF, a dollar sign and
+# the byte order mark. The plan holds metadata, and the module embeds
+# only the assets it reads, once per digest.
+mkdir -p files
+printf '$x\r\n' >files/note
+printf '\000\377' >files/binary
+printf '\357\273\277a\r\n' >bom
+printf 'unused content marker\n' >unused
+cat >files/page.rcl <<'EOF'
+resources:
+    note: text "./note"
+    raw: bytes "./note"
+    binary: bytes "./binary"
+    unused: text "../unused"
+
+template page:
+    param title: string = trim(resources.note)
+    text: "$title $(len(resources.raw)) $(len(resources.binary))"
+EOF
+cat >assets.rcl <<'EOF'
+import "./files/page.rcl" as lib
+
+resources:
+    note: text "./bom"
+
+template title:
+    text: render(lib.page)
+
+test "asset":
+    template: title
+    expect: "$$x 4 2"
+
+param note: string = resources.note
+
+output: [note, render(title)]
+EOF
+offline "$runcil" build --emit plan -o assets.json assets.rcl
+test "$(grep -c '"sha256"' assets.json)" = 4
+if grep -Fq '$x' assets.json; then exit 1; fi
+offline "$runcil" build --emit llvm-ir -o assets.ll assets.rcl
+test "$(grep -c '^@resource\.' assets.ll)" = 3
+if grep -Fq 'unused content marker' assets.ll; then exit 1; fi
+capture assets-test "$runcil" test assets.rcl
+test "$(cat assets-test.status)" = 0
+capture assets-run "$runcil" run assets.rcl
+test "$(cat assets-run.status)" = 0
+printf '["\357\273\277a\\r\\n","$x 4 2"]\n' >assets.expected
+cmp assets.expected assets-run.out
+offline "$runcil" build -o assets assets.rcl
+printf 'new\r\n' >files/note
+capture assets-change "$runcil" run assets.rcl
+test "$(cat assets-change.status)" = 0
+grep -Fq '"new 5 2"' assets-change.out
+capture assets-fail "$runcil" test --link merged assets.rcl
+test "$(cat assets-fail.status)" = 1
+grep -Fx 'assets.rcl:9:1: test "asset" failed' assets-fail.log
+mv files/note files/old
+capture embedded ./assets
+compare assets-run embedded
+
 case "$(uname -s)" in
     Linux) other=linux/arm64; runner=("$(type -P qemu-aarch64)") ;;
     Darwin) other=darwin/amd64; runner=(/usr/bin/arch -x86_64) ;;

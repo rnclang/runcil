@@ -1,16 +1,19 @@
 //! The generator: a plan and a pack give the text of a module.
 
+mod resource;
 mod suite;
 mod template;
 
 pub use suite::{TestFile, generate_tests};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use rcl_plan::{
     BinaryOp, Expr, ExprKind, MapEntry, Plan, Pos, Step, Template, TemplateId, Type, VarId, VarKind,
 };
+
+use rcl_plan::{RecordType, ResourceStore};
 
 use crate::ir::{Arg, Body, POSITION, Strings, Word};
 use crate::pack::{self, Pack};
@@ -22,7 +25,20 @@ const INTERFACE: u32 = 1;
 /// Writes the module of `plan` for `pack`. The same plan and the same pack
 /// give the same bytes.
 pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
-    let mut g = generator(plan, pack)?;
+    generate_with_resources(plan, pack, &ResourceStore::default())
+}
+
+/// Write a module with resources from the loader. No path is read here.
+///
+/// # Errors
+///
+/// Report invalid plans, unavailable resources or an incompatible pack.
+pub fn generate_with_resources(
+    plan: &Plan,
+    pack: &Pack,
+    store: &ResourceStore,
+) -> Result<String, Error> {
+    let mut g = generator(plan, pack, store)?;
     g.slots_and_results()?;
     g.parameter_types()?;
 
@@ -66,7 +82,11 @@ pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
     Ok(finish(g, &main))
 }
 
-fn generator<'a>(plan: &'a Plan, pack: &'a Pack) -> Result<Gen<'a>, Error> {
+fn generator<'a>(
+    plan: &'a Plan,
+    pack: &'a Pack,
+    store: &'a ResourceStore,
+) -> Result<Gen<'a>, Error> {
     plan.validate()
         .map_err(|e| Error(format!("the plan is not valid: {e}")))?;
     if pack.abi.abi != INTERFACE {
@@ -77,6 +97,9 @@ fn generator<'a>(plan: &'a Plan, pack: &'a Pack) -> Result<Gen<'a>, Error> {
     }
     Ok(Gen {
         prefix: "",
+        store,
+        embedded: BTreeSet::new(),
+        record_count: 0,
         plan,
         pack,
         strings: Strings::default(),
@@ -143,6 +166,9 @@ struct Gen<'a> {
     pack: &'a Pack,
     /// Relative directory of the current file's project in a test run.
     prefix: &'a str,
+    store: &'a ResourceStore,
+    embedded: BTreeSet<&'a str>,
+    record_count: usize,
     strings: Strings,
     positions: Vec<Pos>,
     position_index: BTreeMap<Pos, u64>,
@@ -257,36 +283,42 @@ impl<'a> Gen<'a> {
                 .record()
                 .and_then(|n| plan.record(n))
                 .ok_or_else(|| Error(format!("{} has no record type", var.name)))?;
-            let mut rows = Vec::new();
             let mut slots = Vec::new();
             for field in &ty.fields {
                 let slot = params
                     .get(field.name.as_str())
                     .ok_or_else(|| Error(format!("{} has no parameter {}", ty.name, field.name)))?;
                 slots.push(*slot);
-                rows.push(vec![
-                    ("ptr", Word::Ptr(self.strings.get(&field.name))),
-                    ("len", Word::Int(len(&field.name))),
-                ]);
             }
-            let (fields, count) = self.array(&format!("fields.{}", var.id), "rcl_field", &rows)?;
-            let name = self.strings.get(&ty.name);
-            let (layout, value) = self.row(
-                "rcl_record",
-                &[
-                    ("name", Word::Ptr(name)),
-                    ("name_len", Word::Int(len(&ty.name))),
-                    ("fields", fields),
-                    ("count", Word::Int(count)),
-                ],
-            )?;
-            let _ = writeln!(
-                self.tables,
-                "@record.{} = private unnamed_addr constant {layout} {value}",
-                var.id
-            );
+            self.record_layout(ty, &var.id.to_string())?;
             self.parameter_slots.insert(var.id, slots);
         }
+        Ok(())
+    }
+
+    fn record_layout(&mut self, ty: &RecordType, id: &str) -> Result<(), Error> {
+        let mut rows = Vec::new();
+        for field in &ty.fields {
+            rows.push(vec![
+                ("ptr", Word::Ptr(self.strings.get(&field.name))),
+                ("len", Word::Int(len(&field.name))),
+            ]);
+        }
+        let (fields, count) = self.array(&format!("fields.{id}"), "rcl_field", &rows)?;
+        let name = self.strings.get(&ty.name);
+        let (layout, value) = self.row(
+            "rcl_record",
+            &[
+                ("name", Word::Ptr(name)),
+                ("name_len", Word::Int(len(&ty.name))),
+                ("fields", fields),
+                ("count", Word::Int(count)),
+            ],
+        )?;
+        let _ = writeln!(
+            self.tables,
+            "@record.{id} = private unnamed_addr constant {layout} {value}"
+        );
         Ok(())
     }
 
@@ -484,6 +516,7 @@ impl<'a> Gen<'a> {
         }
         let (kind, inner) = match ty {
             Type::String => ("string", Word::Null),
+            Type::Bytes => ("bytes", Word::Null),
             Type::Int => ("int", Word::Null),
             Type::Bool => ("bool", Word::Null),
             Type::Duration => ("duration", Word::Null),
@@ -713,6 +746,30 @@ impl<'a> Gen<'a> {
             ExprKind::Render { target, args } => {
                 let pos = self.pos(&expr.at).to_string();
                 self.render(body, target, args, &pos, dest)?;
+            }
+            ExprKind::Resource { path } => self.resource(body, expr, path, dest)?,
+            ExprKind::Record { fields } => {
+                let record = expr
+                    .ty
+                    .record()
+                    .and_then(|name| self.plan.record(name))
+                    .ok_or_else(|| Error(format!("missing record type {}", expr.ty)))?;
+                let id = format!("value.{}", self.record_count);
+                self.record_count += 1;
+                self.record_layout(record, &id)?;
+                let fields: Vec<_> = fields.iter().collect();
+                let (ptr, _) = self.values(body, &fields)?;
+                self.call(body, "rcl_rec_new", &[&format!("@record.{id}"), &ptr, dest])?;
+            }
+            ExprKind::Call { function, args } => {
+                let args: Vec<_> = args.iter().collect();
+                let (args, count) = self.values(body, &args)?;
+                let pos = self.pos(&expr.at).to_string();
+                self.call_checked(
+                    body,
+                    &format!("rcl_fn_{function}"),
+                    &["%ctx", &pos, "null", &args, &count, dest],
+                )?;
             }
             ExprKind::Parse { text } => {
                 let (args, count) = self.values(body, &[text])?;

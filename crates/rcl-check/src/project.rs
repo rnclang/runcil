@@ -19,6 +19,8 @@ pub struct Module {
     pub parsed: Parsed,
     /// The index of the target of each import in source order.
     pub imports: Vec<usize>,
+    /// A resolved file for each resource declaration, in source order.
+    pub resources: Vec<rcl_plan::Resource>,
 }
 
 impl Module {
@@ -110,6 +112,7 @@ pub fn check_project(
     // exported. Sharing a signature table keeps a diamond inexpensive.
     let mut exports: Vec<Exports> = vec![Rc::default(); modules.len()];
     let mut templates = Vec::new();
+    let mut resource_types = Vec::new();
     let mut selected = None;
     for i in schedule.ready {
         let parsed = &modules[i].parsed;
@@ -118,10 +121,15 @@ pub fn check_project(
             .iter()
             .map(|(alias, &target)| (alias.clone(), Rc::clone(&exports[target])))
             .collect();
-        let (bindings, tests) = checker.declarations(parsed, imports);
+        let (bindings, tests) = checker.declarations(parsed, imports, i, &modules[i].resources);
         exports[i] = Rc::clone(&checker.catalog.local);
         templates.extend(bindings);
         let scenario = checker.scenario(&parsed.file);
+        if i != 0
+            && let Some(record) = checker.resource_record()
+        {
+            resource_types.push(record);
+        }
         diags.append(&mut checker.diags);
         if i == 0 && diags.is_empty() {
             selected = Some(Checked {
@@ -141,5 +149,13 @@ pub fn check_project(
         .map(|m| m.parsed.source.name().into())
         .collect();
     checked.plan.templates = templates;
+    checked.plan.resources = modules
+        .iter()
+        .flat_map(|m| m.resources.iter().cloned())
+        .collect();
+    checked.plan.resources.sort_by(|a, b| a.path.cmp(&b.path));
+    checked.plan.resources.dedup_by(|a, b| a.path == b.path);
+    checked.plan.types.extend(resource_types);
+    checked.plan.types.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(checked)
 }

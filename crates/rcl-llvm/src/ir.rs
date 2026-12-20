@@ -57,19 +57,19 @@ impl Strings {
     /// The definitions of the constants.
     pub fn write(&self, out: &mut String) {
         for (n, text) in self.order.iter().enumerate() {
-            let _ = writeln!(
+            let _ = write!(
                 out,
-                "@s.{n} = private unnamed_addr constant [{} x i8] c\"{}\"",
-                text.len(),
-                escape(text.as_bytes())
+                "@s.{n} = private unnamed_addr constant [{} x i8] c\"",
+                text.len()
             );
+            escape(text.as_bytes(), out);
+            out.push_str("\"\n");
         }
     }
 }
 
 /// The bytes of a constant as LLVM writes them in `c"..."`.
-fn escape(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
+pub(crate) fn escape(bytes: &[u8], out: &mut String) {
     for &b in bytes {
         if (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\' {
             out.push(char::from(b));
@@ -77,7 +77,6 @@ fn escape(bytes: &[u8]) -> String {
             let _ = write!(out, "\\{b:02X}");
         }
     }
-    out
 }
 
 /// An operand of a call with its type.

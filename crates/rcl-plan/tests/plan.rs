@@ -784,3 +784,22 @@ fn the_presence_of_a_default_matches_the_help() {
     extra.command_line[0].default_text = Some("false".into());
     assert!(extra.validate().is_err());
 }
+
+#[test]
+fn the_resource_store_shares_contents_and_checks_both_size_and_digest() {
+    let mut store = rcl_plan::ResourceStore::default();
+    let a = store.insert("a".to_owned(), b"test"[..].into());
+    let mut b = store.insert("b".to_owned(), b"test"[..].into());
+    assert_eq!(
+        a.sha256,
+        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    );
+    assert_eq!(a.size, 4);
+    assert_eq!(a.sha256, b.sha256);
+    assert!(std::ptr::eq(store.get(&a).unwrap(), store.get(&b).unwrap()));
+    b.size += 1;
+    assert!(store.get(&b).is_none());
+    b.size = a.size;
+    b.sha256 = "0".repeat(64);
+    assert!(store.get(&b).is_none());
+}

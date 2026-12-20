@@ -227,6 +227,8 @@ fn io(e: std::io::Error) -> Failure {
 /// A checked program and the directory that anchors its file names.
 pub struct Input {
     pub checked: rcl_check::Checked,
+    /// Resource contents captured by the same loader as the plan.
+    pub store: rcl_plan::ResourceStore,
     pub root: PathBuf,
 }
 
@@ -249,7 +251,11 @@ pub fn checked(
     let project = rcl_project::Project::load(path, options).map_err(|e| unreadable(path, &e))?;
     let root = project.root().to_path_buf();
     match project.check(contracts, profile) {
-        Ok(checked) => Ok(Some(Input { checked, root })),
+        Ok(checked) => Ok(Some(Input {
+            checked,
+            root,
+            store: project.into_resources(),
+        })),
         Err(mut diags) => {
             // Keep the command's spelling for its entry. Never relabel
             // diagnostics from an imported file with the name of the caller.

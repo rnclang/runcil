@@ -82,6 +82,9 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
     for file in plan.files.iter().skip(1) {
         check_output(&input.root.join(file.as_ref()), &output)?;
     }
+    for resource in &plan.resources {
+        check_output(&input.root.join(&resource.path), &output)?;
+    }
     if options.emit == Emit::Plan {
         write(&output, plan.to_json().as_bytes(), false)?;
         return Ok(status::OK);
@@ -93,7 +96,7 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         let part = toolchain.pack(options.target)?;
         toolchain::warn(std::iter::once(&part));
         let pack = Pack::load(&part.dir).map_err(llvm)?;
-        let ir = rcl_llvm::generate(&plan, &pack).map_err(llvm)?;
+        let ir = rcl_llvm::generate_with_resources(&plan, &pack, &input.store).map_err(llvm)?;
         write(&output, ir.as_bytes(), false)?;
         return Ok(status::OK);
     }
@@ -104,7 +107,7 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         _ => None,
     };
     let set = Toolset::resolve(&toolchain, options.target)?;
-    let ir = rcl_llvm::generate(&plan, &set.pack).map_err(llvm)?;
+    let ir = rcl_llvm::generate_with_resources(&plan, &set.pack, &input.store).map_err(llvm)?;
     let bytes = if let Some(cache) = cache {
         let key = set.key(&ir, options.link);
         let program = cache.program(&key, |work| set.link(&ir, options.link, work))?;

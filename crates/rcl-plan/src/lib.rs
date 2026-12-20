@@ -44,6 +44,7 @@
 #![doc = include_str!("../tests/plans/message.json")]
 //! ```
 
+mod resource;
 mod ty;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,6 +54,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub use resource::ResourceStore;
 pub use ty::{BadType, Type};
 
 /// The version of the JSON form that this crate writes and reads.
@@ -399,6 +401,23 @@ pub struct Expr {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExprKind {
+    /// A read of an immutable asset. Only the logical path belongs here.
+    Resource {
+        /// Entry of [Plan::resources] with the size and digest.
+        path: String,
+    },
+    /// A record with one present value per field.
+    Record {
+        /// Values in the declaration order of the record type.
+        fields: Vec<Expr>,
+    },
+    /// A call to an eager standard function without explicit type arguments.
+    Call {
+        /// Name of the function in the contract.
+        function: String,
+        /// Arguments in parameter order.
+        args: Vec<Expr>,
+    },
     /// A template invocation. Arguments stay in source order.
     Render {
         /// The template in its declaring file.
@@ -688,6 +707,14 @@ impl Plan {
     /// that it refers to.
     pub fn var(&self, id: VarId) -> &Variable {
         &self.variables[id as usize]
+    }
+
+    /// Metadata for a normalized resource path in this plan.
+    pub fn resource(&self, path: &str) -> Option<&Resource> {
+        self.resources
+            .binary_search_by(|r| r.path.as_str().cmp(path))
+            .ok()
+            .map(|i| &self.resources[i])
     }
 
     /// The record type with the name `name`, if the plan has it.
@@ -1011,6 +1038,46 @@ impl<'a> Validator<'a> {
                 }
                 Ok(())
             }
+            ExprKind::Resource { path } => {
+                if !matches!(expr.ty, Type::String | Type::Bytes)
+                    || self.plan.resource(path).is_none()
+                {
+                    fail!("{} has an invalid resource {path:?}", expr.at);
+                }
+                Ok(())
+            }
+            ExprKind::Record { fields } => {
+                let Some(record) = expr.ty.record().and_then(|r| self.records.get(r)) else {
+                    fail!("{} needs a record type", expr.at);
+                };
+                if fields.len() != record.fields.len() {
+                    fail!("{} has the wrong number of record fields", expr.at);
+                }
+                for (value, field) in fields.iter().zip(&record.fields) {
+                    if value.ty != field.ty {
+                        fail!("{} has the wrong type for field {}", expr.at, field.name);
+                    }
+                    self.expr(value)?;
+                }
+                Ok(())
+            }
+            ExprKind::Call { function, args } => {
+                let valid = match (function.as_str(), args.as_slice()) {
+                    ("len", [value]) => {
+                        expr.ty == Type::Int
+                            && matches!(
+                                value.ty,
+                                Type::String | Type::Bytes | Type::List(_) | Type::Map(_)
+                            )
+                    }
+                    ("trim", [value]) => expr.ty == Type::String && value.ty == Type::String,
+                    _ => false,
+                };
+                if !valid {
+                    fail!("{} has an invalid call to {function}", expr.at);
+                }
+                args.iter().try_for_each(|a| self.expr(a))
+            }
             ExprKind::Render { target, args } => self.render(expr, target, args),
             ExprKind::Parse { text } => {
                 if text.ty != Type::String
@@ -1067,7 +1134,7 @@ impl<'a> Validator<'a> {
 
     fn ty(&self, ty: &Type) -> Result<(), Error> {
         match ty {
-            Type::String | Type::Int | Type::Bool | Type::Duration => Ok(()),
+            Type::String | Type::Bytes | Type::Int | Type::Bool | Type::Duration => Ok(()),
             Type::List(inner) | Type::Map(inner) | Type::Nullable(inner) => self.ty(inner),
             Type::Record(name) if self.records.contains_key(&**name) => Ok(()),
             Type::Record(name) => fail!("the record type {name:?} is not declared"),

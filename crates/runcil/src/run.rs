@@ -99,7 +99,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         &format!("runcil run {}", options.path),
         &args,
         show.then_some(path),
-        |pack| rcl_llvm::generate(&input.checked.plan, pack),
+        |pack| rcl_llvm::generate_with_resources(&input.checked.plan, pack, &input.store),
     )
 }
 
