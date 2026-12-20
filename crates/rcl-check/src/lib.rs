@@ -1,7 +1,7 @@
 //! Checks a scenario against contracts and a profile, and produces the plan.
 //!
-//! This part checks slice 1 of the language (`rnclang/spec/language.md`):
-//! declared names, the types `string`, `int` and `bool`, the operators,
+//! This part checks declared names, scalar and collection parameters,
+//! the options of the entry scenario, operators,
 //! insertions, the binding of an invocation against the contract of its
 //! operation, command lines, results with `as`, and `output`. A caption
 //! becomes the description of its invocation.
@@ -20,7 +20,7 @@ mod consts;
 mod expr;
 mod invoke;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use rcl_contract::{Contract, Profile};
@@ -196,9 +196,27 @@ impl<'a> Checker<'a> {
         // Every name is declared first, so that a use before the
         // declaration is RCL2009 and not RCL2001.
         let mut param_vars = Vec::new();
+        let mut options = HashSet::new();
         for param in &file.params {
             let var = self.declare(&param.name, VarKind::Param, 0, false);
             if let Some(var) = var {
+                let name = &param.name.name;
+                let option = option_name(name);
+                if name.starts_with('_') || name.ends_with('_') || name.contains("__") {
+                    self.error(
+                        Code::OptionCollision,
+                        param.name.span,
+                        format!("{name} needs a single underscore between words to form an option"),
+                    );
+                } else if PROGRAM_OPTIONS.contains(&option.as_str())
+                    || !options.insert(option.clone())
+                {
+                    self.error(
+                        Code::OptionCollision,
+                        param.name.span,
+                        format!("the option --{option} is already in use"),
+                    );
+                }
                 self.params.push(var);
                 self.defaults.push(param.default.is_some());
             }
@@ -275,30 +293,48 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The type that a name of a type in the source denotes: `string`,
-    /// `int` or `bool` in this part.
-    fn type_name(&mut self, id: &ast::Ident) -> Option<Type> {
-        match id.name.as_str() {
-            "string" => Some(Type::String),
-            "int" => Some(Type::Int),
-            "bool" => Some(Type::Bool),
+    /// Resolve a source type and report the first excess type argument at its source.
+    fn type_name(&mut self, id: &ast::TypeRef) -> Option<Type> {
+        let expected = usize::from(matches!(id.name.as_str(), "list" | "map"));
+        if let Some(arg) = id.args.get(expected) {
+            self.error(
+                Code::InvalidTypeArguments,
+                arg.span,
+                format!("too many type arguments for {}", id.name),
+            );
+            return None;
+        }
+        let ty = match id.name.as_str() {
+            "string" => Type::String,
+            "int" => Type::Int,
+            "bool" => Type::Bool,
+            "duration" => Type::Duration,
             "list" | "map" => {
-                self.error(
-                    Code::InvalidTypeArguments,
-                    id.span,
-                    format!("the type {} needs a type argument", id.name),
-                );
-                None
+                let Some(arg) = id.args.first() else {
+                    self.error(
+                        Code::InvalidTypeArguments,
+                        id.name_span,
+                        format!("the type {} needs a type argument", id.name),
+                    );
+                    return None;
+                };
+                let element = self.type_name(arg)?;
+                if id.name == "list" {
+                    Type::list(element)
+                } else {
+                    Type::map(element)
+                }
             }
             name => {
                 self.error(
                     Code::UnknownType,
-                    id.span,
+                    id.name_span,
                     format!("no type has the name {name}"),
                 );
-                None
+                return None;
             }
-        }
+        };
+        Some(if id.nullable { Type::nullable(ty) } else { ty })
     }
 
     /// A `values` block: its entries in the order of their dependencies.
@@ -395,12 +431,13 @@ impl<'a> Checker<'a> {
         let command_line = self
             .params
             .iter()
-            .map(|&param| {
+            .zip(&parsed.file.params)
+            .map(|(&param, source)| {
                 let var = &self.vars[param as usize];
                 CliOption {
                     param,
                     option: option_name(&var.name),
-                    primary: false,
+                    primary: source.primary.is_some(),
                     doc: doc_comment(parsed, &var.at),
                 }
             })
@@ -416,6 +453,28 @@ impl<'a> Checker<'a> {
         }
     }
 }
+
+/// All options of a built program, including the ones reserved for later
+/// parts of the language (tool.md, "Options of a program").
+const PROGRAM_OPTIONS: &[&str] = &[
+    "help",
+    "version",
+    "args-file",
+    "events",
+    "verbose",
+    "secret-env",
+    "secret-file",
+    "secret-fd",
+    "dry-run",
+    "exit-code",
+    "inventory",
+    "limit",
+    "forks",
+    "max-failures",
+    "run-handlers",
+    "history",
+    "no-history",
+];
 
 /// The option of a parameter: its name in lower case with hyphens. A
 /// hyphen goes before every upper-case letter that follows a lower-case

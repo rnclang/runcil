@@ -34,8 +34,8 @@ declare i32 @rcl_v_truth(ptr)
 @s.3 = private unnamed_addr constant [7 x i8] c"restart"
 @s.4 = private unnamed_addr constant [4 x i8] c"unit"
 @s.5 = private unnamed_addr constant [6 x i8] c"string"
-@s.6 = private unnamed_addr constant [6 x i8] c"dryRun"
-@s.7 = private unnamed_addr constant [7 x i8] c"dry-run"
+@s.6 = private unnamed_addr constant [11 x i8] c"skipRestart"
+@s.7 = private unnamed_addr constant [12 x i8] c"skip-restart"
 @s.8 = private unnamed_addr constant [4 x i8] c"bool"
 @s.9 = private unnamed_addr constant [5 x i8] c"false"
 @s.10 = private unnamed_addr constant [8 x i8] c"main.rcl"
@@ -48,7 +48,7 @@ declare i32 @rcl_v_truth(ptr)
 ]
 @params = private unnamed_addr constant [2 x { ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, ptr }] [
   { ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, ptr } { ptr @s.4, i64 4, ptr @s.4, i64 4, ptr @s.5, i64 6, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0, ptr null },
-  { ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, ptr } { ptr @s.6, i64 6, ptr @s.7, i64 7, ptr @s.8, i64 4, ptr @s.9, i64 5, i64 0, i64 0, i64 0, i64 1, ptr @e.4 }
+  { ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, ptr } { ptr @s.6, i64 11, ptr @s.7, i64 12, ptr @s.8, i64 4, ptr @s.9, i64 5, i64 0, i64 0, i64 0, i64 1, ptr @e.4 }
 ]
 @positions = private unnamed_addr constant [4 x { ptr, i64, i64, i64 }] [
   { ptr, i64, i64, i64 } { ptr @s.10, i64 8, i64 5, i64 1 },

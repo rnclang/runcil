@@ -306,3 +306,68 @@ fn nesting_has_a_limit() {
     let huge = parse("main.rcl", parens(100_000).as_bytes());
     assert_eq!(huge.diagnostics.len(), 1);
 }
+
+#[test]
+fn parameter_groups_and_type_arguments_keep_their_source() {
+    let source = "params:\n    primary servers: lib.Host[map[string?], int,]?\n    primary: string\noutput: lib.Result[string] = servers\n";
+    let p = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&p), []);
+    let first = &p.file.params[0];
+    assert_eq!(text(&p, first.primary.unwrap()), "primary");
+    assert_eq!(text(&p, first.group.unwrap()), "params:");
+    assert_eq!(first.group, p.file.params[1].group);
+    assert!(p.file.params[1].primary.is_none());
+    assert_eq!(first.ty.to_string(), "lib.Host[map[string?], int]?");
+    assert_eq!(text(&p, first.ty.name_span), "lib.Host");
+    assert_eq!(text(&p, first.ty.args[0].span), "map[string?]");
+    assert_eq!(
+        p.file.output.unwrap().ty.unwrap().to_string(),
+        "lib.Result[string]"
+    );
+}
+
+#[test]
+fn primary_is_unique_across_blocks_and_declarations() {
+    for source in [
+        "primary param a: int\nparams:\n    primary b: string\n",
+        "params:\n    primary a: int\nprimary param b: string\n",
+    ] {
+        let p = parse("main.rcl", source.as_bytes());
+        assert_eq!(
+            errors(&p),
+            [(
+                "RCL1201".into(),
+                3,
+                if source.starts_with("params:") { 1 } else { 5 }
+            )]
+        );
+    }
+}
+
+#[test]
+fn nested_types_stop_at_the_limit_and_the_parser_recovers() {
+    let nested = |n: usize| {
+        format!(
+            "param a: {}int{}\nparam b: int\n",
+            "list[".repeat(n),
+            "]".repeat(n)
+        )
+    };
+    assert_eq!(
+        errors(&parse("main.rcl", nested(MAX_DEPTH - 1).as_bytes())),
+        []
+    );
+    let p = parse("main.rcl", nested(10_000).as_bytes());
+    assert_eq!(
+        errors(&p),
+        [("RCL1102".into(), 1, (10 + 5 * MAX_DEPTH) as u32)]
+    );
+    assert_eq!(p.file.params[0].name.name, "b");
+    for ty in ["list[]", "list[?]", "list[int,,]", "map[null]"] {
+        let source = format!("param v: {ty}\n");
+        assert_eq!(
+            errors(&parse("main.rcl", source.as_bytes()))[0].0,
+            "RCL1101"
+        );
+    }
+}

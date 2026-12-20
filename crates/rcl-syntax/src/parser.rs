@@ -9,7 +9,7 @@ use rcl_diag::{Code, Diagnostic, Position, Source, Span};
 
 use crate::ast::{
     ArgValue, BinOp, Binding, Caption, Expr, Field, Fields, File, Ident, Invoke, Item, Key, Output,
-    Param, Piece, Property, Str, Values,
+    Param, Piece, Property, Str, TypeRef, Values,
 };
 use crate::lexer::lex;
 use crate::token::{Comment, Kind, StrLit, StrPart, Token};
@@ -349,6 +349,7 @@ impl<'a> Parser<'a> {
         };
         // 0: parameters may follow; 1: steps; 2: after the output.
         let mut phase = 0;
+        let mut has_primary = false;
         let mut caption: Option<(Caption, &'a Token)> = None;
         loop {
             let token = self.peek();
@@ -397,7 +398,12 @@ impl<'a> Parser<'a> {
                 Kind::Ident => {
                     let word = self.text(token.span);
                     let result = match word {
-                        "param" if phase == 0 => self.param().map(|p| file.params.push(p)),
+                        "param" | "primary" if phase == 0 => self
+                            .param(None, &mut has_primary)
+                            .map(|p| file.params.push(p)),
+                        "params" if phase == 0 => self
+                            .params(&mut has_primary)
+                            .map(|entries| file.params.extend(entries)),
                         "values" if phase < 2 => {
                             phase = 1;
                             self.values().map(|v| file.items.push(Item::Values(v)))
@@ -451,9 +457,41 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `Param = "param" ID ":" Type Init? NL`.
-    fn param(&mut self) -> R<Param> {
+    /// A block of entries that share the same header.
+    fn params(&mut self, has_primary: &mut bool) -> R<Vec<Param>> {
         let start = self.bump().span;
+        let colon = self.expect(Kind::Colon, "\":\" after params")?.span;
+        self.expect(Kind::Newline, "the end of the line after params:")?;
+        let header = start.to(colon);
+        Ok(self
+            .block(colon.end, |p| p.param(Some(header), has_primary))
+            .unwrap_or_default())
+    }
+
+    /// An input or a named entry of a parameters block. A name such as
+    /// `primary:` inside a block can also be the name of the parameter.
+    fn param(&mut self, group: Option<Span>, has_primary: &mut bool) -> R<Param> {
+        let start = self.peek().span;
+        let primary = (self.is_word(self.peek(), "primary")
+            && (group.is_none() || self.nth(1).kind != Kind::Colon))
+            .then(|| self.bump().span);
+        if group.is_none() {
+            if !self.is_word(self.peek(), "param") {
+                return Err(self.unexpected(self.peek(), "\"param\" after primary"));
+            }
+            self.bump();
+        }
+        if let Some(mark) = primary {
+            if *has_primary {
+                let position = self.source.position(mark.start);
+                self.report(
+                    Code::Repeated,
+                    position,
+                    "there is already a primary parameter",
+                );
+            }
+            *has_primary = true;
+        }
         let name = self.expect_ident("the name of the parameter")?;
         self.declared(&name);
         self.expect(Kind::Colon, "\":\" after the name of the parameter")?;
@@ -467,6 +505,8 @@ impl<'a> Parser<'a> {
         let end = default.as_ref().map_or(ty.span, Expr::span);
         self.expect(Kind::Newline, "the end of the line")?;
         Ok(Param {
+            group,
+            primary,
             name,
             ty,
             default,
@@ -474,15 +514,55 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `Type = TID`.
-    fn type_name(&mut self) -> R<Ident> {
+    /// Parse each nested type under the same depth limit as expressions.
+    fn type_name(&mut self) -> R<TypeRef> {
+        self.enter()?;
+        let result = self.type_ref();
+        self.depth -= 1;
+        result
+    }
+
+    /// `Type = TID ("." ID)* TypeArgs? "?"?`.
+    fn type_ref(&mut self) -> R<TypeRef> {
         let token = self.peek();
-        if self.is_type(token) {
-            self.bump();
-            Ok(self.ident(token))
-        } else {
-            Err(self.unexpected(token, "a type"))
+        if !self.is_type(token) {
+            return Err(self.unexpected(token, "a type"));
         }
+        self.bump();
+        let mut name = self.ident(token);
+        while self.peek().kind == Kind::Dot {
+            self.bump();
+            let part = self.expect(Kind::Ident, "a name after the dot")?;
+            name.name.push('.');
+            name.name.push_str(self.text(part.span));
+            name.span = name.span.to(part.span);
+        }
+        let mut args = Vec::new();
+        if self.peek().kind == Kind::LBracket {
+            self.bump();
+            loop {
+                args.push(self.type_name()?);
+                if self.peek().kind != Kind::Comma {
+                    break;
+                }
+                self.bump();
+                if self.peek().kind == Kind::RBracket {
+                    break;
+                }
+            }
+            self.expect(Kind::RBracket, "\"]\" after the type arguments")?;
+        }
+        let nullable = self.peek().kind == Kind::Question;
+        if nullable {
+            self.bump();
+        }
+        Ok(TypeRef {
+            span: Span::new(token.span.start, self.last_end),
+            name: name.name,
+            name_span: name.span,
+            args,
+            nullable,
+        })
     }
 
     /// Whether `token` can be a type: `TID`.
@@ -551,10 +631,22 @@ impl<'a> Parser<'a> {
         self.expect(Kind::Colon, "\":\" after output")?;
         // `output: null = 1` has no type: `null` is the value, and `=` the
         // first token that cannot continue.
-        let ty = if typed && self.is_type(self.peek()) && self.nth(1).kind == Kind::Assign {
-            let ty = self.type_name()?;
-            self.bump();
-            Some(ty)
+        let ty = if typed && self.is_type(self.peek()) {
+            // A path or index expression can look like a type. Only the
+            // equals sign commits to a type annotation.
+            let (pos, last_end, errors) = (self.pos, self.last_end, self.diagnostics.len());
+            match self.type_name() {
+                Ok(ty) if self.peek().kind == Kind::Assign => {
+                    self.bump();
+                    Some(ty)
+                }
+                _ => {
+                    self.pos = pos;
+                    self.last_end = last_end;
+                    self.diagnostics.truncate(errors);
+                    None
+                }
+            }
         } else {
             None
         };
@@ -865,7 +957,7 @@ impl<'a> Parser<'a> {
                 self.report(
                     Code::TooDeep,
                     position,
-                    format!("more than {MAX_DEPTH} expressions stand inside each other"),
+                    format!("more than {MAX_DEPTH} levels of nesting"),
                 );
             }
             return Err(Stop);

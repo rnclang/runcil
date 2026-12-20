@@ -201,8 +201,17 @@ impl Printer<'_> {
     // ---- Statements -----------------------------------------------------
 
     fn file(&mut self, file: &File) {
-        for param in &file.params {
-            self.param(param);
+        for params in file.params.chunk_by(|a, b| a.group == b.group) {
+            let group = params[0].group;
+            if let Some(header) = group {
+                self.unit(0, header.start, header.end, "params:");
+            }
+            for param in params {
+                self.param(param);
+            }
+            if let Some(header) = group {
+                self.block_end(self.column(header.start), INDENT);
+            }
         }
         for item in &file.items {
             match item {
@@ -218,12 +227,22 @@ impl Printer<'_> {
     }
 
     fn param(&mut self, param: &Param) {
-        let mut line = format!("param {}: {}", param.name.name, param.ty.name);
+        let primary = if param.primary.is_some() {
+            "primary "
+        } else {
+            ""
+        };
+        let (prefix, indent) = if param.group.is_some() {
+            ("", INDENT)
+        } else {
+            ("param ", 0)
+        };
+        let mut line = format!("{primary}{prefix}{}: {}", param.name.name, param.ty);
         if let Some(default) = &param.default {
             line.push_str(" = ");
             line.push_str(&self.expr(default));
         }
-        self.unit(0, param.span.start, param.span.end, &line);
+        self.unit(indent, param.span.start, param.span.end, &line);
     }
 
     fn values(&mut self, values: &Values, indent: usize) {
@@ -252,7 +271,7 @@ impl Printer<'_> {
 
     fn output(&self, output: &Output) -> String {
         match &output.ty {
-            Some(ty) => format!("output: {} = {}", ty.name, self.expr(&output.value)),
+            Some(ty) => format!("output: {ty} = {}", self.expr(&output.value)),
             None => format!("output: {}", self.expr(&output.value)),
         }
     }

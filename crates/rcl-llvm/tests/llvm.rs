@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at bbedf202996c. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at d0edf07406be. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::path::{Path, PathBuf};
@@ -103,7 +103,7 @@ const GOLDEN: [(&str, &str); 9] = [
     ),
     (
         "exec",
-        "param unit: string\nparam dryRun: bool = false\n\n\"Restarting $unit\"\nexec \"systemctl restart $unit\" as restart:\n    when: not dryRun\n    output: result.text\n\noutput: restart.skipped\n",
+        "param unit: string\nparam skipRestart: bool = false\n\n\"Restarting $unit\"\nexec \"systemctl restart $unit\" as restart:\n    when: not skipRestart\n    output: result.text\n\noutput: restart.skipped\n",
     ),
     (
         "operators",
