@@ -118,6 +118,29 @@ fn the_workspace_keeps_the_rules() {
         .collect();
     assert!(names.contains(&"rcl-plan"), "the workspace has rcl-plan");
     assert_eq!(violations(&metadata), Vec::<String>::new());
+
+    // The evaluator, the runtime contract and the pack used in CI must
+    // implement the same functions on the same types.
+    let workflow = include_str!("../../.github/workflows/ci.yml");
+    let revision = workflow
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("RUNTIME_REVISION: "))
+        .expect("the pinned runtime revision");
+    let source = format!("git+https://github.com/rnclang/runtime?rev={revision}#{revision}");
+    for name in ["rcl-spec", "rcl-value"] {
+        let sources: Vec<_> = metadata["packages"]
+            .as_array()
+            .expect("packages")
+            .iter()
+            .filter(|pkg| pkg["name"] == name)
+            .map(|pkg| pkg["source"].as_str())
+            .collect();
+        assert_eq!(
+            sources,
+            [Some(source.as_str())],
+            "{name} must match the runtime pack"
+        );
+    }
 }
 
 /// A graph in the form of `cargo metadata`. Each edge is

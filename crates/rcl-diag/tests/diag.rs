@@ -131,3 +131,20 @@ fn a_position_in_another_file_has_no_excerpt() {
         "examples/hello.rcl:2:13: error RCL1004: the string is not closed"
     );
 }
+
+#[test]
+fn conversion_errors_do_not_echo_the_input() {
+    let source = Source::new("source.rcl", "output: parse[int](\"sensitive\")");
+    let diag = Diagnostic::new(
+        Code::ConversionFailed,
+        source.position(8),
+        "invalid integer",
+    )
+    .with_second(source.position(19), "in this argument");
+    for color in [false, true] {
+        let text = diag.render(std::slice::from_ref(&source), color);
+        assert!(text.contains("source.rcl:1:9"));
+        assert!(text.contains("RCL4006"));
+        assert!(!text.contains("sensitive"));
+    }
+}

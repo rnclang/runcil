@@ -227,7 +227,8 @@ impl Diagnostic {
     /// then the line of the source with a mark under the column. The second
     /// position follows in the same form. `sources` are the files that the
     /// positions can name; a position in another file is shown without its
-    /// line. With `color`, the text has the escape sequences of a terminal.
+    /// line. Conversion errors omit both excerpts to avoid printing input
+    /// that failed to convert. With `color`, add terminal escape sequences.
     pub fn render(&self, sources: &[Source], color: bool) -> String {
         let style = Style::new(color);
         let mut out = String::new();
@@ -235,6 +236,11 @@ impl Diagnostic {
             "{}{}:{} {}error {}{}: {}\n",
             style.bold, self.position, style.reset, style.red, self.code, style.reset, self.message
         ));
+        let sources = if self.code == Code::ConversionFailed {
+            &[][..]
+        } else {
+            sources
+        };
         excerpt(&mut out, &self.position, sources, &style);
         if let Some(note) = &self.second {
             out.push_str(&format!(

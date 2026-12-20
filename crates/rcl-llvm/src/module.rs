@@ -672,6 +672,16 @@ impl<'a> Gen<'a> {
                 self.eval(body, operand, &t)?;
                 self.call(body, "rcl_not", &[&t, dest])?;
             }
+            ExprKind::Parse { text } => {
+                let (args, count) = self.values(body, &[text])?;
+                let ty = self.type_ref(&expr.ty)?.typed().1;
+                let pos = self.pos(&expr.at).to_string();
+                self.call_checked(
+                    body,
+                    "rcl_fn_parse",
+                    &["%ctx", &pos, &ty, &args, &count, dest],
+                )?;
+            }
             ExprKind::Binary { op, left, right } => match op {
                 BinaryOp::And | BinaryOp::Or => {
                     self.eval(body, left, dest)?;
@@ -693,7 +703,7 @@ impl<'a> Gen<'a> {
                     body.line(&format!("br label {done}"));
                     body.block(&done);
                 }
-                BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Add | BinaryOp::Concat => {
+                BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Add | BinaryOp::Mul | BinaryOp::Concat => {
                     let first = body.reserve(2);
                     let a = body.slot(first);
                     let b = body.slot(first + 1);
@@ -708,7 +718,12 @@ impl<'a> Gen<'a> {
                         }
                         _ => {
                             let pos = self.pos(&expr.at).to_string();
-                            self.call_checked(body, "rcl_int_add", &["%ctx", &pos, &a, &b, dest])?;
+                            let function = if *op == BinaryOp::Mul {
+                                "rcl_int_mul"
+                            } else {
+                                "rcl_int_add"
+                            };
+                            self.call_checked(body, function, &["%ctx", &pos, &a, &b, dest])?;
                         }
                     }
                 }
@@ -828,6 +843,7 @@ fn source(expr: &Expr) -> Option<String> {
         ExprKind::String { value } => format!("\"{}\"", quote(value)),
         ExprKind::Int { value } => value.to_string(),
         ExprKind::Bool { value } => value.to_string(),
+        ExprKind::Parse { text } => format!("parse[{}]({})", expr.ty, source(text)?),
         ExprKind::Not { operand } => format!("not {}", source(operand)?),
         ExprKind::Binary { op, left, right } => {
             let op = match op {
@@ -836,6 +852,7 @@ fn source(expr: &Expr) -> Option<String> {
                 BinaryOp::Eq => "==",
                 BinaryOp::Ne => "!=",
                 BinaryOp::Add | BinaryOp::Concat => "+",
+                BinaryOp::Mul => "*",
             };
             format!("{} {op} {}", source(left)?, source(right)?)
         }

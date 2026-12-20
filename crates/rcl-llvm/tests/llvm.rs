@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at d40afdabadda. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 36e5c929f2bf. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::path::{Path, PathBuf};
@@ -514,4 +514,13 @@ fn a_tool_that_fails_gives_its_message() {
     .expect_err("no llvm-as");
     assert!(e.0.starts_with("missing-llvm-as ("), "{e}");
     assert!(e.0.contains("did not start"), "{e}");
+}
+
+#[test]
+fn parse_and_multiply_use_the_packs_fallible_operations() {
+    let p = plan("param raw: string\noutput: parse[int](text: raw) * 2\n");
+    let ir = generate(&p, &pack()).unwrap();
+    assert!(ir.contains("call i32 @rcl_fn_parse("));
+    assert!(ir.contains("call i32 @rcl_int_mul("));
+    assemble(&llvm_as(), "parse-int", &ir).unwrap();
 }
