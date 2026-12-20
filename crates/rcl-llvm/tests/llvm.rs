@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 247c01f3bbae. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 61dcba1fa613. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::path::{Path, PathBuf};

@@ -171,7 +171,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 247c01f3bbae6a829b9988ae107e0c5cc3093c1c
+      RUNTIME_REVISION: 61dcba1fa613868c454b50faf035bef707d12fca
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}
@@ -360,6 +360,7 @@ jobs:
             test "$status" = 1
             test ! -s out.txt
             test ! -e started
+            test "$(grep -c 'RCL4007' err.txt)" = 1
             grep -q 'RCL4007 .*duplicate\.rcl:7:9$' err.txt
             if grep -q '^after$' err.txt; then exit 1; fi
           done
