@@ -27,6 +27,22 @@ Everything after the path belongs to the scenario. The options that every
 program has, such as `--events`, `--verbose` or `--args-file`, can also stand
 before the path; `run` passes them on before the arguments of the scenario.
 
+## Supplied arguments and parameter values
+
+Use `args` for the values the caller supplied and `params` for the values
+after applying defaults. Both records keep declaration order.
+
+```rcl
+param name: string
+param port: int = 80
+
+output: args
+```
+
+With `--name one`, this writes `{"name":"one"}`. Change the last line to
+`output: params` to include `"port":80`. Passing `--port 80` explicitly
+includes the field in both records.
+
 ## What the program gets
 
 The program takes the place of `runcil` in the same process. It has the

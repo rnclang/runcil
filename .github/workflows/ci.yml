@@ -171,7 +171,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 61dcba1fa613868c454b50faf035bef707d12fca
+      RUNTIME_REVISION: 87f062ad9c6524b1e804f0e61d45f5d3565a8687
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}
@@ -363,6 +363,44 @@ jobs:
             test "$(grep -c 'RCL4007' err.txt)" = 1
             grep -q 'RCL4007 .*duplicate\.rcl:7:9$' err.txt
             if grep -q '^after$' err.txt; then exit 1; fi
+          done
+
+      - name: Supplied arguments and bound parameters keep declaration order
+        shell: bash
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          runcil="$PWD/target/debug/runcil"
+          mkdir -p target/argument-records
+          cd target/argument-records
+          for mode in merged objects; do
+            for record in args params; do
+              cat > "$record.rcl" <<EOF
+          param name: string
+          param port: int = 80
+          param active: bool = true
+
+          values:
+              supplied: $record
+
+          output: supplied
+          EOF
+              "$runcil" build --link "$mode" -o "$record" "$record.rcl"
+              "./$record" --name one > actual
+              if [[ $record == args ]]; then
+                printf '%s\n' '{"name":"one"}' > expected
+              else
+                printf '%s\n' '{"name":"one","port":80,"active":true}' > expected
+              fi
+              diff -u expected actual
+              "./$record" --port 80 --name one --active > actual
+              printf '%s\n' '{"name":"one","port":80,"active":true}' > expected
+              diff -u expected actual
+            done
+            printf '%s\n' 'output: args' > empty.rcl
+            "$runcil" build --link "$mode" -o empty empty.rcl
+            ./empty > actual
+            printf '%s\n' '{}' > expected
+            diff -u expected actual
           done
 
       # The acceptance of runcil run with the real kit and pack: the program

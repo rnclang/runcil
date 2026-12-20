@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 61dcba1fa613. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 87f062ad9c65. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::path::{Path, PathBuf};
@@ -92,7 +92,11 @@ fn assemble(llvm_as: &Path, name: &str, ir: &str) -> Result<(), String> {
     }
 }
 
-const GOLDEN: [(&str, &str); 8] = [
+const GOLDEN: [(&str, &str); 9] = [
+    (
+        "arguments",
+        "param name: string\nparam port: int = 80\n\nvalues:\n    input: args\n    bound: params\n\nmessage input.name\n\noutput: bound\n",
+    ),
     (
         "message",
         "## Who to greet.\nparam name: string = \"world\"\nmessage \"Hello, $name\"\n",
@@ -260,11 +264,12 @@ fn a_name_that_the_pack_does_not_know_stops_the_build() {
     }
 }
 
-/// A pack from before maps and joined lists stops the build of a scenario
-/// that needs them, with a message that names the pack.
+/// A pack without a function that a scenario needs stops the build.
 #[test]
-fn a_pack_without_a_function_of_maps_or_lists_stops_the_build() {
+fn the_build_names_the_pack_and_the_missing_function() {
     let rows = [
+        ("rcl_frame_arg", "param n: int = 1\noutput: args\n"),
+        ("rcl_rec_new", "output: params\n"),
         (
             "rcl_map_new",
             "exec \"env\":\n    env:\n        \"A\": \"1\"\n",
@@ -289,6 +294,32 @@ fn a_pack_without_a_function_of_maps_or_lists_stops_the_build() {
         );
         assert_eq!(error, want, "{function}");
         generate(&plan(source), &self::pack()).expect(function);
+    }
+}
+
+/// Default evaluation can use a different order than record fields.
+#[test]
+fn parameter_records_keep_declaration_order() {
+    let pack = pack();
+    for record in ["args", "params"] {
+        let mut p = plan(&format!(
+            "param z: string = \"abc\"\nparam a: int = 1\noutput: {record}\n"
+        ));
+        p.scenario.params.reverse();
+        let ir = generate(&p, &pack).expect("a parameter record");
+        let read = if record == "args" {
+            "rcl_frame_arg"
+        } else {
+            "rcl_frame_get"
+        };
+        let slots: Vec<_> = ir
+            .lines()
+            .filter(|l| l.contains(&format!("@{read}(ptr %frame")))
+            .collect();
+        assert_eq!(slots.len(), 2);
+        assert!(slots[0].contains("i64 0, i64 0"));
+        assert!(slots[1].contains("i64 0, i64 1"));
+        assemble(&llvm_as(), record, &ir).expect("valid module");
     }
 }
 
