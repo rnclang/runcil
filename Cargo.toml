@@ -11,12 +11,14 @@ repository = "https://github.com/rnclang/runcil"
 publish = false
 
 [workspace.dependencies]
+rcl-cache = { path = "crates/rcl-cache" }
 rcl-check = { path = "crates/rcl-check" }
 rcl-conformance = { path = "crates/rcl-conformance" }
 rcl-contract = { path = "crates/rcl-contract" }
 rcl-diag = { path = "crates/rcl-diag" }
 rcl-plan = { path = "crates/rcl-plan" }
 rcl-syntax = { path = "crates/rcl-syntax" }
+rcl-toolchain = { path = "crates/rcl-toolchain" }
 # Fetches the pinned files of the specification. A build tool from the runtime
 # repository; the runtime itself is no dependency of this workspace.
 rcl-spec = { git = "https://github.com/rnclang/runtime", rev = "14bab707882749b8fbb2fcc0da71d65bdf2fc0f5" }

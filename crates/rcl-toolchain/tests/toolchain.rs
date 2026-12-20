@@ -1,0 +1,520 @@
+//! Tests of the verified way and of `RUNCIL_TOOLCHAIN`. They need no
+//! release: they write small archives, make a lock of them with the
+//! function behind `cargo xtask lock --from`, and serve them from a local
+//! HTTP server in the place of the release address.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rcl_toolchain::{Entry, Kind, Lock, Source, Target, Toolchain};
+use sha2::{Digest, Sha256};
+
+/// A directory for one test, removed at the end.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(name: &str) -> Temp {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "toolchain-{name}-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        rcl_toolchain::remove(&dir).expect("remove an old directory");
+        fs::create_dir_all(&dir).expect("create the directory of the test");
+        Temp(dir)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = rcl_toolchain::remove(&self.0);
+    }
+}
+
+/// An archive `.tar.zst` with regular files, each with its mode.
+fn archive(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(Vec::new());
+    for (path, data, mode) in files {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(data.len() as u64);
+        header.set_mode(*mode);
+        header.set_entry_type(tar::EntryType::Regular);
+        tar.append_data(&mut header, path, *data)
+            .expect("append a file");
+    }
+    let tar = tar.into_inner().expect("finish the tar");
+    ruzstd::encoding::compress_to_vec(&tar[..], ruzstd::encoding::CompressionLevel::Fastest)
+}
+
+/// `pack.json` or `kit.json` for files.
+fn manifest(kind: Kind, system: &str, llvm: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let key = if kind == Kind::Pack { "target" } else { "host" };
+    let files: serde_json::Map<String, serde_json::Value> = files
+        .iter()
+        .map(|(name, data)| ((*name).to_owned(), hex(&Sha256::digest(data)).into()))
+        .collect();
+    let mut json = serde_json::json!({ key: system, "llvm": llvm, "files": files });
+    if kind == Kind::Kit {
+        json["programs"] = serde_json::json!({ "lld": "bin/rust-lld" });
+    }
+    serde_json::to_vec_pretty(&json).expect("JSON")
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn host() -> Target {
+    Target::host().expect("the tests run on a supported system")
+}
+
+/// The archives of a kit for this machine and of the packs of this machine
+/// and of `linux/arm64`, written into `dir`.
+fn write_archives(dir: &Path) {
+    let rt: &[u8] = b"runtime bitcode";
+    let lld: &[u8] = b"#!/bin/sh\n";
+    for target in [host(), Target::parse("linux/arm64").expect("a target")] {
+        let pack = manifest(Kind::Pack, target.rust(), "23.1.5", &[("rt.bc", rt)]);
+        let bytes = archive(&[("pack.json", &pack, 0o644), ("rt.bc", rt, 0o644)]);
+        fs::write(dir.join(target.pack_archive()), bytes).expect("write a pack");
+    }
+    let kit = manifest(
+        Kind::Kit,
+        host().kit_host(),
+        "23.1.5",
+        &[("bin/rust-lld", lld)],
+    );
+    let bytes = archive(&[("kit.json", &kit, 0o644), ("bin/rust-lld", lld, 0o755)]);
+    fs::write(dir.join(host().kit_archive()), bytes).expect("write a kit");
+}
+
+/// Serves files at `http://127.0.0.1:<port>/<name>` and gives the address.
+fn serve(files: HashMap<String, Vec<u8>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port");
+    let address = format!("http://{}", listener.local_addr().expect("an address"));
+    let files = Arc::new(files);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone the stream"));
+            let mut request = String::new();
+            let _ = reader.read_line(&mut request);
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) if line == "\r\n" => break,
+                    Ok(_) => {}
+                }
+            }
+            let path = request.split(' ').nth(1).unwrap_or("/");
+            let reply = match files.get(path.trim_start_matches('/')) {
+                Some(body) => {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    [head.as_bytes(), body].concat()
+                }
+                None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec(),
+            };
+            let _ = stream.write_all(&reply);
+        }
+    });
+    address
+}
+
+/// The files of `dir`, by name.
+fn read_files(dir: &Path) -> HashMap<String, Vec<u8>> {
+    fs::read_dir(dir)
+        .expect("read the directory")
+        .map(|e| {
+            let e = e.expect("an entry");
+            (
+                e.file_name().into_string().expect("a name"),
+                fs::read(e.path()).expect("read a file"),
+            )
+        })
+        .collect()
+}
+
+/// A toolchain with `lock`, a cache in `cache`, and nothing else.
+fn toolchain(lock: Lock, cache: &Path) -> Toolchain {
+    Toolchain {
+        lock,
+        development: Vec::new(),
+        release: None,
+        cache: cache.join("toolchain"),
+        offline: false,
+    }
+}
+
+/// The lock of the archives in `dir`, with the address `address`.
+fn lock_at(dir: &Path, address: &str) -> Lock {
+    let mut lock = Toolchain::lock_from_dir(dir).expect("a lock of the archives");
+    lock.packs = Some(address.to_owned());
+    lock.kits = Some(address.to_owned());
+    lock
+}
+
+#[test]
+fn the_lock_of_a_directory_names_each_archive() {
+    let temp = Temp::new("lock");
+    write_archives(&temp.0);
+    fs::write(temp.0.join("notes.txt"), "not an archive").expect("write");
+    let lock = Toolchain::lock_from_dir(&temp.0).expect("a lock");
+    let address = format!(
+        "file:{}",
+        fs::canonicalize(&temp.0).expect("a path").display()
+    );
+    assert_eq!(lock.packs.as_deref(), Some(address.as_str()));
+    assert_eq!(lock.kits.as_deref(), Some(address.as_str()));
+    let names: Vec<(Kind, &str)> = lock
+        .archives
+        .iter()
+        .map(|a| (a.kind, a.name.as_str()))
+        .collect();
+    let mut packs = vec![host().pack_archive(), "pack-linux-arm64.tar.zst".to_owned()];
+    packs.sort();
+    packs.dedup();
+    let mut expected: Vec<(Kind, &str)> = packs.iter().map(|n| (Kind::Pack, n.as_str())).collect();
+    let kit = host().kit_archive();
+    expected.push((Kind::Kit, &kit));
+    assert_eq!(names, expected);
+    for a in &lock.archives {
+        let bytes = fs::read(temp.0.join(&a.name)).expect("read");
+        assert_eq!(a.digest, hex(&Sha256::digest(&bytes)));
+    }
+    assert_eq!(Lock::parse(&lock.to_string()), Ok(lock));
+
+    let empty = Temp::new("lock-empty");
+    let err = Toolchain::lock_from_dir(&empty.0).expect_err("no archive");
+    assert!(err.0.contains("has no archive"), "{err}");
+}
+
+#[test]
+fn fetch_downloads_checks_and_unpacks_read_only() {
+    let archives = Temp::new("fetch-archives");
+    write_archives(&archives.0);
+    let address = serve(read_files(&archives.0));
+    let lock = lock_at(&archives.0, &address);
+    let cache = Temp::new("fetch-cache");
+    let toolchain = toolchain(lock.clone(), &cache.0);
+
+    let parts = toolchain.fetch(&[host()]).expect("fetch");
+    assert_eq!(parts.len(), 2);
+    for part in &parts {
+        let archive = lock
+            .by_digest(&part.digest)
+            .expect("an archive of the lock");
+        assert_eq!(part.kind, archive.kind);
+        assert_eq!(part.source, Source::Cache);
+        assert_eq!(part.dir, cache.0.join("toolchain").join(&archive.digest));
+        assert_eq!(part.verify(), Vec::<String>::new());
+        let mode = |p: &Path| fs::metadata(p).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode(&part.dir), 0o555);
+        assert_eq!(mode(&part.dir.join(part.kind.manifest())), 0o444);
+    }
+    let parts = toolchain.resolve(host()).expect("resolve");
+    let lld = parts.kit.program("lld").expect("the program lld");
+    assert_eq!(
+        fs::metadata(&lld).expect("metadata").permissions().mode() & 0o777,
+        0o555
+    );
+    assert_eq!(parts.warnings(), Vec::<String>::new());
+
+    let entries = toolchain.list().expect("list");
+    let present = entries
+        .iter()
+        .filter(|e| matches!(e, Entry::Present(_)))
+        .count();
+    let missing: Vec<&str> = entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Missing(a, _) => Some(a.name.as_str()),
+            Entry::Present(_) => None,
+        })
+        .collect();
+    assert_eq!(present, 2);
+    if host().name() != "linux/arm64" {
+        assert_eq!(missing, ["pack-linux-arm64.tar.zst"]);
+    }
+    // Nothing is left in the work directory.
+    let tmp = fs::read_dir(cache.0.join("toolchain/tmp")).expect("tmp");
+    assert_eq!(tmp.count(), 0);
+}
+
+#[test]
+fn an_archive_with_one_changed_byte_is_refused() {
+    let archives = Temp::new("changed-archives");
+    write_archives(&archives.0);
+    let lock = Toolchain::lock_from_dir(&archives.0).expect("a lock");
+    let changed = Temp::new("changed-files");
+    let mut files = read_files(&archives.0);
+    for (name, bytes) in &mut files {
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        fs::write(changed.0.join(name), &bytes).expect("write");
+    }
+    let address = serve(files);
+    let pack = host().pack_archive();
+
+    // Each row: what is done, and a part of the message.
+    let rows: [(&str, &str); 2] = [
+        ("fetch", "toolchain.lock gives"),
+        ("install", "toolchain.lock gives"),
+    ];
+    for (how, message) in rows {
+        let cache = Temp::new("changed-cache");
+        let mut lock = lock.clone();
+        lock.packs = Some(address.clone());
+        lock.kits = Some(address.clone());
+        let toolchain = toolchain(lock, &cache.0);
+        let err = match how {
+            "fetch" => toolchain.fetch(&[host()]).expect_err("a changed archive"),
+            _ => toolchain
+                .install(&changed.0.join(&pack))
+                .expect_err("a changed archive"),
+        };
+        assert!(err.0.contains(message), "{how}: {err}");
+        assert!(err.0.contains("not installed"), "{how}: {err}");
+        let parts = toolchain.present().expect("present");
+        assert_eq!(parts, Vec::new(), "{how}");
+    }
+}
+
+#[test]
+fn offline_fetch_names_the_files_to_install() {
+    let archives = Temp::new("offline-archives");
+    write_archives(&archives.0);
+    let lock = Toolchain::lock_from_dir(&archives.0).expect("a lock");
+    let cache = Temp::new("offline-cache");
+    let mut toolchain = toolchain(lock.clone(), &cache.0);
+    toolchain.offline = true;
+
+    let err = toolchain.fetch(&[host()]).expect_err("offline");
+    for name in [host().kit_archive(), host().pack_archive()] {
+        let archive = lock.by_name(&name).expect("an archive");
+        assert!(err.0.contains(&lock.url(archive)), "{err}");
+    }
+    assert!(err.0.contains("runcil toolchain install"), "{err}");
+    let err = toolchain.resolve(host()).expect_err("offline");
+    assert!(err.0.contains(&host().kit_archive()), "{err}");
+
+    // Archives installed by hand make the same fetch work offline.
+    for name in [host().kit_archive(), host().pack_archive()] {
+        let part = toolchain.install(&archives.0.join(&name)).expect("install");
+        assert_eq!(part.source, Source::Cache);
+    }
+    assert_eq!(toolchain.fetch(&[host()]).expect("fetch").len(), 2);
+}
+
+#[test]
+fn fetch_reads_a_file_address() {
+    let archives = Temp::new("file-archives");
+    write_archives(&archives.0);
+    let lock = Toolchain::lock_from_dir(&archives.0).expect("a lock");
+    let cache = Temp::new("file-cache");
+    let all: Vec<Target> = [host(), Target::parse("linux/arm64").expect("a target")]
+        .into_iter()
+        .collect();
+    let parts = toolchain(lock, &cache.0).fetch(&all).expect("fetch");
+    assert_eq!(parts.len(), 3);
+}
+
+#[test]
+fn verify_finds_a_changed_or_missing_file() {
+    let archives = Temp::new("verify-archives");
+    write_archives(&archives.0);
+    let lock = Toolchain::lock_from_dir(&archives.0).expect("a lock");
+    let cache = Temp::new("verify-cache");
+    let toolchain = toolchain(lock, &cache.0);
+    let part = toolchain
+        .install(&archives.0.join(host().pack_archive()))
+        .expect("install");
+    let file = part.dir.join("rt.bc");
+
+    // Each row: a change of the file, and a part of the message.
+    let rows: [(&str, &str); 2] = [("change", "the digest is"), ("remove", "rt.bc")];
+    for (change, message) in rows {
+        fs::set_permissions(&part.dir, fs::Permissions::from_mode(0o755)).expect("chmod");
+        if change == "change" {
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("chmod");
+            fs::write(&file, b"runtime bitcodE").expect("write");
+        } else {
+            fs::remove_file(&file).expect("remove");
+        }
+        let parts = toolchain.present().expect("present");
+        assert_eq!(parts.len(), 1);
+        let problems = parts[0].verify();
+        assert_eq!(problems.len(), 1, "{change}: {problems:?}");
+        assert!(problems[0].contains(message), "{change}: {problems:?}");
+    }
+}
+
+#[test]
+fn unsafe_entries_are_refused() {
+    // Each row: the name of the entry, its kind, and a part of the message.
+    let rows: [(&[u8], tar::EntryType, &str); 3] = [
+        (
+            b"../outside",
+            tar::EntryType::Regular,
+            "not a plain relative path",
+        ),
+        (
+            b"/etc/outside",
+            tar::EntryType::Regular,
+            "not a plain relative path",
+        ),
+        (
+            b"link",
+            tar::EntryType::Symlink,
+            "files and directories only",
+        ),
+    ];
+    for (name, kind, message) in rows {
+        let archives = Temp::new("unsafe-archives");
+        let mut header = tar::Header::new_old();
+        header.as_old_mut().name[..name.len()].copy_from_slice(name);
+        header.set_entry_type(kind);
+        header.set_size(0);
+        header.set_mode(0o644);
+        if kind == tar::EntryType::Symlink {
+            header.set_link_name("/etc/passwd").expect("a link");
+        }
+        header.set_cksum();
+        let mut tar = tar::Builder::new(Vec::new());
+        tar.append(&header, &[][..]).expect("append");
+        let tar = tar.into_inner().expect("finish");
+        let bytes = ruzstd::encoding::compress_to_vec(
+            &tar[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        let file = archives.0.join(host().pack_archive());
+        fs::write(&file, bytes).expect("write");
+        let lock = Toolchain::lock_from_dir(&archives.0).expect("a lock");
+        let cache = Temp::new("unsafe-cache");
+        let err = toolchain(lock, &cache.0)
+            .install(&file)
+            .expect_err("an unsafe entry");
+        assert!(err.0.contains(message), "{name:?}: {err}");
+        assert!(
+            !archives
+                .0
+                .parent()
+                .expect("a parent")
+                .join("outside")
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn development_parts_come_first_and_are_not_verified() {
+    let packs = Temp::new("dev-packs");
+    let kits = Temp::new("dev-kits");
+    let pack_dir = packs.0.join(host().name().replace('/', "-"));
+    let kit_dir = kits.0.join(host().kit_host());
+    fs::create_dir_all(packs.0.join("build")).expect("a directory without a part");
+    fs::create_dir_all(&pack_dir).expect("mkdir");
+    fs::create_dir_all(&kit_dir).expect("mkdir");
+    let pack_json = manifest(Kind::Pack, host().rust(), "23.1.5", &[]);
+    fs::write(pack_dir.join("pack.json"), &pack_json).expect("write");
+
+    // Each row: the LLVM of the kit, and the error, if any.
+    let rows: [(&str, Option<&str>); 2] = [("23.1.5", None), ("22.1.2", Some("has LLVM 22.1.2"))];
+    for (llvm, error) in rows {
+        let kit_json = manifest(Kind::Kit, host().kit_host(), llvm, &[]);
+        fs::write(kit_dir.join("kit.json"), &kit_json).expect("write");
+        let cache = Temp::new("dev-cache");
+        let mut toolchain = toolchain(Lock::default(), &cache.0);
+        toolchain.development = vec![packs.0.clone(), kits.0.clone()];
+        match (toolchain.resolve(host()), error) {
+            (Ok(parts), None) => {
+                assert_eq!(parts.pack.dir, pack_dir);
+                assert_eq!(parts.kit.dir, kit_dir);
+                assert_eq!(parts.pack.source, Source::Development);
+                assert_eq!(parts.pack.digest, hex(&Sha256::digest(&pack_json)));
+                assert_eq!(parts.kit.digest, hex(&Sha256::digest(&kit_json)));
+                let warnings = parts.warnings();
+                assert_eq!(warnings.len(), 2, "{warnings:?}");
+                assert!(warnings.iter().all(|w| w.contains("is not verified")));
+            }
+            (Err(e), Some(message)) => assert!(e.0.contains(message), "{e}"),
+            (other, _) => panic!("LLVM {llvm}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_lock_without_archives_has_no_released_toolchain() {
+    let cache = Temp::new("empty");
+    let toolchain = toolchain(Lock::default(), &cache.0);
+    for err in [
+        toolchain.resolve(host()).expect_err("no toolchain"),
+        toolchain.fetch(&[host()]).expect_err("no toolchain"),
+    ] {
+        assert!(err.0.contains("has no released toolchain"), "{err}");
+        assert!(err.0.contains("RUNCIL_TOOLCHAIN"), "{err}");
+    }
+}
+
+#[test]
+fn the_lock_of_this_crate_is_valid() {
+    Lock::parse(rcl_toolchain::LOCK).expect("toolchain.lock of the repository");
+}
+
+#[test]
+fn a_lock_that_is_not_valid_is_refused() {
+    let digest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    // Each row: the text after the header, and a part of the message.
+    let rows = [
+        (
+            format!("pack {digest} pack-linux-amd64.tar.zst"),
+            "not the address of the packs",
+        ),
+        ("packs ftp://example.com".to_owned(), "does not start with"),
+        (
+            format!(
+                "packs file:/x\npack {} pack-linux-amd64.tar.zst",
+                &digest[1..]
+            ),
+            "not a SHA-256",
+        ),
+        (
+            format!("packs file:/x\npack {digest} linux-amd64.tar.zst"),
+            "not the name of a pack",
+        ),
+        (
+            format!("kits file:/x\nkit {digest} pack-linux-amd64.tar.zst"),
+            "not the name of a kit",
+        ),
+        (
+            format!("packs file:/x\npack {digest} pack-a.tar.zst\npack {digest} pack-b.tar.zst"),
+            "the same digest",
+        ),
+        ("rust 1.100.1\nrust 1.100.2".to_owned(), "given twice"),
+        ("runtime".to_owned(), "cannot read the line"),
+        ("source somewhere".to_owned(), "cannot read the line"),
+    ];
+    for (text, message) in rows {
+        let text = format!("{}\n{text}\n", rcl_toolchain::HEADER);
+        let err = Lock::parse(&text).expect_err(&text);
+        assert!(err.contains(message), "{text}: {err}");
+    }
+
+    let text = format!(
+        "{}\nruntime v0.1.0\npacks https://example.com/v0.1.0\npack {digest} pack-linux-amd64.tar.zst\nrust 1.100.1\nkits https://example.com/kit-1.100.1\n",
+        rcl_toolchain::HEADER
+    );
+    let lock = Lock::parse(&text).expect("a lock");
+    assert_eq!(lock.to_string(), text);
+}

@@ -93,6 +93,95 @@ jobs:
           cat deny.log
           grep -q 'GPL-3.0-only' deny.log
 
+      - name: Without its exception, webpki-roots fails the check
+        run: |
+          sed '/^\[\[licenses.exceptions\]\]/,/^allow/d' deny.toml > "$RUNNER_TEMP/deny.toml"
+          if cargo deny --config "$RUNNER_TEMP/deny.toml" check licenses 2> deny.log; then
+            cat deny.log
+            echo "cargo deny accepted webpki-roots without its exception"
+            exit 1
+          fi
+          cat deny.log
+          grep -q 'CDLA-Permissive-2.0' deny.log
+
+  toolchain:
+    name: Find a pack of the runtime and a kit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The revision of rnclang/runtime whose pack this job builds: the one
+      # that crates/rcl-llvm/tests/pack comes from.
+      RUNTIME_REVISION: 5d0e3cb3d54ea7e035d2510c720b2065fa4cbe2c
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Checkout the runtime
+        uses: actions/checkout@v7
+        with:
+          repository: rnclang/runtime
+          ref: ${{ env.RUNTIME_REVISION }}
+          path: runtime
+
+      - name: Install the pinned toolchains
+        run: |
+          rustup toolchain install
+          cd runtime && rustup toolchain install
+
+      - name: Install zstd if the runner lacks it
+        run: command -v zstd || sudo apt-get install -y zstd
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            runtime -> target
+
+      - name: Build the pack of linux/amd64
+        working-directory: runtime
+        run: |
+          cargo xtask spec
+          cargo xtask pack --target x86_64-unknown-linux-musl
+
+      - name: Build runcil
+        run: |
+          cargo xtask spec
+          cargo build -p runcil
+
+      # The kit is a kit.json with the LLVM version of the pack. The task
+      # `cargo xtask kit` (rnclang/runcil#12) replaces it with a real kit.
+      - name: Write a kit for this runner
+        run: |
+          mkdir -p "$RUNNER_TEMP/kits/x86_64-unknown-linux-gnu"
+          llvm=$(jq -r .llvm runtime/target/packs/linux-amd64/pack.json)
+          printf '{"host": "x86_64-unknown-linux-gnu", "llvm": "%s", "programs": {}, "files": {}}\n' "$llvm" \
+            > "$RUNNER_TEMP/kits/x86_64-unknown-linux-gnu/kit.json"
+
+      - name: runcil finds the pack and the kit in two directories
+        env:
+          RUNCIL_CACHE: ${{ runner.temp }}/cache
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$RUNNER_TEMP/kits"
+          target/debug/runcil toolchain list > list.txt 2> warnings.txt
+          cat list.txt warnings.txt
+          grep -Eq "^pack +linux/amd64 +RUNCIL_TOOLCHAIN +$PWD/runtime/target/packs/linux-amd64$" list.txt
+          grep -Eq "^kit +x86_64-unknown-linux-gnu +RUNCIL_TOOLCHAIN +$RUNNER_TEMP/kits/x86_64-unknown-linux-gnu$" list.txt
+          test "$(grep -c 'comes from RUNCIL_TOOLCHAIN and is not verified' warnings.txt)" = 2
+          target/debug/runcil toolchain verify
+
+      - name: A release build refuses RUNCIL_TOOLCHAIN
+        env:
+          RUNCIL_CACHE: ${{ runner.temp }}/cache
+        run: |
+          RUNCIL_RELEASE=1 cargo build -p runcil --target-dir target/release-check
+          if RUNCIL_TOOLCHAIN="$RUNNER_TEMP/kits" target/release-check/debug/runcil toolchain list 2> release.txt; then
+            echo "a release build accepted RUNCIL_TOOLCHAIN"
+            exit 1
+          fi
+          cat release.txt
+          grep -q 'this runcil is a release' release.txt
+
   fuzz:
     name: Fuzz the lexer, the parser and the formatter
     runs-on: ubuntu-latest
