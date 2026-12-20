@@ -1,0 +1,11 @@
+[package]
+name = "rcl-project"
+description = "The project root, the manifest, the lock file, size limits and packages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "rcl-check"
+description = "Checks Runcil source and produces the plan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

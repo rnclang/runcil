@@ -1,7 +1,11 @@
 /target/
-*.bc
-*.ll
-*.o
 .DS_Store
 .idea/
 .vscode/
+/tests/deny-fixture/Cargo.lock
+/tests/deny-fixture/target/
+# The files of the specification, which `cargo xtask spec` downloads.
+/rnclang/
+/rnclang.new/
+/rnclang.old/
+/rnclang.lock

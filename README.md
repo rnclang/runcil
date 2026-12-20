@@ -12,7 +12,9 @@ runcil build --target linux/arm64 scenario.rcl
 
 `runcil` is written in Rust. It replaces
 [godexer](https://github.com/go-extras/godexer), which stays as the working
-implementation in Go.
+implementation in Go. `runcil` is not compatible with godexer: it reads
+neither GDX scenarios nor the YAML form of godexer, and it has no converter
+for them.
 
 **Status:** design. There is nothing to install yet.
 

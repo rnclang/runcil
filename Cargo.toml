@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/rnclang/runcil"
+publish = false
+
+[workspace.dependencies]
+# Fetches the pinned files of the specification. A build tool from the runtime
+# repository; the runtime itself is no dependency of this workspace.
+rcl-spec = { git = "https://github.com/rnclang/runtime", rev = "14bab707882749b8fbb2fcc0da71d65bdf2fc0f5" }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"

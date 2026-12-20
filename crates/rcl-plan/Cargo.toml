@@ -1,0 +1,11 @@
+[package]
+name = "rcl-plan"
+description = "The plan: data types, JSON form and a stable dump for tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
