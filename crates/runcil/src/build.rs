@@ -17,8 +17,8 @@ use crate::{Failure, status, toolchain};
 /// `--link`.
 const LINK_VAR: &str = "RUNCIL_LINK";
 
-/// The variant of the pack in the key of the build cache. `runcil test`
-/// will build with the variant `test`.
+/// User programs and template tests use the same runtime pack. The
+/// scripted machine used for conformance has its own variant.
 const VARIANT: &str = "normal";
 
 /// What `build` writes.

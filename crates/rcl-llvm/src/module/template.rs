@@ -42,9 +42,9 @@ impl Gen<'_> {
 
     /// The thunks for each template use local slots starting at zero.
     /// Their expressions can append templates to the same queue.
-    pub(super) fn template_tables(&mut self) -> Result<(), Error> {
+    pub(super) fn template_tables(&mut self, first: usize) -> Result<(), Error> {
         let scenario = std::mem::take(&mut self.slots);
-        let mut i = 0;
+        let mut i = first;
         while let Some(&template) = self.pending.get(i) {
             self.slots = template
                 .variables

@@ -1,6 +1,9 @@
 //! The generator: a plan and a pack give the text of a module.
 
+mod suite;
 mod template;
+
+pub use suite::{TestFile, generate_tests};
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -19,32 +22,7 @@ const INTERFACE: u32 = 1;
 /// Writes the module of `plan` for `pack`. The same plan and the same pack
 /// give the same bytes.
 pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
-    plan.validate()
-        .map_err(|e| Error(format!("the plan is not valid: {e}")))?;
-    if pack.abi.abi != INTERFACE {
-        return Err(Error(format!(
-            "the pack {} has the interface {}; this runcil writes the interface {INTERFACE}",
-            pack.name, pack.abi.abi
-        )));
-    }
-    let mut g = Gen {
-        plan,
-        pack,
-        strings: Strings::default(),
-        positions: Vec::new(),
-        position_index: BTreeMap::new(),
-        functions: Vec::new(),
-        tables: String::new(),
-        slots: Vec::new(),
-        slot_count: 0,
-        results: BTreeMap::new(),
-        parameter_slots: BTreeMap::new(),
-        types: BTreeMap::new(),
-        key_arrays: 0,
-        templates: plan.templates.iter().map(|t| (&t.id, t)).collect(),
-        template_ids: BTreeMap::new(),
-        pending: Vec::new(),
-    };
+    let mut g = generator(plan, pack)?;
     g.slots_and_results()?;
     g.parameter_types()?;
 
@@ -63,19 +41,8 @@ pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
         None => Word::Null,
     };
 
-    g.template_tables()?;
-    let positions = std::mem::take(&mut g.positions);
-    let mut rows = Vec::new();
-    for pos in &positions {
-        let file = g.strings.get(&pos.file);
-        rows.push(vec![
-            ("file", Word::Ptr(file)),
-            ("file_len", Word::Int(len(&pos.file))),
-            ("line", Word::Int(pos.line.into())),
-            ("column", Word::Int(pos.column.into())),
-        ]);
-    }
-    let positions = g.array("positions", "rcl_position", &rows)?;
+    g.template_tables(0)?;
+    let positions = positions(&mut g)?;
     let program = g.row(
         "rcl_program",
         &[
@@ -96,6 +63,56 @@ pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
     );
     let main = g.main()?;
 
+    Ok(finish(g, &main))
+}
+
+fn generator<'a>(plan: &'a Plan, pack: &'a Pack) -> Result<Gen<'a>, Error> {
+    plan.validate()
+        .map_err(|e| Error(format!("the plan is not valid: {e}")))?;
+    if pack.abi.abi != INTERFACE {
+        return Err(Error(format!(
+            "the pack {} has the interface {}; this runcil writes the interface {INTERFACE}",
+            pack.name, pack.abi.abi
+        )));
+    }
+    Ok(Gen {
+        prefix: "",
+        plan,
+        pack,
+        strings: Strings::default(),
+        positions: Vec::new(),
+        position_index: BTreeMap::new(),
+        functions: Vec::new(),
+        tables: String::new(),
+        slots: Vec::new(),
+        slot_count: 0,
+        results: BTreeMap::new(),
+        parameter_slots: BTreeMap::new(),
+        types: BTreeMap::new(),
+        key_arrays: 0,
+        templates: plan.templates.iter().map(|t| (&t.id, t)).collect(),
+        template_ids: BTreeMap::new(),
+        pending: Vec::new(),
+    })
+}
+
+fn positions(g: &mut Gen<'_>) -> Result<(Word, u64), Error> {
+    let positions = std::mem::take(&mut g.positions);
+    let mut rows = Vec::new();
+    for pos in &positions {
+        let file = g.strings.get(&pos.file);
+        rows.push(vec![
+            ("file", Word::Ptr(file)),
+            ("file_len", Word::Int(len(&pos.file))),
+            ("line", Word::Int(pos.line.into())),
+            ("column", Word::Int(pos.column.into())),
+        ]);
+    }
+    g.array("positions", "rcl_position", &rows)
+}
+
+fn finish(g: Gen<'_>, main: &str) -> String {
+    let pack = g.pack;
     let mut out = String::new();
     let _ = writeln!(out, "target datalayout = \"{}\"", pack.datalayout);
     let _ = writeln!(out, "target triple = \"{}\"\n", pack.triple);
@@ -112,8 +129,8 @@ pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
         out.push_str(function);
     }
     out.push('\n');
-    out.push_str(&main);
-    Ok(out)
+    out.push_str(main);
+    out
 }
 
 /// The length of a text as a word.
@@ -124,6 +141,8 @@ fn len(text: &str) -> u64 {
 struct Gen<'a> {
     plan: &'a Plan,
     pack: &'a Pack,
+    /// Relative directory of the current file's project in a test run.
+    prefix: &'a str,
     strings: Strings,
     positions: Vec<Pos>,
     position_index: BTreeMap<Pos, u64>,
@@ -292,6 +311,14 @@ impl<'a> Gen<'a> {
 
     /// The index of a position in the table of positions.
     fn pos(&mut self, at: &Pos) -> u64 {
+        let mut qualified;
+        let at = if self.prefix.is_empty() {
+            at
+        } else {
+            qualified = at.clone();
+            qualified.file = format!("{}/{}", self.prefix, at.file).into();
+            &qualified
+        };
         if let Some(n) = self.position_index.get(at) {
             return *n;
         }

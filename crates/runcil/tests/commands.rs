@@ -1,4 +1,4 @@
-//! Tests of the commands check, fmt, version, run and build: they start the
+//! Tests of the commands check, fmt, version, run, test and build: they start the
 //! binary in a directory of sources and compare standard output, standard
 //! error and the exit status.
 
@@ -219,6 +219,7 @@ fn help_goes_to_standard_output() {
         &["help"],
         &["check", "--help"],
         &["fmt", "-h"],
+        &["test", "--help"],
         &["toolchain", "--help"],
     ] {
         let (status, stdout, stderr) = runcil(&temp.0, args, "");
@@ -533,5 +534,77 @@ fn project_limits_are_checked_before_reading_or_building() {
     assert_eq!(
         runcil(path, &["check", "--max-file-size=4KiB", "root.rcl"], "").0,
         0
+    );
+}
+
+#[test]
+fn test_checks_its_options_and_all_sources_before_it_needs_a_kit() {
+    let temp = Temp::new("test");
+    let dir = temp.0.join("dir");
+    assert_eq!(
+        runcil(&dir, &["test", "--offline"], ""),
+        (0, String::new(), String::new())
+    );
+    assert!(!dir.join("cache").exists());
+    for args in [
+        &["test", "--link", "unknown"][..],
+        &["test", "--target=linux/arm64"],
+        &["test", "--offline=yes"],
+        &["test", "--max-file-size=0"],
+        &["test", "--project-root"],
+        &["test", "--no-cache", "absent.rcl"],
+    ] {
+        assert_eq!(runcil(&dir, args, "").0, 2, "{args:?}");
+    }
+    assert_eq!(
+        runcil_with(&dir, &["test"], "", &[("RUNCIL_LINK", "unknown")]).0,
+        2
+    );
+    assert_eq!(
+        runcil_with(
+            &dir,
+            &["test", "--link=objects"],
+            "",
+            &[("RUNCIL_LINK", "unknown")]
+        )
+        .0,
+        0
+    );
+    fs::write(dir.join("test.rcl"), "template label:\n    text: \"x\"\n\ntest \"name\":\n    template: label\n    expect: \"y\"\n").expect("write test");
+    let (status, out, err) = runcil(
+        &temp.0,
+        &[
+            "test",
+            "--offline",
+            "dir",
+            "syntax.rcl",
+            "./syntax.rcl",
+            "quote.rcl",
+        ],
+        "",
+    );
+    assert_eq!(
+        (status, out, err),
+        (3, String::new(), format!("{SYNTAX}{QUOTE}"))
+    );
+    assert!(!temp.0.join("cache").exists());
+}
+
+#[test]
+fn discovery_reports_broken_scenario_links_before_any_file_is_processed() {
+    let temp = Temp::new("dangling");
+    let dir = temp.0.join("dir");
+    std::os::unix::fs::symlink("missing.rcl", dir.join("absent.rcl")).expect("link");
+    for command in ["test", "check", "fmt"] {
+        let (code, out, err) = runcil(&temp.0, &[command, "dir"], "");
+        assert_eq!(code, 2, "{command}: {err}");
+        assert!(
+            out.is_empty() && err.contains("dir/absent.rcl"),
+            "{command}: {err}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("ugly.rcl")).expect("scenario"),
+        "message   \"hi\"\n"
     );
 }

@@ -82,40 +82,75 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         return Ok(status::INVALID);
     };
 
-    let dir = rcl_cache::dir().map_err(Failure::Error)?;
-    let cache = open_cache(&dir)?;
-    let toolchain = Toolchain::from_env(&dir, options.offline)?;
-    let set = Toolset::resolve(&toolchain, target)?;
-    let ir = rcl_llvm::generate(&input.checked.plan, &set.pack).map_err(llvm)?;
     let show = !events_json(&options.program) && !events_json(options.scenario);
-    let build = |work: &Path| progress(path, show, || set.link(&ir, options.link, work));
-
-    let arg0 = format!("runcil run {}", options.path);
     let args: Vec<&str> = options
         .program
         .iter()
         .chain(options.scenario)
         .copied()
         .collect();
-    let mut again = !options.no_cache;
-    loop {
-        let program = if options.no_cache {
-            build(&cache.work()?)?
-        } else {
-            let key = set.key(&ir, options.link);
-            cache.program(&key, |work| build(work))?.path
-        };
-        let error = Command::new(&program).arg0(&arg0).args(&args).exec();
-        // A trim can remove an entry between the lookup and the start. The
-        // program is then built once more.
-        if error.kind() == std::io::ErrorKind::NotFound && again {
-            again = false;
-            continue;
+    Program {
+        target,
+        link: options.link,
+        offline: options.offline,
+        no_cache: options.no_cache,
+    }
+    .execute(
+        &format!("runcil run {}", options.path),
+        &args,
+        show.then_some(path),
+        |pack| rcl_llvm::generate(&input.checked.plan, pack),
+    )
+}
+
+/// Both commands build a host program. The generated module in the key
+/// distinguishes a test suite from a run of the same scenario.
+pub struct Program {
+    /// Machine that runs the program.
+    pub target: Target,
+    /// How to link the scenario or suite with the runtime.
+    pub link: LinkMode,
+    /// Forbid downloads.
+    pub offline: bool,
+    /// Use a fresh work directory even for a known module.
+    pub no_cache: bool,
+}
+
+impl Program {
+    /// Generate, link if needed and replace the current process.
+    pub fn execute(
+        self,
+        arg0: &str,
+        args: &[&str],
+        show: Option<&Path>,
+        emit: impl FnOnce(&rcl_llvm::Pack) -> Result<String, rcl_llvm::Error>,
+    ) -> Result<u8, Failure> {
+        let dir = rcl_cache::dir().map_err(Failure::Error)?;
+        let cache = open_cache(&dir)?;
+        let toolchain = Toolchain::from_env(&dir, self.offline)?;
+        let set = Toolset::resolve(&toolchain, self.target)?;
+        let ir = emit(&set.pack).map_err(llvm)?;
+        let build = |work: &Path| progress(show, || set.link(&ir, self.link, work));
+        let mut again = !self.no_cache;
+        loop {
+            let program = if self.no_cache {
+                build(&cache.work()?)?
+            } else {
+                let key = set.key(&ir, self.link);
+                cache.program(&key, |work| build(work))?.path
+            };
+            let error = Command::new(&program).arg0(arg0).args(args).exec();
+            // A trim can remove an entry between the lookup and the start.
+            // Build it once more in that case.
+            if error.kind() == std::io::ErrorKind::NotFound && again {
+                again = false;
+                continue;
+            }
+            return Err(Failure::Error(format!(
+                "{} did not start: {error}",
+                program.display()
+            )));
         }
-        return Err(Failure::Error(format!(
-            "{} did not start: {error}",
-            program.display()
-        )));
     }
 }
 
@@ -186,13 +221,11 @@ fn events_json(args: &[&str]) -> bool {
     false
 }
 
-/// Runs `build`. If it takes longer than half a second and `show` is set,
-/// it shows `Building <path>` on standard error while it runs, on a
-/// terminal only, and removes the line at the end.
-fn progress<T>(path: &Path, show: bool, build: impl FnOnce() -> T) -> T {
-    if !show || !std::io::stderr().is_terminal() {
+/// Show a delayed build message for a scenario on a terminal only.
+fn progress<T>(show: Option<&Path>, build: impl FnOnce() -> T) -> T {
+    let Some(path) = show.filter(|_| std::io::stderr().is_terminal()) else {
         return build();
-    }
+    };
     let (done, wait) = mpsc::channel::<()>();
     let line = format!("Building {}", path.display());
     let shown = std::thread::spawn(move || {

@@ -101,8 +101,24 @@ Run `runcil check greeting.rcl` to check the scenario and the test.
 parameters and values. It cannot read a parameter of the scenario unless
 you pass the value in the call.
 
-An ordinary program contains no tests. The test command, rendering
-external templates, resources and sections are still in development.
+Run `runcil test greeting.rcl` to execute the test. The command builds a
+separate native program for the selected tests and caches it. It runs no
+scenario steps and needs no scenario arguments. Without a path,
+`runcil test` looks for `.rcl` files below the current directory. Files
+selected through several paths or links contribute tests once. The first
+path identifies failures. Imports are always checked and their tests run
+only when you select those files too.
+
+Change the expectation to `"Hi, Ada!"` and run the test again. The command
+prints the following line on standard error and exits with status 1.
+
+```text
+greeting.rcl:5:1: test "Basic greeting" failed
+```
+
+An evaluation error also fails the test and reports a diagnostic. In both
+cases the command continues with the remaining tests. All selected files
+must pass the check before any test runs.
 
 ## Import a template
 
@@ -148,7 +164,7 @@ after the `--` separator.
 
 The `test` stage runs `runcil test` in a fresh directory for each project.
 It checks the exit status, empty stdout, all reported failures and the
-first diagnostic for an invalid project. The command is in development.
+first diagnostic for an invalid project.
 A missing command counts as a failure even when a case expects status 2.
 
 [Known failures](conformance/expected-failures.txt) identify individual
