@@ -389,12 +389,14 @@ fn hello() -> Plan {
             option: "name".into(),
             primary: false,
             doc: Some("The name of the host.".into()),
+            default_text: None,
         },
         CliOption {
             param: 1,
             option: "restart".into(),
             primary: false,
             doc: None,
+            default_text: Some("false".into()),
         },
     ];
     plan
@@ -520,6 +522,7 @@ fn operators() -> Plan {
         option: "count".into(),
         primary: false,
         doc: None,
+        default_text: Some("2".into()),
     }];
     plan
 }
@@ -769,4 +772,14 @@ fn a_position_of_a_diagnostic_loses_its_offset() {
     let source = rcl_diag::Source::new("main.rcl", "message \"a\"\nexec \"b\"\n");
     let pos = Pos::from(&source.position(17));
     assert_eq!(pos, Pos::new("main.rcl", 2, 6));
+}
+
+#[test]
+fn the_presence_of_a_default_matches_the_help() {
+    let mut missing = hello();
+    missing.command_line[1].default_text = None;
+    assert!(missing.validate().is_err());
+    let mut extra = hello();
+    extra.command_line[0].default_text = Some("false".into());
+    assert!(extra.validate().is_err());
 }

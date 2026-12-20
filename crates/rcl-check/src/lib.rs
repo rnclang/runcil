@@ -448,6 +448,10 @@ impl<'a> Checker<'a> {
                     option: option_name(&var.name),
                     primary: source.primary.is_some(),
                     doc: doc_comment(parsed, &var.at),
+                    default_text: source.default.as_ref().map(|expr| {
+                        let span = expr.span();
+                        self.source.text()[span.start as usize..span.end as usize].to_owned()
+                    }),
                 }
             })
             .collect();

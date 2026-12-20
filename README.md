@@ -58,6 +58,9 @@ You can also pass `--hosts web01 --hosts web02` in place of the positional
 arguments. Each key can appear once. Options replace whole collections
 from `--args-file`. Use the file for nested collections.
 
+The program's `--help` shows each parameter's type, documentation and
+default expression as written, including parentheses and named arguments.
+
 ## Convert an argument
 
 Save the following as `count.rcl` and run `runcil run count.rcl --text 3`.

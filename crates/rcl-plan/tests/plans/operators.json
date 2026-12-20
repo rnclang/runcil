@@ -331,7 +331,8 @@
   "command_line": [
     {
       "param": 0,
-      "option": "count"
+      "option": "count",
+      "default_text": "2"
     }
   ]
 }

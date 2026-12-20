@@ -511,9 +511,9 @@ impl<'a> Gen<'a> {
             row.push(("doc_len", Word::Int(len(doc))));
         }
         if let Some(default) = &param.default {
-            if let Some(text) = source(default) {
-                row.push(("default_text", Word::Ptr(self.strings.get(&text))));
-                row.push(("default_len", Word::Int(len(&text))));
+            if let Some(text) = &option.default_text {
+                row.push(("default_text", Word::Ptr(self.strings.get(text))));
+                row.push(("default_len", Word::Int(len(text))));
             }
             row.push(("default", Word::Ptr(self.thunk(default)?)));
         }
@@ -834,62 +834,4 @@ impl<'a> Gen<'a> {
 
 fn len_of<T>(items: &[T]) -> u64 {
     u64::try_from(items.len()).expect("fewer than 2^64 items")
-}
-
-/// The source text of a default, for the help text. Only constant
-/// expressions occur in a default of slice 1.
-fn source(expr: &Expr) -> Option<String> {
-    Some(match &expr.kind {
-        ExprKind::String { value } => format!("\"{}\"", quote(value)),
-        ExprKind::Int { value } => value.to_string(),
-        ExprKind::Bool { value } => value.to_string(),
-        ExprKind::Parse { text } => format!("parse[{}]({})", expr.ty, source(text)?),
-        ExprKind::Not { operand } => format!("not {}", source(operand)?),
-        ExprKind::Binary { op, left, right } => {
-            let op = match op {
-                BinaryOp::Or => "or",
-                BinaryOp::And => "and",
-                BinaryOp::Eq => "==",
-                BinaryOp::Ne => "!=",
-                BinaryOp::Add | BinaryOp::Concat => "+",
-                BinaryOp::Mul => "*",
-            };
-            format!("{} {op} {}", source(left)?, source(right)?)
-        }
-        ExprKind::List { items } => {
-            let items: Option<Vec<String>> = items.iter().map(source).collect();
-            format!("[{}]", items?.join(", "))
-        }
-        ExprKind::Text { parts } => {
-            let mut text = String::from("\"");
-            for part in parts {
-                match &part.kind {
-                    ExprKind::String { value } => text.push_str(&quote(value)),
-                    _ => {
-                        let _ = write!(text, "$({})", source(part)?);
-                    }
-                }
-            }
-            text.push('"');
-            text
-        }
-        _ => return None,
-    })
-}
-
-/// The text of a string literal without its quotes.
-fn quote(value: &str) -> String {
-    let mut out = String::new();
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '$' => out.push_str("$$"),
-            c => out.push(c),
-        }
-    }
-    out
 }
