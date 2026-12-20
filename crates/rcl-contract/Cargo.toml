@@ -9,3 +9,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+saphyr-parser = "0.4.1"
+
+[build-dependencies]
+rcl-spec.workspace = true

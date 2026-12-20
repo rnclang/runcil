@@ -49,11 +49,87 @@ pub fn syntax_cases(path: &Path) -> Result<Vec<SyntaxCase>, String> {
         .collect()
 }
 
-fn syntax_case(case: &Node) -> Result<SyntaxCase, String> {
+/// A case of the stage `check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckCase {
+    /// The name of the case.
+    pub name: String,
+    /// The text of the `.rcl` file.
+    pub source: String,
+    /// The profile of the case, if it has one.
+    pub profile: Option<Node>,
+    /// Whether the source must be accepted.
+    pub ok: bool,
+    /// The first error, if the source is rejected.
+    pub error: Option<Expected>,
+}
+
+/// Reads a file of cases of the stage `check`.
+pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
+    let at = |e: String| format!("{}: {e}", path.display());
+    cases(path)?
+        .iter()
+        .map(|case| {
+            let (name, source) = name_and_source(case)?;
+            let ok = case.get("ok").and_then(Node::as_str) == Some("true");
+            let error = expected(&name, case)?;
+            if ok == error.is_some() {
+                return Err(format!("{name}: a case has ok: true or an error"));
+            }
+            Ok(CheckCase {
+                name,
+                source,
+                profile: case.get("profile").cloned(),
+                ok,
+                error,
+            })
+        })
+        .collect::<Result<_, String>>()
+        .map_err(at)
+}
+
+/// The name and the source of every case of a file of any stage.
+pub fn sources(path: &Path) -> Result<Vec<(String, String)>, String> {
+    let at = |e: String| format!("{}: {e}", path.display());
+    cases(path)?
+        .iter()
+        .map(name_and_source)
+        .collect::<Result<_, String>>()
+        .map_err(at)
+}
+
+fn cases(path: &Path) -> Result<Vec<Node>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let at = |e: String| format!("{}: {e}", path.display());
+    let doc = yaml::parse(&text).map_err(at)?;
+    doc.get("cases")
+        .and_then(Node::as_seq)
+        .map(<[Node]>::to_vec)
+        .ok_or_else(|| at("no list cases".to_owned()))
+}
+
+fn name_and_source(case: &Node) -> Result<(String, String), String> {
     let text = |key: &str| case.get(key).and_then(Node::as_str).map(str::to_owned);
     let name = text("name").ok_or("a case without a name")?;
     let source = text("source").ok_or_else(|| format!("{name}: no source"))?;
-    let error = match case.get("error") {
+    Ok((name, source))
+}
+
+fn syntax_case(case: &Node) -> Result<SyntaxCase, String> {
+    let text = |key: &str| case.get(key).and_then(Node::as_str).map(str::to_owned);
+    let (name, source) = name_and_source(case)?;
+    let error = expected(&name, case)?;
+    Ok(SyntaxCase {
+        name,
+        source,
+        error,
+        formatted: text("formatted"),
+    })
+}
+
+/// The key `error` of a case.
+fn expected(name: &str, case: &Node) -> Result<Option<Expected>, String> {
+    Ok(match case.get("error") {
         None => None,
         Some(e) => {
             let code = e.get("code").and_then(Node::as_str);
@@ -71,11 +147,5 @@ fn syntax_case(case: &Node) -> Result<SyntaxCase, String> {
                 column,
             })
         }
-    };
-    Ok(SyntaxCase {
-        name,
-        source,
-        error,
-        formatted: text("formatted"),
     })
 }

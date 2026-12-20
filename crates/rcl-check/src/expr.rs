@@ -1,0 +1,648 @@
+//! Expressions: names, types, presence and the plan nodes.
+
+use rcl_diag::{Code, Span};
+use rcl_plan::{BinaryOp, Expr, ExprKind, Type, VarKind};
+use rcl_syntax::ast::{self, BinOp, Piece};
+
+use crate::{Checker, Place};
+
+/// The names that an expression reads at its roots, with repetitions.
+pub(crate) fn names(expr: &ast::Expr, out: &mut Vec<String>) {
+    match expr {
+        ast::Expr::Name(id) => out.push(id.name.clone()),
+        ast::Expr::Field { base, .. } => names(base, out),
+        ast::Expr::Str(s) => {
+            for piece in &s.pieces {
+                match piece {
+                    Piece::Name(id) => out.push(id.name.clone()),
+                    Piece::Insert { expr, .. } => names(expr, out),
+                    Piece::Text { .. } | Piece::Escape { .. } => {}
+                }
+            }
+        }
+        ast::Expr::List { items, .. } => items.iter().for_each(|e| names(e, out)),
+        ast::Expr::Paren { inner, .. } => names(inner, out),
+        ast::Expr::Not { operand, .. } => names(operand, out),
+        ast::Expr::Binary { left, right, .. } => {
+            names(left, out);
+            names(right, out);
+        }
+        ast::Expr::Int(_)
+        | ast::Expr::Float(_)
+        | ast::Expr::Duration(_)
+        | ast::Expr::Bool(..)
+        | ast::Expr::Null(_) => {}
+    }
+}
+
+/// The text of the type for a message.
+fn show(ty: &Type) -> String {
+    ty.to_string()
+}
+
+/// Whether a value of the type can be inserted into a string.
+pub(crate) fn insertable(ty: &Type) -> bool {
+    matches!(ty, Type::String | Type::Int | Type::Bool)
+}
+
+impl Checker<'_> {
+    /// An expression in a place that requires a present value that is not
+    /// null, of the type `expected` if it is given.
+    pub(crate) fn value(
+        &mut self,
+        expr: &ast::Expr,
+        place: Place,
+        expected: Option<&Type>,
+    ) -> Option<Expr> {
+        let value = self.expr(expr, place, expected)?;
+        self.fits(expr.span(), value, expected)
+    }
+
+    /// Reports `RCL2304` for a value that can be null and `RCL2301` for one
+    /// that is not of the type `expected`.
+    fn fits(&mut self, span: Span, value: Expr, expected: Option<&Type>) -> Option<Expr> {
+        if let Type::Nullable(inner) = &value.ty
+            && expected.is_none_or(|e| **inner == *e)
+        {
+            self.error(Code::NullValueRead, span, "the value can be null");
+            return None;
+        }
+        match expected {
+            Some(want) if value.ty != *want => {
+                self.error(
+                    Code::TypeMismatch,
+                    span,
+                    format!(
+                        "a value of the type {} is expected, not {}",
+                        show(want),
+                        show(&value.ty)
+                    ),
+                );
+                None
+            }
+            _ => Some(value),
+        }
+    }
+
+    /// An expression. Its value can be null; the caller decides if that is
+    /// allowed. A value that can be missing is reported here, because every
+    /// place of this part requires a present value.
+    pub(crate) fn expr(
+        &mut self,
+        expr: &ast::Expr,
+        place: Place,
+        expected: Option<&Type>,
+    ) -> Option<Expr> {
+        let at = self.pos(expr.span());
+        let node = |ty: Type, kind: ExprKind| {
+            Some(Expr {
+                ty,
+                at: at.clone(),
+                kind,
+            })
+        };
+        match expr {
+            ast::Expr::Int(span) => {
+                let text = &self.source.text()[span.start as usize..span.end as usize];
+                let value = match text.strip_prefix("0o") {
+                    Some(octal) => i64::from_str_radix(octal, 8),
+                    None => text.parse(),
+                };
+                match value {
+                    Ok(value) => node(Type::Int, ExprKind::Int { value }),
+                    Err(_) => {
+                        self.error(
+                            Code::ConstantOutOfRange,
+                            *span,
+                            "the integer is outside the range of int",
+                        );
+                        None
+                    }
+                }
+            }
+            ast::Expr::Bool(value, _) => node(Type::Bool, ExprKind::Bool { value: *value }),
+            ast::Expr::Float(span) | ast::Expr::Duration(span) | ast::Expr::Null(span) => {
+                self.error(
+                    Code::NotSupported,
+                    *span,
+                    "this literal belongs to a later part of the language",
+                );
+                None
+            }
+            ast::Expr::Str(s) => self.string(s, place),
+            ast::Expr::Name(id) => self.name(id, place),
+            ast::Expr::Field { base, name } => self.field(expr, base, name, place),
+            ast::Expr::List { items, span } => self.list(items, *span, place, expected),
+            ast::Expr::Paren { inner, .. } => {
+                let value = self.expr(inner, place, expected)?;
+                match expected {
+                    // The innermost part that does not fit is reported.
+                    Some(want) if value.ty != *want && !is_nullable_of(&value.ty, want) => {
+                        self.fits(inner.span(), value, expected)
+                    }
+                    _ => Some(value),
+                }
+            }
+            ast::Expr::Not { operand, .. } => {
+                let operand = self.value(operand, place, Some(&Type::Bool))?;
+                node(
+                    Type::Bool,
+                    ExprKind::Not {
+                        operand: Box::new(operand),
+                    },
+                )
+            }
+            ast::Expr::Binary {
+                op,
+                op_span,
+                left,
+                right,
+            } => self.binary(*op, *op_span, left, right, place),
+        }
+    }
+
+    fn binary(
+        &mut self,
+        op: BinOp,
+        op_span: Span,
+        left: &ast::Expr,
+        right: &ast::Expr,
+        place: Place,
+    ) -> Option<Expr> {
+        let at = self.pos(op_span);
+        let build = |ty: Type, op: BinaryOp, left: Expr, right: Expr| {
+            Some(Expr {
+                ty,
+                at: at.clone(),
+                kind: ExprKind::Binary {
+                    op,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+            })
+        };
+        match op {
+            BinOp::And | BinOp::Or => {
+                let l = self.value(left, place, Some(&Type::Bool));
+                let r = self.value(right, place, Some(&Type::Bool));
+                let op = if op == BinOp::And {
+                    BinaryOp::And
+                } else {
+                    BinaryOp::Or
+                };
+                build(Type::Bool, op, l?, r?)
+            }
+            BinOp::Add => {
+                let l = self.value(left, place, None);
+                let r = self.value(right, place, None);
+                let (l, r) = (l?, r?);
+                let op = match (&l.ty, &r.ty) {
+                    (Type::Int, Type::Int) => BinaryOp::Add,
+                    (Type::String, Type::String) => BinaryOp::Concat,
+                    (a, b) => {
+                        self.error(
+                            Code::InvalidOperands,
+                            op_span,
+                            format!("+ is not defined for {} and {}", show(a), show(b)),
+                        );
+                        return None;
+                    }
+                };
+                build(l.ty.clone(), op, l, r)
+            }
+            BinOp::Eq | BinOp::NotEq => {
+                // An operand whose own type is unknown, such as [], gets the
+                // type of the other operand.
+                let (l, r) = if is_empty_list(left) && !is_empty_list(right) {
+                    let r = self.expr(right, place, None);
+                    let want = r.as_ref().map(|r| plain(&r.ty));
+                    (self.expr(left, place, want.as_ref()), r)
+                } else {
+                    let l = self.expr(left, place, None);
+                    let want = l.as_ref().map(|l| plain(&l.ty));
+                    let r = if is_empty_list(right) {
+                        self.expr(right, place, want.as_ref())
+                    } else {
+                        self.expr(right, place, None)
+                    };
+                    (l, r)
+                };
+                let (l, r) = (l?, r?);
+                let comparable = !matches!(plain(&l.ty), Type::Record(_) | Type::Map(_));
+                if plain(&l.ty) != plain(&r.ty) || !comparable {
+                    self.error(
+                        Code::InvalidOperands,
+                        op_span,
+                        format!("{} and {} cannot be compared", show(&l.ty), show(&r.ty)),
+                    );
+                    return None;
+                }
+                let op = if op == BinOp::Eq {
+                    BinaryOp::Eq
+                } else {
+                    BinaryOp::Ne
+                };
+                build(Type::Bool, op, l, r)
+            }
+        }
+    }
+
+    fn list(
+        &mut self,
+        items: &[ast::Expr],
+        span: Span,
+        place: Place,
+        expected: Option<&Type>,
+    ) -> Option<Expr> {
+        let at = self.pos(span);
+        let element = match expected {
+            Some(Type::List(e)) => Some((**e).clone()),
+            Some(_) => None,
+            None if items.is_empty() => {
+                self.error(
+                    Code::CannotInferType,
+                    span,
+                    "the type of [] cannot be determined",
+                );
+                return None;
+            }
+            None => None,
+        };
+        let mut out = Vec::with_capacity(items.len());
+        let mut common = element.clone();
+        let mut failed = false;
+        for item in items {
+            match self.value(item, place, common.as_ref()) {
+                Some(value) => {
+                    if common.is_none() {
+                        common = Some(value.ty.clone());
+                    }
+                    out.push(value);
+                }
+                None => failed = true,
+            }
+        }
+        if failed {
+            return None;
+        }
+        // A list for an expected type of another kind does not fit as a
+        // whole; the caller reports it.
+        let ty = Type::list(common.unwrap_or(Type::String));
+        Some(Expr {
+            ty,
+            at,
+            kind: ExprKind::List { items: out },
+        })
+    }
+
+    /// A string literal that is no command line.
+    fn string(&mut self, s: &ast::Str, place: Place) -> Option<Expr> {
+        let mut parts: Vec<Expr> = Vec::new();
+        let mut text = String::new();
+        let mut text_at = None;
+        let mut failed = false;
+        for piece in &s.pieces {
+            match piece {
+                Piece::Text { text: t, span } => {
+                    text_at.get_or_insert(*span);
+                    text.push_str(t);
+                }
+                Piece::Escape { ch, span } => {
+                    text_at.get_or_insert(*span);
+                    text.push(*ch);
+                }
+                Piece::Name(_) | Piece::Insert { .. } => {
+                    if let Some(span) = text_at.take() {
+                        parts.push(self.text(span, std::mem::take(&mut text)));
+                    }
+                    match self.insertion(piece, place, false) {
+                        Some(value) => parts.push(value),
+                        None => failed = true,
+                    }
+                }
+            }
+        }
+        if failed {
+            return None;
+        }
+        let at = self.pos(s.span);
+        if parts.is_empty() {
+            return Some(Expr {
+                ty: Type::String,
+                at,
+                kind: ExprKind::String { value: text },
+            });
+        }
+        if let Some(span) = text_at {
+            parts.push(self.text(span, text));
+        }
+        Some(Expr {
+            ty: Type::String,
+            at,
+            kind: ExprKind::Text { parts },
+        })
+    }
+
+    pub(crate) fn text(&self, span: Span, value: String) -> Expr {
+        Expr {
+            ty: Type::String,
+            at: self.pos(span),
+            kind: ExprKind::String { value },
+        }
+    }
+
+    /// The value of an insertion `$name` or `$(expression)`: a `string`, an
+    /// `int` or a `bool`, and in a command line also a `list[string]`.
+    pub(crate) fn insertion(&mut self, piece: &Piece, place: Place, list: bool) -> Option<Expr> {
+        let (value, span) = match piece {
+            Piece::Name(id) => (self.name(id, place), id.span),
+            Piece::Insert { expr, .. } => (self.expr(expr, place, None), expr.span()),
+            Piece::Text { .. } | Piece::Escape { .. } => unreachable!("an insertion"),
+        };
+        let value = self.fits(span, value?, None)?;
+        let strings = Type::list(Type::String);
+        if insertable(&value.ty) || (list && value.ty == strings) {
+            return Some(value);
+        }
+        self.error(
+            Code::TypeMismatch,
+            span,
+            format!("a value of the type {} cannot be inserted", show(&value.ty)),
+        );
+        None
+    }
+
+    /// A name in an expression.
+    pub(crate) fn name(&mut self, id: &ast::Ident, place: Place) -> Option<Expr> {
+        let at = self.pos(id.span);
+        let var = |ty: Type, var| {
+            Some(Expr {
+                ty,
+                at: at.clone(),
+                kind: ExprKind::Var { var },
+            })
+        };
+        match id.name.as_str() {
+            "result" => match (&mut self.binding, place) {
+                (Some(binding), Place::Output(_)) => {
+                    let ty = binding.ty.clone();
+                    let id = match binding.var {
+                        Some(id) => id,
+                        None => {
+                            let binding_at = binding.at.clone();
+                            let id = self.new_var(
+                                "result",
+                                VarKind::ResultBinding,
+                                Some(ty.clone()),
+                                binding_at,
+                            );
+                            if let Some(binding) = &mut self.binding {
+                                binding.var = Some(id);
+                            }
+                            id
+                        }
+                    };
+                    var(ty, id)
+                }
+                _ => {
+                    self.error(
+                        Code::NotVisible,
+                        id.span,
+                        "result can be used only in the output of an operation",
+                    );
+                    None
+                }
+            },
+            "args" | "params" => {
+                if place == Place::Default {
+                    self.error(
+                        Code::NotSupported,
+                        id.span,
+                        "a default that reads a parameter belongs to a later part of the language",
+                    );
+                    return None;
+                }
+                let (record, id) = self.record_var(&id.name);
+                var(Type::Record(record), id)
+            }
+            name => {
+                let Some(decl) = self.names.get(name).copied() else {
+                    self.error(
+                        Code::UnknownName,
+                        id.span,
+                        format!("the name {name} is not declared"),
+                    );
+                    return None;
+                };
+                let visible = match (decl.kind, place) {
+                    (VarKind::Param, Place::Default) => {
+                        self.error(
+                            Code::NotSupported,
+                            id.span,
+                            "a default that reads a parameter belongs to a later part of the language",
+                        );
+                        return None;
+                    }
+                    (VarKind::Param, _) => true,
+                    (_, Place::Default) => false,
+                    (_, Place::End) => true,
+                    (VarKind::Value, Place::Item(i)) => decl.item <= i,
+                    (_, Place::Item(i) | Place::Output(i)) => decl.item < i,
+                };
+                if !visible {
+                    self.error(
+                        Code::NotVisible,
+                        id.span,
+                        format!("{name} is bound later and cannot be used here"),
+                    );
+                    return None;
+                }
+                let ty = self.var_types[decl.var as usize].clone()?;
+                var(ty, decl.var)
+            }
+        }
+    }
+
+    /// The variable of a predeclared record, `args` or `params`, and the
+    /// name of its record type.
+    fn record_var(&mut self, name: &str) -> (String, u32) {
+        let fields = self
+            .params
+            .iter()
+            .zip(&self.defaults)
+            .map(|(&p, &default)| rcl_plan::Field {
+                name: self.vars[p as usize].name.clone(),
+                ty: self.vars[p as usize].ty.clone(),
+                optional: name == "args" && default,
+            })
+            .collect();
+        self.records.insert(
+            name.to_owned(),
+            rcl_plan::RecordType {
+                name: name.to_owned(),
+                fields,
+            },
+        );
+        let existing = if name == "args" {
+            self.args_var
+        } else {
+            self.params_var
+        };
+        let id = existing.unwrap_or_else(|| {
+            let at = rcl_plan::Pos::new(self.file.clone(), 1, 1);
+            let kind = if name == "args" {
+                VarKind::Args
+            } else {
+                VarKind::Params
+            };
+            self.new_var(name, kind, Some(Type::Record(name.to_owned())), at)
+        });
+        if name == "args" {
+            self.args_var = Some(id);
+        } else {
+            self.params_var = Some(id);
+        }
+        (name.to_owned(), id)
+    }
+
+    /// `base.name`.
+    fn field(
+        &mut self,
+        whole: &ast::Expr,
+        base: &ast::Expr,
+        name: &ast::Ident,
+        place: Place,
+    ) -> Option<Expr> {
+        // A parameter through `params` or `args` reads the parameter.
+        if let ast::Expr::Name(root) = base
+            && matches!(root.name.as_str(), "args" | "params")
+            && place != Place::Default
+        {
+            let found = self
+                .params
+                .iter()
+                .zip(&self.defaults)
+                .find(|(p, _)| self.vars[**p as usize].name == name.name)
+                .map(|(&p, &d)| (p, d));
+            let Some((param, default)) = found else {
+                self.error(
+                    Code::UnknownField,
+                    name.span,
+                    format!("the scenario has no parameter {}", name.name),
+                );
+                return None;
+            };
+            if root.name == "args" && default {
+                self.error(
+                    Code::MissingValueRead,
+                    whole.span(),
+                    format!("args.{} is missing if the caller leaves it out", name.name),
+                );
+                return None;
+            }
+            let ty = self.var_types[param as usize].clone()?;
+            return Some(Expr {
+                ty,
+                at: self.pos(whole.span()),
+                kind: ExprKind::Var { var: param },
+            });
+        }
+
+        let base_value = self.expr(base, place, None)?;
+        if matches!(base_value.ty, Type::Nullable(_)) {
+            self.error(Code::NullValueRead, base.span(), "the value can be null");
+            return None;
+        }
+        let record = base_value
+            .ty
+            .record()
+            .and_then(|r| self.records.get(r))
+            .cloned();
+        let Some((index, field)) = record.as_ref().and_then(|r| {
+            r.fields
+                .iter()
+                .enumerate()
+                .find(|(_, f)| f.name == name.name)
+        }) else {
+            self.error(
+                Code::UnknownField,
+                name.span,
+                format!("{} has no field {}", show(&base_value.ty), name.name),
+            );
+            return None;
+        };
+        if has_duration(&field.ty) {
+            self.error(
+                Code::NotSupported,
+                name.span,
+                format!(
+                    "the field {} has a type of a later part of the language",
+                    name.name
+                ),
+            );
+            return None;
+        }
+        if field.optional && !self.present(&base_value, place) {
+            self.error(
+                Code::MissingValueRead,
+                whole.span(),
+                format!("the field {} can be missing here", name.name),
+            );
+            return None;
+        }
+        Some(Expr {
+            ty: field.ty.clone(),
+            at: self.pos(whole.span()),
+            kind: ExprKind::Field {
+                base: Box::new(base_value),
+                name: name.name.clone(),
+                index: u32::try_from(index).expect("fewer than 2^32 fields"),
+            },
+        })
+    }
+
+    /// Whether the optional fields of a result are present in `place`
+    /// (language.md, section 16.9).
+    fn present(&self, base: &Expr, place: Place) -> bool {
+        let ExprKind::Var { var } = base.kind else {
+            return false;
+        };
+        let kind = self.vars[var as usize].kind;
+        if kind == VarKind::ResultBinding {
+            return matches!(place, Place::Output(_));
+        }
+        let name = &self.vars[var as usize].name;
+        let Some(decl) = self.names.get(name) else {
+            return false;
+        };
+        kind == VarKind::Result && decl.var == var && !decl.guarded
+    }
+}
+
+fn is_empty_list(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::List { items, .. } => items.is_empty(),
+        ast::Expr::Paren { inner, .. } => is_empty_list(inner),
+        _ => false,
+    }
+}
+
+/// The type without its nullable form.
+fn plain(ty: &Type) -> Type {
+    match ty {
+        Type::Nullable(inner) => (**inner).clone(),
+        ty => ty.clone(),
+    }
+}
+
+fn is_nullable_of(ty: &Type, of: &Type) -> bool {
+    matches!(ty, Type::Nullable(inner) if **inner == *of)
+}
+
+fn has_duration(ty: &Type) -> bool {
+    match ty {
+        Type::Duration => true,
+        Type::List(t) | Type::Map(t) | Type::Nullable(t) => has_duration(t),
+        _ => false,
+    }
+}
