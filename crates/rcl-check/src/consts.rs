@@ -42,7 +42,8 @@ impl Checker<'_> {
             ExprKind::Record { fields: items }
             | ExprKind::Call { args: items, .. }
             | ExprKind::List { items }
-            | ExprKind::Text { parts: items } => {
+            | ExprKind::Text { parts: items }
+            | ExprKind::Block { parts: items, .. } => {
                 for item in items {
                     self.constant(item);
                 }

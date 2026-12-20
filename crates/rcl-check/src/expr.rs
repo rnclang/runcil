@@ -341,6 +341,7 @@ impl Checker<'_> {
     /// A string literal that is no command line.
     fn string(&mut self, s: &ast::Str, place: Place) -> Option<Expr> {
         let mut parts: Vec<Expr> = Vec::new();
+        let mut fragments = Vec::new();
         let mut text = String::new();
         let mut text_at = None;
         let mut failed = false;
@@ -358,9 +359,44 @@ impl Checker<'_> {
                     if let Some(span) = text_at.take() {
                         parts.push(self.text(span, std::mem::take(&mut text)));
                     }
-                    match self.insertion(piece, place, false) {
-                        Some(value) => parts.push(value),
-                        None => failed = true,
+                    if let Piece::Fragments {
+                        expr,
+                        indent,
+                        line_feed,
+                        ..
+                    } = piece
+                    {
+                        let value = self
+                            .expr(expr, place, None)
+                            .and_then(|value| self.fits(expr.span(), value, None));
+                        match value {
+                            Some(value) if value.ty == Type::list(Type::String) => {
+                                fragments.push(rcl_plan::BlockFragment {
+                                    index: u32::try_from(parts.len())
+                                        .expect("fewer than 2^32 block parts"),
+                                    indent: indent.clone(),
+                                    line_feed: *line_feed,
+                                });
+                                parts.push(value);
+                            }
+                            Some(value) => {
+                                self.error(
+                                    Code::TypeMismatch,
+                                    expr.span(),
+                                    format!(
+                                        "a fragment needs list[string], got {}",
+                                        show(&value.ty)
+                                    ),
+                                );
+                                failed = true;
+                            }
+                            None => failed = true,
+                        }
+                    } else {
+                        match self.insertion(piece, place, false) {
+                            Some(value) => parts.push(value),
+                            None => failed = true,
+                        }
                     }
                 }
             }
@@ -382,7 +418,11 @@ impl Checker<'_> {
         Some(Expr {
             ty: Type::String,
             at,
-            kind: ExprKind::Text { parts },
+            kind: if fragments.is_empty() {
+                ExprKind::Text { parts }
+            } else {
+                ExprKind::Block { parts, fragments }
+            },
         })
     }
 

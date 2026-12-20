@@ -92,7 +92,7 @@ fn assemble(llvm_as: &Path, name: &str, ir: &str) -> Result<(), String> {
     }
 }
 
-const GOLDEN: [(&str, &str); 9] = [
+const GOLDEN: [(&str, &str); 10] = [
     (
         "arguments",
         "param name: string\nparam port: int = 80\n\nvalues:\n    input: args\n    bound: params\n\nmessage input.name\n\noutput: bound\n",
@@ -124,6 +124,10 @@ const GOLDEN: [(&str, &str); 9] = [
     (
         "spread",
         "values:\n    packages: [\"nginx\", \"lib x\"]\n\nexec \"apt-get install $packages --yes $packages\"\n",
+    ),
+    (
+        "fragments",
+        "template t:\n    param lines: list[string]\n    text: f|\n        first\n          $[lines]\n        last\n\noutput: render(t, [\"a\", \"b\"])\n",
     ),
     (
         "output",

@@ -497,12 +497,31 @@ pub enum ExprKind {
         /// characters of the literal, other nodes for the insertions.
         parts: Vec<Expr>,
     },
+    /// A formatted block with whole-line list insertions.
+    Block {
+        /// Scalar text and list values in their source order.
+        parts: Vec<Expr>,
+        /// Rows identifying the list values among the parts.
+        fragments: Vec<BlockFragment>,
+    },
     /// A command line that the checker split into words. Its type is
     /// `list[string]`.
     Command {
         /// The words in their order.
         words: Vec<Word>,
     },
+}
+
+/// One whole-line list insertion in a formatted block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockFragment {
+    /// Index of the list in the block parts.
+    pub index: u32,
+    /// Spaces beyond the block margin before the insertion.
+    pub indent: String,
+    /// Whether the source line keeps a line feed.
+    pub line_feed: bool,
 }
 
 /// An operator of [`ExprKind::Binary`]. It names one signature: `add` adds
@@ -1104,6 +1123,39 @@ impl<'a> Validator<'a> {
                 }
                 self.expr(left)?;
                 self.expr(right)
+            }
+            ExprKind::Block { parts, fragments } => {
+                if expr.ty != Type::String {
+                    fail!("{} has a block of type {}, not string", expr.at, expr.ty);
+                }
+                let mut previous = None;
+                for fragment in fragments {
+                    let index = fragment.index as usize;
+                    if index >= parts.len()
+                        || previous.is_some_and(|p| p >= index)
+                        || parts[index].ty != Type::list(Type::String)
+                        || !fragment.indent.bytes().all(|b| b == b' ')
+                    {
+                        fail!("{} has an invalid fragment row", expr.at);
+                    }
+                    previous = Some(index);
+                }
+                if fragments.is_empty() {
+                    fail!("{} has a block without fragments", expr.at);
+                }
+                for (i, part) in parts.iter().enumerate() {
+                    let is_fragment = fragments.iter().any(|f| f.index as usize == i);
+                    if !is_fragment
+                        && !matches!(
+                            part.ty,
+                            Type::String | Type::Int | Type::Bool | Type::Duration
+                        )
+                    {
+                        fail!("{} has a non-scalar block part", part.at);
+                    }
+                    self.expr(part)?;
+                }
+                Ok(())
             }
             ExprKind::List { items } | ExprKind::Text { parts: items } => {
                 items.iter().try_for_each(|item| self.expr(item))

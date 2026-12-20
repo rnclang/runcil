@@ -168,6 +168,40 @@ compare suite-first suite-steps
 capture suite-merged "$runcil" test --link=merged --no-cache count.rcl suite
 compare suite-first suite-merged
 
+# Whole-line fragment insertion keeps indentation and removes empty lists.
+cat >fragments.rcl <<'EOF'
+template page:
+    param lines: list[string]
+    text: f|
+        first
+          $[lines]
+        last
+
+test "populated":
+    template: page
+    input:
+        lines: ["a", "b"]
+    expect: "first\n  a\n  b\nlast\n"
+
+test "empty":
+    template: page
+    input:
+        lines: []
+    expect: "first\nlast\n"
+
+output: render(page, ["a", "b"])
+EOF
+capture fragments-test "$runcil" test fragments.rcl
+test "$(cat fragments-test.status)" = 0
+test ! -s fragments-test.out
+capture fragments-run "$runcil" run fragments.rcl
+test "$(cat fragments-run.status)" = 0
+grep -Fx '"first\n  a\n  b\nlast\n"' fragments-run.out
+capture fragments-build "$runcil" build --link objects -o fragments-program fragments.rcl
+test "$(cat fragments-build.status)" = 0
+./fragments-program > fragments-program.out
+cmp fragments-run.out fragments-program.out
+
 # Select one physical file three ways. Keep the first spelling in reports.
 ln -s other.rcl suite/alias.rcl
 ln suite/other.rcl suite/hard.rcl
