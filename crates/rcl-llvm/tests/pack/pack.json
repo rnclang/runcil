@@ -1,0 +1,59 @@
+{
+  "abi": 1,
+  "datalayout": "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32",
+  "files": [
+    "abi.json",
+    "abi.ll",
+    "libSystem.tbd",
+    "libcompiler_builtins.a",
+    "rt.a",
+    "rt.bc"
+  ],
+  "link": {
+    "flavor": "darwin",
+    "merged": [
+      "-arch",
+      "arm64",
+      "-platform_version",
+      "macos",
+      "11.0.0",
+      "11.0.0",
+      "-dead_strip",
+      "--lto-O1",
+      "-u",
+      "_rust_eh_personality",
+      "{input}",
+      "{pack}/rt.bc",
+      "{pack}/libcompiler_builtins.a",
+      "{pack}/libSystem.tbd",
+      "-o",
+      "{output}"
+    ],
+    "objects": [
+      "-arch",
+      "arm64",
+      "-platform_version",
+      "macos",
+      "11.0.0",
+      "11.0.0",
+      "-dead_strip",
+      "--lto-O1",
+      "-u",
+      "_rust_eh_personality",
+      "{input}",
+      "{pack}/rt.a",
+      "{pack}/libcompiler_builtins.a",
+      "{pack}/libSystem.tbd",
+      "-o",
+      "{output}"
+    ]
+  },
+  "llvm": "23.1.5",
+  "rust": "1.100.1",
+  "spec": {
+    "commit": "76200089bfc736d73ba313afc442abe7f2a28e9a",
+    "contracts": {}
+  },
+  "target": "aarch64-apple-darwin",
+  "triple": "arm64-apple-macosx11.0.0"
+}

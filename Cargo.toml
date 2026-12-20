@@ -11,6 +11,7 @@ repository = "https://github.com/rnclang/runcil"
 publish = false
 
 [workspace.dependencies]
+rcl-check = { path = "crates/rcl-check" }
 rcl-conformance = { path = "crates/rcl-conformance" }
 rcl-contract = { path = "crates/rcl-contract" }
 rcl-diag = { path = "crates/rcl-diag" }

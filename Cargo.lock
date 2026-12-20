@@ -156,6 +156,16 @@ version = "0.0.0"
 [[package]]
 name = "rcl-llvm"
 version = "0.0.0"
+dependencies = [
+ "rcl-check",
+ "rcl-conformance",
+ "rcl-contract",
+ "rcl-plan",
+ "rcl-spec",
+ "rcl-syntax",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "rcl-plan"

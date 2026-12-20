@@ -1,0 +1,414 @@
+{
+  "abi": 1,
+  "functions": [
+    {
+      "name": "rcl_abi_1",
+      "params": [],
+      "result": "void"
+    },
+    {
+      "name": "rcl_eq",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_frame_get",
+      "params": [
+        "ptr",
+        "i64",
+        "i64"
+      ],
+      "result": "ptr"
+    },
+    {
+      "name": "rcl_int_add",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_list_new",
+      "params": [
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_ne",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_not",
+      "params": [
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_rec_get",
+      "params": [
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_run",
+      "params": [
+        "i32",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_str_build",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_str_concat",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_v_bool",
+      "params": [
+        "i32",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_v_copy",
+      "params": [
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_v_drop",
+      "params": [
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_v_int",
+      "params": [
+        "i64",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_v_null",
+      "params": [
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_v_str",
+      "params": [
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_v_truth",
+      "params": [
+        "ptr"
+      ],
+      "result": "i32"
+    }
+  ],
+  "kinds": {
+    "invocation": 1,
+    "value": 0
+  },
+  "operations": [
+    {
+      "args": [
+        "text"
+      ],
+      "name": "message",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error"
+      ],
+      "result_with_output": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_message"
+    },
+    {
+      "args": [
+        "cmd",
+        "env",
+        "workdir",
+        "readOnly",
+        "okCodes"
+      ],
+      "name": "exec",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "stdout",
+        "stderr",
+        "exitCode",
+        "text"
+      ],
+      "result_with_output": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output",
+        "stdout",
+        "stderr",
+        "exitCode",
+        "text"
+      ],
+      "symbol": "rcl_op_exec"
+    }
+  ],
+  "tables": [
+    {
+      "fields": [
+        {
+          "name": "file",
+          "optional": false
+        },
+        {
+          "name": "file_len",
+          "optional": false
+        },
+        {
+          "name": "line",
+          "optional": false
+        },
+        {
+          "name": "column",
+          "optional": false
+        }
+      ],
+      "name": "rcl_position"
+    },
+    {
+      "fields": [
+        {
+          "name": "name",
+          "optional": false
+        },
+        {
+          "name": "name_len",
+          "optional": false
+        },
+        {
+          "name": "pos",
+          "optional": false
+        },
+        {
+          "name": "thunk",
+          "optional": false
+        }
+      ],
+      "name": "rcl_arg"
+    },
+    {
+      "fields": [
+        {
+          "name": "kind",
+          "optional": false
+        },
+        {
+          "name": "op",
+          "optional": true
+        },
+        {
+          "name": "pos",
+          "optional": false
+        },
+        {
+          "name": "slot",
+          "optional": false
+        },
+        {
+          "name": "guard",
+          "optional": true
+        },
+        {
+          "name": "description",
+          "optional": true
+        },
+        {
+          "name": "args",
+          "optional": true
+        },
+        {
+          "name": "arg_count",
+          "optional": true
+        },
+        {
+          "name": "expr",
+          "optional": true
+        }
+      ],
+      "name": "rcl_step"
+    },
+    {
+      "fields": [
+        {
+          "name": "name",
+          "optional": false
+        },
+        {
+          "name": "name_len",
+          "optional": false
+        },
+        {
+          "name": "option",
+          "optional": false
+        },
+        {
+          "name": "option_len",
+          "optional": false
+        },
+        {
+          "name": "ty",
+          "optional": false
+        },
+        {
+          "name": "ty_len",
+          "optional": false
+        },
+        {
+          "name": "default_text",
+          "optional": true
+        },
+        {
+          "name": "default_len",
+          "optional": true
+        },
+        {
+          "name": "doc",
+          "optional": true
+        },
+        {
+          "name": "doc_len",
+          "optional": true
+        },
+        {
+          "name": "primary",
+          "optional": false
+        },
+        {
+          "name": "slot",
+          "optional": false
+        },
+        {
+          "name": "default",
+          "optional": true
+        }
+      ],
+      "name": "rcl_param"
+    },
+    {
+      "fields": [
+        {
+          "name": "positions",
+          "optional": false
+        },
+        {
+          "name": "position_count",
+          "optional": false
+        },
+        {
+          "name": "params",
+          "optional": true
+        },
+        {
+          "name": "param_count",
+          "optional": true
+        },
+        {
+          "name": "slots",
+          "optional": false
+        },
+        {
+          "name": "steps",
+          "optional": true
+        },
+        {
+          "name": "step_count",
+          "optional": true
+        },
+        {
+          "name": "output",
+          "optional": true
+        }
+      ],
+      "name": "rcl_program"
+    }
+  ]
+}

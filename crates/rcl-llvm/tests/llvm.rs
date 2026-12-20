@@ -1,0 +1,264 @@
+//! Tests of the generator: golden modules, every accepted source of slice 1
+//! through `llvm-as`, the same bytes for the same plan, and a pack that
+//! does not know a name of the plan.
+//!
+//! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
+//! `darwin-arm64` of rnclang/runtime at 5d0e3cb3d54e. `RCL_UPDATE=1`
+//! writes the golden files again.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use rcl_contract::Profile;
+use rcl_llvm::{Pack, generate};
+use rcl_plan::Plan;
+
+fn dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+}
+
+fn pack() -> Pack {
+    Pack::load(&dir().join("pack")).expect("the pack of the tests")
+}
+
+/// A pack whose `abi.json` is changed by `edit`.
+fn pack_with(edit: impl Fn(&mut serde_json::Value)) -> Pack {
+    let read = |f: &str| std::fs::read_to_string(dir().join("pack").join(f)).expect("a file");
+    let mut abi: serde_json::Value = serde_json::from_str(&read("abi.json")).expect("JSON");
+    edit(&mut abi);
+    Pack::from_parts(
+        "broken",
+        &read("pack.json"),
+        &abi.to_string(),
+        &read("abi.ll"),
+    )
+    .expect("the pack")
+}
+
+fn plan(source: &str) -> Plan {
+    let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+    let contracts = rcl_contract::spec();
+    rcl_check::check(&parsed, &contracts, &Profile::all(&contracts))
+        .unwrap_or_else(|d| panic!("{source:?}: {d:?}"))
+}
+
+/// `llvm-as` of the Rust toolchain (the component `llvm-tools`).
+fn llvm_as() -> PathBuf {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let run = |args: &[&str]| {
+        let out = Command::new(&rustc)
+            .args(args)
+            .output()
+            .expect("rustc runs");
+        String::from_utf8(out.stdout).expect("UTF-8")
+    };
+    let sysroot = run(&["--print", "sysroot"]);
+    let host = run(&["-vV"])
+        .lines()
+        .find_map(|l| l.strip_prefix("host: ").map(str::to_owned))
+        .expect("the host of rustc");
+    let path = Path::new(sysroot.trim())
+        .join("lib/rustlib")
+        .join(host)
+        .join("bin/llvm-as");
+    assert!(
+        path.exists(),
+        "{} is missing: rust-toolchain.toml installs the component llvm-tools",
+        path.display()
+    );
+    path
+}
+
+/// Assembles `ir` and gives the error of `llvm-as`, if any.
+fn assemble(llvm_as: &Path, name: &str, ir: &str) -> Result<(), String> {
+    let out = std::env::temp_dir().join(format!(
+        "rcl-llvm-{}-{}.ll",
+        std::process::id(),
+        name.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+    ));
+    std::fs::write(&out, ir).expect("a temporary file");
+    let result = Command::new(llvm_as)
+        .arg(&out)
+        .arg("-o")
+        .arg(out.with_extension("bc"))
+        .output()
+        .expect("llvm-as runs");
+    let _ = std::fs::remove_file(&out);
+    let _ = std::fs::remove_file(out.with_extension("bc"));
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&result.stderr).into_owned())
+    }
+}
+
+const GOLDEN: [(&str, &str); 5] = [
+    (
+        "message",
+        "## Who to greet.\nparam name: string = \"world\"\nmessage \"Hello, $name\"\n",
+    ),
+    (
+        "exec",
+        "param unit: string\nparam dryRun: bool = false\n\n\"Restarting $unit\"\nexec \"systemctl restart $unit\" as restart:\n    when: not dryRun\n    output: result.text\n\noutput: restart.skipped\n",
+    ),
+    (
+        "operators",
+        "values:\n    a: 1 + 2\n    b: a == 3 and not false\n    c: [\"x\", \"y\"]\n\noutput: b or a != 0\n",
+    ),
+    (
+        "command",
+        "param x: string\nexec \"echo 'a  b' \\\"$x\\\" --v=$x\"\n",
+    ),
+    (
+        "results",
+        "exec [\"true\"] as t\n\"Exit $(t.exitCode == 0)\"\nmessage t.text + t.stderr\n",
+    ),
+];
+
+#[test]
+fn golden_modules() {
+    let pack = pack();
+    let update = std::env::var_os("RCL_UPDATE").is_some();
+    let mut failed = Vec::new();
+    for (name, source) in GOLDEN {
+        let ir = generate(&plan(source), &pack).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let path = dir().join("golden").join(format!("{name}.ll"));
+        if update {
+            std::fs::write(&path, &ir).expect("the golden file");
+            continue;
+        }
+        let want = std::fs::read_to_string(&path).unwrap_or_default();
+        if ir != want {
+            failed.push(name);
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{failed:?} differ; RCL_UPDATE=1 writes them"
+    );
+}
+
+#[test]
+fn golden_modules_assemble() {
+    let llvm_as = llvm_as();
+    for (name, _) in GOLDEN {
+        let ir = std::fs::read_to_string(dir().join("golden").join(format!("{name}.ll")))
+            .expect("the golden file");
+        assemble(&llvm_as, name, &ir).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// Every source of slice 1 that the checker accepts gives a module that
+/// `llvm-as` accepts, the same bytes twice. A map and a list in a command
+/// line need functions that the interface 1 does not have yet.
+#[test]
+fn accepted_sources_of_slice_1_assemble() {
+    let spec = rcl_spec::dir();
+    let mut sources = rcl_conformance::sources(&spec.join("conformance/check/slice1.yaml"))
+        .expect("the check cases");
+    sources.extend(
+        rcl_conformance::sources(&spec.join("conformance/run/slice1.yaml")).expect("the run cases"),
+    );
+    let contracts = rcl_contract::spec();
+    let all = Profile::all(&contracts);
+    let pack = pack();
+    let llvm_as = llvm_as();
+    let (mut built, mut missing, mut failed) = (0, Vec::new(), Vec::new());
+    for (name, source) in &sources {
+        let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+        let Ok(plan) = rcl_check::check(&parsed, &contracts, &all) else {
+            continue;
+        };
+        match generate(&plan, &pack) {
+            Ok(ir) => {
+                built += 1;
+                if generate(&plan, &pack).as_ref() != Ok(&ir) {
+                    failed.push(format!("{name}: other bytes the second time"));
+                }
+                if let Err(e) = assemble(&llvm_as, name, &ir) {
+                    failed.push(format!("{name}: {e}"));
+                }
+            }
+            Err(e) if e.0.contains("the interface 1 of the runtime does not have") => {
+                missing.push(name.clone());
+            }
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    assert!(
+        built >= 35,
+        "only {built} modules; {missing:?} need maps or lists"
+    );
+    assert!(missing.len() <= 5, "{missing:?} need maps or lists");
+}
+
+#[test]
+fn a_name_that_the_pack_does_not_know_stops_the_build() {
+    let source = "exec \"make\":\n    workdir: \"/srv\"\n";
+    let remove = |field: &'static str, name: &'static str| {
+        move |abi: &mut serde_json::Value| {
+            let ops = abi["operations"].as_array_mut().expect("operations");
+            let exec = ops.iter_mut().find(|o| o["name"] == "exec").expect("exec");
+            let list = exec[field].as_array_mut().expect("a list");
+            list.retain(|a| a != name);
+        }
+    };
+    let rows: [(&str, Pack, &str); 4] = [
+        (
+            "an argument",
+            pack_with(remove("args", "workdir")),
+            "the argument workdir of exec",
+        ),
+        (
+            "a result field",
+            pack_with(remove("result", "exitCode")),
+            "the result field exitCode of exec",
+        ),
+        (
+            "an operation",
+            pack_with(|abi| {
+                abi["operations"]
+                    .as_array_mut()
+                    .expect("operations")
+                    .retain(|o| o["name"] != "exec");
+            }),
+            "the operation exec",
+        ),
+        (
+            "a field of a table",
+            pack_with(|abi| {
+                let tables = abi["tables"].as_array_mut().expect("tables");
+                let step = tables
+                    .iter_mut()
+                    .find(|t| t["name"] == "rcl_step")
+                    .expect("rcl_step");
+                step["fields"]
+                    .as_array_mut()
+                    .expect("fields")
+                    .retain(|f| f["name"] != "guard");
+            }),
+            "the field guard of the table rcl_step",
+        ),
+    ];
+    let plan = plan(source);
+    for (case, pack, what) in rows {
+        let error = generate(&plan, &pack).expect_err(case).0;
+        let want = format!(
+            "the pack broken does not know {what}; the pack pins the specification at {}, runcil at {}",
+            pack.spec_commit,
+            rcl_llvm::SPEC_COMMIT
+        );
+        assert_eq!(error, want, "{case}");
+    }
+}
+
+#[test]
+fn a_map_is_not_written_yet() {
+    let plan = plan("exec \"env\":\n    env:\n        A: \"1\"\n");
+    let error = generate(&plan, &pack()).expect_err("a map");
+    assert_eq!(
+        error.0,
+        "main.rcl:3:9: a map needs a function that the interface 1 of the runtime does not have"
+    );
+}
