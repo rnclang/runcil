@@ -475,6 +475,10 @@ pub struct CliOption {
     /// The documentation comment of the parameter, for the help text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
+    /// The spelling of the default expression, including any parentheses.
+    /// The expression in the scenario still determines the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_text: Option<String>,
 }
 
 /// A position in a source file: the name of the file, a line and a column,
@@ -724,9 +728,11 @@ impl<'a> Validator<'a> {
                 scenario.file
             );
         }
+        let mut defaults = BTreeSet::new();
         for param in &scenario.params {
             self.var_of(param.var, VarKind::Param)?;
             if let Some(default) = &param.default {
+                defaults.insert(param.var);
                 self.expr(default)?;
             }
         }
@@ -739,6 +745,12 @@ impl<'a> Validator<'a> {
         let mut options = BTreeSet::new();
         for option in &plan.command_line {
             self.var_of(option.param, VarKind::Param)?;
+            if defaults.contains(&option.param) != option.default_text.is_some() {
+                fail!(
+                    "the default of {:?} disagrees with its help text",
+                    option.option
+                );
+            }
             if !options.insert(&option.option) {
                 fail!("the option {:?} occurs twice", option.option);
             }

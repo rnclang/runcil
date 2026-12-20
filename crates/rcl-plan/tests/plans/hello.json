@@ -531,7 +531,8 @@
     },
     {
       "param": 1,
-      "option": "restart"
+      "option": "restart",
+      "default_text": "false"
     }
   ]
 }

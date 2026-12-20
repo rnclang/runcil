@@ -524,3 +524,17 @@ fn parse_and_multiply_use_the_packs_fallible_operations() {
     assert!(ir.contains("call i32 @rcl_int_mul("));
     assemble(&llvm_as(), "parse-int", &ir).unwrap();
 }
+
+#[test]
+fn help_uses_the_source_of_the_default() {
+    let source = r#"param width: int = (1 + 2) * 3
+param code: int = 0o640
+param port: int = parse[int](text: "80") # outside the default
+param required: string
+"#;
+    let ir = generate(&plan(source), &pack()).unwrap();
+    for spelling in ["(1 + 2) * 3", "0o640", r"parse[int](text: \2280\22)"] {
+        assert!(ir.contains(&format!("c\"{spelling}\"")), "{spelling}");
+    }
+    assert!(!ir.contains("outside the default"));
+}
