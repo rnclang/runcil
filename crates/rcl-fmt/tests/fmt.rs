@@ -155,3 +155,25 @@ fn a_file_with_an_error_is_not_formatted() {
     let errors = format("main.rcl", b"exec \"a\" \"b\"\n").expect_err("an error");
     assert_eq!(errors[0].code.to_string(), "RCL1101");
 }
+
+#[test]
+fn keys_are_printed_as_written() {
+    // Each row: a source and its formatted text.
+    let rows = [
+        (
+            "exec \"a\":\n    env: \"A$b\": \"1\", 'C': \"2\", (d + \"_E\"): \"3\"\n",
+            "exec \"a\":\n    env: \"A$b\": \"1\", 'C': \"2\", (d + \"_E\"): \"3\"\n",
+        ),
+        (
+            "exec \"a\":\n    env:\n        (d.e):   \"1\"\n        \"F\": \"2\"\n        ((g)): \"3\"\n        h: \"4\"\n",
+            "exec \"a\":\n    env:\n        (d.e): \"1\"\n        \"F\": \"2\"\n        ((g)): \"3\"\n        h: \"4\"\n",
+        ),
+        (
+            "exec \"a\":\n    env:\n        (d.e): \"1\"\n    workdir: \"/\"\n",
+            "exec \"a\":\n    env: (d.e): \"1\"\n    workdir: \"/\"\n",
+        ),
+    ];
+    for (source, want) in rows {
+        assert_eq!(format_ok(source), want, "{source:?}");
+    }
+}

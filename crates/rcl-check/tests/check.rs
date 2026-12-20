@@ -255,6 +255,62 @@ fn errors_of_slice_1() {
             1,
             15,
         ),
+        (
+            "name as a key that is not declared",
+            "exec \"a\":\n    env:\n        A: \"1\"\n",
+            "RCL2001",
+            3,
+            9,
+        ),
+        (
+            "key of the type int",
+            "values: n: 1\nexec \"a\":\n    env:\n        (n): \"1\"\n",
+            "RCL2301",
+            4,
+            10,
+        ),
+        (
+            "key that can be missing",
+            "param a: string = \"x\"\nexec \"b\":\n    env: (args.a): \"1\"\n",
+            "RCL2303",
+            3,
+            11,
+        ),
+        (
+            "two equal string keys",
+            "exec \"a\":\n    env:\n        \"A\": \"1\"\n        'A': \"2\"\n",
+            "RCL2204",
+            4,
+            9,
+        ),
+        (
+            "two equal constant keys",
+            "exec \"a\":\n    env: \"AB\": \"1\", (\"A\" + \"B\"): \"2\"\n",
+            "RCL2204",
+            2,
+            21,
+        ),
+        (
+            "the same name twice",
+            "values: k: \"A\"\nexec \"a\":\n    env:\n        k: \"1\"\n        (k): \"2\"\n",
+            "RCL2204",
+            5,
+            9,
+        ),
+        (
+            "an insertion in a key of a block that is no map",
+            "exec \"a\":\n    okCodes: \"$x\": 1\n",
+            "RCL1204",
+            2,
+            14,
+        ),
+        (
+            "parentheses in a key of a block that is no map",
+            "exec \"a\":\n    okCodes: (x): 1\n",
+            "RCL1204",
+            2,
+            14,
+        ),
     ];
     let mut failed = Vec::new();
     for (case, source, code, line, column) in rows {
@@ -299,10 +355,35 @@ fn accepted_sources_of_slice_1() {
             "null compared",
             "exec \"a\" as x\noutput: x.exitCode == 0\n",
         ),
+        (
+            "keys of a map from a string, a name and an expression",
+            "values: k: \"A\"\nexec \"a\":\n    env:\n        \"C$k\": \"1\"\n        k: \"2\"\n        (k + \"_B\"): \"3\"\n",
+        ),
     ];
     for (case, source) in rows {
         let plan = check_all(source).unwrap_or_else(|d| panic!("{case}: {d:?}"));
         round_trip(case, &plan);
+    }
+}
+
+#[test]
+fn an_error_of_a_constant_key_is_reported_once() {
+    // Each row: a source with one key whose constant overflows.
+    let rows = [
+        (
+            "a map of constants",
+            "exec \"a\":\n    env:\n        \"$(9223372036854775807 + 1)\": \"1\"\n",
+        ),
+        (
+            "a map with a name",
+            "param k: string\nexec \"a\":\n    env:\n        \"$(9223372036854775807 + 1)\": \"1\"\n        k: \"2\"\n",
+        ),
+    ];
+    for (case, source) in rows {
+        let diags = check_all(source).expect_err(case);
+        let got: Vec<String> = diags.iter().map(ToString::to_string).collect();
+        assert_eq!(got.len(), 1, "{case}: {got:?}");
+        assert_eq!(diags[0].code.to_string(), "RCL4001", "{case}: {got:?}");
     }
 }
 

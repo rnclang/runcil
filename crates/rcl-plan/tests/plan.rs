@@ -214,7 +214,7 @@ fn message() -> Plan {
 ///
 /// exec ["hostname"] as host:
 ///     env:
-///         LANG: "C"
+///         "LANG": "C"
 ///     output: result.text
 ///
 /// message "$(host.output): $(restarted.skipped)"
@@ -307,8 +307,8 @@ fn hello() -> Plan {
         at(12, 9),
         ExprKind::Map {
             entries: vec![MapEntry {
-                key: "LANG".into(),
-                value: string(at(12, 15), "C"),
+                key: string(at(12, 9), "LANG"),
+                value: string(at(12, 17), "C"),
             }],
         },
     );
@@ -564,7 +564,7 @@ fn every_plan_writes_back_to_the_same_bytes() {
 #[test]
 fn invalid_plans_are_refused() {
     type Change = fn(&mut Plan);
-    let rows: [(&str, Change, &str); 12] = [
+    let rows: [(&str, Change, &str); 14] = [
         ("another version", |p| p.version = 1, "version 1 is not 0"),
         (
             "a file twice",
@@ -644,6 +644,19 @@ fn invalid_plans_are_refused() {
             },
             "no digest",
         ),
+        (
+            "a key of a map that is no string",
+            |p| map_entries(p)[0].key = int(at(12, 9), 1),
+            "main.rcl:12:9: a key of a map has the type int, not string",
+        ),
+        (
+            "a key of a map twice",
+            |p| {
+                let entries = map_entries(p);
+                entries.push(entries[0].clone());
+            },
+            "has the key \"LANG\" twice",
+        ),
     ];
     for (case, change, want) in rows {
         let mut plan = hello();
@@ -653,6 +666,17 @@ fn invalid_plans_are_refused() {
         let err = Plan::from_json(&plan.to_json()).expect_err(case);
         assert!(err.0.contains(want), "{case}: {err}");
     }
+}
+
+/// The entries of the map of `env` in [`hello`].
+fn map_entries(plan: &mut Plan) -> &mut Vec<MapEntry> {
+    let Some(Step::Operation(op)) = plan.scenario.steps.get_mut(2) else {
+        unreachable!("the third step is an operation");
+    };
+    let ExprKind::Map { entries } = &mut op.args[1].value.kind else {
+        unreachable!("the second argument is a map");
+    };
+    entries
 }
 
 #[test]

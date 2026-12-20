@@ -134,6 +134,64 @@ fn tree_of_a_scenario() {
 }
 
 #[test]
+fn keys_are_names_strings_or_expressions_in_parentheses() {
+    // Each row: a source, and the text of each key of `env` with its kind.
+    let rows: [(&str, &[(&str, &str)]); 4] = [
+        (
+            "exec \"a\":\n    env:\n        A: \"1\"\n        \"B$c\": \"2\"\n        (d.e + \"f\"): \"3\"\n",
+            &[
+                ("A", "name"),
+                ("\"B$c\"", "string"),
+                ("(d.e + \"f\")", "expression"),
+            ],
+        ),
+        (
+            "exec \"a\":\n    env: (g): \"4\", 'h': \"5\", \"$(i)\": \"6\"\n",
+            &[
+                ("(g)", "expression"),
+                ("'h'", "string"),
+                ("\"$(i)\"", "string"),
+            ],
+        ),
+        (
+            "exec \"a\":\n    env: ((j)): \"7\"\n",
+            &[("((j))", "expression")],
+        ),
+        ("exec \"a\":\n    env: (k)\n", &[]),
+    ];
+    for (source, keys) in rows {
+        let parsed = parse("main.rcl", source.as_bytes());
+        assert_eq!(parsed.diagnostics, [], "{source:?}");
+        let [Item::Invoke(invoke)] = &parsed.file.items[..] else {
+            panic!("{source:?}")
+        };
+        let Property::Arg { value, .. } = &invoke.props[0] else {
+            panic!("{source:?}")
+        };
+        let got: Vec<(&str, &str)> = match value {
+            ArgValue::Fields(fields) => fields
+                .fields
+                .iter()
+                .map(|f| {
+                    let kind = match &f.key {
+                        Key::Name(_) => "name",
+                        Key::Str(_) => "string",
+                        Key::Expr(Expr::Paren { .. }) => "expression",
+                        Key::Expr(other) => panic!("{other:?}"),
+                    };
+                    (text(&parsed, f.key.span()), kind)
+                })
+                .collect(),
+            ArgValue::Expr(expr) => {
+                assert_eq!(text(&parsed, expr.span()), "(k)");
+                Vec::new()
+            }
+        };
+        assert_eq!(got, keys, "{source:?}");
+    }
+}
+
+#[test]
 fn short_forms_give_the_same_nodes() {
     let block = parse("a.rcl", b"exec \"a\":\n    when: b\n    workdir: \"/\"\n");
     let line = parse("b.rcl", b"exec \"a\": when: b, workdir: \"/\"\n");
