@@ -9,3 +9,8 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+rcl-diag.workspace = true
+rcl-plan.workspace = true
+rcl-value.workspace = true

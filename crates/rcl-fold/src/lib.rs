@@ -1,2 +1,116 @@
-//! Folds constant expressions for the checker: literals, operators, standard
-//! functions, lists and records of constants.
+//! Evaluate checked constant expressions with the same value functions as
+//! the generated program. This crate has no frame and cannot read names.
+
+use rcl_diag::{Code, Diagnostic, Position};
+use rcl_plan::{BinaryOp, Expr, ExprKind, Type};
+use rcl_value::{EvalError, Pos, func, ops, value};
+
+pub use rcl_value::Value;
+
+/// Whether an expression reads no variable.
+pub fn is_constant(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => true,
+        ExprKind::Var { .. } | ExprKind::Field { .. } => false,
+        ExprKind::Parse { text: operand } | ExprKind::Not { operand } => is_constant(operand),
+        ExprKind::Binary { left, right, .. } => is_constant(left) && is_constant(right),
+        ExprKind::List { items } | ExprKind::Text { parts: items } => items.iter().all(is_constant),
+        ExprKind::Map { entries } => entries
+            .iter()
+            .all(|e| is_constant(&e.key) && is_constant(&e.value)),
+        ExprKind::Command { words } => words.iter().all(|w| is_constant(&w.value)),
+    }
+}
+
+/// Evaluate a constant. An expression with a variable needs generated code.
+///
+/// # Errors
+///
+/// Report the first failing operation at its original source position.
+pub fn eval(expr: &Expr) -> Result<Option<Value>, Diagnostic> {
+    if is_constant(expr) {
+        evaluate(expr).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+fn diagnostic(expr: &Expr, error: EvalError) -> Diagnostic {
+    Diagnostic::new(
+        Code::from_number(error.code.0).expect("a value error belongs to the pinned specification"),
+        Position {
+            file: expr.at.file.clone(),
+            line: expr.at.line,
+            column: expr.at.column,
+            offset: 0,
+        },
+        error.message,
+    )
+}
+
+// Every descendant is constant. Do not visit the unused branch of a
+// short-circuiting operator, even for the purpose of checking its errors.
+fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
+    let report = |e| diagnostic(expr, e);
+    Ok(match &expr.kind {
+        ExprKind::String { value } => Value::str(value),
+        ExprKind::Int { value } => Value::int(*value),
+        ExprKind::Bool { value } => Value::bool(*value),
+        ExprKind::Var { .. } | ExprKind::Field { .. } => unreachable!("a variable is not constant"),
+        ExprKind::Parse { text } => {
+            let input = evaluate(text)?;
+            let target = match expr.ty {
+                Type::Int => value::Type::Int,
+                Type::Bool => value::Type::Bool,
+                Type::String => value::Type::String,
+                Type::Duration => value::Type::Duration,
+                _ => unreachable!("parse requires a scalar type"),
+            };
+            func::conversion::parse(
+                Pos::NONE,
+                input.as_str().expect("a checked string"),
+                &target,
+            )
+            .map_err(report)?
+        }
+        ExprKind::Not { operand } => ops::not(&evaluate(operand)?),
+        ExprKind::Binary { op, left, right } => {
+            let a = evaluate(left)?;
+            match op {
+                BinaryOp::And if a.as_bool() == Some(false) => a,
+                BinaryOp::Or if a.as_bool() == Some(true) => a,
+                BinaryOp::And | BinaryOp::Or => evaluate(right)?,
+                BinaryOp::Eq => ops::eq(&a, &evaluate(right)?),
+                BinaryOp::Ne => ops::ne(&a, &evaluate(right)?),
+                BinaryOp::Add => ops::int_add(Pos::NONE, &a, &evaluate(right)?).map_err(report)?,
+                BinaryOp::Mul => ops::int_mul(Pos::NONE, &a, &evaluate(right)?).map_err(report)?,
+                BinaryOp::Concat => ops::str_concat(&a, &evaluate(right)?),
+            }
+        }
+        ExprKind::List { items } => {
+            Value::list(items.iter().map(evaluate).collect::<Result<_, _>>()?)
+        }
+        ExprKind::Text { parts } => {
+            ops::str_build(&parts.iter().map(evaluate).collect::<Result<Vec<_>, _>>()?)
+        }
+        ExprKind::Map { entries } => {
+            let mut items = Vec::with_capacity(entries.len());
+            for entry in entries {
+                items.push((evaluate(&entry.key)?, evaluate(&entry.value)?));
+            }
+            Value::map(items).expect("the checker rejected duplicate constant keys")
+        }
+        ExprKind::Command { words } => {
+            let mut out = Vec::new();
+            for word in words {
+                let item = evaluate(&word.value)?;
+                if word.spread {
+                    out.extend_from_slice(item.as_list().expect("a checked spread"));
+                } else {
+                    out.push(item);
+                }
+            }
+            Value::list(out)
+        }
+    })
+}

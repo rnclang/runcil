@@ -1,5 +1,7 @@
 //! Expressions: names, types, presence and the plan nodes.
 
+mod call;
+
 use rcl_diag::{Code, Span};
 use rcl_plan::{BinaryOp, Expr, ExprKind, Type, VarKind};
 use rcl_syntax::ast::{self, BinOp, Piece};
@@ -52,7 +54,7 @@ fn show(ty: &Type) -> String {
 
 /// Whether a value of the type can be inserted into a string.
 pub(crate) fn insertable(ty: &Type) -> bool {
-    matches!(ty, Type::String | Type::Int | Type::Bool)
+    matches!(ty, Type::String | Type::Int | Type::Bool | Type::Duration)
 }
 
 impl Checker<'_> {
@@ -141,11 +143,12 @@ impl Checker<'_> {
             }
             ast::Expr::Str(s) => self.string(s, place),
             ast::Expr::Name(id) => self.name(id, place),
-            ast::Expr::Call(_) | ast::Expr::Index { .. } => {
+            ast::Expr::Call(call) => self.call_expr(call, place),
+            ast::Expr::Index { .. } => {
                 self.error(
                     Code::NotSupported,
                     expr.span(),
-                    "checking calls and indexes is still in development",
+                    "checking indexes is still in development",
                 );
                 None
             }
@@ -210,31 +213,27 @@ impl Checker<'_> {
                 };
                 build(Type::Bool, op, l?, r?)
             }
-            BinOp::Mul => {
-                self.error(
-                    Code::NotSupported,
-                    op_span,
-                    "checking multiplication is still in development",
-                );
-                None
-            }
-            BinOp::Add => {
-                let l = self.value(left, place, None);
-                let r = self.value(right, place, None);
+            BinOp::Add | BinOp::Mul => {
+                let l = self.expr(left, place, None);
+                let r = self.expr(right, place, None);
                 let (l, r) = (l?, r?);
-                let op = match (&l.ty, &r.ty) {
-                    (Type::Int, Type::Int) => BinaryOp::Add,
-                    (Type::String, Type::String) => BinaryOp::Concat,
-                    (a, b) => {
+                let operation = match (op, plain(&l.ty), plain(&r.ty)) {
+                    (BinOp::Add, Type::Int, Type::Int) => BinaryOp::Add,
+                    (BinOp::Mul, Type::Int, Type::Int) => BinaryOp::Mul,
+                    (BinOp::Add, Type::String, Type::String) => BinaryOp::Concat,
+                    (_, a, b) => {
+                        let symbol = if op == BinOp::Mul { "*" } else { "+" };
                         self.error(
                             Code::InvalidOperands,
                             op_span,
-                            format!("+ is not defined for {} and {}", show(a), show(b)),
+                            format!("{symbol} is not defined for {a} and {b}"),
                         );
                         return None;
                     }
                 };
-                build(l.ty.clone(), op, l, r)
+                let l = self.fits(left.span(), l, None)?;
+                let r = self.fits(right.span(), r, None)?;
+                build(l.ty.clone(), operation, l, r)
             }
             BinOp::Eq | BinOp::NotEq => {
                 // An operand whose own type is unknown, such as [], gets the

@@ -512,3 +512,96 @@ fn wrong_type_arguments_and_reserved_options_point_to_the_cause() {
         assert_eq!(errors[0].position.column, column, "{decl}");
     }
 }
+
+#[test]
+fn scalar_calls_and_integer_multiplication() {
+    let source = "param raw: string\noutput: parse[int](text: raw) * 2 + 1\n";
+    let p = check_all(source).unwrap();
+    round_trip("parse", &p);
+    let output = p.scenario.output.as_ref().unwrap();
+    let ExprKind::Binary {
+        op: rcl_plan::BinaryOp::Add,
+        left,
+        ..
+    } = &output.kind
+    else {
+        panic!("{output:?}")
+    };
+    let ExprKind::Binary {
+        op: rcl_plan::BinaryOp::Mul,
+        left: call,
+        ..
+    } = &left.kind
+    else {
+        panic!("{left:?}")
+    };
+    assert_eq!(call.ty, Type::Int);
+    assert_eq!(call.at.column, 9);
+    assert_eq!(left.at.column, 31);
+    assert!(matches!(call.kind, ExprKind::Parse { .. }));
+    for s in [
+        r#"parse[bool]("true")"#,
+        r#"parse[string]("hello")"#,
+        r#""$(parse[duration]("2s"))""#,
+        r#"false and parse[int]("bad") == 0"#,
+        r#"true or 9223372036854775807 * 2 == 0"#,
+    ] {
+        let plan = check_all(&format!("output: {s}\n")).unwrap_or_else(|d| panic!("{s}: {d:?}"));
+        round_trip(s, &plan);
+    }
+}
+
+#[test]
+fn invalid_calls_report_one_error_in_the_order_of_the_contract() {
+    for (expr, code, mark) in [
+        ("other(1)", "RCL2003", "other"),
+        ("parse(bad)", "RCL2001", "bad"),
+        ("parse()", "RCL2305", "parse"),
+        ("parse[int, string](1, 2)", "RCL2305", "string"),
+        ("parse[int](1, 2)", "RCL2201", "2"),
+        ("parse[int](value: 1)", "RCL2202", "value"),
+        ("parse[int](1, text: 2)", "RCL2204", "text"),
+        ("parse[list[int]]()", "RCL2203", "parse"),
+        ("parse[list[int]](1)", "RCL2305", "list"),
+        ("parse[int?](1)", "RCL2305", "int?"),
+        ("parse[Foo](1)", "RCL2005", "Foo"),
+        ("parse[int](1)", "RCL2301", "1"),
+        ("parse[int]([])", "RCL2301", "[]"),
+        ("parse[int](raw)", "RCL2304", "raw"),
+        ("raw * 2", "RCL2306", "*"),
+        ("9223372036854775807 * 2", "RCL4001", "*"),
+        (r#"parse[int]("sensitive")"#, "RCL4006", "parse"),
+        (r#"count + parse[int]("sensitive")"#, "RCL4006", "parse"),
+    ] {
+        let source = format!("param raw: string?\nparam count: int\noutput: {expr}\n");
+        let d = check_all(&source).unwrap_err();
+        assert_eq!(d.len(), 1, "{expr}: {d:?}");
+        let got = &d[0];
+        let column = 9 + u32::try_from(expr.find(mark).unwrap()).unwrap();
+        assert_eq!(
+            (got.code.to_string(), got.position.line, got.position.column),
+            (code.to_owned(), 3, column),
+            "{expr}: {d:?}"
+        );
+        assert!(!got.to_string().contains("sensitive"));
+    }
+    let errors = check_all("output: other(unknown, nope)\n").unwrap_err();
+    let codes: Vec<_> = errors.iter().map(|d| d.code.to_string()).collect();
+    assert_eq!(codes, ["RCL2003", "RCL2001", "RCL2001"]);
+}
+
+#[test]
+fn a_plan_cannot_change_the_signature_of_a_call_or_an_operator() {
+    let mut p = check_all("param raw: string\noutput: parse[int](raw) * 3\n").unwrap();
+    let mut wrong = p.clone();
+    wrong.scenario.output.as_mut().unwrap().ty = Type::Bool;
+    assert!(wrong.validate().is_err());
+    let ExprKind::Binary { left, .. } = &mut p.scenario.output.as_mut().unwrap().kind else {
+        unreachable!()
+    };
+    let ExprKind::Parse { text } = &mut left.kind else {
+        unreachable!()
+    };
+    text.ty = Type::Int;
+    assert!(p.validate().is_err());
+}

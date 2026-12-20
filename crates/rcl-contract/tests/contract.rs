@@ -43,7 +43,24 @@ fn the_contracts_of_the_specification_load() {
         .iter()
         .find(|c| c.name == "functions")
         .expect("the contract functions");
-    assert!(functions.functions.iter().any(|f| f == "trim"));
+    assert!(functions.function("trim").is_some());
+    let parse = &functions.function("parse").unwrap().signatures[0];
+    assert_eq!(parse.parameters[0].constraint.as_deref(), Some("scalar"));
+    assert!(parse.parameters[0].explicit);
+    assert_eq!(parse.returns, parse.parameters[0].name);
+    assert_eq!(parse.arguments[0].name, "text");
+    assert_eq!(parse.arguments[0].ty, "string");
+    let len = &functions.function("len").unwrap().signatures;
+    assert_eq!(len.len(), 4);
+    assert_eq!(len[0].arguments[0].ty, "string");
+    assert_eq!(len[3].arguments[0].ty, "map[T]");
+    let render = functions.function("render").unwrap();
+    assert!(render.signatures.is_empty());
+    assert_eq!(render.rule.as_deref(), Some("render"));
+    let indent = &functions.function("json").unwrap().signatures[0].arguments[1];
+    assert!(indent.named);
+    assert_eq!(indent.default.as_deref(), Some("0"));
+    assert_eq!(indent.maximum, Some(16));
     assert_eq!(functions.operations, []);
 }
 

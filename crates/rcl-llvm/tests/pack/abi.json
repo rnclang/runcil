@@ -16,6 +16,18 @@
       "result": "void"
     },
     {
+      "name": "rcl_fn_parse",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
       "name": "rcl_frame_arg",
       "params": [
         "ptr",
@@ -36,6 +48,17 @@
     },
     {
       "name": "rcl_int_add",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_int_mul",
       "params": [
         "ptr",
         "i32",
@@ -108,6 +131,17 @@
         "ptr"
       ],
       "result": "void"
+    },
+    {
+      "name": "rcl_render",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
     },
     {
       "name": "rcl_run",
@@ -533,6 +567,44 @@
         }
       ],
       "name": "rcl_member"
+    },
+    {
+      "fields": [
+        {
+          "name": "slot",
+          "optional": false
+        },
+        {
+          "name": "init",
+          "optional": false
+        }
+      ],
+      "name": "rcl_binding"
+    },
+    {
+      "fields": [
+        {
+          "name": "param_count",
+          "optional": false
+        },
+        {
+          "name": "slots",
+          "optional": false
+        },
+        {
+          "name": "bindings",
+          "optional": true
+        },
+        {
+          "name": "binding_count",
+          "optional": true
+        },
+        {
+          "name": "body",
+          "optional": false
+        }
+      ],
+      "name": "rcl_template"
     }
   ],
   "type_kinds": {

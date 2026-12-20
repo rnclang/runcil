@@ -9,8 +9,8 @@ use rcl_diag::{Code, Span};
 use rcl_plan::{Arg, Expr, ExprKind, Field, MapEntry, Operation, RecordType, Type, VarId};
 use rcl_syntax::ast::{self, ArgValue, Key, Property};
 
-use crate::consts::{self, Value};
 use crate::{Binding, Checker, Place};
+use rcl_fold::{self as consts, Value};
 
 impl<'a> Checker<'a> {
     /// The operation that the head of an invocation names, or `RCL2004`.
@@ -278,7 +278,7 @@ impl<'a> Checker<'a> {
                 let same = match &key.kind {
                     ExprKind::Var { var } => Some(Same::Var(*var)),
                     _ if consts::is_constant(key) => match consts::eval(key) {
-                        Ok(Some(Value::Str(s))) => Some(Same::Str(s)),
+                        Ok(Some(value)) => value.as_str().map(|s| Same::Str(s.to_owned())),
                         _ => None,
                     },
                     _ => None,
@@ -338,16 +338,16 @@ impl<'a> Checker<'a> {
     /// Tests a constant value against `enum`, `minimum`, `maximum` and
     /// `minItems` of its argument.
     fn limits(&mut self, arg: &Argument, value: &Value, at: Span) -> Option<()> {
-        let outside = match value {
-            Value::Str(s) => !arg.one_of.is_empty() && !arg.one_of.contains(s),
-            Value::Int(n) => {
-                matches!(&arg.minimum, Some(Limit::Int(m)) if n < m)
-                    || matches!(&arg.maximum, Some(Limit::Int(m)) if n > m)
-            }
-            Value::List(items) => arg
-                .min_items
-                .is_some_and(|m| u64::try_from(items.len()).unwrap_or(u64::MAX) < m),
-            Value::Bool(_) => false,
+        let outside = if let Some(s) = value.as_str() {
+            !arg.one_of.is_empty() && !arg.one_of.iter().any(|allowed| allowed == s)
+        } else if let Some(n) = value.as_int() {
+            matches!(&arg.minimum, Some(Limit::Int(m)) if n < *m)
+                || matches!(&arg.maximum, Some(Limit::Int(m)) if n > *m)
+        } else if let Some(items) = value.as_list() {
+            arg.min_items
+                .is_some_and(|m| u64::try_from(items.len()).unwrap_or(u64::MAX) < m)
+        } else {
+            false
         };
         if outside {
             self.error(

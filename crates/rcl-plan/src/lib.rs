@@ -363,6 +363,11 @@ pub enum ExprKind {
         /// The index of the field in its [`RecordType`].
         index: u32,
     },
+    /// `parse[T](text)`. The type of the expression is the requested scalar type.
+    Parse {
+        /// The checked string argument.
+        text: Box<Expr>,
+    },
     /// `not operand`.
     Not {
         /// The operand, of the type `bool`.
@@ -424,6 +429,8 @@ pub enum BinaryOp {
     Ne,
     /// `a + b`, for two `int`.
     Add,
+    /// `a * b`, for two `int`.
+    Mul,
     /// `a + b`, for two `string`.
     Concat,
 }
@@ -805,8 +812,29 @@ impl<'a> Validator<'a> {
                 }
                 Ok(())
             }
+            ExprKind::Parse { text } => {
+                if text.ty != Type::String
+                    || !matches!(
+                        expr.ty,
+                        Type::String | Type::Int | Type::Bool | Type::Duration
+                    )
+                {
+                    fail!(
+                        "{} has an invalid parse from {} to {}",
+                        expr.at,
+                        text.ty,
+                        expr.ty
+                    );
+                }
+                self.expr(text)
+            }
             ExprKind::Not { operand } => self.expr(operand),
-            ExprKind::Binary { left, right, .. } => {
+            ExprKind::Binary { op, left, right } => {
+                if matches!(op, BinaryOp::Add | BinaryOp::Mul)
+                    && (left.ty != Type::Int || right.ty != Type::Int || expr.ty != Type::Int)
+                {
+                    fail!("{} has a non-integer operand or result of {op:?}", expr.at);
+                }
                 self.expr(left)?;
                 self.expr(right)
             }

@@ -90,7 +90,6 @@ check/errors.yaml	emptyMap without a type
 check/errors.yaml	equality of a value that can be missing
 check/errors.yaml	equality of an int and a float
 check/errors.yaml	equality of an int and a string
-check/errors.yaml	explicit type argument missing
 check/errors.yaml	explicit type argument missing in a pipeline
 check/errors.yaml	forward of a field with another type
 check/errors.yaml	forward of a missing field to a required one
@@ -142,7 +141,6 @@ check/errors.yaml	result without an operation
 check/errors.yaml	sortBy an unknown field
 check/errors.yaml	sortBy of a list of numbers
 check/errors.yaml	too many arguments
-check/errors.yaml	too many type arguments
 check/errors.yaml	two errors in one call
 check/errors.yaml	two iteration variables with one name
 check/errors.yaml	type argument for a function without one
@@ -155,7 +153,6 @@ check/errors.yaml	type with a built-in name
 check/errors.yaml	unknown and missing field at one position
 check/errors.yaml	unknown argument name
 check/errors.yaml	unknown field in a construction
-check/errors.yaml	unknown function
 check/errors.yaml	value of a typed map
 check/keys.yaml	insertion in a key of a record
 check/keys.yaml	key in quotes and dotted key with the same name in a record

@@ -194,6 +194,7 @@ dependencies = [
  "rcl-conformance",
  "rcl-contract",
  "rcl-diag",
+ "rcl-fold",
  "rcl-plan",
  "rcl-spec",
  "rcl-syntax",
@@ -242,6 +243,11 @@ dependencies = [
 [[package]]
 name = "rcl-fold"
 version = "0.0.0"
+dependencies = [
+ "rcl-diag",
+ "rcl-plan",
+ "rcl-value",
+]
 
 [[package]]
 name = "rcl-lint"
@@ -277,7 +283,7 @@ version = "0.0.0"
 [[package]]
 name = "rcl-spec"
 version = "0.0.0"
-source = "git+https://github.com/rnclang/runtime?rev=d40afdabadda7c3e60829f6f88b7d99524499a87#d40afdabadda7c3e60829f6f88b7d99524499a87"
+source = "git+https://github.com/rnclang/runtime?rev=36e5c929f2bfdf252db9a049b01651749ca040c1#36e5c929f2bfdf252db9a049b01651749ca040c1"
 dependencies = [
  "sha2",
 ]
@@ -303,6 +309,22 @@ dependencies = [
  "tar",
  "ureq",
 ]
+
+[[package]]
+name = "rcl-value"
+version = "0.0.0"
+source = "git+https://github.com/rnclang/runtime?rev=36e5c929f2bfdf252db9a049b01651749ca040c1#36e5c929f2bfdf252db9a049b01651749ca040c1"
+dependencies = [
+ "regex-lite",
+ "saphyr-parser",
+ "sha2",
+]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "ring"

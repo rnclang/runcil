@@ -58,6 +58,22 @@ You can also pass `--hosts web01 --hosts web02` in place of the positional
 arguments. Each key can appear once. Options replace whole collections
 from `--args-file`. Use the file for nested collections.
 
+## Convert an argument
+
+Save the following as `count.rcl` and run `runcil run count.rcl --text 3`.
+It prints `6`.
+
+```rcl
+param text: string
+output: parse[int](text) * 2
+```
+
+`parse` takes one string. You can also write `parse[int](text: text)`.
+The checker currently accepts `int`, `string`, `bool` and `duration` as
+the target type. A failed conversion reports `RCL4006`. Integer overflow
+reports `RCL4001`. The checker evaluates constant expressions, so
+`runcil check` reports both errors when all inputs are constant.
+
 ## Format a template and its tests
 
 Save the following as `greeting.rcl`. Use `runcil fmt greeting.rcl` to

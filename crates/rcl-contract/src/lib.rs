@@ -11,7 +11,10 @@
 //! grammar of the language, such as `list[string]` or `Error?`; the checker
 //! reads them.
 
+mod function;
 pub mod yaml;
+
+pub use function::{Function, FunctionArg, Signature, TypeParameter};
 
 use std::fmt;
 
@@ -48,9 +51,8 @@ pub struct Contract {
     /// Every operation: those of the interfaces, then those under
     /// `commands`, each in the order of the file.
     pub operations: Vec<Operation>,
-    /// The names of the functions under `functions`, in the order of the
-    /// file. Slice 1 has no call, so their signatures are not read yet.
-    pub functions: Vec<String>,
+    /// Function declarations in the order of the contract.
+    pub functions: Vec<Function>,
 }
 
 /// A record type of a contract.
@@ -339,10 +341,15 @@ impl Contract {
         for (op, decl) in map(node, "commands")? {
             contract.operations.push(operation(&name, None, op, decl)?);
         }
-        for (function, _) in map(node, "functions")? {
-            contract.functions.push(function.clone());
+        for (name, decl) in map(node, "functions")? {
+            contract.functions.push(Function::read(name, decl)?);
         }
         Ok(contract)
+    }
+
+    /// A function by its qualified name.
+    pub fn function(&self, name: &str) -> Option<&Function> {
+        self.functions.iter().find(|f| f.name == name)
     }
 
     /// The operation with the name `name`.
