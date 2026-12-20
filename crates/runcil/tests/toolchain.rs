@@ -92,11 +92,14 @@ fn host() -> (&'static str, &'static str, &'static str) {
 
 #[test]
 fn list_finds_a_pack_and_a_kit_in_two_directories_and_warns() {
-    // The directory has a space, which the place keeps.
-    let temp = Temp::new("list dir");
+    // Cover a plain path and a path with a space in the place column.
+    let temp = Temp::new("list");
+    let spaced = Temp::new("list dir");
     let (target, rust, kit_host) = host();
-    let pack = temp.0.join("packs/pack-of-host");
-    let kit = temp.0.join("kits/kit-of-host");
+    let packs = spaced.0.join("packs");
+    let kits = temp.0.join("kits");
+    let pack = packs.join("pack-of-host");
+    let kit = kits.join("kit-of-host");
     fs::create_dir_all(&pack).expect("mkdir");
     fs::create_dir_all(&kit).expect("mkdir");
     fs::write(
@@ -109,11 +112,7 @@ fn list_finds_a_pack_and_a_kit_in_two_directories_and_warns() {
         format!(r#"{{"host": "{kit_host}", "llvm": "23.1.5", "programs": {{}}, "files": {{}}}}"#),
     )
     .expect("write");
-    let dirs = format!(
-        "{}:{}",
-        temp.0.join("packs").display(),
-        temp.0.join("kits").display()
-    );
+    let dirs = format!("{}:{}", packs.display(), kits.display());
     let vars = [("RUNCIL_TOOLCHAIN", dirs.as_str())];
 
     let out = runcil(&["toolchain", "list"], &temp.0.join("cache"), &vars);
