@@ -71,37 +71,40 @@ impl Runner {
             .output()
             .expect("runcil run");
         fs::remove_dir_all(path).unwrap();
-        let status = output.status.code().expect("runcil exited normally");
+        compare(&case.result, &output)
+    }
+}
+
+fn compare(want: &ToolResult, output: &std::process::Output) -> Option<String> {
+    let status = output.status.code();
+    let got = || {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            matches!(status, 0 | 2 | 3),
-            "{}: runcil failed with {status}: {stderr}",
-            case.name
+        let exit = status.map_or_else(
+            || output.status.to_string(),
+            |code| format!("status {code}"),
         );
-        let got = || {
-            format!(
-                "status {status} ({:?})",
-                stderr
-                    .lines()
-                    .find(|line| !line.contains("RUNCIL_TOOLCHAIN"))
-                    .unwrap_or_default()
-            )
-        };
-        match &case.result {
-            ToolResult::Status(want) => {
-                (*want != status).then(|| format!("expected status {want}, got {}", got()))
+        format!(
+            "{exit} ({:?})",
+            stderr
+                .lines()
+                .find(|line| !line.contains("RUNCIL_TOOLCHAIN"))
+                .unwrap_or_default()
+        )
+    };
+    match want {
+        ToolResult::Status(want) => {
+            (Some(*want) != status).then(|| format!("expected status {want}, got {}", got()))
+        }
+        ToolResult::Arguments(node) => {
+            let want = expected(node);
+            if status != Some(0) {
+                return Some(format!("expected {want}, got {}", got()));
             }
-            ToolResult::Arguments(node) => {
-                let want = expected(node);
-                if status != 0 {
-                    return Some(format!("expected {want}, got {}", got()));
-                }
-                let actual = serde_json::from_slice::<Value>(&output.stdout);
-                match actual {
-                    Ok(value) if value == want => None,
-                    Ok(value) => Some(format!("expected {want}, got {value}")),
-                    Err(e) => Some(format!("expected {want}, got invalid JSON ({e})")),
-                }
+            let actual = serde_json::from_slice::<Value>(&output.stdout);
+            match actual {
+                Ok(value) if value == want => None,
+                Ok(value) => Some(format!("expected {want}, got {value}")),
+                Err(e) => Some(format!("expected {want}, got invalid JSON ({e})")),
             }
         }
     }
@@ -177,4 +180,28 @@ fn the_case_notation_preserves_scalar_types() {
         expected(&node),
         serde_json::json!({"a":["false",false,"42",42,null,"null"],"b":{"name":"x"}})
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unexpected_exit_or_signal_is_a_case_mismatch() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+    for (raw, reason) in [(1 << 8, "status 1"), (15, "signal")] {
+        let output = Output {
+            status: ExitStatus::from_raw(raw),
+            stderr: b"scenario failed\n".to_vec(),
+            stdout: vec![],
+        };
+        for result in [
+            ToolResult::Status(0),
+            ToolResult::Arguments(Node::Map(vec![])),
+        ] {
+            let mismatch = compare(&result, &output).expect("a failed case");
+            assert!(
+                mismatch.contains(reason) && mismatch.contains("scenario failed"),
+                "{mismatch}"
+            );
+        }
+    }
 }

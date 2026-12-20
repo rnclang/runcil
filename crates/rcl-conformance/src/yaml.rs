@@ -73,7 +73,7 @@ pub fn parse(text: &str) -> Result<Node, String> {
         return Err("expected one YAML document".to_owned());
     }
     let (event, span) = reader.next()?;
-    let doc = reader.node(event, span, 0)?;
+    let (doc, _) = reader.node(event, span, 0)?;
     reader.expect(Event::DocumentEnd)?;
     reader.expect(Event::StreamEnd)?;
     Ok(doc)
@@ -87,9 +87,18 @@ fn at(span: &Span, msg: &str) -> String {
     )
 }
 
+const MAX_DEPTH: usize = 128;
+
+struct Anchor {
+    node: Node,
+    size: usize,
+    // Edges from this node to its deepest descendant, including aliases.
+    height: usize,
+}
+
 struct Reader<'a> {
     parser: Parser<'a, saphyr_parser::StrInput<'a>>,
-    anchors: BTreeMap<usize, (Node, usize)>,
+    anchors: BTreeMap<usize, Anchor>,
     // Charge aliases before cloning so a small file cannot expand without bound.
     budget: usize,
 }
@@ -119,10 +128,16 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    fn node(&mut self, event: Event<'a>, span: Span, depth: usize) -> Result<Node, String> {
-        if depth > 128 {
+    fn node(
+        &mut self,
+        event: Event<'a>,
+        span: Span,
+        depth: usize,
+    ) -> Result<(Node, usize), String> {
+        if depth > MAX_DEPTH {
             return Err(at(&span, "the case data is nested too deeply"));
         }
+        let mut height = 0;
         let before = self.budget;
         self.charge(size_of::<Node>())?;
         let (anchor, node) = match event {
@@ -142,7 +157,9 @@ impl<'a> Reader<'a> {
                     if event == Event::SequenceEnd {
                         break;
                     }
-                    items.push(self.node(event, span, depth + 1)?);
+                    let (item, child) = self.node(event, span, depth + 1)?;
+                    height = height.max(1 + child);
+                    items.push(item);
                 }
                 (anchor, Node::Seq(items))
             }
@@ -161,25 +178,38 @@ impl<'a> Reader<'a> {
                     }
                     self.charge(key.len())?;
                     let (event, span) = self.next()?;
-                    entries.push((key, self.node(event, span, depth + 1)?));
+                    let (value, child) = self.node(event, span, depth + 1)?;
+                    height = height.max(1 + child);
+                    entries.push((key, value));
                 }
                 (anchor, Node::Map(entries))
             }
             Event::Alias(id) => {
-                let (_, size) = self
+                let anchor = self
                     .anchors
                     .get(&id)
                     .ok_or_else(|| at(&span, "unknown or recursive alias"))?;
-                self.charge(*size)?;
-                return Ok(self.anchors[&id].0.clone());
+                if depth + anchor.height > MAX_DEPTH {
+                    return Err(at(&span, "the case data is nested too deeply"));
+                }
+                let height = anchor.height;
+                self.charge(anchor.size)?;
+                return Ok((self.anchors[&id].node.clone(), height));
             }
             _ => return Err(at(&span, "expected an untagged value")),
         };
         if anchor != 0 {
             let size = before - self.budget;
             self.charge(size)?;
-            self.anchors.insert(anchor, (node.clone(), size));
+            self.anchors.insert(
+                anchor,
+                Anchor {
+                    node: node.clone(),
+                    size,
+                    height,
+                },
+            );
         }
-        Ok(node)
+        Ok((node, height))
     }
 }

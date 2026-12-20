@@ -125,3 +125,18 @@ fn contracts_can_reuse_a_list_and_project_errors_keep_their_file() {
     assert_eq!(cases[1].error.as_ref().unwrap().file, "a.rclt");
     assert!(yaml::parse("a: &recursive [*recursive]").is_err());
 }
+
+#[test]
+fn an_expanded_alias_has_the_same_depth_limit_as_inline_data() {
+    let nested = |n: usize| format!("{}x{}", "[".repeat(n), "]".repeat(n));
+    let tree = nested(127);
+    yaml::parse(&format!("a: &a {tree}\nb: *a\n")).unwrap();
+    yaml::parse(&format!("a: &a {}\nb: &b [*a]\nc: *b\n", nested(126))).unwrap();
+    for doc in [
+        format!("a: &a {tree}\nb: [*a]\n"),
+        format!("a: &a {}\nb: &b [*a]\nc: {{d: *b}}\n", nested(126)),
+        format!("b: [{tree}]\n"),
+    ] {
+        assert!(yaml::parse(&doc).unwrap_err().contains("nested too deeply"));
+    }
+}
