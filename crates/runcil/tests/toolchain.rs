@@ -46,6 +46,21 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// The columns of a line of `toolchain list`: the kind, the target or
+/// host and the source, which hold no space, then the place, which can.
+fn columns(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    for _ in 0..3 {
+        rest = rest.trim_start();
+        let end = rest.find(' ').unwrap_or(rest.len());
+        out.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    out.push(rest.trim_start());
+    out
+}
+
 /// The lock that the binary was built with.
 fn lock() -> rcl_toolchain::Lock {
     rcl_toolchain::Lock::parse(rcl_toolchain::LOCK).expect("the lock of this runcil")
@@ -77,7 +92,8 @@ fn host() -> (&'static str, &'static str, &'static str) {
 
 #[test]
 fn list_finds_a_pack_and_a_kit_in_two_directories_and_warns() {
-    let temp = Temp::new("list");
+    // The directory has a space, which the place keeps.
+    let temp = Temp::new("list dir");
     let (target, rust, kit_host) = host();
     let pack = temp.0.join("packs/pack-of-host");
     let kit = temp.0.join("kits/kit-of-host");
@@ -103,10 +119,7 @@ fn list_finds_a_pack_and_a_kit_in_two_directories_and_warns() {
     let out = runcil(&["toolchain", "list"], &temp.0.join("cache"), &vars);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
-    let lines: Vec<Vec<&str>> = stdout
-        .lines()
-        .map(|l| l.split_whitespace().collect())
-        .collect();
+    let lines: Vec<Vec<&str>> = stdout.lines().map(columns).collect();
     let pack_dir = pack.display().to_string();
     let kit_dir = kit.display().to_string();
     assert_eq!(
@@ -120,7 +133,7 @@ fn list_finds_a_pack_and_a_kit_in_two_directories_and_warns() {
     let lock = lock();
     let missing: Vec<(&str, &str, String)> = lines[2..]
         .iter()
-        .map(|l| (l[0], l[2], l[3..].join(" ")))
+        .map(|l| (l[0], l[2], l[3].to_owned()))
         .collect();
     let expected: Vec<(&str, &str, String)> = lock
         .archives

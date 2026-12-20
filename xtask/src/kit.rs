@@ -48,8 +48,22 @@ pub fn kit(host: &str) -> Result<()> {
 
     let channel = downloads.join(format!("channel-rust-{rust}.toml"));
     if !channel.is_file() {
+        // The manifest gets its name only when it is complete, so a failed
+        // download is not taken for the manifest by the next run.
         let url = format!("{DIST}/channel-rust-{rust}.toml");
-        rcl_toolchain::download(&url, &channel).map_err(|e| e.0)?;
+        let part = downloads.join(format!(
+            "channel-rust-{rust}.toml.{}.part",
+            std::process::id()
+        ));
+        let result = rcl_toolchain::download(&url, &part)
+            .map_err(|e| e.0)
+            .and_then(|_| {
+                fs::rename(&part, &channel).map_err(|e| format!("{}: {e}", channel.display()))
+            });
+        if result.is_err() {
+            let _ = fs::remove_file(&part);
+        }
+        result?;
     }
     let channel =
         fs::read_to_string(&channel).map_err(|e| format!("{}: {e}", channel.display()))?;
@@ -128,10 +142,17 @@ pub fn kit(host: &str) -> Result<()> {
             "licenses/rust/licenses".to_owned(),
         ),
     ] {
-        let mut names: Vec<String> = fs::read_dir(&dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .collect();
+        // A file that cannot be listed could be a license, so it is an
+        // error.
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|n| format!("{}: the name {n:?} is not UTF-8", dir.display()))?;
+            names.push(name);
+        }
         names.sort();
         for name in names {
             // The library itself, such as libLLVM.dylib or

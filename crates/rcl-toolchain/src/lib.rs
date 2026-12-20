@@ -471,11 +471,14 @@ impl Toolchain {
     pub fn development(&self) -> Result<Vec<Part>, Error> {
         let mut parts = Vec::new();
         for dir in &self.development {
+            let fail =
+                |e: std::io::Error| Error(format!("{TOOLCHAIN_VAR}: {}: {e}", dir.display()));
             let mut children: Vec<PathBuf> = fs::read_dir(dir)
-                .map_err(|e| Error(format!("{TOOLCHAIN_VAR}: {}: {e}", dir.display())))?
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.is_dir())
-                .collect();
+                .map_err(fail)?
+                .map(|e| e.map(|e| e.path()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(fail)?;
+            children.retain(|p| p.is_dir());
             children.sort();
             for child in children {
                 for kind in [Kind::Pack, Kind::Kit] {
@@ -653,17 +656,18 @@ impl Toolchain {
             let Some(root) = root else { continue };
             let mut dirs: Vec<PathBuf> = match fs::read_dir(root) {
                 Ok(read) => read
-                    .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| {
-                        p.is_dir()
-                            && p.file_name()
-                                .and_then(|n| n.to_str())
-                                .is_some_and(lock::is_digest)
-                    })
-                    .collect(),
+                    .map(|e| e.map(|e| e.path()))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| Error::io(root, &e))?,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(Error::io(root, &e)),
             };
+            dirs.retain(|p| {
+                p.is_dir()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(lock::is_digest)
+            });
             dirs.sort();
             for dir in dirs {
                 let digest = dir
@@ -687,9 +691,15 @@ impl Toolchain {
     /// `cargo xtask lock --from <directory>` writes.
     pub fn lock_from_dir(dir: &Path) -> Result<Lock, Error> {
         let dir = fs::canonicalize(dir).map_err(|e| Error::io(dir, &e))?;
+        // A name that is not UTF-8 is no archive name, but an entry that
+        // cannot be read could be one.
         let mut names: Vec<String> = fs::read_dir(&dir)
             .map_err(|e| Error::io(&dir, &e))?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .map(|e| e.map(|e| e.file_name().into_string().ok()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| Error::io(&dir, &e))?
+            .into_iter()
+            .flatten()
             .collect();
         names.sort();
         let address = format!("file:{}", dir.display());
