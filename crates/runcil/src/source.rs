@@ -162,7 +162,7 @@ fn fmt_stdin() -> Result<u8, Failure> {
 /// The files that the paths of a command name: each file, and every `.rcl`
 /// file below each directory, in the order of their paths. A path that does
 /// not exist is an error of the command line.
-fn files(paths: &[&str], command: &str) -> Result<Vec<PathBuf>, Failure> {
+pub fn files(paths: &[&str], command: &str) -> Result<Vec<PathBuf>, Failure> {
     if paths.is_empty() {
         return Err(Failure::Usage(format!("{command} needs a path")));
     }
@@ -234,6 +234,7 @@ pub fn checked_plan(
     checked(path, options, &rcl_contract::spec(), &profile_of(os)?)
 }
 
+/// Check an entry and print its diagnostics, preserving the path as given.
 pub fn checked(
     path: &Path,
     options: &rcl_project::Options,
@@ -278,7 +279,7 @@ pub fn checked(
 }
 
 /// The profile of this machine.
-fn profile() -> Result<rcl_contract::Profile, Failure> {
+pub fn profile() -> Result<rcl_contract::Profile, Failure> {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
         os => os,

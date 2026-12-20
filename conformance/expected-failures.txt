@@ -337,12 +337,3 @@ syntax/short-forms.yaml	key and dotted key with the same first part
 syntax/short-forms.yaml	key in quotes and dotted key with the same text
 syntax/short-forms.yaml	line indented after a case on one line
 syntax/short-forms.yaml	values on the line of a case
-test/templates.yaml	a missing path prevents the tests from running
-test/templates.yaml	a project with no tests needs no scenario arguments
-test/templates.yaml	a test of a file that is only imported does not run
-test/templates.yaml	an evaluation error and a mismatch both reach the report
-test/templates.yaml	check all files before running any test
-test/templates.yaml	even an unselected test of an import is checked
-test/templates.yaml	no paths selects subdirectories
-test/templates.yaml	overlapping paths select each test once
-test/templates.yaml	the tests do not bind scenario arguments or run steps

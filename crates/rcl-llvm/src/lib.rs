@@ -9,6 +9,8 @@
 //! its `abi.ll`. It holds constants for text and positions, one function
 //! for each expression, a table for each step and each sequence, the
 //! command-line table, and `main`, which calls `rcl_run`.
+//! [`generate_tests`] writes a separate program with the selected template
+//! tests and their dependencies. Its entry point calls `rcl_run_tests`.
 //! It keeps the positions of map keys for diagnostics, joins the parts of
 //! a command that spreads lists, and uses the result layout of the pack
 //! for field reads, including fields reached through a step's output.
@@ -28,7 +30,7 @@ mod module;
 mod pack;
 
 pub use build::{BITCODE, IR, LinkMode, PROGRAM, Stop, Tools, build, link_args};
-pub use module::generate;
+pub use module::{TestFile, generate, generate_tests};
 pub use pack::{Abi, Function, Link, Operation, Pack, Table, TableField};
 
 /// The commit of the specification that `spec.lock` of runcil pins.

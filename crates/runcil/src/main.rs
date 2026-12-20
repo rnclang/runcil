@@ -1,4 +1,4 @@
-//! The command `runcil`: checks, formats, lints, runs and builds Runcil
+//! The command `runcil`: checks, formats, tests, runs and builds Runcil
 //! scenarios.
 //!
 //! The commands and the exit statuses follow `spec/tool.md` of
@@ -9,6 +9,7 @@ mod build;
 mod cache;
 mod run;
 mod source;
+mod test;
 mod toolchain;
 
 use std::process::ExitCode;
@@ -22,6 +23,9 @@ Commands:
   fmt --check path...   Print the files that are not in their canonical text
   fmt --diff path...    Print how each file differs from its canonical text
   fmt -                 Format standard input to standard output
+  test [options] [path...]
+                        Run template tests in the given files or directories
+                        (default .)
   run [options] scenario.rcl [arguments]
                         Build a scenario for this machine into the build
                         cache and run it
@@ -50,7 +54,7 @@ Variables: RUNCIL_CACHE names the cache directory. RUNCIL_CACHE_SIZE limits
 the build cache, 1GiB by default. RUNCIL_TOOLCHAIN names directories with
 unpacked packs and kits, separated by ':', which are used first and are not
 verified. RUNCIL_OFFLINE=1 forbids downloads. RUNCIL_LINK sets the link mode
-of run and build.
+of run, test and build.
 ";
 
 /// The exit statuses of `spec/tool.md`, section "Exit status".
@@ -66,7 +70,7 @@ pub mod status {
 }
 
 /// The help of each command.
-const HELP: [(&str, &str); 7] = [
+const HELP: [(&str, &str); 8] = [
     (
         "check",
         "usage: runcil check [options] path...
@@ -93,6 +97,27 @@ change, and ends with 1 if there is one. --diff changes nothing and prints
 the differences. - reads one source from standard input and writes its
 canonical text to standard output. A file with a syntax error is not
 changed, and the status is 3.
+",
+    ),
+    (
+        "test",
+        "usage: runcil test [options] [path...]
+
+Check the selected files and their imports, then run each selected template
+test once. A directory selects all .rcl files below it. The default is the
+current directory. Tests of imports only run if selected. No scenario
+arguments or steps are needed. Failures go to standard error.
+
+Exit with 0 if all tests passed or none were found, 1 for a failure, 2 for
+invalid arguments or an unreadable file, and 3 for a source error.
+
+  --link mode              objects (default) or merged. RUNCIL_LINK sets
+                           another default
+  --no-cache               Build the test program in a new work directory
+  --offline                Never fetch a kit or a pack
+  --project-root dir       Limit file references to this directory
+  --max-file-size size     Limit each file (default 256MiB)
+  --max-project-size size  Limit the project (default 1GiB)
 ",
     ),
     (
@@ -169,7 +194,7 @@ cache is build/ in it, and the packs and kits are in toolchain/.
 trim removes work directories older than a day, entries not used for 30
 days, and then the least recently used entries until the rest fit into
 RUNCIL_CACHE_SIZE, 1GiB by default. It never removes an entry that was used
-in the last hour. run and build trim at most once a day by themselves.
+in the last hour. run, test and build trim at most once a day by themselves.
 
 clean removes every entry of the build cache.
 ",
@@ -206,6 +231,7 @@ fn main() -> ExitCode {
             Some(_) => match *command {
                 "check" => source::check(rest),
                 "fmt" => source::fmt(rest),
+                "test" => test::test(rest),
                 "run" => run::run(rest),
                 "build" => build::build(rest),
                 "cache" => cache::cache(rest),

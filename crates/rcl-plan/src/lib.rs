@@ -713,6 +713,35 @@ impl Plan {
     pub fn validate(&self) -> Result<(), Error> {
         Validator::new(self)?.plan()
     }
+
+    /// Check the expressions of the selected tests in an empty frame.
+    /// They may render templates of the project but read no scenario slot.
+    ///
+    /// # Errors
+    ///
+    /// Report invalid calls, mismatched expectations, missing positions
+    /// and duplicate test names before generating a test program.
+    pub fn validate_tests(&self, tests: &[TemplateTest]) -> Result<(), Error> {
+        let mut validator = Validator::new(self)?;
+        validator.variables = &[];
+        let mut names = BTreeSet::new();
+        for test in tests {
+            validator.pos(&test.at)?;
+            if test.at.file != self.scenario.file
+                || !names.insert(&test.name)
+                || !matches!(test.actual.kind, ExprKind::Render { .. })
+                || test.actual.ty != test.expect.ty
+            {
+                return Err(Error(format!(
+                    "{} is not a valid test of the entry file",
+                    test.at
+                )));
+            }
+            validator.expr(&test.actual)?;
+            validator.expr(&test.expect)?;
+        }
+        Ok(())
+    }
 }
 
 struct Validator<'a> {

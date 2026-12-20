@@ -108,6 +108,66 @@ done
 compare count-merged-ok count-objects-ok
 compare count-merged-bad count-objects-bad
 
+# A failing default, a mismatch and errors in the input and expectation all
+# reach one report. Neither scenario requires arguments for this command.
+mkdir suite
+cat >suite/other.rcl <<'EOF'
+param required: int
+
+template count:
+    param num: string
+    text: "$(parse[int](num))"
+
+test "bad input":
+    template: count
+    input:
+        num: render(count, num: "bad")
+    expect: "1"
+
+test "mismatch":
+    template: count
+    input:
+        num: "2"
+    expect: "1"
+
+test "bad expectation":
+    template: count
+    input:
+        num: "1"
+    expect: render(count, num: "bad")
+
+test "equal":
+    template: count
+    input:
+        num: "3"
+    expect: "3"
+
+exec ["unreachable"]
+EOF
+capture suite-first "$runcil" test count.rcl suite suite/other.rcl
+test "$(cat suite-first.status)" = 1
+test ! -s suite-first.out
+grep -Fx 'count.rcl:15:1: test "separate" failed' suite-first.log
+grep -Fq 'count.rcl:8:24: RCL4006' suite-first.log
+grep -Fx 'suite/other.rcl:7:1: test "bad input" failed' suite-first.log
+grep -Fx 'suite/other.rcl:13:1: test "mismatch" failed' suite-first.log
+grep -Fx 'suite/other.rcl:19:1: test "bad expectation" failed' suite-first.log
+test "$(grep -c 'test .* failed' suite-first.log)" = 4
+test "$(grep -c 'RCL4006' suite-first.log)" = 3
+
+# Neither the steps nor the output of a scenario belong in the test program.
+trap 'chmod a+x "${tools[@]}"' EXIT
+chmod a-x "${tools[@]}"
+capture suite-second "$runcil" test --link objects count.rcl suite
+printf 'message "extra step"\n' >>suite/other.rcl
+capture suite-steps "$runcil" test --link objects count.rcl suite
+chmod a+x "${tools[@]}"
+trap - EXIT
+compare suite-first suite-second
+compare suite-first suite-steps
+capture suite-merged "$runcil" test --link=merged --no-cache count.rcl suite
+compare suite-first suite-merged
+
 # Resolve each path from its declaring module, keep test inputs out of
 # the executable, and invalidate a cached run after a dependency changes.
 mkdir -p cards

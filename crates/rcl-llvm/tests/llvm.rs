@@ -574,3 +574,81 @@ output: render(a) + render(a)
     }
     assemble(&llvm_as(), "templates", &ir).unwrap();
 }
+
+#[test]
+fn the_suite_keeps_each_projects_templates_and_excludes_the_scenario() {
+    use rcl_llvm::{TestFile, generate_tests};
+
+    let pack = pack();
+    let check = |label: &str| {
+        let source = format!(
+            r#"param required: string
+
+template label:
+    text: "{label}"
+
+test "check label":
+    template: label
+    expect: "{label}"
+
+message "scenario message"
+output: "scenario output"
+"#
+        );
+        let parsed = rcl_syntax::parse("config.rcl", source.as_bytes());
+        let contracts = rcl_contract::spec();
+        rcl_check::check_with_tests(&parsed, &contracts, &Profile::all(&contracts))
+            .expect("a template test")
+    };
+    let web = check("front end");
+    let db = check("data store");
+    let files = [
+        TestFile {
+            plan: &web.plan,
+            tests: &web.tests,
+            prefix: "web",
+        },
+        TestFile {
+            plan: &db.plan,
+            tests: &db.tests,
+            prefix: "db",
+        },
+    ];
+    let ir = generate_tests(&files, &pack).expect("one suite");
+    assert_eq!(ir, generate_tests(&files, &pack).expect("same suite"));
+    assert_eq!(ir.matches("call i32 @rcl_run_tests(").count(), 1);
+    assert_eq!(ir.matches("@rcl_render(ptr %ctx, i32 -1,").count(), 2);
+    for text in [
+        "web/config.rcl",
+        "db/config.rcl",
+        "front end",
+        "data store",
+        "@template.0 =",
+        "@template.1 =",
+    ] {
+        assert!(ir.contains(text), "{text}");
+    }
+    for text in [
+        "call i32 @rcl_run(",
+        "scenario message",
+        "scenario output",
+        "required",
+    ] {
+        assert!(!ir.contains(text), "{text}");
+    }
+    assemble(&llvm_as(), "suite", &ir).expect("the suite assembles");
+    let mut broken = check("another");
+    broken.tests[0].at.file = "wrong.rcl".into();
+    assert!(
+        generate_tests(
+            &[TestFile {
+                plan: &broken.plan,
+                tests: &broken.tests,
+                prefix: "",
+            }],
+            &pack
+        )
+        .is_err()
+    );
+    assert!(generate_tests(&[], &pack).is_err());
+}
