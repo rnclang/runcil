@@ -54,6 +54,17 @@ output: render(a, "Ada") + render(b, "Bob")
 }
 
 #[test]
+fn a_source_template_must_return_string() {
+    let source = "template a returns int:\n    source: \"./body.rclt\"\n";
+    let errors = check(source, &[("body.rclt", "1")]).unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2301");
+    assert_eq!(
+        (errors[0].position.line, errors[0].position.column),
+        (1, 20)
+    );
+}
+
+#[test]
 fn file_diagnostics_have_file_positions() {
     let source = "template a:\n    source: \"./body.rclt\"\n";
     for (body, code, line, col) in [

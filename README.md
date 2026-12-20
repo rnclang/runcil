@@ -193,10 +193,13 @@ test "Notice":
     input:
         name: "Ada"
     expect: "Hello Ada!\n"
+
+output: render(notice, "Ada")
 ```
 
 Save `Hello $name!` followed by a line break in `notice.rclt`.
-Then run `runcil test` or `runcil run`. The external file is checked
+Save the scenario as `main.rcl`, then run `runcil test main.rcl`
+or `runcil run main.rcl`. The external file is checked
 with the scenario, and errors cite the file and line. Built programs
 carry its rendered code, so the file is no longer needed to run them.
 

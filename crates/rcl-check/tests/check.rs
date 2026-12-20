@@ -18,6 +18,13 @@ fn check_all(source: &str) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
 }
 
 #[test]
+fn a_source_template_needs_the_project_loader() {
+    let errors = check_all("template a:\n    source: \"./body.rclt\"\n").unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2104");
+    assert_eq!((errors[0].position.line, errors[0].position.column), (2, 5));
+}
+
+#[test]
 fn command_and_script_blocks_do_not_take_fragments() {
     for (operation, key) in [("exec", "cmd"), ("sh", "script")] {
         let source = format!("{operation}:\n    {key}: f|\n        $[parts]\n");

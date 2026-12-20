@@ -190,7 +190,7 @@ impl<'a> Checker<'a> {
             .as_ref()
             .and_then(|ty| self.type_name(ty))
             .unwrap_or(Type::String);
-        if t.body.key.name == "text"
+        if matches!(t.body.key.name.as_str(), "text" | "source")
             && result != Type::String
             && let Some(ty) = &t.result
         {
@@ -289,7 +289,14 @@ impl<'a> Checker<'a> {
             bindings.extend(values.entries);
         }
         if t.body.key.name == "source" {
-            let external = external?;
+            let Some(external) = external else {
+                self.error(
+                    Code::NotSupported,
+                    t.body.key.span,
+                    "checking an external template needs a project loader",
+                );
+                return None;
+            };
             let body = external.body.as_ref()?;
             self.source = &external.source;
             self.file = external.source.name().into();
