@@ -288,12 +288,12 @@ fn build_writes_the_same_bitcode_in_every_directory() {
         llvm_as: llvm_as(),
         lld: PathBuf::from("rust-lld that a build to bitcode does not run"),
     };
-    let plan = plan("message \"Hello, world\"\n");
+    let ir = generate(&plan("message \"Hello, world\"\n"), &pack()).expect("the module");
     let mut outputs = Vec::new();
     for name in ["first", "second"] {
         let work = Work::new(name);
         let built = build(
-            &plan,
+            &ir,
             &pack(),
             &tools,
             LinkMode::Merged,
@@ -369,8 +369,9 @@ fn a_tool_that_fails_gives_its_message() {
         llvm_as: work.0.join("missing-llvm-as"),
         lld: work.0.join("missing-lld"),
     };
+    let ir = generate(&plan("message \"x\"\n"), &pack()).expect("the module");
     let e = build(
-        &plan("message \"x\"\n"),
+        &ir,
         &pack(),
         &tools,
         LinkMode::Objects,

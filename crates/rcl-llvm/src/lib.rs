@@ -1,5 +1,7 @@
-//! Writes LLVM IR for a plan and runs the kit. One function goes from a plan
-//! and a target to a program.
+//! Writes LLVM IR for a plan and runs the kit. [`generate`] writes the
+//! module of a plan for a target, and [`build`] goes from the module to a
+//! program. The caller keeps the module in between: its digest is part of
+//! the key of the build cache.
 //!
 //! Part 1 writes the text of the module for slice 1
 //! (design/architecture.md, sections 4.2 and 5, of rnclang/rnclang). The

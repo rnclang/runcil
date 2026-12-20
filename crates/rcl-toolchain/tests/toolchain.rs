@@ -352,7 +352,9 @@ fn offline_fetch_names_the_files_to_install() {
     }
     assert!(err.0.contains("runcil toolchain install"), "{err}");
     let err = toolchain.resolve(host()).expect_err("offline");
-    assert!(err.0.contains(&host().kit_archive()), "{err}");
+    for name in [host().kit_archive(), host().pack_archive()] {
+        assert!(err.0.contains(&name), "{err}");
+    }
 
     // Archives installed by hand make the same fetch work offline.
     for name in [host().kit_archive(), host().pack_archive()] {

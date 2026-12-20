@@ -1,11 +1,14 @@
-//! `runcil build` (design/architecture.md, section 4, of rnclang/rnclang).
+//! `runcil build` (design/architecture.md, section 4, of rnclang/rnclang),
+//! and what it shares with `runcil run`: the kit and the pack of a build,
+//! the key of the build cache, and the link mode.
 
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use rcl_llvm::{LinkMode, Stop, Tools};
-use rcl_toolchain::{Target, Toolchain};
+use rcl_cache::{Cache, Inputs, Key};
+use rcl_llvm::{LinkMode, Pack, Stop, Tools};
+use rcl_toolchain::{Parts, Target, Toolchain};
 
 use crate::source::{checked_plan, unreadable};
 use crate::{Failure, status, toolchain};
@@ -13,6 +16,10 @@ use crate::{Failure, status, toolchain};
 /// The variable that sets the link mode of every command that is not given
 /// `--link`.
 const LINK_VAR: &str = "RUNCIL_LINK";
+
+/// The variant of the pack in the key of the build cache. `runcil test`
+/// will build with the variant `test`.
+const VARIANT: &str = "normal";
 
 /// What `build` writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +59,7 @@ struct Options {
     emit: Emit,
     link: LinkMode,
     offline: bool,
+    no_cache: bool,
     path: PathBuf,
 }
 
@@ -74,41 +82,135 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         return Ok(status::OK);
     }
 
-    let cache = rcl_cache::dir().map_err(Failure::Error)?;
-    let toolchain = Toolchain::from_env(&cache, options.offline)?;
+    let dir = rcl_cache::dir().map_err(Failure::Error)?;
+    let toolchain = Toolchain::from_env(&dir, options.offline)?;
     if options.emit == Emit::Ir {
         let part = toolchain.pack(options.target)?;
         toolchain::warn(std::iter::once(&part));
-        let pack = rcl_llvm::Pack::load(&part.dir).map_err(llvm)?;
+        let pack = Pack::load(&part.dir).map_err(llvm)?;
         let ir = rcl_llvm::generate(&plan, &pack).map_err(llvm)?;
         write(&output, ir.as_bytes(), false)?;
         return Ok(status::OK);
     }
-    let parts = toolchain.resolve(options.target)?;
-    toolchain::warn([&parts.kit, &parts.pack].into_iter());
-    let pack = rcl_llvm::Pack::load(&parts.pack.dir).map_err(llvm)?;
-    let program = |name: &str| {
-        parts.kit.program(name).ok_or_else(|| {
+    // Only a program goes into the cache, and the cache is checked before
+    // any of its programs is used.
+    let cache = match options.emit {
+        Emit::Bin if !options.no_cache => Some(open_cache(&dir)?),
+        _ => None,
+    };
+    let set = Toolset::resolve(&toolchain, options.target)?;
+    let ir = rcl_llvm::generate(&plan, &set.pack).map_err(llvm)?;
+    let bytes = if let Some(cache) = cache {
+        let key = set.key(&ir, options.link);
+        let program = cache.program(&key, |work| set.link(&ir, options.link, work))?;
+        std::fs::read(&program.path).map_err(|e| unreadable(&program.path, &e))?
+    } else {
+        let work = Work::new()?;
+        let built = if options.emit == Emit::Bitcode {
+            rcl_llvm::build(
+                &ir,
+                &set.pack,
+                &set.tools,
+                options.link,
+                Stop::Bitcode,
+                &work.0,
+            )
+            .map_err(llvm)?
+        } else {
+            set.link(&ir, options.link, &work.0)?
+        };
+        std::fs::read(&built).map_err(|e| unreadable(&built, &e))?
+    };
+    write(&output, &bytes, options.emit == Emit::Bin)?;
+    Ok(status::OK)
+}
+
+/// Opens the build cache in the cache directory `dir`, with the size limit
+/// of `RUNCIL_CACHE_SIZE`.
+pub fn open_cache(dir: &Path) -> Result<Cache, Failure> {
+    let limit = rcl_cache::size_limit().map_err(|e| Failure::Usage(e.0))?;
+    Ok(Cache::open(dir, limit)?)
+}
+
+impl From<rcl_cache::Error> for Failure {
+    fn from(e: rcl_cache::Error) -> Self {
+        Failure::Error(e.0)
+    }
+}
+
+/// The kit and the pack of a build, with the pack loaded for the generator
+/// and the programs of the kit.
+pub struct Toolset {
+    /// The kit and the pack as the toolchain found them.
+    pub parts: Parts,
+    /// The pack.
+    pub pack: Pack,
+    /// `llvm-as` and `lld` of the kit.
+    pub tools: Tools,
+}
+
+impl Toolset {
+    /// The kit of this machine and the pack of `target`. Prints a warning
+    /// for each that is not verified.
+    pub fn resolve(toolchain: &Toolchain, target: Target) -> Result<Toolset, Failure> {
+        let parts = toolchain.resolve(target)?;
+        toolchain::warn([&parts.kit, &parts.pack].into_iter());
+        let pack = Pack::load(&parts.pack.dir).map_err(llvm)?;
+        let program = |name: &str| {
+            parts.kit.program(name).ok_or_else(|| {
+                Failure::Error(format!(
+                    "the kit {} has no program {name}",
+                    parts.kit.dir.display()
+                ))
+            })
+        };
+        let tools = Tools {
+            llvm_as: program("llvm-as")?,
+            lld: program("lld")?,
+        };
+        Ok(Toolset { parts, pack, tools })
+    }
+
+    /// The key of the program of the module `ir` in the build cache.
+    pub fn key(&self, ir: &str, link: LinkMode) -> Key {
+        Key::new(&Inputs {
+            ir: ir.as_bytes(),
+            pack: &self.parts.pack.digest,
+            kit: &self.parts.kit.digest,
+            link: link.as_str(),
+            variant: VARIANT,
+        })
+    }
+
+    /// Builds the program of the module `ir` in the directory `work`.
+    pub fn link(&self, ir: &str, link: LinkMode, work: &Path) -> Result<PathBuf, Failure> {
+        rcl_llvm::build(ir, &self.pack, &self.tools, link, Stop::Program, work).map_err(|e| {
             Failure::Error(format!(
-                "the kit {} has no program {name}",
-                parts.kit.dir.display()
+                "the build failed. This is a bug of runcil or a broken toolchain, not an \
+                 error of the scenario:\n{e}"
             ))
         })
-    };
-    let tools = Tools {
-        llvm_as: program("llvm-as")?,
-        lld: program("lld")?,
-    };
-    let stop = if options.emit == Emit::Bitcode {
-        Stop::Bitcode
-    } else {
-        Stop::Program
-    };
-    let work = Work::new()?;
-    let built = rcl_llvm::build(&plan, &pack, &tools, options.link, stop, &work.0).map_err(llvm)?;
-    let bytes = std::fs::read(&built).map_err(|e| unreadable(&built, &e))?;
-    write(&output, &bytes, stop == Stop::Program)?;
-    Ok(status::OK)
+    }
+}
+
+/// The link mode: `option`, else the variable `RUNCIL_LINK`, else
+/// `default`.
+pub fn link_mode(option: Option<LinkMode>, default: LinkMode) -> Result<LinkMode, Failure> {
+    if let Some(link) = option {
+        return Ok(link);
+    }
+    match std::env::var(LINK_VAR) {
+        Ok(v) if !v.is_empty() => LinkMode::parse(&v).ok_or_else(|| {
+            Failure::Usage(format!("{LINK_VAR}={v}: the mode is merged or objects"))
+        }),
+        _ => Ok(default),
+    }
+}
+
+/// Reads the value of `--link`.
+pub fn parse_link(value: &str) -> Result<LinkMode, Failure> {
+    LinkMode::parse(value)
+        .ok_or_else(|| Failure::Usage(format!("--link {value}: the mode is merged or objects")))
 }
 
 /// Reads the command line of `build`.
@@ -118,6 +220,7 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
     let mut emit = Emit::Bin;
     let mut link = None;
     let mut offline = false;
+    let mut no_cache = false;
     let mut paths = Vec::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -141,12 +244,7 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
                     ))
                 })?;
             }
-            "--link" => {
-                let v = value()?;
-                link = Some(LinkMode::parse(v).ok_or_else(|| {
-                    Failure::Usage(format!("--link {v}: the mode is merged or objects"))
-                })?);
-            }
+            "--link" => link = Some(parse_link(value()?)?),
             "--lang" => {
                 let v = value()?;
                 if v != "native" {
@@ -157,6 +255,7 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
                 }
             }
             "--offline" if inline.is_none() => offline = true,
+            "--no-cache" if inline.is_none() => no_cache = true,
             a if a.starts_with('-') && a != "-" => {
                 return Err(Failure::Usage(format!("unknown option {arg:?} of build")));
             }
@@ -172,15 +271,7 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
         }
         _ => return Err(Failure::Usage("build takes one scenario".to_owned())),
     };
-    let link = match link {
-        Some(link) => link,
-        None => match std::env::var(LINK_VAR) {
-            Ok(v) if !v.is_empty() => LinkMode::parse(&v).ok_or_else(|| {
-                Failure::Usage(format!("{LINK_VAR}={v}: the mode is merged or objects"))
-            })?,
-            _ => LinkMode::Merged,
-        },
-    };
+    let link = link_mode(link, LinkMode::Merged)?;
     Ok(Options {
         output,
         target: match target {
@@ -190,6 +281,7 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
         emit,
         link,
         offline,
+        no_cache,
         path,
     })
 }
@@ -252,7 +344,7 @@ fn unique_name() -> String {
     format!("{}-{nanos}", std::process::id())
 }
 
-fn llvm(e: rcl_llvm::Error) -> Failure {
+pub fn llvm(e: rcl_llvm::Error) -> Failure {
     Failure::Error(e.0)
 }
 

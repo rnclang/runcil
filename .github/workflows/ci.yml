@@ -319,6 +319,52 @@ jobs:
             fi
           done
 
+      # The acceptance of runcil run with the real kit and pack: the program
+      # gets the arguments and the name `runcil run <path>`, standard output
+      # holds the output of the scenario only, a second run links nothing,
+      # and runcil build --link objects writes the program of the cache. The
+      # kit is wrapped by scripts that count the calls of its programs.
+      - name: runcil run builds into the cache once and starts the program
+        env:
+          RUNCIL_CACHE: ${{ runner.temp }}/run-cache
+        run: |
+          kit="$PWD/target/kits/$HOST"
+          counting="$RUNNER_TEMP/counting/$HOST"
+          mkdir -p "$counting/bin"
+          for tool in llvm-as lld; do
+            real="$kit/$(jq -r --arg tool "$tool" '.programs[$tool]' "$kit/kit.json")"
+            printf '#!/bin/sh\necho %s >> "%s"\nexec "%s" "$@"\n' "$tool" "$RUNNER_TEMP/calls" "$real" > "$counting/bin/$tool"
+            chmod 755 "$counting/bin/$tool"
+          done
+          jq '.programs = {"llvm-as": "bin/llvm-as", "lld": "bin/lld"}' "$kit/kit.json" > "$counting/kit.json"
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$RUNNER_TEMP/counting"
+          runcil="$PWD/target/debug/runcil"
+          mkdir -p target/run
+          cd target/run
+          cat > greet.rcl <<'EOF'
+          param name: string = "web"
+
+          message "Hello, $name"
+
+          output: name + "01"
+          EOF
+          for run in first second; do
+            echo "The $run run"
+            "$runcil" run greet.rcl --name World > run.out 2> run.err
+            cat run.out run.err
+            test "$(cat run.out)" = '"World01"'
+            grep -q '^Hello, World$' run.err
+          done
+          "$runcil" run greet.rcl --help 2> /dev/null | grep -q '^Usage: runcil run greet.rcl '
+          "$runcil" build --link objects -o greet-objects greet.rcl 2> /dev/null
+          test "$(cat "$RUNNER_TEMP/calls")" = "$(printf 'llvm-as\nlld')"
+          cmp greet-objects "$(find "$RUNCIL_CACHE/build" -name program)"
+          "$runcil" build -o greet-merged greet.rcl 2> /dev/null
+          test "$(grep -c lld "$RUNNER_TEMP/calls")" = 2
+          test "$(find "$RUNCIL_CACHE/build" -name program | wc -l)" -eq 2
+          ./greet-merged --name World > merged.out 2> /dev/null
+          cmp run.out merged.out
+
       - name: A release build refuses RUNCIL_TOOLCHAIN
         if: runner.os == 'Linux'
         run: |
