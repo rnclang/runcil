@@ -40,6 +40,22 @@ several changes are in progress. Do not touch changes that are not yours.
   of the specification, without verification. `RUNCIL_OFFLINE=1` turns
   downloads off. The archives are cached in `~/.cache/rnclang/spec/`.
 
+## Packs and kits
+
+- `toolchain.lock` names the archives of the packs and kits that `runcil`
+  accepts, each by its SHA-256, and the build compiles it in. It holds its
+  comment line only until the first releases of the runtime and of the kits.
+  `cargo xtask lock --from <dir>` writes it from archives on the disk.
+- To work on the runtime and on this repository side by side, set
+  `RUNCIL_TOOLCHAIN` to directories with unpacked packs and kits, separated
+  by `:`, such as `target/packs` of the runtime. These parts are used first
+  and are not verified, and `runcil` warns about them. A `runcil` built with
+  `RUNCIL_RELEASE=1` refuses the variable.
+- `cargo xtask kit --host <triple>` builds the kit of a host from the Rust
+  release of `rust-toolchain.toml` into `target/kits/`, so
+  `RUNCIL_TOOLCHAIN=target/kits:<runtime>/target/packs` gives a build both
+  parts. It needs `tar` with xz and `zstd`.
+
 ## Rust code
 
 - The toolchain is pinned once, in `rust-toolchain.toml`, to the release of

@@ -20,6 +20,14 @@ confidence-threshold = 0.93
 # is fine.
 unused-allowed-license = "allow"
 
+# webpki-roots holds the root certificates of Mozilla, for the download of
+# packs and kits over HTTPS. Its license, CDLA-Permissive-2.0, allows
+# redistribution. The exception names this one crate, so that the list above
+# stays as it is.
+[[licenses.exceptions]]
+crate = "webpki-roots"
+allow = ["CDLA-Permissive-2.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

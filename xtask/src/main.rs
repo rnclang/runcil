@@ -2,8 +2,10 @@
 //!
 //! Run them with `cargo xtask <task>`.
 
+mod kit;
+
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 const USAGE: &str = "usage: cargo xtask <task>
 
@@ -15,6 +17,15 @@ Tasks:
                        specification: write spec.lock and fill rnclang/
   spec check           Build the lock again from the archive of the pinned
                        commit and fail if it differs from spec.lock
+  kit --host <triple>  Build the kit of a host in target/kits/: the directory
+                       <host>/ and the archive kit-<host>.tar.zst, from the
+                       Rust release of rust-toolchain.toml. The hosts are
+                       x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu,
+                       aarch64-apple-darwin and x86_64-apple-darwin. It needs
+                       tar with xz and zstd
+  lock --from <dir>    Write toolchain.lock from the archives
+                       pack-*.tar.zst and kit-*.tar.zst of a directory, with
+                       the address file:<dir>
   help                 Print this text
 ";
 
@@ -26,6 +37,11 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("spec") => spec(&args[1..]),
+        Some("lock") => lock(&args[1..]),
+        Some("kit") => match args.get(1..).unwrap_or_default() {
+            [flag, host] if flag == "--host" => kit::kit(host),
+            other => Err(format!("unknown arguments of kit: {other:?}\n\n{USAGE}")),
+        },
         Some(task) => {
             eprintln!("xtask: unknown task {task:?}\n\n{USAGE}");
             return ExitCode::from(2);
@@ -55,6 +71,42 @@ fn spec(args: &[String]) -> Result<()> {
         ["check"] => rcl_spec::check(&root).map_err(|e| e.to_string()),
         _ => Err(format!("unknown arguments of spec: {args:?}\n\n{USAGE}")),
     }
+}
+
+/// Writes `toolchain.lock` (design/architecture.md, section 7.4).
+fn lock(args: &[String]) -> Result<()> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let ["--from", dir] = args.as_slice() else {
+        return Err(format!("unknown arguments of lock: {args:?}\n\n{USAGE}"));
+    };
+    let lock = rcl_toolchain::Toolchain::lock_from_dir(Path::new(dir)).map_err(|e| e.0)?;
+    // The build script refuses a lock that does not read back, so such a
+    // lock never replaces the file.
+    let text = lock.to_string();
+    if rcl_toolchain::Lock::parse(&text).as_ref() != Ok(&lock) {
+        return Err(format!(
+            "the lock of {dir} does not read back the same; toolchain.lock is unchanged:\n{text}"
+        ));
+    }
+    let path = root().join("toolchain.lock");
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    print!("{lock}");
+    Ok(())
+}
+
+/// Runs a command and gives its standard output.
+fn run(cmd: &mut Command) -> Result<String> {
+    let out = cmd
+        .output()
+        .map_err(|e| format!("cannot start {:?}: {e}", cmd.get_program()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{cmd:?} failed with {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The root of the repository.

@@ -93,6 +93,191 @@ jobs:
           cat deny.log
           grep -q 'GPL-3.0-only' deny.log
 
+      - name: Without its exception, webpki-roots fails the check
+        run: |
+          sed '/^\[\[licenses.exceptions\]\]/,/^allow/d' deny.toml > "$RUNNER_TEMP/deny.toml"
+          if cargo deny --config "$RUNNER_TEMP/deny.toml" check licenses 2> deny.log; then
+            cat deny.log
+            echo "cargo deny accepted webpki-roots without its exception"
+            exit 1
+          fi
+          cat deny.log
+          grep -q 'CDLA-Permissive-2.0' deny.log
+
+  kits:
+    name: Kit (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix:
+        host:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+    # A kit is taken from the Rust distribution and runs nothing, so one
+    # runner builds the kit of every host.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - name: Install zstd if the runner lacks it
+        run: command -v zstd || sudo apt-get install -y zstd
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build the kit twice and compare the archives
+        env:
+          HOST: ${{ matrix.host }}
+        run: |
+          cargo xtask kit --host "$HOST" | tee kit.txt
+          mv "target/kits/kit-$HOST.tar.zst" "$RUNNER_TEMP/first.tar.zst"
+          cargo xtask kit --host "$HOST" > /dev/null
+          cmp "$RUNNER_TEMP/first.tar.zst" "target/kits/kit-$HOST.tar.zst"
+          {
+            echo "### Kit for $HOST"
+            echo '```text'
+            sed "s|$PWD/||" kit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  toolchain:
+    name: Link with a kit and packs (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            host: x86_64-unknown-linux-gnu
+            run: linux-amd64
+            targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          - os: macos-latest
+            host: aarch64-apple-darwin
+            run: darwin-arm64
+            targets: aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      # The revision of rnclang/runtime whose packs this job builds: the one
+      # that crates/rcl-llvm/tests/pack comes from.
+      RUNTIME_REVISION: 5d0e3cb3d54ea7e035d2510c720b2065fa4cbe2c
+      HOST: ${{ matrix.host }}
+      TARGETS: ${{ matrix.targets }}
+      RUNCIL_CACHE: ${{ github.workspace }}/target/runcil-cache
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Checkout the runtime
+        uses: actions/checkout@v7
+        with:
+          repository: rnclang/runtime
+          ref: ${{ env.RUNTIME_REVISION }}
+          path: runtime
+
+      - name: Install the pinned toolchains
+        run: |
+          rustup toolchain install
+          cd runtime && rustup toolchain install
+
+      - name: Install zstd and jq if the runner lacks them
+        run: |
+          for tool in zstd jq; do
+            if ! command -v "$tool"; then
+              if command -v brew; then brew install "$tool"; else sudo apt-get install -y "$tool"; fi
+            fi
+          done
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            runtime -> target
+
+      - name: Build the packs
+        working-directory: runtime
+        run: |
+          cargo xtask spec
+          for target in $TARGETS; do
+            cargo xtask pack --target "$target" > /dev/null
+          done
+          ls target/packs
+
+      - name: Build the kit of this runner and runcil
+        run: |
+          cargo xtask kit --host "$HOST"
+          cargo xtask spec
+          cargo build -p runcil
+
+      - name: runcil finds the packs and the kit in two directories
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          target/debug/runcil toolchain list > list.txt 2> warnings.txt
+          cat list.txt warnings.txt
+          packs=$(($(wc -w <<< "$TARGETS")))
+          test "$(grep -c '^pack .*RUNCIL_TOOLCHAIN' list.txt)" = "$packs"
+          grep -Eq "^kit +$HOST +RUNCIL_TOOLCHAIN +$PWD/target/kits/$HOST$" list.txt
+          test "$(grep -c 'comes from RUNCIL_TOOLCHAIN and is not verified' warnings.txt)" = "$((packs + 1))"
+          target/debug/runcil toolchain verify
+
+      # The two-step sample of the pack tests of the runtime, linked in both
+      # modes for every pack with the programs of the kit, as runcil build
+      # will do it. The program for this runner runs.
+      - name: The kit assembles and links the sample for every pack
+        run: |
+          kit="target/kits/$HOST"
+          llvm_as="$kit/$(jq -r '.programs["llvm-as"]' "$kit/kit.json")"
+          lld="$kit/$(jq -r '.programs.lld' "$kit/kit.json")"
+          "$llvm_as" --version
+          mkdir -p target/sample
+          for pack in runtime/target/packs/*/; do
+            pack=${pack%/}
+            [ -f "$pack/pack.json" ] || continue
+            name=$(basename "$pack")
+            manifest="$pack/pack.json"
+            test "$(jq -r .llvm "$manifest")" = "$(jq -r .llvm "$kit/kit.json")"
+            {
+              printf 'target datalayout = "%s"\ntarget triple = "%s"\n\n' \
+                "$(jq -r .datalayout "$manifest")" "$(jq -r .triple "$manifest")"
+              cat "$pack/abi.ll"
+              echo
+              cat runtime/crates/rcl-rt-pack/tests/abi.ll
+            } > "target/sample/$name.ll"
+            "$llvm_as" "target/sample/$name.ll" -o "target/sample/$name.bc"
+            for mode in merged objects; do
+              out="target/sample/$name-$mode"
+              args=()
+              while IFS= read -r arg; do
+                arg=${arg//\{pack\}/$pack}
+                arg=${arg//\{input\}/target/sample/$name.bc}
+                arg=${arg//\{output\}/$out}
+                args+=("$arg")
+              done < <(jq -r ".link.${mode}[]" "$manifest")
+              "$lld" -flavor "$(jq -r .link.flavor "$manifest")" "${args[@]}"
+              file "$out"
+              if [ "$name" = "${{ matrix.run }}" ]; then
+                "$out"
+              fi
+            done
+          done
+
+      - name: A release build refuses RUNCIL_TOOLCHAIN
+        if: runner.os == 'Linux'
+        run: |
+          RUNCIL_RELEASE=1 cargo build -p runcil --target-dir target/release-check
+          if RUNCIL_TOOLCHAIN="$PWD/target/kits" target/release-check/debug/runcil toolchain list 2> release.txt; then
+            echo "a release build accepted RUNCIL_TOOLCHAIN"
+            exit 1
+          fi
+          cat release.txt
+          grep -q 'this runcil is a release' release.txt
+
   fuzz:
     name: Fuzz the lexer, the parser and the formatter
     runs-on: ubuntu-latest
