@@ -422,6 +422,12 @@ jobs:
           cat release.txt
           grep -q 'this runcil is a release' release.txt
 
+      - name: Build a full archive layout with a local lock
+        run: bash tests/prepare-archive.sh "$RUNNER_TEMP/full" runtime/target/packs
+
+      - name: Check, run and cross-compile offline without Rust
+        run: bash tests/check-archive.sh "$RUNNER_TEMP/full"
+
   fuzz:
     name: Fuzz the lexer, the parser and the formatter
     runs-on: ubuntu-latest
