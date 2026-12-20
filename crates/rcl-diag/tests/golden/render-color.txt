@@ -1,0 +1,6 @@
+[1mexamples/hello.rcl:2:13:[0m [1;31merror RCL1004[0m: the string is not closed
+[1;34m2 |[0m 	greeting = "hello
+[1;34m  |[0m 	           [1;31m^[0m
+[1mexamples/hello.rcl:1:1:[0m [1;34mnote[0m: in this block
+[1;34m1 |[0m values:
+[1;34m  |[0m [1;31m^[0m

@@ -1,0 +1,6 @@
+examples/hello.rcl:2:13: error RCL1004: the string is not closed
+2 | 	greeting = "hello
+  | 	           ^
+examples/hello.rcl:1:1: note: in this block
+1 | values:
+  | ^
