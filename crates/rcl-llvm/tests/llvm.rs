@@ -309,6 +309,21 @@ fn build_writes_the_same_bitcode_in_every_directory() {
 }
 
 #[test]
+fn relative_pack_paths_are_resolved_before_linking() {
+    let pack = Pack::load(Path::new("tests/pack")).expect("relative pack");
+    assert!(pack.dir.expect("directory").is_absolute());
+}
+
+#[test]
+fn directory_names_are_not_link_placeholders() {
+    let mut pack = pack();
+    let dir = dir().join("{input} {output}");
+    pack.dir = Some(dir.clone());
+    let args = link_args(&pack, LinkMode::Objects).expect("arguments");
+    assert!(args.contains(&format!("{}/rt.a", dir.display())));
+}
+
+#[test]
 fn link_arguments_come_from_the_pack() {
     let pack = pack();
     let dir = pack.dir.clone().expect("a loaded pack has a directory");

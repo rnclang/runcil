@@ -249,11 +249,12 @@ jobs:
       # the programs that the runner starts.
       - name: runcil build makes programs for every target
         run: |
-          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           bin="$(rustc --print sysroot)/lib/rustlib/$HOST/bin"
           runcil="$PWD/target/debug/runcil"
           mkdir -p target/programs
           cd target/programs
+          # A relative search path must keep working when a child changes directory.
+          export RUNCIL_TOOLCHAIN="../../runtime/target/packs:../kits"
           printf 'message "Hello, world"\n' > hello.rcl
           printf 'exec "echo hi" as r\n\noutput: r.text\n' > exec.rcl
           runcil_build() {
@@ -283,11 +284,13 @@ jobs:
                 runcil_build --target "$target" --link "$mode" -o "$program" "$scenario.rcl"
                 file "$program"
                 file "$program" | grep -Eq "$type"
-                if "$bin/llvm-objdump" --section-headers "$program" | grep -qi debug; then
+                "$bin/llvm-objdump" --section-headers "$program" > sections.txt
+                if grep -qi debug sections.txt; then
                   echo "$program has debug sections"
                   exit 1
                 fi
-                symbols=$("$bin/llvm-nm" "$program" | grep -c 'rcl_op_exec$' || true)
+                "$bin/llvm-nm" "$program" > symbols.txt
+                symbols=$(awk '/rcl_op_exec$/ { n++ } END { print n+0 }' symbols.txt)
                 if [ "$scenario" = hello ]; then want=0; else want=1; fi
                 if [ "$symbols" != "$want" ]; then
                   echo "$program has $symbols symbols of exec, want $want"
@@ -302,8 +305,12 @@ jobs:
                   start "$target" "$scenario-$name-$mode" > "$scenario-$name-$mode.out" 2> "$scenario-$name-$mode.err" || status=$?
                   echo "$status" >> "$scenario-$name-$mode.out"
                   cat "$scenario-$name-$mode.out" "$scenario-$name-$mode.err"
+                  test "$status" = 0
+                  sed -E 's/ \(([0-9]+\.[0-9]+|[0-9]+m[0-9]+)s\)$//; s/ in ([0-9]+\.[0-9]+|[0-9]+m[0-9]+)s$/ in TIME/' \
+                    "$scenario-$name-$mode.err" > "$scenario-$name-$mode.log"
                 done
                 cmp "$scenario-$name-merged.out" "$scenario-$name-objects.out"
+                cmp "$scenario-$name-merged.log" "$scenario-$name-objects.log"
               fi
             done
             if [[ " $RUN " == *" $target "* ]]; then

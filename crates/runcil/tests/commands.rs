@@ -243,13 +243,58 @@ fn fmt_rewrites_files_that_are_not_canonical() {
     assert_eq!((status, stdout.as_str()), (0, ""));
 }
 
+#[test]
+fn build_preserves_its_source() {
+    let temp = Temp::new("source");
+    let input = temp.0.join("good.rcl");
+    let source = fs::read(&input).expect("source");
+    fs::write(temp.0.join("no_extension"), &source).expect("extensionless");
+    fs::hard_link(&input, temp.0.join("same")).expect("alias");
+    for (path, output) in [
+        ("good.rcl", Some("good.rcl")),
+        ("good.rcl", Some("./dir/../good.rcl")),
+        ("good.rcl", Some("same")),
+        ("no_extension", None),
+    ] {
+        let mut args = vec!["build", path];
+        if let Some(output) = output {
+            args.extend(["--emit=plan", "-o", output]);
+        }
+        let (status, _, error) = runcil_with(&temp.0, &args, "", &[("RUNCIL_OFFLINE", "1")]);
+        assert_eq!(
+            fs::read(temp.0.join(path)).expect("source"),
+            source,
+            "{args:?}"
+        );
+        assert_eq!(status, 2, "{args:?}: {error}");
+        assert!(error.contains("same file"), "{error}");
+    }
+}
+
+#[test]
+fn plan_uses_the_entry_name_and_errors_use_the_input_path() {
+    let temp = Temp::new("entry");
+    let build = |path| runcil(&temp.0, &["build", "--emit=plan", path], "");
+    let plan = temp.0.join("good.plan.json");
+    assert_eq!(build("good.rcl").0, 0);
+    let first = fs::read(&plan).expect("first plan");
+    let other = temp.0.join("dir/sub/good.rcl");
+    assert_eq!(build(other.to_str().expect("path")).0, 0);
+    assert_eq!(fs::read(plan).expect("second plan"), first);
+
+    let bad = temp.0.join("quote.rcl");
+    let (status, _, error) = build(bad.to_str().expect("path"));
+    assert_eq!(status, 3);
+    assert!(error.contains(&format!("{}:", bad.display())), "{error}");
+}
+
 /// The first line of the error of an offline build for `target` with an
 /// empty cache. It depends on the lock that the binary was built with,
 /// which `cargo xtask lock --from` can change: a lock without archives says
 /// that this runcil has no released toolchain, and a lock with archives
 /// names the archives to install or the part that it lacks. The library
 /// gives the message.
-fn no_toolchain(target: &str, cache: &Path) -> String {
+fn no_toolchain(target: &str, cache: &Path, pack_only: bool) -> String {
     let toolchain = rcl_toolchain::Toolchain {
         lock: rcl_toolchain::Lock::parse(rcl_toolchain::LOCK).expect("the lock of this runcil"),
         development: Vec::new(),
@@ -258,7 +303,11 @@ fn no_toolchain(target: &str, cache: &Path) -> String {
         offline: true,
     };
     let target = rcl_toolchain::Target::parse(target).expect("a target");
-    let err = toolchain.resolve(target).expect_err("no toolchain");
+    let err = if pack_only {
+        toolchain.pack(target).expect_err("no pack")
+    } else {
+        toolchain.resolve(target).expect_err("no toolchain")
+    };
     format!("runcil: {}", err.0.lines().next().unwrap_or_default())
 }
 
@@ -273,8 +322,10 @@ type Env = &'static [(&'static str, &'static str)];
 fn build_without_a_toolchain() {
     let temp = Temp::new("build");
     let host = rcl_toolchain::Target::host().expect("the host");
-    let no_arm64 = &no_toolchain("linux/arm64", &temp.0.join("cache"));
-    let no_toolchain = &no_toolchain(host.name(), &temp.0.join("cache"));
+    let cache = temp.0.join("cache");
+    let no_arm64 = &no_toolchain("linux/arm64", &cache, false);
+    let no_pack = &no_toolchain(host.name(), &cache, true);
+    let no_toolchain = &no_toolchain(host.name(), &cache, false);
     // Each row: the arguments, the variables, the status and the beginning
     // of standard error. Standard output stays empty. Every row runs
     // offline, so a lock with archives does not reach the network.
@@ -287,12 +338,7 @@ fn build_without_a_toolchain() {
             "",
         ),
         (&["build", "good.rcl"], &[], 1, no_toolchain),
-        (
-            &["build", "--emit", "llvm-ir", "good.rcl"],
-            &[],
-            1,
-            no_toolchain,
-        ),
+        (&["build", "--emit", "llvm-ir", "good.rcl"], &[], 1, no_pack),
         (
             &[
                 "build",

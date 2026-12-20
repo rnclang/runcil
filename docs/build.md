@@ -26,8 +26,17 @@ runcil build [-o file] [--target os/arch] [--emit kind] [--link mode] [--offline
 | `--offline` | Never download a kit or a pack. `RUNCIL_OFFLINE=1` does the same |
 | `--lang native` | Reserved for other target languages. `native` is its only value |
 
-An option takes its value as the next argument or after `=`, as in
-`--target=linux/amd64`.
+Pass an option value as the next argument. Long options also accept
+`=`, as in `--target=linux/amd64`. Use `-o program` for the output.
+
+The output must be a different file from the source. For a source with
+no extension in the working directory, choose a name with `-o`. The
+command writes a new file beside the output and renames it into place
+with its final permissions. A program already running keeps its old file.
+
+For a standalone scenario the directory of the source is the project
+root. The plan and the program record just the file name. Diagnostics
+from the build command show the path given on the command line.
 
 The scenario is checked with the profile of the target, so a scenario that
 uses something the target lacks fails before anything is built. A scenario

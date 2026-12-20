@@ -135,7 +135,8 @@ impl Pack {
             &read("abi.json")?,
             &read("abi.ll")?,
         )?;
-        pack.dir = Some(dir.to_path_buf());
+        pack.dir =
+            Some(std::path::absolute(dir).map_err(|e| Error(format!("{}: {e}", dir.display())))?);
         Ok(pack)
     }
 

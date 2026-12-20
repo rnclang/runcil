@@ -1,11 +1,13 @@
 //! `runcil build` (design/architecture.md, section 4, of rnclang/rnclang).
 
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use rcl_llvm::{LinkMode, Stop, Tools};
 use rcl_toolchain::{Target, Toolchain};
 
-use crate::source::{profile_of, read, report, unreadable};
+use crate::source::{checked_plan, unreadable};
 use crate::{Failure, status, toolchain};
 
 /// The variable that sets the link mode of every command that is not given
@@ -56,16 +58,9 @@ struct Options {
 /// `runcil build`.
 pub fn build(args: &[&str]) -> Result<u8, Failure> {
     let options = options(args)?;
-    let (name, bytes) = read(&options.path)?;
     let os = options.target.name().split('/').next().unwrap_or_default();
-    let profile = profile_of(os)?;
-    let parsed = rcl_syntax::parse(&name, &bytes);
-    let plan = match rcl_check::check(&parsed, &rcl_contract::spec(), &profile) {
-        Ok(plan) => plan,
-        Err(diags) => {
-            report(&diags, &parsed.source);
-            return Ok(status::INVALID);
-        }
+    let Some(plan) = checked_plan(&options.path, os)? else {
+        return Ok(status::INVALID);
     };
     let output = options.output.clone().unwrap_or_else(|| {
         let stem = options.path.file_stem().unwrap_or_default();
@@ -73,8 +68,9 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         name.push(options.emit.extension());
         PathBuf::from(name)
     });
+    check_output(&options.path, &output)?;
     if options.emit == Emit::Plan {
-        write(&output, plan.to_json().as_bytes())?;
+        write(&output, plan.to_json().as_bytes(), false)?;
         return Ok(status::OK);
     }
 
@@ -85,7 +81,7 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         toolchain::warn(std::iter::once(&part));
         let pack = rcl_llvm::Pack::load(&part.dir).map_err(llvm)?;
         let ir = rcl_llvm::generate(&plan, &pack).map_err(llvm)?;
-        write(&output, ir.as_bytes())?;
+        write(&output, ir.as_bytes(), false)?;
         return Ok(status::OK);
     }
     let parts = toolchain.resolve(options.target)?;
@@ -111,10 +107,7 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
     let work = Work::new()?;
     let built = rcl_llvm::build(&plan, &pack, &tools, options.link, stop, &work.0).map_err(llvm)?;
     let bytes = std::fs::read(&built).map_err(|e| unreadable(&built, &e))?;
-    write(&output, &bytes)?;
-    if stop == Stop::Program {
-        executable(&output)?;
-    }
+    write(&output, &bytes, stop == Stop::Program)?;
     Ok(status::OK)
 }
 
@@ -201,34 +194,62 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
     })
 }
 
-/// Writes `bytes` to `path` through a file next to it, which is renamed into
-/// place, so that a program that runs is not changed under it.
-fn write(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
-    let failed = |e: std::io::Error| Failure::Error(format!("{}: {e}", path.display()));
-    let file = path
-        .file_name()
-        .ok_or_else(|| Failure::Usage(format!("{}: the output is not a file", path.display())))?;
-    let mut temp = file.to_os_string();
-    temp.push(format!(".{}.tmp", std::process::id()));
-    let temp = path.with_file_name(temp);
-    std::fs::write(&temp, bytes).map_err(failed)?;
-    std::fs::rename(&temp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&temp);
-        failed(e)
-    })
+/// Compare identities so that aliases and the default name of a source
+/// without an extension cannot replace the source.
+fn check_output(input: &Path, output: &Path) -> Result<(), Failure> {
+    if output.file_name().is_none() {
+        return Err(Failure::Usage(format!(
+            "{}: the output is not a file",
+            output.display()
+        )));
+    }
+    let dest = match output.metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(unreadable(output, &e)),
+    };
+    let source = input.metadata().map_err(|e| unreadable(input, &e))?;
+    if (source.dev(), source.ino()) == (dest.dev(), dest.ino()) {
+        return Err(Failure::Usage(format!(
+            "{}: input and output are the same file, choose another path with -o",
+            output.display()
+        )));
+    }
+    if !dest.is_file() {
+        return Err(Failure::Usage(format!(
+            "{}: the output is not a regular file",
+            output.display()
+        )));
+    }
+    Ok(())
 }
 
-/// Gives the program the permissions of an executable.
-fn executable(path: &Path) -> Result<(), Failure> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| Failure::Error(format!("{}: {e}", path.display())))?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
+/// Create a new sibling with the final mode and publish it in one rename.
+/// On a failed create the existing sibling belongs to someone else.
+fn write(path: &Path, bytes: &[u8], executable: bool) -> Result<(), Failure> {
+    let failed = |e: std::io::Error| Failure::Error(format!("{}: {e}", path.display()));
+    let temp = path.with_file_name(format!(".runcil-{}.tmp", unique_name()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(if executable { 0o755 } else { 0o666 })
+        .open(&temp)
+        .map_err(failed)?;
+    let result = file.write_all(bytes);
+    drop(file);
+    result
+        .and_then(|()| std::fs::rename(&temp, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            failed(e)
+        })
+}
+
+fn unique_name() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("{}-{nanos}", std::process::id())
 }
 
 fn llvm(e: rcl_llvm::Error) -> Failure {
@@ -240,11 +261,10 @@ struct Work(PathBuf);
 
 impl Work {
     fn new() -> Result<Work, Failure> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("runcil-build-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir)
+        let dir = std::env::temp_dir().join(format!("runcil-build-{}", unique_name()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
             .map_err(|e| Failure::Error(format!("{}: {e}", dir.display())))?;
         Ok(Work(dir))
     }

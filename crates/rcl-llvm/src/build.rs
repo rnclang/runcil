@@ -133,9 +133,10 @@ pub fn link_args(pack: &Pack, mode: LinkMode) -> Result<Vec<String>, Error> {
     };
     let mut args = vec![strip.to_owned()];
     args.extend(template.iter().map(|a| {
-        a.replace("{pack}", &dir)
-            .replace("{input}", BITCODE)
+        // The directory itself can contain the text of a placeholder.
+        a.replace("{input}", BITCODE)
             .replace("{output}", PROGRAM)
+            .replace("{pack}", &dir)
     }));
     Ok(args)
 }
@@ -146,7 +147,9 @@ fn run(program: &Path, args: &[&str], dir: &Path) -> Result<(), Error> {
         || program.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
-    let out = Command::new(program)
+    let path =
+        std::path::absolute(program).map_err(|e| Error(format!("{}: {e}", program.display())))?;
+    let out = Command::new(path)
         .args(args)
         .current_dir(dir)
         .env_clear()
