@@ -5,15 +5,47 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rcl_syntax::ast::Item;
+use rcl_syntax::ast::{Decl, Item, TemplatePart};
 use rcl_syntax::parse;
 
 fuzz_target!(|data: &[u8]| {
     let parsed = parse("fuzz.rcl", data);
     let len = parsed.source.text().len() as u32;
     let inside = |span: rcl_diag::Span| span.start <= span.end && span.end <= len;
-    for param in &parsed.file.params {
-        assert!(inside(param.span));
+    for decl in &parsed.file.declarations {
+        if let Some(header) = decl.header() {
+            assert!(inside(header));
+        }
+        match decl {
+            Decl::Import(i) => assert!(inside(i.path.span) && inside(i.alias.span)),
+            Decl::Resources(files) => {
+                for file in &files.assets {
+                    assert!(inside(file.name.span) && inside(file.path.span));
+                }
+            }
+            Decl::Params(params) => {
+                for param in params {
+                    assert!(inside(param.span) && inside(param.ty.span));
+                }
+            }
+            Decl::Template(t) => {
+                for part in &t.parts {
+                    match part {
+                        TemplatePart::Param(p) => assert!(inside(p.span)),
+                        TemplatePart::Values(v) => assert!(inside(v.span)),
+                        TemplatePart::Section(s) => {
+                            assert!(inside(s.header) && inside(s.text.value.span()))
+                        }
+                    }
+                }
+                assert!(inside(t.body.value.span()));
+            }
+            Decl::Test(t) => {
+                assert!(inside(t.name.span) && inside(t.key));
+                assert!(t.target.iter().all(|id| inside(id.span)));
+                assert!(inside(t.expect.value.span()));
+            }
+        }
     }
     for item in &parsed.file.items {
         match item {
@@ -26,7 +58,11 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
-    let offsets: Vec<u32> = parsed.diagnostics.iter().map(|d| d.position.offset).collect();
+    let offsets: Vec<u32> = parsed
+        .diagnostics
+        .iter()
+        .map(|d| d.position.offset)
+        .collect();
     assert!(offsets.is_sorted());
     for diagnostic in &parsed.diagnostics {
         let _ = diagnostic.render(std::slice::from_ref(&parsed.source), true);

@@ -7,6 +7,8 @@
 //! is printed as it stands, without the spaces at the ends of its lines, and
 //! its block is not printed on one line.
 
+mod decl;
+
 use rcl_diag::{Diagnostic, Span};
 use rcl_syntax::Comment;
 use rcl_syntax::ast::{
@@ -201,18 +203,7 @@ impl Printer<'_> {
     // ---- Statements -----------------------------------------------------
 
     fn file(&mut self, file: &File) {
-        for params in file.params.chunk_by(|a, b| a.group == b.group) {
-            let group = params[0].group;
-            if let Some(header) = group {
-                self.unit(0, header.start, header.end, "params:");
-            }
-            for param in params {
-                self.param(param);
-            }
-            if let Some(header) = group {
-                self.block_end(self.column(header.start), INDENT);
-            }
-        }
+        self.declarations(&file.declarations);
         for item in &file.items {
             match item {
                 Item::Values(values) => self.values(values, 0),
@@ -226,7 +217,7 @@ impl Printer<'_> {
         self.comments_before(self.text.len() as u32 + 1, 0);
     }
 
-    fn param(&mut self, param: &Param) {
+    fn param(&mut self, param: &Param, base: usize) {
         let primary = if param.primary.is_some() {
             "primary "
         } else {
@@ -242,7 +233,7 @@ impl Printer<'_> {
             line.push_str(" = ");
             line.push_str(&self.expr(default));
         }
-        self.unit(indent, param.span.start, param.span.end, &line);
+        self.unit(base + indent, param.span.start, param.span.end, &line);
     }
 
     fn values(&mut self, values: &Values, indent: usize) {

@@ -190,3 +190,49 @@ fn formatted_parameters_keep_blocks_comments_and_nested_types() {
         "primary param value: int\noutput: args.value\n"
     );
 }
+
+#[test]
+fn declarations_keep_literals_and_comments_when_formatted_twice() {
+    let source = r#"import "./lib.rcl" as lib  # module
+import 'std/apt' as pkg
+## A file
+resources :
+  notice : text "./notice"
+template  greeting returns  string: # text
+  param  name : string="world"
+  section lines:
+    each: key,value in ["a","b"]
+    when : true
+    separator:", "
+    text: "$value"
+  text: "Hello, $name!"
+test 'example' :
+  template : lib . greeting
+  input: name:"Ada"
+  expect:"Hello, Ada!" # expected
+"#;
+    let want = r#"import "./lib.rcl" # module
+import 'std/apt' as pkg
+
+## A file
+resources:
+    notice: text "./notice"
+
+template greeting returns string: # text
+    param name: string = "world"
+    section lines:
+        each: key, value in ["a", "b"]
+        when: true
+        separator: ", "
+        text: "$value"
+    text: "Hello, $name!"
+
+test 'example':
+    template: lib.greeting
+    input:
+        name: "Ada"
+    expect: "Hello, Ada!" # expected
+"#;
+    assert_eq!(format_ok(source), want);
+    assert_eq!(format_ok(want), want);
+}

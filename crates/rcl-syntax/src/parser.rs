@@ -5,11 +5,13 @@
 //! gives all its syntax errors at once. It reports nothing at a token of the
 //! kind [`Kind::Error`]: the lexer has reported that place.
 
+mod decl;
+
 use rcl_diag::{Code, Diagnostic, Position, Source, Span};
 
 use crate::ast::{
-    ArgValue, BinOp, Binding, Caption, Expr, Field, Fields, File, Ident, Invoke, Item, Key, Output,
-    Param, Piece, Property, Str, TypeRef, Values,
+    ArgValue, BinOp, Binding, Caption, Decl, Expr, Field, Fields, File, Ident, Invoke, Item, Key,
+    Output, Param, Piece, Property, Str, TypeRef, Values,
 };
 use crate::lexer::lex;
 use crate::token::{Comment, Kind, StrLit, StrPart, Token};
@@ -342,7 +344,7 @@ impl<'a> Parser<'a> {
     /// `File = Decl* Item* Output? EOF`.
     fn file(&mut self) -> File {
         let mut file = File {
-            params: Vec::new(),
+            declarations: Vec::new(),
             items: Vec::new(),
             output: None,
             span: Span::new(0, self.source.text().len() as u32),
@@ -398,12 +400,32 @@ impl<'a> Parser<'a> {
                 Kind::Ident => {
                     let word = self.text(token.span);
                     let result = match word {
+                        "import"
+                            if phase == 0
+                                && file
+                                    .declarations
+                                    .last()
+                                    .is_none_or(|d| matches!(d, Decl::Import(_))) =>
+                        {
+                            self.import()
+                                .map(|i| file.declarations.push(Decl::Import(i)))
+                        }
                         "param" | "primary" if phase == 0 => self
                             .param(None, &mut has_primary)
-                            .map(|p| file.params.push(p)),
+                            .map(|p| file.declarations.push(Decl::Params(vec![p]))),
                         "params" if phase == 0 => self
                             .params(&mut has_primary)
-                            .map(|entries| file.params.extend(entries)),
+                            .map(|entries| file.declarations.push(Decl::Params(entries))),
+                        "resources" if phase == 0 => self
+                            .resources()
+                            .map(|r| file.declarations.push(Decl::Resources(r))),
+                        "template" if phase == 0 => self.template().map(|t| {
+                            file.declarations
+                                .extend(t.map(|t| Decl::Template(Box::new(t))))
+                        }),
+                        "test" if phase == 0 => self
+                            .test_decl()
+                            .map(|t| file.declarations.extend(t.map(|t| Decl::Test(Box::new(t))))),
                         "values" if phase < 2 => {
                             phase = 1;
                             self.values().map(|v| file.items.push(Item::Values(v)))
@@ -782,38 +804,36 @@ impl<'a> Parser<'a> {
                 let token = self.bump();
                 let name = self.ident(token);
                 let colon = self.expect(Kind::Colon, "\":\" after the name of an argument")?;
-                if self.peek().kind == Kind::Newline {
-                    self.bump();
-                    let fields = self
-                        .block(colon.span.end, |p| {
-                            let field = p.field()?;
-                            p.expect(Kind::Newline, "the end of the line")?;
-                            Ok(field)
-                        })
-                        .unwrap_or_default();
-                    let span = match (fields.first(), fields.last()) {
-                        (Some(a), Some(b)) => a.span.to(b.span),
-                        _ => colon.span,
-                    };
-                    return Ok(Property::Arg {
-                        name,
-                        value: ArgValue::Fields(Fields {
-                            fields,
-                            line: false,
-                            span,
-                        }),
-                    });
-                }
-                self.arg_value(name)?
+                let value = self.arg_value(colon.span)?;
+                return Ok(Property::Arg { name, value });
             }
         };
         self.expect(Kind::Newline, "the end of the line")?;
         Ok(prop)
     }
 
-    /// The value of an argument in a block, after its colon: a block of
-    /// fields on the line, or an expression.
-    fn arg_value(&mut self, name: Ident) -> R<Property> {
+    /// A value after the colon of an argument or declaration part, including
+    /// its newline or the end of its block of fields.
+    fn arg_value(&mut self, colon: Span) -> R<ArgValue> {
+        if self.peek().kind == Kind::Newline {
+            self.bump();
+            let fields = self
+                .block(colon.end, |p| {
+                    let field = p.field()?;
+                    p.expect(Kind::Newline, "the end of the line")?;
+                    Ok(field)
+                })
+                .unwrap_or_default();
+            let span = match (fields.first(), fields.last()) {
+                (Some(a), Some(b)) => a.span.to(b.span),
+                _ => colon,
+            };
+            return Ok(ArgValue::Fields(Fields {
+                fields,
+                line: false,
+                span,
+            }));
+        }
         let value = if self.starts_field() {
             let mut fields = vec![self.field()?];
             while self.peek().kind == Kind::Comma {
@@ -829,7 +849,8 @@ impl<'a> Parser<'a> {
         } else {
             ArgValue::Expr(self.expr()?)
         };
-        Ok(Property::Arg { name, value })
+        self.expect(Kind::Newline, "the end of the line")?;
+        Ok(value)
     }
 
     /// `when: expr` or `description: expr`.

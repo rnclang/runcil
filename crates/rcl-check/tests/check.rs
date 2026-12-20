@@ -26,6 +26,21 @@ fn round_trip(name: &str, plan: &Plan) {
 }
 
 #[test]
+fn the_scenario_checker_reports_declarations_it_cannot_check() {
+    let source = r#"template greeting:
+    text: "Hello"
+
+test "Greeting":
+    template: greeting
+    expect: "Hello"
+"#;
+    let errors = check_all(source).unwrap_err();
+    let found: Vec<_> = errors.iter().map(|d| (d.position.line, d.code)).collect();
+    use rcl_diag::Code::NotSupported;
+    assert_eq!(found, [(1, NotSupported), (4, NotSupported)]);
+}
+
+#[test]
 fn check_cases_of_slice_1() {
     let path = rcl_spec::dir().join("conformance/check/slice1.yaml");
     let cases = rcl_conformance::check_cases(&path).expect("the check cases of slice 1");

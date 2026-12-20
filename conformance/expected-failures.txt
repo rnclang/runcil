@@ -310,8 +310,6 @@ syntax/errors.yaml	sensitive with a text block
 syntax/errors.yaml	session without a type
 syntax/errors.yaml	shallow text of a block literal
 syntax/errors.yaml	string with a minus sign as a pattern
-syntax/errors.yaml	template with two bodies
-syntax/errors.yaml	template without a body
 syntax/errors.yaml	type named match
 syntax/errors.yaml	unknown property of a group
 syntax/execution.yaml	dotted policy of a group
@@ -335,7 +333,6 @@ syntax/format.yaml	comments
 syntax/format.yaml	comments in brackets
 syntax/format.yaml	compact mapping in a list
 syntax/format.yaml	declarations of different kinds
-syntax/format.yaml	default alias is left out
 syntax/format.yaml	defaults and the forms of S7 and S9 stay as written
 syntax/format.yaml	dotted key into a map stays as it is written
 syntax/format.yaml	dotted keys with the same first part become one block
@@ -366,7 +363,6 @@ syntax/format.yaml	text of a block literal
 syntax/format.yaml	types
 syntax/format.yaml	windows line endings
 syntax/format.yaml	words of import and defaults
-syntax/short-forms.yaml	alias for a path that gives no name
 syntax/short-forms.yaml	block of a key of values keeps its block
 syntax/short-forms.yaml	block of a map with one name as its key becomes a dotted key
 syntax/short-forms.yaml	block with one entry goes on the line of the head
@@ -378,7 +374,6 @@ syntax/short-forms.yaml	case with an invocation that has a block keeps its block
 syntax/short-forms.yaml	case with one invocation goes on its line
 syntax/short-forms.yaml	case with two steps keeps its block
 syntax/short-forms.yaml	cases on one line
-syntax/short-forms.yaml	default alias is left out
 syntax/short-forms.yaml	dotted key in a block of a key of values
 syntax/short-forms.yaml	dotted key in a block of a map is printed as it is written
 syntax/short-forms.yaml	dotted key in a block of fields
@@ -389,14 +384,9 @@ syntax/short-forms.yaml	dotted keys in the block of an invocation
 syntax/short-forms.yaml	dotted keys separated by another entry
 syntax/short-forms.yaml	dotted keys with the same first part are printed as one block
 syntax/short-forms.yaml	else on one line
-syntax/short-forms.yaml	import without an alias
 syntax/short-forms.yaml	key and dotted key with the same first part
 syntax/short-forms.yaml	key in quotes and dotted key with the same text
 syntax/short-forms.yaml	line indented after a case on one line
-syntax/short-forms.yaml	path whose last part is a reserved word
-syntax/short-forms.yaml	path whose last part is a word of the language
-syntax/short-forms.yaml	path whose last part is no identifier
-syntax/short-forms.yaml	path with an insertion
 syntax/short-forms.yaml	values on the line of a case
 test/templates.yaml	a missing path prevents the tests from running
 test/templates.yaml	a project with no tests needs no scenario arguments
