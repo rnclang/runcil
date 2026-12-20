@@ -243,13 +243,28 @@ fn fmt_rewrites_files_that_are_not_canonical() {
     assert_eq!((status, stdout.as_str()), (0, ""));
 }
 
-/// The beginning of the error of a build without a toolchain.
-const NO_TOOLCHAIN: &str = "runcil: this runcil has no released toolchain: its toolchain.lock names \
-                            no pack and no kit";
+/// The first line of the error of an offline build for `target` with an
+/// empty cache. It depends on the lock that the binary was built with,
+/// which `cargo xtask lock --from` can change: a lock without archives says
+/// that this runcil has no released toolchain, and a lock with archives
+/// names the archives to install or the part that it lacks. The library
+/// gives the message.
+fn no_toolchain(target: &str, cache: &Path) -> String {
+    let toolchain = rcl_toolchain::Toolchain {
+        lock: rcl_toolchain::Lock::parse(rcl_toolchain::LOCK).expect("the lock of this runcil"),
+        development: Vec::new(),
+        release: None,
+        cache: cache.join("toolchain"),
+        offline: true,
+    };
+    let target = rcl_toolchain::Target::parse(target).expect("a target");
+    let err = toolchain.resolve(target).expect_err("no toolchain");
+    format!("runcil: {}", err.0.lines().next().unwrap_or_default())
+}
 
 /// A row of [`build_without_a_toolchain`]: the arguments, the variables,
 /// the status and the beginning of standard error.
-type BuildRow = (&'static [&'static str], Env, i32, &'static str);
+type BuildRow<'a> = (&'static [&'static str], Env, i32, &'a str);
 
 /// Variables of the environment.
 type Env = &'static [(&'static str, &'static str)];
@@ -257,9 +272,13 @@ type Env = &'static [(&'static str, &'static str)];
 #[test]
 fn build_without_a_toolchain() {
     let temp = Temp::new("build");
+    let host = rcl_toolchain::Target::host().expect("the host");
+    let no_arm64 = &no_toolchain("linux/arm64", &temp.0.join("cache"));
+    let no_toolchain = &no_toolchain(host.name(), &temp.0.join("cache"));
     // Each row: the arguments, the variables, the status and the beginning
-    // of standard error. Standard output stays empty.
-    let rows: Vec<BuildRow> = vec![
+    // of standard error. Standard output stays empty. Every row runs
+    // offline, so a lock with archives does not reach the network.
+    let rows: Vec<BuildRow<'_>> = vec![
         (&["build", "--emit", "plan", "good.rcl"], &[], 0, ""),
         (
             &["build", "--emit=plan", "-o", "out.json", "dir/ugly.rcl"],
@@ -267,12 +286,12 @@ fn build_without_a_toolchain() {
             0,
             "",
         ),
-        (&["build", "good.rcl"], &[], 1, NO_TOOLCHAIN),
+        (&["build", "good.rcl"], &[], 1, no_toolchain),
         (
             &["build", "--emit", "llvm-ir", "good.rcl"],
             &[],
             1,
-            NO_TOOLCHAIN,
+            no_toolchain,
         ),
         (
             &[
@@ -285,9 +304,9 @@ fn build_without_a_toolchain() {
             ],
             &[],
             1,
-            NO_TOOLCHAIN,
+            no_arm64,
         ),
-        (&["build", "--offline", "good.rcl"], &[], 1, NO_TOOLCHAIN),
+        (&["build", "--offline", "good.rcl"], &[], 1, no_toolchain),
         (&["build", "syntax.rcl"], &[], 3, SYNTAX),
         (
             &["build"],
@@ -342,11 +361,16 @@ fn build_without_a_toolchain() {
             &["build", "good.rcl"],
             &[("RUNCIL_LINK", "objects")],
             1,
-            NO_TOOLCHAIN,
+            no_toolchain,
         ),
     ];
     for (args, env, status, stderr) in rows {
-        let (got_status, got_stdout, got_stderr) = runcil_with(&temp.0, args, "", env);
+        let env: Vec<(&str, &str)> = env
+            .iter()
+            .copied()
+            .chain([("RUNCIL_OFFLINE", "1")])
+            .collect();
+        let (got_status, got_stdout, got_stderr) = runcil_with(&temp.0, args, "", &env);
         assert_eq!(got_status, status, "{args:?}: {got_stderr}");
         assert_eq!(got_stdout, "", "{args:?}");
         assert!(got_stderr.starts_with(stderr), "{args:?}: {got_stderr}");
