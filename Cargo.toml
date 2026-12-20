@@ -12,7 +12,9 @@ publish = false
 
 [workspace.dependencies]
 rcl-conformance = { path = "crates/rcl-conformance" }
+rcl-contract = { path = "crates/rcl-contract" }
 rcl-diag = { path = "crates/rcl-diag" }
+rcl-plan = { path = "crates/rcl-plan" }
 rcl-syntax = { path = "crates/rcl-syntax" }
 # Fetches the pinned files of the specification. A build tool from the runtime
 # repository; the runtime itself is no dependency of this workspace.

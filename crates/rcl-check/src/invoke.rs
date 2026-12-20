@@ -1,0 +1,423 @@
+//! Invocations: the operation of the head, the binding of the arguments
+//! against its contract (language.md, section 12.9), the structural
+//! properties, and the result.
+
+use std::collections::BTreeSet;
+
+use rcl_contract::{Argument, Contract, Operation as Contracted};
+use rcl_diag::{Code, Span};
+use rcl_plan::{Arg, Expr, ExprKind, Field, MapEntry, Operation, RecordType, Type, VarId};
+use rcl_syntax::ast::{self, ArgValue, Key, Piece, Property};
+
+use crate::consts::Value;
+use crate::{Binding, Checker, Place};
+
+impl<'a> Checker<'a> {
+    /// The operation that the head of an invocation names, or `RCL2004`.
+    fn resolve(&mut self, head: &[ast::Ident]) -> Option<&'a Contracted> {
+        let contracts: &'a [Contract] = self.contracts;
+        let name = head
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(".");
+        if let Some(op) = contracts.iter().find_map(|c| c.operation(&name)) {
+            return Some(op);
+        }
+        // The first part with which the head is no longer the beginning of
+        // the name of an operation.
+        let names: Vec<&str> = contracts
+            .iter()
+            .flat_map(|c| c.operations.iter().map(|o| o.name.as_str()))
+            .collect();
+        let mut at = head[0].span;
+        let mut prefix = String::new();
+        for part in head {
+            if !prefix.is_empty() {
+                prefix.push('.');
+            }
+            prefix.push_str(&part.name);
+            let begins = names
+                .iter()
+                .any(|n| *n == prefix || n.starts_with(&format!("{prefix}.")));
+            if !begins {
+                at = part.span;
+                break;
+            }
+        }
+        self.error(
+            Code::UnknownCommand,
+            at,
+            format!("no operation has the name {name}"),
+        );
+        None
+    }
+
+    /// An invocation at the index `item` of the sequence.
+    pub(crate) fn invoke(
+        &mut self,
+        inv: &ast::Invoke,
+        item: usize,
+        alias: Option<VarId>,
+    ) -> Option<Operation> {
+        let op = self.resolve(&inv.head)?;
+        let head = inv.head[0].span;
+        let mut failed = false;
+
+        let provided = match &op.interface {
+            None => true,
+            Some(interface) => {
+                let default = self
+                    .contracts
+                    .iter()
+                    .find(|c| c.name == op.contract)
+                    .and_then(|c| c.interface(interface))
+                    .and_then(|i| i.default.clone());
+                default.is_some_and(|s| self.profile.has_session(&op.contract, &s))
+            }
+        };
+        if !self.profile.has_operation(&op.contract, &op.name) || !provided {
+            self.error(
+                Code::NotSupported,
+                head,
+                format!("the target does not provide {}", op.name),
+            );
+            failed = true;
+        }
+
+        let place = Place::Item(item);
+        let mut guard = None;
+        let mut description = None;
+        let mut output_prop = None;
+        let mut args = Vec::new();
+        let mut bound: Vec<&str> = Vec::new();
+
+        if let Some(caption) = &inv.caption {
+            let value = ast::Expr::Str(Box::new(caption.text.clone()));
+            description = self.value(&value, place, Some(&Type::String));
+            failed |= description.is_none();
+        }
+        if let Some(primary) = &inv.primary {
+            match &op.primary {
+                None => {
+                    self.error(
+                        Code::TooManyArguments,
+                        primary.span(),
+                        format!("{} has no primary argument", op.name),
+                    );
+                    failed = true;
+                }
+                Some(name) => {
+                    let arg = op
+                        .arg(name)
+                        .expect("the contract declares its primary argument");
+                    bound.push(&arg.name);
+                    match self.argument(arg, &ArgValue::Expr(primary.clone()), place) {
+                        Some(a) => args.push(a),
+                        None => failed = true,
+                    }
+                }
+            }
+        }
+        for prop in &inv.props {
+            match prop {
+                Property::When { value, .. } => {
+                    guard = self.value(value, place, Some(&Type::Bool));
+                    failed |= guard.is_none();
+                }
+                Property::Description { value, .. } => {
+                    description = self.value(value, place, Some(&Type::String));
+                    failed |= description.is_none();
+                }
+                Property::Output(out) => output_prop = Some(out),
+                Property::Arg { name, value } => {
+                    let Some(arg) = op.arg(&name.name) else {
+                        self.error(
+                            Code::UnknownArgument,
+                            name.span,
+                            format!("{} has no argument {}", op.name, name.name),
+                        );
+                        failed = true;
+                        continue;
+                    };
+                    if bound.contains(&arg.name.as_str()) {
+                        self.error(
+                            Code::DuplicateBinding,
+                            name.span,
+                            format!("the argument {} is bound twice", name.name),
+                        );
+                        failed = true;
+                        continue;
+                    }
+                    bound.push(&arg.name);
+                    match self.argument(arg, value, place) {
+                        Some(a) => args.push(a),
+                        None => failed = true,
+                    }
+                }
+            }
+        }
+        for arg in &op.args {
+            if arg.required && !bound.contains(&arg.name.as_str()) {
+                self.error(
+                    Code::MissingArgument,
+                    head,
+                    format!("the argument {} of {} is not bound", arg.name, op.name),
+                );
+                failed = true;
+            }
+        }
+
+        let plain = self.result_type(op, None);
+        let mut output = None;
+        let mut output_type = None;
+        if let Some(out) = output_prop {
+            let declared = match &out.ty {
+                Some(name) => match self.type_name(name) {
+                    Some(ty) => Some(ty),
+                    None => {
+                        failed = true;
+                        None
+                    }
+                },
+                None => None,
+            };
+            self.binding = Some(Binding {
+                ty: plain.clone()?,
+                at: self.pos(out.key),
+                var: None,
+            });
+            output = self.value(&out.value, Place::Output(item), declared.as_ref());
+            if let Some(value) = &output {
+                self.constant(value);
+                output_type = Some(value.ty.clone());
+            } else {
+                failed = true;
+            }
+        }
+        let binding = self.binding.take().and_then(|b| b.var);
+        let result_type = if output_prop.is_some() {
+            self.result_type(op, output_type.as_ref())
+        } else {
+            plain
+        };
+        if let (Some(alias), Some(ty)) = (alias, &result_type) {
+            self.set_type(alias, ty.clone());
+        }
+        if failed {
+            return None;
+        }
+        Some(Operation {
+            contract: format!("{}/{}", op.contract, op.name),
+            at: self.pos(head),
+            result_type: result_type?,
+            name: alias,
+            result: binding,
+            guard,
+            description,
+            args,
+            output,
+        })
+    }
+
+    /// One argument: its value against the type of the contract, and a
+    /// constant value against the limits of the contract.
+    fn argument(&mut self, arg: &Argument, value: &ArgValue, place: Place) -> Option<Arg> {
+        let ty = self.contract_type(&arg.ty)?;
+        let start = value.span();
+        let value = match value {
+            ArgValue::Fields(fields) => self.map(fields, &ty, place)?,
+            ArgValue::Expr(ast::Expr::Str(s)) if arg.command => self.command(s, place)?,
+            ArgValue::Expr(expr) => self.value(expr, place, Some(&ty))?,
+        };
+        if let Some(constant) = self.constant(&value) {
+            self.limits(arg, &constant, start)?;
+        }
+        Some(Arg {
+            name: arg.name.clone(),
+            at: self.pos(start),
+            value,
+        })
+    }
+
+    /// A block of fields for an argument of the type `map[E]`.
+    fn map(&mut self, fields: &ast::Fields, ty: &Type, place: Place) -> Option<Expr> {
+        let first = fields.fields.first().map_or(fields.span, |f| f.key.span());
+        let Type::Map(element) = ty else {
+            self.error(
+                Code::TypeMismatch,
+                first,
+                format!("a value of the type {ty} is expected, not a block of fields"),
+            );
+            return None;
+        };
+        let mut keys = BTreeSet::new();
+        let mut entries = Vec::new();
+        let mut failed = false;
+        for field in &fields.fields {
+            let key = match &field.key {
+                Key::Name(id) => id.name.clone(),
+                Key::Str(s) => s
+                    .pieces
+                    .iter()
+                    .map(|p| match p {
+                        Piece::Text { text, .. } => text.clone(),
+                        Piece::Escape { ch, .. } => ch.to_string(),
+                        Piece::Name(_) | Piece::Insert { .. } => String::new(),
+                    })
+                    .collect(),
+            };
+            if !keys.insert(key.clone()) {
+                self.error(
+                    Code::DuplicateBinding,
+                    field.key.span(),
+                    format!("the key {key:?} occurs twice"),
+                );
+                failed = true;
+                continue;
+            }
+            match self.value(&field.value, place, Some(element)) {
+                Some(value) => entries.push(MapEntry { key, value }),
+                None => failed = true,
+            }
+        }
+        if failed {
+            return None;
+        }
+        Some(Expr {
+            ty: ty.clone(),
+            at: self.pos(first),
+            kind: ExprKind::Map { entries },
+        })
+    }
+
+    /// Tests a constant value against `enum`, `minimum`, `maximum` and
+    /// `minItems` of its argument.
+    fn limits(&mut self, arg: &Argument, value: &Value, at: Span) -> Option<()> {
+        let outside = match value {
+            Value::Str(s) => !arg.one_of.is_empty() && !arg.one_of.contains(s),
+            Value::Int(n) => {
+                arg.minimum.is_some_and(|m| *n < m) || arg.maximum.is_some_and(|m| *n > m)
+            }
+            Value::List(items) => arg
+                .min_items
+                .is_some_and(|m| u64::try_from(items.len()).unwrap_or(u64::MAX) < m),
+            Value::Bool(_) => false,
+        };
+        if outside {
+            self.error(
+                Code::InvalidArgument,
+                at,
+                format!(
+                    "the value is outside the limits of the argument {}",
+                    arg.name
+                ),
+            );
+            return None;
+        }
+        Some(())
+    }
+
+    /// A type of a contract. A record type of the contract gets the name of
+    /// the contract before its own, such as `core/Error`, and enters the
+    /// plan.
+    fn contract_type(&mut self, text: &str) -> Option<Type> {
+        let ty: Type = text.parse().ok()?;
+        Some(self.qualify(ty))
+    }
+
+    fn qualify(&mut self, ty: Type) -> Type {
+        match ty {
+            Type::List(t) => Type::list(self.qualify(*t)),
+            Type::Map(t) => Type::map(self.qualify(*t)),
+            Type::Nullable(t) => Type::nullable(self.qualify(*t)),
+            Type::Record(name) => {
+                let contracts: &'a [Contract] = self.contracts;
+                let found = contracts
+                    .iter()
+                    .find_map(|c| c.types.iter().find(|t| t.name == name).map(|t| (c, t)));
+                let Some((contract, record)) = found else {
+                    return Type::Record(name);
+                };
+                let full = format!("{}/{}", contract.name, record.name);
+                if !self.records.contains_key(&full) {
+                    // Entered before its fields, so that a type that refers
+                    // to itself ends.
+                    self.records.insert(
+                        full.clone(),
+                        RecordType {
+                            name: full.clone(),
+                            fields: Vec::new(),
+                        },
+                    );
+                    let fields = record
+                        .fields
+                        .iter()
+                        .map(|f| Field {
+                            name: f.name.clone(),
+                            ty: self.contract_type(&f.ty).unwrap_or(Type::String),
+                            optional: f.optional,
+                        })
+                        .collect();
+                    if let Some(entry) = self.records.get_mut(&full) {
+                        entry.fields = fields;
+                    }
+                }
+                Type::Record(full)
+            }
+            ty => ty,
+        }
+    }
+
+    /// The record type of the result of `op`, with the field `output` of the
+    /// type `output` if the invocation has an output. The common fields come
+    /// from operations.md, section 1.1.
+    fn result_type(&mut self, op: &Contracted, output: Option<&Type>) -> Option<Type> {
+        let base = format!("{}/{}.result", op.contract, op.name);
+        let name = match output {
+            Some(ty) => format!("{base}({ty})"),
+            None => base,
+        };
+        if !self.records.contains_key(&name) {
+            let error = self.contract_type("Error?")?;
+            let field = |name: &str, ty: Type| Field {
+                name: name.to_owned(),
+                ty,
+                optional: false,
+            };
+            let mut fields = vec![
+                field("status", Type::String),
+                field("outcome", Type::String),
+                field("succeeded", Type::Bool),
+                field("failed", Type::Bool),
+                field("skipped", Type::Bool),
+                field("changed", Type::nullable(Type::Bool)),
+                field("attempts", Type::Int),
+                field("duration", Type::Duration),
+                field("error", error),
+            ];
+            if let Some(ty) = output {
+                fields.push(Field {
+                    name: "output".to_owned(),
+                    ty: ty.clone(),
+                    optional: true,
+                });
+            }
+            for f in &op.result {
+                fields.push(Field {
+                    name: f.name.clone(),
+                    ty: self.contract_type(&f.ty)?,
+                    optional: f.optional,
+                });
+            }
+            self.records.insert(
+                name.clone(),
+                RecordType {
+                    name: name.clone(),
+                    fields,
+                },
+            );
+        }
+        Some(Type::Record(name))
+    }
+}

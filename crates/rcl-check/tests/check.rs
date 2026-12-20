@@ -1,0 +1,401 @@
+//! Tests of the checker: the check cases of slice 1, the sources of the run
+//! cases, and the plans that the checker writes.
+
+use rcl_conformance::yaml::Node as CaseNode;
+use rcl_contract::yaml::Node;
+use rcl_contract::{Contract, Profile};
+use rcl_plan::{ExprKind, Plan, Step, Type, VarKind};
+
+fn contracts() -> Vec<Contract> {
+    rcl_contract::spec()
+}
+
+fn check(source: &str, profile: &Profile) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
+    let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+    rcl_check::check(&parsed, &contracts(), profile)
+}
+
+fn check_all(source: &str) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
+    check(source, &Profile::all(&contracts()))
+}
+
+/// The node of a case file as a node of `rcl-contract`.
+fn convert(node: &CaseNode) -> Node {
+    match node {
+        CaseNode::Scalar(s) => Node::Scalar(s.clone()),
+        CaseNode::Seq(items) => Node::Seq(items.iter().map(convert).collect()),
+        CaseNode::Map(entries) => Node::Map(
+            entries
+                .iter()
+                .map(|(k, v)| (k.clone(), convert(v)))
+                .collect(),
+        ),
+    }
+}
+
+/// A plan reads back from its JSON form to the same plan and the same text.
+fn round_trip(name: &str, plan: &Plan) {
+    let json = plan.to_json();
+    let read = Plan::from_json(&json).unwrap_or_else(|e| panic!("{name}: {e}\n{json}"));
+    assert_eq!(&read, plan, "{name}");
+    assert_eq!(read.to_json(), json, "{name}");
+}
+
+#[test]
+fn check_cases_of_slice_1() {
+    let path = rcl_spec::dir().join("conformance/check/slice1.yaml");
+    let cases = rcl_conformance::check_cases(&path).expect("the check cases of slice 1");
+    assert!(cases.len() >= 40, "only {} cases", cases.len());
+    let all = Profile::all(&contracts());
+    let mut failed = Vec::new();
+    for case in &cases {
+        let profile = match &case.profile {
+            Some(node) => {
+                Profile::from_node(&convert(node)).unwrap_or_else(|e| panic!("{}: {e}", case.name))
+            }
+            None => all.clone(),
+        };
+        let got = check(&case.source, &profile);
+        match (&case.error, got) {
+            (None, Ok(plan)) => round_trip(&case.name, &plan),
+            (None, Err(diags)) => failed.push(format!("{}: rejected: {diags:?}", case.name)),
+            (Some(want), Ok(_)) => failed.push(format!("{}: accepted, want {want:?}", case.name)),
+            (Some(want), Err(diags)) => {
+                let first = &diags[0];
+                let got = (
+                    first.code.to_string(),
+                    first.position.line,
+                    first.position.column,
+                );
+                if got != (want.code.clone(), want.line, want.column) {
+                    failed.push(format!(
+                        "{}: got {}:{} {}, want {}:{} {}: {}",
+                        case.name, got.1, got.2, got.0, want.line, want.column, want.code, first
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} cases fail:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+#[test]
+fn run_cases_of_slice_1_are_accepted() {
+    let path = rcl_spec::dir().join("conformance/run/slice1.yaml");
+    let sources = rcl_conformance::sources(&path).expect("the run cases of slice 1");
+    let linux = rcl_contract::profile("linux").expect("the profile linux");
+    let mut failed = Vec::new();
+    for (name, source) in &sources {
+        match check(source, &linux) {
+            Ok(plan) => round_trip(name, &plan),
+            Err(diags) => failed.push(format!("{name}: {diags:?}")),
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn errors_of_slice_1() {
+    let rows = [
+        ("unknown name", "message who\n", "RCL2001", 1, 9),
+        (
+            "unknown field",
+            "exec \"a\" as x\nmessage x.nope\n",
+            "RCL2002",
+            2,
+            11,
+        ),
+        ("unknown operation", "exec.foo \"a\"\n", "RCL2004", 1, 6),
+        ("unknown type", "param a: float\n", "RCL2005", 1, 10),
+        (
+            "list without a type argument",
+            "param a: list\n",
+            "RCL2305",
+            1,
+            10,
+        ),
+        (
+            "duplicate name",
+            "param a: string\nvalues: a: \"x\"\n",
+            "RCL2006",
+            2,
+            9,
+        ),
+        ("predeclared name", "param args: string\n", "RCL2006", 1, 7),
+        (
+            "cycle of values",
+            "values:\n    b: a\n    a: b\n    c: \"x\"\n",
+            "RCL2008",
+            2,
+            5,
+        ),
+        (
+            "value bound later",
+            "message x\nvalues: x: \"a\"\n",
+            "RCL2009",
+            1,
+            9,
+        ),
+        (
+            "result outside an output",
+            "message result.text\n",
+            "RCL2009",
+            1,
+            9,
+        ),
+        (
+            "own name in the output",
+            "exec \"a\" as x: output: x.text\n",
+            "RCL2009",
+            1,
+            24,
+        ),
+        (
+            "default that names a parameter",
+            "param a: int\nparam b: int = a\n",
+            "RCL2104",
+            2,
+            16,
+        ),
+        (
+            "default that names a value",
+            "param a: int = b\nvalues: b: 1\n",
+            "RCL2009",
+            1,
+            16,
+        ),
+        ("float literal", "message 1.5\n", "RCL2104", 1, 9),
+        (
+            "duration field",
+            "exec \"a\" as x\nmessage x.duration\n",
+            "RCL2104",
+            2,
+            11,
+        ),
+        (
+            "primary argument too many",
+            "message \"a\":\n    text: \"b\"\n",
+            "RCL2204",
+            2,
+            5,
+        ),
+        (
+            "operand of not",
+            "message \"a\": when: not 1\n",
+            "RCL2301",
+            1,
+            24,
+        ),
+        (
+            "adding a string to an int",
+            "values: a: 1 + \"x\"\n",
+            "RCL2306",
+            1,
+            14,
+        ),
+        (
+            "comparing an int with a string",
+            "values: a: 1 == \"x\"\n",
+            "RCL2306",
+            1,
+            14,
+        ),
+        ("empty list", "values: a: []\n", "RCL2307", 1, 12),
+        (
+            "elements without a common type",
+            "values: a: [1, \"x\"]\n",
+            "RCL2301",
+            1,
+            16,
+        ),
+        (
+            "integer out of range",
+            "values: a: 9223372036854775808\n",
+            "RCL2308",
+            1,
+            12,
+        ),
+        (
+            "constant overflow",
+            "values: a: 9223372036854775807 + 1\n",
+            "RCL4001",
+            1,
+            32,
+        ),
+        (
+            "optional field in a values block after a guarded step",
+            "param on: bool\nexec \"a\" as x: when: on\nvalues: t: x.text\n",
+            "RCL2303",
+            3,
+            12,
+        ),
+        (
+            "argument of args with a default",
+            "param a: string = \"x\"\nmessage args.a\n",
+            "RCL2303",
+            2,
+            9,
+        ),
+        (
+            "nullable value in a list",
+            "exec \"a\" as x\nexec \"b\": okCodes: [x.exitCode]\n",
+            "RCL2304",
+            2,
+            21,
+        ),
+        (
+            "typed output that does not fit",
+            "output: int = \"a\"\n",
+            "RCL2301",
+            1,
+            15,
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (case, source, code, line, column) in rows {
+        match check_all(source) {
+            Ok(_) => failed.push(format!("{case}: accepted")),
+            Err(diags) => {
+                let d = &diags[0];
+                if (
+                    d.code.to_string().as_str(),
+                    d.position.line,
+                    d.position.column,
+                ) != (code, line, column)
+                {
+                    failed.push(format!("{case}: got {d}, want {code} at {line}:{column}"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn accepted_sources_of_slice_1() {
+    let rows = [
+        (
+            "constant and",
+            "values: a: false and 9223372036854775807 + 1 == 0\n",
+        ),
+        (
+            "params and args",
+            "param a: string\nmessage params.a + args.a\n",
+        ),
+        (
+            "comparison with an empty list",
+            "values: a: [\"x\"]\nmessage \"b\": when: a != []\n",
+        ),
+        (
+            "result in the output",
+            "exec \"a\" as x:\n    output: string = result.text\noutput: x.output\n",
+        ),
+        (
+            "null compared",
+            "exec \"a\" as x\noutput: x.exitCode == 0\n",
+        ),
+    ];
+    for (case, source) in rows {
+        let plan = check_all(source).unwrap_or_else(|d| panic!("{case}: {d:?}"));
+        round_trip(case, &plan);
+    }
+}
+
+#[test]
+fn the_plan_of_a_scenario() {
+    let source = "\
+## The unit to restart.
+param unit: string
+param dryRun: bool = false
+
+values:
+    command: \"systemctl restart $unit\"
+
+\"Restarting $unit\"
+exec \"systemctl restart '$unit'\" as restart:
+    when: not dryRun
+    output: result.text
+
+output: restart.skipped
+";
+    let plan = check_all(source).unwrap_or_else(|d| panic!("{d:?}"));
+    let names: Vec<(&str, VarKind)> = plan
+        .variables
+        .iter()
+        .map(|v| (v.name.as_str(), v.kind))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("unit", VarKind::Param),
+            ("dryRun", VarKind::Param),
+            ("command", VarKind::Value),
+            ("restart", VarKind::Result),
+            ("result", VarKind::ResultBinding),
+        ]
+    );
+    let options: Vec<(&str, Option<&str>)> = plan
+        .command_line
+        .iter()
+        .map(|o| (o.option.as_str(), o.doc.as_deref()))
+        .collect();
+    assert_eq!(
+        options,
+        [("unit", Some("The unit to restart.")), ("dry-run", None)]
+    );
+    let Some(Step::Operation(op)) = plan.scenario.steps.get(1) else {
+        panic!("the second step is an operation");
+    };
+    assert_eq!(op.contract, "core/exec");
+    assert_eq!(
+        op.result_type,
+        Type::Record("core/exec.result(string)".into())
+    );
+    assert!(op.guard.is_some() && op.output.is_some());
+    let description = op.description.as_ref().expect("the caption");
+    assert_eq!(description.at.to_string(), "main.rcl:8:1");
+    let ExprKind::Command { words } = &op.args[0].value.kind else {
+        panic!("cmd is a command line");
+    };
+    assert_eq!(words.len(), 3);
+    assert!(matches!(&words[2].value.kind, ExprKind::Text { parts } if parts.len() == 1));
+    round_trip("the scenario", &plan);
+}
+
+#[test]
+fn syntax_errors_come_first() {
+    let diags = check_all("message (\n").expect_err("a syntax error");
+    assert_eq!(diags[0].code.to_string(), "RCL1008");
+}
+
+#[test]
+fn options_are_lower_case_with_hyphens() {
+    let rows = [
+        ("name", "name"),
+        ("configDir", "config-dir"),
+        ("server_01", "server-01"),
+        ("HTTPPort", "httpport"),
+        ("port2Http", "port2-http"),
+    ];
+    for (name, want) in rows {
+        let plan = check_all(&format!("param {name}: string\n"))
+            .unwrap_or_else(|d| panic!("{name}: {d:?}"));
+        assert_eq!(plan.command_line[0].option, want, "{name}");
+    }
+}
+
+#[test]
+fn accepted_syntax_cases_do_not_stop_the_checker() {
+    let path = rcl_spec::dir().join("conformance/syntax/slice1.yaml");
+    let cases = rcl_conformance::syntax_cases(&path).expect("the syntax cases of slice 1");
+    for case in cases.iter().filter(|c| c.error.is_none()) {
+        if let Ok(plan) = check_all(&case.source) {
+            round_trip(&case.name, &plan);
+        }
+    }
+}

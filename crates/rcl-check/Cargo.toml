@@ -9,3 +9,13 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+rcl-contract.workspace = true
+rcl-diag.workspace = true
+rcl-plan.workspace = true
+rcl-syntax.workspace = true
+
+[dev-dependencies]
+rcl-conformance.workspace = true
+rcl-spec.workspace = true
