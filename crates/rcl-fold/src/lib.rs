@@ -11,7 +11,7 @@ pub use rcl_value::Value;
 pub fn is_constant(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => true,
-        ExprKind::Var { .. } | ExprKind::Field { .. } => false,
+        ExprKind::Var { .. } | ExprKind::Field { .. } | ExprKind::Render { .. } => false,
         ExprKind::Parse { text: operand } | ExprKind::Not { operand } => is_constant(operand),
         ExprKind::Binary { left, right, .. } => is_constant(left) && is_constant(right),
         ExprKind::List { items } | ExprKind::Text { parts: items } => items.iter().all(is_constant),
@@ -56,7 +56,9 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         ExprKind::String { value } => Value::str(value),
         ExprKind::Int { value } => Value::int(*value),
         ExprKind::Bool { value } => Value::bool(*value),
-        ExprKind::Var { .. } | ExprKind::Field { .. } => unreachable!("a variable is not constant"),
+        ExprKind::Var { .. } | ExprKind::Field { .. } | ExprKind::Render { .. } => {
+            unreachable!("a name or render is not constant")
+        }
         ExprKind::Parse { text } => {
             let input = evaluate(text)?;
             let target = match expr.ty {

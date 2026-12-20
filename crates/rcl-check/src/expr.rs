@@ -47,6 +47,19 @@ pub(crate) fn names(expr: &ast::Expr, out: &mut Vec<String>) {
     }
 }
 
+/// Indices of the declarations in the same group that an expression reads.
+pub(super) fn dependencies(
+    expr: &ast::Expr,
+    indices: &std::collections::HashMap<&str, usize>,
+) -> Vec<usize> {
+    let mut references = Vec::new();
+    names(expr, &mut references);
+    references
+        .iter()
+        .filter_map(|name| indices.get(name.as_str()).copied())
+        .collect()
+}
+
 /// The text of the type for a message.
 fn show(ty: &Type) -> String {
     ty.to_string()
@@ -72,7 +85,12 @@ impl Checker<'_> {
 
     /// Reports `RCL2304` for a value that can be null and `RCL2301` for one
     /// that is not of the type `expected`.
-    fn fits(&mut self, span: Span, value: Expr, expected: Option<&Type>) -> Option<Expr> {
+    pub(super) fn fits(
+        &mut self,
+        span: Span,
+        value: Expr,
+        expected: Option<&Type>,
+    ) -> Option<Expr> {
         if let Type::Nullable(inner) = &value.ty
             && expected.is_none_or(|e| **inner == *e)
         {
@@ -407,6 +425,18 @@ impl Checker<'_> {
                 kind: ExprKind::Var { var },
             })
         };
+        if self.isolated
+            && !self.names.contains_key(&id.name)
+            && (crate::PREDECLARED.contains(&id.name.as_str())
+                || self.catalog.hidden.contains(&id.name))
+        {
+            self.error(
+                Code::NotVisible,
+                id.span,
+                format!("{} belongs to the scenario", id.name),
+            );
+            return None;
+        }
         match id.name.as_str() {
             "result" => match (&mut self.binding, place) {
                 (Some(binding), Place::Output(_)) => {
@@ -460,7 +490,7 @@ impl Checker<'_> {
                     return None;
                 };
                 let visible = match (decl.kind, place) {
-                    (VarKind::Param, Place::Default) => {
+                    (VarKind::Param, Place::Default) if !self.isolated => {
                         self.error(
                             Code::NotSupported,
                             id.span,
@@ -539,7 +569,8 @@ impl Checker<'_> {
         place: Place,
     ) -> Option<Expr> {
         // A parameter through `params` or `args` reads the parameter.
-        if let ast::Expr::Name(root) = base
+        if !self.isolated
+            && let ast::Expr::Name(root) = base
             && matches!(root.name.as_str(), "args" | "params")
             && place != Place::Default
         {
@@ -644,7 +675,7 @@ impl Checker<'_> {
     }
 }
 
-fn is_empty_list(expr: &ast::Expr) -> bool {
+pub(super) fn is_empty_list(expr: &ast::Expr) -> bool {
     match expr {
         ast::Expr::List { items, .. } => items.is_empty(),
         ast::Expr::Paren { inner, .. } => is_empty_list(inner),

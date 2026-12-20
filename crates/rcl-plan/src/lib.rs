@@ -77,6 +77,9 @@ pub struct Plan {
     pub types: Vec<RecordType>,
     /// Every variable. The identifier of a variable is its index here.
     pub variables: Vec<Variable>,
+    /// Templates that the entry file and its imports declare.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<Template>,
     /// The entry scenario.
     pub scenario: Scenario,
     /// The command line of the entry scenario: one entry for each parameter,
@@ -248,11 +251,73 @@ pub struct Values {
     pub entries: Vec<Entry>,
 }
 
-/// An entry of a `values` block.
+/// A template's identity survives import aliases and sharing across files.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateId {
+    /// The file that declares the template.
+    pub file: Arc<str>,
+    /// The name in that file.
+    pub name: String,
+}
+
+/// A reusable expression with a private frame. Parameters occupy the
+/// first slots, in declaration order. Local values follow them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Template {
+    /// The template's name, qualified by its declaring file.
+    pub id: TemplateId,
+    /// Position of its name.
+    pub at: Pos,
+    /// The local variables, indexed from zero for each template.
+    pub variables: Vec<Variable>,
+    /// The defaults, then the values, each in dependency order. A
+    /// parameter with no binding is required.
+    pub bindings: Vec<Entry>,
+    /// The result after the bindings are evaluated.
+    pub body: Expr,
+}
+
+impl Template {
+    /// Number of leading slots that accept arguments.
+    pub fn param_count(&self) -> usize {
+        self.variables
+            .iter()
+            .take_while(|v| v.kind == VarKind::Param)
+            .count()
+    }
+}
+
+/// One argument of a template call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateArg {
+    /// The parameter's slot in the template frame.
+    pub slot: VarId,
+    /// The expression in the caller's frame.
+    pub value: Expr,
+}
+
+/// A checked test. Tests are separate from the plan of the scenario.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateTest {
+    /// Position of the `test` keyword.
+    pub at: Pos,
+    /// The test name, unique within its file.
+    pub name: String,
+    /// The implicit render call.
+    pub actual: Expr,
+    /// The expected result, checked against the type of the template.
+    pub expect: Expr,
+}
+
+/// An entry of a `values` block or a binding of a template.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
-    /// The variable, of the kind [`VarKind::Value`].
+    /// The variable. A template can also bind a parameter default.
     pub var: VarId,
     /// The value.
     pub value: Expr,
@@ -334,6 +399,13 @@ pub struct Expr {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExprKind {
+    /// A template invocation. Arguments stay in source order.
+    Render {
+        /// The template in its declaring file.
+        target: TemplateId,
+        /// Each argument with its slot in the callee.
+        args: Vec<TemplateArg>,
+    },
     /// A string.
     String {
         /// The text.
@@ -645,6 +717,8 @@ impl Plan {
 
 struct Validator<'a> {
     plan: &'a Plan,
+    variables: &'a [Variable],
+    templates: BTreeMap<&'a TemplateId, &'a Template>,
     files: BTreeSet<&'a str>,
     records: BTreeMap<&'a str, &'a RecordType>,
 }
@@ -681,15 +755,28 @@ impl<'a> Validator<'a> {
                 );
             }
         }
+        let mut templates = BTreeMap::new();
+        for t in &plan.templates {
+            if templates.insert(&t.id, t).is_some() {
+                fail!("{} declares {} twice", t.at, t.id.name);
+            }
+        }
         Ok(Validator {
             plan,
+            variables: &plan.variables,
+            templates,
             files,
             records,
         })
     }
 
-    fn plan(&self) -> Result<(), Error> {
+    fn plan(mut self) -> Result<(), Error> {
         let plan = self.plan;
+        for template in &plan.templates {
+            self.variables = &template.variables;
+            self.template(template)?;
+        }
+        self.variables = &plan.variables;
         for (i, resource) in plan.resources.iter().enumerate() {
             let digest = &resource.sha256;
             let hex = digest.len() == 64
@@ -753,6 +840,77 @@ impl<'a> Validator<'a> {
             }
             if !options.insert(&option.option) {
                 fail!("the option {:?} occurs twice", option.option);
+            }
+        }
+        Ok(())
+    }
+
+    fn template(&self, template: &Template) -> Result<(), Error> {
+        self.pos(&template.at)?;
+        if template.at.file != template.id.file {
+            fail!("{} declares a template in another file", template.at);
+        }
+        let mut initialized = BTreeSet::new();
+        let mut locals = false;
+        for (i, var) in template.variables.iter().enumerate() {
+            if var.id as usize != i
+                || !matches!(var.kind, VarKind::Param | VarKind::Value)
+                || (locals && var.kind == VarKind::Param)
+            {
+                fail!("{} has an invalid template slot {i}", template.at);
+            }
+            self.ty(&var.ty)?;
+            self.pos(&var.at)?;
+            locals |= var.kind == VarKind::Value;
+        }
+        let mut values = false;
+        for entry in &template.bindings {
+            let var = self.var(entry.var)?;
+            if !initialized.insert(entry.var)
+                || entry.value.ty != var.ty
+                || (values && var.kind == VarKind::Param)
+            {
+                fail!(
+                    "{} has an invalid template binding for {}",
+                    entry.value.at,
+                    var.name
+                );
+            }
+            self.expr(&entry.value)?;
+            values |= var.kind == VarKind::Value;
+        }
+        for var in &template.variables {
+            if var.kind == VarKind::Value && !initialized.contains(&var.id) {
+                fail!("{} has no initializer for {}", var.at, var.name);
+            }
+        }
+        self.expr(&template.body)
+    }
+
+    fn render(&self, expr: &Expr, target: &TemplateId, args: &[TemplateArg]) -> Result<(), Error> {
+        let Some(template) = self.templates.get(target) else {
+            fail!("{} names an unknown template {}", expr.at, target.name);
+        };
+        if expr.ty != template.body.ty {
+            fail!("{} has the wrong result type for {}", expr.at, target.name);
+        }
+        let mut supplied = BTreeSet::new();
+        for arg in args {
+            let Some(param) = template.variables.get(arg.slot as usize) else {
+                fail!("{} names a missing parameter of {}", expr.at, target.name);
+            };
+            if param.kind != VarKind::Param
+                || param.ty != arg.value.ty
+                || !supplied.insert(arg.slot)
+            {
+                fail!("{} has an invalid argument for {}", expr.at, param.name);
+            }
+            self.expr(&arg.value)?;
+        }
+        supplied.extend(template.bindings.iter().map(|b| b.var));
+        for var in template.variables.iter().take(template.param_count()) {
+            if !supplied.contains(&var.id) {
+                fail!("{} has no argument for {}", expr.at, var.name);
             }
         }
         Ok(())
@@ -824,6 +982,7 @@ impl<'a> Validator<'a> {
                 }
                 Ok(())
             }
+            ExprKind::Render { target, args } => self.render(expr, target, args),
             ExprKind::Parse { text } => {
                 if text.ty != Type::String
                     || !matches!(
@@ -894,7 +1053,7 @@ impl<'a> Validator<'a> {
     }
 
     fn var(&self, id: VarId) -> Result<&'a Variable, Error> {
-        match self.plan.variables.get(id as usize) {
+        match self.variables.get(id as usize) {
             Some(var) => Ok(var),
             None => fail!("no variable has the identifier {id}"),
         }

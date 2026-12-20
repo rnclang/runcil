@@ -19,8 +19,11 @@ mod command;
 mod consts;
 mod expr;
 mod invoke;
+mod order;
+mod template;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use rcl_contract::{Contract, Profile};
@@ -43,26 +46,43 @@ pub fn check(
     contracts: &[Contract],
     profile: &Profile,
 ) -> Result<Plan, Vec<Diagnostic>> {
+    check_with_tests(parsed, contracts, profile).map(|checked| checked.plan)
+}
+
+/// The scenario and the tests of one source file. Only the test command
+/// needs the second part.
+#[derive(Debug)]
+pub struct Checked {
+    /// The plan of the ordinary program.
+    pub plan: Plan,
+    /// The tests declared in this file, in source order.
+    pub tests: Vec<rcl_plan::TemplateTest>,
+}
+
+/// Check the scenario and its template tests without evaluating a test.
+///
+/// # Errors
+///
+/// Report the same diagnostics as [check].
+pub fn check_with_tests(
+    parsed: &Parsed,
+    contracts: &[Contract],
+    profile: &Profile,
+) -> Result<Checked, Vec<Diagnostic>> {
     if !parsed.diagnostics.is_empty() {
         return Err(parsed.diagnostics.clone());
     }
     let mut checker = Checker::new(parsed, contracts, profile);
-    for decl in &parsed.file.declarations {
-        if let Some(header) = decl.header() {
-            checker.error(
-                Code::NotSupported,
-                header,
-                "checking this declaration needs the project loader",
-            );
-        }
-    }
+    let (templates, tests) = checker.declarations(parsed);
     let scenario = checker.scenario(&parsed.file);
     let mut diags = std::mem::take(&mut checker.diags);
     if !diags.is_empty() {
         rcl_diag::sort(&mut diags);
         return Err(diags);
     }
-    Ok(checker.plan(scenario, parsed))
+    let mut plan = checker.plan(scenario, parsed);
+    plan.templates = templates;
+    Ok(Checked { plan, tests })
 }
 
 /// A name that the scenario declares.
@@ -118,6 +138,11 @@ struct Checker<'a> {
     args_var: Option<VarId>,
     params_var: Option<VarId>,
     binding: Option<Binding>,
+    catalog: Rc<template::Catalog>,
+    /// Template defaults, bodies, inputs and expectations have no access
+    /// to the scenario's variables, even when the file is the same.
+    isolated: bool,
+    calls: Vec<rcl_plan::TemplateId>,
 }
 
 /// The names that every scenario predeclares (language.md, section 28.8).
@@ -140,6 +165,9 @@ impl<'a> Checker<'a> {
             args_var: None,
             params_var: None,
             binding: None,
+            catalog: Rc::default(),
+            isolated: false,
+            calls: Vec::new(),
         }
     }
 
@@ -273,7 +301,8 @@ impl<'a> Checker<'a> {
         for (i, (item, vars)) in file.items.iter().zip(item_vars).enumerate() {
             match item {
                 Item::Values(values) => {
-                    if let Some(step) = self.values(values, i, &vars) {
+                    let bindings: Vec<_> = values.bindings.iter().collect();
+                    if let Some(step) = self.values(&bindings, values.span, i, &vars) {
                         steps.push(Step::Values(step));
                     }
                 }
@@ -349,74 +378,35 @@ impl<'a> Checker<'a> {
     /// A `values` block: its entries in the order of their dependencies.
     fn values(
         &mut self,
-        block: &ast::Values,
+        bindings: &[&ast::Binding],
+        at: Span,
         item: usize,
         vars: &[Option<VarId>],
     ) -> Option<Values> {
-        let n = block.bindings.len();
-        // The entries of the block that each entry reads.
-        let mut reads: Vec<Vec<usize>> = Vec::with_capacity(n);
-        for binding in &block.bindings {
-            let mut names = Vec::new();
-            expr::names(&binding.value, &mut names);
-            let mut deps: Vec<usize> = names
-                .iter()
-                .filter_map(|name| {
-                    block
-                        .bindings
-                        .iter()
-                        .position(|b| b.name.name == *name)
-                        .filter(|&j| vars[j].is_some())
-                })
-                .collect();
-            deps.sort_unstable();
-            deps.dedup();
-            reads.push(deps);
+        let n = bindings.len();
+        let indices: HashMap<_, _> = bindings
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| vars[*index].is_some())
+            .map(|(index, binding)| (binding.name.name.as_str(), index))
+            .collect();
+        let reads: Vec<_> = bindings
+            .iter()
+            .map(|binding| expr::dependencies(&binding.value, &indices))
+            .collect();
+        let schedule = order::order(&reads);
+        for &i in &schedule.cycles {
+            let name = &bindings[i].name;
+            self.error(
+                Code::DependencyCycle,
+                name.span,
+                format!("the value {} depends on itself", name.name),
+            );
         }
-
-        // An entry that reaches itself is part of a cycle. The first entry
-        // of each cycle in the source is reported.
-        let reaches = |from: usize, to: usize| {
-            let mut seen = vec![false; n];
-            let mut todo = reads[from].clone();
-            while let Some(j) = todo.pop() {
-                if j == to {
-                    return true;
-                }
-                if !std::mem::replace(&mut seen[j], true) {
-                    todo.extend(&reads[j]);
-                }
-            }
-            false
-        };
-        let cyclic: Vec<bool> = (0..n).map(|i| reaches(i, i)).collect();
-        let mut reported = vec![false; n];
-        for i in 0..n {
-            if cyclic[i] && !reported[i] {
-                let binding = &block.bindings[i];
-                self.error(
-                    Code::DependencyCycle,
-                    binding.name.span,
-                    format!("the value {} depends on itself", binding.name.name),
-                );
-                for j in i..n {
-                    if cyclic[j] && reaches(i, j) && reaches(j, i) {
-                        reported[j] = true;
-                    }
-                }
-            }
-        }
-
-        // The order of evaluation: the first entry in the source whose
-        // entries are all done comes next.
-        let mut done = vec![false; n];
         let mut entries = Vec::new();
-        let mut failed = false;
-        while let Some(i) = (0..n)
-            .find(|&i| !done[i] && !cyclic[i] && reads[i].iter().all(|&j| done[j] || cyclic[j]))
-        {
-            done[i] = true;
-            let binding = &block.bindings[i];
+        let mut failed = schedule.ready.len() != n;
+        for i in schedule.ready {
+            let binding = bindings[i];
             match (vars[i], self.value(&binding.value, Place::Item(item), None)) {
                 (Some(var), Some(value)) => {
                     self.constant(&value);
@@ -426,11 +416,11 @@ impl<'a> Checker<'a> {
                 _ => failed = true,
             }
         }
-        if failed || done.iter().any(|d| !d) {
+        if failed {
             return None;
         }
         Some(Values {
-            at: self.pos(block.span),
+            at: self.pos(at),
             entries,
         })
     }
@@ -459,6 +449,7 @@ impl<'a> Checker<'a> {
             version: rcl_plan::VERSION,
             files: vec![self.file.clone()],
             resources: Vec::new(),
+            templates: Vec::new(),
             types: self.records.into_values().collect(),
             variables: self.vars,
             scenario,

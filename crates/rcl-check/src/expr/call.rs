@@ -18,6 +18,8 @@ impl Checker<'_> {
                 at,
                 format!("no function named {name}"),
             );
+        } else if name == "render" {
+            return self.render(call, place);
         } else if name != "parse" {
             self.error(
                 Code::NotSupported,
