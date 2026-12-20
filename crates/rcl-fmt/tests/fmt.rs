@@ -284,3 +284,11 @@ fn nested_arguments_keep_comments_once_and_in_order() {
     assert_eq!(format_ok(want), want);
     assert_eq!(format_ok("output: f(x,\n y,)\n"), "output: f(x, y)\n");
 }
+
+#[test]
+fn formatting_a_parenthesized_key_does_not_accumulate_indentation() {
+    let source = "s:\n    ece:(\n  t ):js\n # r";
+    let once = format_ok(source);
+    assert!(once.contains("(t): js"), "{once:?}");
+    assert_eq!(format_ok(&once), once);
+}

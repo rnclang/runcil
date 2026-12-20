@@ -339,7 +339,6 @@ syntax/format.yaml	handler after a parameter
 syntax/format.yaml	kept line breaks
 syntax/format.yaml	nested block of a map with one name becomes a dotted key
 syntax/format.yaml	nested block with one entry becomes a dotted key
-syntax/format.yaml	nested block with one key in parentheses goes on the line of its key
 syntax/format.yaml	nested block with one key in quotes in values goes on the line of its key
 syntax/format.yaml	no final line break
 syntax/format.yaml	optional field

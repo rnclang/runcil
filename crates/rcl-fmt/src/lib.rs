@@ -426,13 +426,12 @@ impl Printer<'_> {
         self.block_end(head_col, indent + INDENT);
     }
 
-    /// A field. The formatter never changes a key: it prints it as the
-    /// source has it.
+    /// Preserve quoted keys and the parentheses of expression keys.
     fn field(&mut self, field: &Field) -> String {
         let key = match &field.key {
             Key::Name(id) => id.name.clone(),
             Key::Str(s) => self.src(s.span).to_owned(),
-            Key::Expr(e) => self.src(e.span()).to_owned(),
+            Key::Expr(e) => self.expr(e),
         };
         format!("{key}: {}", self.expr(&field.value))
     }
