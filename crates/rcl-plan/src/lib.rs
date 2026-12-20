@@ -1,5 +1,854 @@
-//! The plan: its data types, its JSON form and a stable dump for tests.
+//! The plan: the checked form of a scenario, and its JSON form.
 //!
-//! The plan names nothing of LLVM and nothing of the runtime. It depends on no
-//! crate of the workspace but `rcl-diag` (constraint B1 of
-//! `design/backends.md` in rnclang/rnclang).
+//! The checker produces a plan, and a backend reads it. The plan is the
+//! boundary between the two: a backend reads the plan and nothing else of
+//! the source (`design/backends.md` in rnclang/rnclang, section 3). This
+//! crate is the definition of the plan in phase 1. Every node kind is
+//! documented next to its type, with its fields and what their order means.
+//!
+//! # What a plan holds
+//!
+//! - Names are resolved. A reference to a parameter, a value or a result is
+//!   the identifier of a [`Variable`], never a name.
+//! - Short forms are gone. A caption is the [`Operation::description`], a
+//!   command line is a [`ExprKind::Command`] with its words, and a property
+//!   on the line of a head is a property like any other.
+//! - Every expression has its [`Type`] and its position.
+//! - The order of evaluation is the order of the nodes. Nothing is left to a
+//!   rule that a reader of the plan would have to know.
+//!
+//! # What a plan does not hold
+//!
+//! The plan names nothing of LLVM and nothing of the runtime: no type of
+//! either, no symbol, no slot, no pointer, no offset and no size in bytes. It
+//! holds no path of the build machine, no source text apart from positions,
+//! and no bytes of a static resource. This crate depends on no crate of the
+//! workspace but `rcl-diag` (constraints B1 and B2 of `design/backends.md`).
+//!
+//! # The JSON form
+//!
+//! [`Plan::to_json`] writes a plan, and [`Plan::from_json`] reads it back.
+//! The writer is stable: the keys of an object have the order of the fields
+//! of its type, an absent optional field is left out, the text is indented
+//! by two spaces and ends with a line feed, and no number is a floating
+//! point number. Reading a plan and writing it again gives the same bytes.
+//!
+//! The form has the version 0 ([`VERSION`]). It has no promise of
+//! compatibility and changes with the checker. `spec/plan.md` of the
+//! specification is written from this crate when phase 2 starts.
+//!
+//! The plan of the scenario `message "Hello"`, which is
+//! `tests/plans/message.json`:
+//!
+//! ```json
+#![doc = include_str!("../tests/plans/message.json")]
+//! ```
+
+mod ty;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::str::FromStr;
+use std::sync::Arc;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+pub use ty::{BadType, Type};
+
+/// The version of the JSON form that this crate writes and reads.
+pub const VERSION: u32 = 0;
+
+/// The checked form of a scenario.
+///
+/// The fields stand in this order in JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    /// The version of the form, [`VERSION`].
+    pub version: u32,
+    /// The names of the source files, from the root of the project, in the
+    /// order in which the checker read them. The entry file is the first.
+    /// Every [`Pos`] names one of them.
+    pub files: Vec<Arc<str>>,
+    /// The static resources of the scenario, in the order of their paths.
+    /// Slice 1 has none.
+    pub resources: Vec<Resource>,
+    /// Every record type of the plan once, in the order of their names.
+    pub types: Vec<RecordType>,
+    /// Every variable. The identifier of a variable is its index here.
+    pub variables: Vec<Variable>,
+    /// The entry scenario.
+    pub scenario: Scenario,
+    /// The command line of the entry scenario: one entry for each parameter,
+    /// in the order of the declarations.
+    pub command_line: Vec<CliOption>,
+}
+
+/// A static resource, named by its path. Its bytes are not in the plan: a
+/// backend takes them from a resource store by the digest
+/// (`design/backends.md`, section 3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resource {
+    /// The path from the root of the project.
+    pub path: String,
+    /// The size in bytes.
+    pub size: u64,
+    /// The SHA-256 digest of the bytes, in lower-case hexadecimal.
+    pub sha256: String,
+}
+
+/// A record type: the result of an operation, a type of a contract such as
+/// `core/Error`, or the predeclared records `args` and `params`.
+///
+/// The checker names the result of an operation by the contract of the
+/// operation: `core/exec.result`. With an output of the type `T`, the
+/// result has the field `output` and the name `core/exec.result(T)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordType {
+    /// The name. [`Type::Record`] refers to it.
+    pub name: String,
+    /// The fields in their order. [`ExprKind::Field`] reads a field by its
+    /// index in this list.
+    pub fields: Vec<Field>,
+}
+
+/// A field of a record type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    /// The name.
+    pub name: String,
+    /// The type.
+    #[serde(rename = "type")]
+    pub ty: Type,
+    /// Whether the field can be missing, such as `stdout` of a process
+    /// that did not start.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optional: bool,
+}
+
+/// The identifier of a [`Variable`]: its index in [`Plan::variables`].
+pub type VarId = u32;
+
+/// A name that the scenario declares or that the language predeclares. It
+/// gets its value once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Variable {
+    /// The identifier, which is the index of the variable.
+    pub id: VarId,
+    /// The name in the source, for messages and for the command line.
+    pub name: String,
+    /// What declares it.
+    pub kind: VarKind,
+    /// The type of its value.
+    #[serde(rename = "type")]
+    pub ty: Type,
+    /// Whether its value can be missing.
+    pub presence: Presence,
+    /// Whether its value can be shown.
+    pub level: Level,
+    /// The name in its declaration. A predeclared variable has the position
+    /// of the first word of its scenario.
+    pub at: Pos,
+}
+
+/// What declares a variable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VarKind {
+    /// A parameter of the scenario. Its value is the argument of the caller
+    /// or the default.
+    Param,
+    /// An entry of a `values` block.
+    Value,
+    /// The result of an operation, with the name after `as`. Its value is
+    /// published after the operation, also when it was skipped.
+    Result,
+    /// The predeclared name `result` in the `output` of an operation: the
+    /// result of the operation itself, before its output is published.
+    ResultBinding,
+    /// The predeclared record `args`: the arguments that the caller
+    /// supplied, before defaults.
+    Args,
+    /// The predeclared record `params`: the values of all parameters.
+    Params,
+}
+
+/// Whether a value can be missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Presence {
+    /// The value is always there.
+    Present,
+    /// The value can be missing.
+    Optional,
+}
+
+/// Whether a value can be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// The value can be shown.
+    Public,
+    /// The value is protected: it is redacted wherever it would be shown.
+    /// Slice 1 has no sensitive value.
+    Sensitive,
+}
+
+/// A scenario: its parameters, its sequence of steps and its output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scenario {
+    /// The name of its file.
+    pub file: Arc<str>,
+    /// The parameters, in the order in which their defaults are evaluated.
+    pub params: Vec<Param>,
+    /// The sequence of steps. They run in this order.
+    pub steps: Vec<Step>,
+    /// The output, evaluated after the last step of a run that succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Expr>,
+}
+
+/// A parameter of a scenario.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Param {
+    /// The variable of the parameter, of the kind [`VarKind::Param`].
+    pub var: VarId,
+    /// The default. Without one, the parameter is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Expr>,
+}
+
+/// A step of a sequence. In JSON a step is an object whose `kind` is
+/// `values` or `operation`, with the fields of the variant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Step {
+    /// A `values` block.
+    Values(Values),
+    /// An invocation of an operation.
+    Operation(Box<Operation>),
+}
+
+/// A `values` block. Its entries are evaluated in their order and published
+/// together after the last one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Values {
+    /// The word `values`.
+    pub at: Pos,
+    /// The entries in the order of evaluation: an entry stands after every
+    /// entry of the block that it reads. Entries that do not depend on each
+    /// other keep the order of the source.
+    pub entries: Vec<Entry>,
+}
+
+/// An entry of a `values` block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    /// The variable, of the kind [`VarKind::Value`].
+    pub var: VarId,
+    /// The value.
+    pub value: Expr,
+}
+
+/// An invocation of an operation.
+///
+/// Its expressions are evaluated in the order of the fields: the guard;
+/// if it is true, the description, then the arguments in their order; the
+/// operation runs; after a success, the output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Operation {
+    /// The operation by its contract: the name of the contract file, a
+    /// slash, and the name of the operation, such as `core/exec`. A backend
+    /// maps this name to its own code (constraint B4).
+    pub contract: String,
+    /// The first word of the head.
+    pub at: Pos,
+    /// The record type of the result, with the field `output` if the
+    /// operation has an output.
+    pub result_type: Type,
+    /// The variable after `as`, of the kind [`VarKind::Result`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<VarId>,
+    /// The variable `result` that the output reads, of the kind
+    /// [`VarKind::ResultBinding`]. Its type is the result without the field
+    /// `output`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<VarId>,
+    /// The guard, of the type `bool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<Expr>,
+    /// The description, of the type `string`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<Expr>,
+    /// The arguments that the invocation binds, in the order of the
+    /// source; the primary argument is the first. An argument that is not
+    /// bound has the default of its contract, which the plan does not
+    /// repeat.
+    pub args: Vec<Arg>,
+    /// The output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Expr>,
+}
+
+/// An argument of an operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Arg {
+    /// The name of the argument in the contract.
+    pub name: String,
+    /// The first character of the value. A value outside the limits of the
+    /// contract fails here.
+    pub at: Pos,
+    /// The value.
+    pub value: Expr,
+}
+
+/// An expression: a tree of nodes, each with its type and its position.
+///
+/// In JSON a node is one object: `type`, `at`, `kind`, then the fields of
+/// the kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Expr {
+    /// The type of the value.
+    #[serde(rename = "type")]
+    pub ty: Type,
+    /// The position of an error of the evaluation of this node: an
+    /// operator for an operator, the first character for every other node.
+    pub at: Pos,
+    /// What the node computes.
+    #[serde(flatten)]
+    pub kind: ExprKind,
+}
+
+/// The kinds of expression nodes. The operands of a node are evaluated in
+/// the order of its fields and, in a list, in the order of the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExprKind {
+    /// A string.
+    String {
+        /// The text.
+        value: String,
+    },
+    /// An integer.
+    Int {
+        /// The number.
+        value: i64,
+    },
+    /// `true` or `false`.
+    Bool {
+        /// The truth value.
+        value: bool,
+    },
+    /// The value of a variable.
+    Var {
+        /// The variable.
+        var: VarId,
+    },
+    /// A field of a record.
+    Field {
+        /// The record.
+        base: Box<Expr>,
+        /// The name of the field.
+        name: String,
+        /// The index of the field in its [`RecordType`].
+        index: u32,
+    },
+    /// `not operand`.
+    Not {
+        /// The operand, of the type `bool`.
+        operand: Box<Expr>,
+    },
+    /// An operator with two operands. `and` and `or` evaluate the right
+    /// operand only if the left one does not decide the result.
+    Binary {
+        /// The operator.
+        op: BinaryOp,
+        /// The left operand.
+        left: Box<Expr>,
+        /// The right operand.
+        right: Box<Expr>,
+    },
+    /// A list display.
+    List {
+        /// The elements.
+        items: Vec<Expr>,
+    },
+    /// A block of fields that builds a map. The entries are evaluated in
+    /// the order of the source; the map orders them by key.
+    Map {
+        /// The entries in the order of the source. No key occurs twice.
+        entries: Vec<MapEntry>,
+    },
+    /// A string with insertions: the text forms of the parts, joined. A
+    /// part of the type `string` is its text, an `int` its decimal digits,
+    /// and a `bool` `true` or `false`.
+    Text {
+        /// The parts in their order: [`ExprKind::String`] nodes for the
+        /// characters of the literal, other nodes for the insertions.
+        parts: Vec<Expr>,
+    },
+    /// A command line that the checker split into words. Its type is
+    /// `list[string]`.
+    Command {
+        /// The words in their order.
+        words: Vec<Word>,
+    },
+}
+
+/// An operator of [`ExprKind::Binary`]. It names one signature: `add` adds
+/// two integers and `concat` joins two strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BinaryOp {
+    /// `a or b`, for two `bool`.
+    Or,
+    /// `a and b`, for two `bool`.
+    And,
+    /// `a == b`, for two values of one type, one of them maybe nullable.
+    Eq,
+    /// `a != b`, as `Eq`.
+    Ne,
+    /// `a + b`, for two `int`.
+    Add,
+    /// `a + b`, for two `string`.
+    Concat,
+}
+
+/// An entry of [`ExprKind::Map`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapEntry {
+    /// The key.
+    pub key: String,
+    /// The value.
+    pub value: Expr,
+}
+
+/// A word of [`ExprKind::Command`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Word {
+    /// Whether the value is a list whose elements are words, one for each
+    /// element and none for an empty list. Otherwise the value is one word.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub spread: bool,
+    /// The word, of the type `string`, or the list, of the type
+    /// `list[string]`.
+    pub value: Expr,
+}
+
+/// An option of the command line of the entry scenario.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CliOption {
+    /// The parameter, a variable of the kind [`VarKind::Param`]. Its name,
+    /// its type and its default come from there.
+    pub param: VarId,
+    /// The name of the option, without `--`.
+    pub option: String,
+    /// Whether the parameter is primary: a positional argument binds it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub primary: bool,
+    /// The documentation comment of the parameter, for the help text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+}
+
+/// A position in a source file: the name of the file, a line and a column,
+/// both counted from 1, the column in code points (`values.md`, section
+/// 17). In JSON it is the text `file:line:column`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Pos {
+    /// The name of the file, one of [`Plan::files`].
+    pub file: Arc<str>,
+    /// The line.
+    pub line: u32,
+    /// The column.
+    pub column: u32,
+}
+
+impl Pos {
+    /// The position in `file` at `line` and `column`.
+    pub fn new(file: impl Into<Arc<str>>, line: u32, column: u32) -> Pos {
+        Pos {
+            file: file.into(),
+            line,
+            column,
+        }
+    }
+}
+
+impl From<&rcl_diag::Position> for Pos {
+    /// The position without its offset, which a plan does not hold.
+    fn from(p: &rcl_diag::Position) -> Pos {
+        Pos {
+            file: p.file.clone(),
+            line: p.line,
+            column: p.column,
+        }
+    }
+}
+
+impl fmt::Display for Pos {
+    /// Writes `file:line:column`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}:{}", self.file, self.line, self.column)
+    }
+}
+
+/// The error of reading a text that is not a position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadPos(pub String);
+
+impl fmt::Display for BadPos {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?} is not a position file:line:column", self.0)
+    }
+}
+
+impl std::error::Error for BadPos {}
+
+impl FromStr for Pos {
+    type Err = BadPos;
+
+    /// Reads `file:line:column`. The name of the file can hold a colon.
+    fn from_str(s: &str) -> Result<Pos, BadPos> {
+        let bad = || BadPos(s.to_owned());
+        let mut parts = s.rsplitn(3, ':');
+        let column = number(parts.next()).ok_or_else(bad)?;
+        let line = number(parts.next()).ok_or_else(bad)?;
+        let file = parts.next().filter(|f| !f.is_empty()).ok_or_else(bad)?;
+        Ok(Pos::new(file, line, column))
+    }
+}
+
+/// A number from 1 in decimal digits without a leading zero.
+fn number(text: Option<&str>) -> Option<u32> {
+    let text = text?;
+    if text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+impl Serialize for Pos {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Pos {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Pos, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// The error of reading a plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error(pub String);
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid plan: {}", self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl Plan {
+    /// The JSON form of the plan, with a line feed at its end.
+    pub fn to_json(&self) -> String {
+        let mut text = serde_json::to_string_pretty(self).expect("a plan has a JSON form");
+        text.push('\n');
+        text
+    }
+
+    /// Reads the JSON form of a plan and checks it with
+    /// [`validate`](Plan::validate).
+    ///
+    /// # Errors
+    ///
+    /// If the text is not the JSON form of a plan of [`VERSION`], or if the
+    /// plan is not valid.
+    pub fn from_json(text: &str) -> Result<Plan, Error> {
+        let plan: Plan = serde_json::from_str(text).map_err(|e| Error(e.to_string()))?;
+        plan.validate()?;
+        Ok(plan)
+    }
+
+    /// The variable with the identifier `id`.
+    ///
+    /// # Panics
+    ///
+    /// If the plan has no such variable. A valid plan has every variable
+    /// that it refers to.
+    pub fn var(&self, id: VarId) -> &Variable {
+        &self.variables[id as usize]
+    }
+
+    /// The record type with the name `name`, if the plan has it.
+    pub fn record(&self, name: &str) -> Option<&RecordType> {
+        self.types.iter().find(|t| t.name == name)
+    }
+
+    /// Checks what the types of Rust do not hold: the version; that every
+    /// position names a file of the plan; that the identifier of every
+    /// variable is its index, and that every reference names a variable
+    /// that exists; that every record type has a name of its own, and that
+    /// every type names a record type of the plan; that every field that an
+    /// expression reads exists at its index with its name; that every
+    /// option of the command line names a parameter, and no option occurs
+    /// twice.
+    ///
+    /// It does not check the types of expressions against each other. That
+    /// is the work of the checker.
+    ///
+    /// # Errors
+    ///
+    /// The first problem that it finds.
+    pub fn validate(&self) -> Result<(), Error> {
+        Validator::new(self)?.plan()
+    }
+}
+
+struct Validator<'a> {
+    plan: &'a Plan,
+    files: BTreeSet<&'a str>,
+    records: BTreeMap<&'a str, &'a RecordType>,
+}
+
+macro_rules! fail {
+    ($($arg:tt)*) => {
+        return Err(Error(format!($($arg)*)))
+    };
+}
+
+impl<'a> Validator<'a> {
+    fn new(plan: &'a Plan) -> Result<Validator<'a>, Error> {
+        if plan.version != VERSION {
+            fail!("version {} is not {VERSION}", plan.version);
+        }
+        let mut files = BTreeSet::new();
+        for file in &plan.files {
+            if file.is_empty() || !files.insert(&**file) {
+                fail!("the file {file:?} is empty or listed twice");
+            }
+        }
+        let mut records = BTreeMap::new();
+        for (i, record) in plan.types.iter().enumerate() {
+            if Type::from_str(&record.name) != Ok(Type::Record(record.name.clone())) {
+                fail!("{:?} is no name of a record type", record.name);
+            }
+            if records.insert(&*record.name, record).is_some() {
+                fail!("the record type {:?} is declared twice", record.name);
+            }
+            if i > 0 && plan.types[i - 1].name > record.name {
+                fail!(
+                    "the record type {:?} is out of the order of names",
+                    record.name
+                );
+            }
+        }
+        Ok(Validator {
+            plan,
+            files,
+            records,
+        })
+    }
+
+    fn plan(&self) -> Result<(), Error> {
+        let plan = self.plan;
+        for (i, resource) in plan.resources.iter().enumerate() {
+            let digest = &resource.sha256;
+            let hex = digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            if !hex {
+                fail!("the resource {:?} has no digest", resource.path);
+            }
+            if i > 0 && plan.resources[i - 1].path >= resource.path {
+                fail!(
+                    "the resource {:?} is listed twice or out of order",
+                    resource.path
+                );
+            }
+        }
+        for record in &plan.types {
+            for field in &record.fields {
+                self.ty(&field.ty)?;
+            }
+        }
+        for (index, var) in plan.variables.iter().enumerate() {
+            if var.id as usize != index {
+                fail!(
+                    "the variable at index {index} has the identifier {}",
+                    var.id
+                );
+            }
+            self.ty(&var.ty)?;
+            self.pos(&var.at)?;
+        }
+        let scenario = &plan.scenario;
+        if !self.files.contains(&*scenario.file) {
+            fail!(
+                "the scenario names the file {:?}, which is not listed",
+                scenario.file
+            );
+        }
+        for param in &scenario.params {
+            self.var_of(param.var, VarKind::Param)?;
+            if let Some(default) = &param.default {
+                self.expr(default)?;
+            }
+        }
+        for step in &scenario.steps {
+            self.step(step)?;
+        }
+        if let Some(output) = &scenario.output {
+            self.expr(output)?;
+        }
+        let mut options = BTreeSet::new();
+        for option in &plan.command_line {
+            self.var_of(option.param, VarKind::Param)?;
+            if !options.insert(&option.option) {
+                fail!("the option {:?} occurs twice", option.option);
+            }
+        }
+        Ok(())
+    }
+
+    fn step(&self, step: &Step) -> Result<(), Error> {
+        match step {
+            Step::Values(values) => {
+                self.pos(&values.at)?;
+                for entry in &values.entries {
+                    self.var_of(entry.var, VarKind::Value)?;
+                    self.expr(&entry.value)?;
+                }
+            }
+            Step::Operation(op) => {
+                if op
+                    .contract
+                    .split_once('/')
+                    .is_none_or(|(c, n)| c.is_empty() || n.is_empty())
+                {
+                    fail!("{:?} is no name of an operation", op.contract);
+                }
+                self.pos(&op.at)?;
+                if op.result_type.record().is_none() {
+                    fail!(
+                        "the result of {} has the type {}",
+                        op.contract,
+                        op.result_type
+                    );
+                }
+                self.ty(&op.result_type)?;
+                if let Some(name) = op.name {
+                    self.var_of(name, VarKind::Result)?;
+                }
+                if let Some(result) = op.result {
+                    self.var_of(result, VarKind::ResultBinding)?;
+                }
+                for expr in [&op.guard, &op.description, &op.output]
+                    .into_iter()
+                    .flatten()
+                {
+                    self.expr(expr)?;
+                }
+                for arg in &op.args {
+                    self.pos(&arg.at)?;
+                    self.expr(&arg.value)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn expr(&self, expr: &Expr) -> Result<(), Error> {
+        self.ty(&expr.ty)?;
+        self.pos(&expr.at)?;
+        match &expr.kind {
+            ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => Ok(()),
+            ExprKind::Var { var } => self.var(*var).map(|_| ()),
+            ExprKind::Field { base, name, index } => {
+                self.expr(base)?;
+                let record = base.ty.record().and_then(|r| self.records.get(r));
+                let field = record.and_then(|r| r.fields.get(*index as usize));
+                if field.is_none_or(|f| f.name != *name) {
+                    fail!(
+                        "{} reads the field {name:?} at {index} of {}",
+                        expr.at,
+                        base.ty
+                    );
+                }
+                Ok(())
+            }
+            ExprKind::Not { operand } => self.expr(operand),
+            ExprKind::Binary { left, right, .. } => {
+                self.expr(left)?;
+                self.expr(right)
+            }
+            ExprKind::List { items } | ExprKind::Text { parts: items } => {
+                items.iter().try_for_each(|item| self.expr(item))
+            }
+            ExprKind::Map { entries } => {
+                let mut keys = BTreeSet::new();
+                for entry in entries {
+                    if !keys.insert(&entry.key) {
+                        fail!("{} has the key {:?} twice", expr.at, entry.key);
+                    }
+                    self.expr(&entry.value)?;
+                }
+                Ok(())
+            }
+            ExprKind::Command { words } => words.iter().try_for_each(|w| self.expr(&w.value)),
+        }
+    }
+
+    fn ty(&self, ty: &Type) -> Result<(), Error> {
+        match ty {
+            Type::String | Type::Int | Type::Bool | Type::Duration => Ok(()),
+            Type::List(inner) | Type::Map(inner) | Type::Nullable(inner) => self.ty(inner),
+            Type::Record(name) if self.records.contains_key(&**name) => Ok(()),
+            Type::Record(name) => fail!("the record type {name:?} is not declared"),
+        }
+    }
+
+    fn pos(&self, pos: &Pos) -> Result<(), Error> {
+        if !self.files.contains(&*pos.file) {
+            fail!("the position {pos} names a file that is not listed");
+        }
+        Ok(())
+    }
+
+    fn var(&self, id: VarId) -> Result<&'a Variable, Error> {
+        match self.plan.variables.get(id as usize) {
+            Some(var) => Ok(var),
+            None => fail!("no variable has the identifier {id}"),
+        }
+    }
+
+    fn var_of(&self, id: VarId, kind: VarKind) -> Result<(), Error> {
+        let var = self.var(id)?;
+        if var.kind != kind {
+            fail!("the variable {id} is a {:?}, not a {kind:?}", var.kind);
+        }
+        Ok(())
+    }
+}

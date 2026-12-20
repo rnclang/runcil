@@ -1,0 +1,532 @@
+{
+  "version": 0,
+  "files": [
+    "main.rcl"
+  ],
+  "resources": [],
+  "types": [
+    {
+      "name": "core/Error",
+      "fields": [
+        {
+          "name": "code",
+          "type": "string"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "message",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "core/exec.result",
+      "fields": [
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "outcome",
+          "type": "string"
+        },
+        {
+          "name": "succeeded",
+          "type": "bool"
+        },
+        {
+          "name": "failed",
+          "type": "bool"
+        },
+        {
+          "name": "skipped",
+          "type": "bool"
+        },
+        {
+          "name": "changed",
+          "type": "bool?"
+        },
+        {
+          "name": "attempts",
+          "type": "int"
+        },
+        {
+          "name": "duration",
+          "type": "duration"
+        },
+        {
+          "name": "error",
+          "type": "core/Error?"
+        },
+        {
+          "name": "stdout",
+          "type": "string",
+          "optional": true
+        },
+        {
+          "name": "stderr",
+          "type": "string",
+          "optional": true
+        },
+        {
+          "name": "exitCode",
+          "type": "int?",
+          "optional": true
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "name": "core/exec.result(string)",
+      "fields": [
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "outcome",
+          "type": "string"
+        },
+        {
+          "name": "succeeded",
+          "type": "bool"
+        },
+        {
+          "name": "failed",
+          "type": "bool"
+        },
+        {
+          "name": "skipped",
+          "type": "bool"
+        },
+        {
+          "name": "changed",
+          "type": "bool?"
+        },
+        {
+          "name": "attempts",
+          "type": "int"
+        },
+        {
+          "name": "duration",
+          "type": "duration"
+        },
+        {
+          "name": "error",
+          "type": "core/Error?"
+        },
+        {
+          "name": "output",
+          "type": "string",
+          "optional": true
+        },
+        {
+          "name": "stdout",
+          "type": "string",
+          "optional": true
+        },
+        {
+          "name": "stderr",
+          "type": "string",
+          "optional": true
+        },
+        {
+          "name": "exitCode",
+          "type": "int?",
+          "optional": true
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "name": "core/message.result",
+      "fields": [
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "outcome",
+          "type": "string"
+        },
+        {
+          "name": "succeeded",
+          "type": "bool"
+        },
+        {
+          "name": "failed",
+          "type": "bool"
+        },
+        {
+          "name": "skipped",
+          "type": "bool"
+        },
+        {
+          "name": "changed",
+          "type": "bool?"
+        },
+        {
+          "name": "attempts",
+          "type": "int"
+        },
+        {
+          "name": "duration",
+          "type": "duration"
+        },
+        {
+          "name": "error",
+          "type": "core/Error?"
+        }
+      ]
+    }
+  ],
+  "variables": [
+    {
+      "id": 0,
+      "name": "name",
+      "kind": "param",
+      "type": "string",
+      "presence": "present",
+      "level": "public",
+      "at": "main.rcl:2:7"
+    },
+    {
+      "id": 1,
+      "name": "restart",
+      "kind": "param",
+      "type": "bool",
+      "presence": "present",
+      "level": "public",
+      "at": "main.rcl:3:7"
+    },
+    {
+      "id": 2,
+      "name": "unit",
+      "kind": "value",
+      "type": "string",
+      "presence": "present",
+      "level": "public",
+      "at": "main.rcl:5:9"
+    },
+    {
+      "id": 3,
+      "name": "restarted",
+      "kind": "result",
+      "type": "core/exec.result",
+      "presence": "present",
+      "level": "public",
+      "at": "main.rcl:8:35"
+    },
+    {
+      "id": 4,
+      "name": "host",
+      "kind": "result",
+      "type": "core/exec.result(string)",
+      "presence": "present",
+      "level": "public",
+      "at": "main.rcl:10:22"
+    },
+    {
+      "id": 5,
+      "name": "result",
+      "kind": "result_binding",
+      "type": "core/exec.result",
+      "presence": "present",
+      "level": "public",
+      "at": "main.rcl:13:13"
+    }
+  ],
+  "scenario": {
+    "file": "main.rcl",
+    "params": [
+      {
+        "var": 0
+      },
+      {
+        "var": 1,
+        "default": {
+          "type": "bool",
+          "at": "main.rcl:3:23",
+          "kind": "bool",
+          "value": false
+        }
+      }
+    ],
+    "steps": [
+      {
+        "kind": "values",
+        "at": "main.rcl:5:1",
+        "entries": [
+          {
+            "var": 2,
+            "value": {
+              "type": "string",
+              "at": "main.rcl:5:15",
+              "kind": "text",
+              "parts": [
+                {
+                  "type": "string",
+                  "at": "main.rcl:5:16",
+                  "kind": "string",
+                  "value": "app-"
+                },
+                {
+                  "type": "string",
+                  "at": "main.rcl:5:21",
+                  "kind": "var",
+                  "var": 0
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "kind": "operation",
+        "contract": "core/exec",
+        "at": "main.rcl:8:1",
+        "result_type": "core/exec.result",
+        "name": 3,
+        "guard": {
+          "type": "bool",
+          "at": "main.rcl:8:54",
+          "kind": "var",
+          "var": 1
+        },
+        "description": {
+          "type": "string",
+          "at": "main.rcl:7:1",
+          "kind": "text",
+          "parts": [
+            {
+              "type": "string",
+              "at": "main.rcl:7:2",
+              "kind": "string",
+              "value": "Restarting "
+            },
+            {
+              "type": "string",
+              "at": "main.rcl:7:14",
+              "kind": "var",
+              "var": 2
+            }
+          ]
+        },
+        "args": [
+          {
+            "name": "cmd",
+            "at": "main.rcl:8:6",
+            "value": {
+              "type": "list[string]",
+              "at": "main.rcl:8:6",
+              "kind": "command",
+              "words": [
+                {
+                  "value": {
+                    "type": "string",
+                    "at": "main.rcl:8:7",
+                    "kind": "string",
+                    "value": "systemctl"
+                  }
+                },
+                {
+                  "value": {
+                    "type": "string",
+                    "at": "main.rcl:8:17",
+                    "kind": "string",
+                    "value": "restart"
+                  }
+                },
+                {
+                  "value": {
+                    "type": "string",
+                    "at": "main.rcl:8:25",
+                    "kind": "text",
+                    "parts": [
+                      {
+                        "type": "string",
+                        "at": "main.rcl:8:26",
+                        "kind": "var",
+                        "var": 2
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "kind": "operation",
+        "contract": "core/exec",
+        "at": "main.rcl:10:1",
+        "result_type": "core/exec.result(string)",
+        "name": 4,
+        "result": 5,
+        "args": [
+          {
+            "name": "cmd",
+            "at": "main.rcl:10:6",
+            "value": {
+              "type": "list[string]",
+              "at": "main.rcl:10:6",
+              "kind": "list",
+              "items": [
+                {
+                  "type": "string",
+                  "at": "main.rcl:10:7",
+                  "kind": "string",
+                  "value": "hostname"
+                }
+              ]
+            }
+          },
+          {
+            "name": "env",
+            "at": "main.rcl:12:9",
+            "value": {
+              "type": "map[string]",
+              "at": "main.rcl:12:9",
+              "kind": "map",
+              "entries": [
+                {
+                  "key": "LANG",
+                  "value": {
+                    "type": "string",
+                    "at": "main.rcl:12:15",
+                    "kind": "string",
+                    "value": "C"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "output": {
+          "type": "string",
+          "at": "main.rcl:13:20",
+          "kind": "field",
+          "base": {
+            "type": "core/exec.result",
+            "at": "main.rcl:13:13",
+            "kind": "var",
+            "var": 5
+          },
+          "name": "text",
+          "index": 12
+        }
+      },
+      {
+        "kind": "operation",
+        "contract": "core/message",
+        "at": "main.rcl:15:1",
+        "result_type": "core/message.result",
+        "args": [
+          {
+            "name": "text",
+            "at": "main.rcl:15:9",
+            "value": {
+              "type": "string",
+              "at": "main.rcl:15:9",
+              "kind": "text",
+              "parts": [
+                {
+                  "type": "string",
+                  "at": "main.rcl:15:17",
+                  "kind": "field",
+                  "base": {
+                    "type": "core/exec.result(string)",
+                    "at": "main.rcl:15:12",
+                    "kind": "var",
+                    "var": 4
+                  },
+                  "name": "output",
+                  "index": 9
+                },
+                {
+                  "type": "string",
+                  "at": "main.rcl:15:25",
+                  "kind": "string",
+                  "value": ": "
+                },
+                {
+                  "type": "bool",
+                  "at": "main.rcl:15:39",
+                  "kind": "field",
+                  "base": {
+                    "type": "core/exec.result",
+                    "at": "main.rcl:15:29",
+                    "kind": "var",
+                    "var": 3
+                  },
+                  "name": "skipped",
+                  "index": 4
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "output": {
+      "type": "string",
+      "at": "main.rcl:17:27",
+      "kind": "binary",
+      "op": "concat",
+      "left": {
+        "type": "string",
+        "at": "main.rcl:17:21",
+        "kind": "binary",
+        "op": "concat",
+        "left": {
+          "type": "string",
+          "at": "main.rcl:17:14",
+          "kind": "field",
+          "base": {
+            "type": "core/exec.result(string)",
+            "at": "main.rcl:17:9",
+            "kind": "var",
+            "var": 4
+          },
+          "name": "output",
+          "index": 9
+        },
+        "right": {
+          "type": "string",
+          "at": "main.rcl:17:23",
+          "kind": "string",
+          "value": "."
+        }
+      },
+      "right": {
+        "type": "string",
+        "at": "main.rcl:17:29",
+        "kind": "var",
+        "var": 2
+      }
+    }
+  },
+  "command_line": [
+    {
+      "param": 0,
+      "option": "name",
+      "doc": "The name of the host."
+    },
+    {
+      "param": 1,
+      "option": "restart"
+    }
+  ]
+}

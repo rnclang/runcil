@@ -1,0 +1,93 @@
+{
+  "version": 0,
+  "files": [
+    "main.rcl"
+  ],
+  "resources": [],
+  "types": [
+    {
+      "name": "core/Error",
+      "fields": [
+        {
+          "name": "code",
+          "type": "string"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "message",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "core/message.result",
+      "fields": [
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "outcome",
+          "type": "string"
+        },
+        {
+          "name": "succeeded",
+          "type": "bool"
+        },
+        {
+          "name": "failed",
+          "type": "bool"
+        },
+        {
+          "name": "skipped",
+          "type": "bool"
+        },
+        {
+          "name": "changed",
+          "type": "bool?"
+        },
+        {
+          "name": "attempts",
+          "type": "int"
+        },
+        {
+          "name": "duration",
+          "type": "duration"
+        },
+        {
+          "name": "error",
+          "type": "core/Error?"
+        }
+      ]
+    }
+  ],
+  "variables": [],
+  "scenario": {
+    "file": "main.rcl",
+    "params": [],
+    "steps": [
+      {
+        "kind": "operation",
+        "contract": "core/message",
+        "at": "main.rcl:1:1",
+        "result_type": "core/message.result",
+        "args": [
+          {
+            "name": "text",
+            "at": "main.rcl:1:9",
+            "value": {
+              "type": "string",
+              "at": "main.rcl:1:9",
+              "kind": "string",
+              "value": "Hello"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "command_line": []
+}

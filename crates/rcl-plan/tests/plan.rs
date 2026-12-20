@@ -1,0 +1,748 @@
+//! Tests of the plan and its JSON form.
+//!
+//! `tests/plans/` holds example plans. Each of them reads and writes back to
+//! the same bytes. The plans that this file builds must equal their files;
+//! `RCL_UPDATE=1 cargo test -p rcl-plan` writes the files again.
+
+use std::path::{Path, PathBuf};
+
+use rcl_plan::{
+    Arg, BinaryOp, CliOption, Entry, Expr, ExprKind, Field, Level, MapEntry, Operation, Param,
+    Plan, Pos, Presence, RecordType, Resource, Scenario, Step, Type, Values, VarId, VarKind,
+    Variable, Word,
+};
+
+fn dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plans")
+}
+
+fn at(line: u32, column: u32) -> Pos {
+    Pos::new("main.rcl", line, column)
+}
+
+fn node(ty: Type, pos: Pos, kind: ExprKind) -> Expr {
+    Expr { ty, at: pos, kind }
+}
+
+fn string(pos: Pos, value: &str) -> Expr {
+    node(
+        Type::String,
+        pos,
+        ExprKind::String {
+            value: value.to_owned(),
+        },
+    )
+}
+
+fn int(pos: Pos, value: i64) -> Expr {
+    node(Type::Int, pos, ExprKind::Int { value })
+}
+
+fn boolean(pos: Pos, value: bool) -> Expr {
+    node(Type::Bool, pos, ExprKind::Bool { value })
+}
+
+fn var(ty: Type, pos: Pos, id: VarId) -> Expr {
+    node(ty, pos, ExprKind::Var { var: id })
+}
+
+fn field(ty: Type, pos: Pos, base: Expr, name: &str, index: u32) -> Expr {
+    let kind = ExprKind::Field {
+        base: Box::new(base),
+        name: name.to_owned(),
+        index,
+    };
+    node(ty, pos, kind)
+}
+
+fn binary(ty: Type, pos: Pos, op: BinaryOp, left: Expr, right: Expr) -> Expr {
+    let kind = ExprKind::Binary {
+        op,
+        left: Box::new(left),
+        right: Box::new(right),
+    };
+    node(ty, pos, kind)
+}
+
+fn variable(id: VarId, name: &str, kind: VarKind, ty: Type, pos: Pos) -> Variable {
+    Variable {
+        id,
+        name: name.to_owned(),
+        kind,
+        ty,
+        presence: Presence::Present,
+        level: Level::Public,
+        at: pos,
+    }
+}
+
+fn op(contract: &str, pos: Pos, result_type: &str) -> Operation {
+    Operation {
+        contract: contract.to_owned(),
+        at: pos,
+        result_type: Type::Record(result_type.to_owned()),
+        name: None,
+        result: None,
+        guard: None,
+        description: None,
+        args: Vec::new(),
+        output: None,
+    }
+}
+
+fn arg(name: &str, value: Expr) -> Arg {
+    Arg {
+        name: name.to_owned(),
+        at: value.at.clone(),
+        value,
+    }
+}
+
+fn plan(types: Vec<RecordType>, variables: Vec<Variable>, scenario: Scenario) -> Plan {
+    Plan {
+        version: rcl_plan::VERSION,
+        files: vec!["main.rcl".into()],
+        resources: Vec::new(),
+        types,
+        variables,
+        scenario,
+        command_line: Vec::new(),
+    }
+}
+
+fn scenario(steps: Vec<Step>) -> Scenario {
+    Scenario {
+        file: "main.rcl".into(),
+        params: Vec::new(),
+        steps,
+        output: None,
+    }
+}
+
+fn f(name: &str, ty: Type, optional: bool) -> Field {
+    Field {
+        name: name.to_owned(),
+        ty,
+        optional,
+    }
+}
+
+/// The record types of the results of `message` and `exec`, and of the
+/// type `Error` of the contract `core`. `output` is the type of the output
+/// of an `exec`, if it has one.
+fn result_types(output: Option<Type>) -> Vec<RecordType> {
+    let common = |output: Option<&Type>| {
+        let mut fields = vec![
+            f("status", Type::String, false),
+            f("outcome", Type::String, false),
+            f("succeeded", Type::Bool, false),
+            f("failed", Type::Bool, false),
+            f("skipped", Type::Bool, false),
+            f("changed", Type::nullable(Type::Bool), false),
+            f("attempts", Type::Int, false),
+            f("duration", Type::Duration, false),
+            f(
+                "error",
+                Type::nullable(Type::Record("core/Error".into())),
+                false,
+            ),
+        ];
+        if let Some(ty) = output {
+            fields.push(f("output", ty.clone(), true));
+        }
+        fields
+    };
+    let exec = |output: Option<&Type>| {
+        let mut fields = common(output);
+        fields.extend([
+            f("stdout", Type::String, true),
+            f("stderr", Type::String, true),
+            f("exitCode", Type::nullable(Type::Int), true),
+            f("text", Type::String, true),
+        ]);
+        fields
+    };
+    let mut types = vec![
+        RecordType {
+            name: "core/Error".into(),
+            fields: vec![
+                f("code", Type::String, false),
+                f("name", Type::String, false),
+                f("message", Type::String, false),
+            ],
+        },
+        RecordType {
+            name: "core/exec.result".into(),
+            fields: exec(None),
+        },
+    ];
+    if let Some(ty) = &output {
+        types.push(RecordType {
+            name: format!("core/exec.result({ty})"),
+            fields: exec(Some(ty)),
+        });
+    }
+    types.push(RecordType {
+        name: "core/message.result".into(),
+        fields: common(None),
+    });
+    types
+}
+
+/// `message "Hello"`
+fn message() -> Plan {
+    let mut message = op("core/message", at(1, 1), "core/message.result");
+    message.args.push(arg("text", string(at(1, 9), "Hello")));
+    let mut types = result_types(None);
+    types.retain(|t| t.name != "core/exec.result");
+    plan(
+        types,
+        Vec::new(),
+        scenario(vec![Step::Operation(Box::new(message))]),
+    )
+}
+
+/// ```text
+/// ## The name of the host.
+/// param name: string
+/// param restart: bool = false
+///
+/// values: unit: "app-$name"
+///
+/// "Restarting $unit"
+/// exec "systemctl restart $unit" as restarted: when: restart
+///
+/// exec ["hostname"] as host:
+///     env:
+///         LANG: "C"
+///     output: result.text
+///
+/// message "$(host.output): $(restarted.skipped)"
+///
+/// output: host.output + "." + unit
+/// ```
+fn hello() -> Plan {
+    let output = Type::String;
+    let exec = Type::Record("core/exec.result".into());
+    let exec_out = Type::Record("core/exec.result(string)".into());
+    let variables = vec![
+        variable(0, "name", VarKind::Param, Type::String, at(2, 7)),
+        variable(1, "restart", VarKind::Param, Type::Bool, at(3, 7)),
+        variable(2, "unit", VarKind::Value, Type::String, at(5, 9)),
+        variable(3, "restarted", VarKind::Result, exec.clone(), at(8, 35)),
+        variable(4, "host", VarKind::Result, exec_out.clone(), at(10, 22)),
+        variable(
+            5,
+            "result",
+            VarKind::ResultBinding,
+            exec.clone(),
+            at(13, 13),
+        ),
+    ];
+    let unit = Step::Values(Values {
+        at: at(5, 1),
+        entries: vec![Entry {
+            var: 2,
+            value: node(
+                Type::String,
+                at(5, 15),
+                ExprKind::Text {
+                    parts: vec![string(at(5, 16), "app-"), var(Type::String, at(5, 21), 0)],
+                },
+            ),
+        }],
+    });
+    let mut restart = op("core/exec", at(8, 1), "core/exec.result");
+    restart.name = Some(3);
+    restart.guard = Some(var(Type::Bool, at(8, 54), 1));
+    restart.description = Some(node(
+        Type::String,
+        at(7, 1),
+        ExprKind::Text {
+            parts: vec![
+                string(at(7, 2), "Restarting "),
+                var(Type::String, at(7, 14), 2),
+            ],
+        },
+    ));
+    let words = vec![
+        Word {
+            spread: false,
+            value: string(at(8, 7), "systemctl"),
+        },
+        Word {
+            spread: false,
+            value: string(at(8, 17), "restart"),
+        },
+        Word {
+            spread: false,
+            value: node(
+                Type::String,
+                at(8, 25),
+                ExprKind::Text {
+                    parts: vec![var(Type::String, at(8, 26), 2)],
+                },
+            ),
+        },
+    ];
+    let cmd = node(
+        Type::list(Type::String),
+        at(8, 6),
+        ExprKind::Command { words },
+    );
+    restart.args.push(arg("cmd", cmd));
+    let mut host = op("core/exec", at(10, 1), "core/exec.result(string)");
+    host.name = Some(4);
+    host.result = Some(5);
+    let list = node(
+        Type::list(Type::String),
+        at(10, 6),
+        ExprKind::List {
+            items: vec![string(at(10, 7), "hostname")],
+        },
+    );
+    host.args.push(arg("cmd", list));
+    let env = node(
+        Type::map(Type::String),
+        at(12, 9),
+        ExprKind::Map {
+            entries: vec![MapEntry {
+                key: "LANG".into(),
+                value: string(at(12, 15), "C"),
+            }],
+        },
+    );
+    host.args.push(arg("env", env));
+    host.output = Some(field(
+        Type::String,
+        at(13, 20),
+        var(exec.clone(), at(13, 13), 5),
+        "text",
+        12,
+    ));
+    let mut message = op("core/message", at(15, 1), "core/message.result");
+    let text = node(
+        Type::String,
+        at(15, 9),
+        ExprKind::Text {
+            parts: vec![
+                field(
+                    Type::String,
+                    at(15, 17),
+                    var(exec_out.clone(), at(15, 12), 4),
+                    "output",
+                    9,
+                ),
+                string(at(15, 25), ": "),
+                field(
+                    Type::Bool,
+                    at(15, 39),
+                    var(exec, at(15, 29), 3),
+                    "skipped",
+                    4,
+                ),
+            ],
+        },
+    );
+    message.args.push(arg("text", text));
+    let host_output = field(
+        Type::String,
+        at(17, 14),
+        var(exec_out, at(17, 9), 4),
+        "output",
+        9,
+    );
+    let dot = binary(
+        Type::String,
+        at(17, 21),
+        BinaryOp::Concat,
+        host_output,
+        string(at(17, 23), "."),
+    );
+    let mut scenario = scenario(vec![
+        unit,
+        Step::Operation(Box::new(restart)),
+        Step::Operation(Box::new(host)),
+        Step::Operation(Box::new(message)),
+    ]);
+    scenario.params = vec![
+        Param {
+            var: 0,
+            default: None,
+        },
+        Param {
+            var: 1,
+            default: Some(boolean(at(3, 23), false)),
+        },
+    ];
+    scenario.output = Some(binary(
+        Type::String,
+        at(17, 27),
+        BinaryOp::Concat,
+        dot,
+        var(Type::String, at(17, 29), 2),
+    ));
+    let mut plan = plan(result_types(Some(output)), variables, scenario);
+    plan.command_line = vec![
+        CliOption {
+            param: 0,
+            option: "name".into(),
+            primary: false,
+            doc: Some("The name of the host.".into()),
+        },
+        CliOption {
+            param: 1,
+            option: "restart".into(),
+            primary: false,
+            doc: None,
+        },
+    ];
+    plan
+}
+
+/// ```text
+/// param count: int = 2
+///
+/// values:
+///     packages: ["nginx", "curl"]
+///     more: count + 1
+///
+/// exec "apt-get install --yes $packages" as install:
+///     when: not (more == 3) and count != 0 or false
+///     okCodes: [0, 100]
+/// ```
+///
+/// With a resource, which slice 1 cannot declare, to show its form.
+fn operators() -> Plan {
+    let exec = Type::Record("core/exec.result".into());
+    let strings = Type::list(Type::String);
+    let variables = vec![
+        variable(0, "count", VarKind::Param, Type::Int, at(1, 7)),
+        variable(1, "packages", VarKind::Value, strings.clone(), at(4, 5)),
+        variable(2, "more", VarKind::Value, Type::Int, at(5, 5)),
+        variable(3, "install", VarKind::Result, exec, at(7, 42)),
+    ];
+    let values = Step::Values(Values {
+        at: at(3, 1),
+        entries: vec![
+            Entry {
+                var: 1,
+                value: node(
+                    strings.clone(),
+                    at(4, 15),
+                    ExprKind::List {
+                        items: vec![string(at(4, 16), "nginx"), string(at(4, 25), "curl")],
+                    },
+                ),
+            },
+            Entry {
+                var: 2,
+                value: binary(
+                    Type::Int,
+                    at(5, 17),
+                    BinaryOp::Add,
+                    var(Type::Int, at(5, 11), 0),
+                    int(at(5, 19), 1),
+                ),
+            },
+        ],
+    });
+    let mut install = op("core/exec", at(7, 1), "core/exec.result");
+    install.name = Some(3);
+    let eq = binary(
+        Type::Bool,
+        at(8, 21),
+        BinaryOp::Eq,
+        var(Type::Int, at(8, 16), 2),
+        int(at(8, 24), 3),
+    );
+    let not = node(
+        Type::Bool,
+        at(8, 11),
+        ExprKind::Not {
+            operand: Box::new(eq),
+        },
+    );
+    let ne = binary(
+        Type::Bool,
+        at(8, 37),
+        BinaryOp::Ne,
+        var(Type::Int, at(8, 31), 0),
+        int(at(8, 40), 0),
+    );
+    let and = binary(Type::Bool, at(8, 27), BinaryOp::And, not, ne);
+    install.guard = Some(binary(
+        Type::Bool,
+        at(8, 42),
+        BinaryOp::Or,
+        and,
+        boolean(at(8, 45), false),
+    ));
+    let words = ["apt-get", "install", "--yes"]
+        .into_iter()
+        .zip([7, 15, 23])
+        .map(|(text, column)| Word {
+            spread: false,
+            value: string(at(7, column), text),
+        })
+        .chain([Word {
+            spread: true,
+            value: var(strings.clone(), at(7, 30), 1),
+        }])
+        .collect();
+    install.args.push(arg(
+        "cmd",
+        node(strings, at(7, 6), ExprKind::Command { words }),
+    ));
+    let codes = node(
+        Type::list(Type::Int),
+        at(9, 14),
+        ExprKind::List {
+            items: vec![int(at(9, 15), 0), int(at(9, 18), 100)],
+        },
+    );
+    install.args.push(arg("okCodes", codes));
+    let mut scenario = scenario(vec![values, Step::Operation(Box::new(install))]);
+    scenario.params = vec![Param {
+        var: 0,
+        default: Some(int(at(1, 20), 2)),
+    }];
+    let mut types = result_types(None);
+    types.retain(|t| t.name != "core/message.result");
+    let mut plan = plan(types, variables, scenario);
+    plan.resources = vec![Resource {
+        path: "files/app.conf".into(),
+        size: 42,
+        sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
+    }];
+    plan.command_line = vec![CliOption {
+        param: 0,
+        option: "count".into(),
+        primary: false,
+        doc: None,
+    }];
+    plan
+}
+
+#[test]
+fn built_plans_equal_their_files() {
+    let rows: [(&str, Plan); 3] = [
+        ("message", message()),
+        ("hello", hello()),
+        ("operators", operators()),
+    ];
+    let update = std::env::var_os("RCL_UPDATE").is_some();
+    for (name, plan) in rows {
+        assert_eq!(plan.validate(), Ok(()), "{name}");
+        let path = dir().join(format!("{name}.json"));
+        let json = plan.to_json();
+        if update {
+            std::fs::write(&path, &json).expect("the plan is written");
+        }
+        let file = std::fs::read_to_string(&path).expect("the plan file exists");
+        assert_eq!(json, file, "{name}");
+        assert_eq!(Plan::from_json(&file), Ok(plan), "{name}");
+    }
+}
+
+#[test]
+fn every_plan_writes_back_to_the_same_bytes() {
+    let mut count = 0;
+    for entry in std::fs::read_dir(dir()).expect("tests/plans exists") {
+        let path = entry.expect("an entry").path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("the plan is read");
+        let plan = Plan::from_json(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(plan.to_json(), text, "{}", path.display());
+        count += 1;
+    }
+    assert!(count >= 3, "found {count} plans");
+}
+
+#[test]
+fn invalid_plans_are_refused() {
+    type Change = fn(&mut Plan);
+    let rows: [(&str, Change, &str); 12] = [
+        ("another version", |p| p.version = 1, "version 1 is not 0"),
+        (
+            "a file twice",
+            |p| p.files.push("main.rcl".into()),
+            "listed twice",
+        ),
+        (
+            "a position in another file",
+            |p| p.variables[0].at = Pos::new("other.rcl", 1, 1),
+            "other.rcl:1:1 names a file",
+        ),
+        (
+            "an identifier that is not the index",
+            |p| p.variables[1].id = 7,
+            "index 1 has the identifier 7",
+        ),
+        (
+            "a reference to no variable",
+            |p| p.scenario.params[0].var = 99,
+            "no variable has the identifier 99",
+        ),
+        (
+            "a parameter that is a value",
+            |p| p.scenario.params[0].var = 2,
+            "is a Value, not a Param",
+        ),
+        (
+            "a record type twice",
+            |p| p.types.push(p.types[0].clone()),
+            "declared twice",
+        ),
+        (
+            "a type that is not declared",
+            |p| p.types.retain(|t| t.name != "core/Error"),
+            "\"core/Error\" is not declared",
+        ),
+        (
+            "a field at another index",
+            |p| {
+                let Some(Step::Operation(op)) = p.scenario.steps.get_mut(2) else {
+                    unreachable!("the third step is an operation");
+                };
+                let Some(Expr {
+                    kind: ExprKind::Field { index, .. },
+                    ..
+                }) = &mut op.output
+                else {
+                    unreachable!("the output reads a field");
+                };
+                *index = 15;
+            },
+            "reads the field \"text\" at 15",
+        ),
+        (
+            "an option twice",
+            |p| p.command_line[1].option = "name".into(),
+            "option \"name\" occurs twice",
+        ),
+        (
+            "an operation without a contract",
+            |p| {
+                let Some(Step::Operation(op)) = p.scenario.steps.get_mut(1) else {
+                    unreachable!("the second step is an operation");
+                };
+                op.contract = "exec".into();
+            },
+            "\"exec\" is no name of an operation",
+        ),
+        (
+            "a resource without a digest",
+            |p| {
+                p.resources.push(Resource {
+                    path: "a".into(),
+                    size: 1,
+                    sha256: "ABC".into(),
+                })
+            },
+            "no digest",
+        ),
+    ];
+    for (case, change, want) in rows {
+        let mut plan = hello();
+        change(&mut plan);
+        let err = plan.validate().expect_err(case);
+        assert!(err.0.contains(want), "{case}: {err}");
+        let err = Plan::from_json(&plan.to_json()).expect_err(case);
+        assert!(err.0.contains(want), "{case}: {err}");
+    }
+}
+
+#[test]
+fn texts_that_are_no_plans_are_refused() {
+    let rows = [
+        ("not JSON", "{", "EOF"),
+        (
+            "an unknown key",
+            r#"{"version": 0, "extra": 1}"#,
+            "unknown field `extra`",
+        ),
+        (
+            "a missing key",
+            r#"{"version": 0}"#,
+            "missing field `files`",
+        ),
+    ];
+    for (case, text, want) in rows {
+        let err = Plan::from_json(text).expect_err(case);
+        assert!(err.0.contains(want), "{case}: {err}");
+    }
+    let text = message()
+        .to_json()
+        .replace("\"kind\": \"string\"", "\"kind\": \"float\"");
+    let err = Plan::from_json(&text).expect_err("an unknown kind");
+    assert!(err.0.contains("unknown variant `float`"), "{err}");
+}
+
+#[test]
+fn types_read_back() {
+    let rows = [
+        ("string", Type::String),
+        ("int?", Type::nullable(Type::Int)),
+        ("list[map[bool]]", Type::list(Type::map(Type::Bool))),
+        ("list[string]?", Type::nullable(Type::list(Type::String))),
+        ("duration", Type::Duration),
+        (
+            "list[core/exec.result(list[string])]",
+            Type::list(Type::Record("core/exec.result(list[string])".into())),
+        ),
+        (
+            "core/exec.result(int?)?",
+            Type::nullable(Type::Record("core/exec.result(int?)".into())),
+        ),
+    ];
+    for (text, ty) in rows {
+        assert_eq!(text.parse::<Type>(), Ok(ty.clone()), "{text}");
+        assert_eq!(ty.to_string(), text);
+    }
+    for text in [
+        "",
+        "int??",
+        "list[int",
+        "set[int]",
+        "list[]",
+        "map[int]x]",
+        "a b",
+        "list",
+        "r(int",
+        "r(x[)",
+        "r()",
+    ] {
+        assert!(text.parse::<Type>().is_err(), "{text:?} is no type");
+    }
+}
+
+#[test]
+fn positions_read_back() {
+    let rows = [
+        ("main.rcl:1:1", Pos::new("main.rcl", 1, 1)),
+        ("lib/a:b.rcl:12:40", Pos::new("lib/a:b.rcl", 12, 40)),
+    ];
+    for (text, pos) in rows {
+        assert_eq!(text.parse::<Pos>(), Ok(pos.clone()), "{text}");
+        assert_eq!(pos.to_string(), text);
+    }
+    for text in [
+        "main.rcl:1",
+        ":1:1",
+        "main.rcl:0:1",
+        "main.rcl:01:1",
+        "main.rcl:1:x",
+    ] {
+        assert!(text.parse::<Pos>().is_err(), "{text:?} is no position");
+    }
+}
+
+#[test]
+fn a_position_of_a_diagnostic_loses_its_offset() {
+    let source = rcl_diag::Source::new("main.rcl", "message \"a\"\nexec \"b\"\n");
+    let pos = Pos::from(&source.position(17));
+    assert_eq!(pos, Pos::new("main.rcl", 2, 6));
+}
