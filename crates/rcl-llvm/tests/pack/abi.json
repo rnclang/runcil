@@ -119,6 +119,16 @@
       "result": "i32"
     },
     {
+      "name": "rcl_run_tests",
+      "params": [
+        "ptr",
+        "i64",
+        "ptr",
+        "i64"
+      ],
+      "result": "i32"
+    },
+    {
       "name": "rcl_str_build",
       "params": [
         "ptr",
@@ -348,6 +358,10 @@
           "optional": false
         },
         {
+          "name": "type_ref",
+          "optional": false
+        },
+        {
           "name": "ty",
           "optional": false
         },
@@ -426,6 +440,27 @@
     {
       "fields": [
         {
+          "name": "pos",
+          "optional": false
+        },
+        {
+          "name": "name",
+          "optional": false
+        },
+        {
+          "name": "name_len",
+          "optional": false
+        },
+        {
+          "name": "check",
+          "optional": false
+        }
+      ],
+      "name": "rcl_test"
+    },
+    {
+      "fields": [
+        {
           "name": "ptr",
           "optional": false
         },
@@ -456,6 +491,62 @@
         }
       ],
       "name": "rcl_record"
+    },
+    {
+      "fields": [
+        {
+          "name": "kind",
+          "optional": false
+        },
+        {
+          "name": "inner",
+          "optional": true
+        },
+        {
+          "name": "record",
+          "optional": true
+        },
+        {
+          "name": "members",
+          "optional": true
+        }
+      ],
+      "name": "rcl_type"
+    },
+    {
+      "fields": [
+        {
+          "name": "ty",
+          "optional": false
+        },
+        {
+          "name": "optional",
+          "optional": false
+        },
+        {
+          "name": "default_value",
+          "optional": true
+        },
+        {
+          "name": "default_len",
+          "optional": true
+        }
+      ],
+      "name": "rcl_member"
     }
-  ]
+  ],
+  "type_kinds": {
+    "any": 0,
+    "bool": 2,
+    "bytes": 8,
+    "datetime": 6,
+    "duration": 5,
+    "float": 4,
+    "int": 3,
+    "list": 9,
+    "map": 10,
+    "nullable": 1,
+    "record": 11,
+    "string": 7
+  }
 }

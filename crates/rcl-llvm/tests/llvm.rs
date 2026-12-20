@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at d0edf07406be. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at d40afdabadda. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::path::{Path, PathBuf};
@@ -295,6 +295,60 @@ fn the_build_names_the_pack_and_the_missing_function() {
         assert_eq!(error, want, "{function}");
         generate(&plan(source), &self::pack()).expect(function);
     }
+}
+
+#[test]
+fn nested_parameter_types_use_shared_descriptions_and_the_tags_of_the_pack() {
+    let source = "param a: map[list[int?]]\nparam b: list[int?]\nparam c: int\noutput: args\n";
+    let p = plan(source);
+    let pack = pack_with(|abi| abi["type_kinds"]["int"] = 73.into());
+    let ir = generate(&p, &pack).expect("nested parameter types");
+    let types: Vec<_> = ir.lines().filter(|l| l.starts_with("@type.")).collect();
+    assert_eq!(types.len(), 4);
+    assert!(types[0].ends_with("{ i64 73, ptr null, ptr null, ptr null }"));
+    for (n, kind) in [(1, "nullable"), (2, "list"), (3, "map")] {
+        assert!(
+            types[n].ends_with(&format!(
+                "{{ i64 {}, ptr @type.{}, ptr null, ptr null }}",
+                pack.abi.type_kinds[kind],
+                n - 1
+            )),
+            "{}",
+            types[n]
+        );
+    }
+    assert!(ir.contains("map[list[int?]]"));
+    assemble(&llvm_as(), "descriptions", &ir).expect("a module");
+}
+
+#[test]
+fn binding_requires_the_type_tag_and_the_pointer_field() {
+    let p = plan("param n: int\noutput: n\n");
+    let no_tag = pack_with(|abi| {
+        abi["type_kinds"]
+            .as_object_mut()
+            .expect("tags")
+            .remove("int");
+    });
+    let missing = generate(&p, &no_tag).expect_err("missing tag").0;
+    assert!(missing.contains("the type kind int"), "{missing}");
+    let no_ref = pack_with(|abi| {
+        let params = abi["tables"]
+            .as_array_mut()
+            .expect("tables")
+            .iter_mut()
+            .find(|t| t["name"] == "rcl_param")
+            .expect("parameters");
+        params["fields"]
+            .as_array_mut()
+            .expect("fields")
+            .retain(|f| f["name"] != "type_ref");
+    });
+    let missing = generate(&p, &no_ref).expect_err("missing field").0;
+    assert!(
+        missing.contains("the field type_ref of the table rcl_param"),
+        "{missing}"
+    );
 }
 
 /// Default evaluation can use a different order than record fields.

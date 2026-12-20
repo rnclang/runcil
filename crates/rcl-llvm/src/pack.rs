@@ -20,6 +20,8 @@ pub struct Abi {
     pub tables: Vec<Table>,
     /// The numbers of the kinds of a step, by name.
     pub kinds: BTreeMap<String, u64>,
+    /// Type tags for the kind field of a structural type description.
+    pub type_kinds: BTreeMap<String, u64>,
     /// The operations.
     pub operations: Vec<Operation>,
 }
