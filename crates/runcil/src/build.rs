@@ -61,13 +61,14 @@ struct Options {
     offline: bool,
     no_cache: bool,
     path: PathBuf,
+    project: rcl_project::Options,
 }
 
 /// `runcil build`.
 pub fn build(args: &[&str]) -> Result<u8, Failure> {
     let options = options(args)?;
     let os = options.target.name().split('/').next().unwrap_or_default();
-    let Some(plan) = checked_plan(&options.path, os)? else {
+    let Some(input) = checked_plan(&options.path, os, &options.project)? else {
         return Ok(status::INVALID);
     };
     let output = options.output.clone().unwrap_or_else(|| {
@@ -77,6 +78,10 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         PathBuf::from(name)
     });
     check_output(&options.path, &output)?;
+    let plan = input.checked.plan;
+    for file in plan.files.iter().skip(1) {
+        check_output(&input.root.join(file.as_ref()), &output)?;
+    }
     if options.emit == Emit::Plan {
         write(&output, plan.to_json().as_bytes(), false)?;
         return Ok(status::OK);
@@ -221,6 +226,7 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
     let mut link = None;
     let mut offline = false;
     let mut no_cache = false;
+    let mut project = rcl_project::Options::default();
     let mut paths = Vec::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -245,6 +251,9 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
                 })?;
             }
             "--link" => link = Some(parse_link(value()?)?),
+            key if crate::source::PROJECT_OPTIONS.contains(&key) => {
+                crate::source::project_option(&mut project, key, value()?)?
+            }
             "--lang" => {
                 let v = value()?;
                 if v != "native" {
@@ -282,6 +291,7 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
         link,
         offline,
         no_cache,
+        project,
         path,
     })
 }

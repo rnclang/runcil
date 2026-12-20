@@ -69,11 +69,15 @@ pub mod status {
 const HELP: [(&str, &str); 7] = [
     (
         "check",
-        "usage: runcil check path...
+        "usage: runcil check [options] path...
 
 Checks each file as the entry file of a scenario, with the profile of this
 machine. A directory means every .rcl file below it. Diagnostics go to
 standard error. The status is 0 without an error and 3 with one.
+
+  --project-root dir       Limit file references to this directory
+  --max-file-size size     Limit each file (default 256MiB)
+  --max-project-size size  Limit the project (default 1GiB)
 ",
     ),
     (
@@ -106,6 +110,10 @@ status of run. An unchanged scenario starts without a new build.
                      from there
   --offline          Never fetch a kit or a pack
 
+  --project-root dir       Limit file references to this directory
+  --max-file-size size     Limit each file (default 256MiB)
+  --max-project-size size  Limit the project (default 1GiB)
+
 The options of a program can also stand before the path: --args-file,
 --events, --verbose, --dry-run, --exit-code, --secret-env, --secret-file,
 --secret-fd, --inventory, --limit, --forks, --max-failures, --run-handlers,
@@ -131,6 +139,10 @@ Checks the scenario with the profile of the target and builds a program.
   --no-cache         Do not use the build cache
   --lang native      Reserved for other target languages; native is its only
                      value
+
+  --project-root dir       Limit file references to this directory
+  --max-file-size size     Limit each file (default 256MiB)
+  --max-project-size size  Limit the project (default 1GiB)
 
 A program goes into the build cache too, so a second build of an unchanged
 scenario for the same target and link mode links nothing.

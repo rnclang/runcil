@@ -108,6 +108,38 @@ done
 compare count-merged-ok count-objects-ok
 compare count-merged-bad count-objects-bad
 
+# Resolve each path from its declaring module, keep test inputs out of
+# the executable, and invalidate a cached run after a dependency changes.
+mkdir -p cards
+cat >card.rcl <<'EOF'
+import "./cards/view.rcl"
+
+output: render(view.welcome)
+EOF
+cat >cards/view.rcl <<'EOF'
+import "../name.rcl" as names
+
+template welcome:
+    text: render(names.label)
+EOF
+cat >name.rcl <<'EOF'
+template label:
+    text: "Ada"
+
+test "only in the library":
+    template: label
+    expect: "wrong"
+
+exec ["unreachable"]
+EOF
+capture original "$runcil" run card.rcl
+test "$(cat original.status)" = 0
+test "$(cat original.out)" = '"Ada"'
+printf 'template label:\n    text: "Grace"\n' >name.rcl
+capture changed "$runcil" run card.rcl
+test "$(cat changed.status)" = 0
+test "$(cat changed.out)" = '"Grace"'
+
 case "$(uname -s)" in
     Linux) other=linux/arm64; runner=("$(type -P qemu-aarch64)") ;;
     Darwin) other=darwin/amd64; runner=(/usr/bin/arch -x86_64) ;;

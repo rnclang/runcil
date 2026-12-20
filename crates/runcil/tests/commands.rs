@@ -431,3 +431,107 @@ fn build_without_a_toolchain() {
         assert!(!temp.0.join(missing).exists(), "{missing}");
     }
 }
+
+#[test]
+fn the_root_follows_the_entry_and_imports_are_protected_build_inputs() {
+    let dir = Temp::new("local-imports");
+    let path = &dir.0;
+    let entry = "import \"../lib.rcl\"\noutput: render(lib.greeting)\n";
+    let library = "template greeting:\n    text: \"Hi\"\n";
+    fs::write(path.join("dir/main.rcl"), entry).unwrap();
+    fs::write(path.join("lib.rcl"), library).unwrap();
+    let (status, _, err) = runcil(path, &["check", "dir/main.rcl"], "");
+    assert_eq!(status, 3);
+    assert!(err.contains("dir/main.rcl:1:8: error RCL2106"), "{err}");
+    assert_eq!(
+        runcil(path, &["check", "--project-root=.", "dir/main.rcl"], "").0,
+        0
+    );
+    fs::write(path.join("runcil.yaml"), "").unwrap();
+    assert_eq!(runcil(path, &["check", "dir/main.rcl"], "").0, 0);
+
+    fs::hard_link(path.join("lib.rcl"), path.join("link")).unwrap();
+    for file in ["lib.rcl", "link"] {
+        let (status, _, err) = runcil(
+            path,
+            &["build", "--emit", "plan", "-o", file, "dir/main.rcl"],
+            "",
+        );
+        assert_eq!(status, 2, "{err}");
+        assert!(err.contains("same file"), "{err}");
+        assert_eq!(fs::read_to_string(path.join(file)).unwrap(), library);
+    }
+
+    fs::write(path.join("lib.rcl"), "output: nope\n").unwrap();
+    for command in ["check", "run", "build"] {
+        let (status, _, err) = runcil(path, &[command, "--project-root", ".", "dir/main.rcl"], "");
+        assert_eq!(status, 3, "{err}");
+        assert!(err.contains("lib.rcl:1:9: error RCL2001"), "{err}");
+    }
+}
+
+#[test]
+fn links_may_share_storage_but_cannot_leave_the_project() {
+    use std::os::unix::fs::symlink;
+    let dir = Temp::new("local-links");
+    let path = &dir.0;
+    let library = "template greeting:\n    text: \"Hi\"\n";
+    let entry = "import \"./lib.rcl\" as a\nimport \"./linked.rcl\" as b\noutput: render(a.greeting) + render(b.greeting)\n";
+    fs::write(path.join("dir/main.rcl"), entry).unwrap();
+    fs::write(path.join("dir/lib.rcl"), library).unwrap();
+    symlink("lib.rcl", path.join("dir/linked.rcl")).unwrap();
+    let limit = entry.len() + library.len();
+    let arg = format!("--max-project-size={limit}B");
+    let (status, _, err) = runcil(path, &["build", "--emit=plan", &arg, "dir/main.rcl"], "");
+    assert_eq!(status, 0, "{err}");
+    let plan = fs::read_to_string(path.join("main.plan.json")).unwrap();
+    for name in ["lib.rcl", "linked.rcl"] {
+        assert!(plan.contains(name));
+    }
+    assert!(!plan.contains(&path.display().to_string()));
+    symlink("../good.rcl", path.join("dir/out.rcl")).unwrap();
+    fs::write(path.join("dir/main.rcl"), "import \"./out.rcl\"\n").unwrap();
+    let (status, _, err) = runcil(path, &["check", "dir/main.rcl"], "");
+    assert_eq!(status, 3);
+    assert!(err.contains("RCL2106"), "{err}");
+    fs::write(path.join("dir/main.rcl"), "import \"./Lib.rcl\"\n").unwrap();
+    let (status, _, err) = runcil(path, &["check", "dir/main.rcl"], "");
+    assert_eq!(status, 3);
+    assert!(err.contains("RCL2101"), "{err}");
+}
+
+#[test]
+fn project_limits_are_checked_before_reading_or_building() {
+    let dir = Temp::new("project-limits");
+    let path = &dir.0;
+    let source = "import \"./lib.rcl\"\n";
+    fs::write(path.join("root.rcl"), source).unwrap();
+    fs::write(path.join("lib.rcl"), "#".repeat(4096)).unwrap();
+    for size in [
+        "0",
+        "1KB",
+        "+1",
+        "-1",
+        "1.5MiB",
+        "1 B",
+        "",
+        "18446744073709551615TiB",
+    ] {
+        for command in ["check", "run", "build"] {
+            let (code, _, err) = runcil(path, &[command, "--max-file-size", size, "root.rcl"], "");
+            assert_eq!(code, 2, "{size}: {err}");
+            assert!(err.contains("positive size"), "{size}: {err}");
+        }
+    }
+    let (status, _, err) = runcil(path, &["check", "--max-file-size=1", "root.rcl"], "");
+    assert_eq!(status, 2, "{err}");
+    for option in ["--max-project-size=4KiB", "--max-file-size=1KiB"] {
+        let (status, _, err) = runcil(path, &["check", option, "root.rcl"], "");
+        assert_eq!(status, 3, "{err}");
+        assert!(err.contains("root.rcl:1:8: error RCL2107"), "{err}");
+    }
+    assert_eq!(
+        runcil(path, &["check", "--max-file-size=4KiB", "root.rcl"], "").0,
+        0
+    );
+}

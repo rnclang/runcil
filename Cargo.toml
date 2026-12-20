@@ -20,6 +20,7 @@ rcl-fmt = { path = "crates/rcl-fmt" }
 rcl-fold = { path = "crates/rcl-fold" }
 rcl-llvm = { path = "crates/rcl-llvm" }
 rcl-plan = { path = "crates/rcl-plan" }
+rcl-project = { path = "crates/rcl-project" }
 rcl-syntax = { path = "crates/rcl-syntax" }
 rcl-toolchain = { path = "crates/rcl-toolchain" }
 # Fetches the pinned files of the specification. A build tool from the runtime

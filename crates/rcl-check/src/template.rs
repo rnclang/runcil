@@ -19,10 +19,13 @@ use crate::{Checker, Place, expr, order::order};
 pub(super) struct Catalog {
     /// Scenario names that a template cannot capture.
     pub hidden: HashSet<String>,
-    local: HashMap<String, Signature>,
+    pub(super) local: Exports,
+    imports: HashMap<String, Exports>,
 }
 
-struct Signature {
+pub(super) type Exports = Rc<HashMap<String, Signature>>;
+
+pub(super) struct Signature {
     id: TemplateId,
     params: Vec<Parameter>,
     result: Type,
@@ -45,9 +48,13 @@ impl<'a> Checker<'a> {
     pub(super) fn declarations(
         &mut self,
         parsed: &'a Parsed,
+        imports: HashMap<String, Exports>,
     ) -> (Vec<Template>, Vec<TemplateTest>) {
         let file = &parsed.file;
-        let mut catalog = Catalog::default();
+        let mut catalog = Catalog {
+            imports,
+            ..Catalog::default()
+        };
         for p in file.params() {
             catalog.hidden.insert(p.name.name.clone());
         }
@@ -80,8 +87,11 @@ impl<'a> Checker<'a> {
                     }
                     indices.insert(name.as_str(), sources.len());
                     sources.push(t.as_ref());
-                    catalog.local.insert(name.clone(), self.signature(t));
+                    Rc::get_mut(&mut catalog.local)
+                        .expect("declarations have no readers yet")
+                        .insert(name.clone(), self.signature(t));
                 }
+                Decl::Import(import) if catalog.imports.contains_key(&import.alias.name) => {}
                 Decl::Import(import) => self.error(
                     Code::NotSupported,
                     import.span,
