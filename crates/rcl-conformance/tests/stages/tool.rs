@@ -15,12 +15,14 @@ pub struct Runner {
 
 /// The two stages run concurrently. A second Cargo build can replace
 /// the executable while the other stage is about to start a case.
-fn executable() -> &'static Path {
-    static CLI: OnceLock<PathBuf> = OnceLock::new();
-    CLI.get_or_init(build)
+fn shared_build(
+    cli: &OnceLock<Result<PathBuf, String>>,
+    build: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<&Path, &String> {
+    cli.get_or_init(build).as_deref()
 }
 
-fn build() -> PathBuf {
+fn build() -> Result<PathBuf, String> {
     // Cargo supplies CARGO_BIN_EXE only to tests of the binary's own
     // package. Ask it for the actual path, including any target override.
     let build = Command::new(env!("CARGO"))
@@ -33,12 +35,14 @@ fn build() -> PathBuf {
         ])
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .output()
-        .expect("build runcil");
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+        .map_err(|e| format!("could not start Cargo: {e}"))?;
+    if !build.status.success() {
+        return Err(format!(
+            "{}: {}",
+            build.status,
+            String::from_utf8_lossy(&build.stderr)
+        ));
+    }
     build
         .stdout
         .split(|b| *b == b'\n')
@@ -47,12 +51,13 @@ fn build() -> PathBuf {
             (msg["target"]["name"] == "runcil").then_some(())?;
             msg["executable"].as_str().map(PathBuf::from)
         })
-        .expect("Cargo reported the runcil executable")
+        .ok_or_else(|| "Cargo did not report the runcil executable".to_owned())
 }
 
 impl Runner {
     pub fn new(stage: &str) -> Self {
-        let executable = executable();
+        static CLI: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+        let executable = shared_build(&CLI, build).unwrap_or_else(|e| panic!("build runcil: {e}"));
         let work =
             Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{stage}-{}", std::process::id()));
         fs::create_dir(&work).expect("a new directory for the tool cases");
@@ -175,7 +180,8 @@ fn compare(want: &ToolResult, output: &std::process::Output) -> Option<String> {
             "{exit} ({:?})",
             stderr
                 .lines()
-                .find(|line| !line.contains("RUNCIL_TOOLCHAIN"))
+                .find(|line| !(line.starts_with("runcil: warning:")
+                    && line.contains("RUNCIL_TOOLCHAIN")))
                 .unwrap_or_default()
         )
     };
@@ -278,7 +284,7 @@ fn an_unexpected_exit_or_signal_is_a_case_mismatch() {
     for (raw, reason) in [(1 << 8, "status 1"), (15, "signal")] {
         let output = Output {
             status: ExitStatus::from_raw(raw),
-            stderr: b"scenario failed\n".to_vec(),
+            stderr: b"runcil: warning: pack from RUNCIL_TOOLCHAIN\nruncil: scenario failed with RUNCIL_TOOLCHAIN\n".to_vec(),
             stdout: vec![],
         };
         for result in [
@@ -287,7 +293,9 @@ fn an_unexpected_exit_or_signal_is_a_case_mismatch() {
         ] {
             let mismatch = compare(&result, &output).expect("a failed case");
             assert!(
-                mismatch.contains(reason) && mismatch.contains("scenario failed"),
+                mismatch.contains(reason)
+                    && mismatch.contains("scenario failed with RUNCIL_TOOLCHAIN")
+                    && !mismatch.contains("warning:"),
                 "{mismatch}"
             );
         }
@@ -362,4 +370,13 @@ fn the_stages_share_one_build_and_keep_their_own_work_directories() {
     assert!(a.executable.is_file());
     assert_ne!(a.work, b.work);
     assert!(a.work.is_dir() && b.work.is_dir());
+}
+
+#[test]
+fn a_failed_build_is_shared_too() {
+    let cli = OnceLock::new();
+    let first = shared_build(&cli, || Err("failed to build".to_owned())).unwrap_err();
+    let next = shared_build(&cli, || panic!("retried a failed build")).unwrap_err();
+    assert_eq!(first, "failed to build");
+    assert!(std::ptr::eq(first, next));
 }
