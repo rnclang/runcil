@@ -36,6 +36,15 @@
       "result": "i32"
     },
     {
+      "name": "rcl_list_concat",
+      "params": [
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
       "name": "rcl_list_new",
       "params": [
         "ptr",
@@ -43,6 +52,17 @@
         "ptr"
       ],
       "result": "void"
+    },
+    {
+      "name": "rcl_map_new",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
     },
     {
       "name": "rcl_ne",
@@ -163,19 +183,8 @@
       "args": [
         "text"
       ],
-      "name": "message",
+      "name": "core/message",
       "result": [
-        "status",
-        "outcome",
-        "succeeded",
-        "failed",
-        "skipped",
-        "changed",
-        "attempts",
-        "duration",
-        "error"
-      ],
-      "result_with_output": [
         "status",
         "outcome",
         "succeeded",
@@ -197,23 +206,8 @@
         "readOnly",
         "okCodes"
       ],
-      "name": "exec",
+      "name": "core/exec",
       "result": [
-        "status",
-        "outcome",
-        "succeeded",
-        "failed",
-        "skipped",
-        "changed",
-        "attempts",
-        "duration",
-        "error",
-        "stdout",
-        "stderr",
-        "exitCode",
-        "text"
-      ],
-      "result_with_output": [
         "status",
         "outcome",
         "succeeded",

@@ -1,14 +1,34 @@
 {
   "abi": 1,
   "datalayout": "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32",
-  "files": [
-    "abi.json",
-    "abi.ll",
-    "libSystem.tbd",
-    "libcompiler_builtins.a",
-    "rt.a",
-    "rt.bc"
-  ],
+  "files": {
+    "abi.json": "6fd3bdcce19ec92b9a42824e95597208d51dd45acd0c4a8ecf7afa17b2c6fd9f",
+    "abi.ll": "af396b1bb8fa006009d16bf37e051bda67cadc9a1f66c7dd9537f47fb74d61de",
+    "libSystem.tbd": "d0312e8c16b075a87a854e8f71de418065d1b142db983152faef428cd96f0079",
+    "libcompiler_builtins.a": "ef80168cdf3e421eaee8588da926a441bcba36758c8d7c1257e91a14d800730e",
+    "licenses/LICENSE": "469cff1137e29d019f3057647c5a51c4df2ec5e2cef3571bc9340582f067d025",
+    "licenses/crates/arraydeque-0.5.1/LICENSE": "0aab2eeeaa27c8e946c235e5e605c6d52cb0a56d254c660bdcf618d6f7faf4af",
+    "licenses/crates/libc-0.2.192/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+    "licenses/crates/libc-0.2.192/LICENSE-MIT": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e",
+    "licenses/crates/saphyr-parser-0.4.1/LICENSE": "932dc213b1bbd3d5950e155cf0c8f065aaa6e520d01f410cfaacec5798b8215b",
+    "licenses/crates/thiserror-2.0.21/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+    "licenses/crates/thiserror-2.0.21/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+    "licenses/rust/COPYRIGHT-library.html": "626556344c12679d7cab2c1aa2ce80de01937b62c2c88c62f0650a469be18799",
+    "licenses/rust/licenses/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+    "licenses/rust/licenses/BSD-2-Clause.txt": "f32fb3b417a194167cfad068223fc975ba96c5960513a10f66a3c28720aec1df",
+    "licenses/rust/licenses/CC-BY-SA-4.0.txt": "23ee78c8bae49cf08ea2f0c84945c66b987ebe4520881fb51b3dad4fb43d07c2",
+    "licenses/rust/licenses/GCC-exception-3.1.txt": "a3966c9410ef94a1efbfa9ec04e9c1994026a70623fbf0885ce36737bfba3b54",
+    "licenses/rust/licenses/GPL-2.0-only.txt": "54b212ba1f97f6948fa5486239ab505dd820b02e50cbfd296b4062c8609a70af",
+    "licenses/rust/licenses/GPL-3.0-or-later.txt": "05315fce6c35f79b8a35454828995fa26336f235895ac64557abc028f4ffcea2",
+    "licenses/rust/licenses/ISC.txt": "0ff61769b238634e042ab759dddfd104a8e69d091e3600ae3410e401a6164381",
+    "licenses/rust/licenses/LLVM-exception.txt": "e34c58338bd89d43e709e226610d8f32b3e3c47f4ad9a99a8dc1d4ac7842488e",
+    "licenses/rust/licenses/MIT.txt": "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0",
+    "licenses/rust/licenses/NCSA.txt": "39cb0234065c92b9e6cee3830cbb52b1aa289aa8fe9ba2e66730fec5cf05c630",
+    "licenses/rust/licenses/OFL-1.1.txt": "8eea8287e5876b539670cadb82e99f9a7afddec6f6730811be1daf25d2e9bcfd",
+    "licenses/rust/licenses/Unicode-3.0.txt": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
+    "rt.a": "7b077bb4488b1c8b3541decfd6176ba15913b8c4d30de33cb2537c793fbcdedb",
+    "rt.bc": "c5e1f849c4d9dc3a8b85d74a8b6837df8fd571ef99f96275ff9632eedab22b58"
+  },
   "link": {
     "flavor": "darwin",
     "merged": [

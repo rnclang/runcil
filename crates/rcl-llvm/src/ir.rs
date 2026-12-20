@@ -9,6 +9,11 @@ use std::fmt::Write as _;
 /// because it changes only with the number of the interface.
 pub const VALUE: &str = "[2 x i64]";
 
+/// The type of an element of the positions of `rcl_map_new`: a position
+/// index of 32 bits (docs/abi.md, "Exported functions"). `abi.json` gives
+/// only `ptr` for the array.
+pub const POSITION: &str = "i32";
+
 /// A word of a table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Word {

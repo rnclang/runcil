@@ -171,7 +171,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 5d0e3cb3d54ea7e035d2510c720b2065fa4cbe2c
+      RUNTIME_REVISION: 247c01f3bbae6a829b9988ae107e0c5cc3093c1c
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}
@@ -257,6 +257,18 @@ jobs:
           export RUNCIL_TOOLCHAIN="../../runtime/target/packs:../kits"
           printf 'message "Hello, world"\n' > hello.rcl
           printf 'exec "echo hi" as r\n\noutput: r.text\n' > exec.rcl
+          cat > maps.rcl <<'EOF'
+          values: key: "RCL_TEST_B", names: ["RCL_TEST_A", key, "RCL_TEST_C"]
+
+          exec "sh -c 'for name do printenv \"$$name\"; done' sh $names" as printed:
+              env: "RCL_TEST_A": "alpha", key: "bravo", ("RCL_TEST_" + "C"): "charlie"
+              workdir: "/tmp"
+              output: result
+
+          message "Map command $(printed.output.status)"
+
+          output: printed.text
+          EOF
           runcil_build() {
             if ! "$runcil" build "$@" 2> build.err; then
               cat build.err
@@ -278,7 +290,7 @@ jobs:
               darwin/arm64) type='Mach-O 64-bit executable arm64' ;;
               darwin/amd64) type='Mach-O 64-bit executable x86_64' ;;
             esac
-            for scenario in hello exec; do
+            for scenario in hello exec maps; do
               for mode in merged objects; do
                 program="$scenario-$name-$mode"
                 runcil_build --target "$target" --link "$mode" -o "$program" "$scenario.rcl"
@@ -316,7 +328,40 @@ jobs:
             if [[ " $RUN " == *" $target "* ]]; then
               grep -q '^Hello, world$' "hello-$name-merged.err"
               test "$(cat "exec-$name-merged.out")" = "$(printf '"hi"\n0')"
+              test "$(cat "maps-$name-merged.out")" = "$(printf '%s\n' '"alpha\nbravo\ncharlie"' 0)"
+              for mode in merged objects; do
+                grep -q '^Map command success$' "maps-$name-$mode.err"
+              done
             fi
+          done
+
+      - name: A duplicate environment key stops the step before the command starts
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          runcil="$PWD/target/debug/runcil"
+          mkdir -p target/duplicate
+          cd target/duplicate
+          cat > duplicate.rcl <<'EOF'
+          param first: string
+          param second: string
+
+          exec "touch started":
+              env:
+                  first: "1"
+                  second: "2"
+
+          message "after"
+          EOF
+          for mode in merged objects; do
+            "$runcil" build --link "$mode" -o duplicate duplicate.rcl
+            status=0
+            ./duplicate --first PREFIX --second PREFIX > out.txt 2> err.txt || status=$?
+            cat err.txt
+            test "$status" = 1
+            test ! -s out.txt
+            test ! -e started
+            grep -q 'RCL4007 .*duplicate\.rcl:7:9$' err.txt
+            if grep -q '^after$' err.txt; then exit 1; fi
           done
 
       # The acceptance of runcil run with the real kit and pack: the program
