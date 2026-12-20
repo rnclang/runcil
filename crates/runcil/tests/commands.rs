@@ -111,7 +111,10 @@ fn commands_give_their_output_and_status() {
     // and standard error. A standard error that ends with "..." is compared
     // up to there, because the usage text follows.
     let host = rcl_toolchain::Target::host().expect("the host");
-    let no_toolchain = format!("{}...", no_toolchain(host.name(), &temp.0.join("cache")));
+    let no_toolchain = format!(
+        "{}...",
+        no_toolchain(host.name(), &temp.0.join("cache"), false)
+    );
     let rows: Vec<(&[&str], &str, i32, &str, &str)> = vec![
         (&["check", "good.rcl"], "", 0, "", ""),
         (&["check", "quote.rcl"], "", 3, "", QUOTE),

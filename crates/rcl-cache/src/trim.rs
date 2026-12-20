@@ -1,7 +1,7 @@
 //! The trim of the build cache.
 
 use std::fs;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -30,7 +30,7 @@ struct Entry {
 impl Cache {
     /// Trims the cache now:
     ///
-    /// 1. Removes work directories and lock files older than one day. They
+    /// 1. Removes work directories and idle lock files older than one day. They
     ///    belong to builds that were killed, and to runs with `--no-cache`.
     /// 2. Removes entries that were not used for 30 days.
     /// 3. While the entries together are larger than the size limit,
@@ -54,12 +54,23 @@ impl Cache {
             let _ = file.set_modified(now);
         }
 
-        for name in ["work", "lock"] {
-            for path in children(&self.root.join(name))? {
-                let time = fs::symlink_metadata(&path).and_then(|m| m.modified());
-                if time.is_ok_and(|t| age(now, t) > DAY) {
-                    remove(&path).map_err(|e| Error::io(&path, &e))?;
-                }
+        for path in children(&self.root.join("work"))? {
+            let time = fs::symlink_metadata(&path).and_then(|m| m.modified());
+            if time.is_ok_and(|t| age(now, t) > DAY) {
+                remove(&path).map_err(|e| Error::io(&path, &e))?;
+            }
+        }
+        for path in children(&self.root.join("lock"))? {
+            // Age alone cannot tell an abandoned lock from a live build.
+            let Ok(file) = fs::OpenOptions::new().write(true).open(&path) else {
+                continue;
+            };
+            if file.try_lock().is_err() {
+                continue;
+            }
+            let meta = file.metadata().map_err(|e| Error::io(&path, &e))?;
+            if meta.nlink() != 0 && meta.modified().is_ok_and(|t| age(now, t) > DAY) {
+                remove(&path).map_err(|e| Error::io(&path, &e))?;
             }
         }
 

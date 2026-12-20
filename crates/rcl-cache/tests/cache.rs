@@ -228,6 +228,23 @@ const MINUTE: Duration = Duration::from_secs(60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[test]
+fn trim_leaves_the_lock_of_an_active_build_alone() {
+    let temp = Temp::new("active-lock");
+    let cache = Cache::open(&temp.0, u64::MAX).expect("open");
+    let key = key(1);
+    let lock = cache.root().join("lock").join(key.as_str());
+    cache
+        .program(&key, |work| {
+            age(&lock, 2 * DAY);
+            cache.trim().expect("trim while building");
+            assert!(lock.exists(), "a second builder could bypass the lock");
+            build(work, 1)
+        })
+        .expect("publish");
+    assert!(!lock.exists());
+}
+
+#[test]
 fn trim_removes_old_work_unused_entries_and_the_least_recently_used() {
     let temp = Temp::new("trim");
     // Each row: the time since the last use, the size, whether the entry

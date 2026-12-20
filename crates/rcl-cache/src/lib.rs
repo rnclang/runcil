@@ -374,18 +374,32 @@ impl KeyLock {
         if let Some(parent) = path.parent() {
             private_dir(parent)?;
         }
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| Error::io(path, &e))?;
-        let file = file.lock().ok().map(|()| file);
-        Ok(KeyLock {
-            path: path.to_path_buf(),
-            _file: file,
-        })
+        loop {
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(path)
+                .map_err(|e| Error::io(path, &e))?;
+            let file = match file.lock() {
+                Ok(()) => {
+                    // The preceding builder may have removed the file while
+                    // we waited. A lock on that inode no longer protects the
+                    // name, in particular after a failed build.
+                    if file.metadata().map_err(|e| Error::io(path, &e))?.nlink() == 0 {
+                        continue;
+                    }
+                    Some(file)
+                }
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => None,
+                Err(e) => return Err(Error::io(path, &e)),
+            };
+            return Ok(KeyLock {
+                path: path.to_path_buf(),
+                _file: file,
+            });
+        }
     }
 }
 

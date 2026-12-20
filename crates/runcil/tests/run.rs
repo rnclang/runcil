@@ -365,7 +365,8 @@ fn sigint_to_the_process_of_run_cancels_the_program() {
 #[test]
 fn build_takes_the_program_of_run_from_the_cache() {
     let world = World::new("build");
-    let out = world.runcil(&["run", "hello.rcl"]);
+    let input = world.dir.join("hello.rcl");
+    let out = world.runcil(&["run", input.to_str().expect("path")]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let cached = world.entries();
     assert_eq!(cached.len(), 1);

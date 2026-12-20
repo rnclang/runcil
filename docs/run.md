@@ -69,6 +69,7 @@ build/
 ```
 
 - A second run of an unchanged scenario starts the program without a build.
+  An absolute and a relative path to the same entry use the same key.
 - Runs of one scenario at the same time build it once: a build holds a lock
   on the file of its key, and the other runs wait, then find the program. A
   build is published by renaming its work directory, so a run never sees
@@ -80,7 +81,8 @@ build/
 After a build that added an entry, and at most once a day, `runcil` trims
 the cache. `runcil cache trim` does it at once:
 
-1. Work directories and lock files older than one day are removed.
+1. Work directories and idle lock files older than one day are removed.
+   A lock held by a build stays in place.
 2. Entries that were not used for 30 days are removed.
 3. While the entries together are larger than the limit, the least
    recently used one is removed. The limit is 1 GiB, or the size that

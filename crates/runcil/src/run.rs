@@ -13,7 +13,7 @@ use rcl_llvm::LinkMode;
 use rcl_toolchain::{Target, Toolchain};
 
 use crate::build::{Toolset, link_mode, llvm, open_cache, parse_link};
-use crate::source::{profile_of, read, report};
+use crate::source::checked_plan;
 use crate::{Failure, status};
 
 /// The options of a program that take a value (`spec/tool.md`, section
@@ -75,17 +75,10 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         Request::Version => return crate::version(&[]),
     };
     let path = Path::new(options.path);
-    let (name, bytes) = read(path)?;
     let target = Target::host()?;
     let os = target.name().split('/').next().unwrap_or_default();
-    let profile = profile_of(os)?;
-    let parsed = rcl_syntax::parse(&name, &bytes);
-    let plan = match rcl_check::check(&parsed, &rcl_contract::spec(), &profile) {
-        Ok(plan) => plan,
-        Err(diags) => {
-            report(&diags, &parsed.source);
-            return Ok(status::INVALID);
-        }
+    let Some(plan) = checked_plan(path, os)? else {
+        return Ok(status::INVALID);
     };
 
     let dir = rcl_cache::dir().map_err(Failure::Error)?;
