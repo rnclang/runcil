@@ -2,45 +2,57 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::{env, fs};
 
 use rcl_conformance::{TestCase, ToolCase, ToolResult, yaml::Node};
 use serde_json::Value;
 
 pub struct Runner {
-    executable: PathBuf,
+    executable: &'static Path,
     work: PathBuf,
+}
+
+/// The two stages run concurrently. A second Cargo build can replace
+/// the executable while the other stage is about to start a case.
+fn executable() -> &'static Path {
+    static CLI: OnceLock<PathBuf> = OnceLock::new();
+    CLI.get_or_init(build)
+}
+
+fn build() -> PathBuf {
+    // Cargo supplies CARGO_BIN_EXE only to tests of the binary's own
+    // package. Ask it for the actual path, including any target override.
+    let build = Command::new(env!("CARGO"))
+        .args([
+            "build",
+            "--locked",
+            "--bin",
+            "runcil",
+            "--message-format=json-render-diagnostics",
+        ])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .output()
+        .expect("build runcil");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    build
+        .stdout
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .find_map(|msg| {
+            (msg["target"]["name"] == "runcil").then_some(())?;
+            msg["executable"].as_str().map(PathBuf::from)
+        })
+        .expect("Cargo reported the runcil executable")
 }
 
 impl Runner {
     pub fn new(stage: &str) -> Self {
-        // Cargo supplies CARGO_BIN_EXE only to tests of the binary's own
-        // package. Ask it for the actual path, including any target override.
-        let build = Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "--locked",
-                "--bin",
-                "runcil",
-                "--message-format=json-render-diagnostics",
-            ])
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-            .output()
-            .expect("build runcil");
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
-        let executable = build
-            .stdout
-            .split(|b| *b == b'\n')
-            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-            .find_map(|msg| {
-                (msg["target"]["name"] == "runcil").then_some(())?;
-                msg["executable"].as_str().map(PathBuf::from)
-            })
-            .expect("Cargo reported the runcil executable");
+        let executable = executable();
         let work =
             Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{stage}-{}", std::process::id()));
         fs::create_dir(&work).expect("a new directory for the tool cases");
@@ -84,7 +96,7 @@ impl Runner {
     }
 
     fn command(&self, path: &Path) -> Command {
-        let mut command = Command::new(&self.executable);
+        let mut command = Command::new(self.executable);
         if let Some(paths) = env::var_os("RUNCIL_TOOLCHAIN") {
             let from = env::current_dir().unwrap();
             command.env(
@@ -339,4 +351,15 @@ fn the_test_command_must_report_exactly_the_expected_failures() {
         compare_project(&missing, &output(2, "runcil: main.rcl does not exist")),
         None
     );
+}
+
+#[test]
+fn the_stages_share_one_build_and_keep_their_own_work_directories() {
+    let a = std::thread::spawn(|| Runner::new("one"));
+    let b = Runner::new("two");
+    let a = a.join().expect("a concurrent runner");
+    assert!(std::ptr::eq(a.executable, b.executable));
+    assert!(a.executable.is_file());
+    assert_ne!(a.work, b.work);
+    assert!(a.work.is_dir() && b.work.is_dir());
 }
