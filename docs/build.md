@@ -14,7 +14,7 @@ runcil build --emit llvm-ir deploy.rcl        # ./deploy.ll
 ## Options
 
 ```text
-runcil build [-o file] [--target os/arch] [--emit kind] [--link mode] [--offline] scenario.rcl
+runcil build [-o file] [--target os/arch] [--emit kind] [--link mode] [--offline] [--no-cache] scenario.rcl
 ```
 
 | Option | Meaning |
@@ -24,6 +24,7 @@ runcil build [-o file] [--target os/arch] [--emit kind] [--link mode] [--offline
 | `--emit kind` | `plan`, the plan as JSON; `llvm-ir`, the module as text; `llvm-bc`, the module as bitcode; `bin`, the program, the default |
 | `--link mode` | `merged` or `objects`, below. Without it, the variable `RUNCIL_LINK`, and without that, `merged` |
 | `--offline` | Never download a kit or a pack. `RUNCIL_OFFLINE=1` does the same |
+| `--no-cache` | Do not use the build cache |
 | `--lang native` | Reserved for other target languages. `native` is its only value |
 
 Pass an option value as the next argument. Long options also accept
@@ -67,18 +68,28 @@ and without a cross toolchain.
 4. `lld` of the kit links the bitcode with the runtime of the pack, with the
    arguments that `pack.json` gives for the link mode, and leaves out debug
    sections.
+5. The program goes into the build cache and is copied to the place of
+   `-o`.
 
-The tools run in a temporary directory with relative names and an empty
+The tools run in a work directory with relative names and an empty
 environment. The same scenario, the same `runcil` and the same target give
 the same bytes: nothing in the program depends on the time or on a path of
 the machine that built it.
+
+`build` and `run` share the build cache ([run.md](run.md), section "The
+build cache"). If the cache has the program for the module of the scenario,
+the target, the parts and the link mode, `build` copies it and links
+nothing. After `runcil run scenario.rcl`, `runcil build --link objects`
+writes the same bytes that `run` executed. `runcil build` without
+`--link` makes a merged program, which is another entry. `--emit` writes
+nothing into the cache.
 
 ## Link modes
 
 | Mode | What `lld` links |
 |---|---|
 | `merged` | The bitcode of the scenario and `rt.bc`, the runtime as bitcode. The two are optimized as one module. The default of `build` |
-| `objects` | The bitcode of the scenario and `rt.a`, the runtime as native objects. Faster to link |
+| `objects` | The bitcode of the scenario and `rt.a`, the runtime as native objects. Faster to link. The default of `run` |
 
 Both modes remove everything that the scenario does not reach: a program
 whose scenario has no `exec` step has no code of `exec`. A program behaves
@@ -109,6 +120,7 @@ files to copy, and `runcil toolchain install` checks and unpacks them.
 | `RUNCIL_TOOLCHAIN` | Directories with unpacked packs and kits, separated by `:`, which come before the cache. They are not verified, and a warning says so. A release of `runcil` refuses the variable |
 | `RUNCIL_OFFLINE` | `1` forbids downloads |
 | `RUNCIL_LINK` | The link mode of every command that is not given `--link` |
+| `RUNCIL_CACHE_SIZE` | The size limit of the build cache, such as `512MiB`. 1 GiB without it |
 
 To build with packs and a kit from source, see [AGENTS.md](../AGENTS.md),
 section "Packs and kits".

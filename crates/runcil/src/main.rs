@@ -2,10 +2,12 @@
 //! scenarios.
 //!
 //! The commands and the exit statuses follow `spec/tool.md` of
-//! rnclang/rnclang. `build` follows design/architecture.md, section 4.
-//! `run` exists and is not implemented yet.
+//! rnclang/rnclang. `run` follows design/architecture.md, section 3, and
+//! `build` section 4.
 
 mod build;
+mod cache;
+mod run;
 mod source;
 mod toolchain;
 
@@ -20,11 +22,15 @@ Commands:
   fmt --check path...   Print the files that are not in their canonical text
   fmt --diff path...    Print how each file differs from its canonical text
   fmt -                 Format standard input to standard output
-  run scenario.rcl [arguments]
-                        Build a scenario for this machine and run it
+  run [options] scenario.rcl [arguments]
+                        Build a scenario for this machine into the build
+                        cache and run it
   build [options] scenario.rcl
                         Build a scenario into a program for this machine or
                         another target
+  cache dir             Print the cache directory
+  cache trim            Remove old entries of the build cache now
+  cache clean           Remove every entry of the build cache
   version               Print the versions of runcil and of the language
   toolchain list        Show the packs and kits that are present, and the
                         archives of toolchain.lock that are missing
@@ -40,9 +46,11 @@ Commands:
 
 `runcil <command> --help` prints the help of a command.
 
-Variables: RUNCIL_CACHE names the cache directory. RUNCIL_TOOLCHAIN names
-directories with unpacked packs and kits, separated by ':', which are used
-first and are not verified. RUNCIL_OFFLINE=1 forbids downloads.
+Variables: RUNCIL_CACHE names the cache directory. RUNCIL_CACHE_SIZE limits
+the build cache, 1GiB by default. RUNCIL_TOOLCHAIN names directories with
+unpacked packs and kits, separated by ':', which are used first and are not
+verified. RUNCIL_OFFLINE=1 forbids downloads. RUNCIL_LINK sets the link mode
+of run and build.
 ";
 
 /// The exit statuses of `spec/tool.md`, section "Exit status".
@@ -58,7 +66,7 @@ pub mod status {
 }
 
 /// The help of each command.
-const HELP: [(&str, &str); 6] = [
+const HELP: [(&str, &str); 7] = [
     (
         "check",
         "usage: runcil check path...
@@ -87,7 +95,21 @@ changed, and the status is 3.
         "run",
         "usage: runcil run [options] scenario.rcl [arguments of the scenario]
 
-Not implemented yet.
+Checks the scenario with the profile of this machine, builds it into a
+program in the build cache, and replaces itself with the program. The
+program gets the arguments after the path, and its exit status is the
+status of run. An unchanged scenario starts without a new build.
+
+  --link mode        objects, the default, or merged. RUNCIL_LINK sets
+                     another default
+  --no-cache         Build into a new work directory and run the program
+                     from there
+  --offline          Never fetch a kit or a pack
+
+The options of a program can also stand before the path: --args-file,
+--events, --verbose, --dry-run, --exit-code, --secret-env, --secret-file,
+--secret-fd, --inventory, --limit, --forks, --max-failures, --run-handlers,
+--history and --no-history.
 ",
     ),
     (
@@ -106,8 +128,12 @@ Checks the scenario with the profile of the target and builds a program.
   --link mode        merged, the default, or objects. RUNCIL_LINK sets
                      another default
   --offline          Never fetch a kit or a pack
+  --no-cache         Do not use the build cache
   --lang native      Reserved for other target languages; native is its only
                      value
+
+A program goes into the build cache too, so a second build of an unchanged
+scenario for the same target and link mode links nothing.
 ",
     ),
     (
@@ -116,6 +142,24 @@ Checks the scenario with the profile of the target and builds a program.
 
 Prints the version of runcil, the language version, and the commit of the
 specification that runcil was built with.
+",
+    ),
+    (
+        "cache",
+        "usage: runcil cache dir
+       runcil cache trim
+       runcil cache clean
+
+dir prints the cache directory: RUNCIL_CACHE, else
+$XDG_CACHE_HOME/runcil, else the cache directory of the system. The build
+cache is build/ in it, and the packs and kits are in toolchain/.
+
+trim removes work directories older than a day, entries not used for 30
+days, and then the least recently used entries until the rest fit into
+RUNCIL_CACHE_SIZE, 1GiB by default. It never removes an entry that was used
+in the last hour. run and build trim at most once a day by themselves.
+
+clean removes every entry of the build cache.
 ",
     ),
     (
@@ -150,8 +194,9 @@ fn main() -> ExitCode {
             Some(_) => match *command {
                 "check" => source::check(rest),
                 "fmt" => source::fmt(rest),
-                "run" => not_yet("run"),
+                "run" => run::run(rest),
                 "build" => build::build(rest),
+                "cache" => cache::cache(rest),
                 "version" => version(rest),
                 _ => toolchain::toolchain(rest).map(|()| status::OK),
             },
@@ -195,8 +240,15 @@ impl From<rcl_toolchain::Error> for Failure {
     }
 }
 
+/// The help of `command`.
+pub fn help(command: &str) -> &'static str {
+    HELP.iter()
+        .find(|(name, _)| *name == command)
+        .map_or("", |(_, help)| help)
+}
+
 /// `runcil version`.
-fn version(args: &[&str]) -> Result<u8, Failure> {
+pub fn version(args: &[&str]) -> Result<u8, Failure> {
     if let Some(arg) = args.first() {
         return Err(Failure::Usage(format!(
             "unknown argument {arg:?} of version"
@@ -214,10 +266,4 @@ fn version(args: &[&str]) -> Result<u8, Failure> {
         }
     }
     Ok(status::OK)
-}
-
-/// A command that exists and is not implemented.
-fn not_yet(command: &str) -> Result<u8, Failure> {
-    eprintln!("runcil: runcil {command} is not implemented yet");
-    Ok(status::USAGE)
 }

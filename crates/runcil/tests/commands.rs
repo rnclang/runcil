@@ -161,10 +161,11 @@ fn commands_give_their_output_and_status() {
         (
             &["run", "good.rcl"],
             "",
-            2,
+            1,
             "",
-            "runcil: runcil run is not implemented yet\n",
+            "runcil: this runcil has no released toolchain...",
         ),
+        (&["run", "quote.rcl"], "", 3, "", QUOTE),
         (&["build", "quote.rcl"], "", 3, "", QUOTE),
         (
             &["build", "--lang", "native", "quote.rcl"],

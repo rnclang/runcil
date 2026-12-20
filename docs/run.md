@@ -1,0 +1,97 @@
+# Running a scenario
+
+`runcil run` works like `go run`. It checks the scenario with the profile of
+this machine, builds it into a program with the same code as
+`runcil build`, and replaces itself with the program. `runcil` has no
+interpreter: what `run` executes is the program that `build` would write.
+
+```sh
+runcil run hello.rcl --name World
+runcil run --events json deploy.rcl --host web01
+```
+
+## Options
+
+```text
+runcil run [options] scenario.rcl [arguments of the scenario]
+```
+
+| Option | Meaning |
+|---|---|
+| `--link mode` | `objects`, the default, or `merged`. Without the option, the variable `RUNCIL_LINK` |
+| `--no-cache` | Build into a new work directory and run the program from there. The next trim removes it |
+| `--offline` | Never download a kit or a pack. `RUNCIL_OFFLINE=1` does the same |
+| `--help`, `--version` | Before the path, the help of `run` and the version of `runcil` |
+
+Everything after the path belongs to the scenario. The options that every
+program has, such as `--events`, `--verbose` or `--args-file`, can also stand
+before the path; `run` passes them on before the arguments of the scenario.
+
+## What the program gets
+
+The program takes the place of `runcil` in the same process. It has the
+process id that `runcil` had, so `SIGINT`, `SIGTERM` and `SIGHUP` reach it
+directly. It inherits standard input, output and error, the terminal, the
+working directory and the environment. Its exit status is the status of
+`run`. The first element of its arguments is `runcil run <path>`, so its
+help shows that command.
+
+Before the program starts, `runcil` prints on standard error the
+diagnostics of the check, the warnings about parts of `RUNCIL_TOOLCHAIN`, and
+`Building <path>` if a build takes longer than half a second. That line
+appears on a terminal only, not with `--events json`, and is removed when
+the build ends. A scenario with an error ends `run` with the status 3, an
+invalid command line with 2, and a failed build with 1. Standard output
+holds the output of the scenario and nothing else.
+
+## The build cache
+
+`run` and `build` keep their programs in `build/` of the cache directory.
+`runcil cache dir` prints that directory: `RUNCIL_CACHE`, else
+`$XDG_CACHE_HOME/runcil`, else `~/Library/Caches/runcil` on macOS and
+`~/.cache/runcil` elsewhere.
+
+The key of a program is the SHA-256 of the text `runcil cache 1`, the
+SHA-256 of the LLVM module of the scenario, the digests of the pack and of
+the kit, and the link mode with the variant of the pack. The module holds
+every literal and position of the scenario, so a changed literal gives
+another program. A comment that moves no position does not. For a part of
+`RUNCIL_TOOLCHAIN`, the digest is the SHA-256 of its `pack.json` or
+`kit.json`.
+
+```text
+build/
+    ab/abcdef…/program     The program. Read and execute, for the owner
+    ab/abcdef…/used        An empty file. Its time is the time of the last use
+    work/<random>/         One build
+    lock/abcdef…           One lock file for each key that is being built
+    trimmed                An empty file. Its time is the time of the last trim
+```
+
+- A second run of an unchanged scenario starts the program without a build.
+- Runs of one scenario at the same time build it once: a build holds a lock
+  on the file of its key, and the other runs wait, then find the program. A
+  build is published by renaming its work directory, so a run never sees
+  half a program.
+- `runcil` refuses a cache directory that another user owns or can write,
+  because that user could put a program there. It makes its directories
+  readable by their owner only.
+
+After a build that added an entry, and at most once a day, `runcil` trims
+the cache. `runcil cache trim` does it at once:
+
+1. Work directories and lock files older than one day are removed.
+2. Entries that were not used for 30 days are removed.
+3. While the entries together are larger than the limit, the least
+   recently used one is removed. The limit is 1 GiB, or the size that
+   `RUNCIL_CACHE_SIZE` gives, such as `512MiB`.
+
+An entry that was used in the last hour is never removed. If a trim removes
+an entry between its lookup and the start of its program, `run` builds it
+once more. `runcil cache clean` removes every entry.
+
+```text
+runcil cache dir       Print the cache directory
+runcil cache trim      Trim now
+runcil cache clean     Remove every entry
+```

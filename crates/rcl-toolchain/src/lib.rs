@@ -395,8 +395,32 @@ impl Toolchain {
     }
 
     /// The kit of this machine and the pack of `target`, with the same
-    /// version of LLVM. A part that is missing is fetched.
+    /// version of LLVM. A part that is missing is fetched. Offline, the
+    /// error names the archive of every part that is missing.
     pub fn resolve(&self, target: Target) -> Result<Parts, Error> {
+        if self.offline {
+            let host = Target::host()?;
+            let development = self.development()?;
+            let mut missing = Vec::new();
+            for (kind, system, name) in [
+                (Kind::Kit, host.kit_host(), host.kit_archive()),
+                (Kind::Pack, target.rust(), target.pack_archive()),
+            ] {
+                if development
+                    .iter()
+                    .any(|p| p.kind == kind && p.system == system)
+                {
+                    continue;
+                }
+                let archive = self.archive(kind, system, &name)?;
+                if self.installed(archive)?.is_none() {
+                    missing.push(self.lock.url(archive));
+                }
+            }
+            if !missing.is_empty() {
+                return Err(offline(&missing));
+            }
+        }
         let kit = self.kit()?;
         let pack = self.pack(target)?;
         if kit.llvm != pack.llvm {

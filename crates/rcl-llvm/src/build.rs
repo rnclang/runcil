@@ -1,13 +1,12 @@
-//! From a plan to a program: steps 2 to 5 of design/architecture.md,
+//! From a module to a program: steps 2 to 5 of design/architecture.md,
 //! section 4, of rnclang/rnclang. `runcil build`, `runcil run`, `runcil
-//! test` and the conformance harness call [`build`].
+//! test` and the conformance harness call [`build`] with the text that
+//! [`generate`](crate::generate) writes.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rcl_plan::Plan;
-
-use crate::{Error, Pack, generate};
+use crate::{Error, Pack};
 
 /// The programs of a kit that a build runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,29 +63,27 @@ pub const BITCODE: &str = "scenario.bc";
 /// See [`IR`].
 pub const PROGRAM: &str = "program";
 
-/// Builds `plan` for the target of `pack` in the directory `work`: writes
-/// `scenario.ll`, runs `llvm-as` into `scenario.bc` and, unless `stop` is
-/// [`Stop::Bitcode`], runs `lld` with the arguments of `pack.json` for
-/// `mode` into `program`, without debug sections. Returns the path of the
-/// last file.
+/// Builds the module `ir`, which [`generate`](crate::generate) wrote for
+/// `pack`, in the directory `work`: writes `scenario.ll`, runs `llvm-as`
+/// into `scenario.bc` and, unless `stop` is [`Stop::Bitcode`], runs `lld`
+/// with the arguments of `pack.json` for `mode` into `program`, without
+/// debug sections. Returns the path of the last file.
 ///
 /// The tools run in `work` with relative names and an empty environment,
 /// so the result depends on no path and no variable of the machine.
 ///
 /// # Errors
 ///
-/// A name of the plan that the pack does not know, a file that cannot be
-/// written, a pack without a directory or with an unknown flavor, and a
-/// tool that fails, with what it printed.
+/// A file that cannot be written, a pack without a directory or with an
+/// unknown flavor, and a tool that fails, with what it printed.
 pub fn build(
-    plan: &Plan,
+    ir: &str,
     pack: &Pack,
     tools: &Tools,
     mode: LinkMode,
     stop: Stop,
     work: &Path,
 ) -> Result<PathBuf, Error> {
-    let ir = generate(plan, pack)?;
     let path = work.join(IR);
     std::fs::write(&path, ir).map_err(|e| Error(format!("{}: {e}", path.display())))?;
     run(&tools.llvm_as, &[IR, "-o", BITCODE], work)?;
