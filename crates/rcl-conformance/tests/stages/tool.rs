@@ -1,0 +1,207 @@
+//! Run the real CLI against a scenario that prints the arguments it receives.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{env, fs};
+
+use rcl_conformance::{ToolCase, ToolResult, yaml::Node};
+use serde_json::Value;
+
+pub struct Runner {
+    executable: PathBuf,
+    work: PathBuf,
+}
+
+impl Runner {
+    pub fn new() -> Self {
+        // Cargo supplies CARGO_BIN_EXE only to tests of the binary's own
+        // package. Ask it for the actual path, including any target override.
+        let build = Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "--locked",
+                "--bin",
+                "runcil",
+                "--message-format=json-render-diagnostics",
+            ])
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .output()
+            .expect("build runcil");
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let executable = build
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .find_map(|msg| {
+                (msg["target"]["name"] == "runcil").then_some(())?;
+                msg["executable"].as_str().map(PathBuf::from)
+            })
+            .expect("Cargo reported the runcil executable");
+        let work =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("tool-{}", std::process::id()));
+        fs::create_dir(&work).expect("a new directory for the tool cases");
+        Self { executable, work }
+    }
+
+    pub fn check(&self, case: &ToolCase) -> Option<String> {
+        let path = self.work.join("case");
+        fs::create_dir(&path).expect("a new scenario directory");
+        let main = format!("{}\noutput: args\n", case.source);
+        fs::write(path.join("main.rcl"), main).unwrap();
+        if let Some((name, content)) = &case.args_file {
+            fs::write(path.join(name), content).unwrap();
+        }
+        let mut command = Command::new(&self.executable);
+        if let Some(paths) = env::var_os("RUNCIL_TOOLCHAIN") {
+            let from = env::current_dir().unwrap();
+            command.env(
+                "RUNCIL_TOOLCHAIN",
+                env::join_paths(env::split_paths(&paths).map(|p| from.join(p))).unwrap(),
+            );
+        }
+        let output = command
+            .current_dir(&path)
+            .env("RUNCIL_CACHE", self.work.join("cache"))
+            .args(["run", "--link", "objects", "main.rcl"])
+            .args(&case.argv)
+            .output()
+            .expect("runcil run");
+        fs::remove_dir_all(path).unwrap();
+        compare(&case.result, &output)
+    }
+}
+
+fn compare(want: &ToolResult, output: &std::process::Output) -> Option<String> {
+    let status = output.status.code();
+    let got = || {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let exit = status.map_or_else(
+            || output.status.to_string(),
+            |code| format!("status {code}"),
+        );
+        format!(
+            "{exit} ({:?})",
+            stderr
+                .lines()
+                .find(|line| !line.contains("RUNCIL_TOOLCHAIN"))
+                .unwrap_or_default()
+        )
+    };
+    match want {
+        ToolResult::Status(want) => {
+            (Some(*want) != status).then(|| format!("expected status {want}, got {}", got()))
+        }
+        ToolResult::Arguments(node) => {
+            let want = expected(node);
+            if status != Some(0) {
+                return Some(format!("expected {want}, got {}", got()));
+            }
+            let actual = serde_json::from_slice::<Value>(&output.stdout);
+            match actual {
+                Ok(value) if value == want => None,
+                Ok(value) => Some(format!("expected {want}, got {value}")),
+                Err(e) => Some(format!("expected {want}, got invalid JSON ({e})")),
+            }
+        }
+    }
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.work);
+    }
+}
+
+// The case notation distinguishes a map from a record, but JSON output
+// writes both as objects. Quoted digits and Booleans must stay strings.
+fn expected(node: &Node) -> Value {
+    match node {
+        Node::Text(s) => Value::String(s.clone()),
+        Node::Scalar(s) => match serde_json::from_str(s) {
+            Ok(v @ (Value::Number(_) | Value::Bool(_) | Value::Null)) => v,
+            _ => Value::String(s.clone()),
+        },
+        Node::Seq(items) => Value::Array(items.iter().map(expected).collect()),
+        Node::Map(items) => match items.as_slice() {
+            [(tag, payload)] if tag == "$map" => {
+                let Node::Map(entries) = payload else {
+                    panic!("$map needs entries")
+                };
+                object(entries)
+            }
+            [(tag, payload)] if tag == "$int" => Value::from(
+                payload
+                    .as_str()
+                    .unwrap()
+                    .parse::<i64>()
+                    .expect("a signed integer"),
+            ),
+            [(tag, payload)] if tag == "$float" => {
+                Value::from(payload.as_str().unwrap().parse::<f64>().expect("a float"))
+            }
+            [(tag, payload)] if matches!(tag.as_str(), "$duration" | "$bytes" | "$datetime") => {
+                Value::String(payload.as_str().expect("text of a tagged value").to_owned())
+            }
+            _ => object(items),
+        },
+    }
+}
+
+fn object(entries: &[(String, Node)]) -> Value {
+    Value::Object(
+        entries
+            .iter()
+            .map(|(key, n)| (key.clone(), expected(n)))
+            .collect(),
+    )
+}
+
+#[test]
+fn a_map_entry_can_have_the_name_of_a_marker() {
+    let node =
+        rcl_conformance::yaml::parse(r#"{$map: {$int: {$int: "9007199254740993"}}}"#).unwrap();
+    assert_eq!(
+        expected(&node),
+        serde_json::json!({"$int":9007199254740993_i64})
+    );
+}
+
+#[test]
+fn the_case_notation_preserves_scalar_types() {
+    let node = rcl_conformance::yaml::parse(
+        r#"{a: ["false", false, "42", 42, null, "null"], b: {$map: {name: x}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        expected(&node),
+        serde_json::json!({"a":["false",false,"42",42,null,"null"],"b":{"name":"x"}})
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unexpected_exit_or_signal_is_a_case_mismatch() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+    for (raw, reason) in [(1 << 8, "status 1"), (15, "signal")] {
+        let output = Output {
+            status: ExitStatus::from_raw(raw),
+            stderr: b"scenario failed\n".to_vec(),
+            stdout: vec![],
+        };
+        for result in [
+            ToolResult::Status(0),
+            ToolResult::Arguments(Node::Map(vec![])),
+        ] {
+            let mismatch = compare(&result, &output).expect("a failed case");
+            assert!(
+                mismatch.contains(reason) && mismatch.contains("scenario failed"),
+                "{mismatch}"
+            );
+        }
+    }
+}

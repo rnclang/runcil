@@ -45,8 +45,8 @@
     "licenses/rust/licenses/NCSA.txt": "39cb0234065c92b9e6cee3830cbb52b1aa289aa8fe9ba2e66730fec5cf05c630",
     "licenses/rust/licenses/OFL-1.1.txt": "8eea8287e5876b539670cadb82e99f9a7afddec6f6730811be1daf25d2e9bcfd",
     "licenses/rust/licenses/Unicode-3.0.txt": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
-    "rt.a": "f2910ca58d413ecc8b4c4a2ddcb8cc957e3dac397171a327ba21421bd27be1b8",
-    "rt.bc": "b798874ae9c5f87736cf020265a96a57ee086a70017fc87df55b60bc5c58cae3"
+    "rt.a": "db6fbc9ed1d9d675d274cdc9c4feccd02cbdc721596f2316fc49e5ee1103ff2d",
+    "rt.bc": "1e294fa51896b85c3ded56e4bfb854a4f6a229404815d7865595d1e78b4bcf7d"
   },
   "link": {
     "flavor": "darwin",

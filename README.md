@@ -35,6 +35,29 @@ verified local packs and a host kit. The [offline check](tests/check-archive.sh)
 uses that layout with only `echo` on the scenario's path. It checks both
 link modes, a second run from the cache and a program for another CPU.
 
+## Check language conformance
+
+Build a host kit and a runtime pack as described in [Packs and kits](AGENTS.md#packs-and-kits).
+With a runtime checkout next to this repository, run the following from the
+root of this repository.
+
+```sh
+export RUNCIL_TOOLCHAIN="$PWD/target/kits:$PWD/../runtime/target/packs"
+cargo test -p rcl-conformance -- --nocapture
+```
+
+The harness reads the files pinned by `spec.lock`. It checks parsing,
+canonical formatting and diagnostics. The tool stage builds `runcil` and
+calls `runcil run --link objects` on each scenario with `output: args` to
+compare supplied arguments or the exit status. It needs a pack and kit
+for the host. To work on the parser without those tools, add
+`--skip tool_cases_of_the_specification` after the `--` separator.
+
+[Known failures](conformance/expected-failures.txt) identify individual
+cases by file and name. New failures, unexpected passes and removed cases
+fail the suite. Remove a line when its case passes. No case of
+`slice1.yaml` can be listed.
+
 ## Project
 
 `runcil` is written in Rust. It replaces

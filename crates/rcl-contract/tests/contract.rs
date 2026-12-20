@@ -50,6 +50,24 @@ fn the_profiles_of_the_specification_load() {
 }
 
 #[test]
+fn an_embedded_contract_preserves_single_on_a_list_argument() {
+    let source = "contract: 1\nname: test\ncommands:\n  install:\n    arguments:\n      names:\n        type: list[string]\n        single: true\n";
+    let node = rcl_contract::yaml::parse(source).unwrap();
+    let contract = Contract::from_node(&node).unwrap();
+    assert!(
+        contract
+            .operation("install")
+            .unwrap()
+            .arg("names")
+            .unwrap()
+            .single
+    );
+    assert_eq!(contract, Contract::parse(source).unwrap());
+    assert!(Contract::parse(&source.replace("list[string]", "string")).is_err());
+    assert!(Contract::parse(&source.replace("true", "yes")).is_err());
+}
+
+#[test]
 fn broken_files_are_refused() {
     let rows = [
         ("contract: 2\nname: x\n", "format 1"),

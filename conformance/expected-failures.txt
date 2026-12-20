@@ -1,0 +1,419 @@
+# One known failure per line. Separate the stage/file.yaml and the exact case name with a tab.
+# Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
+check/accepted.yaml	a value named like a function
+check/accepted.yaml	all type arguments
+check/accepted.yaml	and narrows its right side
+check/accepted.yaml	construction with a default
+check/accepted.yaml	default reads another parameter
+check/accepted.yaml	empty list with an expected type
+check/accepted.yaml	integer literals become floats
+check/accepted.yaml	navigation in any
+check/accepted.yaml	null gives a nullable element
+check/accepted.yaml	optional output field
+check/accepted.yaml	output that can be missing
+check/accepted.yaml	present and not null
+check/accepted.yaml	short circuit in a constant
+check/errors.yaml	a block in the place of a list
+check/errors.yaml	a block list in the place of a string
+check/errors.yaml	a branch of a conditional is no literal
+check/errors.yaml	a comparison with a value does not narrow
+check/errors.yaml	a constant argument in a pipeline
+check/errors.yaml	a constant conversion that fails
+check/errors.yaml	a constant index outside a list
+check/errors.yaml	a constant part of an expression
+check/errors.yaml	a constant pointer that is none
+check/errors.yaml	a cycle of types in the middle
+check/errors.yaml	a cycle of values
+check/errors.yaml	a default of a field with another type
+check/errors.yaml	a field of a record that can be null
+check/errors.yaml	a list in a string
+check/errors.yaml	a list with two types
+check/errors.yaml	a list without an element type
+check/errors.yaml	a literal inside another expression stays an int
+check/errors.yaml	a name in the default of a field
+check/errors.yaml	a name of an iteration outside of it
+check/errors.yaml	a negative literal outside the range
+check/errors.yaml	a number as the key of a map
+check/errors.yaml	a number in a record is no element
+check/errors.yaml	a parameter that an embedded type declares
+check/errors.yaml	a parameter that does not exist
+check/errors.yaml	a pattern in a constant call
+check/errors.yaml	a pattern of another type
+check/errors.yaml	a pattern that is not evaluated
+check/errors.yaml	a required field that the source does not give
+check/errors.yaml	a secret as data
+check/errors.yaml	a session as data
+check/errors.yaml	a test of a call does not narrow
+check/errors.yaml	a text in the place of a number in a map
+check/errors.yaml	a type argument of an unknown type
+check/errors.yaml	a type with arguments that takes none
+check/errors.yaml	a value before it is bound
+check/errors.yaml	a value that can be missing in a string
+check/errors.yaml	an empty list in a function
+check/errors.yaml	an empty list without a type in a record
+check/errors.yaml	an index of a list that is a string
+check/errors.yaml	an index of any that is a float
+check/errors.yaml	an integer literal outside the range
+check/errors.yaml	an iteration variable that hides a parameter
+check/errors.yaml	an octal literal stays an int
+check/errors.yaml	an overflow in a constant
+check/errors.yaml	an unknown field in brackets
+check/errors.yaml	an unknown field of a block comes first
+check/errors.yaml	an unknown field of a record that can be null
+check/errors.yaml	an unknown name in a list
+check/errors.yaml	an unknown name in the default of a field
+check/errors.yaml	an unknown type
+check/errors.yaml	and with a value of the type any
+check/errors.yaml	argument bound twice
+check/errors.yaml	argument error comes first
+check/errors.yaml	bind of a list
+check/errors.yaml	bind to a number
+check/errors.yaml	branches without common type
+check/errors.yaml	collect over a number
+check/errors.yaml	collect over a value of the type any
+check/errors.yaml	collect with a key that is no string
+check/errors.yaml	collect with an item of another type
+check/errors.yaml	collect with an item that can be missing
+check/errors.yaml	constant argument above the maximum
+check/errors.yaml	constant argument below the minimum
+check/errors.yaml	constant argument that is no version
+check/errors.yaml	constant division by zero
+check/errors.yaml	constant error in a branch
+check/errors.yaml	constant pattern that is not valid
+check/errors.yaml	convert from a list to a string
+check/errors.yaml	cycle of record types
+check/errors.yaml	embed of a map
+check/errors.yaml	embedded field collides
+check/errors.yaml	embedded parameters with an optional field
+check/errors.yaml	empty list as an argument
+check/errors.yaml	emptyMap without a type
+check/errors.yaml	equality of a value that can be missing
+check/errors.yaml	equality of an int and a float
+check/errors.yaml	equality of an int and a string
+check/errors.yaml	explicit type argument missing
+check/errors.yaml	explicit type argument missing in a pipeline
+check/errors.yaml	field read on a map
+check/errors.yaml	forward of a field with another type
+check/errors.yaml	forward of a missing field to a required one
+check/errors.yaml	forward of a record that can be null
+check/errors.yaml	forward only a field that the target does not have
+check/errors.yaml	index of a wrong type
+check/errors.yaml	index on a number
+check/errors.yaml	inferred type breaks the constraint
+check/errors.yaml	innermost part of a default
+check/errors.yaml	int and float operands
+check/errors.yaml	is missing does not narrow if it is true
+check/errors.yaml	is null does not make present
+check/errors.yaml	key given twice
+check/errors.yaml	list in brackets that does not fit the value before "in"
+check/errors.yaml	match cases without common type
+check/errors.yaml	match over a float
+check/errors.yaml	match over a value that can be null
+check/errors.yaml	membership in a list in brackets
+check/errors.yaml	membership in a list of another type
+check/errors.yaml	membership in a string
+check/errors.yaml	minus of a string
+check/errors.yaml	missing argument
+check/errors.yaml	mixed numbers in a function
+check/errors.yaml	narrowing does not reach a computed key
+check/errors.yaml	narrowing does not reach another key
+check/errors.yaml	narrowing does not survive the place
+check/errors.yaml	nested literal does not adapt
+check/errors.yaml	no signature fits
+check/errors.yaml	not in front of a number
+check/errors.yaml	null as a default
+check/errors.yaml	null as an argument
+check/errors.yaml	null as an operand
+check/errors.yaml	null in a block list
+check/errors.yaml	null with a value that cannot be null
+check/errors.yaml	octal literal is no float
+check/errors.yaml	operand types before presence
+check/errors.yaml	or does not narrow the result
+check/errors.yaml	or narrows its right side if the left is false
+check/errors.yaml	order of null
+check/errors.yaml	order of truth values
+check/errors.yaml	output that can be missing, unhandled
+check/errors.yaml	params as a whole in a default
+check/errors.yaml	pipeline stage does not fit
+check/errors.yaml	possibly missing value for a function argument with a default
+check/errors.yaml	record type that contains itself
+check/errors.yaml	records with different fields
+check/errors.yaml	required field not given
+check/errors.yaml	required field not given, no type name
+check/errors.yaml	result without an operation
+check/errors.yaml	sortBy an unknown field
+check/errors.yaml	sortBy of a list of numbers
+check/errors.yaml	too many arguments
+check/errors.yaml	too many type arguments
+check/errors.yaml	two errors in one call
+check/errors.yaml	two iteration variables with one name
+check/errors.yaml	type argument for a function without one
+check/errors.yaml	type before presence
+check/errors.yaml	type parameter twice
+check/errors.yaml	type parameter with a built-in name
+check/errors.yaml	type parameter with the name of a generated type
+check/errors.yaml	type test that cannot be true
+check/errors.yaml	type with a built-in name
+check/errors.yaml	unknown and missing field at one position
+check/errors.yaml	unknown argument name
+check/errors.yaml	unknown field in a construction
+check/errors.yaml	unknown function
+check/errors.yaml	value of a typed map
+check/keys.yaml	insertion in a key of a record
+check/keys.yaml	key in quotes and dotted key with the same name in a record
+check/keys.yaml	key in quotes names a field
+check/keys.yaml	key that can be missing
+check/keys.yaml	keys of a typed construction of a map
+check/keys.yaml	member access as a key in parentheses
+check/keys.yaml	name and the same name in quotes in a record
+check/keys.yaml	parentheses in a key of a block of the type any
+check/keys.yaml	parentheses in a key of a record
+check/keys.yaml	secret as a key of a map
+check/options.yaml	name that ends with an underscore
+check/options.yaml	name that holds two underscores
+check/options.yaml	name that starts with an underscore
+check/options.yaml	parameter with an option that a later part defines
+check/options.yaml	parameter with the option forks
+check/options.yaml	parameter with the option help
+check/options.yaml	parameter with the option limit
+check/options.yaml	parameter with the option max-failures
+check/options.yaml	parameter with the option of the argument file
+check/options.yaml	parameter with the option of the handlers
+check/options.yaml	parameter with the option of the record of runs
+check/options.yaml	parameter with the option verbose
+check/options.yaml	third parameter with the option of the first
+check/options.yaml	two parameters with one option
+check/short-forms.yaml	argument in defaults without for
+check/short-forms.yaml	argument that is not marked
+check/short-forms.yaml	default that reads a parameter
+check/short-forms.yaml	defaults for an operation
+check/short-forms.yaml	dotted key into a map with a name that is not declared
+check/short-forms.yaml	entry of the wrong type
+check/short-forms.yaml	entry that another operation of the list does not have
+check/short-forms.yaml	entry that the operation does not have
+check/short-forms.yaml	entry that two blocks give
+check/short-forms.yaml	field of the output after an operation with a guard
+check/short-forms.yaml	field of the output read through the result
+check/short-forms.yaml	field that the output does not have
+check/short-forms.yaml	key that two dotted keys repeat
+check/short-forms.yaml	name after for that is no operation
+check/short-forms.yaml	no conversion outside a contract
+check/short-forms.yaml	one name for package
+check/short-forms.yaml	one name where a list is expected
+check/short-forms.yaml	parameter of the element type
+check/short-forms.yaml	result field wins over a field of the output
+check/short-forms.yaml	value that can be null
+check/templates.yaml	args in a template
+check/templates.yaml	argument of a template given twice
+check/templates.yaml	argument of the wrong type
+check/templates.yaml	byte order mark in a template file
+check/templates.yaml	condition of a section that reads the element
+check/templates.yaml	data that can be missing
+check/templates.yaml	data that does not fit the declared type
+check/templates.yaml	data without a type of its own
+check/templates.yaml	defaults of a template that read each other
+check/templates.yaml	error in a template that a template file uses
+check/templates.yaml	error of syntax in a template file
+check/templates.yaml	expected value of a test that needs the type of the result
+check/templates.yaml	expected value of the wrong type in a test
+check/templates.yaml	fragments that are no list of strings
+check/templates.yaml	input of a test that is no block
+check/templates.yaml	insertion in a literal of one line
+check/templates.yaml	insertion next to other text
+check/templates.yaml	missing argument of a template
+check/templates.yaml	name of a template with three parts
+check/templates.yaml	named first argument of render
+check/templates.yaml	parameter and section of a template with one name
+check/templates.yaml	parameter and value of a template with one name
+check/templates.yaml	parameter of the module in a template
+check/templates.yaml	params in a template
+check/templates.yaml	presence in the text of a section
+check/templates.yaml	render in the default of a field
+check/templates.yaml	render with type arguments
+check/templates.yaml	render without arguments
+check/templates.yaml	resource declared twice
+check/templates.yaml	resource that does not exist
+check/templates.yaml	result in a template
+check/templates.yaml	same parameter names in a template and in the module
+check/templates.yaml	section of the template in the default of a parameter
+check/templates.yaml	separator that is no string
+check/templates.yaml	template and value of the same name
+check/templates.yaml	template declared twice
+check/templates.yaml	template file that does not exist
+check/templates.yaml	template file that returns no string
+check/templates.yaml	templates in files that use each other
+check/templates.yaml	templates that use each other
+check/templates.yaml	test of a template
+check/templates.yaml	test without input
+check/templates.yaml	test without input of a required parameter
+check/templates.yaml	text of a template that is no string
+check/templates.yaml	text template that returns a string
+check/templates.yaml	text template that returns no string
+check/templates.yaml	too many arguments for a template
+check/templates.yaml	two tests with one name
+check/templates.yaml	unknown argument of a template
+check/templates.yaml	unknown input in a test
+check/templates.yaml	unknown module of a template
+check/templates.yaml	unknown name in a template file
+check/templates.yaml	unknown resource
+check/templates.yaml	unknown template
+check/templates.yaml	unknown template in a test
+check/templates.yaml	unknown template of a module
+check/templates.yaml	value and section of a template with one name
+check/templates.yaml	value in the place of a template
+check/templates.yaml	value of the template in the default of a parameter
+check/templates.yaml	value piped into render
+check/templates.yaml	values and sections that use each other
+syntax/accepted.yaml	fields named like declarations
+syntax/accepted.yaml	generic call and index
+syntax/accepted.yaml	handler and hooks hold values
+syntax/accepted.yaml	match as the name of a field and of a function
+syntax/accepted.yaml	match step with several patterns
+syntax/accepted.yaml	membership inside repetition
+syntax/accepted.yaml	patterns of several types
+syntax/accepted.yaml	presence tests and type tests
+syntax/accepted.yaml	reserved words as field names
+syntax/accepted.yaml	sensitive as an ordinary argument
+syntax/accepted.yaml	sensitive results
+syntax/accepted.yaml	session without settings
+syntax/accepted.yaml	structural words as arguments
+syntax/canonical.yaml	match
+syntax/canonical.yaml	match as a value
+syntax/errors.yaml	case after else
+syntax/errors.yaml	case after else in a value
+syntax/errors.yaml	case without steps
+syntax/errors.yaml	chained comparison
+syntax/errors.yaml	collect without an item
+syntax/errors.yaml	comma without a pattern
+syntax/errors.yaml	description of a group
+syntax/errors.yaml	else as the first case of a match
+syntax/errors.yaml	expression in a block literal
+syntax/errors.yaml	fragment inside a line
+syntax/errors.yaml	group without steps
+syntax/errors.yaml	interpolation that is not closed
+syntax/errors.yaml	is not
+syntax/errors.yaml	key with an interpolation
+syntax/errors.yaml	limit without repetition
+syntax/errors.yaml	match as an operand
+syntax/errors.yaml	match step without a colon
+syntax/errors.yaml	match step without a subject
+syntax/errors.yaml	match that looks like a call
+syntax/errors.yaml	match value with a colon
+syntax/errors.yaml	match value with else only
+syntax/errors.yaml	match value without a subject
+syntax/errors.yaml	name as a pattern
+syntax/errors.yaml	optional field with a default
+syntax/errors.yaml	pattern with an interpolation
+syntax/errors.yaml	pipeline into something that is not a function
+syntax/errors.yaml	pipeline stage after a block literal
+syntax/errors.yaml	positional argument after a named one
+syntax/errors.yaml	primary session
+syntax/errors.yaml	sensitive given twice
+syntax/errors.yaml	sensitive on a group
+syntax/errors.yaml	sensitive with a block
+syntax/errors.yaml	sensitive with a text block
+syntax/errors.yaml	session without a type
+syntax/errors.yaml	shallow text of a block literal
+syntax/errors.yaml	string with a minus sign as a pattern
+syntax/errors.yaml	template with two bodies
+syntax/errors.yaml	template without a body
+syntax/errors.yaml	two primary parameters
+syntax/errors.yaml	two primary parameters in a block
+syntax/errors.yaml	type named match
+syntax/errors.yaml	unknown property of a group
+syntax/format.yaml	arguments of a call on several lines
+syntax/format.yaml	binary operators
+syntax/format.yaml	block literal in a list
+syntax/format.yaml	calls, indexes and fields
+syntax/format.yaml	canonical text stays as it is
+syntax/format.yaml	case with a comment keeps its block
+syntax/format.yaml	case with one invocation goes on its line
+syntax/format.yaml	chain of blocks with one entry
+syntax/format.yaml	comment after a marker
+syntax/format.yaml	comments
+syntax/format.yaml	comments in brackets
+syntax/format.yaml	compact mapping in a list
+syntax/format.yaml	declarations of different kinds
+syntax/format.yaml	default alias is left out
+syntax/format.yaml	defaults and the forms of S7 and S9 stay as written
+syntax/format.yaml	dotted key into a map stays as it is written
+syntax/format.yaml	dotted keys with the same first part become one block
+syntax/format.yaml	empty line between elements stays
+syntax/format.yaml	entries of defaults with a block
+syntax/format.yaml	entries of defaults with a dotted key
+syntax/format.yaml	kept line breaks
+syntax/format.yaml	list on several lines
+syntax/format.yaml	list with a comment and no line break after the bracket
+syntax/format.yaml	nested block of a map with one name becomes a dotted key
+syntax/format.yaml	nested block with one entry becomes a dotted key
+syntax/format.yaml	nested block with one key in parentheses goes on the line of its key
+syntax/format.yaml	nested block with one key in quotes in values goes on the line of its key
+syntax/format.yaml	no final line break
+syntax/format.yaml	optional field
+syntax/format.yaml	output with a type keeps the block
+syntax/format.yaml	pipeline in a compact mapping
+syntax/format.yaml	pipeline of a primary argument
+syntax/format.yaml	pipeline on one line
+syntax/format.yaml	pipeline on several lines
+syntax/format.yaml	prefix target is removed
+syntax/format.yaml	record element in a list
+syntax/format.yaml	spaces
+syntax/format.yaml	steps that are blocks
+syntax/format.yaml	text of a block literal
+syntax/format.yaml	types
+syntax/format.yaml	windows line endings
+syntax/format.yaml	words of import and defaults
+syntax/short-forms.yaml	alias for a path that gives no name
+syntax/short-forms.yaml	block of a key of values keeps its block
+syntax/short-forms.yaml	block of a map with one name as its key becomes a dotted key
+syntax/short-forms.yaml	block with one entry goes on the line of the head
+syntax/short-forms.yaml	block with one entry on the line of its key becomes a dotted key
+syntax/short-forms.yaml	blocks with one entry become one dotted key
+syntax/short-forms.yaml	caption at the end of a case
+syntax/short-forms.yaml	caption in a case
+syntax/short-forms.yaml	case with an invocation that has a block keeps its block
+syntax/short-forms.yaml	case with one invocation goes on its line
+syntax/short-forms.yaml	case with two steps keeps its block
+syntax/short-forms.yaml	cases on one line
+syntax/short-forms.yaml	default alias is left out
+syntax/short-forms.yaml	dotted key in a block of a key of values
+syntax/short-forms.yaml	dotted key in a block of a map is printed as it is written
+syntax/short-forms.yaml	dotted key in a block of fields
+syntax/short-forms.yaml	dotted key in a block of fields on a line
+syntax/short-forms.yaml	dotted key into a map is printed as it is written
+syntax/short-forms.yaml	dotted key on the line of the head
+syntax/short-forms.yaml	dotted keys in the block of an invocation
+syntax/short-forms.yaml	dotted keys separated by another entry
+syntax/short-forms.yaml	dotted keys with the same first part are printed as one block
+syntax/short-forms.yaml	else on one line
+syntax/short-forms.yaml	import without an alias
+syntax/short-forms.yaml	key and dotted key with the same first part
+syntax/short-forms.yaml	key in quotes and dotted key with the same text
+syntax/short-forms.yaml	line indented after a case on one line
+syntax/short-forms.yaml	path whose last part is a reserved word
+syntax/short-forms.yaml	path whose last part is a word of the language
+syntax/short-forms.yaml	path whose last part is no identifier
+syntax/short-forms.yaml	path with an insertion
+syntax/short-forms.yaml	values on the line of a case
+tool/options.yaml	empty list from the argument file
+tool/options.yaml	list as repeated options
+tool/options.yaml	list as the primary parameter
+tool/options.yaml	list as the primary parameter both ways
+tool/options.yaml	list from the command line replaces the list of the file
+tool/options.yaml	list of integers
+tool/options.yaml	map as repeated options
+tool/options.yaml	map entry split at the first equals sign
+tool/options.yaml	map entry without an equals sign
+tool/options.yaml	map key given twice
+tool/options.yaml	map key given twice with the same value
+tool/options.yaml	map keys that differ in case
+tool/options.yaml	map of integers
+tool/options.yaml	option after the end of the options
+tool/options.yaml	options around the positional argument
+tool/options.yaml	positional argument with a hyphen after the end of the options
+tool/options.yaml	positional argument with a hyphen before the end of the options
+tool/options.yaml	primary parameter as the positional argument
+tool/options.yaml	primary parameter both ways
+tool/options.yaml	primary parameter by its option
+tool/options.yaml	single hyphen as the positional argument
+tool/options.yaml	two positional arguments for a primary parameter that is not a list

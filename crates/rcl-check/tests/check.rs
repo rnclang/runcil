@@ -1,8 +1,6 @@
 //! Tests of the checker: the check cases of slice 1, the sources of the run
 //! cases, and the plans that the checker writes.
 
-use rcl_conformance::yaml::Node as CaseNode;
-use rcl_contract::yaml::Node;
 use rcl_contract::{Contract, Profile};
 use rcl_plan::{ExprKind, Plan, Step, Type, VarKind};
 
@@ -17,20 +15,6 @@ fn check(source: &str, profile: &Profile) -> Result<Plan, Vec<rcl_diag::Diagnost
 
 fn check_all(source: &str) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
     check(source, &Profile::all(&contracts()))
-}
-
-/// The node of a case file as a node of `rcl-contract`.
-fn convert(node: &CaseNode) -> Node {
-    match node {
-        CaseNode::Scalar(s) => Node::Scalar(s.clone()),
-        CaseNode::Seq(items) => Node::Seq(items.iter().map(convert).collect()),
-        CaseNode::Map(entries) => Node::Map(
-            entries
-                .iter()
-                .map(|(k, v)| (k.clone(), convert(v)))
-                .collect(),
-        ),
-    }
 }
 
 /// A plan reads back from its JSON form to the same plan and the same text.
@@ -49,13 +33,8 @@ fn check_cases_of_slice_1() {
     let all = Profile::all(&contracts());
     let mut failed = Vec::new();
     for case in &cases {
-        let profile = match &case.profile {
-            Some(node) => {
-                Profile::from_node(&convert(node)).unwrap_or_else(|e| panic!("{}: {e}", case.name))
-            }
-            None => all.clone(),
-        };
-        let got = check(&case.source, &profile);
+        let profile = case.profile.as_ref().unwrap_or(&all);
+        let got = check(&case.source, profile);
         match (&case.error, got) {
             (None, Ok(plan)) => round_trip(&case.name, &plan),
             (None, Err(diags)) => failed.push(format!("{}: rejected: {diags:?}", case.name)),
