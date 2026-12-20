@@ -3,9 +3,8 @@
 //!
 //! Comments are never lost or moved. A comment line keeps its place, with
 //! the indentation of its block. A comment at the end of a line stays at the
-//! end of that line. A line whose expression spans lines and holds a comment
-//! is printed as it stands, without the spaces at the ends of its lines, and
-//! its block is not printed on one line.
+//! end of that line. Lists and calls print their own comments. A line
+//! with a comment elsewhere inside an expression retains its source text.
 
 mod decl;
 
@@ -34,6 +33,7 @@ pub fn format(name: &str, bytes: &[u8]) -> Result<String, Vec<Diagnostic>> {
         source: &parsed.source,
         comments: &parsed.comments,
         next: 0,
+        embedded: std::collections::BTreeSet::new(),
         prev_end: None,
         out: String::new(),
     };
@@ -47,6 +47,8 @@ struct Printer<'a> {
     comments: &'a [Comment],
     /// The first comment that is not printed yet.
     next: usize,
+    /// Offsets of comments printed as part of lists and calls.
+    embedded: std::collections::BTreeSet<u32>,
     /// The end of the source that was printed last.
     prev_end: Option<u32>,
     out: String,
@@ -115,24 +117,23 @@ impl Printer<'_> {
     fn unit_with(&mut self, indent: usize, start: u32, end: u32, line: &str, suffix: &str) {
         self.comments_before(start, indent);
         self.blank_before(start);
-        if self
-            .comments
-            .get(self.next)
-            .is_some_and(|c| c.span.start < end)
+        let after = self.next + self.comments[self.next..].partition_point(|c| c.span.start < end);
+        if self.comments[self.next..after]
+            .iter()
+            .any(|c| !self.embedded.contains(&c.span.start))
         {
             let text = self.src(Span::new(start, end)).replace("\r\n", "\n");
             let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
             self.put(indent, &lines.join("\n"));
-            while self
-                .comments
-                .get(self.next)
-                .is_some_and(|c| c.span.start < end)
-            {
-                self.next += 1;
-            }
         } else {
-            self.put(indent, line);
+            for (i, part) in line.split('\n').enumerate() {
+                if i > 0 {
+                    self.out.push('\n');
+                }
+                self.put(indent, part);
+            }
         }
+        self.next = after;
         self.out.push_str(suffix);
         self.prev_end = Some(end);
         if let Some(c) = self.comments.get(self.next)
@@ -197,7 +198,7 @@ impl Printer<'_> {
 
     /// Whether `line`, at `indent`, fits in [`MAX_WIDTH`].
     fn fits(indent: usize, line: &str) -> bool {
-        indent + line.chars().count() <= MAX_WIDTH
+        !line.contains('\n') && indent + line.chars().count() <= MAX_WIDTH
     }
 
     // ---- Statements -----------------------------------------------------
@@ -256,11 +257,11 @@ impl Printer<'_> {
         self.block_end(head_col, indent + INDENT);
     }
 
-    fn binding(&self, binding: &Binding) -> String {
+    fn binding(&mut self, binding: &Binding) -> String {
         format!("{}: {}", binding.name.name, self.expr(&binding.value))
     }
 
-    fn output(&self, output: &Output) -> String {
+    fn output(&mut self, output: &Output) -> String {
         match &output.ty {
             Some(ty) => format!("output: {ty} = {}", self.expr(&output.value)),
             None => format!("output: {}", self.expr(&output.value)),
@@ -360,7 +361,7 @@ impl Printer<'_> {
     }
 
     /// A property on the line of a head, if it can stand there.
-    fn line_part(&self, prop: &Property) -> Option<String> {
+    fn line_part(&mut self, prop: &Property) -> Option<String> {
         match prop {
             Property::When { value, .. } => Some(format!("when: {}", self.expr(value))),
             Property::Description { value, .. } => {
@@ -427,7 +428,7 @@ impl Printer<'_> {
 
     /// A field. The formatter never changes a key: it prints it as the
     /// source has it.
-    fn field(&self, field: &Field) -> String {
+    fn field(&mut self, field: &Field) -> String {
         let key = match &field.key {
             Key::Name(id) => id.name.clone(),
             Key::Str(s) => self.src(s.span).to_owned(),
@@ -438,7 +439,75 @@ impl Printer<'_> {
 
     // ---- Expressions ----------------------------------------------------
 
-    fn expr(&self, expr: &Expr) -> String {
+    /// A list and a call put one element on each line when the opening
+    /// bracket is followed by a line break or the contents have comments.
+    fn bracketed(
+        &mut self,
+        span: Span,
+        open: char,
+        close: char,
+        parts: Vec<(Span, String)>,
+    ) -> String {
+        let start = span.start + 1;
+        let end = span.end - 1;
+        let first = parts.first().map_or(end, |p| p.0.start);
+        let mut next = self.comments.partition_point(|c| c.span.start < start);
+        let has_comments = self.comments.get(next).is_some_and(|c| c.span.start < end);
+        if !has_comments && !self.src(Span::new(start, first)).contains('\n') {
+            let items: Vec<_> = parts.into_iter().map(|(_, text)| text).collect();
+            return format!("{open}{}{close}", items.join(", "));
+        }
+        let mut out = open.to_string();
+        let mut prev = start;
+        // The extra empty element visits comments before the closing bracket.
+        for (item, text) in parts
+            .into_iter()
+            .chain([(Span::new(end, end), String::new())])
+        {
+            while let Some(c) = self.comments.get(next) {
+                if c.span.start >= item.start {
+                    break;
+                }
+                next += 1;
+                if c.span.start < prev {
+                    // A nested expression is responsible for this comment.
+                    continue;
+                }
+                if c.own_line {
+                    if prev != start
+                        && self
+                            .src(Span::new(prev, c.span.start))
+                            .matches('\n')
+                            .count()
+                            >= 2
+                    {
+                        out.push('\n');
+                    }
+                    out.push_str("\n    ");
+                } else {
+                    out.push_str("    ");
+                }
+                out.push_str(self.src(c.span).trim_end());
+                self.embedded.insert(c.span.start);
+                prev = c.span.end;
+            }
+            out.push('\n');
+            if item.start == end {
+                break;
+            }
+            if prev != start && self.src(Span::new(prev, item.start)).matches('\n').count() >= 2 {
+                out.push('\n');
+            }
+            out.push_str("    ");
+            out.push_str(&text.replace('\n', "\n    "));
+            out.push(',');
+            prev = item.end;
+        }
+        out.push(close);
+        out
+    }
+
+    fn expr(&mut self, expr: &Expr) -> String {
         match expr {
             Expr::Int(span)
             | Expr::Float(span)
@@ -447,10 +516,32 @@ impl Printer<'_> {
             | Expr::Bool(_, span) => self.src(*span).to_owned(),
             Expr::Str(s) => self.src(s.span).to_owned(),
             Expr::Name(id) => id.name.clone(),
+            Expr::Index { base, index, .. } => format!("{}[{}]", self.expr(base), self.expr(index)),
+            Expr::Call(call) => {
+                let mut head = call.name();
+                if !call.types.is_empty() {
+                    let types: Vec<_> = call.types.iter().map(ToString::to_string).collect();
+                    head.push_str(&format!("[{}]", types.join(", ")));
+                }
+                let args = call
+                    .args
+                    .iter()
+                    .map(|arg| {
+                        let span = arg.value.span();
+                        let value = self.expr(&arg.value);
+                        match &arg.name {
+                            Some(name) => (name.span.to(span), format!("{}: {value}", name.name)),
+                            None => (span, value),
+                        }
+                    })
+                    .collect();
+                head.push_str(&self.bracketed(call.parens, '(', ')', args));
+                head
+            }
             Expr::Field { base, name } => format!("{}.{}", self.expr(base), name.name),
-            Expr::List { items, .. } => {
-                let items: Vec<String> = items.iter().map(|e| self.expr(e)).collect();
-                format!("[{}]", items.join(", "))
+            Expr::List { items, span } => {
+                let items = items.iter().map(|e| (e.span(), self.expr(e))).collect();
+                self.bracketed(*span, '[', ']', items)
             }
             Expr::Paren { inner, .. } => format!("({})", self.expr(inner)),
             Expr::Not { operand, .. } => format!("not {}", self.expr(operand)),

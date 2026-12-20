@@ -302,7 +302,6 @@ syntax/errors.yaml	optional field with a default
 syntax/errors.yaml	pattern with an interpolation
 syntax/errors.yaml	pipeline into something that is not a function
 syntax/errors.yaml	pipeline stage after a block literal
-syntax/errors.yaml	positional argument after a named one
 syntax/errors.yaml	sensitive given twice
 syntax/errors.yaml	sensitive on a group
 syntax/errors.yaml	sensitive with a block
@@ -320,37 +319,30 @@ syntax/execution.yaml	limits on the line of the head
 syntax/execution.yaml	on as the name of an argument
 syntax/execution.yaml	output and outputs
 syntax/execution.yaml	repetition and notification on the line of the head
-syntax/format.yaml	arguments of a call on several lines
 syntax/format.yaml	binary operators
 syntax/format.yaml	block literal in a list
-syntax/format.yaml	calls, indexes and fields
 syntax/format.yaml	canonical text stays as it is
 syntax/format.yaml	case with a comment keeps its block
 syntax/format.yaml	case with one invocation goes on its line
 syntax/format.yaml	chain of blocks with one entry
 syntax/format.yaml	comment after a marker
 syntax/format.yaml	comments
-syntax/format.yaml	comments in brackets
 syntax/format.yaml	compact mapping in a list
 syntax/format.yaml	declarations of different kinds
 syntax/format.yaml	defaults and the forms of S7 and S9 stay as written
 syntax/format.yaml	dotted key into a map stays as it is written
 syntax/format.yaml	dotted keys with the same first part become one block
-syntax/format.yaml	empty line between elements stays
 syntax/format.yaml	entries of defaults with a block
 syntax/format.yaml	entries of defaults with a dotted key
 syntax/format.yaml	groups are blocks
 syntax/format.yaml	handler after a parameter
 syntax/format.yaml	kept line breaks
-syntax/format.yaml	list on several lines
-syntax/format.yaml	list with a comment and no line break after the bracket
 syntax/format.yaml	nested block of a map with one name becomes a dotted key
 syntax/format.yaml	nested block with one entry becomes a dotted key
 syntax/format.yaml	nested block with one key in parentheses goes on the line of its key
 syntax/format.yaml	nested block with one key in quotes in values goes on the line of its key
 syntax/format.yaml	no final line break
 syntax/format.yaml	optional field
-syntax/format.yaml	output with a type keeps the block
 syntax/format.yaml	pipeline in a compact mapping
 syntax/format.yaml	pipeline of a primary argument
 syntax/format.yaml	pipeline on one line
@@ -360,7 +352,6 @@ syntax/format.yaml	record element in a list
 syntax/format.yaml	spaces
 syntax/format.yaml	steps that are blocks
 syntax/format.yaml	text of a block literal
-syntax/format.yaml	types
 syntax/format.yaml	windows line endings
 syntax/format.yaml	words of import and defaults
 syntax/short-forms.yaml	block of a key of values keeps its block

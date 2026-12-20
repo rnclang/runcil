@@ -5,6 +5,7 @@
 //! gives all its syntax errors at once. It reports nothing at a token of the
 //! kind [`Kind::Error`]: the lexer has reported that place.
 
+mod call;
 mod decl;
 
 use rcl_diag::{Code, Diagnostic, Position, Source, Span};
@@ -559,6 +560,21 @@ impl<'a> Parser<'a> {
             name.name.push_str(self.text(part.span));
             name.span = name.span.to(part.span);
         }
+        let args = self.type_args()?;
+        let nullable = self.peek().kind == Kind::Question;
+        if nullable {
+            self.bump();
+        }
+        Ok(TypeRef {
+            span: Span::new(token.span.start, self.last_end),
+            name: name.name,
+            name_span: name.span,
+            args,
+            nullable,
+        })
+    }
+
+    fn type_args(&mut self) -> R<Vec<TypeRef>> {
         let mut args = Vec::new();
         if self.peek().kind == Kind::LBracket {
             self.bump();
@@ -574,17 +590,7 @@ impl<'a> Parser<'a> {
             }
             self.expect(Kind::RBracket, "\"]\" after the type arguments")?;
         }
-        let nullable = self.peek().kind == Kind::Question;
-        if nullable {
-            self.bump();
-        }
-        Ok(TypeRef {
-            span: Span::new(token.span.start, self.last_end),
-            name: name.name,
-            name_span: name.span,
-            args,
-            nullable,
-        })
+        Ok(args)
     }
 
     /// Whether `token` can be a type: `TID`.
@@ -1072,14 +1078,21 @@ impl<'a> Parser<'a> {
         Ok(self.binary(op, op_span, left, right))
     }
 
-    /// `Sum = Postfix ("+" Postfix)*`.
+    /// `Sum = Product ("+" Product)*`.
     fn sum(&mut self) -> R<Expr> {
-        self.chain(Self::postfix, |p| {
+        self.chain(Self::product, |p| {
             (p.peek().kind == Kind::Plus).then_some(BinOp::Add)
         })
     }
 
-    /// `Postfix = Atom ("." ID)*`. Each field is one level of nesting.
+    /// `Product = Postfix ("*" Postfix)*`.
+    fn product(&mut self) -> R<Expr> {
+        self.chain(Self::postfix, |p| {
+            (p.peek().kind == Kind::Star).then_some(BinOp::Mul)
+        })
+    }
+
+    /// Each field or index after an atom is one level of nesting.
     fn postfix(&mut self) -> R<Expr> {
         let mut expr = self.atom()?;
         let depth = self.depth;
@@ -1088,10 +1101,22 @@ impl<'a> Parser<'a> {
         result.map(|()| expr)
     }
 
-    /// Reads the fields `.name` after `expr`.
+    /// Read fields and indexes from left to right.
     fn fields(&mut self, expr: &mut Expr) -> R<()> {
-        while self.peek().kind == Kind::Dot {
+        while matches!(self.peek().kind, Kind::Dot | Kind::LBracket) {
             self.enter()?;
+            if self.peek().kind == Kind::LBracket {
+                let open = self.bump().span;
+                let index = self.expr()?;
+                let close = self.expect(Kind::RBracket, "\"]\" after the index")?.span;
+                let base = std::mem::replace(expr, Expr::Null(open));
+                *expr = Expr::Index {
+                    base: Box::new(base),
+                    index: Box::new(index),
+                    brackets: open.to(close),
+                };
+                continue;
+            }
             self.bump();
             let name = self.expect_ident("the name of a field")?;
             let base = std::mem::replace(expr, Expr::Null(name.span));
@@ -1103,7 +1128,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// `Atom = Literal | VAR | "(" Expr ")" | "[" ExprList? "]"`.
+    /// `Atom = Literal | Call | VAR | "(" Expr ")" | "[" ExprList? "]"`.
     fn atom(&mut self) -> R<Expr> {
         let token = self.peek();
         match &token.kind {
@@ -1135,7 +1160,7 @@ impl<'a> Parser<'a> {
                 word if VAR_WORDS.contains(&word) => Err(self.unexpected(token, "a value")),
                 _ => {
                     self.bump();
-                    Ok(Expr::Name(self.ident(token)))
+                    self.name_or_call(self.ident(token))
                 }
             },
             Kind::LParen => {
