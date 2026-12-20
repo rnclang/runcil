@@ -1,0 +1,250 @@
+//! Tests of the parser: the syntax cases of slice 1, the tree, short forms,
+//! recovery and limits.
+
+use rcl_diag::Span;
+use rcl_syntax::ast::{ArgValue, Expr, Item, Key, Piece, Property};
+use rcl_syntax::parser::MAX_DEPTH;
+use rcl_syntax::{Parsed, parse};
+
+fn errors(parsed: &Parsed) -> Vec<(String, u32, u32)> {
+    parsed
+        .diagnostics
+        .iter()
+        .map(|d| (d.code.to_string(), d.position.line, d.position.column))
+        .collect()
+}
+
+fn text(parsed: &Parsed, span: Span) -> &str {
+    &parsed.source.text()[span.start as usize..span.end as usize]
+}
+
+#[test]
+fn syntax_cases_of_slice_1() {
+    let path = rcl_spec::dir().join("conformance/syntax/slice1.yaml");
+    let cases = rcl_conformance::syntax_cases(&path).expect("the cases of slice 1");
+    assert!(cases.len() >= 100, "only {} cases", cases.len());
+    let mut failed = Vec::new();
+    for case in &cases {
+        let parsed = parse("main.rcl", case.source.as_bytes());
+        let got = errors(&parsed).into_iter().next();
+        let want = case
+            .error
+            .as_ref()
+            .map(|e| (e.code.clone(), e.line, e.column));
+        if got != want {
+            failed.push(format!("{}: got {got:?}, want {want:?}", case.name));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} cases fail:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+const SCENARIO: &str = r#"param host: string = "localhost"
+values:
+    port: 8080
+"Reading $host"
+# A comment line does not separate a caption from its step.
+fs.read "/etc/hosts" as hosts: when: port != 0, mode: "text"
+http.get url as page:
+    headers:
+        Accept: "text/html"
+        "X-Port": "$port"
+    output: string = result.body
+output: [hosts, page.body + "!"]
+"#;
+
+#[test]
+fn tree_of_a_scenario() {
+    let parsed = parse("main.rcl", SCENARIO.as_bytes());
+    assert_eq!(parsed.diagnostics, []);
+    let file = &parsed.file;
+
+    let [param] = &file.params[..] else {
+        panic!("{:?}", file.params)
+    };
+    assert_eq!(param.name.name, "host");
+    assert_eq!(param.ty.name, "string");
+    assert_eq!(
+        text(&parsed, param.span),
+        r#"param host: string = "localhost""#
+    );
+
+    let [Item::Values(values), Item::Invoke(read), Item::Invoke(get)] = &file.items[..] else {
+        panic!("{:?}", file.items)
+    };
+    assert!(!values.line);
+    assert_eq!(values.bindings[0].name.name, "port");
+    assert_eq!(text(&parsed, values.span), "values:\n    port: 8080");
+
+    // The caption is a node of its own; the step has no description.
+    let caption = read.caption.as_ref().expect("a caption");
+    assert_eq!(text(&parsed, caption.span), r#""Reading $host""#);
+    assert!(matches!(&caption.text.pieces[1], Piece::Name(id) if id.name == "host"));
+    assert!(read.line);
+    assert_eq!(
+        read.head
+            .iter()
+            .map(|id| id.name.as_str())
+            .collect::<Vec<_>>(),
+        ["fs", "read"]
+    );
+    assert_eq!(
+        read.alias.as_ref().map(|id| id.name.as_str()),
+        Some("hosts")
+    );
+    assert!(matches!(read.props[0], Property::When { .. }));
+    assert!(matches!(&read.props[1], Property::Arg { name, .. } if name.name == "mode"));
+    assert_eq!(
+        text(&parsed, read.span),
+        r#"fs.read "/etc/hosts" as hosts: when: port != 0, mode: "text""#
+    );
+
+    assert!(!get.line);
+    assert!(get.caption.is_none());
+    assert!(text(&parsed, get.span).ends_with("output: string = result.body"));
+    let Property::Arg {
+        value: ArgValue::Fields(headers),
+        ..
+    } = &get.props[0]
+    else {
+        panic!("{:?}", get.props[0])
+    };
+    assert!(!headers.line);
+    assert!(matches!(&headers.fields[0].key, Key::Name(id) if id.name == "Accept"));
+    assert!(matches!(&headers.fields[1].key, Key::Str(_)));
+    let Property::Output(output) = &get.props[1] else {
+        panic!("{:?}", get.props[1])
+    };
+    assert_eq!(output.ty.as_ref().map(|t| t.name.as_str()), Some("string"));
+    assert_eq!(text(&parsed, output.value.span()), "result.body");
+
+    let output = file.output.as_ref().expect("an output");
+    assert_eq!(
+        text(&parsed, output.span),
+        r#"output: [hosts, page.body + "!"]"#
+    );
+    let Expr::List { items, .. } = &output.value else {
+        panic!("{:?}", output.value)
+    };
+    assert_eq!(text(&parsed, items[1].span()), r#"page.body + "!""#);
+}
+
+#[test]
+fn short_forms_give_the_same_nodes() {
+    let block = parse("a.rcl", b"exec \"a\":\n    when: b\n    workdir: \"/\"\n");
+    let line = parse("b.rcl", b"exec \"a\": when: b, workdir: \"/\"\n");
+    assert_eq!(block.diagnostics, []);
+    assert_eq!(line.diagnostics, []);
+    let [Item::Invoke(block)] = &block.file.items[..] else {
+        panic!()
+    };
+    let [Item::Invoke(line)] = &line.file.items[..] else {
+        panic!()
+    };
+    assert!(!block.line);
+    assert!(line.line);
+    let kinds = |props: &[Property]| -> Vec<String> {
+        props
+            .iter()
+            .map(|p| match p {
+                Property::When { .. } => "when".to_owned(),
+                Property::Description { .. } => "description".to_owned(),
+                Property::Output(_) => "output".to_owned(),
+                Property::Arg { name, .. } => name.name.clone(),
+            })
+            .collect()
+    };
+    assert_eq!(kinds(&block.props), kinds(&line.props));
+}
+
+/// A code, a line and a column.
+type Error = (&'static str, u32, u32);
+
+#[test]
+fn errors_and_recovery() {
+    let rows: [(&str, &str, &[Error]); 10] = [
+        (
+            "three independent errors",
+            "param p: string =\nfs.read \"a\": mode\nprint \"x\", 1\n",
+            &[("RCL1101", 1, 18), ("RCL1101", 2, 18), ("RCL1101", 3, 10)],
+        ),
+        (
+            "an error in a block, then a step",
+            "a:\n    b: 1 +\n    c: ]\nd e\n",
+            &[("RCL1101", 2, 11), ("RCL1008", 3, 8)],
+        ),
+        (
+            "a block after a broken head is skipped",
+            "a b c:\n    d: 1 2\ne f\n",
+            &[("RCL1101", 1, 5)],
+        ),
+        (
+            "end of the file after as",
+            "fs.read \"a\" as",
+            &[("RCL1101", 1, 15)],
+        ),
+        (
+            "an error of the lexer stops no other",
+            "a \"b\nc 1x\nd e f\n",
+            &[("RCL1004", 1, 3), ("RCL1003", 2, 3), ("RCL1101", 3, 5)],
+        ),
+        (
+            "parameters after a step",
+            "a\nparam p: int\n",
+            &[("RCL1101", 2, 1)],
+        ),
+        (
+            "a word that is no type is the value of an output",
+            "a:\n    output: null = 1\n",
+            &[("RCL1101", 2, 18)],
+        ),
+        (
+            "a statement after the output",
+            "output: 1\na\n",
+            &[("RCL1101", 2, 1)],
+        ),
+        (
+            "a constraint before an error of the grammar on one line",
+            "a: when: b, when: c, d\n",
+            &[("RCL1201", 1, 13), ("RCL1101", 1, 23)],
+        ),
+        (
+            "constraints and grammar together",
+            "a: when: b, when: c\nd: description: \"x\" +\n",
+            &[("RCL1201", 1, 13), ("RCL1101", 2, 22)],
+        ),
+    ];
+    for (name, source, want) in rows {
+        let parsed = parse("main.rcl", source.as_bytes());
+        let want: Vec<(String, u32, u32)> = want
+            .iter()
+            .map(|(c, l, k)| ((*c).to_owned(), *l, *k))
+            .collect();
+        assert_eq!(errors(&parsed), want, "{name}");
+    }
+}
+
+#[test]
+fn nesting_has_a_limit() {
+    let parens = |n: usize| format!("a {}b{}\n", "(".repeat(n), ")".repeat(n));
+    // values.md, section 18: at least 64 levels.
+    assert_eq!(errors(&parse("main.rcl", parens(64).as_bytes())), []);
+    let deep = parse("main.rcl", parens(MAX_DEPTH).as_bytes());
+    // The argument is one level and each parenthesis one more, so the
+    // expression in the innermost parenthesis, `b`, exceeds the limit.
+    assert_eq!(
+        errors(&deep),
+        [("RCL1102".to_owned(), 1, (MAX_DEPTH + 3) as u32)]
+    );
+    let sum = format!("a b{}\n", " + b".repeat(MAX_DEPTH));
+    assert_eq!(errors(&parse("main.rcl", sum.as_bytes())).len(), 1);
+    let nots = format!("a {}b\n", "not ".repeat(MAX_DEPTH));
+    assert_eq!(errors(&parse("main.rcl", nots.as_bytes())).len(), 1);
+    // A much deeper text stops at the limit instead of the stack.
+    let huge = parse("main.rcl", parens(100_000).as_bytes());
+    assert_eq!(huge.diagnostics.len(), 1);
+}
