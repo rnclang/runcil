@@ -16,6 +16,7 @@ declare void @rcl_not(ptr, ptr)
 declare void @rcl_rec_get(ptr, i64, ptr)
 declare void @rcl_rec_new(ptr, ptr, ptr)
 declare i32 @rcl_run(i32, ptr, ptr)
+declare i32 @rcl_run_tests(ptr, i64, ptr, i64)
 declare i32 @rcl_str_build(ptr, i32, ptr, i64, ptr)
 declare void @rcl_str_concat(ptr, ptr, ptr)
 declare void @rcl_v_bool(i32, ptr)
@@ -56,9 +57,11 @@ declare i32 @rcl_v_truth(ptr)
   { i64, ptr, i64, i64, ptr, ptr, ptr, i64, ptr } { i64 0, ptr null, i64 1, i64 3, ptr null, ptr null, ptr null, i64 0, ptr @e.1 },
   { i64, ptr, i64, i64, ptr, ptr, ptr, i64, ptr } { i64 1, ptr @rcl_op_message, i64 2, i64 0, ptr null, ptr null, ptr @args.2, i64 1, ptr null }
 ]
-@params = private unnamed_addr constant [2 x { ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, ptr }] [
-  { ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, ptr } { ptr @s.0, i64 4, ptr @s.0, i64 4, ptr @s.5, i64 6, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0, ptr null },
-  { ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, ptr } { ptr @s.1, i64 4, ptr @s.1, i64 4, ptr @s.6, i64 3, ptr @s.7, i64 2, i64 0, i64 0, i64 0, i64 1, ptr @e.3 }
+@type.0 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 7, ptr null, ptr null, ptr null }
+@type.1 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 3, ptr null, ptr null, ptr null }
+@params = private unnamed_addr constant [2 x { ptr, i64, ptr, i64, ptr, ptr, i64, ptr, i64, i64, i64, i64, i64, ptr }] [
+  { ptr, i64, ptr, i64, ptr, ptr, i64, ptr, i64, i64, i64, i64, i64, ptr } { ptr @s.0, i64 4, ptr @s.0, i64 4, ptr @type.0, ptr @s.5, i64 6, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0, ptr null },
+  { ptr, i64, ptr, i64, ptr, ptr, i64, ptr, i64, i64, i64, i64, i64, ptr } { ptr @s.1, i64 4, ptr @s.1, i64 4, ptr @type.1, ptr @s.6, i64 3, ptr @s.7, i64 2, i64 0, i64 0, i64 0, i64 1, ptr @e.3 }
 ]
 @positions = private unnamed_addr constant [4 x { ptr, i64, i64, i64 }] [
   { ptr, i64, i64, i64 } { ptr @s.8, i64 8, i64 5, i64 5 },

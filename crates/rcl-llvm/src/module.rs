@@ -35,6 +35,7 @@ pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
         slot_count: 0,
         results: BTreeMap::new(),
         parameter_slots: BTreeMap::new(),
+        types: BTreeMap::new(),
         key_arrays: 0,
     };
     g.slots_and_results()?;
@@ -128,6 +129,8 @@ struct Gen<'a> {
     results: BTreeMap<&'a str, &'a pack::Operation>,
     /// Slots in field order for each of the predeclared records.
     parameter_slots: BTreeMap<VarId, Vec<u64>>,
+    /// The global that describes each parameter type for binding.
+    types: BTreeMap<Type, String>,
     /// The number of arrays of positions of keys of maps.
     key_arrays: usize,
 }
@@ -435,6 +438,50 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// Emit children first so each distinct type gets a single address.
+    /// The spelling shown in help does not participate in binding.
+    fn type_ref(&mut self, ty: &Type) -> Result<Word, Error> {
+        if let Some(name) = self.types.get(ty) {
+            return Ok(Word::Ptr(name.clone()));
+        }
+        let (kind, inner) = match ty {
+            Type::String => ("string", Word::Null),
+            Type::Int => ("int", Word::Null),
+            Type::Bool => ("bool", Word::Null),
+            Type::Duration => ("duration", Word::Null),
+            Type::List(item) => ("list", self.type_ref(item)?),
+            Type::Map(value) => ("map", self.type_ref(value)?),
+            Type::Nullable(ty) => ("nullable", self.type_ref(ty)?),
+            Type::Record(name) => {
+                return Err(Error(format!(
+                    "cannot bind a parameter of record type {name}"
+                )));
+            }
+        };
+        let code = self
+            .pack
+            .abi
+            .type_kinds
+            .get(kind)
+            .ok_or_else(|| self.unknown(&format!("the type kind {kind}")))?;
+        let (layout, value) = self.row(
+            "rcl_type",
+            &[
+                ("kind", Word::Int(*code)),
+                ("inner", inner),
+                ("record", Word::Null),
+                ("members", Word::Null),
+            ],
+        )?;
+        let name = format!("type.{}", self.types.len());
+        let _ = writeln!(
+            self.tables,
+            "@{name} = private unnamed_addr constant {layout} {value}"
+        );
+        self.types.insert(ty.clone(), name.clone());
+        Ok(Word::Ptr(name))
+    }
+
     /// The row of a parameter.
     fn param(&mut self, param: &rcl_plan::Param) -> Result<Row, Error> {
         let plan = self.plan;
@@ -450,6 +497,7 @@ impl<'a> Gen<'a> {
             ("name_len", Word::Int(len(&var.name))),
             ("option", Word::Ptr(self.strings.get(&option.option))),
             ("option_len", Word::Int(len(&option.option))),
+            ("type_ref", self.type_ref(&var.ty)?),
             ("ty", Word::Ptr(self.strings.get(&ty))),
             ("ty_len", Word::Int(len(&ty))),
             ("primary", Word::Int(option.primary.into())),
