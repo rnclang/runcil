@@ -154,6 +154,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rcl-fmt"
+version = "0.0.0"
+dependencies = [
+ "rcl-diag",
+ "rcl-syntax",
+]
+
+[[package]]
 name = "rcl-spec"
 version = "0.0.0"
 source = "git+https://github.com/rnclang/runtime?rev=14bab707882749b8fbb2fcc0da71d65bdf2fc0f5#14bab707882749b8fbb2fcc0da71d65bdf2fc0f5"
@@ -174,6 +182,7 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "rcl-diag",
+ "rcl-fmt",
  "rcl-syntax",
 ]
 

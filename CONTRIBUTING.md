@@ -38,12 +38,13 @@ cargo test
 cargo deny check
 ```
 
-The lexer and the parser have fuzz targets. They need
+The lexer, the parser and the formatter have fuzz targets. They need
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and a nightly toolchain:
 
 ```sh
 cargo +nightly fuzz run lex -- -max_total_time=600
 cargo +nightly fuzz run parse -- -max_total_time=600 -timeout=10
+cargo +nightly fuzz run format -- -max_total_time=600 -timeout=10
 ```
 
 ## Commit messages

@@ -126,6 +126,12 @@ dependencies = [
 [[package]]
 name = "rcl-fmt"
 version = "0.0.0"
+dependencies = [
+ "rcl-conformance",
+ "rcl-diag",
+ "rcl-spec",
+ "rcl-syntax",
+]
 
 [[package]]
 name = "rcl-fold"

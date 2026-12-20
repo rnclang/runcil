@@ -94,7 +94,7 @@ jobs:
           grep -q 'GPL-3.0-only' deny.log
 
   fuzz:
-    name: Fuzz the lexer and the parser
+    name: Fuzz the lexer, the parser and the formatter
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -118,3 +118,6 @@ jobs:
 
       - name: Fuzz the parser for one minute
         run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu parse -- -max_total_time=60 -timeout=10
+
+      - name: Fuzz the formatter for one minute
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu format -- -max_total_time=60 -timeout=10
