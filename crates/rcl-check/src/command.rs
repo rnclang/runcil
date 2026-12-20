@@ -45,7 +45,9 @@ impl Checker<'_> {
                     }
                 }
                 Piece::Escape { ch, span } => items.push(Item::Char(*ch, *span)),
-                Piece::Name(_) | Piece::Insert { .. } => items.push(Item::Insert(piece)),
+                Piece::Name(_) | Piece::Insert { .. } | Piece::Fragments { .. } => {
+                    items.push(Item::Insert(piece))
+                }
             }
         }
 
@@ -81,7 +83,7 @@ impl Checker<'_> {
                 Item::Insert(piece) => {
                     let dollar = match piece {
                         Piece::Name(id) => Span::new(id.span.start - 1, id.span.start),
-                        Piece::Insert { span, .. } => *span,
+                        Piece::Insert { span, .. } | Piece::Fragments { span, .. } => *span,
                         _ => unreachable!("an insertion"),
                     };
                     let Some(value) = self.insertion(piece, place, true) else {

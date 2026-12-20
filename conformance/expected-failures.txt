@@ -236,10 +236,7 @@ syntax/errors.yaml	collect without an item
 syntax/errors.yaml	comma without a pattern
 syntax/errors.yaml	description of a group
 syntax/errors.yaml	else as the first case of a match
-syntax/errors.yaml	expression in a block literal
-syntax/errors.yaml	fragment inside a line
 syntax/errors.yaml	group without steps
-syntax/errors.yaml	interpolation that is not closed
 syntax/errors.yaml	is not
 syntax/errors.yaml	limit without repetition
 syntax/errors.yaml	match as an operand
@@ -253,13 +250,11 @@ syntax/errors.yaml	name as a pattern
 syntax/errors.yaml	optional field with a default
 syntax/errors.yaml	pattern with an interpolation
 syntax/errors.yaml	pipeline into something that is not a function
-syntax/errors.yaml	pipeline stage after a block literal
 syntax/errors.yaml	sensitive given twice
 syntax/errors.yaml	sensitive on a group
 syntax/errors.yaml	sensitive with a block
 syntax/errors.yaml	sensitive with a text block
 syntax/errors.yaml	session without a type
-syntax/errors.yaml	shallow text of a block literal
 syntax/errors.yaml	string with a minus sign as a pattern
 syntax/errors.yaml	type named match
 syntax/errors.yaml	unknown property of a group
@@ -277,7 +272,6 @@ syntax/format.yaml	canonical text stays as it is
 syntax/format.yaml	case with a comment keeps its block
 syntax/format.yaml	case with one invocation goes on its line
 syntax/format.yaml	chain of blocks with one entry
-syntax/format.yaml	comment after a marker
 syntax/format.yaml	comments
 syntax/format.yaml	compact mapping in a list
 syntax/format.yaml	declarations of different kinds
@@ -288,11 +282,9 @@ syntax/format.yaml	entries of defaults with a block
 syntax/format.yaml	entries of defaults with a dotted key
 syntax/format.yaml	groups are blocks
 syntax/format.yaml	handler after a parameter
-syntax/format.yaml	kept line breaks
 syntax/format.yaml	nested block of a map with one name becomes a dotted key
 syntax/format.yaml	nested block with one entry becomes a dotted key
 syntax/format.yaml	nested block with one key in quotes in values goes on the line of its key
-syntax/format.yaml	no final line break
 syntax/format.yaml	optional field
 syntax/format.yaml	pipeline in a compact mapping
 syntax/format.yaml	pipeline of a primary argument
@@ -302,8 +294,6 @@ syntax/format.yaml	prefix target is removed
 syntax/format.yaml	record element in a list
 syntax/format.yaml	spaces
 syntax/format.yaml	steps that are blocks
-syntax/format.yaml	text of a block literal
-syntax/format.yaml	windows line endings
 syntax/format.yaml	words of import and defaults
 syntax/short-forms.yaml	block of a key of values keeps its block
 syntax/short-forms.yaml	block of a map with one name as its key becomes a dotted key

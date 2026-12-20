@@ -5,7 +5,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-fn comments(text: &[u8]) -> Vec<String> {
+fn contents(text: &[u8]) -> (Vec<String>, Vec<Vec<String>>) {
     let parsed = rcl_syntax::parse("fuzz.rcl", text);
     let mut comments: Vec<String> = parsed
         .comments
@@ -16,7 +16,17 @@ fn comments(text: &[u8]) -> Vec<String> {
         })
         .collect();
     comments.sort();
-    comments
+    let mut blocks = Vec::new();
+    for token in &parsed.tokens {
+        if let rcl_syntax::Kind::Block(b) = &token.kind {
+            let spans = std::iter::once(&b.block.marker).chain(&b.block.lines);
+            let block = spans
+                .map(|s| parsed.source.text()[s.start as usize..s.end as usize].to_owned())
+                .collect();
+            blocks.push(block);
+        }
+    }
+    (comments, blocks)
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -27,8 +37,8 @@ fuzz_target!(|data: &[u8]| {
         .unwrap_or_else(|d| panic!("the formatted text does not parse: {once:?}: {d:?}"));
     assert_eq!(once, twice, "formatting twice changes the text");
     assert_eq!(
-        comments(data),
-        comments(once.as_bytes()),
-        "a comment is lost"
+        contents(data),
+        contents(once.as_bytes()),
+        "a comment or block changed"
     );
 });

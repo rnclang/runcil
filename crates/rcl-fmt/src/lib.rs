@@ -54,6 +54,10 @@ struct Printer<'a> {
     out: String,
 }
 
+fn is_block(expr: &Expr) -> bool {
+    matches!(expr, Expr::Str(s) if s.block.is_some())
+}
+
 impl Printer<'_> {
     fn src(&self, span: Span) -> &str {
         &self.text[span.start as usize..span.end as usize]
@@ -130,7 +134,9 @@ impl Printer<'_> {
                 if i > 0 {
                     self.out.push('\n');
                 }
-                self.put(indent, part);
+                if !part.is_empty() {
+                    self.put(indent, part);
+                }
             }
         }
         self.next = after;
@@ -244,6 +250,7 @@ impl Printer<'_> {
         let bindings: Vec<String> = values.bindings.iter().map(|b| self.binding(b)).collect();
         let line = format!("values: {}", bindings.join(", "));
         if (1..=3).contains(&bindings.len())
+            && !values.bindings.iter().any(|b| is_block(&b.value))
             && !self.has_comment(start, values.span.end, values.line, head_col)
             && Self::fits(indent, &line)
         {
@@ -278,7 +285,15 @@ impl Printer<'_> {
         let head_col = self.column(head_start);
         // An invocation without properties has no block in the source.
         let line = invoke.line || invoke.props.is_empty();
-        let in_block = self.has_comment(head_start, invoke.span.end, line, head_col);
+        let in_block = self.has_comment(head_start, invoke.span.end, line, head_col)
+            || invoke.props.iter().any(|prop| match prop {
+                Property::Arg {
+                    value: ArgValue::Expr(value),
+                    ..
+                } => is_block(value),
+                Property::Output(output) => is_block(&output.value),
+                _ => false,
+            });
 
         // A description that is a string literal becomes a caption, unless
         // the block would keep nothing but comments.
@@ -413,6 +428,7 @@ impl Printer<'_> {
             all => (2..=3).contains(&all.len()),
         };
         if fit
+            && !fields.fields.iter().any(|field| is_block(&field.value))
             && !self.has_comment(name_span.start, end, fields.line, head_col)
             && Self::fits(indent, &line)
         {
@@ -513,7 +529,25 @@ impl Printer<'_> {
             | Expr::Duration(span)
             | Expr::Null(span)
             | Expr::Bool(_, span) => self.src(*span).to_owned(),
-            Expr::Str(s) => self.src(s.span).to_owned(),
+            Expr::Str(s) => {
+                let Some(block) = &s.block else {
+                    return self.src(s.span).to_owned();
+                };
+                let mut text = self.src(block.marker).to_owned();
+                if let Some(comment) = block.comment {
+                    self.embedded.insert(comment.start);
+                    text.push_str("    ");
+                    text.push_str(self.src(comment).trim_end());
+                }
+                for &line in &block.lines {
+                    text.push('\n');
+                    if line.start != line.end {
+                        text.push_str("    ");
+                        text.push_str(self.src(line));
+                    }
+                }
+                text
+            }
             Expr::Name(id) => id.name.clone(),
             Expr::Index { base, index, .. } => format!("{}[{}]", self.expr(base), self.expr(index)),
             Expr::Call(call) => {

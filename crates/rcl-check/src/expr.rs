@@ -27,7 +27,7 @@ pub(crate) fn names(expr: &ast::Expr, out: &mut Vec<String>) {
             for piece in &s.pieces {
                 match piece {
                     Piece::Name(id) => out.push(id.name.clone()),
-                    Piece::Insert { expr, .. } => names(expr, out),
+                    Piece::Insert { expr, .. } | Piece::Fragments { expr, .. } => names(expr, out),
                     Piece::Text { .. } | Piece::Escape { .. } => {}
                 }
             }
@@ -354,7 +354,7 @@ impl Checker<'_> {
                     text_at.get_or_insert(*span);
                     text.push(*ch);
                 }
-                Piece::Name(_) | Piece::Insert { .. } => {
+                Piece::Name(_) | Piece::Insert { .. } | Piece::Fragments { .. } => {
                     if let Some(span) = text_at.take() {
                         parts.push(self.text(span, std::mem::take(&mut text)));
                     }
@@ -400,6 +400,14 @@ impl Checker<'_> {
         let (value, span) = match piece {
             Piece::Name(id) => (self.name(id, place), id.span),
             Piece::Insert { expr, .. } => (self.expr(expr, place, None), expr.span()),
+            Piece::Fragments { span, .. } => {
+                self.error(
+                    Code::NotSupported,
+                    *span,
+                    "fragment insertions are not supported yet",
+                );
+                return None;
+            }
             Piece::Text { .. } | Piece::Escape { .. } => unreachable!("an insertion"),
         };
         let value = self.fits(span, value?, None)?;

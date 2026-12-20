@@ -427,14 +427,16 @@ impl BinOp {
     }
 }
 
-/// A string literal in double or in single quotes.
+/// A quoted string, a block literal or the body of a template file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Str {
     /// The pieces, in the order of the source.
     pub pieces: Vec<Piece>,
     /// Whether the literal is in single quotes.
     pub raw: bool,
-    /// The literal with its quotes.
+    /// Original lines of a block literal for formatting.
+    pub block: Option<Box<crate::token::Block>>,
+    /// The source covered by the literal, including quotes or a marker.
     pub span: Span,
 }
 
@@ -446,7 +448,7 @@ impl Str {
             match piece {
                 Piece::Text { text: part, .. } => text.push_str(part),
                 Piece::Escape { ch, .. } => text.push(*ch),
-                Piece::Name(_) | Piece::Insert { .. } => return None,
+                Piece::Name(_) | Piece::Insert { .. } | Piece::Fragments { .. } => return None,
             }
         }
         Some(text)
@@ -454,9 +456,12 @@ impl Str {
 
     /// Whether the literal inserts a value.
     pub fn has_insertion(&self) -> bool {
-        self.pieces
-            .iter()
-            .any(|p| matches!(p, Piece::Name(_) | Piece::Insert { .. }))
+        self.pieces.iter().any(|p| {
+            matches!(
+                p,
+                Piece::Name(_) | Piece::Insert { .. } | Piece::Fragments { .. }
+            )
+        })
     }
 }
 
@@ -480,6 +485,17 @@ pub enum Piece {
     },
     /// `$name`. The span of the identifier covers the name without `$`.
     Name(Ident),
+    /// A whole line containing `$[expression]`.
+    Fragments {
+        /// The expression yielding the fragments.
+        expr: Expr,
+        /// From `$[` to `]`.
+        span: Span,
+        /// Spaces before the dollar sign beyond the margin.
+        indent: String,
+        /// Whether a line feed follows this insertion after chomping.
+        line_feed: bool,
+    },
     /// `$(expression)`.
     Insert {
         /// The expression.

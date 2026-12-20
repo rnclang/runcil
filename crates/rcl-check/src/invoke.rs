@@ -225,6 +225,20 @@ impl<'a> Checker<'a> {
     fn argument(&mut self, arg: &Argument, value: &ArgValue, place: Place) -> Option<Arg> {
         let ty = self.contract_type(&arg.ty)?;
         let start = value.span();
+        if matches!(arg.literal, Some(Literal::Command | Literal::Script))
+            && let ArgValue::Expr(ast::Expr::Str(s)) = value
+            && let Some(ast::Piece::Fragments { span, .. }) = s
+                .pieces
+                .iter()
+                .find(|piece| matches!(piece, ast::Piece::Fragments { .. }))
+        {
+            self.error(
+                Code::MisplacedInsertion,
+                *span,
+                "a command line or script cannot insert fragments",
+            );
+            return None;
+        }
         let value = match value {
             ArgValue::Fields(fields) => self.map(fields, &ty, place)?,
             ArgValue::Expr(ast::Expr::Str(s)) if arg.literal == Some(Literal::Command) => {

@@ -17,6 +17,17 @@ fn check_all(source: &str) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
     check(source, &Profile::all(&contracts()))
 }
 
+#[test]
+fn command_and_script_blocks_do_not_take_fragments() {
+    for (operation, key) in [("exec", "cmd"), ("sh", "script")] {
+        let source = format!("{operation}:\n    {key}: f|\n        $[parts]\n");
+        let diags = check_all(&source).unwrap_err();
+        let d = &diags[0];
+        assert_eq!(d.code.to_string(), "RCL2503", "{operation}: {diags:?}");
+        assert_eq!((d.position.line, d.position.column), (3, 9));
+    }
+}
+
 /// A plan reads back from its JSON form to the same plan and the same text.
 fn round_trip(name: &str, plan: &Plan) {
     let json = plan.to_json();

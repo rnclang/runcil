@@ -14,7 +14,7 @@ use crate::ast::{
     ArgValue, BinOp, Binding, Caption, Decl, Expr, Field, Fields, File, Ident, Invoke, Item, Key,
     Output, Param, Piece, Property, Str, TypeRef, Values,
 };
-use crate::lexer::lex;
+use crate::lexer::{Lexed, lex, lex_template};
 use crate::token::{Comment, Kind, StrLit, StrPart, Token};
 
 /// The result of [`parse`].
@@ -95,18 +95,36 @@ const PROPERTY_WORDS: [&str; 13] = [
 /// Words reserved for later use, which cannot be declared (section 3.3).
 const RESERVED: [&str; 5] = ["include", "slot", "fill", "trait", "use"];
 
+/// A template file, with positions in the file itself.
+#[derive(Debug, Clone)]
+pub struct TemplateFile {
+    /// The original source.
+    pub source: Source,
+    /// Its formatted text, absent on a syntax error.
+    pub body: Option<Str>,
+    /// Diagnostics in source order.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Parses a template file as a formatted block with no margin or chomping.
+pub fn parse_template(name: &str, bytes: &[u8]) -> TemplateFile {
+    let lexed = lex_template(name, bytes);
+    let mut parser = Parser::new(&lexed);
+    let body = parser.string(&lexed.tokens[0]).ok();
+    let mut diagnostics = parser.diagnostics;
+    diagnostics.extend(lexed.diagnostics);
+    rcl_diag::sort(&mut diagnostics);
+    TemplateFile {
+        source: lexed.source,
+        body: body.filter(|_| diagnostics.is_empty()),
+        diagnostics,
+    }
+}
+
 /// Parses the file `name` with the content `bytes`.
 pub fn parse(name: &str, bytes: &[u8]) -> Parsed {
     let lexed = lex(name, bytes);
-    let mut parser = Parser {
-        tokens: &lexed.tokens,
-        pos: 0,
-        source: &lexed.source,
-        comments: &lexed.comments,
-        diagnostics: Vec::new(),
-        depth: 0,
-        last_end: 0,
-    };
+    let mut parser = Parser::new(&lexed);
     let file = parser.file();
     let mut diagnostics = lexed.diagnostics.clone();
     diagnostics.append(&mut parser.diagnostics);
@@ -139,6 +157,18 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
+    fn new(lexed: &'a Lexed) -> Self {
+        Self {
+            tokens: &lexed.tokens,
+            pos: 0,
+            source: &lexed.source,
+            comments: &lexed.comments,
+            diagnostics: Vec::new(),
+            depth: 0,
+            last_end: 0,
+        }
+    }
+
     // ---- Tokens ---------------------------------------------------------
 
     fn peek(&self) -> &'a Token {
@@ -607,7 +637,7 @@ impl<'a> Parser<'a> {
             self.bump();
             let bindings = self
                 .block(colon, |p| {
-                    let binding = p.binding()?;
+                    let binding = p.binding(true)?;
                     p.expect(Kind::Newline, "the end of the line")?;
                     Ok(binding)
                 })
@@ -619,10 +649,10 @@ impl<'a> Parser<'a> {
                 span: start.to(end),
             });
         }
-        let mut bindings = vec![self.binding()?];
+        let mut bindings = vec![self.binding(false)?];
         while self.peek().kind == Kind::Comma {
             self.bump();
-            bindings.push(self.binding()?);
+            bindings.push(self.binding(false)?);
         }
         self.expect(Kind::Newline, "\",\" or the end of the line")?;
         let end = bindings.last().map_or(start, |b| b.span);
@@ -633,12 +663,12 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `Binding = ID ":" Expr`, without the end of the line.
-    fn binding(&mut self) -> R<Binding> {
+    /// `Binding` or `LineBinding`, without the end of the line.
+    fn binding(&mut self, allow_block: bool) -> R<Binding> {
         let name = self.expect_ident("the name of a value")?;
         self.declared(&name);
         self.expect(Kind::Colon, "\":\" after the name of a value")?;
-        let value = self.expr()?;
+        let value = self.value_expr(allow_block)?;
         Ok(Binding {
             span: name.span.to(value.span()),
             name,
@@ -678,7 +708,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let value = self.expr()?;
+        let value = self.value_expr(typed)?;
         Ok(Output {
             key,
             span: key.to(value.span()),
@@ -825,7 +855,7 @@ impl<'a> Parser<'a> {
             self.bump();
             let fields = self
                 .block(colon.end, |p| {
-                    let field = p.field()?;
+                    let field = p.field(true)?;
                     p.expect(Kind::Newline, "the end of the line")?;
                     Ok(field)
                 })
@@ -841,10 +871,10 @@ impl<'a> Parser<'a> {
             }));
         }
         let value = if self.starts_field() {
-            let mut fields = vec![self.field()?];
+            let mut fields = vec![self.field(false)?];
             while self.peek().kind == Kind::Comma {
                 self.bump();
-                fields.push(self.field()?);
+                fields.push(self.field(false)?);
             }
             let span = fields[0].span.to(fields[fields.len() - 1].span);
             ArgValue::Fields(Fields {
@@ -853,7 +883,7 @@ impl<'a> Parser<'a> {
                 span,
             })
         } else {
-            ArgValue::Expr(self.expr()?)
+            ArgValue::Expr(self.value_expr(true)?)
         };
         self.expect(Kind::Newline, "the end of the line")?;
         Ok(value)
@@ -932,7 +962,7 @@ impl<'a> Parser<'a> {
     /// `Key = ID | STR | RAW | "(" Expr ")"`. Whether a key may insert or
     /// be an expression depends on the expected type of the block, so the
     /// checker decides it.
-    fn field(&mut self) -> R<Field> {
+    fn field(&mut self, allow_block: bool) -> R<Field> {
         let token = self.peek();
         let key = match &token.kind {
             Kind::Ident => {
@@ -947,12 +977,21 @@ impl<'a> Parser<'a> {
             _ => return Err(self.unexpected(token, "a key")),
         };
         self.expect(Kind::Colon, "\":\" after a key")?;
-        let value = self.expr()?;
+        let value = self.value_expr(allow_block)?;
         Ok(Field {
             span: key.span().to(value.span()),
             key,
             value,
         })
+    }
+
+    /// A block is always the entire value. It is never an operand.
+    fn value_expr(&mut self, allow_block: bool) -> R<Expr> {
+        if allow_block && matches!(self.peek().kind, Kind::Block(_)) {
+            let token = self.bump();
+            return Ok(Expr::Str(Box::new(self.string(token)?)));
+        }
+        self.expr()
     }
 
     // ---- Expressions ----------------------------------------------------
@@ -1194,9 +1233,10 @@ impl<'a> Parser<'a> {
 
     /// The string literal of `token`, with its insertions parsed.
     fn string(&mut self, token: &'a Token) -> R<Str> {
-        let (lit, raw): (&'a StrLit, bool) = match &token.kind {
-            Kind::Str(lit) => (lit, false),
-            Kind::Raw(lit) => (lit, true),
+        let (lit, raw, block): (&'a StrLit, bool, _) = match &token.kind {
+            Kind::Str(lit) => (lit, false, None),
+            Kind::Raw(lit) => (lit, true, None),
+            Kind::Block(b) => (&b.literal, false, Some(Box::new(b.block.clone()))),
             _ => return Err(self.unexpected(token, "a string")),
         };
         let mut pieces = Vec::new();
@@ -1217,6 +1257,17 @@ impl<'a> Parser<'a> {
                         span: name,
                     })
                 }
+                StrPart::Fragments {
+                    tokens,
+                    span,
+                    indent,
+                    line_feed,
+                } => Piece::Fragments {
+                    expr: self.insertion(tokens)?,
+                    span: *span,
+                    indent: indent.clone(),
+                    line_feed: *line_feed,
+                },
                 StrPart::Expr { tokens, span } => Piece::Insert {
                     expr: self.insertion(tokens)?,
                     span: *span,
@@ -1226,18 +1277,18 @@ impl<'a> Parser<'a> {
         Ok(Str {
             pieces,
             raw,
+            block,
             span: token.span,
         })
     }
 
-    /// Parses the tokens of an insertion `$(…)`: one expression, then the
-    /// closing parenthesis, which is `Eof` there.
+    /// Parses one expression up to the closing delimiter of an insertion.
     fn insertion(&mut self, tokens: &'a [Token]) -> R<Expr> {
         let saved = (self.tokens, self.pos, self.last_end);
         self.tokens = tokens;
         self.pos = 0;
         let result = self.expr().and_then(|expr| {
-            self.expect(Kind::Eof, "\")\"")?;
+            self.expect(Kind::Eof, "the end of the insertion")?;
             Ok(expr)
         });
         (self.tokens, self.pos, self.last_end) = saved;
