@@ -1,0 +1,105 @@
+# Building a program
+
+`runcil build` turns a scenario into one program for a target. The program
+holds the scenario and the part of the runtime that it uses, and nothing
+else. It needs neither `runcil` nor a library on the machine that runs it,
+apart from the system library on macOS.
+
+```sh
+runcil build deploy.rcl                       # ./deploy, for this machine
+runcil build -o deploy-arm --target linux/arm64 deploy.rcl
+runcil build --emit llvm-ir deploy.rcl        # ./deploy.ll
+```
+
+## Options
+
+```text
+runcil build [-o file] [--target os/arch] [--emit kind] [--link mode] [--offline] scenario.rcl
+```
+
+| Option | Meaning |
+|---|---|
+| `-o file` | The output. Without it, the name of the scenario without `.rcl`, in the working directory. With `--emit`, the name ends with `.plan.json`, `.ll` or `.bc` |
+| `--target os/arch` | The target, from the table below. Without it, this machine |
+| `--emit kind` | `plan`, the plan as JSON; `llvm-ir`, the module as text; `llvm-bc`, the module as bitcode; `bin`, the program, the default |
+| `--link mode` | `merged` or `objects`, below. Without it, the variable `RUNCIL_LINK`, and without that, `merged` |
+| `--offline` | Never download a kit or a pack. `RUNCIL_OFFLINE=1` does the same |
+| `--lang native` | Reserved for other target languages. `native` is its only value |
+
+An option takes its value as the next argument or after `=`, as in
+`--target=linux/amd64`.
+
+The scenario is checked with the profile of the target, so a scenario that
+uses something the target lacks fails before anything is built. A scenario
+with an error ends the command with the status 3. An invalid command line,
+or a scenario that cannot be read, ends it with 2. A build that fails ends
+it with 1.
+
+## Targets
+
+| Target | Program |
+|---|---|
+| `linux/amd64` | ELF for x86-64, statically linked with musl |
+| `linux/arm64` | ELF for AArch64, statically linked with musl |
+| `darwin/arm64` | Mach-O for Apple silicon, for macOS 11 or later, with an ad-hoc signature |
+| `darwin/amd64` | Mach-O for Intel Macs, for macOS 11 or later, with an ad-hoc signature |
+
+A Linux program runs on every distribution and in an empty container. Every
+host builds for every target: a Mac builds a Linux program without Docker
+and without a cross toolchain.
+
+## What a build does
+
+1. It parses and checks the scenario, with the profile of the target, into a
+   plan.
+2. It writes the LLVM module of the plan, `scenario.ll`, with the triple, the
+   data layout and the declarations that the pack of the target gives.
+3. `llvm-as` of the kit turns the text into bitcode.
+4. `lld` of the kit links the bitcode with the runtime of the pack, with the
+   arguments that `pack.json` gives for the link mode, and leaves out debug
+   sections.
+
+The tools run in a temporary directory with relative names and an empty
+environment. The same scenario, the same `runcil` and the same target give
+the same bytes: nothing in the program depends on the time or on a path of
+the machine that built it.
+
+## Link modes
+
+| Mode | What `lld` links |
+|---|---|
+| `merged` | The bitcode of the scenario and `rt.bc`, the runtime as bitcode. The two are optimized as one module. The default of `build` |
+| `objects` | The bitcode of the scenario and `rt.a`, the runtime as native objects. Faster to link |
+
+Both modes remove everything that the scenario does not reach: a program
+whose scenario has no `exec` step has no code of `exec`. A program behaves
+the same in both modes.
+
+## The toolchain
+
+A build needs two parts besides `runcil`: the kit of the machine that builds,
+with `llvm-as` and `lld`, and the pack of the target, with the runtime.
+`toolchain.lock` of `runcil` names the archive and the SHA-256 digest of
+each. A missing part is downloaded into the cache on first use and checked
+against its digest.
+
+```text
+runcil toolchain list                         The parts that are present, and the missing ones
+runcil toolchain fetch [--target os/arch | --all] [--offline]
+                                              Download the kit and the packs ahead of time
+runcil toolchain install <file>...            Install archives that were copied by hand
+runcil toolchain verify                       Check the files of every part against its manifest
+```
+
+On a machine without network, `runcil toolchain fetch --offline` names the
+files to copy, and `runcil toolchain install` checks and unpacks them.
+
+| Variable | Meaning |
+|---|---|
+| `RUNCIL_CACHE` | The cache directory. Without it, `$XDG_CACHE_HOME/runcil` if that variable holds an absolute path, else `~/Library/Caches/runcil` on macOS and `~/.cache/runcil` elsewhere |
+| `RUNCIL_TOOLCHAIN` | Directories with unpacked packs and kits, separated by `:`, which come before the cache. They are not verified, and a warning says so. A release of `runcil` refuses the variable |
+| `RUNCIL_OFFLINE` | `1` forbids downloads |
+| `RUNCIL_LINK` | The link mode of every command that is not given `--link` |
+
+To build with packs and a kit from source, see [AGENTS.md](../AGENTS.md),
+section "Packs and kits".

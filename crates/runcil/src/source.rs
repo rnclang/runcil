@@ -150,12 +150,12 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Failure> {
 
 /// The name of a file for diagnostics and its bytes. A file that cannot be
 /// read ends the command with the status 2.
-fn read(path: &Path) -> Result<(String, Vec<u8>), Failure> {
+pub fn read(path: &Path) -> Result<(String, Vec<u8>), Failure> {
     let bytes = std::fs::read(path).map_err(|e| unreadable(path, &e))?;
     Ok((path.display().to_string(), bytes))
 }
 
-fn unreadable(path: &Path, e: &std::io::Error) -> Failure {
+pub fn unreadable(path: &Path, e: &std::io::Error) -> Failure {
     Failure::Input(format!("{}: {e}", path.display()))
 }
 
@@ -169,12 +169,17 @@ fn profile() -> Result<rcl_contract::Profile, Failure> {
         "macos" => "darwin",
         os => os,
     };
+    profile_of(os)
+}
+
+/// The profile of the operating system `os`, such as `linux`.
+pub fn profile_of(os: &str) -> Result<rcl_contract::Profile, Failure> {
     rcl_contract::profile(os)
         .ok_or_else(|| Failure::Error(format!("the specification has no profile for {os}")))
 }
 
 /// Prints diagnostics on standard error, with colors on a terminal.
-fn report(diags: &[Diagnostic], source: &Source) {
+pub fn report(diags: &[Diagnostic], source: &Source) {
     let color = std::io::stderr().is_terminal()
         && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let mut err = std::io::stderr().lock();

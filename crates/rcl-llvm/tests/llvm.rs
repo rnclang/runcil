@@ -1,6 +1,6 @@
 //! Tests of the generator: golden modules, every accepted source of slice 1
-//! through `llvm-as`, the same bytes for the same plan, and a pack that
-//! does not know a name of the plan.
+//! through `llvm-as`, the same bytes for the same plan, a pack that does
+//! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
 //! `darwin-arm64` of rnclang/runtime at 5d0e3cb3d54e. `RCL_UPDATE=1`
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use rcl_contract::Profile;
-use rcl_llvm::{Pack, generate};
+use rcl_llvm::{BITCODE, IR, LinkMode, Pack, Stop, Tools, build, generate, link_args};
 use rcl_plan::Plan;
 
 fn dir() -> PathBuf {
@@ -261,4 +261,108 @@ fn a_map_is_not_written_yet() {
         error.0,
         "main.rcl:3:9: a map needs a function that the interface 1 of the runtime does not have"
     );
+}
+
+/// A work directory of a test, removed at the end.
+struct Work(PathBuf);
+
+impl Work {
+    fn new(name: &str) -> Work {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("rcl-llvm-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a work directory");
+        Work(dir)
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn build_writes_the_same_bitcode_in_every_directory() {
+    let tools = Tools {
+        llvm_as: llvm_as(),
+        lld: PathBuf::from("rust-lld that a build to bitcode does not run"),
+    };
+    let plan = plan("message \"Hello, world\"\n");
+    let mut outputs = Vec::new();
+    for name in ["first", "second"] {
+        let work = Work::new(name);
+        let built = build(
+            &plan,
+            &pack(),
+            &tools,
+            LinkMode::Merged,
+            Stop::Bitcode,
+            &work.0,
+        )
+        .expect("the bitcode");
+        assert_eq!(built, work.0.join(BITCODE));
+        assert!(work.0.join(IR).exists());
+        outputs.push(std::fs::read(&built).expect("the bitcode"));
+    }
+    assert_eq!(outputs[0], outputs[1]);
+}
+
+#[test]
+fn link_arguments_come_from_the_pack() {
+    let pack = pack();
+    let dir = pack.dir.clone().expect("a loaded pack has a directory");
+    let args = link_args(&pack, LinkMode::Objects).expect("the arguments");
+    assert_eq!(args[0], "-S", "a darwin link leaves out debug sections");
+    let rest: Vec<String> = pack
+        .link
+        .objects
+        .iter()
+        .map(|a| {
+            a.replace("{pack}", &dir.display().to_string())
+                .replace("{input}", "scenario.bc")
+                .replace("{output}", "program")
+        })
+        .collect();
+    assert_eq!(args[1..], rest[..]);
+    assert!(args.contains(&format!("{}/rt.a", dir.display())));
+    let merged = link_args(&pack, LinkMode::Merged).expect("the arguments");
+    assert!(merged.contains(&format!("{}/rt.bc", dir.display())));
+
+    let mut gnu = pack.clone();
+    gnu.link.flavor = "gnu".to_owned();
+    assert_eq!(
+        link_args(&gnu, LinkMode::Merged).expect("gnu")[0],
+        "--strip-debug"
+    );
+
+    let mut wasm = pack.clone();
+    wasm.link.flavor = "wasm".to_owned();
+    let e = link_args(&wasm, LinkMode::Merged).expect_err("an unknown flavor");
+    assert!(e.0.contains("\"wasm\""), "{e}");
+
+    let parts = pack_with(|_| {});
+    assert_eq!(parts.dir, None);
+    let e = link_args(&parts, LinkMode::Merged).expect_err("no directory");
+    assert!(e.0.contains("has no directory"), "{e}");
+}
+
+#[test]
+fn a_tool_that_fails_gives_its_message() {
+    let work = Work::new("fails");
+    let tools = Tools {
+        llvm_as: work.0.join("missing-llvm-as"),
+        lld: work.0.join("missing-lld"),
+    };
+    let e = build(
+        &plan("message \"x\"\n"),
+        &pack(),
+        &tools,
+        LinkMode::Objects,
+        Stop::Program,
+        &work.0,
+    )
+    .expect_err("no llvm-as");
+    assert!(e.0.starts_with("missing-llvm-as ("), "{e}");
+    assert!(e.0.contains("did not start"), "{e}");
 }

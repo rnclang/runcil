@@ -170,7 +170,7 @@ fn print_rows(rows: &[[String; 4]]) {
 }
 
 /// Prints the warning of every part that is not verified.
-fn warn<'a>(parts: impl Iterator<Item = &'a Part>) {
+pub fn warn<'a>(parts: impl Iterator<Item = &'a Part>) {
     for warning in parts.filter_map(Part::warning) {
         eprintln!("runcil: {warning}");
     }

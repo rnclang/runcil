@@ -20,3 +20,6 @@ rcl-llvm.workspace = true
 rcl-syntax.workspace = true
 rcl-toolchain.workspace = true
 similar = { version = "3.3.0", default-features = false, features = ["text"] }
+
+[dev-dependencies]
+rcl-plan.workspace = true
