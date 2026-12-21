@@ -1,5 +1,6 @@
 //! Standard functions. Keep the error order of language.md, section 8.6.
 
+mod conversion;
 mod decode;
 mod eager;
 mod fallback;
@@ -113,7 +114,10 @@ impl Checker<'_> {
             }
             return self.render(call, place);
         } else if fixed.is_none()
-            && !matches!(name.as_str(), "json.decode" | "yaml.decode")
+            && !matches!(
+                name.as_str(),
+                "convert" | "bind" | "json.decode" | "yaml.decode"
+            )
             && !rcl_plan::generic_function(&name)
             && !matches!(name.as_str(), "parse" | "len" | "sha256" | "default")
         {
@@ -138,6 +142,9 @@ impl Checker<'_> {
                 .iter()
                 .map(|arg| Argument::source(arg.name.as_ref(), &arg.value)),
         );
+        if matches!(name.as_str(), "convert" | "bind") {
+            return self.conversion_call(call, function?, args, place, piped);
+        }
         if matches!(name.as_str(), "json.decode" | "yaml.decode") {
             return self.decode_call(call, function?, args, place, piped);
         }

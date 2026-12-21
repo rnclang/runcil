@@ -292,10 +292,15 @@ output: parse[int](text) * 2
 ```
 
 `parse` takes one string. You can also write `parse[int](text: text)`.
-The checker currently accepts `int`, `string`, `bool` and `duration` as
-the target type. A failed conversion reports `RCL4006`. Integer overflow
-reports `RCL4001`. The checker evaluates constant expressions, so
-`runcil check` reports both errors when all inputs are constant.
+Use `parse` to read text as `int`, `float`, `bool`, `string`, `duration` or
+`datetime`. A failed conversion reports `RCL4006`. Integer overflow in
+arithmetic reports `RCL4001`.
+
+Use `convert` for a typed value. For example, `convert[int](42.0)` gives
+`42`. The checker rejects `convert[int]("42")` because that input needs
+`parse`. A fractional value such as `42.5` fails with `RCL4006` because
+the conversion would lose information. Converting a list or map applies
+the same rules to each element or value.
 
 ## Decode a document
 
@@ -317,6 +322,12 @@ Omit `at` to read the whole document. The optional JSON Pointer selects a
 value before type checking. Escape `/` as `~1` and `~` as `~0` in a key.
 A malformed pointer gives `RCL4005`, a missing path gives `RCL6104`, and
 a value that does not fit the requested type gives `RCL6103`.
+
+If the data is already a map, a record or a value of type `any`, use
+`bind[Release](data)` to check it against the declaration. An absent
+field can take its default. An explicit `null` must fit the field type.
+Unknown fields and incompatible values give `RCL6103` with the path to
+the offending value.
 
 ## Render a text template
 

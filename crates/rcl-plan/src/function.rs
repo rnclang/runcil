@@ -28,7 +28,7 @@ pub fn fixed_signature(name: &str) -> Option<(Vec<Type>, Type)> {
 /// Type descriptor passed to the runtime for an eager call, if required.
 pub fn call_type<'a>(name: &str, result: &'a Type) -> Option<&'a Type> {
     match name {
-        "json.decode" | "yaml.decode" => Some(result),
+        "convert" | "bind" | "json.decode" | "yaml.decode" => Some(result),
         "sortBy" => match result {
             Type::List(item) => Some(item),
             _ => None,
@@ -37,7 +37,7 @@ pub fn call_type<'a>(name: &str, result: &'a Type) -> Option<&'a Type> {
     }
 }
 
-/// A null literal has no name that can be used as a decoding schema.
+/// A null literal has no name that can be used as an explicit target type.
 fn schema(mut ty: &Type) -> bool {
     while let Type::List(inner) | Type::Map(inner) | Type::Nullable(inner) = ty {
         ty = inner;
@@ -63,6 +63,17 @@ pub fn valid_call(name: &str, args: &[Expr], indices: &[u32], result: &Type) -> 
     }
     if generic_function(name) {
         return valid_generic(name, &inputs, result);
+    }
+    if name == "convert" {
+        return schema(result)
+            && matches!(inputs.as_slice(), [Some(from)] if from.converts_to(result));
+    }
+    if name == "bind" {
+        return result.contains_record()
+            && matches!(
+                inputs.as_slice(),
+                [Some(Type::Map(_) | Type::Record(_) | Type::Any)]
+            );
     }
     if matches!(name, "json.decode" | "yaml.decode") {
         return schema(result)
