@@ -130,8 +130,8 @@ impl Checker<'_> {
             }
         }
         let at = test.target.first()?.span;
-        let actual = self.bind(sig, at, args, Place::End);
-        if let Some(value) = &actual {
+        let mut actual = self.bind(sig, at, args, Place::End);
+        if let Some(value) = &mut actual {
             self.constant(value);
         }
         let expect = self.template_value(&test.expect.value, &sig.result);

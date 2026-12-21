@@ -174,7 +174,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 3bbc4df4599140bef556baf80f8444fad40f3abe
+      RUNTIME_REVISION: 9d26c26452d77f77412664447b00f6960134fdd3
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}
@@ -478,7 +478,7 @@ jobs:
         run: bash tests/check-archive.sh "$RUNNER_TEMP/full"
 
   fuzz:
-    name: Fuzz the lexer, the parser and the formatter
+    name: Fuzz the lexer, parser, formatter and constant evaluator
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -512,3 +512,6 @@ jobs:
 
       - name: Fuzz the formatter for one minute
         run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu format -- -max_total_time=60 -timeout=10
+
+      - name: Fuzz constant folding for one minute
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu fold -- -max_total_time=60 -timeout=10

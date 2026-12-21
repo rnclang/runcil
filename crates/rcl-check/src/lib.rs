@@ -83,10 +83,44 @@ pub fn check_with_tests(
     contracts: &[Contract],
     profile: &Profile,
 ) -> Result<Checked, Vec<Diagnostic>> {
+    check_with_folding(parsed, contracts, profile, Folding::from_env())
+}
+
+/// Which form of a checked constant to hand to the backend.
+/// Both forms issue the same compile-time diagnostics.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Folding {
+    /// Keep a literal instead of the calculation.
+    On,
+    /// Retain the checked calculation for differential tests.
+    Off,
+}
+
+impl Folding {
+    fn from_env() -> Self {
+        if std::env::var_os("RUNCIL_FOLD").is_some_and(|s| s == "off") {
+            Self::Off
+        } else {
+            Self::On
+        }
+    }
+}
+
+/// Check a single file with an explicit choice of constant folding.
+///
+/// # Errors
+///
+/// Report the same diagnostics as [check].
+pub fn check_with_folding(
+    parsed: &Parsed,
+    contracts: &[Contract],
+    profile: &Profile,
+    folding: Folding,
+) -> Result<Checked, Vec<Diagnostic>> {
     if !parsed.diagnostics.is_empty() {
         return Err(parsed.diagnostics.clone());
     }
-    let mut checker = Checker::new(parsed, contracts, profile);
+    let mut checker = Checker::new(parsed, contracts, profile, folding);
     let external = HashMap::new();
     let (templates, tests, parameters) =
         checker.declarations(parsed, HashMap::new(), 0, &[], &external);
@@ -146,6 +180,7 @@ struct Binding {
 
 #[derive(Clone)]
 struct Checker<'a> {
+    folding: Folding,
     /// Type declarations remain here while a template reads its external body.
     module_source: &'a Source,
     source: &'a Source,
@@ -195,8 +230,14 @@ struct Checker<'a> {
 const PREDECLARED: [&str; 4] = ["args", "params", "resources", "result"];
 
 impl<'a> Checker<'a> {
-    fn new(parsed: &'a Parsed, contracts: &'a [Contract], profile: &'a Profile) -> Checker<'a> {
+    fn new(
+        parsed: &'a Parsed,
+        contracts: &'a [Contract],
+        profile: &'a Profile,
+        folding: Folding,
+    ) -> Checker<'a> {
         Checker {
+            folding,
             module_source: &parsed.source,
             source: &parsed.source,
             file: parsed.source.name().into(),
@@ -377,11 +418,11 @@ impl<'a> Checker<'a> {
                 Some(name) => Some(self.type_name(name)?),
                 None => None,
             };
-            let value = match &ty {
+            let mut value = match &ty {
                 Some(ty) => self.value(&out.value, Place::End, Some(ty))?,
                 None => self.inferred_output(&out.value)?,
             };
-            self.constant(&value);
+            self.constant(&mut value);
             Some(value)
         });
         Scenario {
@@ -514,10 +555,10 @@ impl<'a> Checker<'a> {
                 vars[i],
                 self.optional(&binding.value, Place::Item(item), None),
             ) {
-                (Some(var), Some(value)) => {
-                    self.constant(&value);
+                (Some(var), Some(mut value)) => {
                     self.set_type(var, value.ty.clone());
                     self.vars[var as usize].presence = self.presence(&value, Place::Item(item));
+                    self.constant(&mut value);
                     entries.push(Entry { var, value });
                 }
                 _ => failed = true,

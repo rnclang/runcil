@@ -1690,12 +1690,12 @@ impl Checker<'_> {
 
     pub(super) fn record_key(&mut self, index: &ast::Expr, place: Place) -> Option<ast::Ident> {
         let span = ungroup(index).span();
-        let key = self.value(index, place, Some(&Type::String))?;
+        let mut key = self.value(index, place, Some(&Type::String))?;
         if !rcl_fold::is_constant(&key) {
             self.error(Code::NotConstant, span, "a record index must be constant");
             return None;
         }
-        let name = self.constant(&key)?.as_str()?.to_owned();
+        let name = self.constant(&mut key)?.as_str()?.to_owned();
         Some(ast::Ident { name, span })
     }
 

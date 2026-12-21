@@ -58,6 +58,7 @@ fn runcil_with(
         .args(args)
         .current_dir(dir)
         .env_remove("RUNCIL_TOOLCHAIN")
+        .env_remove("RUNCIL_FOLD")
         .env_remove("RUNCIL_LINK")
         .env_remove("RUNCIL_OFFLINE")
         .env("RUNCIL_CACHE", dir.join("cache"))
@@ -348,6 +349,43 @@ output: json.decode[any](raw).releases[0].name
             "{text}"
         );
     }
+}
+
+#[test]
+fn folding_switch_only_changes_the_plan() {
+    use rcl_plan::{ExprKind, Plan, Step};
+    let temp = Temp::new("fold");
+    let source = temp.0.join("fold.rcl");
+    let build =
+        |env: &[(&str, &str)]| runcil_with(&temp.0, &["build", "--emit=plan", "fold.rcl"], "", env);
+    fs::write(&source, "values:\n    a: 1 + 2\noutput: a\n").unwrap();
+    let off = [("RUNCIL_FOLD", "off")];
+    for (env, folded) in [(&[][..], true), (&off[..], false)] {
+        let (status, _, err) = build(env);
+        assert_eq!(status, 0, "{err}");
+        let json = fs::read_to_string(temp.0.join("fold.plan.json")).unwrap();
+        let p = Plan::from_json(&json).unwrap();
+        let Step::Values(values) = &p.scenario.steps[0] else {
+            panic!("values")
+        };
+        let a = &values.entries[0].value;
+        if folded {
+            assert!(matches!(a.kind, ExprKind::Int { value: 3 }));
+        } else {
+            assert!(matches!(
+                a.kind,
+                ExprKind::Binary {
+                    op: rcl_plan::BinaryOp::Add,
+                    ..
+                }
+            ));
+        }
+    }
+    fs::write(source, "output: 1 / 0\n").unwrap();
+    let bad = build(&[]);
+    assert_eq!(bad, build(&off));
+    assert_eq!(bad.0, 3);
+    assert!(bad.2.contains("RCL4002"), "{bad:?}");
 }
 
 #[test]

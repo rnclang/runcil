@@ -36,16 +36,21 @@ impl Word {
     }
 }
 
-/// The text constants of a module. Equal texts share one constant.
+/// The literal data of a module. Equal byte sequences share one constant.
 #[derive(Default)]
 pub struct Strings {
-    by_text: BTreeMap<String, usize>,
-    order: Vec<String>,
+    by_text: BTreeMap<Vec<u8>, usize>,
+    order: Vec<Vec<u8>>,
 }
 
 impl Strings {
     /// The symbol of a constant that holds `text`.
     pub fn get(&mut self, text: &str) -> String {
+        self.bytes(text.as_bytes())
+    }
+
+    /// The symbol of a constant with no encoding requirement.
+    pub fn bytes(&mut self, text: &[u8]) -> String {
         let n = self.order.len();
         let n = *self.by_text.entry(text.to_owned()).or_insert_with(|| {
             self.order.push(text.to_owned());
@@ -62,7 +67,7 @@ impl Strings {
                 "@s.{n} = private unnamed_addr constant [{} x i8] c\"",
                 text.len()
             );
-            escape(text.as_bytes(), out);
+            escape(text, out);
             out.push_str("\"\n");
         }
     }

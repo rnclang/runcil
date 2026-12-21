@@ -17,6 +17,14 @@ fn check_all(source: &str) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
     check(source, &Profile::all(&contracts()))
 }
 
+// A validator test needs the operator or call whose operands it mutates.
+fn unfolded(source: &str) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
+    let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+    let cs = contracts();
+    rcl_check::check_with_folding(&parsed, &cs, &Profile::all(&cs), rcl_check::Folding::Off)
+        .map(|checked| checked.plan)
+}
+
 #[test]
 fn record_declarations_resolve_later_types_and_keep_embedded_field_order() {
     let source = r#"type Node:
@@ -1246,7 +1254,7 @@ fn document_encoders_report_option_errors_and_unknown_input_types() {
 #[test]
 fn document_encoder_plans_validate_default_and_explicit_slots() {
     let source = "param x: string?\noutput: json(x)";
-    let mut plan = check_all(source).unwrap();
+    let mut plan = unfolded(source).unwrap();
     round_trip(source, &plan);
     let ExprKind::Call { args, .. } = &mut plan.scenario.output.as_mut().unwrap().kind else {
         panic!("call")
@@ -1256,7 +1264,7 @@ fn document_encoder_plans_validate_default_and_explicit_slots() {
     assert!(plan.validate().is_err());
 
     let source = "output: json(indent: 3, value: 'x')";
-    let mut plan = check_all(source).unwrap();
+    let mut plan = unfolded(source).unwrap();
     let ExprKind::Call {
         argument_indices, ..
     } = &mut plan.scenario.output.as_mut().unwrap().kind
@@ -1464,7 +1472,7 @@ fn sort_by_rejects_an_invalid_element_or_constant_key_at_its_source() {
 #[test]
 fn collection_calls_validate_permutations_and_variadic_tail_types() {
     let source = "output: take(count: 2, items: [3, 4, 5])";
-    let mut bad = check_all(source).unwrap();
+    let mut bad = unfolded(source).unwrap();
     let ExprKind::Call {
         argument_indices, ..
     } = &mut bad.scenario.output.as_mut().unwrap().kind
@@ -1474,18 +1482,18 @@ fn collection_calls_validate_permutations_and_variadic_tail_types() {
     assert_eq!(argument_indices, &[1, 0]);
     argument_indices.clear();
     assert!(bad.validate().is_err());
-    let mut bad = check_all("output: concat([1], [2], [3])").unwrap();
+    let mut bad = unfolded("output: concat([1], [2], [3])").unwrap();
     let ExprKind::Call { args, .. } = &mut bad.scenario.output.as_mut().unwrap().kind else {
         panic!("call")
     };
-    args[2] = check_all("output: ['x']").unwrap().scenario.output.unwrap();
+    args[2] = unfolded("output: ['x']").unwrap().scenario.output.unwrap();
     assert!(bad.validate().is_err());
     for (expr, name, other) in [
         ("reverse([true])", "reverse", "sort"),
         ("reverse([1])", "reverse", "concat"),
         ("last([1]) is missing", "last", "keys"),
     ] {
-        let plan = check_all(&format!("output: {expr}")).unwrap();
+        let plan = unfolded(&format!("output: {expr}")).unwrap();
         let data = plan
             .to_json()
             .replace(&format!("\"{name}\""), &format!("\"{other}\""));
@@ -1534,7 +1542,7 @@ fn format_checks_follow_argument_binding_and_preserve_missing_results() {
 #[test]
 fn eager_calls_bind_by_name_and_reject_invalid_parameter_layouts() {
     let source = r#"output: join(separator: "-", items: ["one", "two"])"#;
-    let plan = check_all(source).unwrap();
+    let plan = unfolded(source).unwrap();
     round_trip("named function arguments", &plan);
     let output = plan.scenario.output.as_ref().unwrap();
     assert_eq!(
@@ -1966,7 +1974,7 @@ fn arithmetic_with_floats_durations_and_instants_uses_the_runtime_rules() {
 
 #[test]
 fn arithmetic_with_floats_and_time_rejects_malformed_plans() {
-    let mut p = check_all("output: 1.5\n").unwrap();
+    let mut p = unfolded("output: 1.5\n").unwrap();
     p.scenario.output.as_mut().unwrap().kind = ExprKind::Float {
         bits: f64::NAN.to_bits(),
     };
@@ -1979,7 +1987,7 @@ fn arithmetic_with_floats_and_time_rejects_malformed_plans() {
         "-2ns",
         r#"1ns + parse[datetime]("1970-01-01T00:00:00Z")"#,
     ] {
-        let mut p = check_all(&format!("output: {expr}\n")).unwrap();
+        let mut p = unfolded(&format!("output: {expr}\n")).unwrap();
         p.scenario.output.as_mut().unwrap().ty = Type::Bool;
         assert!(p.validate().is_err(), "{expr}");
     }
@@ -2264,7 +2272,7 @@ fn plans_reject_unsafe_operator_types() {
     for expr in [
         "1 < 2", "2 <= 2", "3 > 1", "4 >= 3", "2 / 1", "3 % 4", "1 - 2", "-2",
     ] {
-        let good = check_all(&format!("output: {expr}\n")).unwrap();
+        let good = unfolded(&format!("output: {expr}\n")).unwrap();
         let mut bad = good.clone();
         bad.scenario.output.as_mut().unwrap().ty = Type::String;
         assert!(bad.validate().is_err(), "{expr}");

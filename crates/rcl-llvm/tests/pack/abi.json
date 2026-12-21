@@ -1317,6 +1317,15 @@
       "result": "void"
     },
     {
+      "name": "rcl_v_datetime",
+      "params": [
+        "i64",
+        "i32",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
       "name": "rcl_v_drop",
       "params": [
         "ptr"
