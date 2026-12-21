@@ -73,7 +73,7 @@ fn collect_checks_local_types_and_result_shape() {
         Type::list(Type::list(Type::Int))
     );
 
-    let later = "values:\n    selected: collect\n        each: later in [1]\n        item: later\nexec [\"true\"] as later\n";
+    let later = "values:\n    selected: collect\n        each: later in [1]\n        item: later\nexec [\"true\"] as later\noutput: later.skipped\n";
     check_all(later).expect("a later result is outside the collect scope");
 
     let leaked =

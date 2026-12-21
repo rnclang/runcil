@@ -403,6 +403,7 @@ impl Checker<'_> {
             return None;
         }
         let mut ids = Vec::new();
+        let mut saved = Vec::new();
         for (index, name) in collect.each.names.iter().enumerate() {
             let ty = if index == 0 && collect.each.names.len() == 2 {
                 first_ty.clone()
@@ -410,7 +411,7 @@ impl Checker<'_> {
                 element_ty.clone()
             };
             let var = self.new_var(&name.name, VarKind::Collect, Some(ty), self.pos(name.span));
-            self.names.insert(
+            let previous = self.names.insert(
                 name.name.clone(),
                 Decl {
                     var,
@@ -419,6 +420,7 @@ impl Checker<'_> {
                     guarded: false,
                 },
             );
+            saved.push((name.name.clone(), previous));
             ids.push(var);
         }
         let checked = (|| {
@@ -453,8 +455,12 @@ impl Checker<'_> {
                 },
             })
         })();
-        for name in &collect.each.names {
-            self.names.remove(&name.name);
+        for (name, previous) in saved {
+            if let Some(previous) = previous {
+                self.names.insert(name, previous);
+            } else {
+                self.names.remove(&name);
+            }
         }
         checked
     }
