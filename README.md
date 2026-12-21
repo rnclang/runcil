@@ -329,6 +329,28 @@ field can take its default. An explicit `null` must fit the field type.
 Unknown fields and incompatible values give `RCL6103` with the path to
 the offending value.
 
+## Check a value before using it
+
+Use `is T` to test a value without converting it. For example, an
+inventory can contain an integer port, a string or no port at all.
+
+```rcl
+param server: any
+
+output: server.port if server.port is int else 8080
+```
+
+With `{"server":{"port":443}}` in an argument file, this prints `443`.
+With `{"server":{"port":"443"}}` or `{"server":{}}`, it prints `8080`.
+The guard applies to the same name, field or constant index in the
+branch where it holds.
+
+`servers is list[Release]` checks every entry. Each record must have
+all required fields, including those with defaults, and no extra keys.
+Use `bind[Release]` to supply defaults. A missing value fails every
+type test, including `is any`. An explicit null matches `any` and
+nullable types such as `int?`.
+
 ## Render a text template
 
 Save the following as `greeting.rcl`. Use `runcil fmt greeting.rcl` to

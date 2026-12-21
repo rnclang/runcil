@@ -447,7 +447,8 @@ pub struct Expr {
 pub enum ExprKind {
     /// An explicit null, distinct from an absent binding.
     Null,
-    /// A reference known to be present or non-null in its branch.
+    /// A reference known to be present, non-null or of a tested type in its branch.
+    /// A change of record layout requires a view of the tested fields.
     Narrow {
         /// Whether the guard established presence, independent of nullability.
         present: bool,
@@ -645,8 +646,8 @@ pub struct BlockFragment {
     pub line_feed: bool,
 }
 
-/// A predicate that distinguishes a missing value from an explicit null.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// A predicate on presence, nullability or the complete type of a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PresenceTest {
     /// True only when the value is absent.
@@ -657,6 +658,8 @@ pub enum PresenceTest {
     Null,
     /// True for a present value other than null.
     HasValue,
+    /// True for a present value that has the given type.
+    Is(Type),
 }
 
 /// An operator of [`ExprKind::Binary`]. It names one signature: `add` adds
@@ -1292,7 +1295,11 @@ impl<'a> Validator<'a> {
             }
             ExprKind::Narrow { value, present } => {
                 let non_null = matches!(&value.ty, Type::Nullable(ty) if **ty == expr.ty);
-                if !(non_null || (*present && value.ty == expr.ty))
+                let tested = *present
+                    && value
+                        .ty
+                        .can_test(&expr.ty, |name| self.records.get(name).copied());
+                if !(non_null || tested)
                     || !matches!(
                         &value.kind,
                         ExprKind::Var { .. }
@@ -1421,7 +1428,16 @@ impl<'a> Validator<'a> {
                 }
                 self.expr_in(operand, scope)
             }
-            ExprKind::Test { operand, .. } => {
+            ExprKind::Test { operand, test } => {
+                if let PresenceTest::Is(target) = test {
+                    self.ty(target)?;
+                    if !operand
+                        .ty
+                        .can_test(target, |name| self.records.get(name).copied())
+                    {
+                        fail!("{} cannot test {} for {}", expr.at, operand.ty, target);
+                    }
+                }
                 if expr.ty != Type::Bool {
                     fail!("{} has a non-boolean test result", expr.at);
                 }

@@ -118,6 +118,72 @@ impl Type {
         }
     }
 
+    /// Whether a value of this type fits a place of the target data type
+    /// (language.md, section 4.10). Assignment can change record layouts.
+    pub fn assignable_to<'a>(
+        &'a self,
+        target: &'a Type,
+        record: impl Fn(&str) -> Option<&'a crate::RecordType>,
+    ) -> bool {
+        use Type::{Any, List, Map, Null, Nullable, Record};
+        let mut pending = vec![(self, target)];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some((from, to)) = pending.pop() {
+            match (from, to) {
+                (_, Any) | (Null, Nullable(_)) => {}
+                (Nullable(a), Nullable(b)) | (List(a), List(b)) | (Map(a), Map(b)) => {
+                    pending.push((a, b));
+                }
+                (a, Nullable(b)) => pending.push((a, b)),
+                (Record(a), Record(b)) if a != b => {
+                    if !seen.insert((a, b)) {
+                        continue;
+                    }
+                    let (Some(a), Some(b)) = (record(a), record(b)) else {
+                        return false;
+                    };
+                    let mut fields: std::collections::BTreeMap<_, _> =
+                        b.fields.iter().map(|f| (&f.name, f)).collect();
+                    if fields.len() != b.fields.len() {
+                        return false;
+                    }
+                    for source in &a.fields {
+                        let Some(dest) = fields.remove(&source.name) else {
+                            return false;
+                        };
+                        if source.optional && !dest.optional {
+                            return false;
+                        }
+                        pending.push((&source.ty, &dest.ty));
+                    }
+                    if fields.values().any(|f| !f.optional) {
+                        return false;
+                    }
+                }
+                _ if from == to => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Whether this type can occur as the target of an `is T` test.
+    /// The null literal has no name. Its predicate is `is null`.
+    pub fn can_test<'a>(
+        &'a self,
+        target: &'a Type,
+        record: impl Fn(&str) -> Option<&'a crate::RecordType>,
+    ) -> bool {
+        let mut inner = target;
+        while let Type::List(t) | Type::Map(t) | Type::Nullable(t) = inner {
+            if matches!(inner, Type::Nullable(_)) && matches!(**t, Type::Nullable(_) | Type::Any) {
+                return false;
+            }
+            inner = t;
+        }
+        *inner != Type::Null && target.assignable_to(self, record)
+    }
+
     /// Whether equality is defined for two data types (section 8.8).
     /// Only the outer operand may differ in nullability. Compare records
     /// structurally, ignoring declaration names, order and field defaults.

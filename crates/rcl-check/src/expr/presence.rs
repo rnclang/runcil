@@ -85,17 +85,25 @@ impl Checker<'_> {
         operand: &ast::Expr,
         place: Place,
     ) -> Option<Expr> {
+        let value = self.optional(operand, place, None)?;
         let test = match test {
             ast::Predicate::Missing => PresenceTest::Missing,
             ast::Predicate::Present => PresenceTest::Present,
             ast::Predicate::Null => PresenceTest::Null,
             ast::Predicate::HasValue => PresenceTest::HasValue,
-            ast::Predicate::Is(_) => {
-                self.error(Code::NotSupported, op, "type tests are not supported yet");
-                return None;
+            ast::Predicate::Is(name) => {
+                let target = self.type_name(name)?;
+                if !value.ty.can_test(&target, |name| self.records.get(name)) {
+                    self.error(
+                        Code::InvalidOperands,
+                        op,
+                        format!("a value of type {} cannot be tested for {target}", value.ty),
+                    );
+                    return None;
+                }
+                PresenceTest::Is(target)
             }
         };
-        let value = self.optional(operand, place, None)?;
         Some(Expr {
             at: self.pos(op),
             ty: Type::Bool,
