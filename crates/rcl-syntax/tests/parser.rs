@@ -694,6 +694,37 @@ fn field_values_are_bounded_and_do_not_consume_the_next_statement() {
 }
 
 #[test]
+fn defaults_are_declarations_with_qualified_heads_and_dotted_entries() {
+    use rcl_syntax::ast::Decl;
+    let source = "defaults for util.install, deploy: config.port: 22, config.host: \"web\"\n";
+    let p = parse("defaults.rcl", source.as_bytes());
+    assert_eq!(errors(&p), []);
+    let [Decl::Defaults(block)] = &p.file.declarations[..] else {
+        panic!("defaults")
+    };
+    assert!(block.line);
+    assert_eq!(block.operations.len(), 2);
+    assert_eq!(block.operations[0][1].name, "install");
+    assert_eq!(block.entries.len(), 1);
+    assert!(
+        matches!(&block.entries[0], Property::Arg { value: ArgValue::Fields(fields), .. } if fields.dotted && fields.fields.len() == 2)
+    );
+    for source in [
+        "defaults for exec,: readOnly: true\n",
+        "defaults for exec: when: false\n",
+        "defaults for exec:\n    output: 1\n",
+        "exec \"echo\"\ndefaults for exec: readOnly: true\n",
+    ] {
+        assert!(
+            !parse("invalid.rcl", source.as_bytes())
+                .diagnostics
+                .is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn dotted_arguments_group_adjacent_prefixes_at_each_level() {
     let source = "deploy: config.web.host: 1, config.web.port: 2, config.db: 3\n";
     let parsed = parse("keys.rcl", source.as_bytes());

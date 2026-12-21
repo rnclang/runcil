@@ -508,7 +508,7 @@ impl Checker<'_> {
                     .get(&name.name)
                     .is_some_and(|decl| match (decl.kind, place) {
                         (VarKind::Collect | VarKind::Param, _) | (_, Place::End) => true,
-                        (_, Place::Default) => false,
+                        (_, Place::Default | Place::ArgumentDefault) => false,
                         (VarKind::Value, Place::Item(i)) => decl.item <= i,
                         (_, Place::Item(i) | Place::Output(i)) => decl.item < i,
                     })
@@ -862,7 +862,7 @@ impl Checker<'_> {
                         return None;
                     }
                     (VarKind::Param, _) => true,
-                    (_, Place::Default) => false,
+                    (_, Place::Default | Place::ArgumentDefault) => false,
                     (_, Place::End) => true,
                     (VarKind::Value, Place::Item(i)) => decl.item <= i,
                     (_, Place::Item(i) | Place::Output(i)) => decl.item < i,

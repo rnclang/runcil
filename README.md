@@ -66,6 +66,30 @@ from `--args-file`. Use the file for nested collections.
 The program's `--help` shows each parameter's type, documentation and
 default expression as written, including parentheses and named arguments.
 
+## Share arguments between steps
+
+Use `defaults for` before the first step to set the same argument for
+several invocations. Each invocation can replace a whole argument,
+including an environment map.
+
+```rcl
+param who: string
+
+defaults for exec: cmd: ["echo", who], readOnly: true
+
+exec as inherited
+exec ["echo", "override"] as custom
+exec as again
+
+output: [inherited.text, custom.text, again.text]
+```
+
+With `--who hello`, the result is `["hello","override","hello"]`.
+Runcil checks defaults where they are declared and evaluates them
+only for the steps that use them. A default can read parameters.
+It stays in its own file. Policy defaults and group scopes are still
+in development.
+
 ## Transform a collection
 
 `collect` makes a list from another list or map. Use `when` to filter elements

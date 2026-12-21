@@ -106,6 +106,8 @@ struct Decl {
 enum Place {
     /// The default of a parameter.
     Default,
+    /// A shared operation argument, after parameter binding and before steps.
+    ArgumentDefault,
     /// An item of the sequence, by its index: a `values` block, or the
     /// guard, the description and the arguments of an invocation.
     Item(usize),
@@ -302,6 +304,7 @@ impl<'a> Checker<'a> {
             }
         }
 
+        let defaults = self.argument_defaults(&file.declarations);
         let mut steps = Vec::new();
         for (i, (item, vars)) in file.items.iter().zip(item_vars).enumerate() {
             match item {
@@ -312,7 +315,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Item::Invoke(inv) => {
-                    if let Some(op) = self.invoke(inv, i, vars[0]) {
+                    if let Some(op) = self.invoke(inv, i, vars[0], &defaults) {
                         steps.push(Step::Operation(Box::new(op)));
                     }
                 }

@@ -164,18 +164,10 @@ check/processes.yaml	a script cannot insert a value after a here-document operat
 check/processes.yaml	a script with a constant argument and binary input
 check/processes.yaml	a variable cannot be the whole script
 check/processes.yaml	creates makes the text optional
-check/short-forms.yaml	argument in defaults without for
 check/short-forms.yaml	argument that is not marked
-check/short-forms.yaml	default that reads a parameter
-check/short-forms.yaml	defaults for an operation
-check/short-forms.yaml	entry of the wrong type
-check/short-forms.yaml	entry that another operation of the list does not have
-check/short-forms.yaml	entry that the operation does not have
-check/short-forms.yaml	entry that two blocks give
 check/short-forms.yaml	field of the output after an operation with a guard
 check/short-forms.yaml	field of the output read through the result
 check/short-forms.yaml	field that the output does not have
-check/short-forms.yaml	name after for that is no operation
 check/short-forms.yaml	one name for package
 check/short-forms.yaml	one name where a list is expected
 check/short-forms.yaml	parameter of the element type
@@ -251,9 +243,6 @@ syntax/format.yaml	case with a comment keeps its block
 syntax/format.yaml	case with one invocation goes on its line
 syntax/format.yaml	comments
 syntax/format.yaml	declarations of different kinds
-syntax/format.yaml	defaults and the forms of S7 and S9 stay as written
-syntax/format.yaml	entries of defaults with a block
-syntax/format.yaml	entries of defaults with a dotted key
 syntax/format.yaml	groups are blocks
 syntax/format.yaml	handler after a parameter
 syntax/format.yaml	optional field
@@ -264,7 +253,6 @@ syntax/format.yaml	pipeline on several lines
 syntax/format.yaml	prefix target is removed
 syntax/format.yaml	spaces
 syntax/format.yaml	steps that are blocks
-syntax/format.yaml	words of import and defaults
 syntax/short-forms.yaml	caption at the end of a case
 syntax/short-forms.yaml	caption in a case
 syntax/short-forms.yaml	case with an invocation that has a block keeps its block

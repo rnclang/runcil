@@ -3,7 +3,7 @@
 
 use rcl_diag::Span;
 use rcl_syntax::ast::{
-    ArgValue, Decl, Ident, NamedValue, Section, SectionPart, Template, TemplatePart,
+    ArgValue, Decl, Defaults, Ident, NamedValue, Section, SectionPart, Template, TemplatePart,
 };
 
 use super::{INDENT, Printer};
@@ -59,6 +59,7 @@ impl Printer<'_> {
                     }
                     self.block_end(self.column(head.start), INDENT);
                 }
+                Decl::Defaults(defaults) => self.defaults(defaults, 0),
                 Decl::Template(template) => self.template(template),
                 Decl::Test(test) => {
                     let line = format!("test {}:", self.src(test.name.span));
@@ -74,6 +75,42 @@ impl Printer<'_> {
                 }
             }
         }
+    }
+
+    fn defaults(&mut self, defaults: &Defaults, indent: usize) {
+        let mut head = String::from("defaults");
+        if !defaults.operations.is_empty() {
+            head.push_str(" for ");
+            let operations = defaults
+                .operations
+                .iter()
+                .map(|name| names(name, "."))
+                .collect::<Vec<_>>();
+            head.push_str(&operations.join(", "));
+        }
+        head.push(':');
+        let header = defaults.header;
+        let entries = &defaults.entries;
+        let end = entries.last().map_or(header.end, |e| e.span().end);
+        let column = self.column(header.start);
+        if entries.len() <= 3
+            && !self.has_comment(header.start, end, defaults.line, column)
+            && let Some(parts) = entries
+                .iter()
+                .map(|e| self.line_part(e, indent + INDENT))
+                .collect::<Option<Vec<_>>>()
+        {
+            let line = format!("{head} {}", parts.join(", "));
+            if Self::fits(indent, &line) {
+                self.unit(indent, header.start, end, &line);
+                return;
+            }
+        }
+        self.unit(indent, header.start, header.end, &head);
+        for entry in entries {
+            self.part(entry, indent + INDENT);
+        }
+        self.block_end(column, indent + INDENT);
     }
 
     fn named_value(&mut self, part: &NamedValue, indent: usize) {
