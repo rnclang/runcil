@@ -127,6 +127,24 @@ This is your assertion. The command can still change state. Runcil reports
 you accept it with `okCodes`. The separate `probe` operation in the language
 specification accepts every exit code and adds an `ok` field.
 
+## Skip work based on a path
+
+```rcl
+param marker: string
+
+exec.read "echo ready" as check: creates: marker
+
+output: check.text ?? "skipped"
+```
+
+`creates` skips the command if the path already exists. `removes` skips it
+if the path is absent. Runcil checks `creates` first. A dangling symbolic
+link counts as present. Relative paths start at the engine's working
+directory, even when the command has its own `workdir`.
+
+A skipped step has zero attempts and no process fields or output.
+Check `check.succeeded` or use a fallback to read an optional field.
+
 ## Pass input to a program
 
 Give `exec` a string or bytes as `stdin`. Runcil encodes a string as
