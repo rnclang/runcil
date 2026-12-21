@@ -10,6 +10,8 @@ use super::{Argument, ArgumentValue};
 use crate::{Checker, Place};
 
 impl Checker<'_> {
+    /// Check `convert[T, S]` or `bind[T, S]`. The required T names the result.
+    /// The optional S tells the checker how to type the input expression.
     pub(super) fn conversion_call(
         &mut self,
         call: &ast::Call,
