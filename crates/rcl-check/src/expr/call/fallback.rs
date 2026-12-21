@@ -5,7 +5,7 @@ use rcl_diag::{Code, Span};
 use rcl_plan::{BinaryOp, Expr, ExprKind, Type};
 use rcl_syntax::ast;
 
-use super::super::{common_type, is_empty_list, required};
+use super::super::{is_empty_list, required};
 use super::{Argument, ArgumentValue};
 use crate::{Checker, Place};
 
@@ -141,7 +141,7 @@ impl Checker<'_> {
             (None, Some(Type::Null), Some(b)) if coalesce => b.clone(),
             (None, Some(a), Some(b)) => {
                 let a = if coalesce { required(a) } else { a };
-                let Some(ty) = common_type(a, b) else {
+                let Some(ty) = self.common_type(a, b, right_span) else {
                     self.error(
                         Code::TypeMismatch,
                         right_span,

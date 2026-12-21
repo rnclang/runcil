@@ -280,7 +280,7 @@ impl Checker<'_> {
             }
             only_literals &= decimal;
             inferred = Some(if let Some(prev) = &inferred {
-                let Some(common) = expr::common_type(prev, candidate) else {
+                let Some(common) = self.common_type(prev, candidate, arg.span) else {
                     self.error(
                         Code::TypeMismatch,
                         arg.span,

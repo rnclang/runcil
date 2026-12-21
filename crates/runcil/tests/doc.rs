@@ -223,6 +223,31 @@ output:
 }
 
 #[test]
+fn inferred_common_records_document_their_fields_without_internal_ids() {
+    let p = Project::new("common");
+    p.put(
+        "main.rcl",
+        r#"type Local:
+    host: string
+    port?: int
+type Remote:
+    port: int
+    host?: string
+
+param localServer: Local
+param remoteServer: Remote
+
+output: [localServer, remoteServer]
+"#,
+    );
+    let doc: Value = serde_json::from_str(&p.text(&["--format=json"])).unwrap();
+    assert_eq!(
+        doc["entries"][0]["output"]["type"],
+        "list[{host?: string, port?: int}]"
+    );
+}
+
+#[test]
 fn author_markdown_stays_plain_text_and_ids_encode_utf8() {
     let p = Project::new("prose");
     let name = "Ω-_<img>.rcl";

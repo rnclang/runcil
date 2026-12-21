@@ -109,7 +109,8 @@ pub struct Resource {
 
 /// A record type for an operation result, a contract type, a predeclared
 /// record or an anonymous block of fields. An anonymous record uses the
-/// module index and the byte offset of the block in its name.
+/// module index and the byte offset of the block in its name. A common
+/// record inferred from two types also carries a layout index.
 ///
 /// The checker names the result of an operation by the contract of the
 /// operation: `core/exec.result`. With an output of the type `T`, the

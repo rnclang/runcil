@@ -798,6 +798,20 @@ fn record_declarations_emit_one_layout_per_parameter_type() {
 }
 
 #[test]
+fn inferred_null_only_fields_survive_record_reordering() {
+    let source = "values:\n    a: id: 1, empty: null\n    b: empty: null, id: 2\noutput: [a, b]\n";
+    let ir = generate(&plan(source), &pack()).unwrap();
+    assert_eq!(ir.matches("call void @rcl_narrow(").count(), 1);
+    assemble(&llvm_as(), "null-field", &ir).expect("a shared record with an inferred null");
+
+    // Null has no source spelling as a declared parameter type.
+    let mut invalid = plan("param a: string\noutput: 1\n");
+    let id = invalid.scenario.params[0].var;
+    invalid.variables[id as usize].ty = rcl_plan::Type::Null;
+    assert!(generate(&invalid, &pack()).is_err());
+}
+
+#[test]
 fn a_presence_test_evaluates_its_operand_once() {
     let source = "param title: string? = null\nparam m: map[int]\noutput: [m[\"k\"] has value, args.title is present]\n";
     let ir = generate(&plan(source), &pack()).unwrap();

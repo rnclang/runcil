@@ -321,6 +321,32 @@ field of type `int`, `float`, `string`, `duration` or `datetime`. A constant
 field name is checked at compile time. If the name comes from a parameter,
 an invalid choice reports `RCL4005` even when the list is empty.
 
+## Combine records with different optional fields
+
+A list or a choice can use records with different types. If either type
+accepts both values, Runcil uses that type. If both do, the first wins.
+Otherwise the field names must match. Runcil takes the fields in the
+first record's order and finds a common type for each field. A field
+that can be absent on either side stays optional.
+
+```rcl
+type Local:
+    host: string
+    port?: int
+type Remote:
+    port: int
+    host?: string
+
+param localServer: Local
+param remoteServer: Remote
+
+output: [localServer, remoteServer]
+```
+
+With `{"localServer":{"host":"web"},"remoteServer":{"port":80}}`,
+the result is `[{"host":"web"},{"port":80}]`. The same rules apply to
+`if`, `match`, `??` and inferred type arguments.
+
 ## Return structured data
 
 A block of fields in `values` or `output` builds a record. Use a dot to read

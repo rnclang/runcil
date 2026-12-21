@@ -2092,6 +2092,57 @@ for result in all missing null extra tags wrong; do
 done
 
 # Instantiate nested generic records and keep the written types in CLI help.
+cat >unified.rcl <<'EOF'
+type Left:
+    name: string
+    count?: int
+    note: string? = null
+type Right:
+    note?: string?
+    count: int?
+    name: string?
+
+param left: Left
+param right: Right
+param optional: Left?
+param choose: bool
+
+values:
+    list: [left, right]
+    chosen: left if choose else right
+    preferred: optional ?? right
+    branch: match choose
+        true: right
+        else: left
+    one: id: 1, empty: null
+    two: empty: null, id: 2
+
+output:
+    items: list
+    names: [list[0].name, list[1].name]
+    chosen: chosen
+    chosenCount: chosen.count
+    branch: branch
+    preferred: preferred
+    merged: concat([left], [right])
+    nulls: [one, two]
+EOF
+printf '%s\n' '{"left":{"name":"api"},"right":{"name":"log","count":null},"optional":null,"choose":true}' >unified-0.json
+printf '%s\n' '{"left":{"name":"db","count":0,"note":"x"},"right":{"name":null,"note":null,"count":2},"optional":{"name":"choice","count":9},"choose":false}' >unified-1.json
+offline "$runcil" fmt --check unified.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "unified-$mode" unified.rcl
+    capture "unified-0-$mode" "./unified-$mode" --args-file unified-0.json
+    test "$(cat "unified-0-$mode.status")" = 0
+    test "$(cat "unified-0-$mode.out")" = '{"items":[{"name":"api","note":null},{"name":"log","count":null}],"names":["api","log"],"chosen":{"name":"api","note":null},"branch":{"count":null,"name":"log"},"preferred":{"name":"log","count":null},"merged":[{"name":"api","note":null},{"name":"log","count":null}],"nulls":[{"id":1,"empty":null},{"id":2,"empty":null}]}'
+    capture "unified-1-$mode" "./unified-$mode" --args-file unified-1.json
+    test "$(cat "unified-1-$mode.status")" = 0
+    test "$(cat "unified-1-$mode.out")" = '{"items":[{"name":"db","count":0,"note":"x"},{"name":null,"count":2,"note":null}],"names":["db",null],"chosen":{"name":null,"count":2,"note":null},"chosenCount":2,"branch":{"note":"x","count":0,"name":"db"},"preferred":{"name":"choice","count":9,"note":null},"merged":[{"name":"db","count":0,"note":"x"},{"name":null,"count":2,"note":null}],"nulls":[{"id":1,"empty":null},{"id":2,"empty":null}]}'
+done
+for result in 0 1; do
+    compare "unified-$result-merged" "unified-$result-objects"
+done
+
 cat >assignments.rcl <<'EOF'
 type Data:
     name: string
