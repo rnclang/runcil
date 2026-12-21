@@ -602,6 +602,35 @@ fn collect_parts_and_local_names_are_parsed() {
 }
 
 #[test]
+fn collect_item_can_be_a_block_of_fields() {
+    let source = "output: collect\n    each: server in servers\n    item:\n        name: server.name\n        address: server.host\n";
+    let parsed = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&parsed), []);
+    let Expr::Collect(collect) = &parsed.file.output.as_ref().unwrap().value else {
+        panic!("collect value")
+    };
+    let rcl_syntax::ast::ArgValue::Fields(fields) = &*collect.item else {
+        panic!("record item")
+    };
+    assert!(!fields.line);
+    assert_eq!(fields.fields.len(), 2);
+    assert_eq!(text(&parsed, fields.fields[0].span), "name: server.name");
+    assert_eq!(text(&parsed, fields.fields[1].span), "address: server.host");
+
+    let nested = "output: collect\n    each: server in servers\n    item:\n        children: collect\n            each: child in server.children\n            item: child.name\n";
+    assert_eq!(errors(&parse("main.rcl", nested.as_bytes())), []);
+
+    let repeated = "output: collect\n    each: server in servers\n    item:\n        name: server.name\n    item: server.host\n";
+    assert_eq!(
+        errors(&parse("main.rcl", repeated.as_bytes()))[0].0,
+        "RCL1201"
+    );
+
+    let empty = "output: collect\n    each: server in servers\n    item:\n";
+    assert_eq!(errors(&parse("main.rcl", empty.as_bytes()))[0].0, "RCL1202");
+}
+
+#[test]
 fn collect_requires_each_and_item_and_rejects_repeated_parts() {
     for source in [
         "output: collect\n    each: x in xs\n",
