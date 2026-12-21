@@ -33,6 +33,53 @@ fn formatted_cases_of_slice_1() {
 }
 
 #[test]
+fn a_separator_must_not_add_text_to_a_block_that_keeps_newlines() {
+    for mark in ["|+", ">+", "f|+", "f>+"] {
+        for lines in ["", "        keep\n", "        keep\n\n"] {
+            for source in [
+                format!(
+                    "exec \"a\":\n    note: {mark}    # keep\n{lines}exec \"b\":\n    note: |\n        text\n"
+                ),
+                format!(
+                    "defaults for exec:\n    data: {mark}    # keep\n{lines}param user: string\n"
+                ),
+            ] {
+                assert_eq!(format_ok(&source), source);
+            }
+        }
+    }
+}
+
+#[test]
+fn step_spacing_follows_the_canonical_layout_including_captions() {
+    let input = r#"group "a" as first:
+    concurrency: 2
+    steps:
+        message "a"
+# A caption is part of the second step.
+"Write"
+exec "b":
+    a: 1
+    b: 2
+    c: 3
+    d: 4
+message "c":
+    when: ready
+group "d":
+    steps:
+        exec "d"
+match x:
+    true: exec "e"
+"#;
+    let expected = input
+        .replace("\n# A caption", "\n\n# A caption")
+        .replace("message \"c\":\n    when", "message \"c\": when")
+        .replace("\nmatch x:", "\n\nmatch x:");
+    assert_eq!(format_ok(input), expected);
+    assert_eq!(format_ok(&expected), expected);
+}
+
+#[test]
 fn formatting_twice_changes_nothing() {
     let path = rcl_spec::dir().join("conformance/syntax/slice1.yaml");
     let cases = rcl_conformance::syntax_cases(&path).expect("the cases of slice 1");

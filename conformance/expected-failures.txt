@@ -174,14 +174,5 @@ check/templates.yaml	separator that is no string
 check/templates.yaml	value and section of a template with one name
 check/templates.yaml	values and sections that use each other
 syntax/accepted.yaml	session without settings
-syntax/errors.yaml	description of a group
-syntax/errors.yaml	group without steps
-syntax/errors.yaml	sensitive on a group
 syntax/errors.yaml	session without a type
-syntax/errors.yaml	unknown property of a group
-syntax/execution.yaml	dotted policy of a group
-syntax/execution.yaml	group with policies, values, a handler and hooks
-syntax/execution.yaml	group with two steps blocks
-syntax/format.yaml	groups are blocks
 syntax/format.yaml	prefix target is removed
-syntax/format.yaml	steps that are blocks

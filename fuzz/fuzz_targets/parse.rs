@@ -5,7 +5,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rcl_syntax::ast::{Decl, Item, Member, ParamEntry, Property, TemplatePart};
+use rcl_syntax::ast::{Decl, GroupPart, Item, Member, ParamEntry, Property, TemplatePart};
 use rcl_syntax::parse;
 
 fuzz_target!(|data: &[u8]| {
@@ -80,6 +80,24 @@ fuzz_target!(|data: &[u8]| {
     }
     while let Some(item) = items.pop() {
         match item {
+            Item::Group(group) => {
+                assert!(inside(group.header) && inside(group.name.span) && inside(group.span));
+                assert!(group.alias.as_ref().is_none_or(|a| inside(a.span)));
+                for part in &group.parts {
+                    match part {
+                        GroupPart::Property(p) => {
+                            assert!(inside(p.span()));
+                            if let Property::Hook { body, .. } = p.as_ref() {
+                                items.extend(&body.items);
+                            }
+                        }
+                        GroupPart::Handler(h) => items.extend(&h.body.items),
+                        GroupPart::Defaults(d) => assert!(inside(d.header)),
+                        GroupPart::Steps(body) => items.extend(&body.items),
+                        GroupPart::Values(v) => assert!(inside(v.span)),
+                    }
+                }
+            }
             Item::Match(step) => {
                 assert!(inside(step.span) && inside(step.header) && inside(step.subject.span()));
                 assert!(step.alias.as_ref().is_none_or(|a| inside(a.span)));

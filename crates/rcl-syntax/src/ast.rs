@@ -104,8 +104,41 @@ pub enum Item {
     Values(Values),
     /// An invocation of an operation, with its caption.
     Invoke(Invoke),
+    /// A named group of steps.
+    Group(Box<Group>),
     /// A step that chooses one case by its subject.
     Match(Box<MatchStep>),
+}
+
+/// A named group of steps, with its parts in source order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// The name may insert values.
+    pub name: Str,
+    /// The name of the result, when given.
+    pub alias: Option<Ident>,
+    /// From the keyword through the colon after the name or alias.
+    pub header: Span,
+    /// Group properties and local declarations, including the step suite.
+    pub parts: Vec<GroupPart>,
+    /// The whole group.
+    pub span: Span,
+}
+
+/// A part in the body of a group. A group can interleave properties
+/// and declarations, but it has exactly one block of steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupPart {
+    /// A structural property shared with invocations.
+    Property(Box<Property>),
+    /// Defaults local to the group.
+    Defaults(Defaults),
+    /// Bindings local to the group.
+    Values(Values),
+    /// A handler local to the group.
+    Handler(Handler),
+    /// The steps of the group.
+    Steps(Suite),
 }
 
 /// A `match` step, including an optional name for its result.

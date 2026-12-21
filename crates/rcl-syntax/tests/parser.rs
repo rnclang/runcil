@@ -193,6 +193,91 @@ fn keys_are_names_strings_or_expressions_in_parentheses() {
 }
 
 #[test]
+fn groups_keep_parts_in_source_order_and_allow_batch_limits() {
+    use rcl_syntax::ast::GroupPart;
+    let source = r#"group "Deploy $env" as deployment:
+    concurrency: 2
+    policy.timeout: 1m
+    policy.allowFail: false
+    values: name: "test"
+    handler reload:
+        message name
+    steps:
+        group "Check":
+            steps:
+                message name
+    always:
+        message "done"
+    outputs.id: 1
+"#;
+    let parsed = parse("steps.rcl", source.as_bytes());
+    assert_eq!(parsed.diagnostics, []);
+    let [Item::Group(group)] = &parsed.file.items[..] else {
+        panic!()
+    };
+    assert_eq!(group.alias.as_ref().unwrap().name, "deployment");
+    assert!(group.name.has_insertion());
+    let [
+        GroupPart::Property(limit),
+        GroupPart::Property(policy),
+        GroupPart::Values(_),
+        GroupPart::Handler(_),
+        GroupPart::Steps(body),
+        GroupPart::Property(hook),
+        GroupPart::Property(outputs),
+    ] = &group.parts[..]
+    else {
+        panic!()
+    };
+    assert!(matches!(limit.as_ref(), Property::Limit { .. }));
+    assert!(matches!(policy.as_ref(), Property::Fields { fields, .. } if fields.fields.len() == 2));
+    assert!(matches!(body.items.as_slice(), [Item::Group(_)]));
+    assert!(matches!(hook.as_ref(), Property::Hook { .. }));
+    assert!(matches!(outputs.as_ref(), Property::Fields { name, .. } if name.name == "outputs"));
+}
+
+#[test]
+fn invalid_group_parts_report_the_keyword_or_the_group_name() {
+    for (parts, error) in [
+        ("    when: true\n", ("RCL1202", 1, 7)),
+        (
+            "    steps:\n        a\n    steps:\n        b\n",
+            ("RCL1201", 4, 5),
+        ),
+        (
+            "    when: true\n    when: false\n    steps:\n        a\n",
+            ("RCL1201", 3, 5),
+        ),
+        ("    on: a\n    steps:\n        b\n", ("RCL1101", 2, 5)),
+        ("    notify: a\n    steps:\n        b\n", ("RCL1101", 2, 5)),
+        (
+            "    steps:\n        a\n    output: 1\n    outputs.n: 2\n",
+            ("RCL1203", 5, 5),
+        ),
+    ] {
+        let p = parse("group.rcl", format!("group \"g\":\n{parts}").as_bytes());
+        assert_eq!(
+            errors(&p)[0],
+            (error.0.to_owned(), error.1, error.2),
+            "{parts}"
+        );
+    }
+}
+
+#[test]
+fn nested_group_suites_share_the_depth_limit() {
+    let mut source = String::new();
+    let mut indent = String::new();
+    for _ in 0..=MAX_DEPTH {
+        source.push_str(&format!("{indent}group \"next\":\n{indent}    steps:\n"));
+        indent.push_str("        ");
+    }
+    source.push_str(&format!("{indent}a\n"));
+    let p = parse("group.rcl", source.as_bytes());
+    assert_eq!(p.diagnostics[0].code.to_string(), "RCL1102");
+}
+
+#[test]
 fn short_forms_give_the_same_nodes() {
     let block = parse("a.rcl", b"exec \"a\":\n    when: b\n    workdir: \"/\"\n");
     let line = parse("b.rcl", b"exec \"a\": when: b, workdir: \"/\"\n");

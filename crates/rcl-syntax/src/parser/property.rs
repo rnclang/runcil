@@ -5,13 +5,18 @@ use rcl_diag::Code;
 impl Parser<'_> {
     /// Structural properties are unique. Dotted keys are grouped before
     /// checking, so two adjacent entries of one policy count only once.
-    pub(super) fn check_props(&mut self, invoke: &Invoke) {
-        let repeated = invoke
-            .props
-            .iter()
-            .any(|prop| matches!(prop, Property::Each(_)));
+    pub(super) fn check_properties<'p>(
+        &mut self,
+        props: impl Iterator<Item = &'p Property>,
+        invoke: Option<&Invoke>,
+    ) {
+        let limits_allowed = invoke.is_none_or(|inv| {
+            inv.props
+                .iter()
+                .any(|prop| matches!(prop, Property::Each(_)))
+        });
         let mut seen: Vec<&str> = Vec::new();
-        for prop in &invoke.props {
+        for prop in props {
             let (word, key) = match prop {
                 Property::Hook { kind, body } => (kind.text(), body.header),
                 Property::When { key, .. } => ("when", *key),
@@ -21,7 +26,7 @@ impl Parser<'_> {
                 Property::Sensitive { key, .. } => ("sensitive", *key),
                 Property::Fields { name, .. } => (name.name.as_str(), name.span),
                 Property::Limit { name, value } => {
-                    if !repeated {
+                    if !limits_allowed {
                         self.issue(
                             Code::MissingPart,
                             value.span(),
@@ -33,7 +38,7 @@ impl Parser<'_> {
                 Property::Output(o) => ("output", o.key),
                 Property::Arg { .. } => continue,
             };
-            if word == "description" && invoke.caption.is_some() {
+            if word == "description" && invoke.is_some_and(|inv| inv.caption.is_some()) {
                 self.issue(
                     Code::ConflictingParts,
                     key,
