@@ -385,6 +385,34 @@ fn typed_blocks_keep_the_type_on_the_first_line() {
 }
 
 #[test]
+fn repeated_roots_keep_distinct_bindings_instead_of_dotted_paths() {
+    for source in [
+        "deploy:\n    rows: table\n    rows: name: value\n",
+        "deploy:\n    rows: name: value # one\n    rows: name: value, size: 2\n",
+        "deploy:\n    rows: name: value\n    rows: table\n",
+        "deploy:\n    rows: name: value\n    # separate entry\n    rows: size: 2\n",
+        "defaults for deploy:\n    rows: table\n    rows: name: value\n",
+        "output:\n    rows: table\n    rows: name: value\n",
+        "output:\n    - rows: name: value\n      rows: name: other\n",
+        "output: collect\n    each: value in data\n    item:\n        rows: table\n        rows: name: value\n",
+        "output:\n    root:\n        rows: table\n        rows: name: value\n",
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once.matches("rows:").count(), 2, "{source} became {once}");
+        assert_eq!(
+            once.matches("# separate").count(),
+            source.matches("# separate").count()
+        );
+        assert_eq!(once, format_ok(&once));
+    }
+    let source = "deploy:\n    rows: name: value\n    rows: table\n    config: region: loc\n";
+    let printed = format_ok(source);
+    assert!(printed.contains("config.region: loc"), "{printed}");
+    assert!(printed.find("name: value").unwrap() < printed.find("rows: table").unwrap());
+    assert_eq!(printed, format_ok(&printed));
+}
+
+#[test]
 fn defaults_keep_their_scope_comments_and_block_values() {
     for source in [
         "defaults for exec:\n    workdir: |-\n",
@@ -403,6 +431,34 @@ fn defaults_keep_their_scope_comments_and_block_values() {
 #[test]
 fn dotted_keys_keep_comments_quoted_names_and_grouped_prefixes() {
     for (source, want) in [
+        (
+            "output:\r\n    note: >\r\n        abc   \r\n           # data  \r\n    # comment  \r\n",
+            "output:\n    note: >\n        abc   \n           # data  \n    # comment\n",
+        ),
+        (
+            "deploy:\r\n    config:\r\n        note: > # title\r\n            abc    \r\n               # data   \r\n        # comment   \r\n",
+            "deploy:\n    config:\n        note: >    # title\n            abc    \n               # data   \n        # comment\n",
+        ),
+        (
+            "deploy:\n   long.section.key: # keep\n       - \"ok\"\n",
+            "deploy:\n    long:\n        section:\n            key: # keep\n                - \"ok\"\n",
+        ),
+        (
+            "values:\n    servers:\n        - name: \"web\"\n          info:\n              port: 80\n              # port note\n",
+            "values:\n    servers:\n        - name: \"web\"\n          info:\n              port: 80\n              # port note\n",
+        ),
+        (
+            "output:\n    info:\n        port: 80\n        # port note\n",
+            "output:\n    info:\n        port: 80\n        # port note\n",
+        ),
+        (
+            "values:\n  config:\n    a: 1\n    b: 2\n       # nested\n",
+            "values:\n    config:\n        a: 1\n        b: 2\n        # nested\n",
+        ),
+        (
+            "deploy:\n a.b:\n      rows: value\n       # nested\n",
+            "deploy:\n    a:\n        b:\n            rows: value\n            # nested\n",
+        ),
         (
             "deploy: x.a.b: 1, x.a.c: 2\n",
             "deploy:\n    x.a: b: 1, c: 2\n",

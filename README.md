@@ -214,7 +214,9 @@ output: ports
 
 A dotted key creates nested fields. Keep entries that share a prefix
 next to each other. A quoted key such as `"app.port"` stays a single key.
-In a map each part of a dotted key reads a variable.
+In a map each part of a dotted key reads a variable. If an argument
+or field name occurs twice, `runcil fmt` keeps the entries separate
+so that `runcil check` can report the duplicate.
 
 ```rcl
 param group: string
