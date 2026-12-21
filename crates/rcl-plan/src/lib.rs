@@ -532,6 +532,15 @@ pub enum ExprKind {
         /// The elements.
         items: Vec<Expr>,
     },
+    /// Evaluate the condition first, then exactly one branch.
+    Conditional {
+        /// A present boolean.
+        condition: Box<Expr>,
+        /// The result when the condition is true.
+        value: Box<Expr>,
+        /// The result when the condition is false.
+        fallback: Box<Expr>,
+    },
     /// Evaluate the subject once and the chosen arm only.
     Match {
         /// The checked subject.
@@ -1340,6 +1349,18 @@ impl<'a> Validator<'a> {
             }
             ExprKind::List { items } | ExprKind::Text { parts: items } => {
                 items.iter().try_for_each(|item| self.expr_in(item, scope))
+            }
+            ExprKind::Conditional {
+                condition,
+                value,
+                fallback,
+            } => {
+                if condition.ty != Type::Bool || value.ty != expr.ty || fallback.ty != expr.ty {
+                    fail!("{} has inconsistent conditional types", expr.at);
+                }
+                self.expr_in(condition, scope)?;
+                self.expr_in(value, scope)?;
+                self.expr_in(fallback, scope)
             }
             ExprKind::Match { subject, arms, .. } => {
                 if !matches!(subject.ty, Type::String | Type::Int | Type::Bool)

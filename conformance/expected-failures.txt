@@ -65,7 +65,6 @@ check/errors.yaml	argument bound twice
 check/errors.yaml	argument error comes first
 check/errors.yaml	bind of a list
 check/errors.yaml	bind to a number
-check/errors.yaml	branches without common type
 check/errors.yaml	collect over a number
 check/errors.yaml	collect over a value of the type any
 check/errors.yaml	collect with a key that is no string
@@ -74,7 +73,6 @@ check/errors.yaml	collect with an item that can be missing
 check/errors.yaml	constant argument above the maximum
 check/errors.yaml	constant argument below the minimum
 check/errors.yaml	constant argument that is no version
-check/errors.yaml	constant error in a branch
 check/errors.yaml	constant pattern that is not valid
 check/errors.yaml	convert from a list to a string
 check/errors.yaml	cycle of record types

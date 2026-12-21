@@ -582,6 +582,37 @@ for result in signed equal zero subtract divide negate; do
     compare "arithmetic-$result-merged" "arithmetic-$result-objects"
 done
 
+# Only the selected branch of a conditional may evaluate a conversion.
+cat >choose.rcl <<'EOF'
+param mode: string
+param raw: string
+
+output:
+    value: parse[int](raw) if mode == "read" else 0 if mode == "skip" else 1
+    optional: null if mode == "skip" else raw
+    constant: 7 if true else 1 / 0
+EOF
+offline "$runcil" fmt --check choose.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "choose-$mode" choose.rcl
+    capture "choose-skip-$mode" "./choose-$mode" --mode skip --raw bad
+    test "$(cat "choose-skip-$mode.status")" = 0
+    test "$(cat "choose-skip-$mode.out")" = '{"value":0,"optional":null,"constant":7}'
+    capture "choose-read-$mode" "./choose-$mode" --mode read --raw 42
+    test "$(cat "choose-read-$mode.status")" = 0
+    test "$(cat "choose-read-$mode.out")" = '{"value":42,"optional":"42","constant":7}'
+    capture "choose-other-$mode" "./choose-$mode" --mode other --raw bad
+    test "$(cat "choose-other-$mode.status")" = 0
+    test "$(cat "choose-other-$mode.out")" = '{"value":1,"optional":"bad","constant":7}'
+    capture "choose-invalid-$mode" "./choose-$mode" --mode read --raw bad
+    test "$(cat "choose-invalid-$mode.status")" = 1
+    test ! -s "choose-invalid-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at choose.rcl:5:12' "choose-invalid-$mode.err" >/dev/null
+done
+for result in skip read other invalid; do
+    compare "choose-$result-merged" "choose-$result-objects"
+done
+
 # Template values use collect in the same child-frame ABI as scenario values.
 cat >collect-template.rcl <<'EOF'
 template servers:

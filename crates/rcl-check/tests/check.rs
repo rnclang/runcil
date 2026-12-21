@@ -115,13 +115,10 @@ fn pipeline_depth_is_bounded_by_the_parser() {
 }
 
 #[test]
-fn new_operators_have_diagnostics_at_the_operator() {
-    for (expr, col) in [("1 is int", 11), ("1 if true else 0", 11)] {
-        let errors = check_all(&format!("output: {expr}\n")).unwrap_err();
-        let d = &errors[0];
-        assert_eq!(d.code.to_string(), "RCL2104", "{expr}");
-        assert_eq!(d.position.column, col, "{expr}");
-    }
+fn unsupported_type_test_points_at_the_operator() {
+    let errors = check_all("output: 1 is int\n").unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2104");
+    assert_eq!(errors[0].position.column, 11);
 }
 
 #[test]
@@ -629,6 +626,78 @@ fn match_patterns_have_the_subject_type_and_distinct_decoded_values() {
             at,
             "{source} {errors:?}"
         );
+    }
+}
+
+#[test]
+fn conditional_values_share_types_and_use_the_expected_branch_type() {
+    for (expr, want) in [
+        ("1 if enabled else null", Type::nullable(Type::Int)),
+        ("null if enabled else 1", Type::nullable(Type::Int)),
+        ("[] if enabled else [1]", Type::list(Type::Int)),
+        ("[1] if enabled else []", Type::list(Type::Int)),
+        ("2 if enabled else 3 if enabled else 4", Type::Int),
+    ] {
+        let p = check_all(&format!("param enabled: bool\noutput: {expr}\n")).unwrap();
+        round_trip(expr, &p);
+        assert_eq!(p.scenario.output.as_ref().unwrap().ty, want);
+    }
+    let p = check_all("param enabled: bool\noutput: list[int] = [] if enabled else []\n").unwrap();
+    round_trip("typed conditional", &p);
+    assert_eq!(p.scenario.output.unwrap().ty, Type::list(Type::Int));
+}
+
+#[test]
+fn conditional_constants_evaluate_only_the_selected_branch() {
+    for expr in ["7 if true else 1 / 0", "parse[int](\"x\") if false else 7"] {
+        let p = check_all(&format!("output: {expr}\n")).unwrap();
+        let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_int(), Some(7));
+    }
+    // A constant within a dynamic conditional is checked on its own.
+    for (expr, code, word) in [
+        ("1 if 5 else 2", "RCL2301", "5"),
+        ("1 if true else \"no\"", "RCL2301", "\"no\""),
+        ("2 if true else unknown", "RCL2001", "unknown"),
+        ("1 if enabled else 1 / 0", "RCL4002", "/"),
+        ("1 if false else parse[int](\"x\")", "RCL4006", "parse"),
+    ] {
+        let line = format!("output: {expr}");
+        let errors = check_all(&format!("param enabled: bool\n{line}\n")).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), code, "{line}");
+        assert_eq!(
+            d.position.column as usize,
+            1 + line.find(word).unwrap(),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn conditional_plans_validate_both_branches_and_the_condition() {
+    let source = "param enabled: bool\noutput: 1 if enabled else 2\n";
+    let good = check_all(source).unwrap();
+    for change in 0..4 {
+        let mut p = good.clone();
+        let out = p.scenario.output.as_mut().unwrap();
+        let ExprKind::Conditional {
+            condition,
+            value,
+            fallback,
+        } = &mut out.kind
+        else {
+            panic!()
+        };
+        match change {
+            0 => condition.ty = Type::Int,
+            1 => value.ty = Type::Bool,
+            2 => fallback.ty = Type::Bool,
+            _ => out.ty = Type::Bool,
+        }
+        assert!(p.validate().is_err());
     }
 }
 

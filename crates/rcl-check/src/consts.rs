@@ -34,6 +34,15 @@ impl Checker<'_> {
                 self.constant(left);
                 self.constant(right);
             }
+            ExprKind::Conditional {
+                condition,
+                value,
+                fallback,
+            } => {
+                self.constant(condition);
+                self.constant(value);
+                self.constant(fallback);
+            }
             ExprKind::Match { subject, arms, .. } => {
                 self.constant(subject);
                 for arm in arms {
