@@ -37,8 +37,9 @@ impl Checker<'_> {
                 }
                 Work::Record(key, pairs) => {
                     let name = format!(
-                        "record.common.{}.{}.{}",
+                        "record.common.{}.{}.{}.{}",
                         self.catalog.module,
+                        self.scope,
                         at.start,
                         self.records.len() + layouts.len()
                     );

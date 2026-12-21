@@ -161,8 +161,9 @@ impl<'a> Checker<'a> {
 
         let mut templates = Vec::new();
         let mut reads = Vec::new();
-        for t in &sources {
+        for (index, t) in sources.iter().enumerate() {
             let mut checker = self.isolated(parsed);
+            checker.scope = index + 1;
             let signature = &self.catalog.local[&t.name.name];
             let at = checker.pos(t.name.span);
             if let Some((bindings, body)) =
@@ -204,6 +205,7 @@ impl<'a> Checker<'a> {
         let mut tests = Vec::new();
         let mut names = HashSet::new();
         let mut checker = self.isolated(parsed);
+        checker.scope = sources.len() + 1;
         for decl in &file.declarations {
             if let Decl::Test(test) = decl {
                 let Some(name) = test.name.literal() else {

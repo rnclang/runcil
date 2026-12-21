@@ -181,6 +181,8 @@ struct Checker<'a> {
     params_var: Option<VarId>,
     binding: Option<Binding>,
     catalog: Rc<template::Catalog>,
+    /// Distinguishes inferred layouts from isolated templates and tests.
+    scope: usize,
     /// Template defaults, bodies, inputs and expectations have no access
     /// to the scenario's variables, even when the file is the same.
     isolated: bool,
@@ -219,6 +221,7 @@ impl<'a> Checker<'a> {
             params_var: None,
             binding: None,
             catalog: Rc::default(),
+            scope: 0,
             isolated: false,
             calls: Vec::new(),
             template_refs: HashMap::new(),

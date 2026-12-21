@@ -923,10 +923,7 @@ impl<'a> Gen<'a> {
                 if needs_view {
                     let input = self.temp(body);
                     self.eval(body, value, &input)?;
-                    let target = self
-                        .descriptor(&expr.ty, matches!(expr.kind, ExprKind::Widen { .. }))?
-                        .typed()
-                        .1;
+                    let target = self.descriptor(&expr.ty, true)?.typed().1;
                     self.call(body, "rcl_narrow", &[&input, &target, dest])?;
                 } else {
                     self.eval(body, value, dest)?;
@@ -1067,7 +1064,7 @@ impl<'a> Gen<'a> {
                 let (args, count) =
                     self.values_in_order(body, &args, argument_indices, args.len())?;
                 let ty = match rcl_plan::call_type(function, &expr.ty) {
-                    Some(target) => self.type_ref(target)?.typed().1,
+                    Some(target) => self.descriptor(target, function == "sortBy")?.typed().1,
                     None => "null".to_owned(),
                 };
                 let symbol = function.replace('.', "_");
