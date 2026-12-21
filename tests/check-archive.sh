@@ -1497,7 +1497,7 @@ values:
     extra: map[int]
         "b": 9
         "z": 7
-    both: merge(labels, emptyMap[int](), extra)
+    both: merge(labels, emptyMap(), extra)
 output:
     edges: [first(items) ?? -1, last(items) ?? -1, at(items, n) ?? -1]
     text: [at(both, "b") ?? 0, at(both, "none") ?? -1]

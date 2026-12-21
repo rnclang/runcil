@@ -182,8 +182,8 @@ impl Checker<'_> {
                 continue;
             }
             if let ArgumentValue::Source(source) = arg.value
-                && expr::is_empty_list(source)
-                && form.starts_with("list[")
+                && expr::needs_element_type(source)
+                && accepts(form, arg, None)
             {
                 empty.get_or_insert(arg.span);
                 continue;
@@ -256,36 +256,36 @@ fn supported(name: &str, sig: &Signature) -> bool {
         })
 }
 
-// A list literal distinguishes the list overload of at from its map
-// overload before checking the elements. For example, the literal 1 in
-// at[float]([1], 0) receives the same hint as in reverse[float]([1]).
+// Named arguments can identify one overload by themselves. While both
+// signatures of at are possible, only a list literal identifies its form.
 fn hints(
     call: &ast::Call,
     args: &[Argument<'_>],
     function: &Function,
     t: &Type,
 ) -> Vec<Option<Type>> {
-    for sig in &function.signatures {
-        if let Ok(slots) = Checker::bind_inputs(call, sig, args) {
-            return args
-                .iter()
-                .zip(slots)
-                .map(|(arg, i)| {
-                    let form = param(sig, i);
-                    if function.signatures.len() > 1 {
-                        let ArgumentValue::Source(source) = arg.value else {
-                            return None;
-                        };
-                        if !list_literal(source) || !form.starts_with("list[") {
-                            return None;
-                        }
-                    }
-                    substitute(form, t)
-                })
-                .collect();
-        }
-    }
-    Vec::new()
+    let mut bound = function.signatures.iter().filter_map(|sig| {
+        Checker::bind_inputs(call, sig, args)
+            .ok()
+            .map(|slots| (sig, slots))
+    });
+    let Some((sig, slots)) = bound.next() else {
+        return Vec::new();
+    };
+    let ambiguous = bound.next().is_some();
+    args.iter()
+        .zip(slots)
+        .map(|(arg, i)| {
+            let form = param(sig, i);
+            if ambiguous
+                && !(form.starts_with("list[")
+                    && matches!(arg.value, ArgumentValue::Source(source) if list_literal(source)))
+            {
+                return None;
+            }
+            substitute(form, t)
+        })
+        .collect()
 }
 
 fn list_literal(e: &ast::Expr) -> bool {
@@ -336,8 +336,12 @@ fn accepts(form: &str, arg: &Argument<'_>, explicit: Option<&Type>) -> bool {
             }
         }
         ArgumentValue::Source(source) => {
-            if expr::is_empty_list(source) {
-                form.starts_with("list[")
+            if expr::needs_element_type(source) {
+                if list_literal(source) {
+                    form.starts_with("list[")
+                } else {
+                    form.starts_with("map[")
+                }
             } else {
                 form == "int"
             }

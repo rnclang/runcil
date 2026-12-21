@@ -85,7 +85,7 @@ impl Checker<'_> {
     }
 
     /// Check inner expressions before reporting errors of the call itself.
-    /// A decimal literal or an empty list needs the parameter type first.
+    /// Decimal literals and empty collections need the parameter type first.
     pub(super) fn prepare_inputs<'t>(
         &mut self,
         args: &mut [Argument<'_>],
@@ -97,7 +97,7 @@ impl Checker<'_> {
                 ArgumentValue::Checked(_) => {}
                 ArgumentValue::Invalid => return None,
                 ArgumentValue::Source(source) => {
-                    if !expr::is_empty_list(source) && !self.decimal(source) {
+                    if !expr::needs_element_type(source) && !self.decimal(source) {
                         arg.value =
                             ArgumentValue::Checked(self.optional(source, place, hint(i))?);
                     }

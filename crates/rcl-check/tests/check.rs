@@ -587,11 +587,37 @@ fn collection_calls_infer_elements_and_apply_expected_types() {
 }
 
 #[test]
+fn infer_nested_empty_collections_from_siblings_results_and_overloads() {
+    for source in [
+        "param m: map[int]\noutput: merge(m, emptyMap())",
+        "param m: map[int]\noutput: merge((emptyMap()), m)",
+        "param rows: list[list[int]] = reverse([[]])\noutput: rows",
+        "param m: map[int] = merge(emptyMap(), emptyMap())\noutput: m",
+        "output: concat([[]], [[1]])",
+        "output: concat([[1]], [[], []])",
+        "output: [emptyMap(), merge(emptyMap[int](), emptyMap())]",
+        "output: [emptyMap[int](), emptyMap()]",
+        "output: at[int](items: emptyMap(), key: \"k\") is missing",
+        "output: at[int](key: \"k\", items: (emptyMap())) is missing",
+        "output: at[int](emptyMap(), \"k\") is missing",
+        "output: at[float](items: [1], index: 0) is present",
+        "output: emptyMap() |> merge(emptyMap[int]())",
+    ] {
+        let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
+        round_trip(source, &plan);
+    }
+}
+
+#[test]
 fn collection_calls_report_bindings_constraints_and_bounds() {
     for (expr, code, word) in [
         ("reverse(42)", "RCL2301", "42"),
         ("first([])", "RCL2307", "[]"),
         ("keys(emptyMap())", "RCL2307", "emptyMap"),
+        ("merge(emptyMap(), unknown)", "RCL2001", "unknown"),
+        ("merge(emptyMap(), emptyMap())", "RCL2307", "emptyMap"),
+        ("at[int](items: emptyMap(), index: 0)", "RCL2301", "at"),
+        ("reverse([[], unknown])", "RCL2001", "unknown"),
         ("at([], 'no')", "RCL2301", "at"),
         ("sort([1, null])", "RCL2305", "sort"),
         ("sort[bool]([true])", "RCL2305", "bool"),
