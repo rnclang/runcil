@@ -346,7 +346,7 @@ impl<'a> Checker<'a> {
             };
             let value = match &ty {
                 Some(ty) => self.value(&out.value, Place::End, Some(ty))?,
-                None => self.expr(&out.value, Place::End, None)?,
+                None => self.inferred_output(&out.value)?,
             };
             self.constant(&value);
             Some(value)
