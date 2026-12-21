@@ -34,7 +34,7 @@ impl Parsed {
         self.block(&self.comments[start..end])
     }
 
-    /// The leading top-level block followed by a blank line. An ordinary
+    /// The leading top-level block followed by a blank line or EOF. An ordinary
     /// preamble is allowed, but a declaration ends the search.
     pub fn file_documentation(&self) -> Option<String> {
         let start = self
@@ -53,8 +53,12 @@ impl Parsed {
             line = at.line;
         }
         let tail = &self.source.text()[self.comments[end - 1].span.end as usize..];
-        let (_, rest) = tail.split_once('\n')?;
-        if !rest.lines().next()?.trim().is_empty() {
+        if let Some((_, rest)) = tail.split_once('\n')
+            && rest
+                .lines()
+                .next()
+                .is_some_and(|line| !line.trim().is_empty())
+        {
             return None;
         }
         self.block(&self.comments[start..end])

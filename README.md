@@ -563,8 +563,10 @@ integers with an optional unit of B, KiB, MiB, GiB or TiB.
 ## Generate a scenario reference
 
 Use whole lines that start with `##` to describe a file or declaration.
-Leave a blank line after the file description. For a parameter or
-template, put the comment immediately above it at the same indentation.
+Leave a blank line after the file description unless it ends the file.
+For a parameter or template, put the comment immediately above it at
+the same indentation.
+`runcil fmt` keeps unrelated descriptions separate when it aligns a block.
 
 ```rcl
 ## Report the release directory.

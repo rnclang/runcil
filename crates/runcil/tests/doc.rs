@@ -380,3 +380,57 @@ fn shared_anonymous_records_cannot_expand_without_bound() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("Use a named record"));
     assert_eq!(p.names(), ["main.rcl"]);
 }
+
+#[test]
+fn formatting_preserves_the_public_document() {
+    let p = Project::new("fmt");
+    for (before, want) in [
+        ("  ## Detached.\nparam host: string\n", None),
+        (
+            "  ## Detached.\n## Kept.\nparam host: string\n",
+            Some("Kept."),
+        ),
+        ("params:\n## Outside.\n    host: string\n", None),
+        ("params:\n  ## Normal.\n  host: string\n", Some("Normal.")),
+        (
+            "type T:\n      ## Wrong.\n  ## Original.\n  host: string\nparams:\n  embed T\n",
+            Some("Original."),
+        ),
+        ("## File.\n\n## Real.\nparam host: string\n", Some("Real.")),
+        ("## File.\n\n", None),
+        ("## File.", None),
+        ("# Header\n   ## Private.\n\nparam host: string\n", None),
+        (
+            "param port: int\n    ## Group only.\n## Host.\nparam host: string\n",
+            Some("Host."),
+        ),
+    ] {
+        p.put("main.rcl", before);
+        let reference = p.text(&["--format=json"]);
+        let doc: Value = serde_json::from_str(&reference).unwrap();
+        let entry = &doc["entries"][0];
+        assert_eq!(
+            entry["doc"].as_str(),
+            before.starts_with("## File.").then_some("File."),
+            "{before}"
+        );
+        let params = entry["params"].as_array().unwrap();
+        assert_eq!(
+            params.last().and_then(|param| param["doc"].as_str()),
+            want,
+            "{before}"
+        );
+        let formatted = rcl_fmt::format("main.rcl", before.as_bytes()).unwrap();
+        assert_eq!(
+            rcl_fmt::format("main.rcl", formatted.as_bytes()).unwrap(),
+            formatted,
+            "{before}"
+        );
+        p.put("main.rcl", &formatted);
+        assert_eq!(
+            p.text(&["--format=json"]),
+            reference,
+            "{before:?} -> {formatted:?}"
+        );
+    }
+}

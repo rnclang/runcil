@@ -167,9 +167,28 @@ impl Printer<'_> {
     /// Prints the comment `c` on its own line.
     fn comment_line(&mut self, indent: usize, c: &Comment) {
         self.blank_before(c.span.start);
+        let mut separate = false;
+        let mut indent = indent;
+        if c.doc && c.own_line {
+            let at = self.source.position(c.span.start);
+            if c.token == 0 {
+                // A blank line in the preamble would make a detached
+                // description into the file description.
+                indent = usize::from(at.column > 1);
+            } else {
+                let next = self.source.line(at.line + 1);
+                let body = next.trim_start_matches(' ');
+                let code_or_doc =
+                    !body.is_empty() && (!body.starts_with('#') || body.starts_with("##"));
+                separate = code_or_doc && next.len() - body.len() + 1 != at.column as usize;
+            }
+        }
         let text = self.src(c.span).trim_end().to_owned();
         self.put(indent, &text);
         self.out.push('\n');
+        if separate {
+            self.out.push('\n');
+        }
         self.prev_end = Some(c.span.end);
         self.next += 1;
     }
