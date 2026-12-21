@@ -1,0 +1,17 @@
+param entries: map[int]
+param offset: int = 1
+
+values:
+    rows: collect
+        each: name, value in entries
+        when: value != 0
+        item:
+            host: name
+            port: value + offset
+
+output: collect
+    each: i, row in rows
+    key: row.host
+    item:
+        index: i
+        endpoint: "$(row.host):$(row.port)"

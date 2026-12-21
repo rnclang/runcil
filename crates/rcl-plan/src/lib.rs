@@ -103,8 +103,9 @@ pub struct Resource {
     pub sha256: String,
 }
 
-/// A record type: the result of an operation, a type of a contract such as
-/// `core/Error`, or the predeclared records `args` and `params`.
+/// A record type for an operation result, a contract type, a predeclared
+/// record or an anonymous block of fields. An anonymous record uses the
+/// module index and the byte offset of the block in its name.
 ///
 /// The checker names the result of an operation by the contract of the
 /// operation: `core/exec.result`. With an output of the type `T`, the
