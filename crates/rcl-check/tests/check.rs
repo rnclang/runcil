@@ -233,6 +233,66 @@ output: Server =
 }
 
 #[test]
+fn typed_record_map_keys_read_later_bindings_even_through_declarations() {
+    let source = r#"type T:
+    m: map[int]
+values:
+    t: T
+        m:
+            key: 1
+    key: "k"
+output: t
+"#;
+    let p = check_all(source).unwrap();
+    assert!(p.scenario.output.is_some());
+    let [Step::Values(values)] = p.scenario.steps.as_slice() else {
+        panic!("values")
+    };
+    assert_eq!(values.entries.len(), 2);
+    assert_eq!(p.var(values.entries[0].var).name, "key");
+    round_trip("record map key", &p);
+    let source = source.replace("key: 1", "t: 1");
+    assert_eq!(
+        check_all(&source).unwrap_err()[0].code.to_string(),
+        "RCL2008"
+    );
+}
+
+#[test]
+fn typed_record_collect_uses_the_non_null_item_type_and_nested_keys() {
+    let source = r#"type Node:
+    id: int
+    weights: map[int]
+
+type Cluster:
+    nodes: list[Node?]
+    active: Node
+
+values:
+    config: Cluster
+        nodes: collect
+            each: i in [1, 2]
+            item:
+                id: i
+                weights:
+                    key: i
+        active:
+            id: 8
+            weights:
+                key: 3
+    key: "port"
+output: config
+"#;
+    let p = check_all(source).unwrap();
+    assert!(p.scenario.output.is_some());
+    round_trip("nullable record item", &p);
+    let source = source.replace("key: 3", "\"static\": 3");
+    let p = check_all(&source).unwrap();
+    assert!(p.scenario.output.is_some());
+    round_trip("collect with local map and later key", &p);
+}
+
+#[test]
 fn typed_record_checks_keys_first_and_uses_expected_types_in_nested_lists() {
     let source = r#"type Node:
     id: int

@@ -372,7 +372,7 @@ impl<'a> Checker<'a> {
             types.push(ty);
             let mut names = Vec::new();
             if let Some(default) = &source.default {
-                expr::names(default, &mut names);
+                expr::names(self, default, &mut names);
             }
             // Reading params as a whole includes this very slot. No
             // supplied argument depends on a default, even its own.
@@ -492,7 +492,7 @@ impl<'a> Checker<'a> {
             .collect();
         let reads: Vec<_> = bindings
             .iter()
-            .map(|binding| expr::dependencies(&binding.value, &indices))
+            .map(|binding| expr::dependencies(self, &binding.value, &indices))
             .collect();
         let schedule = order::order(&reads);
         for &i in &schedule.cycles {

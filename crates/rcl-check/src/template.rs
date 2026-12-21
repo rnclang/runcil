@@ -313,7 +313,7 @@ impl<'a> Checker<'a> {
             .map(|p| {
                 p.default
                     .as_ref()
-                    .map(|e| expr::dependencies(e, &indices))
+                    .map(|e| expr::dependencies(self, e, &indices))
                     .unwrap_or_default()
             })
             .collect();

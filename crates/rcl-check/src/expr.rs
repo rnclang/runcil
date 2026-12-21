@@ -12,33 +12,63 @@ use rcl_syntax::ast::{self, BinOp, Piece};
 use crate::{Checker, Decl, PREDECLARED, Place};
 
 /// The names that an expression reads at its roots, with repetitions.
-pub(crate) fn names(expr: &ast::Expr, out: &mut Vec<String>) {
-    value_names(expr, None, out);
+pub(crate) fn names(checker: &Checker, expr: &ast::Expr, out: &mut Vec<String>) {
+    value_names(checker, expr, None, out);
 }
 
-fn string_names(s: &ast::Str, out: &mut Vec<String>) {
+fn string_names(checker: &Checker, s: &ast::Str, out: &mut Vec<String>) {
     for piece in &s.pieces {
         match piece {
             Piece::Name(id) => out.push(id.name.clone()),
-            Piece::Insert { expr, .. } | Piece::Fragments { expr, .. } => names(expr, out),
+            Piece::Insert { expr, .. } | Piece::Fragments { expr, .. } => names(checker, expr, out),
             Piece::Text { .. } | Piece::Escape { .. } => {}
         }
     }
 }
 
+/// Only the shape of an explicit construction matters for finding
+/// dependencies. Leave type diagnostics to the ordinary check.
+fn shape(checker: &Checker, ty: &ast::TypeRef) -> Type {
+    match (ty.name.as_str(), ty.args.first()) {
+        ("list", Some(item)) => Type::list(shape(checker, item)),
+        ("map", Some(item)) => Type::map(shape(checker, item)),
+        (name, _) => checker
+            .record_names
+            .get(name)
+            .cloned()
+            .map_or(Type::Any, Type::Record),
+    }
+}
+
 /// A map reads its keys as expressions. Record labels create no dependency.
 /// Propagate the element type through nested blocks and collect items.
-fn field_names(fields: &ast::Fields, ty: Option<&ast::TypeRef>, out: &mut Vec<String>) {
-    let element = ty.filter(|t| t.name == "map").and_then(|t| t.args.first());
+fn field_names(checker: &Checker, fields: &ast::Fields, ty: Option<&Type>, out: &mut Vec<String>) {
+    let shape = ty.map(required);
+    let element = match shape {
+        Some(Type::Map(element)) => Some(element.as_ref()),
+        _ => None,
+    };
+    let record = shape
+        .and_then(Type::record)
+        .and_then(|name| checker.records.get(name));
     for field in &fields.fields {
         if element.is_some() {
             match &field.key {
                 ast::Key::Name(id) => out.push(id.name.clone()),
-                ast::Key::Str(s) => string_names(s, out),
-                ast::Key::Expr(e) => names(e, out),
+                ast::Key::Str(s) => string_names(checker, s, out),
+                ast::Key::Expr(e) => names(checker, e, out),
             }
         }
-        value_names(&field.value, element, out);
+        let expected = element.or_else(|| {
+            let record = record?;
+            let key = match &field.key {
+                ast::Key::Name(id) => &id.name,
+                ast::Key::Str(s) => &s.literal()?,
+                ast::Key::Expr(_) => return None,
+            };
+            record.fields.iter().find(|f| f.name == *key).map(|f| &f.ty)
+        });
+        value_names(checker, &field.value, expected, out);
     }
 }
 
@@ -52,84 +82,97 @@ fn parameter_record(mut expr: &ast::Expr) -> Option<&ast::Ident> {
     }
 }
 
-fn value_names(expr: &ast::Expr, expected: Option<&ast::TypeRef>, out: &mut Vec<String>) {
+fn value_names(
+    checker: &Checker,
+    expr: &ast::Expr,
+    expected: Option<&Type>,
+    out: &mut Vec<String>,
+) {
     match expr {
         ast::Expr::Name(id) => out.push(id.name.clone()),
         ast::Expr::Pipeline { input, stages, .. } => {
-            names(input, out);
+            names(checker, input, out);
             for stage in stages {
                 for arg in &stage.call.args {
-                    names(&arg.value, out);
+                    names(checker, &arg.value, out);
                 }
             }
         }
         ast::Expr::Field { base, name } => match parameter_record(base) {
             // Keep a qualified read distinct from reading all of params.
             Some(root) if root.name == "params" => out.push(format!("params.{}", name.name)),
-            _ => names(base, out),
+            _ => names(checker, base, out),
         },
         ast::Expr::Index { base, index, .. } => {
-            names(base, out);
-            names(index, out);
+            names(checker, base, out);
+            names(checker, index, out);
         }
         ast::Expr::Call(call) => {
             let first = usize::from(call.path.len() == 1 && call.path[0].name == "render");
             for arg in call.args.iter().skip(first) {
-                names(&arg.value, out);
+                names(checker, &arg.value, out);
             }
         }
-        ast::Expr::Str(s) => string_names(s, out),
+        ast::Expr::Str(s) => string_names(checker, s, out),
         ast::Expr::List { items, .. } | ast::Expr::Elements { items, .. } => {
-            let item = expected
-                .filter(|t| t.name == "list")
-                .and_then(|t| t.args.first());
-            items.iter().for_each(|e| value_names(e, item, out));
+            let item = match expected.map(required) {
+                Some(Type::List(t)) => Some(t.as_ref()),
+                _ => None,
+            };
+            items
+                .iter()
+                .for_each(|e| value_names(checker, e, item, out));
         }
-        ast::Expr::Fields(fields) => field_names(fields, expected, out),
-        ast::Expr::Construct { ty, fields } => field_names(fields, Some(ty), out),
+        ast::Expr::Fields(fields) => field_names(checker, fields, expected, out),
+        ast::Expr::Construct { ty, fields } => {
+            field_names(checker, fields, Some(&shape(checker, ty)), out)
+        }
         ast::Expr::Match(value) => {
-            names(&value.subject, out);
+            names(checker, &value.subject, out);
             for arm in &value.arms {
-                value_names(&arm.value, expected, out);
+                value_names(checker, &arm.value, expected, out);
             }
         }
         ast::Expr::Collect(collect) => {
-            names(&collect.each.items, out);
+            names(checker, &collect.each.items, out);
             let local: Vec<&str> = collect.each.names.iter().map(|n| n.name.as_str()).collect();
             let mut body = Vec::new();
             if let Some((_, when)) = &collect.when {
-                names(when, &mut body);
+                names(checker, when, &mut body);
             }
             if let Some((_, key)) = &collect.key {
-                names(key, &mut body);
+                names(checker, key, &mut body);
             }
-            let item = expected.and_then(|t| t.args.first());
+            let item = match expected.map(required) {
+                Some(Type::List(t) | Type::Map(t)) => Some(t.as_ref()),
+                _ => None,
+            };
             match &*collect.item {
-                ast::ArgValue::Expr(expr) => value_names(expr, item, &mut body),
-                ast::ArgValue::Fields(fields) => field_names(fields, item, &mut body),
+                ast::ArgValue::Expr(expr) => value_names(checker, expr, item, &mut body),
+                ast::ArgValue::Fields(fields) => field_names(checker, fields, item, &mut body),
             }
             out.extend(
                 body.into_iter()
                     .filter(|name| !local.contains(&name.as_str())),
             );
         }
-        ast::Expr::Paren { inner, .. } => names(inner, out),
+        ast::Expr::Paren { inner, .. } => value_names(checker, inner, expected, out),
         ast::Expr::Not { operand, .. }
         | ast::Expr::Negative { operand, .. }
-        | ast::Expr::Test { operand, .. } => names(operand, out),
+        | ast::Expr::Test { operand, .. } => names(checker, operand, out),
         ast::Expr::Conditional {
             value,
             condition,
             fallback,
             ..
         } => {
-            value_names(value, expected, out);
-            names(condition, out);
-            value_names(fallback, expected, out);
+            value_names(checker, value, expected, out);
+            names(checker, condition, out);
+            value_names(checker, fallback, expected, out);
         }
         ast::Expr::Binary { left, right, .. } => {
-            names(left, out);
-            names(right, out);
+            names(checker, left, out);
+            names(checker, right, out);
         }
         ast::Expr::Int(_)
         | ast::Expr::Float(_)
@@ -141,11 +184,12 @@ fn value_names(expr: &ast::Expr, expected: Option<&ast::TypeRef>, out: &mut Vec<
 
 /// Indices of the declarations in the same group that an expression reads.
 pub(super) fn dependencies(
+    checker: &Checker,
     expr: &ast::Expr,
     indices: &std::collections::HashMap<&str, usize>,
 ) -> Vec<usize> {
     let mut references = Vec::new();
-    names(expr, &mut references);
+    names(checker, expr, &mut references);
     references
         .iter()
         .filter_map(|name| indices.get(name.as_str()).copied())
@@ -999,7 +1043,10 @@ impl Checker<'_> {
             };
             let item = Box::new(match &*collect.item {
                 ast::ArgValue::Expr(expr) => self.value(expr, place, expected_item)?,
-                ast::ArgValue::Fields(fields) => self.fields(fields, place, expected_item)?,
+                ast::ArgValue::Fields(fields) => {
+                    let item = self.fields(fields, place, expected_item.map(required))?;
+                    self.fits(fields.span, item, expected_item)?
+                }
             });
             let ty = if key.is_some() {
                 Type::map(item.ty.clone())
@@ -1320,7 +1367,16 @@ impl Checker<'_> {
                     );
                     return None;
                 }
-                let ty = self.var_types[decl.var as usize].clone()?;
+                let Some(ty) = self.var_types[decl.var as usize].clone() else {
+                    if self.diags.is_empty() {
+                        self.error(
+                            Code::NotVisible,
+                            id.span,
+                            format!("the value of {name} is not available here"),
+                        );
+                    }
+                    return None;
+                };
                 var(ty, decl.var)
             }
         }

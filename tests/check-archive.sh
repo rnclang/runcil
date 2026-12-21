@@ -375,6 +375,40 @@ for source in servers map-list order order-error; do
     compare "$source-merged" "$source-objects"
 done
 
+# A nested map key reads a later binding through a nullable collect item.
+cat >nested.rcl <<'EOF'
+type Node:
+    id: int
+    weights: map[int]
+
+type Cluster:
+    nodes: list[Node?]
+    active: Node
+
+values:
+    config: Cluster
+        nodes: collect
+            each: i in [1, 2]
+            item:
+                id: i
+                weights.key: i
+        active:
+            id: 8
+            weights.key: 3
+    key: "port"
+output: config
+EOF
+offline "$runcil" fmt --check nested.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "nested-$mode" nested.rcl
+    capture "nested-keys-$mode" "./nested-$mode"
+    test "$(cat "nested-keys-$mode.status")" = 0
+    test "$(cat "nested-keys-$mode.out")" = '{"nodes":[{"id":1,"weights":{"port":1}},{"id":2,"weights":{"port":2}}],"active":{"id":8,"weights":{"port":3}}}'
+done
+for result in keys; do
+    compare "nested-$result-merged" "nested-$result-objects"
+done
+
 # The two identifiers in a dotted map key both read string parameters.
 cat >dotted.rcl <<'EOF'
 param env: string
