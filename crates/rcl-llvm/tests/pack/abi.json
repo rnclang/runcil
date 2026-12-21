@@ -32,6 +32,104 @@
       "result": "i32"
     },
     {
+      "name": "rcl_datetime_add",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_datetime_diff",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_datetime_sub",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_duration_add",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_duration_div",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_duration_mul",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_duration_neg",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_duration_ratio",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_duration_sub",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
       "name": "rcl_eq",
       "params": [
         "ptr",
@@ -39,6 +137,58 @@
         "ptr"
       ],
       "result": "void"
+    },
+    {
+      "name": "rcl_float_add",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_float_div",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_float_mul",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_float_neg",
+      "params": [
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_float_sub",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
     },
     {
       "name": "rcl_fn_len",
@@ -409,6 +559,22 @@
     {
       "name": "rcl_v_drop",
       "params": [
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_v_duration",
+      "params": [
+        "i64",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_v_float",
+      "params": [
+        "i64",
         "ptr"
       ],
       "result": "void"
