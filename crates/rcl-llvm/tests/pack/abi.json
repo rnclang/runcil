@@ -147,6 +147,23 @@
       "result": "i32"
     },
     {
+      "name": "rcl_match",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
       "name": "rcl_ne",
       "params": [
         "ptr",
