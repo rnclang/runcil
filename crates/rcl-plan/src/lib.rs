@@ -1425,6 +1425,12 @@ impl<'a> Validator<'a> {
             }
             ExprKind::Binary { op, left, right } => {
                 let valid = match op {
+                    BinaryOp::Eq | BinaryOp::Ne => {
+                        expr.ty == Type::Bool
+                            && left
+                                .ty
+                                .can_equal(&right.ty, |name| self.records.get(name).copied())
+                    }
                     BinaryOp::Default => left.ty == expr.ty && right.ty == expr.ty,
                     BinaryOp::Coalesce => {
                         (left.ty == expr.ty || left.ty == Type::nullable(expr.ty.clone()))

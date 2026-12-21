@@ -331,6 +331,54 @@ for source in inventory ports typed-map same-key; do
     compare "$source-merged" "$source-objects"
 done
 
+# Compare nested records and maps by field name and distinguish absence from null.
+cat >equality.rcl <<'EOF'
+type A:
+    label: string
+    note?: string?
+    counts: map[int]
+type B:
+    counts: map[int]
+    note?: string?
+    label: string
+
+param x: A
+param y: B
+output:
+    record: x == y
+    nested: [x] == [y]
+    distinct: x != y
+    maps: x.counts == y.counts
+    missing: [x.note is missing, y.note is missing]
+EOF
+printf '%s\n' '{"x":{"label":"dev","counts":{"b":2,"a":1}},"y":{"counts":{"a":1,"b":2},"label":"dev"}}' > eq-same.json
+printf '%s\n' '{"x":{"label":"dev","counts":{"b":2,"a":1}},"y":{"counts":{"a":1,"b":2},"label":"dev","note":null}}' > eq-missing.json
+printf '%s\n' '{"x":{"label":"dev","counts":{"b":2,"a":1},"note":null},"y":{"counts":{"a":1,"b":2},"label":"dev","note":null}}' > eq-null.json
+printf '%s\n' '{"x":{"label":"dev","counts":{"b":2,"a":1}},"y":{"counts":{"a":1,"b":9},"label":"dev"}}' > eq-map.json
+printf '%s\n' '{"x":{"label":"dev","counts":{"b":2,"a":1}},"y":{"counts":{"a":1,"b":2},"label":"other"}}' > eq-label.json
+offline "$runcil" fmt --check equality.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "equality-$mode" equality.rcl
+    capture "equality-same-$mode" "./equality-$mode" --args-file eq-same.json
+    test "$(cat "equality-same-$mode.status")" = 0
+    test "$(cat "equality-same-$mode.out")" = '{"record":true,"nested":true,"distinct":false,"maps":true,"missing":[true,true]}'
+    capture "equality-missing-$mode" "./equality-$mode" --args-file eq-missing.json
+    test "$(cat "equality-missing-$mode.status")" = 0
+    test "$(cat "equality-missing-$mode.out")" = '{"record":false,"nested":false,"distinct":true,"maps":true,"missing":[true,false]}'
+    capture "equality-null-$mode" "./equality-$mode" --args-file eq-null.json
+    test "$(cat "equality-null-$mode.status")" = 0
+    test "$(cat "equality-null-$mode.out")" = '{"record":true,"nested":true,"distinct":false,"maps":true,"missing":[false,false]}'
+    capture "equality-map-$mode" "./equality-$mode" --args-file eq-map.json
+    test "$(cat "equality-map-$mode.status")" = 0
+    test "$(cat "equality-map-$mode.out")" = '{"record":false,"nested":false,"distinct":true,"maps":false,"missing":[true,true]}'
+    capture "equality-label-$mode" "./equality-$mode" --args-file eq-label.json
+    test "$(cat "equality-label-$mode.status")" = 0
+    test "$(cat "equality-label-$mode.out")" = '{"record":false,"nested":false,"distinct":true,"maps":true,"missing":[true,true]}'
+done
+for result in same missing null map label; do
+    compare "equality-$result-merged" "equality-$result-objects"
+done
+
 # Different field orders must keep the original evaluation order.
 cat >order.rcl <<'EOF'
 param first: string
