@@ -374,6 +374,11 @@ case "$(uname -s)" in
     *) echo "Unsupported runner" >&2; exit 1 ;;
 esac
 offline "$runcil" build --target "$other" -o cross hello.rcl
+if [[ $other == darwin/* ]]; then
+    for program in merged objects cross; do
+        codesign --verify --strict "$program"
+    done
+fi
 capture cross "${runner[@]}" ./cross --name World
 compare merged cross
 
