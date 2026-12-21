@@ -33,6 +33,22 @@ pub(crate) fn names(expr: &ast::Expr, out: &mut Vec<String>) {
             }
         }
         ast::Expr::List { items, .. } => items.iter().for_each(|e| names(e, out)),
+        ast::Expr::Collect(collect) => {
+            names(&collect.each.items, out);
+            let local: Vec<&str> = collect.each.names.iter().map(|n| n.name.as_str()).collect();
+            let mut body = Vec::new();
+            if let Some((_, when)) = &collect.when {
+                names(when, &mut body);
+            }
+            if let Some((_, key)) = &collect.key {
+                names(key, &mut body);
+            }
+            names(&collect.item, &mut body);
+            out.extend(
+                body.into_iter()
+                    .filter(|name| !local.contains(&name.as_str())),
+            );
+        }
         ast::Expr::Paren { inner, .. } => names(inner, out),
         ast::Expr::Not { operand, .. } => names(operand, out),
         ast::Expr::Binary { left, right, .. } => {
@@ -172,6 +188,14 @@ impl Checker<'_> {
             }
             ast::Expr::Field { base, name } => self.field(expr, base, name, place),
             ast::Expr::List { items, span } => self.list(items, *span, place, expected),
+            ast::Expr::Collect(collect) => {
+                self.error(
+                    Code::NotSupported,
+                    collect.marker,
+                    "collect checking is still in development",
+                );
+                None
+            }
             ast::Expr::Paren { inner, .. } => {
                 let value = self.expr(inner, place, expected)?;
                 match expected {

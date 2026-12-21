@@ -292,3 +292,29 @@ fn formatting_a_parenthesized_key_does_not_accumulate_indentation() {
     assert!(once.contains("(t): js"), "{once:?}");
     assert_eq!(format_ok(&once), once);
 }
+
+#[test]
+fn collect_is_formatted_and_idempotent() {
+    let source = "output: collect\n  each:i,x in items\n  when:x!=0\n  key:str(i)\n  item:x\n";
+    let want = "output: collect\n    each: i, x in items\n    when: x != 0\n    key: str(i)\n    item: x\n";
+    assert_eq!(format_ok(source), want);
+    assert_eq!(format_ok(want), want);
+
+    let nested = "values:\n  result: collect\n    each: row in rows\n    item: collect\n      each: value in row\n      item: value\n";
+    let formatted = format_ok(nested);
+    assert_eq!(format_ok(&formatted), formatted);
+    assert!(formatted.contains("item: collect\n            each: value in row"));
+
+    let commented =
+        "values:\n  result: collect\n    each: x in xs\n    # keep this comment\n    item: x\n";
+    let formatted = format_ok(commented);
+    assert!(formatted.contains("# keep this comment"));
+    assert_eq!(format_ok(&formatted), formatted);
+
+    let multiline = "output: collect\n  each: x in [\n    1,\n  ]\n  when: [\n    true,\n  ][0]\n  key: join([\n    \"a\",\n  ], \"\")\n  item: x\n";
+    let formatted = format_ok(multiline);
+    assert_eq!(format_ok(&formatted), formatted);
+    assert!(formatted.contains("each: x in [\n        1,\n    ]"));
+    assert!(formatted.contains("when: [\n        true,\n    ][0]"));
+    assert!(formatted.contains("key: join([\n        \"a\",\n    ], \"\")"));
+}

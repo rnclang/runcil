@@ -309,6 +309,23 @@ impl Call {
     }
 }
 
+/// A list or map built by visiting another collection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Collect {
+    /// The word `collect`.
+    pub marker: Span,
+    /// The source and names of each element.
+    pub each: Each,
+    /// An optional filter, with its keyword.
+    pub when: Option<(Span, Expr)>,
+    /// An optional map key, with its keyword.
+    pub key: Option<(Span, Expr)>,
+    /// The value of each accepted element.
+    pub item: Box<Expr>,
+    /// The whole construct.
+    pub span: Span,
+}
+
 /// An expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
@@ -328,6 +345,8 @@ pub enum Expr {
     Name(Ident),
     /// A named function call.
     Call(Box<Call>),
+    /// A collection built by iteration.
+    Collect(Box<Collect>),
     /// A subscript on any expression.
     Index {
         /// The indexed value.
@@ -387,6 +406,7 @@ impl Expr {
             Expr::Str(s) => s.span,
             Expr::Name(id) => id.span,
             Expr::Call(call) => call.span,
+            Expr::Collect(collect) => collect.span,
             Expr::Index { base, brackets, .. } => base.span().to(*brackets),
             Expr::Field { base, name } => base.span().to(name.span),
             Expr::List { span, .. } | Expr::Paren { span, .. } => *span,

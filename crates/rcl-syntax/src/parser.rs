@@ -638,7 +638,9 @@ impl<'a> Parser<'a> {
             let bindings = self
                 .block(colon, |p| {
                     let binding = p.binding(true)?;
-                    p.expect(Kind::Newline, "the end of the line")?;
+                    if !matches!(binding.value, Expr::Collect(_)) {
+                        p.expect(Kind::Newline, "the end of the line")?;
+                    }
                     Ok(binding)
                 })
                 .unwrap_or_default();
@@ -679,7 +681,9 @@ impl<'a> Parser<'a> {
     /// `Output = "output" ":" (Type "=")? Value`.
     fn output(&mut self) -> R<Output> {
         let output = self.output_value(true)?;
-        self.expect(Kind::Newline, "the end of the line")?;
+        if !matches!(output.value, Expr::Collect(_)) {
+            self.expect(Kind::Newline, "the end of the line")?;
+        }
         Ok(output)
     }
 
@@ -844,7 +848,9 @@ impl<'a> Parser<'a> {
                 return Ok(Property::Arg { name, value });
             }
         };
-        self.expect(Kind::Newline, "the end of the line")?;
+        if !matches!(&prop, Property::Output(output) if matches!(output.value, Expr::Collect(_))) {
+            self.expect(Kind::Newline, "the end of the line")?;
+        }
         Ok(prop)
     }
 
@@ -856,7 +862,9 @@ impl<'a> Parser<'a> {
             let fields = self
                 .block(colon.end, |p| {
                     let field = p.field(true)?;
-                    p.expect(Kind::Newline, "the end of the line")?;
+                    if !matches!(field.value, Expr::Collect(_)) {
+                        p.expect(Kind::Newline, "the end of the line")?;
+                    }
                     Ok(field)
                 })
                 .unwrap_or_default();
@@ -885,7 +893,9 @@ impl<'a> Parser<'a> {
         } else {
             ArgValue::Expr(self.value_expr(true)?)
         };
-        self.expect(Kind::Newline, "the end of the line")?;
+        if !matches!(value, ArgValue::Expr(Expr::Collect(_))) {
+            self.expect(Kind::Newline, "the end of the line")?;
+        }
         Ok(value)
     }
 
@@ -990,6 +1000,13 @@ impl<'a> Parser<'a> {
         if allow_block && matches!(self.peek().kind, Kind::Block(_)) {
             let token = self.bump();
             return Ok(Expr::Str(Box::new(self.string(token)?)));
+        }
+        if allow_block
+            && self.is_word(self.peek(), "collect")
+            && self.nth(1).kind == Kind::Newline
+            && self.nth(2).kind == Kind::Indent
+        {
+            return self.collect_value();
         }
         self.expr()
     }
