@@ -1864,6 +1864,64 @@ for result in normal large empty zero negative; do
     compare "collections-$result-merged" "collections-$result-objects"
 done
 
+# Check every member of dynamic data and use the tested record layout in the branch.
+cat >guarded.rcl <<'EOF'
+type Server:
+    host: string
+    port: int = 80
+    tags?: list[string?]
+type Input:
+    port: any
+    host: string
+    tags?: list[string?]
+    note?: string?
+
+param v: any
+param declared: Input
+output:
+    valid: v.row is Server
+    port: v.row.port + 1 if v.row is Server else 0
+    tagged: v.row.tags is present if v.row is Server else false
+    array: v.rows is list[Server]
+    firstHost: v.rows[0].host if v.rows is list[Server] and len(v.rows) > 0 else "-"
+    declared: declared.port + 1 if declared is Server else 0
+    number: v.n + 1 if v.n is int else 0
+    nullable: v.n is int?
+    present: v.n is any
+    nested: v.rows[0].port + 1 if v.rows[0].port is int else 0
+EOF
+printf '%s\n' '{"v":{"row":{"host":"web","port":80,"tags":["v1",null]},"rows":[{"host":"db","port":22},{"host":"web","port":80,"tags":["v1",null]}],"n":1},"declared":{"host":"web","port":80,"tags":["v1",null]}}' >guarded-all.json
+printf '%s\n' '{"v":{"row":{"host":"missing"},"rows":[{"host":"missing"}]},"declared":{"host":"db","port":22}}' >guarded-missing.json
+printf '%s\n' '{"v":{"row":{"host":"db","port":22},"rows":[{"host":"web","port":80,"tags":["v1",null]},{"host":"web","port":80,"tags":["v1",null],"note":null}],"n":null},"declared":{"host":"web","port":80,"tags":["v1",null],"note":null}}' >guarded-null.json
+printf '%s\n' '{"v":{"row":{"host":"web","port":80,"tags":["v1",null],"note":null},"rows":[],"n":"12"},"declared":{"host":"string","port":"80"}}' >guarded-extra.json
+printf '%s\n' '{"v":{"row":{"host":"other","port":10,"tags":["v1",2]},"rows":[{"host":"web","port":80,"tags":["v1",null]},{"host":"other","port":10,"tags":["v1",2]}],"n":2.5},"declared":{"host":"db","port":22}}' >guarded-tags.json
+printf '%s\n' '{"v":{"row":{"host":"string","port":"80"},"rows":[{"host":"string","port":"80"}],"n":false},"declared":{"host":"db","port":22}}' >guarded-wrong.json
+offline "$runcil" fmt --check guarded.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "guarded-$mode" guarded.rcl
+    capture "guarded-all-$mode" "./guarded-$mode" --args-file guarded-all.json
+    test "$(cat "guarded-all-$mode.status")" = 0
+    test "$(cat "guarded-all-$mode.out")" = '{"valid":true,"port":81,"tagged":true,"array":true,"firstHost":"db","declared":81,"number":2,"nullable":true,"present":true,"nested":23}'
+    capture "guarded-missing-$mode" "./guarded-$mode" --args-file guarded-missing.json
+    test "$(cat "guarded-missing-$mode.status")" = 0
+    test "$(cat "guarded-missing-$mode.out")" = '{"valid":false,"port":0,"tagged":false,"array":false,"firstHost":"-","declared":23,"number":0,"nullable":false,"present":false,"nested":0}'
+    capture "guarded-null-$mode" "./guarded-$mode" --args-file guarded-null.json
+    test "$(cat "guarded-null-$mode.status")" = 0
+    test "$(cat "guarded-null-$mode.out")" = '{"valid":true,"port":23,"tagged":false,"array":false,"firstHost":"-","declared":0,"number":0,"nullable":true,"present":true,"nested":81}'
+    capture "guarded-extra-$mode" "./guarded-$mode" --args-file guarded-extra.json
+    test "$(cat "guarded-extra-$mode.status")" = 0
+    test "$(cat "guarded-extra-$mode.out")" = '{"valid":false,"port":0,"tagged":false,"array":true,"firstHost":"-","declared":0,"number":0,"nullable":false,"present":true,"nested":0}'
+    capture "guarded-tags-$mode" "./guarded-$mode" --args-file guarded-tags.json
+    test "$(cat "guarded-tags-$mode.status")" = 0
+    test "$(cat "guarded-tags-$mode.out")" = '{"valid":false,"port":0,"tagged":false,"array":false,"firstHost":"-","declared":23,"number":0,"nullable":false,"present":true,"nested":81}'
+    capture "guarded-wrong-$mode" "./guarded-$mode" --args-file guarded-wrong.json
+    test "$(cat "guarded-wrong-$mode.status")" = 0
+    test "$(cat "guarded-wrong-$mode.out")" = '{"valid":false,"port":0,"tagged":false,"array":false,"firstHost":"-","declared":23,"number":0,"nullable":false,"present":true,"nested":0}'
+done
+for result in all missing null extra tags wrong; do
+    compare "guarded-$result-merged" "guarded-$result-objects"
+done
+
 # Test keys independently of their values. An index error belongs to the bracket.
 cat >access.rcl <<'EOF'
 param index: int

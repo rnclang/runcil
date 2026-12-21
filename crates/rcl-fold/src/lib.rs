@@ -99,6 +99,10 @@ pub fn is_constant(expr: &Expr) -> bool {
                 .is_none_or(|ty| value::Type::parse(&ty.to_string()).is_some())
                 && args.iter().all(is_constant)
         }
+        ExprKind::Test {
+            operand,
+            test: PresenceTest::Is(ty),
+        } => !ty.contains_record() && is_constant(operand),
         ExprKind::Parse { text: operand }
         | ExprKind::Test { operand, .. }
         | ExprKind::Not { operand }
@@ -243,6 +247,10 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
                 PresenceTest::Present => !item.is_missing(),
                 PresenceTest::Null => item.is_null(),
                 PresenceTest::HasValue => !item.is_missing() && !item.is_null(),
+                PresenceTest::Is(ty) => {
+                    let target = value::Type::parse(&ty.to_string()).expect("a checked data type");
+                    ops::is_type(&item, &target)
+                }
             })
         }
         ExprKind::Not { operand } => ops::not(&evaluate(operand)?),

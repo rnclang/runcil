@@ -56,8 +56,9 @@ impl Reference {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Property {
+    Tested(Type),
     Present,
     NonNull,
     Succeeded,
@@ -79,6 +80,10 @@ impl Checker<'_> {
                     self.remember(operand, NonNull);
                 }
                 (PresenceTest::Null, false) => self.remember(operand, NonNull),
+                (PresenceTest::Is(ty), true) => {
+                    self.remember(operand, Present);
+                    self.remember(operand, Property::Tested(ty.clone()));
+                }
                 _ => {}
             },
             ExprKind::Not { operand } => self.assume(operand, !truth),
@@ -166,7 +171,16 @@ impl Checker<'_> {
         // Keep the guard's fact alongside the narrowed type in the plan.
         let present = self.known_present(&value)
             || matches!(&value.kind, ExprKind::Field {base, ..} if self.known_success(base));
-        let ty = match &value.ty {
+        let tested = Reference::of(&value).and_then(|reference| {
+            self.facts
+                .iter()
+                .rev()
+                .find_map(|Fact(path, fact)| match fact {
+                    Property::Tested(ty) if *path == reference => Some(ty),
+                    _ => None,
+                })
+        });
+        let ty = match tested.unwrap_or(&value.ty) {
             Type::Nullable(ty) if self.knows(&value, Property::NonNull) => (**ty).clone(),
             ty if present => ty.clone(),
             _ => return value,

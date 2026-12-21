@@ -903,6 +903,12 @@ impl<'a> Gen<'a> {
             ExprKind::Null => {
                 self.call(body, "rcl_v_null", &[dest])?;
             }
+            ExprKind::Narrow { value, .. } if value.ty != expr.ty && expr.ty.contains_record() => {
+                let input = self.temp(body);
+                self.eval(body, value, &input)?;
+                let target = self.type_ref(&expr.ty)?.typed().1;
+                self.call(body, "rcl_narrow", &[&input, &target, dest])?;
+            }
             ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => {
                 self.eval(body, value, dest)?
             }
@@ -980,6 +986,10 @@ impl<'a> Gen<'a> {
                 let input = self.temp(body);
                 self.eval(body, operand, &input)?;
                 match test {
+                    PresenceTest::Is(ty) => {
+                        let target = self.type_ref(ty)?.typed().1;
+                        self.call(body, "rcl_is_type", &[&input, &target, dest])?;
+                    }
                     PresenceTest::Missing => {
                         self.call(body, "rcl_is_missing", &[&input, dest])?;
                     }

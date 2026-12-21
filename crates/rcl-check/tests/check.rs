@@ -1099,9 +1099,9 @@ fn pipeline_depth_is_bounded_by_the_parser() {
 }
 
 #[test]
-fn unsupported_type_test_points_at_the_operator() {
-    let errors = check_all("output: 1 is int\n").unwrap_err();
-    assert_eq!(errors[0].code.to_string(), "RCL2104");
+fn impossible_type_test_points_at_the_operator() {
+    let errors = check_all("output: 1 is string\n").unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2306");
     assert_eq!(errors[0].position.column, 11);
 }
 
@@ -3246,6 +3246,119 @@ output: probe.text if probe.succeeded else "skipped"
     for condition in ["not probe.skipped", "probe.changed has value"] {
         let errors = check_all(&source.replace("probe.succeeded", condition)).unwrap_err();
         assert_eq!(errors[0].code.to_string(), "RCL2303");
+    }
+}
+
+#[test]
+fn type_tests_refine_only_stable_references_in_the_guarded_branch() {
+    for source in [
+        "param v: any\noutput: v.a[0].b + 1 if v.a[0].b is int else 0",
+        "param v: any\noutput: v is int and v > 1",
+        "param v: any\noutput: not (v is int) or v > 1",
+        "param v: any\noutput: 1 if not (v is int) else v + 1",
+        "param v: any\noutput: v.x + 1 if v.x is int? and v.x != null else 0",
+        "param v: int?\noutput: v + 1 if v is int else 0",
+        "param v: map[any]\noutput: v[\"a\"] + 2 if v[\"a\"] is int else 0",
+        "param v: any\nmessage v: when: v is string",
+        "param v: list[any]\noutput: collect\n    each: item in v\n    when: item is int\n    item: item + 1",
+    ] {
+        let p = check_all(source).unwrap_or_else(|d| panic!("{source} {d:?}"));
+        round_trip(source, &p);
+    }
+    for source in [
+        "param v: any\noutput: v + 1 if not (v is int) else 0",
+        "param v: any\noutput: v is int or v > 1",
+        "param v: any\noutput: v.x + 1 if v.y is int else 0",
+        "param v: any\nparam i: int\noutput: v[i] + 1 if v[i] is int else 0",
+        "param v: any\noutput: v.x + 1 if v.x is int? else 0",
+        "param v: any\nmessage v: when: v is string\nmessage v",
+    ] {
+        assert!(check_all(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn type_tests_check_structure_and_reject_impossible_targets() {
+    let source = r#"type Source:
+    id: any
+    host: string
+    note?: string
+type Target:
+    host: string
+    id: int
+param rows: list[Source]?
+output: rows[0].id + 1 if rows is list[Target] else 0
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("record type guard", &p);
+    for invalid in [
+        source.replace("note?:", "note:"),
+        source.replace("    id: int", "    id?: int"),
+        source.replace("    id: int", "    id: int\n    extra?: string"),
+        source.replace("    id: any", "    id: float"),
+        "param v: int\noutput: v is float".into(),
+        "param v: list[int]\noutput: v is list[any]".into(),
+        "param v: int\noutput: v is int?".into(),
+    ] {
+        let errors = check_all(&invalid).unwrap_err();
+        assert_eq!(
+            errors[0].code.to_string(),
+            "RCL2306",
+            "{invalid} {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn type_test_plans_validate_target_result_and_guarded_reads() {
+    use rcl_plan::PresenceTest;
+    let source = "param n: int?\noutput: n is int";
+    let p = check_all(source).unwrap();
+    for invalid in [
+        Type::String,
+        Type::Any,
+        Type::Null,
+        Type::Record("Unknown".into()),
+    ] {
+        let mut bad = p.clone();
+        let ExprKind::Test { test, .. } = &mut bad.scenario.output.as_mut().unwrap().kind else {
+            panic!()
+        };
+        *test = PresenceTest::Is(invalid);
+        assert!(bad.validate().is_err());
+    }
+    let mut bad = p.clone();
+    bad.scenario.output.as_mut().unwrap().ty = Type::Int;
+    assert!(bad.validate().is_err());
+    let mut guarded = check_all("param x: any\noutput: x if x is int else 0").unwrap();
+    let ExprKind::Conditional { value, .. } = &mut guarded.scenario.output.as_mut().unwrap().kind
+    else {
+        panic!()
+    };
+    assert_eq!(value.ty, Type::Int);
+    let ExprKind::Narrow { present, .. } = &mut value.kind else {
+        panic!()
+    };
+    *present = false;
+    assert!(guarded.validate().is_err());
+}
+
+#[test]
+fn type_tests_of_constants_use_exact_runtime_kinds() {
+    for (expr, expected) in [
+        ("1 is int", true),
+        ("convert[any](1) is float", false),
+        ("convert[any]([1, 2]) is list[int]", true),
+        ("convert[any]([1, 2]) is list[string]", false),
+        ("first(values(emptyMap[any]())) is any", false),
+    ] {
+        let p = check_all(&format!("output: {expr}")).unwrap_or_else(|d| panic!("{expr} {d:?}"));
+        let out = p.scenario.output.as_ref().unwrap();
+        assert_eq!(
+            rcl_fold::eval(out).unwrap(),
+            Some(rcl_fold::Value::bool(expected)),
+            "{expr}"
+        );
     }
 }
 
