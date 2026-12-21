@@ -599,6 +599,90 @@ fn arithmetic_with_floats_and_time_rejects_malformed_plans() {
 }
 
 #[test]
+fn integer_literals_adapt_to_float_contexts() {
+    let source = r#"type Data:
+    ratio: float = -(2)
+
+param ratio: float = 9007199254740993
+param maybe: float? = (-1)
+param c: bool = true
+param vector: list[float?] = [1, null, -(2)]
+output:
+    values: [null, 1, (-2), ratio]
+    reversed: [ratio, 2, null]
+    optional: maybe ?? 0
+    fallback: default(0, ratio)
+    relation: ratio > (1)
+    member: -1 in vector
+    list: ratio in [1, 2]
+    arithmetic: 1 + ratio * -(2)
+    huge: 100000000000000000000000000 + ratio
+    selected: 1 if c else ratio
+    matchValue: match c
+        true: 1
+        else: ratio
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("float contexts", &p);
+    let output = p.scenario.output.as_ref().unwrap();
+    let ExprKind::Record { fields, .. } = &output.kind else {
+        panic!("record output")
+    };
+    for i in [0, 1] {
+        assert_eq!(fields[i].ty, Type::list(Type::nullable(Type::Float)));
+    }
+    for i in [2, 3, 7, 8, 9, 10] {
+        assert_eq!(fields[i].ty, Type::Float, "field {i}");
+    }
+    for i in [4, 5, 6] {
+        assert_eq!(fields[i].ty, Type::Bool);
+    }
+    for (expr, want) in [
+        ("1 + 2.5", 3.5),
+        ("2.5 - -(2)", 4.5),
+        ("2 ?? 3.5", 2.0),
+        ("default(2.5, 1)", 2.5),
+        ("9007199254740993 + 0.0", 9007199254740992.0),
+        ("9223372036854775808 + 0.0", 9223372036854775808.0),
+    ] {
+        let p = check_all(&format!("output: {expr}\n")).unwrap();
+        let actual = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual.as_float(), Some(want), "{expr}");
+    }
+}
+
+#[test]
+fn integer_literals_leave_octal_variables_and_subexpressions_alone() {
+    for (expr, code) in [
+        ("0o7 + 1.0", "RCL2306"),
+        ("-0o7 == 1.0", "RCL2306"),
+        ("n + 0.5", "RCL2306"),
+        ("(1 + 2) * ratio", "RCL2306"),
+        ("[-(1 + 1), 2.5]", "RCL2301"),
+        ("[1, n, 2.5]", "RCL2301"),
+        ("[0.5, 1, n]", "RCL2301"),
+        ("[0o7, 0.5]", "RCL2301"),
+        ("[[1], [0.5]]", "RCL2301"),
+        ("default(1 + 1, ratio)", "RCL2301"),
+        ("1 if c else 1 + 2.0 + n", "RCL2306"),
+    ] {
+        let source = format!("param n: int\nparam c: bool\nparam ratio: float\noutput: {expr}\n");
+        let err = check_all(&source).unwrap_err();
+        assert_eq!(err[0].code.to_string(), code, "{expr}");
+    }
+    let huge = "9".repeat(400);
+    for declaration in [
+        format!("param x: float = {huge}"),
+        format!("output: [{huge}, 1.0]"),
+    ] {
+        let err = check_all(&format!("{declaration}\n")).unwrap_err();
+        assert_eq!(err[0].code.to_string(), "RCL2308");
+    }
+}
+
+#[test]
 fn arithmetic_diagnostics_select_the_operation_or_literal() {
     for (expr, code, offset) in [
         ("1 / 0", "RCL4002", 2),
