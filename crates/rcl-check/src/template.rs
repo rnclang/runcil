@@ -56,6 +56,32 @@ impl<'a> Checker<'a> {
                 checker.records.insert(name.clone(), record.clone());
             }
         }
+        // Inferred signature types can contain synthetic common records.
+        // Bring in their complete layouts before checking defaults or bodies.
+        let mut pending: Vec<_> = self
+            .catalog
+            .local
+            .values()
+            .flat_map(|sig| sig.params.iter().filter_map(|p| p.ty.as_ref()))
+            .collect();
+        let mut seen = HashSet::new();
+        while let Some(ty) = pending.pop() {
+            match ty {
+                Type::List(inner) | Type::Map(inner) | Type::Nullable(inner) => {
+                    pending.push(inner);
+                }
+                Type::Record(name) if seen.insert(name.clone()) => {
+                    if let Some(record) = self.records.get(name) {
+                        checker
+                            .records
+                            .entry(name.clone())
+                            .or_insert_with(|| record.clone());
+                        pending.extend(record.fields.iter().map(|field| &field.ty));
+                    }
+                }
+                _ => {}
+            }
+        }
         checker
     }
 
@@ -405,7 +431,7 @@ impl<'a> Checker<'a> {
             let (Some(var), Some(default)) = (slots[i], &params[i].default) else {
                 continue;
             };
-            let value = if params[i].ty.is_none() {
+            let value = if params[i].ty.is_none() && sig.params[i].ty.is_none() {
                 self.infer_default(&params[i].name, default)
             } else {
                 self.value(default, Place::Default, sig.params[i].ty.as_ref())

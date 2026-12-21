@@ -3408,6 +3408,44 @@ param name = args[json.decode[Bad[bool]]("{}").a]
 }
 
 #[test]
+fn inferred_template_common_layout_is_available_in_the_body() {
+    let source = r#"type Local:
+    host: string
+    port?: int
+type Remote:
+    host?: string
+    port: int
+template t:
+    param local: Local
+    param remote: Remote
+    param servers = [local, remote]
+    text: servers[0].host ?? "-"
+output: "ok"
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("inferred template common layout", &plan);
+}
+
+#[test]
+fn inferred_template_default_uses_its_signature_type() {
+    let source = r#"type Local:
+    host: string
+    port?: int
+type Remote:
+    host?: string
+    port: int
+template t:
+    param local: Local
+    param remote: Remote
+    param servers = [local, remote]
+    text: ""
+output: "ok"
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("inferred template default type", &plan);
+}
+
+#[test]
 fn inferred_parameter_signatures_preserve_generic_field_origins() {
     let source = r#"type Box[T]:
     value: T
