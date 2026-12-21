@@ -23,7 +23,6 @@ check/errors.yaml	forward of a record that can be null
 check/errors.yaml	forward only a field that the target does not have
 check/errors.yaml	inferred type breaks the constraint
 check/errors.yaml	mixed numbers in a function
-check/errors.yaml	operand types before presence
 check/errors.yaml	possibly missing value for a function argument with a default
 check/errors.yaml	sortBy an unknown field
 check/errors.yaml	sortBy of a list of numbers

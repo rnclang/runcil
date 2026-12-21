@@ -304,9 +304,9 @@ impl Checker<'_> {
         } else {
             (left, right)
         };
-        let first = self.expr(first, place, None)?;
+        let first = self.optional(first, place, None)?;
         let float = required(&first.ty) == &Type::Float && self.decimal(second);
-        let second = self.expr(second, place, float.then_some(&Type::Float))?;
+        let second = self.optional(second, place, float.then_some(&Type::Float))?;
         Some(if reverse {
             (second, first)
         } else {
@@ -420,7 +420,7 @@ impl Checker<'_> {
                         return node(Type::Int, ExprKind::Int { value: i64::MIN });
                     }
                 }
-                let arg = self.expr(operand, place, as_float.then_some(&Type::Float))?;
+                let arg = self.optional(operand, place, as_float.then_some(&Type::Float))?;
                 if !matches!(
                     required(&arg.ty),
                     Type::Int | Type::Float | Type::Duration | Type::Null
@@ -432,6 +432,7 @@ impl Checker<'_> {
                     );
                     return None;
                 }
+                let arg = self.require_present(arg, ungroup(operand).span(), place)?;
                 let arg = self.fits(operand.span(), arg, None)?;
                 node(
                     arg.ty.clone(),
@@ -564,6 +565,10 @@ impl Checker<'_> {
                     );
                     return None;
                 };
+                // An invalid operation wins over absence, and either
+                // missing operand wins over a nullable one (section 8.5).
+                let l = self.require_present(l, ungroup(left).span(), place)?;
+                let r = self.require_present(r, ungroup(right).span(), place)?;
                 let l = self.fits(left.span(), l, None)?;
                 let r = self.fits(right.span(), r, None)?;
                 build(ty, operation, l, r)
@@ -572,11 +577,11 @@ impl Checker<'_> {
                 // An operand whose own type is unknown, such as [], gets the
                 // type of the other operand.
                 let (l, r) = if is_empty_list(left) && !is_empty_list(right) {
-                    let r = self.expr(right, place, None)?;
-                    (self.expr(left, place, Some(required(&r.ty)))?, r)
+                    let r = self.optional(right, place, None)?;
+                    (self.optional(left, place, Some(required(&r.ty)))?, r)
                 } else if is_empty_list(right) {
-                    let l = self.expr(left, place, None)?;
-                    let r = self.expr(right, place, Some(required(&l.ty)))?;
+                    let l = self.optional(left, place, None)?;
+                    let r = self.optional(right, place, Some(required(&l.ty)))?;
                     (l, r)
                 } else {
                     self.operands(left, right, place)?
@@ -597,6 +602,8 @@ impl Checker<'_> {
                     );
                     return None;
                 }
+                let l = self.require_present(l, ungroup(left).span(), place)?;
+                let r = self.require_present(r, ungroup(right).span(), place)?;
                 let op = if op == BinOp::Eq {
                     BinaryOp::Eq
                 } else {
@@ -722,21 +729,20 @@ impl Checker<'_> {
         let literal = ungroup(right);
         let infer_needle = self.decimal(left) && !matches!(literal, ast::Expr::List { .. });
         let (needle, collection) = if infer_needle || is_empty_list(left) && !is_empty_list(right) {
-            let collection = self.value(right, place, None)?;
-            let expected = match &collection.ty {
+            let collection = self.optional(right, place, None)?;
+            let expected = match required(&collection.ty) {
                 Type::List(item) => Some(item.as_ref()),
                 _ => None,
             };
-            (self.expr(left, place, expected)?, collection)
+            (self.optional(left, place, expected)?, collection)
         } else {
-            let needle = self.expr(left, place, None)?;
+            let needle = self.optional(left, place, None)?;
             let want = (matches!(literal, ast::Expr::List { .. }) && needle.ty != Type::Null)
                 .then(|| Type::list(needle.ty.clone()));
-            let collection = self.expr(right, place, want.as_ref())?;
-            let collection = self.fits(right.span(), collection, None)?;
+            let collection = self.optional(right, place, want.as_ref())?;
             (needle, collection)
         };
-        let (op, want) = match &collection.ty {
+        let (op, want) = match required(&collection.ty) {
             Type::List(item) => (BinaryOp::InList, item.as_ref()),
             Type::Map(_) => (BinaryOp::InMap, &Type::String),
             _ => {
@@ -759,7 +765,11 @@ impl Checker<'_> {
             );
             return None;
         }
-        let needle = self.fits(left.span(), needle, Some(want))?;
+        let needle = self.require_present(needle, ungroup(left).span(), place)?;
+        let want = want.clone();
+        let collection = self.require_present(collection, ungroup(right).span(), place)?;
+        let needle = self.fits(left.span(), needle, Some(&want))?;
+        let collection = self.fits(right.span(), collection, None)?;
         Some(Expr {
             at: self.pos(op_span),
             ty: Type::Bool,

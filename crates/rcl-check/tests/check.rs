@@ -1062,6 +1062,43 @@ fn integer_literals_leave_octal_variables_and_subexpressions_alone() {
 }
 
 #[test]
+fn operand_diagnostics_select_types_then_presence_then_nullability() {
+    let inputs = "type R:\n    n?: int\n    text?: string\nparam r: R\nparam m: map[int]\nparam n: int?\nparam xs: list[int]?\n";
+    for (expr, code, word) in [
+        ("m['a'] + 'x'", "RCL2306", "+"),
+        ("r.text < 1", "RCL2306", "<"),
+        ("-r.text", "RCL2306", "-"),
+        ("n + r.n", "RCL2303", "r.n"),
+        ("null * (r.n)", "RCL2303", "r.n"),
+        ("r.n + m['a']", "RCL2303", "r.n"),
+        ("n + 1", "RCL2304", "n"),
+        ("r.n == 'x'", "RCL2306", "=="),
+        ("r.n == 1", "RCL2303", "r.n"),
+        ("r.text in xs", "RCL2306", "in"),
+        ("r.n in xs", "RCL2303", "r.n"),
+        ("1 in xs", "RCL2304", "xs"),
+    ] {
+        let line = format!("output: {expr}");
+        let d = check_all(&format!("{inputs}{line}")).unwrap_err();
+        assert_eq!(d.len(), 1, "{expr} {d:?}");
+        assert_eq!(d[0].code.to_string(), code, "{line} {d:?}");
+        assert_eq!(
+            d[0].position.column as usize,
+            1 + line.find(word).unwrap(),
+            "{line} {d:?}"
+        );
+    }
+    for expr in [
+        "r.n is present and r.n > 0",
+        "r.n is present and xs has value and r.n in xs",
+        "n + m['a'] if n has value and m['a'] is present else 0",
+    ] {
+        let source = format!("{inputs}output: {expr}");
+        round_trip(&source, &check_all(&source).unwrap());
+    }
+}
+
+#[test]
 fn arithmetic_diagnostics_select_the_operation_or_literal() {
     for (expr, code, offset) in [
         ("1 / 0", "RCL4002", 2),
