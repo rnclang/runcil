@@ -490,6 +490,16 @@ pub enum ExprKind {
         /// The text.
         value: String,
     },
+    /// A finite binary64 literal.
+    Float {
+        /// The exact bit pattern, independent of JSON decimal parsing.
+        bits: u64,
+    },
+    /// A duration literal.
+    Duration {
+        /// Nanoseconds, after exact decimal conversion.
+        nanos: i64,
+    },
     /// An integer.
     Int {
         /// The number.
@@ -521,7 +531,7 @@ pub enum ExprKind {
     },
     /// `-operand`, with checked signed negation.
     Neg {
-        /// The integer to negate.
+        /// The number or duration to negate.
         operand: Box<Expr>,
     },
     /// Test the presence or nullness of a single value.
@@ -688,6 +698,57 @@ pub enum BinaryOp {
     Mul,
     /// `a + b`, for two `string`.
     Concat,
+    /// `float + float` gives a `float`.
+    FloatAdd,
+    /// `float - float` gives a `float`.
+    FloatSub,
+    /// `float * float` gives a `float`.
+    FloatMul,
+    /// `float / float` gives a `float`.
+    FloatDiv,
+    /// `duration + duration` gives a `duration`.
+    DurationAdd,
+    /// `duration - duration` gives a `duration`.
+    DurationSub,
+    /// `duration * int` gives a `duration`.
+    DurationMul,
+    /// `int * duration` gives a `duration`.
+    ScaleDuration,
+    /// `duration / int` gives a `duration`.
+    DurationDiv,
+    /// `duration / duration` gives a `int`.
+    DurationRatio,
+    /// `datetime + duration` gives a `datetime`.
+    DatetimeAdd,
+    /// `duration + datetime` gives a `datetime`.
+    ShiftDatetime,
+    /// `datetime - duration` gives a `datetime`.
+    DatetimeSub,
+    /// `datetime - datetime` gives a `duration`.
+    DatetimeDiff,
+}
+
+impl BinaryOp {
+    /// Operand and result types for one arithmetic signature (section 8.5).
+    /// The checker selects a signature and the plan checks it independently.
+    pub fn arithmetic(self) -> Option<(Type, Type, Type)> {
+        use Type::{Datetime, Duration, Float, Int, String};
+        Some(match self {
+            Self::Add | Self::Sub | Self::Mul | Self::Div | Self::Rem => (Int, Int, Int),
+            Self::Concat => (String, String, String),
+            Self::FloatAdd | Self::FloatSub | Self::FloatMul | Self::FloatDiv => {
+                (Float, Float, Float)
+            }
+            Self::DurationAdd | Self::DurationSub => (Duration, Duration, Duration),
+            Self::DurationMul | Self::DurationDiv => (Duration, Int, Duration),
+            Self::ScaleDuration => (Int, Duration, Duration),
+            Self::DurationRatio => (Duration, Duration, Int),
+            Self::DatetimeAdd | Self::DatetimeSub => (Datetime, Duration, Datetime),
+            Self::ShiftDatetime => (Duration, Datetime, Datetime),
+            Self::DatetimeDiff => (Datetime, Datetime, Duration),
+            _ => return None,
+        })
+    }
 }
 
 /// An entry of [`ExprKind::Map`].
@@ -1232,6 +1293,18 @@ impl<'a> Validator<'a> {
                 }
                 self.expr_in(value, scope)
             }
+            ExprKind::Float { bits } => {
+                if expr.ty != Type::Float || !f64::from_bits(*bits).is_finite() {
+                    fail!("{} has an invalid float literal", expr.at);
+                }
+                Ok(())
+            }
+            ExprKind::Duration { .. } => {
+                if expr.ty != Type::Duration {
+                    fail!("{} has an invalid duration literal", expr.at);
+                }
+                Ok(())
+            }
             ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => Ok(()),
             ExprKind::Var { var } => {
                 let value = self.var(*var)?;
@@ -1320,11 +1393,10 @@ impl<'a> Validator<'a> {
                 self.expr_in(text, scope)
             }
             ExprKind::Neg { operand } => {
-                if expr.ty != Type::Int || operand.ty != Type::Int {
-                    fail!(
-                        "{} has a non-integer operand or result of negation",
-                        expr.at
-                    );
+                if operand.ty != expr.ty
+                    || !matches!(expr.ty, Type::Int | Type::Float | Type::Duration)
+                {
+                    fail!("{} has an invalid operand or result of negation", expr.at);
                 }
                 self.expr_in(operand, scope)
             }
@@ -1375,12 +1447,10 @@ impl<'a> Validator<'a> {
                 {
                     fail!("{} has incompatible types for {op:?}", expr.at);
                 }
-                if matches!(
-                    op,
-                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
-                ) && (left.ty != Type::Int || right.ty != Type::Int || expr.ty != Type::Int)
+                if let Some((a, b, result)) = op.arithmetic()
+                    && (left.ty != a || right.ty != b || expr.ty != result)
                 {
-                    fail!("{} has a non-integer operand or result of {op:?}", expr.at);
+                    fail!("{} has incompatible types for {op:?}", expr.at);
                 }
                 self.expr_in(left, scope)?;
                 self.expr_in(right, scope)

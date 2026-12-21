@@ -533,9 +533,92 @@ fn signed_arithmetic_and_ordering_fold_like_the_runtime() {
 }
 
 #[test]
+fn arithmetic_with_floats_durations_and_instants_uses_the_runtime_rules() {
+    let folded = |expr: &str| {
+        let p = check_all(&format!("output: {expr}\n")).unwrap();
+        round_trip(expr, &p);
+        rcl_fold::eval(p.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap()
+    };
+    for (expr, want) in [
+        ("1.25 + 0.25", 1.5),
+        ("-1.25 - 0.25", -1.5),
+        ("1.25 * 0.5", 0.625),
+        ("1.0 / 4.0", 0.25),
+    ] {
+        assert_eq!(folded(expr).as_float(), Some(want));
+    }
+    assert_eq!(folded("-0.0").as_float().unwrap().to_bits(), 0);
+    for (expr, want) in [
+        ("1s500ms + 3ns", 1_500_000_003),
+        ("1.5us - 2us", -500),
+        ("-2ns * 3", -6),
+        ("-3 * 2ns", -6),
+        ("-5ns / 2", -2),
+        ("-(1h30m)", -5_400_000_000_000),
+        (
+            r#"parse[datetime]("1970-01-01T00:00:00Z") - parse[datetime]("1970-01-01T00:00:01Z")"#,
+            -1_000_000_000,
+        ),
+    ] {
+        assert_eq!(folded(expr).as_duration(), Some(want), "{expr}");
+    }
+    assert_eq!(folded("-5s / 2s").as_int(), Some(-2));
+    for (expr, want) in [
+        (r#"parse[datetime]("1970-01-01T00:00:00Z") + 1ns"#, (0, 1)),
+        (r#"1ns + parse[datetime]("1970-01-01T00:00:00Z")"#, (0, 1)),
+        (
+            r#"parse[datetime]("1970-01-01T00:00:00Z") - 1ns"#,
+            (-1, 999_999_999),
+        ),
+    ] {
+        assert_eq!(folded(expr).as_datetime(), Some(want), "{expr}");
+    }
+}
+
+#[test]
+fn arithmetic_with_floats_and_time_rejects_malformed_plans() {
+    let mut p = check_all("output: 1.5\n").unwrap();
+    p.scenario.output.as_mut().unwrap().kind = ExprKind::Float {
+        bits: f64::NAN.to_bits(),
+    };
+    assert!(p.validate().is_err());
+    for expr in [
+        "1.0 * 2.0",
+        "3s / 1s",
+        "1ns",
+        "2 * 1ns",
+        "-2ns",
+        r#"1ns + parse[datetime]("1970-01-01T00:00:00Z")"#,
+    ] {
+        let mut p = check_all(&format!("output: {expr}\n")).unwrap();
+        p.scenario.output.as_mut().unwrap().ty = Type::Bool;
+        assert!(p.validate().is_err(), "{expr}");
+    }
+}
+
+#[test]
 fn arithmetic_diagnostics_select_the_operation_or_literal() {
     for (expr, code, offset) in [
         ("1 / 0", "RCL4002", 2),
+        ("1.0 / 0.0", "RCL4002", 4),
+        ("1.0 % 1.0", "RCL2306", 4),
+        ("1.5ns", "RCL2308", 0),
+        ("3000000h", "RCL2308", 0),
+        ("1ns / 0s", "RCL4002", 4),
+        ("1ns / 0", "RCL4002", 4),
+        ("9223372036854775807ns + 1ns", "RCL4001", 22),
+        ("2 * 9223372036854775807ns", "RCL4001", 2),
+        ("1ns * 1ns", "RCL2306", 4),
+        ("1.0 * 1s", "RCL2306", 4),
+        ("-(1.0 / 0.0)", "RCL4002", 6),
+        (r#"parse[float]("1e308") * 2.0"#, "RCL4003", 22),
+        (
+            r#"parse[datetime]("9999-12-31T23:59:59Z") + 1s"#,
+            "RCL4001",
+            40,
+        ),
         ("10 % 0", "RCL4002", 3),
         ("-9223372036854775808 / -1", "RCL4001", 21),
         ("-(-9223372036854775808)", "RCL4001", 0),
@@ -1700,7 +1783,7 @@ fn errors_of_slice_1() {
             1,
             16,
         ),
-        ("float literal", "message 1.5\n", "RCL2104", 1, 9),
+        ("float literal", "message 1.5\n", "RCL2301", 1, 9),
         (
             "duration field",
             "exec \"a\" as x\nmessage x.duration\n",

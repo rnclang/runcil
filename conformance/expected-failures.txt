@@ -27,7 +27,6 @@ check/errors.yaml	a name in the default of a field
 check/errors.yaml	a name of an iteration outside of it
 check/errors.yaml	a negative literal outside the range
 check/errors.yaml	a number as the key of a map
-check/errors.yaml	a number in a record is no element
 check/errors.yaml	a parameter that an embedded type declares
 check/errors.yaml	a parameter that does not exist
 check/errors.yaml	a pattern in a constant call
@@ -94,7 +93,6 @@ check/errors.yaml	mixed numbers in a function
 check/errors.yaml	narrowing does not reach a computed key
 check/errors.yaml	narrowing does not reach another key
 check/errors.yaml	narrowing does not survive the place
-check/errors.yaml	nested literal does not adapt
 check/errors.yaml	not in front of a number
 check/errors.yaml	null in a block list
 check/errors.yaml	null with a value that cannot be null
