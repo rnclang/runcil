@@ -1105,6 +1105,15 @@
       "result": "void"
     },
     {
+      "name": "rcl_is_type",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
       "name": "rcl_le",
       "params": [
         "ptr",
@@ -1187,6 +1196,15 @@
         "ptr"
       ],
       "result": "i32"
+    },
+    {
+      "name": "rcl_narrow",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
     },
     {
       "name": "rcl_ne",
