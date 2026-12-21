@@ -85,7 +85,6 @@ check/errors.yaml	emptyMap without a type
 check/errors.yaml	equality of a value that can be missing
 check/errors.yaml	equality of an int and a float
 check/errors.yaml	equality of an int and a string
-check/errors.yaml	explicit type argument missing in a pipeline
 check/errors.yaml	forward of a field with another type
 check/errors.yaml	forward of a missing field to a required one
 check/errors.yaml	forward of a record that can be null
@@ -120,7 +119,6 @@ check/errors.yaml	order of null
 check/errors.yaml	order of truth values
 check/errors.yaml	output that can be missing, unhandled
 check/errors.yaml	params as a whole in a default
-check/errors.yaml	pipeline stage does not fit
 check/errors.yaml	possibly missing value for a function argument with a default
 check/errors.yaml	record type that contains itself
 check/errors.yaml	required field not given
@@ -174,7 +172,6 @@ check/templates.yaml	presence in the text of a section
 check/templates.yaml	render in the default of a field
 check/templates.yaml	separator that is no string
 check/templates.yaml	value and section of a template with one name
-check/templates.yaml	value piped into render
 check/templates.yaml	values and sections that use each other
 syntax/accepted.yaml	session without settings
 syntax/errors.yaml	description of a group

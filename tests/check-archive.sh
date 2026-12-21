@@ -608,6 +608,33 @@ capture collect-template-run "$runcil" run collect-template.rcl
 test "$(cat collect-template-run.status)" = 0
 test "$(cat collect-template-run.out)" = '"server a\nserver b\n"'
 
+# A pipeline passes each result to the next stage and keeps its location.
+cat >pipeline.rcl <<'EOF'
+param raw: string
+
+output:
+    value: raw |> trim |> parse[int]
+    count: raw |> trim() |> len
+    constant: "  5" |> trim |> parse[int]
+EOF
+offline "$runcil" fmt --check pipeline.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "pipeline-$mode" pipeline.rcl
+    capture "pipeline-signed-$mode" "./pipeline-$mode" --raw '  -23  '
+    test "$(cat "pipeline-signed-$mode.status")" = 0
+    test "$(cat "pipeline-signed-$mode.out")" = '{"value":-23,"count":3,"constant":5}'
+    capture "pipeline-zero-$mode" "./pipeline-$mode" --raw 0
+    test "$(cat "pipeline-zero-$mode.status")" = 0
+    test "$(cat "pipeline-zero-$mode.out")" = '{"value":0,"count":1,"constant":5}'
+    capture "pipeline-invalid-$mode" "./pipeline-$mode" --raw ' x '
+    test "$(cat "pipeline-invalid-$mode.status")" = 1
+    test ! -s "pipeline-invalid-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at pipeline.rcl:4:27' "pipeline-invalid-$mode.err" >/dev/null
+done
+for result in signed zero invalid; do
+    compare "pipeline-$result-merged" "pipeline-$result-objects"
+done
+
 # The entry plan must carry the layout of a record made in a dependency.
 cat >rows.rcl <<'EOF'
 template servers:

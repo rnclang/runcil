@@ -245,14 +245,7 @@ impl Checker<'_> {
             ast::Expr::Str(s) => self.string(s, place),
             ast::Expr::Name(id) => self.name(id, place),
             ast::Expr::Call(call) => self.call_expr(call, place),
-            ast::Expr::Pipeline { stages, .. } => {
-                self.error(
-                    Code::NotSupported,
-                    stages.first()?.pipe,
-                    "pipelines are not supported yet",
-                );
-                None
-            }
+            ast::Expr::Pipeline { input, stages, .. } => self.pipeline(input, stages, place),
             ast::Expr::Index { .. } => {
                 self.error(
                     Code::NotSupported,

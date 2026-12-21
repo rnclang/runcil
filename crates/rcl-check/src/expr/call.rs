@@ -1,14 +1,81 @@
 //! Standard functions. Keep the error order of language.md, section 8.6.
 
 use rcl_contract::Function;
-use rcl_diag::Code;
+use rcl_diag::{Code, Span};
 use rcl_plan::{Expr, ExprKind, Type};
 use rcl_syntax::ast;
 
 use crate::{Checker, Place};
 
+/// The first argument of a stage can already be a checked expression.
+/// Leave an empty list untyped until the call has a selected signature.
+struct Argument<'a> {
+    name: Option<&'a ast::Ident>,
+    span: Span,
+    value: ArgumentValue<'a>,
+}
+
+enum ArgumentValue<'a> {
+    Checked(Expr),
+    EmptyList(&'a ast::Expr),
+    Invalid,
+}
+
 impl Checker<'_> {
     pub(super) fn call_expr(&mut self, call: &ast::Call, place: Place) -> Option<Expr> {
+        self.check_call(call, place, None)
+    }
+
+    /// Check stages from left to right. Move the result of each stage into
+    /// the next one so that evaluating a pipeline never repeats its prefix.
+    pub(super) fn pipeline(
+        &mut self,
+        input: &ast::Expr,
+        stages: &[ast::Stage],
+        place: Place,
+    ) -> Option<Expr> {
+        let mut left = self.call_argument(None, input, place);
+        for stage in stages {
+            let at = stage.call.span;
+            let result = self.check_call(&stage.call, place, Some(left));
+            left = Argument {
+                name: None,
+                span: at,
+                value: result.map_or(ArgumentValue::Invalid, ArgumentValue::Checked),
+            };
+        }
+        match left.value {
+            ArgumentValue::Checked(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn call_argument<'a>(
+        &mut self,
+        name: Option<&'a ast::Ident>,
+        expr: &'a ast::Expr,
+        place: Place,
+    ) -> Argument<'a> {
+        let value = if super::is_empty_list(expr) {
+            ArgumentValue::EmptyList(expr)
+        } else {
+            self.expr(expr, place, None)
+                .map_or(ArgumentValue::Invalid, ArgumentValue::Checked)
+        };
+        Argument {
+            name,
+            span: expr.span(),
+            value,
+        }
+    }
+
+    fn check_call(
+        &mut self,
+        call: &ast::Call,
+        place: Place,
+        left: Option<Argument<'_>>,
+    ) -> Option<Expr> {
+        let piped = left.is_some();
         let name = call.name();
         let at = call.path[0].span;
         let function = self.contracts.iter().find_map(|c| c.function(&name));
@@ -19,6 +86,14 @@ impl Checker<'_> {
                 format!("no function named {name}"),
             );
         } else if name == "render" {
+            if piped {
+                self.error(
+                    Code::IncompatiblePipelineStage,
+                    at,
+                    "render cannot be a pipeline stage",
+                );
+                return None;
+            }
             return self.render(call, place);
         } else if !matches!(name.as_str(), "parse" | "len" | "trim") {
             self.error(
@@ -30,25 +105,54 @@ impl Checker<'_> {
         }
         // Check the inside of every argument, even after an unknown name.
         // An empty list needs its expected type in the last step instead.
-        let mut values = Vec::with_capacity(call.args.len());
-        let mut failed = false;
+        let mut args = Vec::with_capacity(call.args.len() + usize::from(piped));
+        args.extend(left);
         for arg in &call.args {
-            if super::is_empty_list(&arg.value) {
-                values.push(None);
-            } else {
-                let value = self.expr(&arg.value, place, None);
-                failed |= value.is_none();
-                values.push(value);
-            }
+            args.push(self.call_argument(arg.name.as_ref(), &arg.value, place));
         }
-        if failed {
+        if args
+            .iter()
+            .any(|arg| matches!(arg.value, ArgumentValue::Invalid))
+        {
             return None;
         }
         let function = function?;
         if name == "parse" {
-            self.parse_call(call, function, values, place)
+            self.parse_call(call, function, args, place, piped)
         } else {
-            self.unary_call(call, function, values, place)
+            self.unary_call(call, function, args, place, piped)
+        }
+    }
+
+    fn call_input(
+        &mut self,
+        arg: Argument<'_>,
+        place: Place,
+        want: &Type,
+        stage: Option<Span>,
+    ) -> Option<Expr> {
+        if let Some(at) = stage {
+            let fits = match &arg.value {
+                ArgumentValue::Checked(value) => value.ty.widens_to(want),
+                ArgumentValue::EmptyList(_) => matches!(want, Type::List(_)),
+                ArgumentValue::Invalid => return None,
+            };
+            if !fits {
+                self.error(
+                    Code::IncompatiblePipelineStage,
+                    at,
+                    format!(
+                        "the first argument of this stage must be {}",
+                        super::show(want)
+                    ),
+                );
+                return None;
+            }
+        }
+        match arg.value {
+            ArgumentValue::Checked(value) => self.fits(arg.span, value, Some(want)),
+            ArgumentValue::EmptyList(expr) => self.value(expr, place, Some(want)),
+            ArgumentValue::Invalid => None,
         }
     }
 
@@ -58,29 +162,31 @@ impl Checker<'_> {
         &mut self,
         call: &ast::Call,
         function: &Function,
-        mut values: Vec<Option<Expr>>,
+        mut args: Vec<Argument<'_>>,
         place: Place,
+        piped: bool,
     ) -> Option<Expr> {
         let name = &function.name;
         let at = call.path[0].span;
 
-        let actual = values
-            .first()
-            .and_then(Option::as_ref)
-            .map(|v| match &v.ty {
-                Type::Nullable(inner) => inner.as_ref(),
-                ty => ty,
-            });
-        let (arg, want, ty) = if name == "len" {
+        let actual = match args.first().map(|arg| &arg.value) {
+            Some(ArgumentValue::Checked(v)) => Some(super::required(&v.ty)),
+            _ => None,
+        };
+        let (want, ty) = if name == "len" {
             let mismatch = |checker: &mut Self| {
                 checker.error(
-                    Code::TypeMismatch,
+                    if piped {
+                        Code::IncompatiblePipelineStage
+                    } else {
+                        Code::TypeMismatch
+                    },
                     at,
                     "no signature of len fits these arguments",
                 );
                 None
             };
-            let [arg] = call.args.as_slice() else {
+            let [arg] = args.as_slice() else {
                 return mismatch(self);
             };
             let explicit = match call.types.as_slice() {
@@ -92,7 +198,7 @@ impl Checker<'_> {
                 let [param] = sig.arguments.as_slice() else {
                     return false;
                 };
-                if arg.name.as_ref().is_some_and(|n| n.name != param.name)
+                if arg.name.is_some_and(|n| n.name != param.name)
                     || call.types.len() > sig.parameters.len()
                 {
                     return false;
@@ -112,7 +218,7 @@ impl Checker<'_> {
             let Some(want) = actual.cloned().or_else(|| explicit.map(Type::list)) else {
                 self.error(
                     Code::CannotInferType,
-                    arg.value.span(),
+                    arg.span,
                     "cannot infer the element type of an empty list",
                 );
                 return None;
@@ -121,7 +227,7 @@ impl Checker<'_> {
                 self.error(Code::NotSupported, at, "unsupported contract for len");
                 return None;
             }
-            (arg, want, Type::Int)
+            (want, Type::Int)
         } else {
             if let Some(id) = call.types.first() {
                 self.error(
@@ -147,16 +253,10 @@ impl Checker<'_> {
                 self.error(Code::NotSupported, at, "unsupported contract for trim");
                 return None;
             }
-            (
-                self.single_argument(call, &input.name)?,
-                Type::String,
-                Type::String,
-            )
+            self.single_argument(call, &args, &input.name)?;
+            (Type::String, Type::String)
         };
-        let value = match values.pop()? {
-            Some(value) => self.fits(arg.value.span(), value, Some(&want))?,
-            None => self.value(&arg.value, place, Some(&want))?,
-        };
+        let value = self.call_input(args.pop()?, place, &want, piped.then_some(at))?;
         Some(Expr {
             at: self.pos(at),
             ty,
@@ -171,8 +271,9 @@ impl Checker<'_> {
         &mut self,
         call: &ast::Call,
         function: &Function,
-        mut values: Vec<Option<Expr>>,
+        mut args: Vec<Argument<'_>>,
         place: Place,
+        piped: bool,
     ) -> Option<Expr> {
         let name = call.path[0].span;
         // The lowering uses one type descriptor and one string. Fail closed
@@ -197,7 +298,7 @@ impl Checker<'_> {
             );
             return None;
         }
-        let arg = self.single_argument(call, input)?;
+        self.single_argument(call, &args, input)?;
         let ty = self.type_name(target)?;
         if !matches!(ty, Type::String | Type::Int | Type::Bool | Type::Duration) {
             self.error(
@@ -207,11 +308,7 @@ impl Checker<'_> {
             );
             return None;
         }
-        let expected = Some(&Type::String);
-        let text = match values.pop()? {
-            Some(value) => self.fits(arg.value.span(), value, expected)?,
-            None => self.value(&arg.value, place, expected)?,
-        };
+        let text = self.call_input(args.pop()?, place, &Type::String, piped.then_some(name))?;
         Some(Expr {
             at: self.pos(name),
             ty,
@@ -222,19 +319,20 @@ impl Checker<'_> {
     }
 
     /// Bind one required argument for a function with a single signature.
-    fn single_argument<'s>(
+    fn single_argument(
         &mut self,
-        call: &'s ast::Call,
+        call: &ast::Call,
+        args: &[Argument<'_>],
         input: &str,
-    ) -> Option<&'s ast::CallArg> {
+    ) -> Option<()> {
         let function = call.name();
         let name = call.path[0].span;
-        for (index, arg) in call.args.iter().enumerate() {
+        for (index, arg) in args.iter().enumerate() {
             match &arg.name {
                 None if index > 0 => {
                     self.error(
                         Code::TooManyArguments,
-                        arg.value.span(),
+                        arg.span,
                         format!("{function} takes one argument"),
                     );
                     return None;
@@ -258,15 +356,15 @@ impl Checker<'_> {
                 _ => {}
             }
         }
-        let Some(arg) = call.args.first() else {
+        if args.is_empty() {
             self.error(
                 Code::MissingArgument,
                 name,
                 format!("{function} needs the argument {input}"),
             );
             return None;
-        };
-        Some(arg)
+        }
+        Some(())
     }
 }
 
