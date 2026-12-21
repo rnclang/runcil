@@ -4,7 +4,7 @@ use rcl_plan::{BinaryOp, Expr, ExprKind, PresenceTest, Type, VarId, VarKind};
 
 use crate::Checker;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Part {
     Field(String),
     Index(i64),
@@ -12,7 +12,7 @@ enum Part {
 }
 
 /// Key references by binding, so a shadowing collect cannot use an outer fact.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Reference {
     root: VarId,
     parts: Vec<Part>,
@@ -56,7 +56,7 @@ impl Reference {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Property {
     Tested(Type),
     Present,
@@ -64,6 +64,7 @@ enum Property {
     Succeeded,
 }
 
+#[derive(Clone)]
 pub(super) struct Fact(Reference, Property);
 
 impl Checker<'_> {

@@ -143,6 +143,7 @@ struct Binding {
     var: Option<VarId>,
 }
 
+#[derive(Clone)]
 struct Checker<'a> {
     /// Type declarations remain here while a template reads its external body.
     module_source: &'a Source,

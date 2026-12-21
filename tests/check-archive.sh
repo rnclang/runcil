@@ -10,7 +10,7 @@ mkdir "$work/releases"
 cp examples/releases/*.rcl examples/releases/releases.json "$work/releases/"
 cd "$work"
 mkdir path
-for utility in echo printf cat wc true; do
+for utility in echo printf cat wc od true; do
     ln -s "$(type -P "$utility")" "path/$utility"
 done
 offline() {
@@ -2101,7 +2101,7 @@ defaults for exec: stdin: text, readOnly: true
 
 exec "cat" as copy
 exec "wc -c" as size
-exec "wc -c" as binary: stdin: base64.decode("AP8=")
+exec "od -An -tx1" as binary: stdin: base64.decode("AP8=")
 exec "cat" as empty: stdin: ""
 exec "true" as stopped: stdin: ignored
 
@@ -2123,19 +2123,19 @@ for mode in merged objects; do
     offline "$runcil" build --link "$mode" -o "stdinput-$mode" stdinput.rcl
     capture "stdinput-0-$mode" "./stdinput-$mode" --args-file stdinput-0.json
     test "$(cat "stdinput-0-$mode.status")" = 0
-    test "$(cat "stdinput-0-$mode.out")" = '{"copied":"café","length":"5","binary":"2","empty":"","stopped":true}'
+    test "$(tr -s ' ' <"stdinput-0-$mode.out")" = '{"copied":"café","length":"5","binary":"00 ff","empty":"","stopped":true}'
     capture "stdinput-1-$mode" "./stdinput-$mode" --args-file stdinput-1.json
     test "$(cat "stdinput-1-$mode.status")" = 0
-    test "$(cat "stdinput-1-$mode.out")" = '{"copied":"a\nb\n","length":"4","binary":"2","empty":"","stopped":true}'
+    test "$(tr -s ' ' <"stdinput-1-$mode.out")" = '{"copied":"a\nb\n","length":"4","binary":"00 ff","empty":"","stopped":true}'
     capture "stdinput-2-$mode" "./stdinput-$mode" --args-file stdinput-2.json
     test "$(cat "stdinput-2-$mode.status")" = 0
-    test "$(cat "stdinput-2-$mode.out")" = '{"copied":"a\u0000b","length":"3","binary":"2","empty":"","stopped":true}'
+    test "$(tr -s ' ' <"stdinput-2-$mode.out")" = '{"copied":"a\u0000b","length":"3","binary":"00 ff","empty":"","stopped":true}'
     capture "stdinput-3-$mode" "./stdinput-$mode" --args-file stdinput-3.json
     test "$(cat "stdinput-3-$mode.status")" = 0
-    test "$(cat "stdinput-3-$mode.out")" = '{"copied":"","length":"0","binary":"2","empty":"","stopped":true}'
+    test "$(tr -s ' ' <"stdinput-3-$mode.out")" = '{"copied":"","length":"0","binary":"00 ff","empty":"","stopped":true}'
     capture "stdinput-ignored-$mode" "./stdinput-$mode" --args-file stdinput-long.json
     test "$(cat "stdinput-ignored-$mode.status")" = 0
-    test "$(cat "stdinput-ignored-$mode.out")" = '{"copied":"","length":"0","binary":"2","empty":"","stopped":true}'
+    test "$(tr -s ' ' <"stdinput-ignored-$mode.out")" = '{"copied":"","length":"0","binary":"00 ff","empty":"","stopped":true}'
 done
 for result in 0 1 2 3 ignored; do
     compare "stdinput-$result-merged" "stdinput-$result-objects"

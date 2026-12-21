@@ -1686,12 +1686,30 @@ exec "cat": stdin: base64.decode("AP8=")
 }
 
 #[test]
+fn utf8_arguments_keep_bytes_context_for_generic_results() {
+    let source = r#"defaults for exec: stdin: first([]) ?? base64.decode("")
+exec "cat"
+exec "cat": stdin: first([]) ?? base64.decode("")
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("inferred stdin bytes", &plan);
+    for step in &plan.scenario.steps {
+        let Step::Operation(op) = step else { panic!() };
+        let input = &op.args.iter().find(|a| a.name == "stdin").unwrap().value;
+        assert_eq!(input.ty, Type::Bytes);
+    }
+}
+
+#[test]
 fn utf8_arguments_obey_the_contract_and_report_the_original_position() {
     for (input, code) in [
         ("42", "RCL2301"),
         ("null", "RCL2304"),
         ("text", "RCL2304"),
         (r#"bindings["key"]"#, "RCL2303"),
+        ("(42)", "RCL2301"),
+        ("(null)", "RCL2304"),
+        ("(text)", "RCL2304"),
     ] {
         let source = format!(
             "param text: string?\nparam bindings: map[string]\nexec \"cat\":\n    stdin: {input}\n"
@@ -1700,7 +1718,7 @@ fn utf8_arguments_obey_the_contract_and_report_the_original_position() {
         assert_eq!(errors[0].code.to_string(), code, "{input} {errors:?}");
         assert_eq!(
             (errors[0].position.line, errors[0].position.column),
-            (4, 12)
+            (4, if input.starts_with('(') { 13 } else { 12 })
         );
     }
     let mut contracts = contracts();
