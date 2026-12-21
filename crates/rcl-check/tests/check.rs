@@ -18,6 +18,19 @@ fn check_all(source: &str) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
 }
 
 #[test]
+fn unchecked_types_and_embedded_parameters_are_not_ignored() {
+    for (source, at) in [
+        ("type T:\n    a: int\n", (1, 6)),
+        ("params:\n    embed T\n", (2, 5)),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), "RCL2104");
+        assert_eq!((d.position.line, d.position.column), at);
+    }
+}
+
+#[test]
 fn a_source_template_needs_the_project_loader() {
     let errors = check_all("template a:\n    source: \"./body.rclt\"\n").unwrap_err();
     assert_eq!(errors[0].code.to_string(), "RCL2104");

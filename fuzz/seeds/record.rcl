@@ -1,0 +1,14 @@
+type Pair[A, B]:
+    first: A
+    second?: B?
+
+type Service:
+    embed base.Endpoint[string]
+    embed: string = "api"
+    enabled?: bool
+    ports: list[int] = [80, 443]
+
+params:
+    embed Service
+    primary name: string
+    embed: string

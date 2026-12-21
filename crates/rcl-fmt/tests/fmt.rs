@@ -179,6 +179,14 @@ fn keys_are_printed_as_written() {
 }
 
 #[test]
+fn record_fields_and_embedded_types_keep_comments_and_empty_lines() {
+    let source = "type Pair [ A,B, ] : # header\n  embed mod.Base [ A ] # base\n  # optional\n  embed ? : B ?\n\n  values : int=1+2\nparams:\n  embed Pair [ string,bool ]\n  primary: string\n";
+    let want = "type Pair[A, B]: # header\n    embed mod.Base[A] # base\n    # optional\n    embed?: B?\n\n    values: int = 1 + 2\n\nparams:\n    embed Pair[string, bool]\n    primary: string\n";
+    assert_eq!(format_ok(source), want);
+    assert_eq!(format_ok(want), want);
+}
+
+#[test]
 fn formatted_parameters_keep_blocks_comments_and_nested_types() {
     let source = "params : # group\n  ## Names\n  primary   host:list [ string , ] # names\n  tags: map[ list[int?], ]?\nparams:\n  primary:string\nparam count:int=3\noutput:list[string]=host\n";
     let want = "params: # group\n    ## Names\n    primary host: list[string] # names\n    tags: map[list[int?]]?\nparams:\n    primary: string\nparam count: int = 3\noutput: list[string] = host\n";

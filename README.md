@@ -113,6 +113,25 @@ output:
 The program prints
 `{"version":"v1","explicit":"v1","ok":true,"label":"custom"}`.
 
+## Format a record declaration
+
+`runcil fmt` preserves type parameters, defaults and embedded types.
+The question mark on a field name makes the field optional. A question
+mark on its type lets the value be null.
+
+```rcl
+type Endpoint[T]:
+    host: string
+    port: int = 443
+    options?: T?
+
+params:
+    embed Endpoint[string]
+```
+
+Checking record declarations and embedded parameters is tracked in
+[#19](https://github.com/rnclang/runcil/issues/19).
+
 ## Transform a collection
 
 `collect` makes a list from another list or map. Use `when` to filter elements

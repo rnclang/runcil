@@ -7,8 +7,10 @@ use super::{ArgValue, Expr, Ident, Param, Span, Str, TypeRef, Values};
 pub enum Decl {
     /// A module and the name under which the file refers to it.
     Import(Import),
-    /// A single parameter or the named entries of a parameters block.
-    Params(Vec<Param>),
+    /// A single parameter or the entries of a parameters block.
+    Params(Vec<ParamEntry>),
+    /// A named record type and its members.
+    Record(Record),
     /// Arguments and policies shared by matching invocations.
     Defaults(Defaults),
     /// Static resources of this file.
@@ -25,12 +27,68 @@ impl Decl {
         match self {
             Self::Import(i) => Some(i.span),
             Self::Params(_) => None,
+            Self::Record(record) => Some(record.header),
             Self::Defaults(d) => Some(d.header),
             Self::Resources(r) => Some(r.header),
             Self::Template(t) => Some(t.header),
             Self::Test(t) => Some(t.header),
         }
     }
+}
+
+/// A parameter named here or an embedded record supplying several parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParamEntry {
+    /// A single parameter, possibly inside a block.
+    Named(Box<Param>),
+    /// The header of the block and the embedded type.
+    Embed(Span, Embed),
+}
+
+/// A record type declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    /// The declared type name.
+    pub name: Ident,
+    /// Names in square brackets, in declaration order.
+    pub formals: Vec<Ident>,
+    /// From the keyword through the colon.
+    pub header: Span,
+    /// Fields and embedded types in source order.
+    pub members: Vec<Member>,
+}
+
+/// One entry in a record declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Member {
+    /// An explicitly named field.
+    Field(Box<RecordField>),
+    /// Fields supplied by another type.
+    Embed(Embed),
+}
+
+/// A field declaration. Optionality and nullability are independent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordField {
+    /// The name before the question mark or colon.
+    pub name: Ident,
+    /// The question mark attached to the field name, if present.
+    pub optional: Option<Span>,
+    /// The type after the colon.
+    pub ty: TypeRef,
+    /// The value after the equals sign.
+    pub default: Option<Expr>,
+    /// From the name through the type or default.
+    pub span: Span,
+}
+
+/// An embedded record type in a record or parameter list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Embed {
+    /// The type that supplies fields.
+    pub ty: TypeRef,
+    /// From the keyword through the type.
+    pub span: Span,
 }
 
 /// An import, with its alias derived from the path when absent.

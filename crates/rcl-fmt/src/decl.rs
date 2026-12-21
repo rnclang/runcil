@@ -3,7 +3,8 @@
 
 use rcl_diag::Span;
 use rcl_syntax::ast::{
-    ArgValue, Decl, Defaults, Ident, NamedValue, Section, SectionPart, Template, TemplatePart,
+    ArgValue, Decl, Defaults, Embed, Ident, Member, NamedValue, ParamEntry, Record, Section,
+    SectionPart, Template, TemplatePart,
 };
 
 use super::{INDENT, Printer};
@@ -16,6 +17,38 @@ fn names(ids: &[Ident], separator: &str) -> String {
 }
 
 impl Printer<'_> {
+    fn embed(&mut self, embed: &Embed) {
+        let line = format!("embed {}", embed.ty);
+        self.unit(INDENT, embed.span.start, embed.span.end, &line);
+    }
+
+    fn record(&mut self, record: &Record) {
+        let mut line = format!("type {}", record.name.name);
+        if !record.formals.is_empty() {
+            line.push('[');
+            line.push_str(&names(&record.formals, ", "));
+            line.push(']');
+        }
+        line.push(':');
+        let header = record.header;
+        self.unit(0, header.start, header.end, &line);
+        for member in &record.members {
+            match member {
+                Member::Embed(embed) => self.embed(embed),
+                Member::Field(field) => {
+                    let mark = if field.optional.is_some() { "?" } else { "" };
+                    let mut line = format!("{}{mark}: {}", field.name.name, field.ty);
+                    if let Some(value) = &field.default {
+                        line.push_str(" = ");
+                        line.push_str(&self.expr(value));
+                    }
+                    self.unit(INDENT, field.span.start, field.span.end, &line);
+                }
+            }
+        }
+        self.block_end(self.column(header.start), INDENT);
+    }
+
     pub(super) fn declarations(&mut self, declarations: &[Decl]) {
         let mut previous = None;
         for decl in declarations {
@@ -34,17 +67,24 @@ impl Printer<'_> {
                     self.unit(0, import.span.start, import.span.end, &line);
                 }
                 Decl::Params(params) => {
-                    let header = params.first().and_then(|p| p.group);
+                    let header = params.first().and_then(|entry| match entry {
+                        ParamEntry::Named(p) => p.group,
+                        ParamEntry::Embed(header, _) => Some(*header),
+                    });
                     if let Some(span) = header {
                         self.unit(0, span.start, span.end, "params:");
                     }
-                    for param in params {
-                        self.param(param, 0);
+                    for entry in params {
+                        match entry {
+                            ParamEntry::Named(param) => self.param(param, 0),
+                            ParamEntry::Embed(_, embed) => self.embed(embed),
+                        }
                     }
                     if let Some(span) = header {
                         self.block_end(self.column(span.start), INDENT);
                     }
                 }
+                Decl::Record(record) => self.record(record),
                 Decl::Resources(resources) => {
                     let head = resources.header;
                     self.unit(0, head.start, head.end, "resources:");

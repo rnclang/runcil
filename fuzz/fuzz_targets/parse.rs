@@ -5,7 +5,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rcl_syntax::ast::{Decl, Item, TemplatePart};
+use rcl_syntax::ast::{Decl, Item, Member, ParamEntry, TemplatePart};
 use rcl_syntax::parse;
 
 fuzz_target!(|data: &[u8]| {
@@ -29,8 +29,23 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
             Decl::Params(params) => {
-                for param in params {
-                    assert!(inside(param.span) && inside(param.ty.span));
+                for entry in params {
+                    match entry {
+                        ParamEntry::Named(p) => assert!(inside(p.span) && inside(p.ty.span)),
+                        ParamEntry::Embed(header, e) => {
+                            assert!(inside(*header) && inside(e.span) && inside(e.ty.span))
+                        }
+                    }
+                }
+            }
+            Decl::Record(record) => {
+                assert!(inside(record.header) && inside(record.name.span));
+                assert!(record.formals.iter().all(|id| inside(id.span)));
+                for member in &record.members {
+                    match member {
+                        Member::Field(f) => assert!(inside(f.span) && inside(f.ty.span)),
+                        Member::Embed(e) => assert!(inside(e.span) && inside(e.ty.span)),
+                    }
                 }
             }
             Decl::Defaults(defaults) => {

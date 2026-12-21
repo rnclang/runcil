@@ -2,8 +2,9 @@
 
 use super::{Parser, R, RESERVED, VAR_WORDS};
 use crate::ast::{
-    ArgValue, Asset, Collect, Defaults, Each, Expr, Ident, Import, NamedValue, Property, Resources,
-    Section, SectionPart, Str, Template, TemplatePart, Test,
+    ArgValue, Asset, Collect, Defaults, Each, Embed, Expr, Ident, Import, Member, NamedValue,
+    Property, Record, RecordField, Resources, Section, SectionPart, Str, Template, TemplatePart,
+    Test,
 };
 use crate::token::Kind;
 use rcl_diag::{Code, Span};
@@ -23,6 +24,82 @@ fn alias_for(path: &str) -> Option<&str> {
 impl Parser<'_> {
     fn issue(&mut self, code: Code, span: Span, message: impl Into<String>) {
         self.report(code, self.source.position(span.start), message);
+    }
+
+    pub(super) fn record(&mut self) -> R<Record> {
+        let start = self.bump().span;
+        let name = self.expect_ident("the name of a record type")?;
+        self.declared(&name);
+        let mut formals = Vec::new();
+        if self.peek().kind == Kind::LBracket {
+            self.bump();
+            loop {
+                let formal = self.expect_ident("the name of a type parameter")?;
+                self.declared(&formal);
+                formals.push(formal);
+                if self.peek().kind != Kind::Comma {
+                    break;
+                }
+                self.bump();
+                if self.peek().kind == Kind::RBracket {
+                    break;
+                }
+            }
+            self.expect(
+                Kind::RBracket,
+                "a closing bracket after the type parameters",
+            )?;
+        }
+        let header = start.to(self
+            .expect(Kind::Colon, "a colon after the record name")?
+            .span);
+        self.expect(Kind::Newline, "a line break before the first member")?;
+        let members = self.block(header.end, Self::member).unwrap_or_default();
+        Ok(Record {
+            name,
+            formals,
+            header,
+            members,
+        })
+    }
+
+    fn member(&mut self) -> R<Member> {
+        if self.is_word(self.peek(), "embed")
+            && !matches!(self.nth(1).kind, Kind::Colon | Kind::Question)
+        {
+            return self.embed().map(Member::Embed);
+        }
+        let name = self.expect_ident("a field name")?;
+        let optional = (self.peek().kind == Kind::Question).then(|| self.bump().span);
+        self.expect(Kind::Colon, "a colon after the field name")?;
+        let ty = self.type_name()?;
+        let default = self.init()?;
+        if optional.is_some() && default.is_some() {
+            self.issue(
+                Code::ConflictingParts,
+                name.span,
+                "an optional field cannot have a default",
+            );
+        }
+        let span = name.span.to(default.as_ref().map_or(ty.span, Expr::span));
+        self.expect(Kind::Newline, "the end of the field")?;
+        Ok(Member::Field(Box::new(RecordField {
+            name,
+            optional,
+            ty,
+            default,
+            span,
+        })))
+    }
+
+    pub(super) fn embed(&mut self) -> R<Embed> {
+        let start = self.bump().span;
+        let ty = self.type_name()?;
+        self.expect(Kind::Newline, "the end of the embedded type")?;
+        Ok(Embed {
+            span: start.to(ty.span),
+            ty,
+        })
     }
 
     pub(super) fn static_string(&mut self, what: &str) -> R<Str> {

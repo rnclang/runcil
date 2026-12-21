@@ -24,12 +24,18 @@ pub struct File {
 }
 
 impl File {
-    /// Scenario parameters in declaration order, including grouped entries.
+    /// Explicit scenario parameters in declaration order, including grouped entries.
     pub fn params(&self) -> impl Iterator<Item = &Param> {
-        self.declarations.iter().flat_map(|decl| match decl {
-            Decl::Params(entries) => entries.as_slice(),
-            _ => &[],
-        })
+        self.declarations
+            .iter()
+            .flat_map(|decl| match decl {
+                Decl::Params(entries) => entries.as_slice(),
+                _ => &[],
+            })
+            .filter_map(|entry| match entry {
+                ParamEntry::Named(param) => Some(param.as_ref()),
+                ParamEntry::Embed(..) => None,
+            })
     }
 }
 
