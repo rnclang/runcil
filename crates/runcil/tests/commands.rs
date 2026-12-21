@@ -273,6 +273,83 @@ fn build_preserves_its_source() {
 }
 
 #[test]
+fn missing_dynamic_output_suggests_a_fallback_only_for_the_whole_untyped_result() {
+    let dir = Temp::new("missing-output");
+    let source = dir.0.join("lookup.rcl");
+    let rows = [
+        (
+            r#"param raw: string = '{"releases":[{"name":"api"}]}'
+
+output: json.decode[any](raw).releases[0].name
+"#,
+            "3:9: error RCL2303",
+            true,
+        ),
+        (
+            "param data: any\noutput: data.name\n",
+            "2:9: error RCL2303",
+            true,
+        ),
+        (
+            "param data: any\noutput: (data[0])\n",
+            "2:10: error RCL2303",
+            true,
+        ),
+        (
+            "param data: any\noutput: string = data.name\n",
+            "2:18: error RCL2303",
+            false,
+        ),
+        (
+            "param data: any\noutput: trim(data.name)\n",
+            "2:14: error RCL2301",
+            false,
+        ),
+        (
+            "param data: any\noutput: data[true]\n",
+            "2:14: error RCL2301",
+            false,
+        ),
+        (
+            "param data: any\noutput: unknown.a\n",
+            "2:9: error RCL2001",
+            false,
+        ),
+        (
+            "param data: map[string]\noutput: data['item']\n",
+            "2:9: error RCL2303",
+            false,
+        ),
+    ];
+    for (text, diagnostic, hint) in rows {
+        fs::write(&source, text).unwrap();
+        let (status, out, err) = runcil(&dir.0, &["check", "lookup.rcl"], "");
+        assert_eq!(status, 3, "{text}: {err}");
+        assert!(out.is_empty(), "{text}: {out}");
+        assert!(
+            err.starts_with(&format!("lookup.rcl:{diagnostic}:")),
+            "{text}: {err}"
+        );
+        assert_eq!(
+            err.lines().next().unwrap().contains("?? null"),
+            hint,
+            "{text}: {err}"
+        );
+    }
+    for text in [
+        "param data: any\noutput: data.name ?? null\n",
+        "param data: any\noutput:\n    name: data.name\n",
+    ] {
+        fs::write(&source, text).unwrap();
+        assert_eq!(
+            runcil(&dir.0, &["check", "lookup.rcl"], ""),
+            (0, String::new(), String::new()),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn plan_uses_the_entry_name_and_errors_use_the_input_path() {
     let temp = Temp::new("entry");
     let build = |path| runcil(&temp.0, &["build", "--emit=plan", path], "");

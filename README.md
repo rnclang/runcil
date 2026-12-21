@@ -360,6 +360,19 @@ field can take its default. An explicit `null` must fit the field type.
 Unknown fields and incompatible values give `RCL6103` with the path to
 the offending value.
 
+A lookup on `any` can be missing. To return JSON null in that case,
+give the output a fallback. Without it, `runcil check` reports `RCL2303`.
+
+```rcl
+param raw: string = '{"releases":[{"name":"api"}]}'
+
+output: json.decode[any](raw).releases[0].name ?? null
+```
+
+This prints `"api"` by default and `null` for an empty list. A fallback
+also handles an explicit null. Malformed JSON and a number in place of
+the list still fail.
+
 ## Check a value before using it
 
 Use `is T` to test a value without converting it. For example, an

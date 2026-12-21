@@ -264,11 +264,7 @@ impl Checker<'_> {
         expected: Option<&Type>,
     ) -> Option<Expr> {
         let value = self.optional(expr, place, expected)?;
-        let mut source = expr;
-        while let ast::Expr::Paren { inner, .. } = source {
-            source = inner;
-        }
-        self.require_present(value, source.span(), place)
+        self.require_present(value, ungroup(expr).span(), place)
     }
 
     /// Check an expression where a missing result is meaningful. Nested

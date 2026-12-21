@@ -61,6 +61,29 @@ impl Checker<'_> {
         }
     }
 
+    /// Offer a null fallback for a direct dynamic lookup only when
+    /// the scenario leaves the output type open.
+    pub(crate) fn inferred_output(&mut self, source: &ast::Expr) -> Option<Expr> {
+        let value = self.optional(source, Place::End, None)?;
+        let span = super::ungroup(source).span();
+        if matches!(
+            value.kind,
+            ExprKind::Binary {
+                op: BinaryOp::AnyField | BinaryOp::AnyIndex,
+                ..
+            }
+        ) && self.presence(&value, Place::End) == Presence::Optional
+        {
+            self.error(
+                Code::MissingValueRead,
+                span,
+                "this lookup can be missing. The output needs a value. Use `?? null` to return JSON null",
+            );
+            return None;
+        }
+        self.require_present(value, span, Place::End)
+    }
+
     pub(super) fn require_present(
         &mut self,
         value: Expr,
