@@ -8,6 +8,8 @@
 
 mod decl;
 
+use std::collections::BTreeSet;
+
 use rcl_diag::{Diagnostic, Span};
 use rcl_syntax::Comment;
 use rcl_syntax::ast::{
@@ -52,6 +54,27 @@ struct Printer<'a> {
     /// The end of the source that was printed last.
     prev_end: Option<u32>,
     out: String,
+}
+
+/// Dotted keys are grouped by their root. Shortening either occurrence
+/// of a repeated name could combine two entries or introduce RCL1201.
+fn duplicates<'a>(names: impl Iterator<Item = &'a str>) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::new();
+    names.filter(|name| !seen.insert(*name)).collect()
+}
+
+fn repeated_fields(fields: &Fields) -> BTreeSet<&str> {
+    duplicates(fields.fields.iter().filter_map(|field| match &field.key {
+        Key::Name(name) => Some(name.name.as_str()),
+        _ => None,
+    }))
+}
+
+fn repeated_arguments(props: &[Property]) -> BTreeSet<&str> {
+    duplicates(props.iter().filter_map(|prop| match prop {
+        Property::Arg { name, .. } => Some(name.name.as_str()),
+        _ => None,
+    }))
 }
 
 // An empty block string may fit on a line but still needs block syntax.
@@ -295,7 +318,12 @@ impl Printer<'_> {
         }
         self.unit(indent, start, head_end, "values:");
         for (binding, line) in values.bindings.iter().zip(&bindings) {
-            self.unit(indent + INDENT, binding.span.start, binding.span.end, line);
+            if let Expr::Fields(fields) = &binding.value {
+                let name = &binding.name;
+                self.fields(&name.name, name.span, fields, indent + INDENT);
+            } else {
+                self.unit(indent + INDENT, binding.span.start, binding.span.end, line);
+            }
         }
         self.block_end(head_col, indent + INDENT);
     }
@@ -383,9 +411,10 @@ impl Printer<'_> {
             self.unit(indent, head_start, invoke.span.end, &head);
             return;
         }
+        let repeated = repeated_arguments(&invoke.props);
         let on_line: Option<Vec<String>> = props
             .iter()
-            .map(|p| self.line_part(p, indent + INDENT))
+            .map(|p| self.line_part(p, indent + INDENT, &repeated))
             .collect();
         if let Some(parts) = on_line
             && props.len() <= 3
@@ -406,14 +435,19 @@ impl Printer<'_> {
                 self.comments_before(span.start, indent + INDENT);
                 self.prev_end = Some(span.end);
             } else {
-                self.part(prop, indent + INDENT);
+                self.part(prop, indent + INDENT, &repeated);
             }
         }
         self.block_end(head_col, indent + INDENT);
     }
 
     /// A property on the line of a head, if it can stand there.
-    fn line_part(&mut self, prop: &Property, indent: usize) -> Option<String> {
+    fn line_part(
+        &mut self,
+        prop: &Property,
+        indent: usize,
+        repeated: &BTreeSet<&str>,
+    ) -> Option<String> {
         match prop {
             Property::When { value, .. } => Some(format!("when: {}", self.expr(value))),
             Property::Description { value, .. } => {
@@ -429,6 +463,9 @@ impl Printer<'_> {
                 name,
                 value: ArgValue::Fields(fields),
             } => {
+                if repeated.contains(name.name.as_str()) {
+                    return None;
+                }
                 let (key, value) = self.dotted(&name.name, name.span, fields)?;
                 (!is_block(value)).then(|| self.named(&key, name.span, value, indent))
             }
@@ -436,7 +473,7 @@ impl Printer<'_> {
     }
 
     /// A property in the block of an invocation.
-    fn part(&mut self, prop: &Property, indent: usize) {
+    fn part(&mut self, prop: &Property, indent: usize, repeated: &BTreeSet<&str>) {
         let span = prop.span();
         match prop {
             Property::Output(output) => {
@@ -447,7 +484,9 @@ impl Printer<'_> {
                 name,
                 value: ArgValue::Fields(fields),
             } => {
-                if let Some((key, value)) = self.dotted(&name.name, name.span, fields) {
+                if !repeated.contains(name.name.as_str())
+                    && let Some((key, value)) = self.dotted(&name.name, name.span, fields)
+                {
                     let line = self.named(&key, name.span, value, indent);
                     self.unit(indent, span.start, span.end, &line);
                 } else {
@@ -455,7 +494,7 @@ impl Printer<'_> {
                 }
             }
             _ => {
-                let line = self.line_part(prop, indent).unwrap_or_default();
+                let line = self.line_part(prop, indent, repeated).unwrap_or_default();
                 self.unit(indent, span.start, span.end, &line);
             }
         }
@@ -467,26 +506,49 @@ impl Printer<'_> {
     /// because such a key has no dotted form.
     fn fields(&mut self, name: &str, name_span: Span, fields: &Fields, indent: usize) {
         let head_col = self.column(name_span.start);
-        let lines: Vec<String> = fields
-            .fields
-            .iter()
-            .map(|f| self.field(f, indent + INDENT))
-            .collect();
-        let line = format!("{name}: {}", lines.join(", "));
-        let end = fields.span.end.max(name_span.end);
-        if self.compact_fields(name_span, fields) && Self::fits(indent, &line) {
-            self.unit(indent, name_span.start, end, &line);
-            return;
+        if self.compact_fields(name_span, fields) {
+            let lines = self.field_lines(fields, indent + INDENT);
+            let line = format!("{name}: {}", lines.join(", "));
+            if Self::fits(indent, &line) {
+                let end = fields.span.end.max(name_span.end);
+                self.unit(indent, name_span.start, end, &line);
+                return;
+            }
         }
         self.unit(indent, name_span.start, name_span.end, &format!("{name}:"));
-        for (field, line) in fields.fields.iter().zip(&lines) {
-            self.unit(indent + INDENT, field.span.start, field.span.end, line);
+        let repeated = repeated_fields(fields);
+        for field in &fields.fields {
+            // Print nested blocks with their own closing comments. Moving a
+            // comment up a level can make a second pass shorten its key.
+            if let Key::Name(id) = &field.key
+                && let Expr::Fields(inner) = &field.value
+                && self.has_comment(
+                    id.span.start,
+                    inner.span.end,
+                    inner.line,
+                    self.column(id.span.start),
+                )
+            {
+                self.fields(&id.name, id.span, inner, indent + INDENT);
+            } else {
+                let line = self.field(field, indent + INDENT, &repeated);
+                self.unit(indent + INDENT, field.span.start, field.span.end, &line);
+            }
         }
         self.block_end(head_col, indent + INDENT);
     }
 
+    fn field_lines(&mut self, fields: &Fields, indent: usize) -> Vec<String> {
+        let repeated = repeated_fields(fields);
+        fields
+            .fields
+            .iter()
+            .map(|field| self.field(field, indent, &repeated))
+            .collect()
+    }
+
     /// Preserve quoted keys and the parentheses of expression keys.
-    fn field(&mut self, field: &Field, indent: usize) -> String {
+    fn field(&mut self, field: &Field, indent: usize, repeated: &BTreeSet<&str>) -> String {
         let key = match &field.key {
             Key::Name(id) => id.name.clone(),
             Key::Str(s) => self.src(s.span).to_owned(),
@@ -494,6 +556,7 @@ impl Printer<'_> {
         };
         let span = field.key.span();
         if let Key::Name(_) = &field.key
+            && !repeated.contains(key.as_str())
             && let Expr::Fields(fields) = &field.value
             && let Some((path, value)) = self.dotted(&key, span, fields)
         {
@@ -550,11 +613,7 @@ impl Printer<'_> {
         if let Expr::Fields(fields) = value
             && self.compact_fields(span, fields)
         {
-            let entries: Vec<_> = fields
-                .fields
-                .iter()
-                .map(|f| self.field(f, indent + INDENT))
-                .collect();
+            let entries = self.field_lines(fields, indent + INDENT);
             let line = format!("{key}: {}", entries.join(", "));
             if Self::fits(indent, &line) {
                 return line;
@@ -703,9 +762,9 @@ impl Printer<'_> {
                     Expr::Construct { ty, .. } => ty.to_string(),
                     _ => String::new(),
                 };
-                for field in &fields.fields {
+                for line in self.field_lines(fields, indent + INDENT) {
                     out.push_str("\n    ");
-                    out.push_str(&self.field(field, indent + INDENT).replace('\n', "\n    "));
+                    out.push_str(&line.replace('\n', "\n    "));
                 }
                 out
             }
@@ -740,11 +799,7 @@ impl Printer<'_> {
                             .replace('\n', "\n    ")
                     )),
                     ArgValue::Fields(fields) => {
-                        let lines: Vec<String> = fields
-                            .fields
-                            .iter()
-                            .map(|field| self.field(field, indent + 2 * INDENT))
-                            .collect();
+                        let lines = self.field_lines(fields, indent + 2 * INDENT);
                         let line = format!("item: {}", lines.join(", "));
                         let fits = self.compact_fields(collect.marker, fields)
                             && Self::fits(indent + INDENT, &line);
@@ -767,9 +822,9 @@ impl Printer<'_> {
                 for item in items {
                     out.push_str("\n    -");
                     if let Expr::Fields(fields) = item {
-                        for (i, field) in fields.fields.iter().enumerate() {
+                        let lines = self.field_lines(fields, indent + INDENT + 2);
+                        for (i, line) in lines.into_iter().enumerate() {
                             out.push_str(if i == 0 { " " } else { "\n      " });
-                            let line = self.field(field, indent + INDENT + 2);
                             out.push_str(&line.replace('\n', "\n      "));
                         }
                     } else {
