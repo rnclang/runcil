@@ -1,4 +1,4 @@
-//! The command `runcil`: checks, formats, tests, runs and builds Runcil
+//! The command `runcil`: checks, documents, formats, tests, runs and builds Runcil
 //! scenarios.
 //!
 //! The commands and the exit statuses follow `spec/tool.md` of
@@ -7,6 +7,7 @@
 
 mod build;
 mod cache;
+mod doc;
 mod run;
 mod source;
 mod test;
@@ -23,6 +24,8 @@ Commands:
   fmt --check path...   Print the files that are not in their canonical text
   fmt --diff path...    Print how each file differs from its canonical text
   fmt -                 Format standard input to standard output
+  doc [options] [path...]
+                        Write a scenario reference in Markdown or JSON
   test [options] [path...]
                         Run template tests in the given files or directories
                         (default .)
@@ -70,7 +73,7 @@ pub mod status {
 }
 
 /// The help of each command.
-const HELP: [(&str, &str); 8] = [
+const HELP: [(&str, &str); 9] = [
     (
         "check",
         "usage: runcil check [options] path...
@@ -97,6 +100,25 @@ change, and ends with 1 if there is one. --diff changes nothing and prints
 the differences. - reads one source from standard input and writes its
 canonical text to standard output. A file with a syntax error is not
 changed, and the status is 3.
+",
+    ),
+    (
+        "doc",
+        "usage: runcil doc [options] [path...]
+
+Check entries and local imports and write their public reference. A directory
+selects the .rcl files below it. The default is the current directory. Use
+one project root. No scenario, command or test runs.
+
+  --format md|json         Markdown (default) or version 1 JSON
+  --show-defaults          Publish reviewed scalar literals on scenario parameters
+  -o path                  Create a new file. The default or - is standard output
+  --project-root dir       Limit file references to this directory
+  --max-file-size size     Limit each file (default 256MiB)
+  --max-project-size size  Limit the project (default 1GiB)
+
+Exit with 0 on success, 2 for invalid options, input or output errors,
+and 3 for a source error.
 ",
     ),
     (
@@ -232,6 +254,7 @@ fn main() -> ExitCode {
                 "check" => source::check(rest),
                 "fmt" => source::fmt(rest),
                 "test" => test::test(rest),
+                "doc" => doc::doc(rest),
                 "run" => run::run(rest),
                 "build" => build::build(rest),
                 "cache" => cache::cache(rest),

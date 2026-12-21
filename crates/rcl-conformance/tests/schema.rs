@@ -189,3 +189,50 @@ fn the_test_stage_requires_project_paths_and_consistent_results() {
     }
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn the_doc_stage_rejects_bad_project_paths_and_mismatched_expectations() {
+    let path =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("doc-{}.yaml", std::process::id()));
+    for (fields, want) in [
+        (
+            "files: {../x: text}, paths: [], status: 2, showDefaults: false",
+            "invalid project path",
+        ),
+        (
+            "files: {}, paths: [../x], status: 2, showDefaults: false",
+            "invalid project path",
+        ),
+        (
+            "files: {}, paths: [], status: 3, showDefaults: false",
+            "diagnostic",
+        ),
+        (
+            "files: {}, paths: [], status: 0, showDefaults: false",
+            "document",
+        ),
+        (
+            "files: {}, paths: [], status: 2, showDefaults: 'false'",
+            "boolean",
+        ),
+        (
+            "files: {}, paths: [], status: 2, showDefaults: false, document: {}",
+            "document",
+        ),
+        (
+            "files: {}, paths: [], status: 1, showDefaults: false",
+            "status 1",
+        ),
+        (
+            "files: {}, paths: [], status: 0, showDefaults: false, document: {version: 2}",
+            "version 1",
+        ),
+    ] {
+        check(
+            &path,
+            rcl_conformance::doc_cases,
+            &[(&format!("cases: [{{name: x, {fields}}}]"), want)],
+        );
+    }
+    fs::remove_file(path).unwrap();
+}

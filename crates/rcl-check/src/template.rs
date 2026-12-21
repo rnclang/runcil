@@ -184,6 +184,9 @@ impl<'a> Checker<'a> {
                     .filter_map(|id| indices.get(id.name.as_str()).copied())
                     .collect(),
             );
+            for (alias, names) in checker.template_refs {
+                self.template_refs.entry(alias).or_default().extend(names);
+            }
             self.record_origins.extend(checker.record_origins);
             self.failed_instances.extend(checker.failed_instances);
             self.records.extend(checker.records);

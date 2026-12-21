@@ -176,8 +176,14 @@ pub fn files(paths: &[&str], command: &str) -> Result<Vec<PathBuf>, Failure> {
         let path = Path::new(path);
         let meta = std::fs::metadata(path).map_err(|e| unreadable(path, &e))?;
         if meta.is_dir() {
+            if command == "doc" && path.is_symlink() {
+                return Err(Failure::Input(format!(
+                    "{}: doc cannot follow a directory link",
+                    path.display()
+                )));
+            }
             let mut found = Vec::new();
-            walk(path, &mut found)?;
+            walk(path, &mut found, command != "doc")?;
             found.sort();
             out.extend(found);
         } else {
@@ -189,15 +195,16 @@ pub fn files(paths: &[&str], command: &str) -> Result<Vec<PathBuf>, Failure> {
 
 /// The `.rcl` files below `dir`. Symbolic links to directories are not
 /// followed.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Failure> {
+fn walk(dir: &Path, out: &mut Vec<PathBuf>, follow_files: bool) -> Result<(), Failure> {
     let read = std::fs::read_dir(dir).map_err(|e| unreadable(dir, &e))?;
     for entry in read {
         let entry = entry.map_err(|e| unreadable(dir, &e))?;
         let path = entry.path();
         let kind = entry.file_type().map_err(|e| unreadable(&path, &e))?;
         if kind.is_dir() {
-            walk(&path, out)?;
-        } else if path.extension().is_some_and(|e| e == "rcl")
+            walk(&path, out, follow_files)?;
+        } else if (kind.is_file() || follow_files)
+            && path.extension().is_some_and(|e| e == "rcl")
             && path
                 .metadata()
                 .map_err(|e| unreadable(&path, &e))?
@@ -248,14 +255,26 @@ pub fn checked(
     contracts: &[rcl_contract::Contract],
     profile: &rcl_contract::Profile,
 ) -> Result<Option<Input>, Failure> {
+    Ok(
+        checked_project(path, options, contracts, profile)?.map(|(project, checked)| Input {
+            checked,
+            root: project.root().to_path_buf(),
+            store: project.into_resources(),
+        }),
+    )
+}
+
+/// Keep the checked syntax available to commands that describe the source.
+pub fn checked_project(
+    path: &Path,
+    options: &rcl_project::Options,
+    contracts: &[rcl_contract::Contract],
+    profile: &rcl_contract::Profile,
+) -> Result<Option<(rcl_project::Project, rcl_check::Checked)>, Failure> {
     let project = rcl_project::Project::load(path, options).map_err(|e| unreadable(path, &e))?;
     let root = project.root().to_path_buf();
     match project.check(contracts, profile) {
-        Ok(checked) => Ok(Some(Input {
-            checked,
-            root,
-            store: project.into_resources(),
-        })),
+        Ok(checked) => Ok(Some((project, checked))),
         Err(mut diags) => {
             // Keep the command's spelling for its entry. Never relabel
             // diagnostics from an imported file with the name of the caller.

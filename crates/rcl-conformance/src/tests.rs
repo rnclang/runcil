@@ -1,4 +1,4 @@
-//! Projects of the built-in test command.
+//! Projects of the built-in test and documentation commands.
 
 use std::path::Path;
 
@@ -41,49 +41,13 @@ pub fn test_cases(path: &Path) -> Result<Vec<TestCase>, String> {
             case,
             &["name", "files", "paths", "status", "failed", "error"],
         )?;
-        let Some(Node::Map(entries)) = case.get("files") else {
-            return Err("expected a mapping of test files".into());
-        };
-        let names: std::collections::BTreeSet<_> =
-            entries.iter().map(|(name, _)| name.as_str()).collect();
-        let mut files = Vec::new();
-        for (file, value) in entries {
-            project_path(file, false)?;
-            if file
-                .match_indices('/')
-                .any(|(i, _)| names.contains(&file[..i]))
-            {
-                return Err(format!("{file:?} is both a file and a directory"));
-            }
-            files.push((
-                file.clone(),
-                value.as_str().ok_or("expected file contents")?.to_owned(),
-            ));
-        }
-        let paths = case
-            .get("paths")
-            .and_then(Node::as_seq)
-            .ok_or("expected a list of paths")?
-            .iter()
-            .map(|p| {
-                let p = p.as_str().ok_or("expected a path")?;
-                project_path(p, true)?;
-                Ok::<_, String>(p.to_owned())
-            })
-            .collect::<Result<_, _>>()?;
-        let status = match case.get("status") {
-            Some(Node::Scalar(s)) if matches!(s.as_str(), "0" | "1" | "2" | "3") => {
-                i32::from(s.as_bytes()[0] - b'0')
-            }
-            _ => return Err("expected a status from 0 to 3".into()),
-        };
+        let Project {
+            files,
+            paths,
+            status,
+            error,
+        } = project(case)?;
         let mut failed = Vec::new();
-        let file_in_project = |file: &str| {
-            if !names.contains(file) {
-                return Err(format!("unknown project file {file:?}"));
-            }
-            Ok(())
-        };
         for row in case
             .get("failed")
             .and_then(Node::as_seq)
@@ -91,7 +55,9 @@ pub fn test_cases(path: &Path) -> Result<Vec<TestCase>, String> {
         {
             keys(row, &["file", "at", "name"])?;
             let file = text(row, "file")?;
-            file_in_project(&file)?;
+            if !files.iter().any(|(path, _)| path == &file) {
+                return Err(format!("unknown project file {file:?}"));
+            }
             let (line, column) = position(row)?;
             let name = text(row, "name")?;
             failed.push(FailedTest {
@@ -104,13 +70,6 @@ pub fn test_cases(path: &Path) -> Result<Vec<TestCase>, String> {
         if (status == 1) != !failed.is_empty() {
             return Err("only status 1 needs a nonempty failed list".into());
         }
-        let error = expected(case, true)?;
-        if (status == 3) != error.is_some() {
-            return Err("only status 3 needs a check diagnostic".into());
-        }
-        if let Some(error) = &error {
-            file_in_project(&error.file)?;
-        }
         Ok(TestCase {
             name,
             files,
@@ -119,6 +78,143 @@ pub fn test_cases(path: &Path) -> Result<Vec<TestCase>, String> {
             failed,
             error,
         })
+    })
+}
+
+/// A documentation project and the complete expected JSON object when valid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocCase {
+    /// Case name within the file.
+    pub name: String,
+    /// Project-relative file names and contents.
+    pub files: Vec<(String, String)>,
+    /// Entry selectors, possibly empty.
+    pub paths: Vec<String>,
+    /// Whether to disclose literal defaults.
+    pub show_defaults: bool,
+    /// The expected exit status.
+    pub status: i32,
+    /// The first diagnostic for a project that does not check.
+    pub error: Option<Expected>,
+    /// Expected public data. A usage string is represented by true.
+    pub document: Option<Node>,
+}
+
+/// Read projects for the `doc` stage using the path rules of `test`.
+pub fn doc_cases(path: &Path) -> Result<Vec<DocCase>, String> {
+    cases(path, |name, case| {
+        keys(
+            case,
+            &[
+                "name",
+                "files",
+                "paths",
+                "status",
+                "showDefaults",
+                "error",
+                "document",
+            ],
+        )?;
+        let Project {
+            files,
+            paths,
+            status,
+            error,
+        } = project(case)?;
+        if status == 1 {
+            return Err("doc cannot have status 1".into());
+        }
+        let show_defaults = match case.get("showDefaults") {
+            Some(Node::Scalar(value)) if value == "true" => true,
+            Some(Node::Scalar(value)) if value == "false" => false,
+            _ => return Err("expected a boolean showDefaults".into()),
+        };
+        let document = case.get("document").cloned();
+        if (status == 0) != document.is_some() {
+            return Err("only a successful doc case needs a document".into());
+        }
+        if let Some(doc) = &document {
+            keys(doc, &["version", "entries", "templates"])?;
+            if !matches!(doc.get("version"), Some(Node::Scalar(s)) if s == "1")
+                || doc
+                    .get("entries")
+                    .and_then(Node::as_seq)
+                    .is_none_or(<[_]>::is_empty)
+                || doc.get("templates").and_then(Node::as_seq).is_none()
+            {
+                return Err("expected a version 1 document with entries and templates".into());
+            }
+        }
+        Ok(DocCase {
+            name,
+            files,
+            paths,
+            show_defaults,
+            status,
+            error,
+            document,
+        })
+    })
+}
+
+struct Project {
+    files: Vec<(String, String)>,
+    paths: Vec<String>,
+    status: i32,
+    error: Option<Expected>,
+}
+
+fn project(case: &Node) -> Result<Project, String> {
+    let Some(Node::Map(entries)) = case.get("files") else {
+        return Err("expected a mapping of project files".into());
+    };
+    let names: std::collections::BTreeSet<_> =
+        entries.iter().map(|(name, _)| name.as_str()).collect();
+    let mut files = Vec::new();
+    for (file, value) in entries {
+        project_path(file, false)?;
+        if file
+            .match_indices('/')
+            .any(|(i, _)| names.contains(&file[..i]))
+        {
+            return Err(format!("{file:?} is both a file and a directory"));
+        }
+        files.push((
+            file.clone(),
+            value.as_str().ok_or("expected file contents")?.to_owned(),
+        ));
+    }
+    let paths = case
+        .get("paths")
+        .and_then(Node::as_seq)
+        .ok_or("expected a list of paths")?
+        .iter()
+        .map(|p| {
+            let p = p.as_str().ok_or("expected a path")?;
+            project_path(p, true)?;
+            Ok::<_, String>(p.to_owned())
+        })
+        .collect::<Result<_, _>>()?;
+    let status = match case.get("status") {
+        Some(Node::Scalar(s)) if matches!(s.as_str(), "0" | "1" | "2" | "3") => {
+            i32::from(s.as_bytes()[0] - b'0')
+        }
+        _ => return Err("expected a status from 0 to 3".into()),
+    };
+    let error = expected(case, true)?;
+    if (status == 3) != error.is_some() {
+        return Err("only status 3 needs a check diagnostic".into());
+    }
+    if let Some(error) = &error
+        && !names.contains(error.file.as_str())
+    {
+        return Err(format!("unknown project file {:?}", error.file));
+    }
+    Ok(Project {
+        files,
+        paths,
+        status,
+        error,
     })
 }
 

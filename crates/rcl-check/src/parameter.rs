@@ -20,6 +20,30 @@ pub(super) struct Source<'a> {
     pub inherited: Option<Constant>,
 }
 
+impl Source<'_> {
+    /// Decide from syntax before any folding. A computed constant or
+    /// interpolated string may have the same value as a plain literal.
+    pub fn literal_default(&self, source: &rcl_diag::Source) -> bool {
+        use ast::Expr;
+        let Some(value) = self.default else {
+            return false;
+        };
+        let literal = match value {
+            Expr::Str(s) => !s.has_insertion(),
+            Expr::Int(_) | Expr::Float(_) | Expr::Duration(_) | Expr::Null(_) | Expr::Bool(..) => {
+                true
+            }
+            Expr::Negative { operand, .. } => matches!(
+                operand.as_ref(),
+                Expr::Int(_) | Expr::Float(_) | Expr::Duration(_)
+            ),
+            _ => false,
+        };
+        let span = value.span();
+        literal && !source.text()[span.start as usize..span.end as usize].contains(['\n', '\r'])
+    }
+}
+
 /// Field defaults and template bodies cannot capture scenario names.
 /// Record dependencies precede their users, so a reverse pass can mark
 /// every embedded type before its own fields are visited.

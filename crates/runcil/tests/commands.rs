@@ -220,6 +220,7 @@ fn help_goes_to_standard_output() {
         &["check", "--help"],
         &["fmt", "-h"],
         &["test", "--help"],
+        &["doc", "--help"],
         &["toolchain", "--help"],
     ] {
         let (status, stdout, stderr) = runcil(&temp.0, args, "");

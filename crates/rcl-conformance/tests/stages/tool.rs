@@ -1,11 +1,11 @@
-//! Run the built CLI on scenario arguments and template test projects.
+//! Run the built CLI on scenario arguments, test projects and documentation.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::{env, fs};
 
-use rcl_conformance::{TestCase, ToolCase, ToolResult, yaml::Node};
+use rcl_conformance::{DocCase, TestCase, ToolCase, ToolResult, yaml::Node};
 use serde_json::Value;
 
 pub struct Runner {
@@ -13,7 +13,7 @@ pub struct Runner {
     work: PathBuf,
 }
 
-/// The two stages run concurrently. A second Cargo build can replace
+/// The stages run concurrently. A second Cargo build can replace
 /// the executable while the other stage is about to start a case.
 fn shared_build(
     cli: &OnceLock<Result<PathBuf, String>>,
@@ -83,13 +83,7 @@ impl Runner {
     }
 
     pub fn project(&self, case: &TestCase) -> Option<String> {
-        let root = self.work.join("project");
-        fs::create_dir(&root).expect("a new project directory");
-        for (name, content) in &case.files {
-            let path = root.join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, content).unwrap();
-        }
+        let root = self.write_project("project", &case.files);
         let output = self
             .command(&root)
             .arg("test")
@@ -98,6 +92,56 @@ impl Runner {
             .expect("runcil test");
         fs::remove_dir_all(root).unwrap();
         compare_project(case, &output)
+    }
+
+    fn write_project(&self, dir: &str, files: &[(String, String)]) -> PathBuf {
+        let root = self.work.join(dir);
+        fs::create_dir(&root).expect("a new project directory");
+        for (name, content) in files {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        root
+    }
+
+    pub fn documentation(&self, case: &DocCase) -> Option<String> {
+        let mut previous = None;
+        for dir in ["one", "another checkout"] {
+            let root = self.write_project(dir, &case.files);
+            let mut command = self.command(&root);
+            command
+                .env_remove("RUNCIL_TOOLCHAIN")
+                .env("RUNCIL_OFFLINE", "1")
+                .args(["doc", "--format", "json", "--project-root", "."]);
+            if case.show_defaults {
+                command.arg("--show-defaults");
+            }
+            if previous.is_some() && case.status == 0 {
+                command.args(case.paths.iter().rev());
+            } else {
+                command.args(&case.paths);
+            }
+            let output = command.output().expect("runcil doc");
+            let changed = !same_project(&root, &case.files);
+            fs::remove_dir_all(&root).unwrap();
+            if changed {
+                return Some("doc changed files in the project".into());
+            }
+            if let Some(problem) = compare_doc(case, &output) {
+                return Some(problem);
+            }
+            if previous
+                .as_ref()
+                .is_some_and(|bytes| bytes != &output.stdout)
+            {
+                return Some(
+                    "documentation differs between checkout directories or path orders".into(),
+                );
+            }
+            previous = Some(output.stdout);
+        }
+        None
     }
 
     fn command(&self, path: &Path) -> Command {
@@ -114,6 +158,83 @@ impl Runner {
             .env("RUNCIL_CACHE", self.work.join("cache"));
         command
     }
+}
+
+/// Compare the complete project, including newly created files.
+fn same_project(root: &Path, files: &[(String, String)]) -> bool {
+    let mut pending = vec![root.to_owned()];
+    let mut found = 0;
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() {
+                found += 1;
+            } else {
+                return false;
+            }
+        }
+    }
+    found == files.len()
+        && files.iter().all(|(name, contents)| {
+            fs::read(root.join(name)).is_ok_and(|bytes| bytes == contents.as_bytes())
+        })
+}
+
+fn compare_doc(case: &DocCase, output: &std::process::Output) -> Option<String> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.code() != Some(case.status) || stderr.contains("unknown command") {
+        return Some(format!(
+            "expected status {}, got {}, stderr {stderr:?}",
+            case.status, output.status
+        ));
+    }
+    if let Some(error) = &case.error {
+        let want = format!(
+            "{}:{}:{}: error {}:",
+            error.file, error.line, error.column, error.code
+        );
+        if !stderr
+            .lines()
+            .find(|line| line.contains(": error RCL"))
+            .is_some_and(|line| line.starts_with(&want))
+        {
+            return Some(format!("expected {want}, got {stderr:?}"));
+        }
+    }
+    let Some(want) = &case.document else {
+        return (!output.stdout.is_empty() || stderr.is_empty())
+            .then(|| "expected diagnostics and no document".to_owned());
+    };
+    if !stderr.is_empty()
+        || !output.stdout.ends_with(b"\n")
+        || output.stdout.ends_with(b"\n\n")
+        || output.stdout.contains(&b'\r')
+    {
+        return Some(format!(
+            "expected LF-terminated JSON and empty stderr, got {stderr:?}"
+        ));
+    }
+    let mut actual: Value = match serde_json::from_slice(&output.stdout) {
+        Ok(v) => v,
+        Err(e) => return Some(format!("invalid JSON output: {e}")),
+    };
+    let Some(entries) = actual.get_mut("entries").and_then(Value::as_array_mut) else {
+        return Some("expected an entries array".to_owned());
+    };
+    for entry in entries {
+        if let Some(usage) = entry.get_mut("usage") {
+            if usage.as_str().is_none_or(str::is_empty) {
+                return Some("expected nonempty usage".into());
+            }
+            *usage = Value::Bool(true);
+        }
+    }
+    let want = expected(want);
+    (actual != want).then(|| format!("expected {want}, got {actual}"))
 }
 
 fn compare_project(case: &TestCase, output: &std::process::Output) -> Option<String> {

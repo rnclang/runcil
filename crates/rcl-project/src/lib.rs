@@ -175,6 +175,28 @@ impl Project {
         self.modules[0].parsed.source.name()
     }
 
+    /// Syntax of the selected file, including its documentation blocks.
+    pub fn entry_syntax(&self) -> &rcl_syntax::Parsed {
+        &self.modules[0].parsed
+    }
+
+    /// Direct imports of a checked entry with their resolved declarations.
+    /// Follow the loader's edges so that aliases and normalized paths agree
+    /// with the signatures that the checker saw.
+    pub fn imports(&self) -> impl Iterator<Item = (&str, &rcl_syntax::Parsed)> {
+        let entry = &self.modules[0];
+        entry
+            .parsed
+            .file
+            .declarations
+            .iter()
+            .filter_map(|decl| match decl {
+                Decl::Import(import) => Some(import.alias.name.as_str()),
+                _ => None,
+            })
+            .zip(entry.imports.iter().map(|&i| &self.modules[i].parsed))
+    }
+
     /// Check all reachable files. Select only the entry's tests.
     ///
     /// # Errors

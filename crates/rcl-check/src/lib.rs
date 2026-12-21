@@ -56,14 +56,20 @@ pub fn check(
     check_with_tests(parsed, contracts, profile).map(|checked| checked.plan)
 }
 
-/// The scenario and the tests of one source file. Only the test command
-/// needs the second part.
+/// The program and the additional information for `test` and `doc`.
+/// Only the plan is part of the compiled program.
 #[derive(Debug)]
 pub struct Checked {
     /// The plan of the ordinary program.
     pub plan: Plan,
     /// The tests declared in this file, in source order.
     pub tests: Vec<rcl_plan::TemplateTest>,
+    /// Imported templates used by the entry or its own declarations,
+    /// grouped by local alias. References in tests are private.
+    pub template_refs: HashMap<String, HashSet<String>>,
+    /// Parameters whose source defaults are public single-line literals.
+    /// Publishing these still requires the author's opt-in.
+    pub literal_defaults: HashSet<VarId>,
 }
 
 /// Check the scenario and its template tests without evaluating a test.
@@ -89,9 +95,9 @@ pub fn check_with_tests(
         finish_diagnostics(&mut diags);
         return Err(diags);
     }
-    let mut plan = checker.plan(scenario, parsed, &parameters);
-    plan.templates = templates;
-    Ok(Checked { plan, tests })
+    let mut checked = checker.finish(scenario, tests, parsed, &parameters);
+    checked.plan.templates = templates;
+    Ok(checked)
 }
 
 /// Several paths to a failed instance can report the same declaration.
@@ -179,6 +185,7 @@ struct Checker<'a> {
     /// to the scenario's variables, even when the file is the same.
     isolated: bool,
     calls: Vec<rcl_plan::TemplateId>,
+    template_refs: HashMap<String, HashSet<String>>,
     /// Facts valid only in the enclosing guarded branches.
     facts: Vec<flow::Fact>,
 }
@@ -214,6 +221,7 @@ impl<'a> Checker<'a> {
             catalog: Rc::default(),
             isolated: false,
             calls: Vec::new(),
+            template_refs: HashMap::new(),
             facts: Vec::new(),
         }
     }
@@ -585,6 +593,33 @@ impl<'a> Checker<'a> {
         })
     }
 
+    fn finish(
+        mut self,
+        scenario: Scenario,
+        tests: Vec<rcl_plan::TemplateTest>,
+        parsed: &Parsed,
+        sources: &[parameter::Source],
+    ) -> Checked {
+        let template_refs = std::mem::take(&mut self.template_refs);
+        let literal_defaults = self
+            .params
+            .iter()
+            .copied()
+            .zip(sources)
+            .filter_map(|(id, source)| {
+                (self.vars[id as usize].level == Level::Public
+                    && source.literal_default(self.source))
+                .then_some(id)
+            })
+            .collect();
+        Checked {
+            plan: self.plan(scenario, parsed, sources),
+            tests,
+            template_refs,
+            literal_defaults,
+        }
+    }
+
     /// The plan, after a check without a diagnostic.
     fn plan(self, scenario: Scenario, parsed: &Parsed, sources: &[parameter::Source]) -> Plan {
         let command_line = self
@@ -597,7 +632,7 @@ impl<'a> Checker<'a> {
                     param,
                     option: option_name(&var.name),
                     primary: source.primary,
-                    doc: doc_comment(parsed, &self.pos(source.doc_at)),
+                    doc: parsed.documentation(source.doc_at),
                     default_text: source.default.as_ref().map(|expr| {
                         let span = expr.span();
                         self.source.text()[span.start as usize..span.end as usize].to_owned()
@@ -662,30 +697,4 @@ fn option_name(name: &str) -> String {
         prev = Some(c);
     }
     out
-}
-
-/// The documentation comment of the declaration that starts at `at`: the
-/// `##` lines directly before it (language.md, section 3.4).
-fn doc_comment(parsed: &Parsed, at: &Pos) -> Option<String> {
-    let source = &parsed.source;
-    let mut lines = Vec::new();
-    let mut line = at.line;
-    for comment in parsed.comments.iter().rev() {
-        let start = source.position(comment.span.start);
-        if start.line >= at.line {
-            continue;
-        }
-        if !comment.doc || !comment.own_line || start.line + 1 != line {
-            break;
-        }
-        let text = &source.text()[comment.span.start as usize..comment.span.end as usize];
-        let text = text.trim_start_matches('#');
-        lines.push(text.strip_prefix(' ').unwrap_or(text).trim_end().to_owned());
-        line = start.line;
-    }
-    if lines.is_empty() {
-        return None;
-    }
-    lines.reverse();
-    Some(lines.join("\n"))
 }

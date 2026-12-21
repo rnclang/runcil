@@ -2,6 +2,7 @@
 //! source. One parser serves the compiler, the formatter and the linter.
 
 pub mod ast;
+mod documentation;
 pub mod lexer;
 pub mod parser;
 pub mod token;
