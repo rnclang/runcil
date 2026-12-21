@@ -90,6 +90,29 @@ only for the steps that use them. A default can read parameters.
 It stays in its own file. Policy defaults and group scopes are still
 in development.
 
+## Read a step's output
+
+A result exposes the fields of its output. Here `site.version` reads
+`site.output.version`. The built-in result fields take precedence, so
+`site.succeeded` tells you if the command succeeded. Use the full path
+to read a custom field with the same name.
+
+```rcl
+exec ["echo", "v1"] as site:
+    output:
+        version: result.text
+        succeeded: "custom"
+
+output:
+    version: site.version
+    explicit: site.output.version
+    ok: site.succeeded
+    label: site.output.succeeded
+```
+
+The program prints
+`{"version":"v1","explicit":"v1","ok":true,"label":"custom"}`.
+
 ## Transform a collection
 
 `collect` makes a list from another list or map. Use `when` to filter elements

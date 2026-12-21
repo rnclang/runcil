@@ -172,21 +172,166 @@ fn collect_item_fields_report_key_and_value_errors_at_the_source() {
     }
 }
 
+fn without_positions(plan: &Plan) -> String {
+    plan.to_json()
+        .lines()
+        .map(|line| {
+            if line.contains("\"at\": \"main.rcl:") {
+                "<position>"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn shorthand_single_checks_the_contract_before_the_limits() {
+    fn install(ty: &str, min: usize, source: &str) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
+        let contract = Contract::parse(&format!(
+            r#"contract: 1
+name: case
+commands:
+  install:
+    primary: names
+    changed: computed
+    arguments:
+      names:
+        type: list[{ty}]
+        required: true
+        minItems: {min}
+        single: true
+      hosts:
+        type: list[string]
+"#
+        ))
+        .unwrap();
+        let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+        let mut cs = contracts();
+        cs.push(contract);
+        rcl_check::check(&parsed, &cs, &Profile::all(&cs))
+    }
+
+    for (short, full) in [
+        ("install \"curl\"\n", "install [\"curl\"]\n"),
+        (
+            "param x: string\ninstall x\n",
+            "param x: string\ninstall [x]\n",
+        ),
+    ] {
+        assert_eq!(
+            without_positions(&install("string", 1, short).unwrap()),
+            without_positions(&install("string", 1, full).unwrap())
+        );
+    }
+
+    for (ty, source, len) in [
+        ("string", "install (\"nginx\")\n", 1),
+        ("string", "install [\"nginx\", \"curl\"]\n", 2),
+        (
+            "string",
+            "defaults for install: names: \"curl\"\ninstall\n",
+            1,
+        ),
+        ("list[int]", "install [1, 2]\n", 1),
+        ("list[int]", "install [[1], [2]]\n", 2),
+        ("list[int]", "install [[]]\n", 1),
+        ("map[int]", "install:\n    names:\n        \"a\": 1\n", 1),
+    ] {
+        let plan = install(ty, 1, source).unwrap_or_else(|d| panic!("{source}: {d:?}"));
+        round_trip(source, &plan);
+        let Step::Operation(op) = &plan.scenario.steps[0] else {
+            panic!("{source}")
+        };
+        let value = &op.args[0].value;
+        assert_eq!(value.ty.to_string(), format!("list[{ty}]"));
+        let ExprKind::List { items } = &value.kind else {
+            panic!("{value:?}")
+        };
+        assert_eq!(items.len(), len);
+    }
+
+    for (source, code, at) in [
+        ("install \"nginx\"\n", "RCL4005", (1, 9)),
+        ("install []\n", "RCL4005", (1, 9)),
+        ("install [80]\n", "RCL2301", (1, 10)),
+        ("param x: string?\ninstall x\n", "RCL2304", (2, 9)),
+        ("param x: list[string]?\ninstall x\n", "RCL2304", (2, 9)),
+        (
+            "install [\"a\", \"b\"]: hosts: \"one\"\n",
+            "RCL2301",
+            (1, 28),
+        ),
+    ] {
+        let errors = install("string", 2, source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), code, "{source}: {d:?}");
+        assert_eq!((d.position.line, d.position.column), at, "{source}: {d:?}");
+    }
+}
+
+#[test]
+fn shorthand_output_uses_the_same_field_checks_as_an_explicit_read() {
+    let source = r#"exec ["echo", "v1"] as site:
+    output:
+        version: result.text
+        succeeded: "custom"
+
+output:
+    version: site.version
+    explicit: site.output.version
+    ok: site.succeeded
+    label: site.output.succeeded
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("result fields", &plan);
+    let explicit = source.replace("site.version", "site.output.version");
+    assert_eq!(
+        without_positions(&plan),
+        without_positions(&check_all(&explicit).unwrap())
+    );
+    let output = plan.scenario.output.as_ref().unwrap();
+    let ExprKind::Record { fields, .. } = &output.kind else {
+        panic!("{output:?}")
+    };
+    assert_eq!(fields[0].ty, Type::String);
+    assert_eq!(fields[1].ty, Type::String);
+    assert_eq!(fields[2].ty, Type::Bool);
+    assert_eq!(fields[3].ty, Type::String);
+    for value in &fields[..2] {
+        let ExprKind::Field { base, name, .. } = &value.kind else {
+            panic!("{value:?}")
+        };
+        assert_eq!(name, "version");
+        assert!(matches!(&base.kind, ExprKind::Field { name, .. } if name == "output"));
+    }
+    for (source, code, at) in [
+        (
+            "exec \"app\" as site:\n    when: false\n    output:\n        version: result.text\nmessage site.version\n",
+            "RCL2303",
+            (5, 9),
+        ),
+        (
+            "exec \"app\" as site:\n    output:\n        version: result.text\nmessage site.name\n",
+            "RCL2002",
+            (4, 14),
+        ),
+        (
+            "values:\n    site:\n        output.version: \"v1\"\nmessage site.version\n",
+            "RCL2002",
+            (4, 14),
+        ),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), code, "{source}: {d:?}");
+        assert_eq!((d.position.line, d.position.column), at, "{source}: {d:?}");
+    }
+}
+
 #[test]
 fn defaults_match_explicit_arguments_and_replace_the_whole_map() {
-    fn without_positions(plan: &Plan) -> String {
-        plan.to_json()
-            .lines()
-            .map(|line| {
-                if line.contains("\"at\": \"main.rcl:") {
-                    "<position>"
-                } else {
-                    line
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
     let short = r#"param dir: string
 defaults for exec:
     workdir: dir

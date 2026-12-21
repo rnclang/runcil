@@ -312,12 +312,13 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        let value = match value {
-            ArgValue::Fields(fields) => self.map(fields, &ty, place)?,
-            ArgValue::Expr(ast::Expr::Str(s)) if arg.literal == Some(Literal::Command) => {
+        let value = match (value, &ty) {
+            (ArgValue::Expr(ast::Expr::Str(s)), _) if arg.literal == Some(Literal::Command) => {
                 self.command(s, place)?
             }
-            ArgValue::Expr(expr) => self.value(expr, place, Some(&ty))?,
+            (_, Type::List(item)) if arg.single => self.list_or_item(value, place, &ty, item)?,
+            (ArgValue::Fields(fields), _) => self.map(fields, &ty, place)?,
+            (ArgValue::Expr(expr), _) => self.value(expr, place, Some(&ty))?,
         };
         if let Some(constant) = self.constant(&value) {
             self.limits(arg, &constant, start)?;
@@ -326,6 +327,52 @@ impl<'a> Checker<'a> {
             name: arg.name.clone(),
             at: self.pos(start),
             value,
+        })
+    }
+
+    /// S7 applies at the argument boundary. A list that already fits wins,
+    /// even when the element type is itself a list.
+    fn list_or_item(
+        &mut self,
+        arg: &ArgValue,
+        place: Place,
+        ty: &Type,
+        item: &Type,
+    ) -> Option<Expr> {
+        let value = match arg {
+            ArgValue::Fields(fields) => self.map(fields, item, place)?,
+            ArgValue::Expr(expr) => {
+                let mut inner = expr;
+                while let ast::Expr::Paren { inner: child, .. } = inner {
+                    inner = child;
+                }
+                // Give an empty list its type and diagnose a bad element at
+                // its own span. Infer nonempty nested lists before choosing
+                // between the argument type and the element type.
+                let hint = match inner {
+                    ast::Expr::List { items, .. } | ast::Expr::Elements { items, .. }
+                        if !matches!(item, Type::List(_))
+                            || items.is_empty()
+                            || items.iter().any(crate::expr::is_empty_list) =>
+                    {
+                        Some(ty)
+                    }
+                    ast::Expr::Collect(c) if c.key.is_some() => Some(item),
+                    ast::Expr::Collect(_) if !matches!(item, Type::List(_)) => Some(ty),
+                    ast::Expr::Fields(_) => Some(item),
+                    _ => None,
+                };
+                self.expr(expr, place, hint)?
+            }
+        };
+        if &value.ty == ty || matches!(&value.ty, Type::Nullable(t) if t.as_ref() == ty) {
+            return self.fits(arg.span(), value, Some(ty));
+        }
+        let value = self.fits(arg.span(), value, Some(item))?;
+        Some(Expr {
+            ty: ty.clone(),
+            at: self.pos(arg.span()),
+            kind: ExprKind::List { items: vec![value] },
         })
     }
 

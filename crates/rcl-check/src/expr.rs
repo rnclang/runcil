@@ -977,49 +977,71 @@ impl Checker<'_> {
             self.error(Code::NullValueRead, base.span(), "the value can be null");
             return None;
         }
-        let record = base_value
-            .ty
-            .record()
-            .and_then(|r| self.records.get(r))
-            .cloned();
-        let Some((index, field)) = record.as_ref().and_then(|r| {
-            r.fields
-                .iter()
-                .enumerate()
-                .find(|(_, f)| f.name == name.name)
-        }) else {
-            self.error(
-                Code::UnknownField,
-                name.span,
-                format!("{} has no field {}", show(&base_value.ty), name.name),
-            );
-            return None;
-        };
+        let selected = self.lookup_field(&base_value.ty, &name.name);
+        if let Some(selected) = selected {
+            return self.read_field(base_value, selected, whole.span(), name.span, place);
+        }
+        // S9 only applies to results. Look up both fields before testing
+        // presence so unknown names still point to the missing member.
+        if let ExprKind::Var { var } = base_value.kind
+            && self.vars[var as usize].kind == VarKind::Result
+            && let Some(output) = self.lookup_field(&base_value.ty, "output")
+            && let Some(member) = self.lookup_field(&output.1.ty, &name.name)
+        {
+            let value = self.read_field(base_value, output, whole.span(), name.span, place)?;
+            return self.read_field(value, member, whole.span(), name.span, place);
+        }
+        self.error(
+            Code::UnknownField,
+            name.span,
+            format!("{} has no field {}", show(&base_value.ty), name.name),
+        );
+        None
+    }
+
+    fn lookup_field(&self, ty: &Type, name: &str) -> Option<(usize, Field)> {
+        let record = self.records.get(ty.record()?)?;
+        record
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, field)| field.name == name)
+            .map(|(index, field)| (index, field.clone()))
+    }
+
+    fn read_field(
+        &mut self,
+        base: Expr,
+        (index, field): (usize, Field),
+        whole: Span,
+        member: Span,
+        place: Place,
+    ) -> Option<Expr> {
         if has_duration(&field.ty) {
             self.error(
                 Code::NotSupported,
-                name.span,
+                member,
                 format!(
                     "the field {} has a type of a later part of the language",
-                    name.name
+                    field.name
                 ),
             );
             return None;
         }
-        if field.optional && !self.present(&base_value, place) {
+        if field.optional && !self.present(&base, place) {
             self.error(
                 Code::MissingValueRead,
-                whole.span(),
-                format!("the field {} can be missing here", name.name),
+                whole,
+                format!("the field {} can be missing here", field.name),
             );
             return None;
         }
         Some(Expr {
-            ty: field.ty.clone(),
-            at: self.pos(whole.span()),
+            ty: field.ty,
+            at: self.pos(whole),
             kind: ExprKind::Field {
-                base: Box::new(base_value),
-                name: name.name.clone(),
+                base: Box::new(base),
+                name: field.name,
                 index: u32::try_from(index).expect("fewer than 2^32 fields"),
             },
         })
