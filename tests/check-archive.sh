@@ -1280,6 +1280,81 @@ for result in absent null given missing extra wrong; do
     compare "record-$result-merged" "record-$result-objects"
 done
 
+# Convert recursively and bind dynamic values against a record with defaults.
+cat >converted.rcl <<'EOF'
+type Service:
+    name: string
+    port: int = 80
+    tag?: string?
+
+param data: any
+param numeric: float = 42.0
+param raw: string = "c3a9"
+param maybe: string? = "live"
+
+values:
+    service: data |> bind[Service]
+    record:
+        name: "worker"
+    copies: [service, bind[Service](record)]
+
+output:
+    service: service
+    dynamic: convert[any](copies)
+    sorted: convert[map[string]](emptyMap[int]())
+    nested: convert[list[list[float]]]([[1], [2]])
+    exact: numeric |> convert[int]
+    text: convert[string](hex.decode(raw))
+    value: convert[string](maybe)
+    rebound: bind[list[Service]](convert[any](copies))
+EOF
+printf '%s\n' '{"data":{"name":"api"}}' > convert-deploy.json
+printf '%s\n' '{"data":{"name":"db","port":5432,"tag":null}}' > convert-named.json
+printf '%s\n' '{"data":{"name":"db","other":true}}' > convert-extra.json
+printf '%s\n' '{"data":{"port":null,"name":"a"}}' > convert-tagged.json
+printf '%s\n' '{"data":{"port":80}}' > convert-omitted.json
+printf '%s\n' '{"data":{"name":"api"},"maybe":null}' > convert-nulltext.json
+offline "$runcil" fmt --check converted.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "converted-$mode" converted.rcl
+    capture "converted-default-$mode" "./converted-$mode" --args-file convert-deploy.json
+    test "$(cat "converted-default-$mode.status")" = 0
+    test "$(cat "converted-default-$mode.out")" = '{"service":{"name":"api","port":80},"dynamic":[{"name":"api","port":80},{"name":"worker","port":80}],"sorted":{},"nested":[[1.0],[2.0]],"exact":42,"text":"é","value":"live","rebound":[{"name":"api","port":80},{"name":"worker","port":80}]}'
+    capture "converted-tag-$mode" "./converted-$mode" --args-file convert-named.json
+    test "$(cat "converted-tag-$mode.status")" = 0
+    test "$(cat "converted-tag-$mode.out")" = '{"service":{"name":"db","port":5432,"tag":null},"dynamic":[{"name":"db","port":5432,"tag":null},{"name":"worker","port":80}],"sorted":{},"nested":[[1.0],[2.0]],"exact":42,"text":"é","value":"live","rebound":[{"name":"db","port":5432,"tag":null},{"name":"worker","port":80}]}'
+    capture "converted-extra-$mode" "./converted-$mode" --args-file convert-extra.json
+    test "$(cat "converted-extra-$mode.status")" = 1
+    test ! -s "converted-extra-$mode.out"
+    grep -F 'RCL6103 InvalidExternalData at converted.rcl:12:22' "converted-extra-$mode.err" >/dev/null
+    capture "converted-required-$mode" "./converted-$mode" --args-file convert-tagged.json
+    test "$(cat "converted-required-$mode.status")" = 1
+    test ! -s "converted-required-$mode.out"
+    grep -F 'RCL6103 InvalidExternalData at converted.rcl:12:22' "converted-required-$mode.err" >/dev/null
+    capture "converted-omitted-$mode" "./converted-$mode" --args-file convert-omitted.json
+    test "$(cat "converted-omitted-$mode.status")" = 1
+    test ! -s "converted-omitted-$mode.out"
+    grep -F 'RCL6103 InvalidExternalData at converted.rcl:12:22' "converted-omitted-$mode.err" >/dev/null
+    capture "converted-null-$mode" "./converted-$mode" --args-file convert-nulltext.json
+    test "$(cat "converted-null-$mode.status")" = 1
+    test ! -s "converted-null-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at converted.rcl:24:12' "converted-null-$mode.err" >/dev/null
+    capture "converted-fraction-$mode" "./converted-$mode" --args-file convert-deploy.json --numeric 42.5
+    test "$(cat "converted-fraction-$mode.status")" = 1
+    test ! -s "converted-fraction-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at converted.rcl:22:23' "converted-fraction-$mode.err" >/dev/null
+    capture "converted-invalid-$mode" "./converted-$mode" --args-file convert-deploy.json --raw ff
+    test "$(cat "converted-invalid-$mode.status")" = 1
+    test ! -s "converted-invalid-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at converted.rcl:23:11' "converted-invalid-$mode.err" >/dev/null
+    grep -F '/other:' "converted-extra-$mode.err" >/dev/null
+    grep -F '/port:' "converted-required-$mode.err" >/dev/null
+    grep -F '/name:' "converted-omitted-$mode.err" >/dev/null
+done
+for result in default tag extra required omitted null fraction invalid; do
+    compare "converted-$result-merged" "converted-$result-objects"
+done
+
 # Bind field defaults in embedded records and honor caller overrides.
 cat >fielddefaults.rcl <<'EOF'
 type Address:

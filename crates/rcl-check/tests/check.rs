@@ -414,6 +414,88 @@ output:
 }
 
 #[test]
+fn conversions_reuse_value_rules_for_scalars_bytes_and_collections() {
+    for source in [
+        "output: convert[float, int](1) == 1.0",
+        "output: (convert[bytes](value: \"hé\") |> hex.encode) == \"68c3a9\"",
+        "output: convert[int](json.decode[any](\"3\")) == 3",
+        "output: convert[float?](1) == 1.0",
+        "output: convert[string?](null) is null",
+        "output: convert[list[float], list[int]]([]) == []",
+        "output: convert[list[list[string]]]([[1, 2]]) == [[\"1\", \"2\"]]",
+        "output: convert[string](true) + convert[string](1s) == \"true1s\"",
+        "output: convert[list[int]](json.decode[any](\"[1,2.0]\")) == [1,2]",
+    ] {
+        let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
+        round_trip(source, &plan);
+        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_bool(), Some(true), "{source}");
+    }
+}
+
+#[test]
+fn conversions_keep_type_errors_distinct_from_failed_values() {
+    for (expr, code, word) in [
+        ("convert[int](\"1\")", "RCL2301", "\"1\""),
+        ("convert[int](true)", "RCL2301", "true"),
+        ("convert[string]([1])", "RCL2301", "[1]"),
+        ("[1] |> convert[string]", "RCL2302", "convert"),
+        ("convert[list[int]]([\"1\"])", "RCL2301", "[\"1\"]"),
+        ("convert[float](9007199254740993)", "RCL4006", "convert"),
+        ("convert[int](42.7)", "RCL4006", "convert"),
+        ("convert[string](hex.decode(\"ff\"))", "RCL4006", "convert"),
+        ("convert[float]()", "RCL2203", "convert"),
+        ("convert(1)", "RCL2305", "convert"),
+        ("convert[int, bytes](\"abc\")", "RCL2301", "\"abc\""),
+        ("convert[string, string?](null)", "RCL4006", "convert"),
+        ("convert[int](unknown)", "RCL2001", "unknown"),
+        ("convert[float,int,bytes](12)", "RCL2305", "bytes"),
+        ("bind[int](1)", "RCL2301", "int"),
+        ("convert[float, Bad](unknown)", "RCL2001", "unknown"),
+    ] {
+        let line = format!("output: {expr}");
+        let d = &check_all(&line).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{line} {d:?}");
+        assert_eq!(
+            d.position.column as usize,
+            1 + line.find(word).unwrap(),
+            "{line} {d:?}"
+        );
+    }
+}
+
+#[test]
+fn binding_requires_a_record_layout_and_a_compatible_source() {
+    let source = "type Host:\n    name: string\nparam data: any\nparam hosts: map[string]\nparam other: Host\n";
+    for expression in [
+        "bind[Host](data)",
+        "bind[Host](hosts)",
+        "bind[Host, Host](value: other)",
+        "data |> bind[list[map[Host?]]]",
+        "bind[Host?](data)",
+        "convert[any](other)",
+    ] {
+        let line = format!("{source}output: {expression}");
+        let mut plan = check_all(&line).unwrap_or_else(|e| panic!("{expression} {e:?}"));
+        round_trip(&line, &plan);
+        plan.scenario.output.as_mut().unwrap().ty = Type::Bool;
+        assert!(plan.validate().is_err(), "{expression}");
+    }
+    for (expression, code) in [
+        ("bind[Host]([other])", "RCL2301"),
+        ("[other] |> bind[Host]", "RCL2302"),
+        ("bind[list[map[int]]](data)", "RCL2301"),
+        ("bind[Host](data.missing)", "RCL2303"),
+    ] {
+        let line = format!("{source}output: {expression}");
+        let d = &check_all(&line).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{line} {d:?}");
+    }
+}
+
+#[test]
 fn scalar_types_share_runtime_conversions_for_constants() {
     for (expr, expected) in [
         (r#"parse[float]("0.25") < parse[float]("1")"#, true),

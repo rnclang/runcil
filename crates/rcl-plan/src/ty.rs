@@ -86,6 +86,38 @@ impl Type {
         }
     }
 
+    /// Whether this type provides a record layout for a binding, including
+    /// inside a list, map or nullable value.
+    pub fn contains_record(&self) -> bool {
+        let mut ty = self;
+        while let Type::List(inner) | Type::Map(inner) | Type::Nullable(inner) = ty {
+            ty = inner;
+        }
+        matches!(ty, Type::Record(_))
+    }
+
+    /// The pairs of types in values.md, section 10.2. Exactness, null
+    /// and UTF-8 validity are properties of the individual value.
+    pub(crate) fn converts_to(&self, target: &Type) -> bool {
+        if self == target || matches!(self, Type::Any) || matches!(target, Type::Any) {
+            return true;
+        }
+        match (self, target) {
+            (Type::Null, Type::Nullable(_)) => true,
+            (Type::Nullable(from), to) => from.converts_to(to),
+            (from, Type::Nullable(to)) => from.converts_to(to),
+            (Type::List(from), Type::List(to)) | (Type::Map(from), Type::Map(to)) => {
+                from.converts_to(to)
+            }
+            (Type::Int, Type::Float)
+            | (Type::Float, Type::Int)
+            | (Type::String, Type::Bytes)
+            | (Type::Bytes, Type::String) => true,
+            (from, Type::String) => from.scalar(),
+            _ => false,
+        }
+    }
+
     /// Whether equality is defined for two data types (section 8.8).
     /// Only the outer operand may differ in nullability. Compare records
     /// structurally, ignoring declaration names, order and field defaults.
