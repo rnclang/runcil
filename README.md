@@ -414,6 +414,24 @@ the two ports are 80 and 443. A missing field uses the receiving
 default. An explicit `null` keeps its value if the field is nullable.
 The source can be a nested record such as `config.server`.
 
+## Build a record from local values
+
+A bare field reads the value with the same name. Mix it with explicit
+fields to rename a value or compute a new one.
+
+```rcl
+param name = "web"
+param servicePort = 443
+
+output: {name, port: servicePort, tls: servicePort == 443}
+```
+
+This returns `{"name":"web","port":443,"tls":true}`. Use `output: name`
+for just the string or `output: {name}` for a record with one field.
+In an indented block, `runcil fmt` expands a lone shorthand field to
+`name: name` on its own line. A map still needs explicit key and value
+pairs in a block.
+
 ## Project and filter a list
 
 A list comprehension can stand inside a call, another expression or a

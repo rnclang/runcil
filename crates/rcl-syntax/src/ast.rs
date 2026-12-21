@@ -461,7 +461,7 @@ pub struct Forward {
     pub span: Span,
 }
 
-/// `key: value` in a block of fields.
+/// A key and its value in a block or record literal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
     /// The key.
@@ -470,6 +470,14 @@ pub struct Field {
     pub value: Expr,
     /// From the key to the end of the value.
     pub span: Span,
+}
+
+impl Field {
+    /// A shorthand read shares its identifier with the key. An
+    /// explicit value always starts after the colon.
+    pub fn shorthand(&self) -> bool {
+        matches!((&self.key, &self.value), (Key::Name(key), Expr::Name(value)) if key.span == value.span)
+    }
 }
 
 /// The key of a field (language.md, section 11.2). The expected type of
@@ -588,6 +596,8 @@ pub enum Expr {
     Match(Box<MatchValue>),
     /// A block of fields in a value position (language.md, section 11.2).
     Fields(Box<Fields>),
+    /// A braced record expression. Its labels are always static.
+    Record(Box<Fields>),
     /// A type followed by a block of fields (language.md, section 4.4).
     Construct {
         /// The type written before the block.
@@ -714,7 +724,7 @@ impl Expr {
             Expr::Call(call) => call.span,
             Expr::Collect(collect) => collect.span,
             Expr::Match(value) => value.span,
-            Expr::Fields(fields) => fields.span,
+            Expr::Fields(fields) | Expr::Record(fields) => fields.span,
             Expr::Construct { ty, fields } => ty.span.to(fields.span),
             Expr::Index { base, brackets, .. } => base.span().to(*brackets),
             Expr::Field { base, name, .. } => base.span().to(name.span),
