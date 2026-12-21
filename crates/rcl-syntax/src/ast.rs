@@ -261,6 +261,23 @@ pub struct Invoke {
     pub span: Span,
 }
 
+impl Invoke {
+    /// The operation head with an explicit current target removed (S4).
+    /// Keep a qualifier when removing it would turn the name into syntax,
+    /// such as a declaration or a match step. The original spans stay in
+    /// the tree for diagnostics and for printing comments.
+    pub fn operation_head(&self) -> &[Ident] {
+        let mut path = self.head.as_slice();
+        while let [first, next, ..] = path {
+            if first.name != "target" || !crate::parser::head_word(&next.name) {
+                break;
+            }
+            path = &path[1..];
+        }
+        path
+    }
+}
+
 /// A nested sequence of items with no scenario output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suite {

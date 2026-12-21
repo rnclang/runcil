@@ -520,7 +520,11 @@ impl Printer<'_> {
             .map(|(_, p)| p)
             .collect();
 
-        let names: Vec<&str> = invoke.head.iter().map(|id| id.name.as_str()).collect();
+        let names: Vec<&str> = invoke
+            .operation_head()
+            .iter()
+            .map(|id| id.name.as_str())
+            .collect();
         let mut head = names.join(".");
         if let Some(primary) = &invoke.primary {
             head.push(' ');

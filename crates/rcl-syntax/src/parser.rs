@@ -77,6 +77,11 @@ const ROOT_WORDS: [&str; 24] = [
     "use",
 ];
 
+/// Whether an identifier may start an invocation without a qualifier.
+pub(crate) fn head_word(word: &str) -> bool {
+    !VAR_WORDS.contains(&word) && !ROOT_WORDS.contains(&word)
+}
+
 /// Words that cannot be a type (`TypeWord`).
 const TYPE_WORDS: [&str; 4] = ["collect", "missing", "present", "null"];
 
@@ -395,9 +400,7 @@ impl<'a> Parser<'a> {
     }
 
     fn starts_invocation(&self, token: &Token) -> bool {
-        token.kind == Kind::Ident
-            && !VAR_WORDS.contains(&self.text(token.span))
-            && !ROOT_WORDS.contains(&self.text(token.span))
+        token.kind == Kind::Ident && head_word(self.text(token.span))
     }
 
     /// The top level and case bodies share the rules for captions and
