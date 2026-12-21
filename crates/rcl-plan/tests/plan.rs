@@ -125,6 +125,7 @@ fn f(name: &str, ty: Type, optional: bool) -> Field {
         name: name.to_owned(),
         ty,
         optional,
+        default: None,
     }
 }
 

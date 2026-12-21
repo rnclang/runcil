@@ -7,6 +7,32 @@ use rcl_value::{EvalError, Pos, func, ops, value};
 
 pub use rcl_value::Value;
 
+/// Preserve the type and value of a folded default through plan serialization.
+pub fn literal(value: &Value) -> Option<rcl_plan::Constant> {
+    use rcl_plan::Constant;
+    Some(if value.is_null() {
+        Constant::Null
+    } else if let Some(b) = value.as_bool() {
+        Constant::Bool(b)
+    } else if let Some(i) = value.as_int() {
+        Constant::Int(i)
+    } else if let Some(s) = value.as_str() {
+        Constant::String(s.to_owned())
+    } else if let Some(n) = value.as_duration() {
+        Constant::Duration(n)
+    } else if let Some(items) = value.as_list() {
+        Constant::List(items.iter().map(literal).collect::<Option<_>>()?)
+    } else {
+        let items = value.as_map()?;
+        Constant::Map(
+            items
+                .iter()
+                .map(|(k, v)| Some((k.to_owned(), literal(v)?)))
+                .collect::<Option<_>>()?,
+        )
+    })
+}
+
 /// Whether an expression reads no variable.
 pub fn is_constant(expr: &Expr) -> bool {
     match &expr.kind {

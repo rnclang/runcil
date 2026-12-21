@@ -91,6 +91,14 @@ impl Checker<'_> {
                 format!("no function named {name}"),
             );
         } else if name == "render" {
+            if place == Place::FieldDefault {
+                self.error(
+                    Code::NotConstant,
+                    at,
+                    "a field default cannot render a template",
+                );
+                return None;
+            }
             if piped {
                 self.error(
                     Code::IncompatiblePipelineStage,

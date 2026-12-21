@@ -6,10 +6,14 @@ use rcl_diag::{Code, Span};
 use rcl_plan::{Field, RecordType, Type};
 use rcl_syntax::ast::{self, Decl, Member};
 
-use crate::{Checker, order::order};
+use crate::{Checker, Place, order::order};
 
 impl Checker<'_> {
-    pub(super) fn declare_records(&mut self, file: &ast::File, module: usize) {
+    pub(super) fn record_headers<'s>(
+        &mut self,
+        file: &'s ast::File,
+        module: usize,
+    ) -> Vec<&'s ast::Record> {
         let mut sources = Vec::new();
         let mut indices = HashMap::new();
         for decl in &file.declarations {
@@ -55,12 +59,32 @@ impl Checker<'_> {
                 format!("the record type {} depends on itself", name.name),
             );
         }
-        for i in schedule.ready {
-            self.declare_record(sources[i]);
-        }
+        schedule.ready.into_iter().map(|i| sources[i]).collect()
     }
 
-    fn declare_record(&mut self, source: &ast::Record) {
+    fn field_default(&mut self, source: &ast::Expr, ty: &Type) -> Option<rcl_plan::Constant> {
+        let value = self.value(source, Place::FieldDefault, Some(ty))?;
+        if !rcl_fold::is_constant(&value) {
+            self.error(
+                Code::NotConstant,
+                source.span(),
+                "a field default must be constant",
+            );
+            return None;
+        }
+        let folded = self.constant(&value)?;
+        let default = rcl_fold::literal(&folded);
+        if default.is_none() {
+            self.error(
+                Code::NotSupported,
+                source.span(),
+                "this type of field default is not supported yet",
+            );
+        }
+        default
+    }
+
+    pub(super) fn declare_record(&mut self, source: &ast::Record) {
         if !source.formals.is_empty() {
             let mut seen = HashSet::new();
             let start = self.diags.len();
@@ -96,18 +120,16 @@ impl Checker<'_> {
                     let Some(ty) = self.type_name(&f.ty) else {
                         continue;
                     };
-                    if let Some(value) = &f.default {
-                        self.error(
-                            Code::NotSupported,
-                            value.span(),
-                            "record field defaults are not supported yet",
-                        );
-                    }
+                    let default = f
+                        .default
+                        .as_ref()
+                        .and_then(|expr| self.field_default(expr, &ty));
                     if self.unique_field(&mut seen, &f.name.name, f.name.span) {
                         fields.push(Field {
                             name: f.name.name.clone(),
                             ty,
                             optional: f.optional.is_some(),
+                            default,
                         });
                     }
                 }

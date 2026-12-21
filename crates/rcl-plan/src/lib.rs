@@ -44,6 +44,7 @@
 #![doc = include_str!("../tests/plans/message.json")]
 //! ```
 
+mod constant;
 mod resource;
 mod ty;
 
@@ -54,6 +55,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub use constant::Constant;
 pub use resource::ResourceStore;
 pub use ty::{BadType, Type};
 
@@ -133,6 +135,9 @@ pub struct Field {
     /// that did not start.
     #[serde(default, skip_serializing_if = "is_false")]
     pub optional: bool,
+    /// A constant supplied for an omitted field when binding the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Constant>,
 }
 
 /// The identifier of a [`Variable`]: its index in [`Plan::variables`].
@@ -1011,6 +1016,11 @@ impl<'a> Validator<'a> {
         for record in &plan.types {
             for field in &record.fields {
                 self.ty(&field.ty)?;
+                if let Some(value) = &field.default
+                    && (field.optional || !value.fits(&field.ty))
+                {
+                    fail!("invalid default for field {}.{}", record.name, field.name);
+                }
             }
         }
         for (index, var) in plan.variables.iter().enumerate() {

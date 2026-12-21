@@ -907,6 +907,42 @@ for result in absent null given missing extra wrong; do
     compare "record-$result-merged" "record-$result-objects"
 done
 
+# Bind field defaults in embedded records and honor caller overrides.
+cat >fielddefaults.rcl <<'EOF'
+type Address:
+    host: string
+    port: int = 400 + 43
+    note: string? = "unset"
+    optional?: bool
+    fallback: string? = null
+
+type Service:
+    embed Address
+    names: list[string] = ["a", "b"]
+    base: int = 9223372036854775807
+    timeout: duration = parse[duration]("1s")
+    replicas: list[Address]
+
+param server: Service
+
+output: server
+EOF
+printf '%s\n' '{"server":{"host":"one","replicas":[{"host":"two"}]}}' >fd-default.json
+printf '%s\n' '{"server":{"host":"x","port":0,"note":null,"names":[],"optional":false,"fallback":"set","base":1,"timeout":"2s","replicas":[]}}' >fd-other.json
+offline "$runcil" fmt --check fielddefaults.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "fielddefaults-$mode" fielddefaults.rcl
+    capture "fielddefaults-omitted-$mode" "./fielddefaults-$mode" --args-file fd-default.json
+    test "$(cat "fielddefaults-omitted-$mode.status")" = 0
+    test "$(cat "fielddefaults-omitted-$mode.out")" = '{"host":"one","port":443,"note":"unset","fallback":null,"names":["a","b"],"base":9223372036854775807,"timeout":"1s","replicas":[{"host":"two","port":443,"note":"unset","fallback":null}]}'
+    capture "fielddefaults-supplied-$mode" "./fielddefaults-$mode" --args-file fd-other.json
+    test "$(cat "fielddefaults-supplied-$mode.status")" = 0
+    test "$(cat "fielddefaults-supplied-$mode.out")" = '{"host":"x","port":0,"note":null,"optional":false,"fallback":"set","names":[],"base":1,"timeout":"2s","replicas":[]}'
+done
+for result in omitted supplied; do
+    compare "fielddefaults-$result-merged" "fielddefaults-$result-objects"
+done
+
 # Test keys independently of their values. An index error belongs to the bracket.
 cat >access.rcl <<'EOF'
 param index: int

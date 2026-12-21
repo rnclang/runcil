@@ -63,6 +63,7 @@ impl Checker<'_> {
                     name: name.clone(),
                     ty,
                     optional: false,
+                    default: None,
                 };
                 result.by_name.insert(name.clone(), result.fields.len());
                 result.fields.push((field, resource.path.clone()));

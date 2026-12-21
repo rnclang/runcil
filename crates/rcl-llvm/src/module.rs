@@ -581,10 +581,16 @@ impl<'a> Gen<'a> {
                 record = Word::Ptr(format!("record.{name}"));
                 let mut rows = Vec::with_capacity(declared.fields.len());
                 for field in &declared.fields {
-                    rows.push(vec![
+                    let mut row = vec![
                         ("ty", self.emitted_type(&field.ty)?),
                         ("optional", Word::Int(field.optional.into())),
-                    ]);
+                    ];
+                    if let Some(value) = &field.default {
+                        let text = value.notation();
+                        row.push(("default_value", Word::Ptr(self.strings.get(&text))));
+                        row.push(("default_len", Word::Int(len(&text))));
+                    }
+                    rows.push(row);
                 }
                 members = self
                     .array(&format!("members.{name}"), "rcl_member", &rows)?
