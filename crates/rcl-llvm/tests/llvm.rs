@@ -92,7 +92,7 @@ fn assemble(llvm_as: &Path, name: &str, ir: &str) -> Result<(), String> {
     }
 }
 
-const GOLDEN: [(&str, &str); 11] = [
+const GOLDEN: [(&str, &str); 12] = [
     (
         "arguments",
         "param name: string\nparam port: int = 80\n\nvalues:\n    input: args\n    bound: params\n\nmessage input.name\n\noutput: bound\n",
@@ -128,6 +128,10 @@ const GOLDEN: [(&str, &str); 11] = [
     (
         "fragments",
         "template t:\n    param lines: list[string]\n    text: f|\n        first\n          $[lines]\n        last\n\noutput: render(t, [\"a\", \"b\"])\n",
+    ),
+    (
+        "match",
+        "param n: int\nparam text: string\n\noutput: match n\n    -1, 0: 0\n    else: match text\n        \"skip\": 1\n        else: parse[int](text)\n",
     ),
     (
         "collect",
@@ -278,6 +282,7 @@ fn the_build_names_the_pack_and_the_missing_function() {
     let rows = [
         ("rcl_frame_arg", "param n: int = 1\noutput: args\n"),
         ("rcl_rec_new", "output: params\n"),
+        ("rcl_match", "param n: int\noutput: match n\n    0: false\n"),
         (
             "rcl_map_new",
             "exec \"env\":\n    env:\n        \"A\": \"1\"\n",

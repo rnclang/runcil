@@ -331,6 +331,112 @@ output:
 }
 
 #[test]
+fn match_patterns_have_the_subject_type_and_distinct_decoded_values() {
+    for (source, code, at) in [
+        ("output: match [1]\n    1: 2\n", "RCL2301", (1, 15)),
+        ("output: match 1.5\n    1: 2\n", "RCL2301", (1, 15)),
+        ("output: match 1\n    -1.5: 2\n", "RCL2301", (2, 5)),
+        ("output: match true\n    -1: 2\n", "RCL2301", (2, 5)),
+        ("output: match 1\n    1, 1: 2\n", "RCL2309", (2, 8)),
+        ("output: match 0\n    -0: 0\n    0: 1\n", "RCL2309", (3, 5)),
+        (
+            "output: match 8\n    0o10: 1\n    8: 2\n",
+            "RCL2309",
+            (3, 5),
+        ),
+        (
+            "output: match \"x\"\n    \"x\": 1\n    'x': 2\n",
+            "RCL2309",
+            (3, 5),
+        ),
+        (
+            "output: match 0\n    -9223372036854775809: 2\n",
+            "RCL2308",
+            (2, 5),
+        ),
+        (
+            "output: match 0\n    0: true\n    else: 2\n",
+            "RCL2301",
+            (3, 11),
+        ),
+        ("output: match 0\n    1: 1\n", "RCL4010", (1, 15)),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), code, "{source} {errors:?}");
+        assert_eq!(
+            (d.position.line, d.position.column),
+            at,
+            "{source} {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn match_constants_only_evaluate_the_selected_arm() {
+    for (subject, pattern) in [("true", "true"), ("8", "0o10"), ("\"t\"", "\"t\"")] {
+        let source =
+            format!("output: match {subject}\n    {pattern}: 1\n    else: parse[int](\"x\")\n");
+        let p = check_all(&source).unwrap();
+        let chosen = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(chosen.as_int(), Some(1));
+    }
+    let source = "param n: int\noutput: match n\n    0: 1\n    else: parse[int](\"x\")\n";
+    let errors = check_all(source).unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL4006");
+    assert_eq!(errors[0].position.line, 4);
+}
+
+#[test]
+fn match_arms_share_a_type_and_preserve_pattern_order() {
+    let source = "param n: int\noutput: match n\n    -9223372036854775808, 0: []\n    else: [1]\n";
+    let p = check_all(source).unwrap();
+    round_trip("match", &p);
+    let output = p.scenario.output.as_ref().unwrap();
+    assert_eq!(output.ty, Type::list(Type::Int));
+    let ExprKind::Match { label, arms, .. } = &output.kind else {
+        panic!()
+    };
+    assert_eq!(label, "n");
+    assert_eq!(
+        arms[0].patterns,
+        [
+            rcl_plan::MatchPattern::Int(i64::MIN),
+            rcl_plan::MatchPattern::Int(0)
+        ]
+    );
+    assert!(arms[1].patterns.is_empty());
+    let source =
+        "param f: bool\noutput: match f\n    true: a: 1, b: false\n    else: b: true, a: 2\n";
+    let records = check_all(source).unwrap();
+    round_trip("match records", &records);
+}
+
+#[test]
+fn malformed_match_plans_are_rejected_before_codegen() {
+    let good = check_all("param n: int\noutput: match n\n    0: 1\n    else: 2\n").unwrap();
+    for change in 0..7 {
+        let mut p = good.clone();
+        let ExprKind::Match { subject, arms, .. } = &mut p.scenario.output.as_mut().unwrap().kind
+        else {
+            panic!()
+        };
+        match change {
+            0 => arms.clear(),
+            1 => arms[0].patterns.clear(),
+            2 => arms[1].patterns.push(rcl_plan::MatchPattern::Int(0)),
+            3 => arms[0].patterns[0] = rcl_plan::MatchPattern::Bool(false),
+            4 => arms[1].value.ty = Type::Bool,
+            5 => subject.ty = Type::list(Type::Int),
+            _ => arms.push(arms[0].clone()),
+        }
+        assert!(p.validate().is_err(), "edit {change}");
+    }
+}
+
+#[test]
 fn match_step_reports_unsupported_before_it_can_be_skipped() {
     let source = "match true:\n    true: message \"one\"\nmessage \"two\"\n";
     let errors = check_all(source).unwrap_err();

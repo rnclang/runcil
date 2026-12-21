@@ -382,6 +382,40 @@ pub struct Arg {
     pub value: Expr,
 }
 
+/// The checked scalar of a match pattern. A pattern cannot read a name
+/// or evaluate a function.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MatchPattern {
+    /// A signed integer, including its sign.
+    Int(i64),
+    /// A string after decoding escapes.
+    String(String),
+    /// A Boolean literal.
+    Bool(bool),
+}
+
+impl MatchPattern {
+    /// The one subject type this pattern can match.
+    pub fn ty(&self) -> Type {
+        match self {
+            Self::Int(_) => Type::Int,
+            Self::String(_) => Type::String,
+            Self::Bool(_) => Type::Bool,
+        }
+    }
+}
+
+/// A group of alternatives with a single lazily evaluated value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MatchArm {
+    /// One or more scalar alternatives. The optional final fallback has none.
+    pub patterns: Vec<MatchPattern>,
+    /// The expression of the arm in the caller's frame.
+    pub value: Expr,
+}
+
 /// An expression: a tree of nodes, each with its type and its position.
 ///
 /// In JSON a node is one object: `type`, `at`, `kind`, then the fields of
@@ -485,6 +519,15 @@ pub enum ExprKind {
     List {
         /// The elements.
         items: Vec<Expr>,
+    },
+    /// Evaluate the subject once and the chosen arm only.
+    Match {
+        /// The checked subject.
+        subject: Box<Expr>,
+        /// A short name for the subject in a diagnostic.
+        label: String,
+        /// Cases in source order. The fallback, if present, comes last.
+        arms: Vec<MatchArm>,
     },
     /// A list or map built by visiting a collection in a child frame.
     Collect {
@@ -1212,6 +1255,27 @@ impl<'a> Validator<'a> {
             }
             ExprKind::List { items } | ExprKind::Text { parts: items } => {
                 items.iter().try_for_each(|item| self.expr_in(item, scope))
+            }
+            ExprKind::Match { subject, arms, .. } => {
+                if !matches!(subject.ty, Type::String | Type::Int | Type::Bool)
+                    || arms.first().is_none_or(|a| a.patterns.is_empty())
+                {
+                    fail!("{} has an invalid match subject or no patterns", expr.at);
+                }
+                self.expr_in(subject, scope)?;
+                let mut seen = BTreeSet::new();
+                for (i, arm) in arms.iter().enumerate() {
+                    if arm.value.ty != expr.ty || (arm.patterns.is_empty() && i + 1 != arms.len()) {
+                        fail!("{} has an invalid match arm", arm.value.at);
+                    }
+                    for pattern in &arm.patterns {
+                        if pattern.ty() != subject.ty || !seen.insert(pattern) {
+                            fail!("{} has an invalid or repeated match pattern", expr.at);
+                        }
+                    }
+                    self.expr_in(&arm.value, scope)?;
+                }
+                Ok(())
             }
             ExprKind::Collect {
                 source,

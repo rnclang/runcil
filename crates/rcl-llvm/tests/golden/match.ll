@@ -1,0 +1,176 @@
+target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
+target triple = "arm64-apple-macosx11.0.0"
+
+; The functions and the operations of the runtime, interface 1. Written by
+; `cargo xtask pack` from rt.bc.
+declare void @rcl_abi_1()
+declare void @rcl_block_build(ptr, i64, ptr, i64, ptr)
+declare i32 @rcl_collect(ptr, i32, ptr, ptr, ptr, ptr, ptr, ptr)
+declare void @rcl_eq(ptr, ptr, ptr)
+declare i32 @rcl_fn_len(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_parse(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_trim(ptr, i32, ptr, ptr, i64, ptr)
+declare void @rcl_frame_arg(ptr, i64, i64, ptr)
+declare ptr @rcl_frame_get(ptr, i64, i64)
+declare i32 @rcl_int_add(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_int_mul(ptr, i32, ptr, ptr, ptr)
+declare void @rcl_list_concat(ptr, i64, ptr)
+declare void @rcl_list_new(ptr, i64, ptr)
+declare i32 @rcl_map_new(ptr, ptr, ptr, i64, ptr)
+declare i32 @rcl_match(ptr, i32, ptr, ptr, ptr, i64, ptr, ptr, i64, ptr, ptr)
+declare void @rcl_ne(ptr, ptr, ptr)
+declare void @rcl_not(ptr, ptr)
+declare void @rcl_rec_get(ptr, i64, ptr)
+declare void @rcl_rec_new(ptr, ptr, ptr)
+declare i32 @rcl_render(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_run(i32, ptr, ptr)
+declare i32 @rcl_run_tests(ptr, i64, ptr, i64)
+declare i32 @rcl_str_build(ptr, i32, ptr, i64, ptr)
+declare void @rcl_str_concat(ptr, ptr, ptr)
+declare void @rcl_v_bool(i32, ptr)
+declare void @rcl_v_bytes(ptr, i64, ptr)
+declare void @rcl_v_copy(ptr, ptr)
+declare void @rcl_v_drop(ptr)
+declare void @rcl_v_int(i64, ptr)
+declare void @rcl_v_null(ptr)
+declare void @rcl_v_str(ptr, i64, ptr)
+declare i32 @rcl_v_truth(ptr)
+@rcl_op_exec = external constant <{ ptr, ptr }>
+@rcl_op_message = external constant <{ ptr, ptr }>
+
+@s.0 = private unnamed_addr constant [1 x i8] c"n"
+@s.1 = private unnamed_addr constant [3 x i8] c"int"
+@s.2 = private unnamed_addr constant [4 x i8] c"text"
+@s.3 = private unnamed_addr constant [6 x i8] c"string"
+@s.4 = private unnamed_addr constant [4 x i8] c"skip"
+@s.5 = private unnamed_addr constant [8 x i8] c"main.rcl"
+
+@type.0 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 3, ptr null, ptr null, ptr null }
+@type.1 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 7, ptr null, ptr null, ptr null }
+@params = private unnamed_addr constant [2 x { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64 }] [
+  { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.0, i64 1, ptr @s.0, i64 1, ptr @type.0, ptr @s.1, i64 3, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 },
+  { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.2, i64 4, ptr @s.2, i64 4, ptr @type.1, ptr @s.3, i64 6, i64 0, i64 0, i64 0, i64 0, i64 0, i64 1, i64 0 }
+]
+@match.3 = private unnamed_addr constant [1 x ptr] [ptr @e.3]
+@match.1 = private unnamed_addr constant [2 x ptr] [ptr @e.1, ptr @e.1]
+@positions = private unnamed_addr constant [3 x { ptr, i64, i64, i64 }] [
+  { ptr, i64, i64, i64 } { ptr @s.5, i64 8, i64 8, i64 15 },
+  { ptr, i64, i64, i64 } { ptr @s.5, i64 8, i64 6, i64 17 },
+  { ptr, i64, i64, i64 } { ptr @s.5, i64 8, i64 4, i64 15 }
+]
+@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr } { ptr @positions, i64 3, ptr @params, i64 2, i64 2, ptr null, i64 0, ptr @e.0 }
+
+define internal i32 @e.0(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  %t = alloca [3 x [2 x i64]], align 8
+  store [3 x [2 x i64]] zeroinitializer, ptr %t, align 8
+  %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  %v.2 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 0)
+  call void @rcl_v_copy(ptr %v.2, ptr %p.1)
+  %p.3 = getelementptr inbounds [2 x i64], ptr %t, i64 1
+  call void @rcl_v_int(i64 -1, ptr %p.3)
+  %p.4 = getelementptr inbounds [2 x i64], ptr %t, i64 2
+  call void @rcl_v_int(i64 0, ptr %p.4)
+  %p.5 = getelementptr inbounds [2 x i64], ptr %t, i64 1
+  %v.6 = call i32 @rcl_match(ptr %ctx, i32 2, ptr %frame, ptr %p.1, ptr @s.0, i64 1, ptr %p.5, ptr @match.1, i64 2, ptr @e.2, ptr %out)
+  %ok.7 = icmp eq i32 %v.6, 0
+  br i1 %ok.7, label %next.9, label %fail.8
+fail.8:
+  store i32 %v.6, ptr %status, align 4
+  br label %exit
+next.9:
+  br label %exit
+exit:
+  %d.0 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  call void @rcl_v_drop(ptr %d.0)
+  %d.1 = getelementptr inbounds [2 x i64], ptr %t, i64 1
+  call void @rcl_v_drop(ptr %d.1)
+  %d.2 = getelementptr inbounds [2 x i64], ptr %t, i64 2
+  call void @rcl_v_drop(ptr %d.2)
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.1(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  call void @rcl_v_int(i64 0, ptr %out)
+  br label %exit
+exit:
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.2(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  %t = alloca [2 x [2 x i64]], align 8
+  store [2 x [2 x i64]] zeroinitializer, ptr %t, align 8
+  %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  %v.2 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 1)
+  call void @rcl_v_copy(ptr %v.2, ptr %p.1)
+  %p.3 = getelementptr inbounds [2 x i64], ptr %t, i64 1
+  call void @rcl_v_str(ptr @s.4, i64 4, ptr %p.3)
+  %p.4 = getelementptr inbounds [2 x i64], ptr %t, i64 1
+  %v.5 = call i32 @rcl_match(ptr %ctx, i32 1, ptr %frame, ptr %p.1, ptr @s.2, i64 4, ptr %p.4, ptr @match.3, i64 1, ptr @e.4, ptr %out)
+  %ok.6 = icmp eq i32 %v.5, 0
+  br i1 %ok.6, label %next.8, label %fail.7
+fail.7:
+  store i32 %v.5, ptr %status, align 4
+  br label %exit
+next.8:
+  br label %exit
+exit:
+  %d.0 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  call void @rcl_v_drop(ptr %d.0)
+  %d.1 = getelementptr inbounds [2 x i64], ptr %t, i64 1
+  call void @rcl_v_drop(ptr %d.1)
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.3(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  call void @rcl_v_int(i64 1, ptr %out)
+  br label %exit
+exit:
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.4(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  %t = alloca [1 x [2 x i64]], align 8
+  store [1 x [2 x i64]] zeroinitializer, ptr %t, align 8
+  %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  %v.2 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 1)
+  call void @rcl_v_copy(ptr %v.2, ptr %p.1)
+  %v.3 = call i32 @rcl_fn_parse(ptr %ctx, i32 0, ptr @type.0, ptr %p.1, i64 1, ptr %out)
+  %ok.4 = icmp eq i32 %v.3, 0
+  br i1 %ok.4, label %next.6, label %fail.5
+fail.5:
+  store i32 %v.3, ptr %status, align 4
+  br label %exit
+next.6:
+  br label %exit
+exit:
+  %d.0 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  call void @rcl_v_drop(ptr %d.0)
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define i32 @main(i32 %argc, ptr %argv) {
+entry:
+  call void @rcl_abi_1()
+  %v.1 = call i32 @rcl_run(i32 %argc, ptr %argv, ptr @program)
+  ret i32 %v.1
+}
