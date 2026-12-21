@@ -1,5 +1,5 @@
-//! Collection calls with one type variable. A list or map supplies its
-//! element type, never the outer container's nullability or presence.
+//! Collection and ordering calls with one type parameter. Lists and maps
+//! supply the element type. A scalar min or max uses a common operand type.
 
 use rcl_contract::{Function, Signature};
 use rcl_diag::{Code, Span};
@@ -175,6 +175,7 @@ impl Checker<'_> {
         piped: bool,
     ) -> Option<Type> {
         let mut inferred = None;
+        let mut only_literals = true;
         let mut empty = None;
         for (i, (arg, &slot)) in args.iter().zip(slots).enumerate() {
             let form = param(sig, slot);
@@ -188,8 +189,17 @@ impl Checker<'_> {
                 empty.get_or_insert(arg.span);
                 continue;
             }
+            let decimal =
+                matches!(arg.value, ArgumentValue::Source(source) if self.decimal(source));
             let candidate = match &arg.value {
                 ArgumentValue::Checked(value) => extract(form, expr::required(&value.ty)),
+                ArgumentValue::Source(_) if form == "T" && decimal => {
+                    Some(if inferred == Some(Type::Float) {
+                        &Type::Float
+                    } else {
+                        &Type::Int
+                    })
+                }
                 _ => None,
             };
             let Some(candidate) = candidate else {
@@ -206,12 +216,19 @@ impl Checker<'_> {
                 }
                 return None;
             };
+            // Only a decimal literal that is itself an argument can
+            // become a float. Neither an int variable nor a nested list
+            // of ints receives this conversion.
+            if only_literals && *candidate == Type::Float && inferred == Some(Type::Int) {
+                inferred = Some(Type::Float);
+            }
+            only_literals &= decimal;
             inferred = Some(if let Some(prev) = &inferred {
                 let Some(common) = expr::common_type(prev, candidate) else {
                     self.error(
                         Code::TypeMismatch,
                         arg.span,
-                        "the collections have incompatible element types",
+                        "the arguments have incompatible types",
                     );
                     return None;
                 };
@@ -344,6 +361,8 @@ fn accepts(form: &str, arg: &Argument<'_>, explicit: Option<&Type>) -> bool {
                 }
             } else {
                 form == "int"
+                    || (form == "T"
+                        && explicit.is_none_or(|t| matches!(t, Type::Int | Type::Float)))
             }
         }
         ArgumentValue::Invalid => false,

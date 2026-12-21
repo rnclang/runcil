@@ -113,7 +113,7 @@ impl Checker<'_> {
             return self.render(call, place);
         } else if fixed.is_none()
             && !rcl_plan::collection_function(&name)
-            && !matches!(name.as_str(), "parse" | "len" | "default")
+            && !matches!(name.as_str(), "parse" | "len" | "sha256" | "default")
         {
             // Even while a call is unsupported, its inputs may read a
             // parameter and close a default cycle (for example JSON of
@@ -170,7 +170,7 @@ impl Checker<'_> {
         if name == "parse" {
             self.parse_call(call, function, args, place, piped)
         } else {
-            self.len_call(call, function, args, place, piped)
+            self.unary_overload(call, function, args, place, piped)
         }
     }
 
@@ -208,7 +208,7 @@ impl Checker<'_> {
 
     /// One eager argument. An overload is selected before checking
     /// nullability. An untyped empty list waits for its element type.
-    fn len_call(
+    fn unary_overload(
         &mut self,
         call: &ast::Call,
         function: &Function,
@@ -217,6 +217,11 @@ impl Checker<'_> {
         piped: bool,
     ) -> Option<Expr> {
         let name = &function.name;
+        let ty = if name == "len" {
+            Type::Int
+        } else {
+            Type::String
+        };
         let at = call.path[0].span;
 
         let actual = match args.first().map(|arg| &arg.value) {
@@ -232,7 +237,7 @@ impl Checker<'_> {
                         Code::TypeMismatch
                     },
                     at,
-                    "no signature of len fits these arguments",
+                    format!("no signature of {name} fits these arguments"),
                 );
                 None
             };
@@ -273,8 +278,14 @@ impl Checker<'_> {
                 );
                 return None;
             };
-            if sig.returns != "int" {
-                self.error(Code::NotSupported, at, "unsupported contract for len");
+            if sig.returns != ty.to_string()
+                || (name == "sha256" && !matches!(want, Type::String | Type::Bytes))
+            {
+                self.error(
+                    Code::NotSupported,
+                    at,
+                    format!("unsupported contract for {name}"),
+                );
                 return None;
             }
             want
@@ -282,7 +293,7 @@ impl Checker<'_> {
         let value = self.call_input(args.pop()?, place, &want, piped.then_some(at))?;
         Some(Expr {
             at: self.pos(at),
-            ty: Type::Int,
+            ty,
             kind: ExprKind::Call {
                 function: name.clone(),
                 args: vec![value],

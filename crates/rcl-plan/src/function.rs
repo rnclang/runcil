@@ -44,6 +44,10 @@ pub fn valid_call(name: &str, args: &[Expr], indices: &[u32], result: &Type) -> 
     if collection_function(name) {
         return valid_collection(name, &inputs, result);
     }
+    if name == "sha256" {
+        return *result == Type::String
+            && matches!(inputs.as_slice(), [Some(Type::String | Type::Bytes)]);
+    }
     if name == "len" {
         return *result == Type::Int
             && matches!(
@@ -58,8 +62,8 @@ pub fn valid_call(name: &str, args: &[Expr], indices: &[u32], result: &Type) -> 
     })
 }
 
-/// Collection functions whose single inferred parameter is the element
-/// or map entry type. The arguments of a variadic call occupy consecutive
+/// Collection and ordering functions with one inferred type parameter.
+/// It describes an element, a map entry or the operands of min or max. The arguments of a variadic call occupy consecutive
 /// positions in the parameter array.
 pub fn collection_function(name: &str) -> bool {
     matches!(
@@ -80,6 +84,8 @@ pub fn collection_function(name: &str) -> bool {
             | "omit"
             | "emptyMap"
             | "sort"
+            | "min"
+            | "max"
     )
 }
 
@@ -96,6 +102,8 @@ fn valid_collection(name: &str, inputs: &[Option<&Type>], result: &Type) -> bool
         ("unique" | "reverse", [Some(List(_))]) | ("take" | "drop", [Some(List(_)), Some(Int)]) => {
             inputs[0] == Some(result)
         }
+        ("min" | "max", [Some(List(item))]) => item.ordered() && item.as_ref() == result,
+        ("min" | "max", [_, ..]) => result.ordered() && inputs.iter().all(|t| *t == Some(result)),
         ("sort", [Some(List(item))]) => item.ordered() && inputs[0] == Some(result),
         ("chunk", [Some(List(_)), Some(Int)]) => {
             matches!(result, List(t) if inputs[0] == Some(t.as_ref()))

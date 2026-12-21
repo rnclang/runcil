@@ -1486,6 +1486,49 @@ for result in map port outside empty nil wrong-field wrong-index; do
     compare "lookup-$result-merged" "lookup-$result-objects"
 done
 
+# Choose list and scalar ordering overloads and bind text and byte arguments.
+cat >extrema.rcl <<'EOF'
+param ratio: float = 2.5
+param items: list[int] = [3, 5, 1]
+param text: string = "abc"
+param data: string = "616263"
+output:
+    bottom: min(items)
+    top: items |> max
+    low: min(1, ratio, -1, 0)
+    high: max(1, ratio)
+    byName: max(others: 2, first: 3)
+    word: min(text, "z")
+    elapsed: max(1s, 500ms)
+    same: sha256(text: text) == sha256(data: hex.decode(data))
+    digest: text |> sha256
+EOF
+printf '%s\n' '{"items":[]}' > no-values.json
+offline "$runcil" fmt --check extrema.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "extrema-$mode" extrema.rcl
+    capture "extrema-ordinary-$mode" "./extrema-$mode"
+    test "$(cat "extrema-ordinary-$mode.status")" = 0
+    test "$(cat "extrema-ordinary-$mode.out")" = '{"bottom":1,"top":5,"low":-1.0,"high":2.5,"byName":3,"word":"abc","elapsed":"1s","same":true,"digest":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}'
+    capture "extrema-negative-$mode" "./extrema-$mode" --ratio=-3.5 --data ff
+    test "$(cat "extrema-negative-$mode.status")" = 0
+    test "$(cat "extrema-negative-$mode.out")" = '{"bottom":1,"top":5,"low":-3.5,"high":1.0,"byName":3,"word":"abc","elapsed":"1s","same":false,"digest":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}'
+    capture "extrema-empty-$mode" "./extrema-$mode" --text '' --data ''
+    test "$(cat "extrema-empty-$mode.status")" = 0
+    test "$(cat "extrema-empty-$mode.out")" = '{"bottom":1,"top":5,"low":-1.0,"high":2.5,"byName":3,"word":"","elapsed":"1s","same":true,"digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}'
+    capture "extrema-noitems-$mode" "./extrema-$mode" --args-file no-values.json
+    test "$(cat "extrema-noitems-$mode.status")" = 1
+    test ! -s "extrema-noitems-$mode.out"
+    grep -F 'RCL4005 InvalidArgument at extrema.rcl:6:13' "extrema-noitems-$mode.err" >/dev/null
+    capture "extrema-badhex-$mode" "./extrema-$mode" --data x
+    test "$(cat "extrema-badhex-$mode.status")" = 1
+    test ! -s "extrema-badhex-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at extrema.rcl:13:46' "extrema-badhex-$mode.err" >/dev/null
+done
+for result in ordinary negative empty noitems badhex; do
+    compare "extrema-$result-merged" "extrema-$result-objects"
+done
+
 # Infer collection elements, bind variadic inputs and propagate missing results.
 cat >collections.rcl <<'EOF'
 param n: int = 2
