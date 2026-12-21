@@ -1107,6 +1107,9 @@ impl<'a> Parser<'a> {
             let token = self.bump();
             return Ok(Expr::Str(Box::new(self.string(token)?)));
         }
+        if allow_block && self.is_word(self.peek(), "match") {
+            return self.match_value();
+        }
         if allow_block
             && self.is_word(self.peek(), "collect")
             && self.nth(1).kind == Kind::Newline

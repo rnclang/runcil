@@ -1,9 +1,20 @@
 //! Canonical case headers and one-line invocations (format.md, section 9.8).
 
 use super::{INDENT, Printer};
-use rcl_syntax::ast::{Case, CaseHead, Item, MatchStep};
+use rcl_syntax::ast::{Case, CaseHead, Item, MatchStep, MatchValue};
 
 impl Printer<'_> {
+    pub(super) fn match_value(&mut self, value: &MatchValue, indent: usize) -> String {
+        let mut out = format!("match {}", self.expr_at(&value.subject, indent));
+        for arm in &value.arms {
+            let head = self.case_head(&arm.head);
+            let line = self.after(&head, &arm.value, indent + INDENT);
+            out.push_str("\n    ");
+            out.push_str(&line.replace('\n', "\n    "));
+        }
+        out
+    }
+
     pub(super) fn match_step(&mut self, step: &MatchStep, indent: usize) {
         let mut line = format!("match {}", self.expr_at(&step.subject, indent));
         if let Some(alias) = &step.alias {

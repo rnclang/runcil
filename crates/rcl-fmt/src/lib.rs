@@ -110,7 +110,11 @@ fn is_block(expr: &Expr) -> bool {
     matches!(expr, Expr::Str(s) if s.block.is_some())
         || matches!(
             expr,
-            Expr::Collect(_) | Expr::Fields(_) | Expr::Construct { .. } | Expr::Elements { .. }
+            Expr::Collect(_)
+                | Expr::Match(_)
+                | Expr::Fields(_)
+                | Expr::Construct { .. }
+                | Expr::Elements { .. }
         )
 }
 
@@ -824,6 +828,7 @@ impl Printer<'_> {
                 }
                 out
             }
+            Expr::Match(value) => self.match_value(value, indent),
             Expr::Collect(collect) => {
                 let each = &collect.each;
                 let names = each

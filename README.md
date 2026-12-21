@@ -438,8 +438,20 @@ match family:
         message "unknown"
 ```
 
-The parser and formatter support this form. Checking and running
-`match` steps are still in development.
+A `match` value has no colon after its subject. Each arm supplies one
+value, which can itself be a block or a nested `match`.
+
+```rcl
+param system: string
+
+output: match system
+    "debian", "ubuntu": ["apt", "install"]
+    "fedora": ["dnf", "install"]
+    else: ["unsupported"]
+```
+
+The parser and formatter support both forms. Checking and running
+`match` are still in development.
 
 ## Check language conformance
 

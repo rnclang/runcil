@@ -1,0 +1,7 @@
+output: match system
+    "debian", "ubuntu": ["apt", "install"]
+    "fedora": ["dnf", "install"]
+    else: match count
+        -1, 0:
+            code: 404
+        else: []
