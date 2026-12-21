@@ -48,6 +48,7 @@ impl<'a> Checker<'a> {
         checker.record_names.clone_from(&self.record_names);
         checker.record_origins.clone_from(&self.record_origins);
         checker.generics.clone_from(&self.generics);
+        checker.failed_instances.clone_from(&self.failed_instances);
         for name in self.record_origins.keys() {
             if let Some(record) = self.records.get(name) {
                 checker.records.insert(name.clone(), record.clone());
@@ -183,6 +184,8 @@ impl<'a> Checker<'a> {
                     .filter_map(|id| indices.get(id.name.as_str()).copied())
                     .collect(),
             );
+            self.record_origins.extend(checker.record_origins);
+            self.failed_instances.extend(checker.failed_instances);
             self.records.extend(checker.records);
             self.diags.extend(checker.diags);
         }
@@ -220,6 +223,8 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        self.record_origins.extend(checker.record_origins);
+        self.failed_instances.extend(checker.failed_instances);
         self.records.extend(checker.records);
         self.diags.extend(checker.diags);
         (templates, tests, params)

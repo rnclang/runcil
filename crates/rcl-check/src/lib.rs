@@ -86,12 +86,18 @@ pub fn check_with_tests(
     let scenario = checker.scenario(&parsed.file, &parameters);
     let mut diags = std::mem::take(&mut checker.diags);
     if !diags.is_empty() {
-        rcl_diag::sort(&mut diags);
+        finish_diagnostics(&mut diags);
         return Err(diags);
     }
     let mut plan = checker.plan(scenario, parsed, &parameters);
     plan.templates = templates;
     Ok(Checked { plan, tests })
+}
+
+/// Several paths to a failed instance can report the same declaration.
+fn finish_diagnostics(diags: &mut Vec<Diagnostic>) {
+    rcl_diag::sort(diags);
+    diags.dedup();
 }
 
 /// A name that the scenario declares.
@@ -132,6 +138,8 @@ struct Binding {
 }
 
 struct Checker<'a> {
+    /// Type declarations remain here while a template reads its external body.
+    module_source: &'a Source,
     source: &'a Source,
     file: Arc<str>,
     contracts: &'a [Contract],
@@ -148,6 +156,8 @@ struct Checker<'a> {
     record_origins: HashMap<String, Vec<&'a ast::RecordField>>,
     /// Generic declarations available for instantiation in this file.
     generics: HashMap<String, &'a ast::Record>,
+    /// One diagnostic per failed instance lets each dependent fail in turn.
+    failed_instances: HashMap<String, Diagnostic>,
     /// A formal has no concrete type while checking the declaration itself.
     type_arguments: HashMap<&'a str, Option<Type>>,
     /// Expanding one declaration can require instances of others.
@@ -179,6 +189,7 @@ const PREDECLARED: [&str; 4] = ["args", "params", "resources", "result"];
 impl<'a> Checker<'a> {
     fn new(parsed: &'a Parsed, contracts: &'a [Contract], profile: &'a Profile) -> Checker<'a> {
         Checker {
+            module_source: &parsed.source,
             source: &parsed.source,
             file: parsed.source.name().into(),
             contracts,
@@ -190,6 +201,7 @@ impl<'a> Checker<'a> {
             record_names: HashMap::new(),
             record_origins: HashMap::new(),
             generics: HashMap::new(),
+            failed_instances: HashMap::new(),
             type_arguments: HashMap::new(),
             expanding: Vec::new(),
             names: HashMap::new(),

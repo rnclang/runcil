@@ -32,7 +32,12 @@ fn string_names(checker: &mut Checker, s: &ast::Str, out: &mut Vec<String>) {
 /// expression check reports any errors at the construction site.
 fn shape(checker: &mut Checker, ty: &ast::TypeRef) -> Option<Type> {
     let before = checker.diags.len();
+    // A cached failure carries one cause to its parents. Discard the
+    // probe's cache with its diagnostics so the actual check still sees
+    // every independent error in the original declaration.
+    let saved = std::mem::take(&mut checker.failed_instances);
     let result = checker.type_name(ty);
+    checker.failed_instances = saved;
     checker.diags.truncate(before);
     result
 }

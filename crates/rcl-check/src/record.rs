@@ -211,6 +211,12 @@ impl<'a> Checker<'a> {
         if self.records.contains_key(&name) {
             return Some(Type::Record(name));
         }
+        if let Some(reason) = self.failed_instances.get(&name) {
+            // Propagate the original error to enclosing layouts, just as
+            // on the first expansion. A failed embed needs no extra error.
+            self.diags.push(reason.clone());
+            return None;
+        }
         if self.expanding.contains(&base) {
             self.error(
                 Code::DependencyCycle,
@@ -235,12 +241,21 @@ impl<'a> Checker<'a> {
             .collect();
         let previous = std::mem::replace(&mut self.type_arguments, bindings);
         self.expanding.push(base);
+        let before = self.diags.len();
+        // Argument spans belong to the caller. The body of a generic,
+        // including the literal text of its defaults, belongs to its module.
+        let caller = std::mem::replace(&mut self.source, self.module_source);
+        let file = std::mem::replace(&mut self.file, self.module_source.name().into());
         self.resolve_fields(source, Some(name.clone()));
+        self.file = file;
+        self.source = caller;
         self.expanding.pop();
         self.type_arguments = previous;
-        self.records
-            .contains_key(&name)
-            .then_some(Type::Record(name))
+        if let Some(d) = self.diags.get(before) {
+            self.failed_instances.insert(name, d.clone());
+            return None;
+        }
+        Some(Type::Record(name))
     }
 
     fn resolve_fields(&mut self, source: &'a ast::Record, layout: Option<String>) {
@@ -263,7 +278,9 @@ impl<'a> Checker<'a> {
                             // A default can depend on the instance's expected
                             // type (e.g. an empty list). Names always have to
                             // resolve in the declaration's own scope.
+                            let saved = std::mem::take(&mut self.failed_instances);
                             self.optional(expr, Place::FieldDefault, None);
+                            self.failed_instances = saved;
                             let errors = self.diags.split_off(mark);
                             self.diags.extend(errors.into_iter().filter(|d| {
                                 matches!(

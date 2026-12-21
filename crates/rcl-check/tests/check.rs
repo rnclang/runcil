@@ -288,6 +288,57 @@ output: host
 }
 
 #[test]
+fn generic_records_report_a_shared_failed_instance_once() {
+    let mut source = String::from("type Bad[T]:\n    value: T = 1\n");
+    let mut previous = "Bad".to_string();
+    for i in 0..24 {
+        source.push_str(&format!(
+            "type L{i}[T]:\n    left: {previous}[T]\n    right: {previous}[T]\n"
+        ));
+        previous = format!("L{i}");
+    }
+    source.push_str(&format!(
+        "type Parent[T]:\n    embed {previous}[T]\nparam bad: Parent[bool]\nparam also: Bad[bool]\n"
+    ));
+    let d = check_all(&source).unwrap_err();
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].code.to_string(), "RCL2301");
+    assert_eq!((d[0].position.line, d[0].position.column), (2, 16));
+}
+
+#[test]
+fn generic_records_keep_origins_for_a_template_layout_used_by_partial() {
+    let source = r#"type Box[T]:
+    value: T
+template first:
+    values:
+        b: Box[int]
+            value: 1
+    text: "$(b.value)"
+values:
+    patch: partial[Box[int]]
+        value: 2
+output: patch.value ?? 0
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("partial after template", &plan);
+    assert!(plan.record("partial[Box(int)]").unwrap().fields[0].optional);
+}
+
+#[test]
+fn generic_records_report_all_errors_after_a_dependency_probe() {
+    let source =
+        "type Bad[T]:\n    a: T = 1\n    b: T = 2\nvalues:\n    x: Bad[bool]\n        a: true\n";
+    let errors = check_all(source).unwrap_err();
+    let lines: Vec<_> = errors
+        .iter()
+        .filter(|d| d.code == rcl_diag::Code::TypeMismatch)
+        .map(|d| d.position.line)
+        .collect();
+    assert_eq!(lines, [2, 3]);
+}
+
+#[test]
 fn generic_records_bound_repeated_expansion() {
     let mut source = String::from("type Pair[A, B]:\n    a: A\n    b: B\n");
     for i in 0..18 {
