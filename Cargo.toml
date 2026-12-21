@@ -25,8 +25,8 @@ rcl-syntax = { path = "crates/rcl-syntax" }
 rcl-toolchain = { path = "crates/rcl-toolchain" }
 # Fetches the pinned files of the specification. A build tool from the runtime
 # repository; the runtime itself is no dependency of this workspace.
-rcl-spec = { git = "https://github.com/rnclang/runtime", rev = "a9d897492f3b64edd4e73e1a93b64b40635e2d16" }
-rcl-value = { git = "https://github.com/rnclang/runtime", rev = "a9d897492f3b64edd4e73e1a93b64b40635e2d16" }
+rcl-spec = { git = "https://github.com/rnclang/runtime", rev = "a9c5043399ba3ac9aae3b043f32d1b10fd9baf73" }
+rcl-value = { git = "https://github.com/rnclang/runtime", rev = "a9c5043399ba3ac9aae3b043f32d1b10fd9baf73" }
 
 [workspace.lints.rust]
 missing_docs = "warn"
