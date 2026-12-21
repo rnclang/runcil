@@ -10,7 +10,6 @@ check/accepted.yaml	navigation in any
 check/accepted.yaml	optional output field
 check/accepted.yaml	output that can be missing
 check/accepted.yaml	present and not null
-check/accepted.yaml	short circuit in a constant
 check/errors.yaml	a block in the place of a list
 check/errors.yaml	a block list in the place of a string
 check/errors.yaml	a branch of a conditional is no literal
@@ -75,7 +74,6 @@ check/errors.yaml	collect with an item that can be missing
 check/errors.yaml	constant argument above the maximum
 check/errors.yaml	constant argument below the minimum
 check/errors.yaml	constant argument that is no version
-check/errors.yaml	constant division by zero
 check/errors.yaml	constant error in a branch
 check/errors.yaml	constant pattern that is not valid
 check/errors.yaml	convert from a list to a string

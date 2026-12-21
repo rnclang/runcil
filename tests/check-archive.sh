@@ -536,6 +536,52 @@ for result in nullable-absent nullable-value nullable-explicit; do
     compare "$result-merged" "$result-objects"
 done
 
+# Integer operators preserve their source positions, including on failure.
+cat >arithmetic.rcl <<'EOF'
+param a: int
+param b: int
+param left: string = "alpha"
+param right: string = "beta"
+
+output:
+    difference: a - b
+    quotient: a / b
+    remainder: a % b
+    negative: -a
+    ordered: [a < b, a <= b, a > b, a >= b]
+    before: left < right
+    minimum: -9223372036854775808
+EOF
+offline "$runcil" fmt --check arithmetic.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "arithmetic-$mode" arithmetic.rcl
+    capture "arithmetic-signed-$mode" "./arithmetic-$mode" --a=-7 --b 3
+    test "$(cat "arithmetic-signed-$mode.status")" = 0
+    test "$(cat "arithmetic-signed-$mode.out")" = '{"difference":-10,"quotient":-2,"remainder":-1,"negative":7,"ordered":[true,true,false,false],"before":true,"minimum":-9223372036854775808}'
+    capture "arithmetic-equal-$mode" "./arithmetic-$mode" --a 3 --b 3 --left beta --right alpha
+    test "$(cat "arithmetic-equal-$mode.status")" = 0
+    test "$(cat "arithmetic-equal-$mode.out")" = '{"difference":0,"quotient":1,"remainder":0,"negative":-3,"ordered":[false,true,false,true],"before":false,"minimum":-9223372036854775808}'
+    capture "arithmetic-zero-$mode" "./arithmetic-$mode" --a 7 --b 0
+    test "$(cat "arithmetic-zero-$mode.status")" = 1
+    test ! -s "arithmetic-zero-$mode.out"
+    grep -F 'RCL4002 DivisionByZero at arithmetic.rcl:8:17' "arithmetic-zero-$mode.err" >/dev/null
+    capture "arithmetic-subtract-$mode" "./arithmetic-$mode" --a 9223372036854775807 --b=-1
+    test "$(cat "arithmetic-subtract-$mode.status")" = 1
+    test ! -s "arithmetic-subtract-$mode.out"
+    grep -F 'RCL4001 IntegerOverflow at arithmetic.rcl:7:19' "arithmetic-subtract-$mode.err" >/dev/null
+    capture "arithmetic-divide-$mode" "./arithmetic-$mode" --a=-9223372036854775808 --b=-1
+    test "$(cat "arithmetic-divide-$mode.status")" = 1
+    test ! -s "arithmetic-divide-$mode.out"
+    grep -F 'RCL4001 IntegerOverflow at arithmetic.rcl:8:17' "arithmetic-divide-$mode.err" >/dev/null
+    capture "arithmetic-negate-$mode" "./arithmetic-$mode" --a=-9223372036854775808 --b=-2
+    test "$(cat "arithmetic-negate-$mode.status")" = 1
+    test ! -s "arithmetic-negate-$mode.out"
+    grep -F 'RCL4001 IntegerOverflow at arithmetic.rcl:10:15' "arithmetic-negate-$mode.err" >/dev/null
+done
+for result in signed equal zero subtract divide negate; do
+    compare "arithmetic-$result-merged" "arithmetic-$result-objects"
+done
+
 # Template values use collect in the same child-frame ABI as scenario values.
 cat >collect-template.rcl <<'EOF'
 template servers:

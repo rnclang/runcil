@@ -845,6 +845,12 @@ impl<'a> Gen<'a> {
                 };
                 self.call(body, "rcl_rec_get", &[&p, &index, dest])?;
             }
+            ExprKind::Neg { operand } => {
+                let t = self.temp(body);
+                self.eval(body, operand, &t)?;
+                let pos = self.pos(&expr.at).to_string();
+                self.call_checked(body, "rcl_int_neg", &["%ctx", &pos, &t, dest])?;
+            }
             ExprKind::Not { operand } => {
                 let t = self.temp(body);
                 self.eval(body, operand, &t)?;
@@ -912,28 +918,32 @@ impl<'a> Gen<'a> {
                     body.line(&format!("br label {done}"));
                     body.block(&done);
                 }
-                BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Add | BinaryOp::Mul | BinaryOp::Concat => {
+                _ => {
                     let first = body.reserve(2);
                     let a = body.slot(first);
                     let b = body.slot(first + 1);
                     self.eval(body, left, &a)?;
                     self.eval(body, right, &b)?;
-                    match op {
-                        BinaryOp::Eq => self.call(body, "rcl_eq", &[&a, &b, dest]).map(drop)?,
-                        BinaryOp::Ne => self.call(body, "rcl_ne", &[&a, &b, dest]).map(drop)?,
-                        BinaryOp::Concat => {
-                            self.call(body, "rcl_str_concat", &[&a, &b, dest])
-                                .map(drop)?;
-                        }
-                        _ => {
-                            let pos = self.pos(&expr.at).to_string();
-                            let function = if *op == BinaryOp::Mul {
-                                "rcl_int_mul"
-                            } else {
-                                "rcl_int_add"
-                            };
-                            self.call_checked(body, function, &["%ctx", &pos, &a, &b, dest])?;
-                        }
+                    let (function, checked) = match op {
+                        BinaryOp::Eq => ("rcl_eq", false),
+                        BinaryOp::Ne => ("rcl_ne", false),
+                        BinaryOp::Lt => ("rcl_lt", false),
+                        BinaryOp::Le => ("rcl_le", false),
+                        BinaryOp::Gt => ("rcl_gt", false),
+                        BinaryOp::Ge => ("rcl_ge", false),
+                        BinaryOp::Concat => ("rcl_str_concat", false),
+                        BinaryOp::Add => ("rcl_int_add", true),
+                        BinaryOp::Sub => ("rcl_int_sub", true),
+                        BinaryOp::Mul => ("rcl_int_mul", true),
+                        BinaryOp::Div => ("rcl_int_div", true),
+                        BinaryOp::Rem => ("rcl_int_rem", true),
+                        BinaryOp::And | BinaryOp::Or => unreachable!("short-circuiting operators"),
+                    };
+                    if checked {
+                        let pos = self.pos(&expr.at).to_string();
+                        self.call_checked(body, function, &["%ctx", &pos, &a, &b, dest])?;
+                    } else {
+                        self.call(body, function, &[&a, &b, dest])?;
                     }
                 }
             },

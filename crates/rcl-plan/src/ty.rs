@@ -74,6 +74,11 @@ impl Type {
         }
     }
 
+    /// Whether values of the type admit order comparisons.
+    pub fn ordered(&self) -> bool {
+        matches!(self, Type::Int | Type::String | Type::Duration)
+    }
+
     /// The name of the record type, if this is one.
     pub fn record(&self) -> Option<&str> {
         match self {
