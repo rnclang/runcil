@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rcl_diag::{Code, Span};
-use rcl_plan::{Constant, Expr, ExprKind, MapEntry, Pos, Type};
+use rcl_plan::{BinaryOp, Constant, Expr, ExprKind, Field, MapEntry, Pos, Presence, Type};
 use rcl_syntax::ast;
 
 use super::{required, widen};
@@ -68,7 +68,7 @@ impl Checker<'_> {
         let at = self.pos(at);
         let mut fields = Vec::new();
         for (field, &i) in block.fields.iter().zip(&slots) {
-            fields.push(self.value(&field.value, place, Some(&declared[i].ty))?);
+            fields.push(self.construct_field(&field.value, &declared[i], place, &at)?);
         }
         for (i, value) in defaults {
             fields.push(default_expr(value, &declared[i].ty, &at));
@@ -90,6 +90,43 @@ impl Checker<'_> {
                 field_indices,
             },
         })
+    }
+
+    fn construct_field(
+        &mut self,
+        source: &ast::Expr,
+        member: &Field,
+        place: Place,
+        at: &Pos,
+    ) -> Option<Expr> {
+        let ty = &member.ty;
+        let value = self.optional(source, place, Some(ty))?;
+        let span = super::ungroup(source).span();
+        // Report the wrong type before a missing or null value.
+        if value.ty != Type::Null && !required(&value.ty).widens_to(ty) {
+            return self.fits(span, value, Some(ty));
+        }
+        let value = if !member.optional && member.default.is_none() {
+            self.require_present(value, span, place)?
+        } else {
+            value
+        };
+        let value = self.fits(span, value, Some(ty))?;
+        if let Some(default) = &member.default
+            && self.presence(&value, place) == Presence::Optional
+        {
+            // A supplied null owns its slot. Only absence selects the default.
+            return Some(Expr {
+                at: value.at.clone(),
+                ty: ty.clone(),
+                kind: ExprKind::Binary {
+                    op: BinaryOp::Default,
+                    left: Box::new(value),
+                    right: Box::new(default_expr(default, ty, at)),
+                },
+            });
+        }
+        Some(value)
     }
 }
 

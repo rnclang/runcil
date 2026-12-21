@@ -1157,11 +1157,11 @@ impl Checker<'_> {
                 );
                 continue;
             }
-            if let Some(value) = self.expr(&field.value, place, None) {
+            if let Some(value) = self.optional(&field.value, place, None) {
                 fields.push(Field {
                     name,
                     ty: value.ty.clone(),
-                    optional: false,
+                    optional: self.presence(&value, place) == rcl_plan::Presence::Optional,
                     default: None,
                 });
                 values.push(value);

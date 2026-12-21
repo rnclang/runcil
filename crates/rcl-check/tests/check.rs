@@ -2477,6 +2477,43 @@ output: [known, region is missing, bound is null, copied has value]
 }
 
 #[test]
+fn record_fields_propagate_presence_and_apply_declared_defaults_only_to_absence() {
+    let source = r#"type Connection:
+    label?: string?
+    protocol: string? = "https"
+
+param note: string? = null
+values:
+    c: Connection
+        label: args.note
+        protocol: args.note
+output:
+    label: c.label
+    inherited: c.protocol
+    direct: args.note
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("optional values in records", &p);
+    let output = p.scenario.output.as_ref().unwrap();
+    let record = p.record(output.ty.record().unwrap()).unwrap();
+    let flags: Vec<_> = record.fields.iter().map(|f| f.optional).collect();
+    assert_eq!(flags, [true, false, true]);
+    for (field, code) in [
+        ("label: string?", "RCL2303"),
+        ("label: int", "RCL2301"),
+        ("label?: string", "RCL2304"),
+        ("label: string = \"x\"", "RCL2304"),
+    ] {
+        let source = format!(
+            "type T:\n    {field}\nparam note: string? = null\noutput: T =\n    label: args.note\n"
+        );
+        let d = &check_all(&source).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{source} {d:?}");
+        assert_eq!((d.position.line, d.position.column), (5, 12));
+    }
+}
+
+#[test]
 fn values_that_can_be_missing_still_need_a_test_before_required_uses() {
     let source = "param m: map[int]\nvalues: v: m[\"absent\"]\n";
     for (line, word) in [

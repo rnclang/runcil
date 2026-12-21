@@ -5,7 +5,6 @@ check/accepted.yaml	construction with a default
 check/accepted.yaml	empty list with an expected type
 check/accepted.yaml	integer literals become floats
 check/accepted.yaml	navigation in any
-check/accepted.yaml	optional output field
 check/errors.yaml	a constant argument in a pipeline
 check/errors.yaml	a constant pointer that is none
 check/errors.yaml	a pattern in a constant call
