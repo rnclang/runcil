@@ -109,6 +109,7 @@ fn block_property(prop: &Property) -> bool {
             value: ArgValue::Expr(value),
             ..
         } => is_block(value),
+        Property::Hook { .. } => true,
         Property::Output(output) => is_block(&output.value),
         _ => false,
     }
@@ -769,6 +770,14 @@ impl Printer<'_> {
                 break;
             };
             block = inner;
+        }
+        // A shared dotted prefix can expand to several fields. Once they
+        // move to separate lines, a trailing comment belongs to the last
+        // field. Account for it before deciding to shorten the prefix.
+        if matches!(last, Some(Expr::Fields(_)))
+            && self.has_comment(head.start, fields.span.end, false, self.column(head.start))
+        {
+            return None;
         }
         last.map(|value| (path, value))
     }

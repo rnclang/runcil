@@ -680,6 +680,19 @@ fn defaults_keep_their_scope_comments_and_block_values() {
 }
 
 #[test]
+fn shared_dotted_prefixes_keep_the_last_fields_comment_on_reformatting() {
+    for source in [
+        "put:\n    a.b.c: key: x.y\n    a.b.c: z # last\n",
+        "put:\n    a.b.c: key: x.y\n    a.b.d: z # last\n",
+        "put:\n    a.b.c: 1\n    a.b.d: 2 # last\n",
+    ] {
+        let once = format_ok(source);
+        assert!(once.ends_with("    # last\n"), "{once}");
+        assert_eq!(format_ok(&once), once, "{source}");
+    }
+}
+
+#[test]
 fn dotted_keys_keep_comments_quoted_names_and_grouped_prefixes() {
     for (source, want) in [
         (
