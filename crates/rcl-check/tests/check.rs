@@ -4197,6 +4197,67 @@ output:
 }
 
 #[test]
+fn map_dot_reads_use_a_literal_key_at_the_source_position() {
+    for (access, key_column) in [("m.region", 11), (r#"m["region"]"#, 11)] {
+        let source =
+            format!("param m: map[int?]\nparam region: string\noutput: {access} has value\n");
+        let p = check_all(&source).unwrap();
+        round_trip(access, &p);
+        let ExprKind::Test { operand, .. } = &p.scenario.output.as_ref().unwrap().kind else {
+            panic!()
+        };
+        assert_eq!(operand.ty, Type::nullable(Type::Int));
+        assert_eq!((operand.at.line, operand.at.column), (3, 10));
+        let ExprKind::Binary {
+            op: rcl_plan::BinaryOp::MapIndex,
+            right,
+            ..
+        } = &operand.kind
+        else {
+            panic!()
+        };
+        assert!(matches!(&right.kind, ExprKind::String { value } if value == "region"));
+        assert_eq!((right.at.line, right.at.column), (3, key_column));
+    }
+}
+
+#[test]
+fn map_dot_reads_share_constant_guards_and_require_a_present_map() {
+    let source = r#"param m: map[string?]
+param n: map[map[any]]
+output:
+    a: len(m["k"]) if m.k has value else 0
+    b: len(m.k) if m["k"] has value else 0
+    c: n.app.x + 1 if n["app"] is present and n.app["x"] is int else 0
+    d: n["app"]["x"] + 1 if n.app is present and n["app"].x is int else 0
+"#;
+    round_trip("map reads", &check_all(source).unwrap());
+    for (ty, expr, code, col) in [
+        ("map[string]", "m.key", "RCL2303", 9),
+        ("map[string]?", "m.key ?? \"\"", "RCL2304", 9),
+        ("map[map[int]]", "m.app.name ?? 0", "RCL2303", 9),
+        (
+            "map[string]",
+            "len(m.key) if m[key] is present else 0",
+            "RCL2303",
+            13,
+        ),
+        (
+            "map[string]",
+            "len(m[key]) if m.key is present else 0",
+            "RCL2303",
+            13,
+        ),
+        ("int", "m.key", "RCL2002", 11),
+    ] {
+        let text = format!("param m: {ty}\nparam key: string\noutput: {expr}\n");
+        let d = &check_all(&text).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{expr} {d:?}");
+        assert_eq!((d.position.line, d.position.column), (3, col), "{expr}");
+    }
+}
+
+#[test]
 fn invalid_map_reads_and_presence_tests_do_not_reach_the_pack() {
     let good = check_all("param m: map[string]\noutput: m[\"k\"] has value\n").unwrap();
     for change in 0..4 {

@@ -66,6 +66,26 @@ from `--args-file`. Use the file for nested collections.
 The program's `--help` shows each parameter's type, documentation and
 default expression as written, including parentheses and named arguments.
 
+## Read a map entry
+
+For a literal key, `labels.region` and `labels["region"]` read the same
+entry. A presence test on either spelling guards the other. Use brackets
+to compute a key or include punctuation in its name.
+
+```rcl
+param labels: map[string]
+param region: string
+
+output:
+    literal: labels.region ?? "unknown"
+    computed: labels[region] ?? "unknown"
+    dotted: labels["app.name"] ?? "unknown"
+```
+
+With `--labels region=west --labels zone=north --region zone`, the result
+is `{"literal":"west","computed":"north","dotted":"unknown"}`.
+A missing entry needs a guard or a fallback when a value is required.
+
 ## Share arguments between steps
 
 Use `defaults for` before the first step to set the same argument for
