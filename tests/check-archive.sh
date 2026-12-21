@@ -804,6 +804,47 @@ for result in omitted null empty text invalid; do
     compare "fallback-$result-merged" "fallback-$result-objects"
 done
 
+# An optional record field preserves missing values and explicit null separately.
+cat >sparse.rcl <<'EOF'
+type Endpoint:
+    label?: string?
+    protocol: string? = "https"
+    alias: string = "default"
+
+param note: string? = "cli"
+param host: string = "web"
+
+values:
+    service: Endpoint
+        label: args.note
+        protocol: args.note
+        alias: args.host
+    public: tag: args.note, address: host
+output:
+    service: service
+    public: public
+    tag: public.tag
+    absent: service.label is missing
+    nil: service.protocol is null
+EOF
+printf '%s\n' '{"note":null, "host":"db"}' > sparse-null.json
+offline "$runcil" fmt --check sparse.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "sparse-$mode" sparse.rcl
+    capture "sparse-absent-$mode" "./sparse-$mode"
+    test "$(cat "sparse-absent-$mode.status")" = 0
+    test "$(cat "sparse-absent-$mode.out")" = '{"service":{"protocol":"https","alias":"default"},"public":{"address":"web"},"absent":true,"nil":false}'
+    capture "sparse-given-$mode" "./sparse-$mode" --note configured --host node
+    test "$(cat "sparse-given-$mode.status")" = 0
+    test "$(cat "sparse-given-$mode.out")" = '{"service":{"label":"configured","protocol":"configured","alias":"node"},"public":{"tag":"configured","address":"node"},"tag":"configured","absent":false,"nil":false}'
+    capture "sparse-null-$mode" "./sparse-$mode" --args-file sparse-null.json
+    test "$(cat "sparse-null-$mode.status")" = 0
+    test "$(cat "sparse-null-$mode.out")" = '{"service":{"label":null,"protocol":null,"alias":"db"},"public":{"tag":null,"address":"db"},"tag":null,"absent":false,"nil":true}'
+done
+for result in absent given null; do
+    compare "sparse-$result-merged" "sparse-$result-objects"
+done
+
 # Presence is independent of nullability, even through a local binding.
 cat >presence.rcl <<'EOF'
 param title: string? = "default"
