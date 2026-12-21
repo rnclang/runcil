@@ -947,6 +947,40 @@ for result in present absent negative too-high; do
     compare "access-$result-merged" "access-$result-objects"
 done
 
+# Resolve defaults after dependencies and keep caller inputs separate.
+cat >computed.rcl <<'EOF'
+param port: int = params.base + 1
+param next: int = port + 1
+param supplied: int = args.base ?? 0
+param again: string = args.again ?? "auto"
+param base: int = parse[int](raw)
+param raw: string = "80"
+
+output:
+    values: params
+    inputs: args
+EOF
+offline "$runcil" fmt --check computed.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "computed-$mode" computed.rcl
+    capture "computed-defaults-$mode" "./computed-$mode"
+    test "$(cat "computed-defaults-$mode.status")" = 0
+    test "$(cat "computed-defaults-$mode.out")" = '{"values":{"port":81,"next":82,"supplied":0,"again":"auto","base":80,"raw":"80"},"inputs":{}}'
+    capture "computed-skip-$mode" "./computed-$mode" --base 443 --raw bad
+    test "$(cat "computed-skip-$mode.status")" = 0
+    test "$(cat "computed-skip-$mode.out")" = '{"values":{"port":444,"next":445,"supplied":443,"again":"auto","base":443,"raw":"bad"},"inputs":{"base":443,"raw":"bad"}}'
+    capture "computed-override-$mode" "./computed-$mode" --port 20 --base 9 --again done
+    test "$(cat "computed-override-$mode.status")" = 0
+    test "$(cat "computed-override-$mode.out")" = '{"values":{"port":20,"next":21,"supplied":9,"again":"done","base":9,"raw":"80"},"inputs":{"port":20,"again":"done","base":9}}'
+    capture "computed-error-$mode" "./computed-$mode" --raw bad
+    test "$(cat "computed-error-$mode.status")" = 1
+    test ! -s "computed-error-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at computed.rcl:5:19' "computed-error-$mode.err" >/dev/null
+done
+for result in defaults skip override error; do
+    compare "computed-$result-merged" "computed-$result-objects"
+done
+
 # Select one physical file three ways. Keep the first spelling in reports.
 ln -s other.rcl suite/alias.rcl
 ln suite/other.rcl suite/hard.rcl

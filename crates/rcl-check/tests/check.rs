@@ -1126,6 +1126,92 @@ fn match_step_reports_unsupported_before_it_can_be_skipped() {
 }
 
 #[test]
+fn parameter_defaults_follow_dependencies_while_slots_stay_in_source_order() {
+    let source = r#"## The directory of the app.
+param path: string = "$root/$(params.app)"
+param count: int = (params).n + 1
+param input: int = args.n ?? 0
+param app: string = args.app ?? "worker"
+param root: string = "/srv"
+param n: int = 2
+output: params
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("forward parameter defaults", &p);
+    let params: Vec<_> = p
+        .scenario
+        .params
+        .iter()
+        .map(|param| p.var(param.var).name.as_str())
+        .collect();
+    assert_eq!(params, ["input", "app", "root", "path", "n", "count"]);
+    let options: Vec<_> = p
+        .command_line
+        .iter()
+        .map(|option| option.option.as_str())
+        .collect();
+    assert_eq!(options, ["path", "count", "input", "app", "root", "n"]);
+    assert_eq!(
+        p.command_line[0].default_text.as_deref(),
+        Some("\"$root/$(params.app)\"")
+    );
+    assert_eq!(
+        p.command_line[0].doc.as_deref(),
+        Some("The directory of the app.")
+    );
+    let record = p.record("params").unwrap();
+    assert_eq!(
+        record
+            .fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        options
+    );
+}
+
+#[test]
+fn parameter_defaults_detect_cycles_independently_of_the_supplied_inputs() {
+    for (source, code, line, column) in [
+        ("param a: int = a\n", "RCL2008", 1, 7),
+        ("param a: int = (params).a\n", "RCL2008", 1, 7),
+        (
+            "param x: int = params.y\nparam y: int = z\nparam z: int = params.y\n",
+            "RCL2008",
+            2,
+            7,
+        ),
+        ("param x: int = args.x ?? x\n", "RCL2008", 1, 7),
+        ("param x: int = y\nvalues: y: 1\n", "RCL2009", 1, 16),
+        ("param x: int = params.unknown\n", "RCL2002", 1, 23),
+        ("param x: int = args.x\n", "RCL2303", 1, 16),
+        (
+            "param x: int = params.y\nparam y: string\n",
+            "RCL2301",
+            1,
+            16,
+        ),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), code, "{source} {d:?}");
+        assert_eq!(
+            (d.position.line, d.position.column),
+            (line, column),
+            "{source} {d:?}"
+        );
+    }
+}
+
+#[test]
+fn parameter_defaults_can_read_arguments_that_would_make_an_apparent_cycle() {
+    let p = check_all("param a: int = args.b ?? 2\nparam b: int = a\noutput: args\n").unwrap();
+    round_trip("one supplied argument", &p);
+    let p = check_all("param a: bool = args is present\noutput: a\n").unwrap();
+    round_trip("supplied arguments as a record", &p);
+}
+
+#[test]
 fn defaults_match_explicit_arguments_and_replace_the_whole_map() {
     let short = r#"param dir: string
 defaults for exec:
@@ -1478,11 +1564,11 @@ fn errors_of_slice_1() {
             24,
         ),
         (
-            "default that names a parameter",
-            "param a: int\nparam b: int = a\n",
-            "RCL2104",
+            "default that names its own parameter",
+            "param a: int\nparam b: int = b\n",
+            "RCL2008",
             2,
-            16,
+            7,
         ),
         (
             "default that names a value",

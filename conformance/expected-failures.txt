@@ -2,7 +2,6 @@
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
 check/accepted.yaml	all type arguments
 check/accepted.yaml	construction with a default
-check/accepted.yaml	default reads another parameter
 check/accepted.yaml	empty list with an expected type
 check/accepted.yaml	integer literals become floats
 check/accepted.yaml	navigation in any
@@ -107,7 +106,6 @@ check/errors.yaml	or does not narrow the result
 check/errors.yaml	or narrows its right side if the left is false
 check/errors.yaml	order of null
 check/errors.yaml	order of truth values
-check/errors.yaml	params as a whole in a default
 check/errors.yaml	possibly missing value for a function argument with a default
 check/errors.yaml	required field not given
 check/errors.yaml	required field not given, no type name

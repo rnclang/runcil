@@ -41,6 +41,16 @@ fn field_names(fields: &ast::Fields, ty: Option<&ast::TypeRef>, out: &mut Vec<St
     }
 }
 
+fn parameter_record(mut expr: &ast::Expr) -> Option<&ast::Ident> {
+    while let ast::Expr::Paren { inner, .. } = expr {
+        expr = inner;
+    }
+    match expr {
+        ast::Expr::Name(root) if matches!(root.name.as_str(), "args" | "params") => Some(root),
+        _ => None,
+    }
+}
+
 fn value_names(expr: &ast::Expr, expected: Option<&ast::TypeRef>, out: &mut Vec<String>) {
     match expr {
         ast::Expr::Name(id) => out.push(id.name.clone()),
@@ -52,7 +62,11 @@ fn value_names(expr: &ast::Expr, expected: Option<&ast::TypeRef>, out: &mut Vec<
                 }
             }
         }
-        ast::Expr::Field { base, .. } => names(base, out),
+        ast::Expr::Field { base, name } => match parameter_record(base) {
+            // Keep a qualified read distinct from reading all of params.
+            Some(root) if root.name == "params" => out.push(format!("params.{}", name.name)),
+            _ => names(base, out),
+        },
         ast::Expr::Index { base, index, .. } => {
             names(base, out);
             names(index, out);
@@ -1169,14 +1183,6 @@ impl Checker<'_> {
                 }
             },
             "args" | "params" => {
-                if place == Place::Default {
-                    self.error(
-                        Code::NotSupported,
-                        id.span,
-                        "a default that reads a parameter belongs to a later part of the language",
-                    );
-                    return None;
-                }
                 let (record, id) = self.record_var(&id.name);
                 var(Type::Record(record), id)
             }
@@ -1191,14 +1197,6 @@ impl Checker<'_> {
                 };
                 let visible = match (decl.kind, place) {
                     (VarKind::Collect, _) => true,
-                    (VarKind::Param, Place::Default) if !self.isolated => {
-                        self.error(
-                            Code::NotSupported,
-                            id.span,
-                            "a default that reads a parameter belongs to a later part of the language",
-                        );
-                        return None;
-                    }
                     (VarKind::Param, _) => true,
                     (_, Place::Default | Place::ArgumentDefault) => false,
                     (_, Place::End) => true,
@@ -1282,9 +1280,7 @@ impl Checker<'_> {
         }
         // A parameter through `params` or `args` reads the parameter.
         if !self.isolated
-            && let ast::Expr::Name(root) = base
-            && matches!(root.name.as_str(), "args" | "params")
-            && place != Place::Default
+            && let Some(root) = parameter_record(base)
         {
             let found = self
                 .params
