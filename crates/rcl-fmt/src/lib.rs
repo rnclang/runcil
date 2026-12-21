@@ -612,10 +612,19 @@ impl Printer<'_> {
                         self.expr(key).replace('\n', "\n    ")
                     ));
                 }
-                out.push_str(&format!(
-                    "\n    item: {}",
-                    self.expr(&collect.item).replace('\n', "\n    ")
-                ));
+                match &*collect.item {
+                    ArgValue::Expr(item) => out.push_str(&format!(
+                        "\n    item: {}",
+                        self.expr(item).replace('\n', "\n    ")
+                    )),
+                    ArgValue::Fields(fields) => {
+                        out.push_str("\n    item:");
+                        for field in &fields.fields {
+                            out.push_str("\n        ");
+                            out.push_str(&self.field(field).replace('\n', "\n        "));
+                        }
+                    }
+                }
                 out
             }
             Expr::List { items, span } => {

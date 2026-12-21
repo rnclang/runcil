@@ -210,8 +210,11 @@ impl Parser<'_> {
             }
             let at = p.bump().span;
             if word == "item" {
-                p.expect(Kind::Colon, "\":\" after item")?;
-                let value = p.value_expr(true)?;
+                let colon = p.expect(Kind::Colon, "\":\" after item")?.span;
+                let value = p.arg_value(colon)?;
+                if matches!(&value, ArgValue::Fields(fields) if fields.fields.is_empty()) {
+                    p.issue(Code::MissingPart, marker, "collect item needs a value");
+                }
                 if item.replace(value).is_some() {
                     p.issue(Code::Repeated, at, "item appears twice in collect");
                 }
@@ -238,7 +241,7 @@ impl Parser<'_> {
                     }
                 }
             }
-            if !matches!(item, Some(Expr::Collect(_))) || word != "item" {
+            if word != "item" {
                 p.expect(Kind::Newline, "the end of the part")?;
             }
             Ok(())

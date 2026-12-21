@@ -112,6 +112,17 @@ fn collect_checks_local_types_and_result_shape() {
     }
 }
 
+#[test]
+fn record_valued_collect_item_reaches_the_checker() {
+    let source =
+        "param xs: list[int]\noutput: collect\n    each: x in xs\n    item:\n        value: x\n";
+    let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+    assert!(parsed.diagnostics.is_empty());
+    let diags = check_all(source).unwrap_err();
+    assert_eq!(diags[0].code.to_string(), "RCL2104");
+    assert_eq!((diags[0].position.line, diags[0].position.column), (2, 9));
+}
+
 /// A plan reads back from its JSON form to the same plan and the same text.
 fn round_trip(name: &str, plan: &Plan) {
     let json = plan.to_json();

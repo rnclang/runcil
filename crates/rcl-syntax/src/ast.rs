@@ -212,7 +212,7 @@ pub struct Output {
 pub enum ArgValue {
     /// An expression.
     Expr(Expr),
-    /// A block of fields that builds a map (language.md, section 11.2).
+    /// A block of fields that builds a map or record (language.md, section 11.2).
     Fields(Fields),
 }
 
@@ -321,7 +321,7 @@ pub struct Collect {
     /// An optional map key, with its keyword.
     pub key: Option<(Span, Expr)>,
     /// The value of each accepted element.
-    pub item: Box<Expr>,
+    pub item: Box<ArgValue>,
     /// The whole construct.
     pub span: Span,
 }

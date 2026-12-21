@@ -318,3 +318,21 @@ fn collect_is_formatted_and_idempotent() {
     assert!(formatted.contains("when: [\n        true,\n    ][0]"));
     assert!(formatted.contains("key: join([\n        \"a\",\n    ], \"\")"));
 }
+
+#[test]
+fn collect_record_item_is_formatted_and_idempotent() {
+    let source = "output: collect\n  each: server in servers\n  item:\n    name:server.name\n    address:server.host\n";
+    let want = "output: collect\n    each: server in servers\n    item:\n        name: server.name\n        address: server.host\n";
+    assert_eq!(format_ok(source), want);
+    assert_eq!(format_ok(want), want);
+
+    let nested = "output: collect\n  each: server in servers\n  item:\n    children:collect\n      each: child in server.children\n      item: child.name\n";
+    let formatted = format_ok(nested);
+    assert_eq!(format_ok(&formatted), formatted);
+    assert!(formatted.contains("children: collect\n            each: child in server.children"));
+
+    let commented = "output: collect\n  each: server in servers\n  item:\n    # keep this field\n    name: server.name\n";
+    let formatted = format_ok(commented);
+    assert!(formatted.contains("# keep this field"));
+    assert_eq!(format_ok(&formatted), formatted);
+}

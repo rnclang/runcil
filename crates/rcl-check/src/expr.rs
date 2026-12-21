@@ -43,7 +43,14 @@ pub(crate) fn names(expr: &ast::Expr, out: &mut Vec<String>) {
             if let Some((_, key)) = &collect.key {
                 names(key, &mut body);
             }
-            names(&collect.item, &mut body);
+            match &*collect.item {
+                ast::ArgValue::Expr(expr) => names(expr, &mut body),
+                ast::ArgValue::Fields(fields) => {
+                    for field in &fields.fields {
+                        names(&field.value, &mut body);
+                    }
+                }
+            }
             out.extend(
                 body.into_iter()
                     .filter(|name| !local.contains(&name.as_str())),
@@ -436,7 +443,17 @@ impl Checker<'_> {
                 (Some(Type::List(item)), false) | (Some(Type::Map(item)), true) => Some(&**item),
                 _ => None,
             };
-            let item = Box::new(self.value(&collect.item, place, expected_item)?);
+            let item = match &*collect.item {
+                ast::ArgValue::Expr(expr) => Box::new(self.value(expr, place, expected_item)?),
+                ast::ArgValue::Fields(_) => {
+                    self.error(
+                        Code::NotSupported,
+                        collect.marker,
+                        "field-block collect items are not supported yet",
+                    );
+                    return None;
+                }
+            };
             let ty = if key.is_some() {
                 Type::map(item.ty.clone())
             } else {
