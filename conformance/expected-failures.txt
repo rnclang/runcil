@@ -148,10 +148,8 @@ check/errors.yaml	type with a built-in name
 check/errors.yaml	unknown and missing field at one position
 check/errors.yaml	unknown argument name
 check/errors.yaml	unknown field in a construction
-check/errors.yaml	value of a typed map
 check/keys.yaml	key in quotes and dotted key with the same name in a record
 check/keys.yaml	key that can be missing
-check/keys.yaml	keys of a typed construction of a map
 check/keys.yaml	parentheses in a key of a block of the type any
 check/keys.yaml	parentheses in a key of a record
 check/keys.yaml	secret as a key of a map

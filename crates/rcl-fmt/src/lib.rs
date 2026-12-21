@@ -56,7 +56,10 @@ struct Printer<'a> {
 
 fn is_block(expr: &Expr) -> bool {
     matches!(expr, Expr::Str(s) if s.block.is_some())
-        || matches!(expr, Expr::Collect(_) | Expr::Fields(_))
+        || matches!(
+            expr,
+            Expr::Collect(_) | Expr::Fields(_) | Expr::Construct { .. }
+        )
 }
 
 impl Printer<'_> {
@@ -645,8 +648,11 @@ impl Printer<'_> {
                 head
             }
             Expr::Field { base, name } => format!("{}.{}", self.expr(base), name.name),
-            Expr::Fields(fields) => {
-                let mut out = String::new();
+            Expr::Fields(fields) | Expr::Construct { fields, .. } => {
+                let mut out = match expr {
+                    Expr::Construct { ty, .. } => ty.to_string(),
+                    _ => String::new(),
+                };
                 for field in &fields.fields {
                     out.push_str("\n    ");
                     out.push_str(&self.field(field, indent + INDENT).replace('\n', "\n    "));

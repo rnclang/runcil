@@ -692,3 +692,30 @@ fn field_values_are_bounded_and_do_not_consume_the_next_statement() {
     let parsed = parse("deep.rcl", deep.as_bytes());
     assert!(errors(&parsed).iter().any(|e| e.0 == "RCL1102"));
 }
+
+#[test]
+fn typed_blocks_need_an_indent_and_preserve_index_expressions() {
+    let source = "values:\n    a: map[int]\n        x: 1\n    b: map[int]\noutput: map[int] = a\n";
+    let parsed = parse("maps.rcl", source.as_bytes());
+    assert_eq!(errors(&parsed), []);
+    let Item::Values(block) = &parsed.file.items[0] else {
+        panic!("values")
+    };
+    let Expr::Construct { ty, fields } = &block.bindings[0].value else {
+        panic!("constructor")
+    };
+    assert_eq!(ty.to_string(), "map[int]");
+    assert_eq!(fields.fields.len(), 1);
+    assert!(!fields.line);
+    assert!(matches!(block.bindings[1].value, Expr::Index { .. }));
+    let output = parsed.file.output.as_ref().unwrap();
+    assert_eq!(output.ty.as_ref().unwrap().to_string(), "map[int]");
+    assert!(matches!(output.value, Expr::Name(_)));
+
+    let mut source = String::from("output: map[string]\n");
+    for i in 1..=MAX_DEPTH + 1 {
+        source.push_str(&format!("{}name: map[string]\n", " ".repeat(i)));
+    }
+    let parsed = parse("deep.rcl", source.as_bytes());
+    assert!(errors(&parsed).iter().any(|e| e.0 == "RCL1102"));
+}

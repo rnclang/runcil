@@ -623,6 +623,24 @@ impl<'a> Parser<'a> {
         Ok(args)
     }
 
+    /// A path or index expression can look like a type. Only commit
+    /// after the token that distinguishes the two forms.
+    fn type_if(&mut self, follows: impl FnOnce(&Self) -> bool) -> Option<TypeRef> {
+        if !self.is_type(self.peek()) {
+            return None;
+        }
+        let (pos, last_end, errors) = (self.pos, self.last_end, self.diagnostics.len());
+        if let Ok(ty) = self.type_name()
+            && follows(self)
+        {
+            return Some(ty);
+        }
+        self.pos = pos;
+        self.last_end = last_end;
+        self.diagnostics.truncate(errors);
+        None
+    }
+
     /// Whether `token` can be a type: `TID`.
     fn is_type(&self, token: &Token) -> bool {
         let word = self.text(token.span);
@@ -693,22 +711,9 @@ impl<'a> Parser<'a> {
         self.expect(Kind::Colon, "\":\" after output")?;
         // `output: null = 1` has no type: `null` is the value, and `=` the
         // first token that cannot continue.
-        let ty = if typed && self.is_type(self.peek()) {
-            // A path or index expression can look like a type. Only the
-            // equals sign commits to a type annotation.
-            let (pos, last_end, errors) = (self.pos, self.last_end, self.diagnostics.len());
-            match self.type_name() {
-                Ok(ty) if self.peek().kind == Kind::Assign => {
-                    self.bump();
-                    Some(ty)
-                }
-                _ => {
-                    self.pos = pos;
-                    self.last_end = last_end;
-                    self.diagnostics.truncate(errors);
-                    None
-                }
-            }
+        let ty = if typed && let Some(ty) = self.type_if(|p| p.peek().kind == Kind::Assign) {
+            self.bump();
+            Some(ty)
         } else {
             None
         };
@@ -870,6 +875,13 @@ impl<'a> Parser<'a> {
     /// Fields after a colon or the equals sign of a typed output. A block
     /// ends at its dedent. Inline fields leave the newline to their caller.
     fn field_block(&mut self) -> R<Fields> {
+        self.enter()?;
+        let fields = self.field_block_inner();
+        self.depth -= 1;
+        fields
+    }
+
+    fn field_block_inner(&mut self) -> R<Fields> {
         let start = self.last_end;
         let line = self.peek().kind != Kind::Newline;
         let fields = if line {
@@ -996,10 +1008,7 @@ impl<'a> Parser<'a> {
     /// A block is always the entire value. It is never an operand.
     fn value_expr(&mut self, allow_block: bool) -> R<Expr> {
         if allow_block && (self.peek().kind == Kind::Newline || self.starts_field()) {
-            self.enter()?;
-            let fields = self.field_block();
-            self.depth -= 1;
-            return Ok(Expr::Fields(Box::new(fields?)));
+            return Ok(Expr::Fields(Box::new(self.field_block()?)));
         }
         if allow_block && matches!(self.peek().kind, Kind::Block(_)) {
             let token = self.bump();
@@ -1011,6 +1020,15 @@ impl<'a> Parser<'a> {
             && self.nth(2).kind == Kind::Indent
         {
             return self.collect_value();
+        }
+        if allow_block
+            && let Some(ty) =
+                self.type_if(|p| p.peek().kind == Kind::Newline && p.nth(1).kind == Kind::Indent)
+        {
+            return Ok(Expr::Construct {
+                ty: Box::new(ty),
+                fields: Box::new(self.field_block()?),
+            });
         }
         self.expr()
     }

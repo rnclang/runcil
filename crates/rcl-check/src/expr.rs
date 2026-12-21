@@ -10,6 +10,36 @@ use crate::{Checker, Decl, PREDECLARED, Place};
 
 /// The names that an expression reads at its roots, with repetitions.
 pub(crate) fn names(expr: &ast::Expr, out: &mut Vec<String>) {
+    value_names(expr, None, out);
+}
+
+fn string_names(s: &ast::Str, out: &mut Vec<String>) {
+    for piece in &s.pieces {
+        match piece {
+            Piece::Name(id) => out.push(id.name.clone()),
+            Piece::Insert { expr, .. } | Piece::Fragments { expr, .. } => names(expr, out),
+            Piece::Text { .. } | Piece::Escape { .. } => {}
+        }
+    }
+}
+
+/// A map reads its keys as expressions. Record labels create no dependency.
+/// Propagate the element type through nested blocks and collect items.
+fn field_names(fields: &ast::Fields, ty: Option<&ast::TypeRef>, out: &mut Vec<String>) {
+    let element = ty.filter(|t| t.name == "map").and_then(|t| t.args.first());
+    for field in &fields.fields {
+        if element.is_some() {
+            match &field.key {
+                ast::Key::Name(id) => out.push(id.name.clone()),
+                ast::Key::Str(s) => string_names(s, out),
+                ast::Key::Expr(e) => names(e, out),
+            }
+        }
+        value_names(&field.value, element, out);
+    }
+}
+
+fn value_names(expr: &ast::Expr, expected: Option<&ast::TypeRef>, out: &mut Vec<String>) {
     match expr {
         ast::Expr::Name(id) => out.push(id.name.clone()),
         ast::Expr::Field { base, .. } => names(base, out),
@@ -23,21 +53,10 @@ pub(crate) fn names(expr: &ast::Expr, out: &mut Vec<String>) {
                 names(&arg.value, out);
             }
         }
-        ast::Expr::Str(s) => {
-            for piece in &s.pieces {
-                match piece {
-                    Piece::Name(id) => out.push(id.name.clone()),
-                    Piece::Insert { expr, .. } | Piece::Fragments { expr, .. } => names(expr, out),
-                    Piece::Text { .. } | Piece::Escape { .. } => {}
-                }
-            }
-        }
+        ast::Expr::Str(s) => string_names(s, out),
         ast::Expr::List { items, .. } => items.iter().for_each(|e| names(e, out)),
-        ast::Expr::Fields(block) => {
-            for field in &block.fields {
-                names(&field.value, out);
-            }
-        }
+        ast::Expr::Fields(fields) => field_names(fields, expected, out),
+        ast::Expr::Construct { ty, fields } => field_names(fields, Some(ty), out),
         ast::Expr::Collect(collect) => {
             names(&collect.each.items, out);
             let local: Vec<&str> = collect.each.names.iter().map(|n| n.name.as_str()).collect();
@@ -48,13 +67,10 @@ pub(crate) fn names(expr: &ast::Expr, out: &mut Vec<String>) {
             if let Some((_, key)) = &collect.key {
                 names(key, &mut body);
             }
+            let item = expected.and_then(|t| t.args.first());
             match &*collect.item {
-                ast::ArgValue::Expr(expr) => names(expr, &mut body),
-                ast::ArgValue::Fields(fields) => {
-                    for field in &fields.fields {
-                        names(&field.value, &mut body);
-                    }
-                }
+                ast::ArgValue::Expr(expr) => value_names(expr, item, &mut body),
+                ast::ArgValue::Fields(fields) => field_names(fields, item, &mut body),
             }
             out.extend(
                 body.into_iter()
@@ -201,6 +217,20 @@ impl Checker<'_> {
             ast::Expr::Field { base, name } => self.field(expr, base, name, place),
             ast::Expr::List { items, span } => self.list(items, *span, place, expected),
             ast::Expr::Fields(fields) => self.fields(fields, place, expected),
+            ast::Expr::Construct { ty, fields } => {
+                let declared = self.type_name(ty)?;
+                if !matches!(declared, Type::Map(_)) {
+                    self.error(
+                        Code::TypeMismatch,
+                        ty.span,
+                        format!("a block of fields needs a record or map type, got {declared}"),
+                    );
+                    return None;
+                }
+                let mut value = self.map(fields, &declared, place)?;
+                value.at = self.pos(ty.span);
+                Some(value)
+            }
             ast::Expr::Collect(collect) => self.collect(collect, place, expected),
             ast::Expr::Paren { inner, .. } => {
                 let value = self.expr(inner, place, expected)?;

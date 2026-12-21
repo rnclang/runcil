@@ -173,6 +173,70 @@ fn collect_item_fields_report_key_and_value_errors_at_the_source() {
 }
 
 #[test]
+fn typed_map_keys_read_later_bindings_and_preserve_local_iteration_names() {
+    for source in [
+        r#"param env: string
+values:
+    ports: map[map[int]]
+        alias:
+            prefix: 80
+            "https-$env": 443
+            (service.name): admin
+    alias: "web"
+    prefix: "http"
+    service: name: "admin"
+    admin: 8443
+output: ports
+"#,
+        r#"values:
+    lists: map[list[map[int]]]
+        "top": collect
+            each: entry in ["one", "two"]
+            item:
+                entry: 1
+                "item_$suffix": 2
+    suffix: "count"
+output: lists
+"#,
+    ] {
+        let plan = check_all(source).unwrap();
+        round_trip("typed map", &plan);
+    }
+}
+
+#[test]
+fn typed_map_reports_bad_types_duplicate_keys_and_cycles() {
+    for (source, code, at) in [
+        ("output: int\n    a: 2\n", "RCL2301", (1, 9)),
+        ("output: list[int]\n    a: 2\n", "RCL2301", (1, 9)),
+        (
+            "output: map[int]\n    \"a\": 1\n    'a': 2\n",
+            "RCL2204",
+            (3, 5),
+        ),
+        (
+            "values:\n    a: map[int]\n        a: 1\n",
+            "RCL2008",
+            (2, 5),
+        ),
+        (
+            "values:\n    a: map[int]\n        \"x_$a\": 1\n",
+            "RCL2008",
+            (2, 5),
+        ),
+        ("output: map[string]\n    (1): \"x\"\n", "RCL2301", (2, 6)),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), code, "{source}");
+        assert_eq!(
+            (errors[0].position.line, errors[0].position.column),
+            at,
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn field_block_dependencies_are_values_and_not_record_names() {
     let source = "values:\n    config:\n        self:\n            config: port\n    port: 80\noutput:\n    port: config.self.config\n";
     let plan = check_all(source).unwrap();
