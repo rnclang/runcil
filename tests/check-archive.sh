@@ -5,7 +5,7 @@ set -euo pipefail
 
 root=$(cd "${1:?pass the prepared directory}" && pwd)
 work=$(mktemp -d "$root/check.XXXXXXXX")
-cp examples/hello.rcl fuzz/seeds/collect-item.rcl "$work/"
+cp examples/hello.rcl fuzz/seeds/collect-item.rcl fuzz/seeds/servers.rcl "$work/"
 cd "$work"
 mkdir path
 ln -s "$(type -P echo)" path/echo
@@ -328,6 +328,50 @@ for mode in merged objects; do
     grep -Fq 'RCL4007 DuplicateKey at same-key.rcl:7:9' "same-key-$mode.log"
 done
 for source in inventory ports typed-map same-key; do
+    compare "$source-merged" "$source-objects"
+done
+
+# Different field orders must keep the original evaluation order.
+cat >order.rcl <<'EOF'
+param first: string
+param second: string
+output:
+    - a: 1
+      b: 2
+    - b: parse[int](first)
+      a: parse[int](second)
+EOF
+cat >map-list.rcl <<'EOF'
+values:
+    store: map[list[map[int]]]
+        "ports":
+            - key: 1
+              "static": 2
+            - "other": 3
+    key: "web"
+output: store
+EOF
+offline "$runcil" fmt servers.rcl
+offline "$runcil" fmt --check servers.rcl
+for mode in merged objects; do
+    for source in servers order map-list; do
+        offline "$runcil" build --link "$mode" -o "$source-$mode" "$source.rcl"
+    done
+    capture "servers-$mode" "./servers-$mode" --env dev
+    test "$(cat "servers-$mode.status")" = 0
+    test "$(cat "servers-$mode.out")" = '{"servers":[{"name":"web-dev","info":{"port":80,"enabled":true}},{"name":"db-dev","info":{"port":443,"enabled":false}}],"urls":["web-dev:80","db-dev:443"],"notes":["hello","ok"]}'
+    capture "map-list-$mode" "./map-list-$mode"
+    test "$(cat "map-list-$mode.status")" = 0
+    test "$(cat "map-list-$mode.out")" = '{"ports":[{"static":2,"web":1},{"other":3}]}'
+    capture "order-$mode" "./order-$mode" --first 5 --second 4
+    test "$(cat "order-$mode.status")" = 0
+    test "$(cat "order-$mode.out")" = '[{"a":1,"b":2},{"a":4,"b":5}]'
+    capture "order-error-$mode" "./order-$mode" --first bad --second bad
+    test "$(cat "order-error-$mode.status")" = 1
+    test ! -s "order-error-$mode.out"
+    grep -Fq 'RCL4006 ConversionFailed at order.rcl:6:10' "order-error-$mode.log"
+done
+for source in servers map-list order order-error; do
     compare "$source-merged" "$source-objects"
 done
 

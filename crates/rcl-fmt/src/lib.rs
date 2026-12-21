@@ -58,7 +58,7 @@ fn is_block(expr: &Expr) -> bool {
     matches!(expr, Expr::Str(s) if s.block.is_some())
         || matches!(
             expr,
-            Expr::Collect(_) | Expr::Fields(_) | Expr::Construct { .. }
+            Expr::Collect(_) | Expr::Fields(_) | Expr::Construct { .. } | Expr::Elements { .. }
         )
 }
 
@@ -419,7 +419,7 @@ impl Printer<'_> {
             Property::Arg {
                 name,
                 value: ArgValue::Expr(value),
-            } => Some(format!("{}: {}", name.name, self.expr_at(value, indent))),
+            } => Some(self.after(&format!("{}:", name.name), value, indent)),
             Property::Arg {
                 value: ArgValue::Fields(_),
                 ..
@@ -514,7 +514,7 @@ impl Printer<'_> {
     }
 
     fn after(&mut self, head: &str, value: &Expr, indent: usize) -> String {
-        let separator = if matches!(value, Expr::Fields(_)) {
+        let separator = if matches!(value, Expr::Fields(_) | Expr::Elements { .. }) {
             ""
         } else {
             " "
@@ -685,8 +685,9 @@ impl Printer<'_> {
                 }
                 match &*collect.item {
                     ArgValue::Expr(item) => out.push_str(&format!(
-                        "\n    item: {}",
-                        self.expr_at(item, indent + INDENT).replace('\n', "\n    ")
+                        "\n    {}",
+                        self.after("item:", item, indent + INDENT)
+                            .replace('\n', "\n    ")
                     )),
                     ArgValue::Fields(fields) => {
                         let lines: Vec<String> = fields
@@ -707,6 +708,26 @@ impl Printer<'_> {
                                 out.push_str(&line.replace('\n', "\n        "));
                             }
                         }
+                    }
+                }
+                out
+            }
+            Expr::Elements { items, .. } => {
+                let mut out = String::new();
+                for item in items {
+                    out.push_str("\n    -");
+                    if let Expr::Fields(fields) = item {
+                        for (i, field) in fields.fields.iter().enumerate() {
+                            out.push_str(if i == 0 { " " } else { "\n      " });
+                            let line = self.field(field, indent + INDENT + 2);
+                            out.push_str(&line.replace('\n', "\n      "));
+                        }
+                    } else {
+                        if !matches!(item, Expr::Elements { .. }) {
+                            out.push(' ');
+                        }
+                        let line = self.expr_at(item, indent + INDENT);
+                        out.push_str(&line.replace('\n', "\n    "));
                     }
                 }
                 out

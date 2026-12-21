@@ -130,7 +130,6 @@ check/errors.yaml	params as a whole in a default
 check/errors.yaml	pipeline stage does not fit
 check/errors.yaml	possibly missing value for a function argument with a default
 check/errors.yaml	record type that contains itself
-check/errors.yaml	records with different fields
 check/errors.yaml	required field not given
 check/errors.yaml	required field not given, no type name
 check/errors.yaml	result without an operation
@@ -250,13 +249,11 @@ syntax/execution.yaml	on as the name of an argument
 syntax/execution.yaml	output and outputs
 syntax/execution.yaml	repetition and notification on the line of the head
 syntax/format.yaml	binary operators
-syntax/format.yaml	block literal in a list
 syntax/format.yaml	canonical text stays as it is
 syntax/format.yaml	case with a comment keeps its block
 syntax/format.yaml	case with one invocation goes on its line
 syntax/format.yaml	chain of blocks with one entry
 syntax/format.yaml	comments
-syntax/format.yaml	compact mapping in a list
 syntax/format.yaml	declarations of different kinds
 syntax/format.yaml	defaults and the forms of S7 and S9 stay as written
 syntax/format.yaml	dotted key into a map stays as it is written
@@ -273,7 +270,6 @@ syntax/format.yaml	pipeline of a primary argument
 syntax/format.yaml	pipeline on one line
 syntax/format.yaml	pipeline on several lines
 syntax/format.yaml	prefix target is removed
-syntax/format.yaml	record element in a list
 syntax/format.yaml	spaces
 syntax/format.yaml	steps that are blocks
 syntax/format.yaml	words of import and defaults

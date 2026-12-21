@@ -719,3 +719,38 @@ fn typed_blocks_need_an_indent_and_preserve_index_expressions() {
     let parsed = parse("deep.rcl", source.as_bytes());
     assert!(errors(&parsed).iter().any(|e| e.0 == "RCL1102"));
 }
+
+#[test]
+fn block_list_allows_nested_elements_and_rejects_bad_indents() {
+    let source = "output:\n    -\n        - 1\n        - 2\n    - [3]\n";
+    let parsed = parse("list.rcl", source.as_bytes());
+    assert_eq!(errors(&parsed), []);
+    let Expr::Elements { items, span } = &parsed.file.output.as_ref().unwrap().value else {
+        panic!("list")
+    };
+    assert_eq!(
+        text(&parsed, *span),
+        source.trim_end().strip_prefix("output:\n    ").unwrap()
+    );
+    assert!(matches!(items[0], Expr::Elements { .. }));
+    assert!(matches!(items[1], Expr::List { .. }));
+
+    for source in [
+        "output:\n    - name: 1\n     other: 2\n",
+        "output:\n    - 1\n    a: 2\n",
+        "output:\n    -\n",
+    ] {
+        assert!(
+            !parse("invalid.rcl", source.as_bytes())
+                .diagnostics
+                .is_empty(),
+            "{source}"
+        );
+    }
+    let mut deep = String::from("output:\n");
+    for i in 1..=MAX_DEPTH + 1 {
+        deep.push_str(&format!("{}-\n", " ".repeat(i)));
+    }
+    let parsed = parse("deep.rcl", deep.as_bytes());
+    assert!(errors(&parsed).iter().any(|e| e.0 == "RCL1102"));
+}

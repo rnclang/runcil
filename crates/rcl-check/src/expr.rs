@@ -54,7 +54,12 @@ fn value_names(expr: &ast::Expr, expected: Option<&ast::TypeRef>, out: &mut Vec<
             }
         }
         ast::Expr::Str(s) => string_names(s, out),
-        ast::Expr::List { items, .. } => items.iter().for_each(|e| names(e, out)),
+        ast::Expr::List { items, .. } | ast::Expr::Elements { items, .. } => {
+            let item = expected
+                .filter(|t| t.name == "list")
+                .and_then(|t| t.args.first());
+            items.iter().for_each(|e| value_names(e, item, out));
+        }
         ast::Expr::Fields(fields) => field_names(fields, expected, out),
         ast::Expr::Construct { ty, fields } => field_names(fields, Some(ty), out),
         ast::Expr::Collect(collect) => {
@@ -215,7 +220,9 @@ impl Checker<'_> {
                 None
             }
             ast::Expr::Field { base, name } => self.field(expr, base, name, place),
-            ast::Expr::List { items, span } => self.list(items, *span, place, expected),
+            ast::Expr::List { items, span } | ast::Expr::Elements { items, span } => {
+                self.list(items, *span, place, expected)
+            }
             ast::Expr::Fields(fields) => self.fields(fields, place, expected),
             ast::Expr::Construct { ty, fields } => {
                 let declared = self.type_name(ty)?;
@@ -375,8 +382,22 @@ impl Checker<'_> {
         let mut common = element.clone();
         let mut failed = false;
         for item in items {
-            match self.value(item, place, common.as_ref()) {
-                Some(value) => {
+            // The first record establishes the common field order. A later
+            // record may supply the same fields in a different order.
+            let expected = common.as_ref().filter(|ty| !matches!(ty, Type::Record(_)));
+            match self.value(item, place, expected) {
+                Some(mut value) => {
+                    if let Some(ty) = &common
+                        && !self.align_element(&mut value, ty)
+                    {
+                        self.error(
+                            Code::TypeMismatch,
+                            item.span(),
+                            "list elements have incompatible types",
+                        );
+                        failed = true;
+                        continue;
+                    }
                     if common.is_none() {
                         common = Some(value.ty.clone());
                     }
@@ -396,6 +417,65 @@ impl Checker<'_> {
             at,
             kind: ExprKind::List { items: out },
         })
+    }
+
+    /// Give a record literal the common type without changing evaluation
+    /// order. Field access uses the indices of that type, including in
+    /// nested records. Lists can themselves contain record literals.
+    fn align_element(&self, value: &mut Expr, common: &Type) -> bool {
+        if &value.ty == common {
+            return true;
+        }
+        match (&mut value.kind, common) {
+            (
+                ExprKind::Record {
+                    fields,
+                    field_indices,
+                },
+                Type::Record(target),
+            ) => {
+                let Some(source) = value.ty.record().and_then(|n| self.records.get(n)) else {
+                    return false;
+                };
+                let Some(target) = self.records.get(target) else {
+                    return false;
+                };
+                if source.fields.len() != target.fields.len() {
+                    return false;
+                }
+                let by_name: std::collections::HashMap<_, _> = target
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (f.name.as_str(), (i, f)))
+                    .collect();
+                let mut indices = Vec::with_capacity(fields.len());
+                for (i, child) in fields.iter_mut().enumerate() {
+                    let old = field_indices.get(i).map_or(i, |&n| n as usize);
+                    let original = &source.fields[old];
+                    let Some(&(index, field)) = by_name.get(original.name.as_str()) else {
+                        return false;
+                    };
+                    if original.optional != field.optional || !self.align_element(child, &field.ty)
+                    {
+                        return false;
+                    }
+                    indices.push(u32::try_from(index).expect("fewer than 2^32 fields"));
+                }
+                if indices.iter().enumerate().all(|(i, &v)| i == v as usize) {
+                    indices.clear();
+                }
+                *field_indices = indices;
+            }
+            (ExprKind::List { items }, Type::List(element)) => {
+                if !items.iter_mut().all(|v| self.align_element(v, element)) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        value.ty = common.clone();
+        true
     }
 
     fn collect(
@@ -562,7 +642,10 @@ impl Checker<'_> {
         Some(Expr {
             ty: Type::Record(name),
             at: self.pos(block.span),
-            kind: ExprKind::Record { fields: values },
+            kind: ExprKind::Record {
+                fields: values,
+                field_indices: Vec::new(),
+            },
         })
     }
 

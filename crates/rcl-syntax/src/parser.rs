@@ -1005,8 +1005,37 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// One dash per element. A compact record starts with a synthetic
+    /// newline and indent, so both styles use the regular field parser.
+    fn elements(&mut self) -> R<Expr> {
+        self.enter()?;
+        let colon = self.last_end;
+        self.bump();
+        let start = self.nth(1).span;
+        let items = self
+            .block(colon, |p| {
+                p.expect(Kind::Dash, "a dash before the list element")?;
+                let value = p.value_expr(true)?;
+                if !value.ends_line() {
+                    p.expect(Kind::Newline, "the end of the element")?;
+                }
+                Ok(value)
+            })
+            .unwrap_or_default();
+        self.depth -= 1;
+        let span = items.last().map_or(start, |item| start.to(item.span()));
+        Ok(Expr::Elements { items, span })
+    }
+
     /// A block is always the entire value. It is never an operand.
     fn value_expr(&mut self, allow_block: bool) -> R<Expr> {
+        if allow_block
+            && self.peek().kind == Kind::Newline
+            && self.nth(1).kind == Kind::Indent
+            && self.nth(2).kind == Kind::Dash
+        {
+            return self.elements();
+        }
         if allow_block && (self.peek().kind == Kind::Newline || self.starts_field()) {
             return Ok(Expr::Fields(Box::new(self.field_block()?)));
         }

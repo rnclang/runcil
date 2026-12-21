@@ -778,7 +778,10 @@ impl<'a> Gen<'a> {
                 self.render(body, target, args, &pos, dest)?;
             }
             ExprKind::Resource { path } => self.resource(body, expr, path, dest)?,
-            ExprKind::Record { fields } => {
+            ExprKind::Record {
+                fields,
+                field_indices,
+            } => {
                 let record = expr
                     .ty
                     .record()
@@ -788,7 +791,7 @@ impl<'a> Gen<'a> {
                 self.record_count += 1;
                 self.record_layout(record, &id)?;
                 let fields: Vec<_> = fields.iter().collect();
-                let (ptr, _) = self.values(body, &fields)?;
+                let (ptr, _) = self.values_in_order(body, &fields, field_indices)?;
                 self.call(body, "rcl_rec_new", &[&format!("@record.{id}"), &ptr, dest])?;
             }
             ExprKind::Call { function, args } => {
@@ -1011,13 +1014,25 @@ impl<'a> Gen<'a> {
     /// Evaluates `exprs` into adjacent temporary slots. It gives the
     /// pointer to the first, or null for none, and the number.
     fn values(&mut self, body: &mut Body, exprs: &[&Expr]) -> Result<(String, String), Error> {
+        self.values_in_order(body, exprs, &[])
+    }
+
+    /// The plan validates the permutation before code generation. Evaluate
+    /// in source order and write directly into the common record layout.
+    fn values_in_order(
+        &mut self,
+        body: &mut Body,
+        exprs: &[&Expr],
+        indices: &[u32],
+    ) -> Result<(String, String), Error> {
         if exprs.is_empty() {
             return Ok(("null".to_owned(), "0".to_owned()));
         }
         let first = body.reserve(exprs.len());
         let pointers: Vec<String> = (0..exprs.len()).map(|i| body.slot(first + i)).collect();
-        for (e, p) in exprs.iter().zip(&pointers) {
-            self.eval(body, e, p)?;
+        for (i, e) in exprs.iter().enumerate() {
+            let index = indices.get(i).map_or(i, |&n| n as usize);
+            self.eval(body, e, &pointers[index])?;
         }
         Ok((pointers[0].clone(), exprs.len().to_string()))
     }

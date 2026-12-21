@@ -116,7 +116,10 @@ impl Checker<'_> {
         Expr {
             at,
             ty: Type::Record(resources.name.clone()),
-            kind: ExprKind::Record { fields },
+            kind: ExprKind::Record {
+                fields,
+                field_indices: Vec::new(),
+            },
         }
     }
 }
