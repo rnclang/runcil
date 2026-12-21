@@ -28,6 +28,30 @@ grep -F '| hidden |' hello.md
 offline "$runcil" doc --format=json --show-defaults -o reference.json hello.rcl
 grep -F '"defaultSource": "\"world\""' reference.json
 
+# Formatting a misplaced comment must leave both help and the reference intact.
+cat >attachment.rcl <<'EOF'
+## Example.
+
+params:
+## Detached.
+  ### Public port.
+  port: int = 80
+EOF
+offline "$runcil" doc --format=json attachment.rcl >before.json
+offline "$runcil" fmt attachment.rcl
+offline "$runcil" fmt --check attachment.rcl
+offline "$runcil" doc --format=json attachment.rcl >after.json
+cmp before.json after.json
+grep -F '"doc": "# Public port."' after.json
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" --no-cache -o attachment attachment.rcl
+    ./attachment --help >attachment-help
+    grep -F '# Public port.' attachment-help
+    if grep -F 'Detached.' attachment-help after.json; then
+        exit 1
+    fi
+done
+
 # Keep exit status separate from both streams. Only the time of a step
 # and the run duration may differ between runs.
 capture() {
