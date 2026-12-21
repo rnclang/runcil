@@ -45,6 +45,12 @@ impl<'a> Checker<'a> {
         let mut checker = Self::new(parsed, self.contracts, self.profile);
         checker.catalog = Rc::clone(&self.catalog);
         checker.isolated = true;
+        checker.record_names.clone_from(&self.record_names);
+        for name in self.record_names.values() {
+            if let Some(record) = self.records.get(name) {
+                checker.records.insert(name.clone(), record.clone());
+            }
+        }
         checker
     }
 
@@ -57,6 +63,7 @@ impl<'a> Checker<'a> {
         external: &'a HashMap<String, rcl_syntax::TemplateFile>,
     ) -> (Vec<Template>, Vec<TemplateTest>) {
         let file = &parsed.file;
+        self.declare_records(file, module);
         let mut catalog = Catalog {
             module,
             resources: self.resources(file, module, resources),
@@ -130,11 +137,7 @@ impl<'a> Checker<'a> {
                     *head,
                     "configured sessions are not supported yet",
                 ),
-                Decl::Record(record) => self.error(
-                    Code::NotSupported,
-                    record.name.span,
-                    "record declarations are not supported yet",
-                ),
+                Decl::Record(_) => {}
                 Decl::Params(entries) => {
                     for entry in entries {
                         if let rcl_syntax::ast::ParamEntry::Embed(_, embed) = entry {

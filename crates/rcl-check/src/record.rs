@@ -1,0 +1,185 @@
+//! File-local record types. Resolve dependencies before expanding embeds.
+
+use std::collections::{HashMap, HashSet};
+
+use rcl_diag::{Code, Span};
+use rcl_plan::{Field, RecordType, Type};
+use rcl_syntax::ast::{self, Decl, Member};
+
+use crate::{Checker, order::order};
+
+impl Checker<'_> {
+    pub(super) fn declare_records(&mut self, file: &ast::File, module: usize) {
+        let mut sources = Vec::new();
+        let mut indices = HashMap::new();
+        for decl in &file.declarations {
+            let Decl::Record(source) = decl else { continue };
+            let name = &source.name.name;
+            if reserved(name) || indices.contains_key(name.as_str()) {
+                self.error(
+                    Code::DuplicateDeclaration,
+                    source.name.span,
+                    format!("the type {name} is already declared"),
+                );
+                continue;
+            }
+            indices.insert(name.as_str(), sources.len());
+            sources.push(source);
+            // A dependency and the entry file can each declare Server.
+            let id = if module == 0 {
+                name.clone()
+            } else {
+                format!("module.{module}.{name}")
+            };
+            self.record_names.insert(name.clone(), id);
+        }
+
+        let mut reads = Vec::with_capacity(sources.len());
+        for source in &sources {
+            let mut deps = Vec::new();
+            for member in &source.members {
+                let ty = match member {
+                    Member::Field(f) => &f.ty,
+                    Member::Embed(e) => &e.ty,
+                };
+                dependencies(ty, &indices, &mut deps);
+            }
+            reads.push(deps);
+        }
+        let schedule = order(&reads);
+        for i in schedule.cycles {
+            let name = &sources[i].name;
+            self.error(
+                Code::DependencyCycle,
+                name.span,
+                format!("the record type {} depends on itself", name.name),
+            );
+        }
+        for i in schedule.ready {
+            self.declare_record(sources[i]);
+        }
+    }
+
+    fn declare_record(&mut self, source: &ast::Record) {
+        if !source.formals.is_empty() {
+            let mut seen = HashSet::new();
+            let start = self.diags.len();
+            for param in &source.formals {
+                if !seen.insert(&param.name) {
+                    self.error(
+                        Code::DuplicateDeclaration,
+                        param.span,
+                        format!("the type parameter {} is declared twice", param.name),
+                    );
+                } else if reserved(&param.name) || self.record_names.contains_key(&param.name) {
+                    self.error(
+                        Code::Shadowing,
+                        param.span,
+                        format!("the type parameter {} hides a visible type", param.name),
+                    );
+                }
+            }
+            if self.diags.len() == start {
+                self.error(
+                    Code::NotSupported,
+                    source.name.span,
+                    "generic record types are not supported yet",
+                );
+            }
+            return;
+        }
+        let mut fields = Vec::new();
+        let mut seen = HashSet::new();
+        for member in &source.members {
+            match member {
+                Member::Field(f) => {
+                    let Some(ty) = self.type_name(&f.ty) else {
+                        continue;
+                    };
+                    if let Some(value) = &f.default {
+                        self.error(
+                            Code::NotSupported,
+                            value.span(),
+                            "record field defaults are not supported yet",
+                        );
+                    }
+                    if self.unique_field(&mut seen, &f.name.name, f.name.span) {
+                        fields.push(Field {
+                            name: f.name.name.clone(),
+                            ty,
+                            optional: f.optional.is_some(),
+                        });
+                    }
+                }
+                Member::Embed(embed) => {
+                    let Some(ty) = self.type_name(&embed.ty) else {
+                        continue;
+                    };
+                    let Type::Record(name) = ty else {
+                        self.error(
+                            Code::TypeMismatch,
+                            embed.ty.span,
+                            "embed needs a record type",
+                        );
+                        continue;
+                    };
+                    let Some(declared) = self.records.get(&name) else {
+                        continue;
+                    };
+                    for field in declared.fields.clone() {
+                        if self.unique_field(&mut seen, &field.name, embed.ty.span) {
+                            fields.push(field);
+                        }
+                    }
+                }
+            }
+        }
+        let name = self.record_names[&source.name.name].clone();
+        self.records
+            .insert(name.clone(), RecordType { name, fields });
+    }
+
+    fn unique_field(&mut self, seen: &mut HashSet<String>, name: &str, span: Span) -> bool {
+        if seen.insert(name.to_owned()) {
+            return true;
+        }
+        self.error(
+            Code::DuplicateDeclaration,
+            span,
+            format!("the field {name} is declared twice"),
+        );
+        false
+    }
+}
+
+fn dependencies(ty: &ast::TypeRef, indices: &HashMap<&str, usize>, deps: &mut Vec<usize>) {
+    if let Some(i) = indices.get(ty.name.as_str()) {
+        deps.push(*i);
+    }
+    for arg in &ty.args {
+        dependencies(arg, indices, deps);
+    }
+}
+
+fn reserved(name: &str) -> bool {
+    matches!(
+        name,
+        "string"
+            | "bytes"
+            | "int"
+            | "float"
+            | "bool"
+            | "duration"
+            | "datetime"
+            | "any"
+            | "list"
+            | "map"
+            | "partial"
+            | "secret"
+            | "session"
+            | "stream"
+            | "Args"
+            | "Params"
+            | "Output"
+    )
+}
