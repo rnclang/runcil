@@ -101,6 +101,33 @@ With `--hosts web --hosts db`, the first record is
 `{"index":0,"endpoint":"https://web"}`. The [collection example](fuzz/seeds/collect-item.rcl)
 uses record fields to construct a map.
 
+## Return structured data
+
+A block of fields in `values` or `output` builds a record. Use a dot to read
+a field. Each field can have its own type.
+
+```rcl
+param env: string
+
+values:
+    server: name: "web-$env", port: 8080
+
+output:
+    endpoint: "$(server.name):$(server.port)"
+    secure: false
+```
+
+With `--env prod`, this prints `{"endpoint":"web-prod:8080","secure":false}`.
+For a map, specify the output type. Keys are then string expressions, so
+quote literal keys and leave variable names unquoted.
+
+```rcl
+param service: string
+output: map[int] =
+    service: 8080
+    "metrics": 9090
+```
+
 ## Convert an argument
 
 Save the following as `count.rcl` and run `runcil run count.rcl --text 3`.

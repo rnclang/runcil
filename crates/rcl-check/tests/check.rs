@@ -172,6 +172,34 @@ fn collect_item_fields_report_key_and_value_errors_at_the_source() {
     }
 }
 
+#[test]
+fn field_block_dependencies_are_values_and_not_record_names() {
+    let source = "values:\n    config:\n        self:\n            config: port\n    port: 80\noutput:\n    port: config.self.config\n";
+    let plan = check_all(source).unwrap();
+    round_trip("nested fields", &plan);
+    let source = "values:\n    a:\n        inner:\n            name: b\n    b: a\n";
+    let errors = check_all(source).unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2008");
+    for (source, code, at) in [
+        ("output: int =\n    x: 1\n", "RCL2301", (2, 5)),
+        ("output: map[int] =\n    x: 1\n", "RCL2001", (2, 5)),
+        ("output:\n    x: 1\n    \"x\": 2\n", "RCL2204", (3, 5)),
+        (
+            "output: map[int] =\n    \"x\": \"bad\"\n",
+            "RCL2301",
+            (2, 10),
+        ),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), code, "{source}");
+        assert_eq!(
+            (errors[0].position.line, errors[0].position.column),
+            at,
+            "{source}"
+        );
+    }
+}
+
 /// A plan reads back from its JSON form to the same plan and the same text.
 fn round_trip(name: &str, plan: &Plan) {
     let json = plan.to_json();

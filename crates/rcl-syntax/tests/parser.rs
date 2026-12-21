@@ -671,3 +671,24 @@ fn collect_can_be_the_output_of_an_invocation() {
     let parsed = parse("main.rcl", source.as_bytes());
     assert_eq!(errors(&parsed), []);
 }
+
+#[test]
+fn field_values_are_bounded_and_do_not_consume_the_next_statement() {
+    let source =
+        "values:\n    config:\n        port: 80\n    next: config.port\noutput: port: next\n";
+    let parsed = parse("fields.rcl", source.as_bytes());
+    assert!(errors(&parsed).is_empty());
+    let Item::Values(block) = &parsed.file.items[0] else {
+        panic!("values")
+    };
+    assert_eq!(block.bindings.len(), 2);
+    assert!(matches!(block.bindings[0].value, Expr::Fields(ref f) if !f.line));
+    assert!(matches!(parsed.file.output.unwrap().value, Expr::Fields(ref f) if f.line));
+
+    let mut deep = String::from("output:\n");
+    for i in 1..=MAX_DEPTH + 1 {
+        deep.push_str(&format!("{}key:\n", " ".repeat(i)));
+    }
+    let parsed = parse("deep.rcl", deep.as_bytes());
+    assert!(errors(&parsed).iter().any(|e| e.0 == "RCL1102"));
+}

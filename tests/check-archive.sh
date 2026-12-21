@@ -254,6 +254,50 @@ for source in collect collect-map records empty-list empty-map collect-duplicate
     compare "$source-merged" "$source-objects"
 done
 
+# Read a later binding through a nested record and use it in a collection.
+cat >inventory.rcl <<'EOF'
+param env: string
+values:
+    server:
+        name: host
+        port: 8080
+    host: "web-$env"
+
+output:
+    endpoint: "$(server.name):$(server.port)"
+    nodes: collect
+        each: i, alias in [server.name, env]
+        item:
+            index: i
+            host: alias
+    summary:
+        count: 2
+        ok: true
+
+EOF
+cat >ports.rcl <<'EOF'
+param key: string
+
+output: map[map[int]] =
+    key:
+        "http": 80
+        "https": 443
+
+EOF
+for mode in merged objects; do
+    for source in inventory ports; do
+        offline "$runcil" build --link "$mode" -o "$source-$mode" "$source.rcl"
+    done
+    capture "inventory-$mode" "./inventory-$mode" --env prod
+    test "$(cat "inventory-$mode.status")" = 0
+    test "$(cat "inventory-$mode.out")" = '{"endpoint":"web-prod:8080","nodes":[{"index":0,"host":"web-prod"},{"index":1,"host":"prod"}],"summary":{"count":2,"ok":true}}'
+    capture "ports-$mode" "./ports-$mode" --key web
+    test "$(cat "ports-$mode.status")" = 0
+    test "$(cat "ports-$mode.out")" = '{"web":{"http":80,"https":443}}'
+done
+compare inventory-merged inventory-objects
+compare ports-merged ports-objects
+
 # Template values use collect in the same child-frame ABI as scenario values.
 cat >collect-template.rcl <<'EOF'
 template servers:

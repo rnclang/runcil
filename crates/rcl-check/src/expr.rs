@@ -33,6 +33,11 @@ pub(crate) fn names(expr: &ast::Expr, out: &mut Vec<String>) {
             }
         }
         ast::Expr::List { items, .. } => items.iter().for_each(|e| names(e, out)),
+        ast::Expr::Fields(block) => {
+            for field in &block.fields {
+                names(&field.value, out);
+            }
+        }
         ast::Expr::Collect(collect) => {
             names(&collect.each.items, out);
             let local: Vec<&str> = collect.each.names.iter().map(|n| n.name.as_str()).collect();
@@ -195,6 +200,7 @@ impl Checker<'_> {
             }
             ast::Expr::Field { base, name } => self.field(expr, base, name, place),
             ast::Expr::List { items, span } => self.list(items, *span, place, expected),
+            ast::Expr::Fields(fields) => self.fields(fields, place, expected),
             ast::Expr::Collect(collect) => self.collect(collect, place, expected),
             ast::Expr::Paren { inner, .. } => {
                 let value = self.expr(inner, place, expected)?;
@@ -443,10 +449,9 @@ impl Checker<'_> {
                 (Some(Type::List(item)), false) | (Some(Type::Map(item)), true) => Some(&**item),
                 _ => None,
             };
-            let item = Box::new(match (&*collect.item, expected_item) {
-                (ast::ArgValue::Expr(expr), ty) => self.value(expr, place, ty)?,
-                (ast::ArgValue::Fields(fields), Some(ty)) => self.map(fields, ty, place)?,
-                (ast::ArgValue::Fields(fields), None) => self.record(fields, place)?,
+            let item = Box::new(match &*collect.item {
+                ast::ArgValue::Expr(expr) => self.value(expr, place, expected_item)?,
+                ast::ArgValue::Fields(fields) => self.fields(fields, place, expected_item)?,
             });
             let ty = if key.is_some() {
                 Type::map(item.ty.clone())
@@ -478,7 +483,15 @@ impl Checker<'_> {
 
     /// With no expected type a block of fields builds an anonymous record
     /// (language.md, section 11.2). Keep layout and evaluation in source order.
-    fn record(&mut self, block: &ast::Fields, place: Place) -> Option<Expr> {
+    fn fields(
+        &mut self,
+        block: &ast::Fields,
+        place: Place,
+        expected: Option<&Type>,
+    ) -> Option<Expr> {
+        if let Some(ty) = expected {
+            return self.map(block, ty, place);
+        }
         let mut seen = std::collections::HashSet::new();
         let mut fields = Vec::new();
         let mut values = Vec::new();

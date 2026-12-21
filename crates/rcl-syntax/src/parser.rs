@@ -638,7 +638,7 @@ impl<'a> Parser<'a> {
             let bindings = self
                 .block(colon, |p| {
                     let binding = p.binding(true)?;
-                    if !matches!(binding.value, Expr::Collect(_)) {
+                    if !binding.value.ends_line() {
                         p.expect(Kind::Newline, "the end of the line")?;
                     }
                     Ok(binding)
@@ -681,7 +681,7 @@ impl<'a> Parser<'a> {
     /// `Output = "output" ":" (Type "=")? Value`.
     fn output(&mut self) -> R<Output> {
         let output = self.output_value(true)?;
-        if !matches!(output.value, Expr::Collect(_)) {
+        if !output.value.ends_line() {
             self.expect(Kind::Newline, "the end of the line")?;
         }
         Ok(output)
@@ -843,12 +843,12 @@ impl<'a> Parser<'a> {
             _ => {
                 let token = self.bump();
                 let name = self.ident(token);
-                let colon = self.expect(Kind::Colon, "\":\" after the name of an argument")?;
-                let value = self.arg_value(colon.span)?;
+                self.expect(Kind::Colon, "\":\" after the name of an argument")?;
+                let value = self.arg_value()?;
                 return Ok(Property::Arg { name, value });
             }
         };
-        if !matches!(&prop, Property::Output(output) if matches!(output.value, Expr::Collect(_))) {
+        if !matches!(&prop, Property::Output(output) if output.value.ends_line()) {
             self.expect(Kind::Newline, "the end of the line")?;
         }
         Ok(prop)
@@ -856,47 +856,45 @@ impl<'a> Parser<'a> {
 
     /// A value after the colon of an argument or declaration part, including
     /// its newline or the end of its block of fields.
-    fn arg_value(&mut self, colon: Span) -> R<ArgValue> {
-        if self.peek().kind == Kind::Newline {
-            self.bump();
-            let fields = self
-                .block(colon.end, |p| {
-                    let field = p.field(true)?;
-                    if !matches!(field.value, Expr::Collect(_)) {
-                        p.expect(Kind::Newline, "the end of the line")?;
-                    }
-                    Ok(field)
-                })
-                .unwrap_or_default();
-            let span = match (fields.first(), fields.last()) {
-                (Some(a), Some(b)) => a.span.to(b.span),
-                _ => colon,
-            };
-            return Ok(ArgValue::Fields(Fields {
-                fields,
-                line: false,
-                span,
-            }));
+    fn arg_value(&mut self) -> R<ArgValue> {
+        let value = self.value_expr(true)?;
+        if !value.ends_line() {
+            self.expect(Kind::Newline, "the end of the line")?;
         }
-        let value = if self.starts_field() {
+        Ok(match value {
+            Expr::Fields(fields) => ArgValue::Fields(*fields),
+            expr => ArgValue::Expr(expr),
+        })
+    }
+
+    /// Fields after a colon or the equals sign of a typed output. A block
+    /// ends at its dedent. Inline fields leave the newline to their caller.
+    fn field_block(&mut self) -> R<Fields> {
+        let start = self.last_end;
+        let line = self.peek().kind != Kind::Newline;
+        let fields = if line {
             let mut fields = vec![self.field(false)?];
             while self.peek().kind == Kind::Comma {
                 self.bump();
                 fields.push(self.field(false)?);
             }
-            let span = fields[0].span.to(fields[fields.len() - 1].span);
-            ArgValue::Fields(Fields {
-                fields,
-                line: true,
-                span,
-            })
+            fields
         } else {
-            ArgValue::Expr(self.value_expr(true)?)
+            self.bump();
+            self.block(start, |p| {
+                let field = p.field(true)?;
+                if !field.value.ends_line() {
+                    p.expect(Kind::Newline, "the end of the line")?;
+                }
+                Ok(field)
+            })
+            .unwrap_or_default()
         };
-        if !matches!(value, ArgValue::Expr(Expr::Collect(_))) {
-            self.expect(Kind::Newline, "the end of the line")?;
-        }
-        Ok(value)
+        let span = match (fields.first(), fields.last()) {
+            (Some(a), Some(b)) => a.span.to(b.span),
+            _ => Span::new(start, start),
+        };
+        Ok(Fields { fields, line, span })
     }
 
     /// `when: expr` or `description: expr`.
@@ -997,6 +995,12 @@ impl<'a> Parser<'a> {
 
     /// A block is always the entire value. It is never an operand.
     fn value_expr(&mut self, allow_block: bool) -> R<Expr> {
+        if allow_block && (self.peek().kind == Kind::Newline || self.starts_field()) {
+            self.enter()?;
+            let fields = self.field_block();
+            self.depth -= 1;
+            return Ok(Expr::Fields(Box::new(fields?)));
+        }
         if allow_block && matches!(self.peek().kind, Kind::Block(_)) {
             let token = self.bump();
             return Ok(Expr::Str(Box::new(self.string(token)?)));

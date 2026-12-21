@@ -347,6 +347,8 @@ pub enum Expr {
     Call(Box<Call>),
     /// A collection built by iteration.
     Collect(Box<Collect>),
+    /// A block of fields in a value position (language.md, section 11.2).
+    Fields(Box<Fields>),
     /// A subscript on any expression.
     Index {
         /// The indexed value.
@@ -398,6 +400,11 @@ pub enum Expr {
 }
 
 impl Expr {
+    /// Whether parsing the value already consumed the end of its last line.
+    pub(crate) fn ends_line(&self) -> bool {
+        matches!(self, Self::Collect(_)) || matches!(self, Self::Fields(f) if !f.line)
+    }
+
     /// The expression in the source.
     pub fn span(&self) -> Span {
         match self {
@@ -407,6 +414,7 @@ impl Expr {
             Expr::Name(id) => id.span,
             Expr::Call(call) => call.span,
             Expr::Collect(collect) => collect.span,
+            Expr::Fields(fields) => fields.span,
             Expr::Index { base, brackets, .. } => base.span().to(*brackets),
             Expr::Field { base, name } => base.span().to(name.span),
             Expr::List { span, .. } | Expr::Paren { span, .. } => *span,
