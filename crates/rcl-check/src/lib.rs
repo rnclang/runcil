@@ -274,6 +274,14 @@ impl<'a> Checker<'a> {
                     .iter()
                     .map(|b| self.declare(&b.name, VarKind::Value, i, false))
                     .collect(),
+                Item::Match(step) => {
+                    self.error(
+                        Code::NotSupported,
+                        step.header,
+                        "match steps are not supported yet",
+                    );
+                    Vec::new()
+                }
                 Item::Invoke(inv) => {
                     let guarded = inv
                         .props
@@ -314,6 +322,7 @@ impl<'a> Checker<'a> {
                         steps.push(Step::Values(step));
                     }
                 }
+                Item::Match(_) => {}
                 Item::Invoke(inv) => {
                     if let Some(op) = self.invoke(inv, i, vars[0], &defaults) {
                         steps.push(Step::Operation(Box::new(op)));

@@ -73,6 +73,14 @@ impl Parser<'_> {
         }
         self.expect(Kind::Colon, after)?;
         let mut value = self.value_expr(block)?;
+        if !block && self.peek().kind == Kind::Colon {
+            self.report(
+                Code::UnexpectedToken,
+                self.position_of(self.peek()),
+                "a line holds one level of fields. Use a dotted key in the enclosing block or indent the nested fields",
+            );
+            return Err(super::Stop);
+        }
         for name in path.into_iter().rev() {
             let span = name.span.to(value.span());
             value = Expr::Fields(Box::new(Fields {

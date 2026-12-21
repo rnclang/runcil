@@ -25,7 +25,7 @@ impl Parser<'_> {
         self.report(code, self.source.position(span.start), message);
     }
 
-    fn static_string(&mut self, what: &str) -> R<Str> {
+    pub(super) fn static_string(&mut self, what: &str) -> R<Str> {
         let token = self.peek();
         if !matches!(token.kind, Kind::Str(_) | Kind::Raw(_)) {
             return Err(self.unexpected(token, what));

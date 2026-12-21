@@ -380,7 +380,14 @@ impl Lexer<'_> {
         let [dash, key, ..] = &self.tokens[first..] else {
             return;
         };
-        if dash.kind != Kind::Dash || key.kind == Kind::Newline {
+        // A signed numeric case such as `- 1: message "one"` cannot start
+        // a record. Only insert a block for tokens that can start a key.
+        if dash.kind != Kind::Dash
+            || !matches!(
+                key.kind,
+                Kind::Ident | Kind::Str(_) | Kind::Raw(_) | Kind::LParen
+            )
+        {
             return;
         }
         let end = dash.span.end;
