@@ -124,9 +124,69 @@ output: render(label, pkg: v)
 }
 
 #[test]
+fn record_field_defaults_fold_once_and_survive_embedding_and_serialization() {
+    use rcl_plan::Constant;
+    let source = r#"type Base:
+    limit: int = 2 * 3
+    label: string? = null
+    ready?: bool
+    count: int = default(7, parse[int]("bad"))
+    ports: list[int] = [80, 443]
+
+type Service:
+    embed Base
+
+param server: Service
+output: server
+"#;
+    let mut p = check_all(source).unwrap();
+    round_trip("record field defaults", &p);
+    let base = p.record("Base").unwrap();
+    assert_eq!(base.fields, p.record("Service").unwrap().fields);
+    let defaults: Vec<_> = base.fields.iter().map(|f| f.default.clone()).collect();
+    assert_eq!(
+        defaults,
+        [
+            Some(Constant::Int(6)),
+            Some(Constant::Null),
+            None,
+            Some(Constant::Int(7)),
+            Some(Constant::List(vec![Constant::Int(80), Constant::Int(443)])),
+        ]
+    );
+    let i = p.types.iter().position(|t| t.name == "Base").unwrap();
+    p.types[i].fields[0].optional = true;
+    assert!(p.validate().is_err());
+    p.types[i].fields[0].optional = false;
+    p.types[i].fields[4].default = Some(Constant::List(vec![Constant::Bool(true)]));
+    assert!(p.validate().is_err());
+}
+
+#[test]
+fn record_field_defaults_diagnose_even_unused_types() {
+    for (expr, code, column) in [
+        ("1 + n", "RCL2208", 18),
+        ("1 + nn", "RCL2001", 18),
+        ("true", "RCL2301", 14),
+        ("1 / 0", "RCL4002", 16),
+        ("null", "RCL2304", 14),
+    ] {
+        let source = format!("type T:\n    x: int = {expr}\n\nparam n: int\n");
+        let errors = check_all(&source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), code, "{source} {d:?}");
+        assert_eq!(
+            (d.position.line, d.position.column),
+            (2, column),
+            "{source} {d:?}"
+        );
+    }
+}
+
+#[test]
 fn unchecked_types_and_embedded_parameters_are_not_ignored() {
     for (source, at) in [
-        ("type T:\n    a: int = 0\n", (2, 14)),
+        ("type T[A]:\n    a: A\n", (1, 6)),
         ("params:\n    embed T\n", (2, 5)),
     ] {
         let errors = check_all(source).unwrap_err();

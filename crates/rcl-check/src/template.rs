@@ -63,7 +63,7 @@ impl<'a> Checker<'a> {
         external: &'a HashMap<String, rcl_syntax::TemplateFile>,
     ) -> (Vec<Template>, Vec<TemplateTest>) {
         let file = &parsed.file;
-        self.declare_records(file, module);
+        let records = self.record_headers(file, module);
         let mut catalog = Catalog {
             module,
             resources: self.resources(file, module, resources),
@@ -153,6 +153,9 @@ impl<'a> Checker<'a> {
             }
         }
         self.catalog = Rc::new(catalog);
+        for source in records {
+            self.declare_record(source);
+        }
 
         let mut templates = Vec::new();
         let mut reads = Vec::new();

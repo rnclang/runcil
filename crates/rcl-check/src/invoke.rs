@@ -580,6 +580,7 @@ impl<'a> Checker<'a> {
                             name: f.name.clone(),
                             ty: self.contract_type(&f.ty).unwrap_or(Type::String),
                             optional: f.optional,
+                            default: None,
                         })
                         .collect();
                     if let Some(entry) = self.records.get_mut(&full) {
@@ -607,6 +608,7 @@ impl<'a> Checker<'a> {
                 name: name.to_owned(),
                 ty,
                 optional: false,
+                default: None,
             };
             let mut fields = vec![
                 field("status", Type::String),
@@ -624,6 +626,7 @@ impl<'a> Checker<'a> {
                     name: "output".to_owned(),
                     ty: ty.clone(),
                     optional: true,
+                    default: None,
                 });
             }
             for f in &op.result {
@@ -631,6 +634,7 @@ impl<'a> Checker<'a> {
                     name: f.name.clone(),
                     ty: self.contract_type(&f.ty)?,
                     optional: f.optional,
+                    default: None,
                 });
             }
             self.records.insert(

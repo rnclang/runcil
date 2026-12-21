@@ -150,7 +150,6 @@ check/templates.yaml	insertion in a literal of one line
 check/templates.yaml	insertion next to other text
 check/templates.yaml	parameter and section of a template with one name
 check/templates.yaml	presence in the text of a section
-check/templates.yaml	render in the default of a field
 check/templates.yaml	separator that is no string
 check/templates.yaml	value and section of a template with one name
 check/templates.yaml	values and sections that use each other

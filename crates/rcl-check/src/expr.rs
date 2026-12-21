@@ -852,7 +852,7 @@ impl Checker<'_> {
                     .get(&name.name)
                     .is_some_and(|decl| match (decl.kind, place) {
                         (VarKind::Collect | VarKind::Param, _) | (_, Place::End) => true,
-                        (_, Place::Default | Place::ArgumentDefault) => false,
+                        (_, Place::Default | Place::ArgumentDefault | Place::FieldDefault) => false,
                         (VarKind::Value, Place::Item(i)) => decl.item <= i,
                         (_, Place::Item(i) | Place::Output(i)) => decl.item < i,
                     })
@@ -971,6 +971,7 @@ impl Checker<'_> {
                     name,
                     ty: value.ty.clone(),
                     optional: false,
+                    default: None,
                 });
                 values.push(value);
             }
@@ -1136,6 +1137,17 @@ impl Checker<'_> {
                 kind: ExprKind::Var { var },
             })
         };
+        if place == Place::FieldDefault
+            && (crate::PREDECLARED.contains(&id.name.as_str())
+                || self.catalog.hidden.contains(&id.name))
+        {
+            self.error(
+                Code::NotConstant,
+                id.span,
+                "a field default cannot read a scenario value",
+            );
+            return None;
+        }
         if id.name == "resources" {
             return Some(self.all_resources(id.span));
         }
@@ -1198,7 +1210,7 @@ impl Checker<'_> {
                 let visible = match (decl.kind, place) {
                     (VarKind::Collect, _) => true,
                     (VarKind::Param, _) => true,
-                    (_, Place::Default | Place::ArgumentDefault) => false,
+                    (_, Place::Default | Place::ArgumentDefault | Place::FieldDefault) => false,
                     (_, Place::End) => true,
                     (VarKind::Value, Place::Item(i)) => decl.item <= i,
                     (_, Place::Item(i) | Place::Output(i)) => decl.item < i,
@@ -1234,6 +1246,7 @@ impl Checker<'_> {
                 name: self.vars[p as usize].name.clone(),
                 ty: self.vars[p as usize].ty.clone(),
                 optional: name == "args" && default,
+                default: None,
             })
             .collect();
         self.records.insert(
@@ -1273,13 +1286,15 @@ impl Checker<'_> {
         name: &ast::Ident,
         place: Place,
     ) -> Option<Expr> {
-        if let ast::Expr::Name(root) = base
+        if place != Place::FieldDefault
+            && let ast::Expr::Name(root) = base
             && root.name == "resources"
         {
             return self.resource(whole.span(), name);
         }
         // A parameter through `params` or `args` reads the parameter.
-        if !self.isolated
+        if place != Place::FieldDefault
+            && !self.isolated
             && let Some(root) = parameter_record(base)
         {
             let found = self

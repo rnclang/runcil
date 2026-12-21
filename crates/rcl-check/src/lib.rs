@@ -108,6 +108,8 @@ struct Decl {
 enum Place {
     /// The default of a parameter.
     Default,
+    /// A record field default may only read constants.
+    FieldDefault,
     /// A shared operation argument, after parameter binding and before steps.
     ArgumentDefault,
     /// An item of the sequence, by its index: a `values` block, or the
