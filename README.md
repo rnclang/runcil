@@ -37,7 +37,7 @@ lists the targets and offline options.
 
 CI builds the [full archive layout](tests/prepare-archive.sh) with
 verified local packs and a host kit. The [offline check](tests/check-archive.sh)
-uses that layout with only `echo` on the scenario's path. It checks both
+puts only the commands used by the examples on their path. It checks both
 link modes, a second run from the cache and a program for another CPU.
 
 ## Pass lists and maps to a scenario

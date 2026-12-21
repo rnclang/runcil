@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run from the repository root with the directory from prepare-archive.sh.
-# Only echo, used by the example, is on the program's PATH.
+# Only the commands the test programs call are on their PATH.
 set -euo pipefail
 
 root=$(cd "${1:?pass the prepared directory}" && pwd)
@@ -11,6 +11,7 @@ cp examples/releases/*.rcl examples/releases/releases.json "$work/releases/"
 cd "$work"
 mkdir path
 ln -s "$(type -P echo)" path/echo
+ln -s "$(type -P printf)" path/printf
 offline() {
     env -i PATH="$work/path" RUNCIL_OFFLINE=1 RUNCIL_CACHE="$work/cache" "$@"
 }
@@ -1899,6 +1900,7 @@ release_example() {
 release_example arguments original 0 '"api"' --args-file releases/releases.json
 release_example validated original 0 '"api"' --args-file releases/releases.json
 release_example command original 0 '"api"'
+release_example command escapes 0 '"C:\\config%20"' --raw '{"releases":[{"name":"C:\\config%20"}]}'
 release_example lookup original 0 '"api"'
 release_example report original 0 '{"name":"api","port":8080}'
 release_example release original 0 '{"name":"api","port":8080}'

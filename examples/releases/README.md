@@ -41,13 +41,14 @@ selected path.
 output: json.decode[string](raw, at: "/releases/0/name")
 ```
 
-In [command.rcl](command.rcl), `echo` stands in for a tool that prints
-JSON. The alias `response` gives access to the command's standard output.
+In [command.rcl](command.rcl), `printf` stands in for a tool that prints
+JSON. The fixed format `%s` preserves backslashes and percent signs in
+`raw`. The alias `response` gives access to the command's standard output.
 
 ```rcl
 param raw: string = '{"releases":[{"name":"api","port":8080}]}'
 
-exec ["echo", raw] as response: readOnly: true
+exec ["printf", "%s", raw] as response: readOnly: true
 
 output: json.decode[string](response.text, at: "/releases/0/name")
 ```
