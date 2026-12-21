@@ -2,8 +2,8 @@
 
 use super::{Parser, R, RESERVED, VAR_WORDS};
 use crate::ast::{
-    ArgValue, Asset, Collect, Each, Expr, Ident, Import, NamedValue, Resources, Section,
-    SectionPart, Str, Template, TemplatePart, Test,
+    ArgValue, Asset, Collect, Defaults, Each, Expr, Ident, Import, NamedValue, Property, Resources,
+    Section, SectionPart, Str, Template, TemplatePart, Test,
 };
 use crate::token::Kind;
 use rcl_diag::{Code, Span};
@@ -72,6 +72,58 @@ impl Parser<'_> {
             alias,
             path,
         })
+    }
+
+    pub(super) fn defaults(&mut self) -> R<Defaults> {
+        let start = self.bump().span;
+        let mut operations = Vec::new();
+        if self.is_word(self.peek(), "for") {
+            self.bump();
+            loop {
+                let mut name = vec![self.expect_ident("an operation name")?];
+                while self.peek().kind == Kind::Dot {
+                    self.bump();
+                    name.push(self.expect_ident("a name after the dot")?);
+                }
+                operations.push(name);
+                if self.peek().kind != Kind::Comma {
+                    break;
+                }
+                self.bump();
+            }
+        }
+        let header = start.to(self.expect(Kind::Colon, "\":\" after defaults")?.span);
+        let line = self.peek().kind != Kind::Newline;
+        let mut entries = if line {
+            let mut entries = vec![self.default_entry(true)?];
+            while self.peek().kind == Kind::Comma {
+                self.bump();
+                entries.push(self.default_entry(true)?);
+            }
+            self.expect(Kind::Newline, "the end of defaults")?;
+            entries
+        } else {
+            self.bump();
+            self.block(header.end, |p| p.default_entry(false))
+                .unwrap_or_default()
+        };
+        self.group_keys(&mut entries);
+        Ok(Defaults {
+            header,
+            operations,
+            entries,
+            line,
+        })
+    }
+
+    fn default_entry(&mut self, line: bool) -> R<Property> {
+        let token = self.peek();
+        let word = self.text(token.span);
+        if token.kind != Kind::Ident || (word != "policy" && super::PROPERTY_WORDS.contains(&word))
+        {
+            return Err(self.unexpected(token, "an argument name or policy"));
+        }
+        self.argument(line)
     }
 
     fn header(&mut self, start: Span) -> R<Span> {

@@ -406,6 +406,45 @@ for mode in merged objects; do
 done
 compare dotted-merged dotted-objects
 
+# Inherited arguments run per invocation. A primary argument can replace
+# a default without evaluating it, even when it would fail at run time.
+cat >defaults.rcl <<'EOF'
+param who: string
+
+defaults for exec:
+    cmd: collect
+        each: part in ["echo", who]
+        item: part
+    readOnly: true
+
+exec as inherited
+exec ["echo", "override"] as custom
+exec as again
+
+output: [inherited.text, custom.text, again.text]
+EOF
+cat >explicit.rcl <<'EOF'
+param text: string
+
+defaults for exec: cmd: ["echo", "$(parse[int](text))"]
+
+exec ["echo", "chosen"] as explicit
+output: explicit.text
+EOF
+for mode in merged objects; do
+    for source in defaults explicit; do
+        offline "$runcil" build --link "$mode" -o "$source-$mode" "$source.rcl"
+    done
+    capture "defaults-$mode" "./defaults-$mode" --who hello
+    test "$(cat "defaults-$mode.status")" = 0
+    test "$(cat "defaults-$mode.out")" = '["hello","override","hello"]'
+    capture "explicit-$mode" "./explicit-$mode" --text bad
+    test "$(cat "explicit-$mode.status")" = 0
+    test "$(cat "explicit-$mode.out")" = '"chosen"'
+done
+compare defaults-merged defaults-objects
+compare explicit-merged explicit-objects
+
 # Template values use collect in the same child-frame ABI as scenario values.
 cat >collect-template.rcl <<'EOF'
 template servers:

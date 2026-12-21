@@ -2,7 +2,7 @@
 //! against its contract (language.md, section 12.9), the structural
 //! properties, and the result.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rcl_contract::{Argument, Contract, Limit, Literal, Operation as Contracted};
 use rcl_diag::{Code, Span};
@@ -12,7 +12,69 @@ use rcl_syntax::ast::{self, ArgValue, Key, Property};
 use crate::{Binding, Checker, Place};
 use rcl_fold::{self as consts, Value};
 
+/// Checked at declaration time, copied after an invocation's own arguments.
+pub(super) type ArgumentDefaults = BTreeMap<String, Vec<Arg>>;
+
 impl<'a> Checker<'a> {
+    /// Check every named contract, even if this file has no invocations.
+    pub(super) fn argument_defaults(&mut self, declarations: &[ast::Decl]) -> ArgumentDefaults {
+        let mut defaults = ArgumentDefaults::new();
+        let mut seen = BTreeSet::new();
+        for declaration in declarations {
+            let ast::Decl::Defaults(block) = declaration else {
+                continue;
+            };
+            let operations: Vec<_> = block
+                .operations
+                .iter()
+                .filter_map(|head| self.resolve(head))
+                .collect();
+            for entry in &block.entries {
+                let Property::Arg { name, value } = entry else {
+                    continue;
+                };
+                if name.name == "policy" {
+                    self.error(
+                        Code::NotSupported,
+                        name.span,
+                        "policy defaults need support for policies",
+                    );
+                    continue;
+                }
+                if block.operations.is_empty() {
+                    self.error(
+                        Code::UnknownArgument,
+                        name.span,
+                        "an argument default needs an operation after for",
+                    );
+                    continue;
+                }
+                for op in &operations {
+                    let Some(arg) = op.arg(&name.name) else {
+                        self.error(
+                            Code::UnknownArgument,
+                            name.span,
+                            format!("{} has no argument {}", op.name, name.name),
+                        );
+                        continue;
+                    };
+                    if !seen.insert((&op.name, &arg.name)) {
+                        self.error(
+                            Code::DuplicateBinding,
+                            name.span,
+                            format!("{} has two defaults for {}", op.name, name.name),
+                        );
+                        continue;
+                    }
+                    if let Some(checked) = self.argument(arg, value, Place::ArgumentDefault) {
+                        defaults.entry(op.name.clone()).or_default().push(checked);
+                    }
+                }
+            }
+        }
+        defaults
+    }
+
     /// The operation that the head of an invocation names, or `RCL2004`.
     fn resolve(&mut self, head: &[ast::Ident]) -> Option<&'a Contracted> {
         let contracts: &'a [Contract] = self.contracts;
@@ -59,6 +121,7 @@ impl<'a> Checker<'a> {
         inv: &ast::Invoke,
         item: usize,
         alias: Option<VarId>,
+        defaults: &ArgumentDefaults,
     ) -> Option<Operation> {
         let op = self.resolve(&inv.head)?;
         let head = inv.head[0].span;
@@ -154,6 +217,16 @@ impl<'a> Checker<'a> {
                         Some(a) => args.push(a),
                         None => failed = true,
                     }
+                }
+            }
+        }
+        // Each default is one entry, even an entire environment map.
+        // Clone the expression so the program evaluates it for every use.
+        if let Some(entries) = defaults.get(&op.name) {
+            for entry in entries {
+                if !bound.contains(&entry.name.as_str()) {
+                    bound.push(&entry.name);
+                    args.push(entry.clone());
                 }
             }
         }

@@ -9,6 +9,8 @@ pub enum Decl {
     Import(Import),
     /// A single parameter or the named entries of a parameters block.
     Params(Vec<Param>),
+    /// Arguments and policies shared by matching invocations.
+    Defaults(Defaults),
     /// Static resources of this file.
     Resources(Resources),
     /// A reusable text or data template.
@@ -23,6 +25,7 @@ impl Decl {
         match self {
             Self::Import(i) => Some(i.span),
             Self::Params(_) => None,
+            Self::Defaults(d) => Some(d.header),
             Self::Resources(r) => Some(r.header),
             Self::Template(t) => Some(t.header),
             Self::Test(t) => Some(t.header),
@@ -41,6 +44,19 @@ pub struct Import {
     pub default_alias: bool,
     /// From the keyword to the path or alias.
     pub span: Span,
+}
+
+/// A block of common settings. With no operation list only policies apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Defaults {
+    /// From `defaults` through the colon after the operation list.
+    pub header: Span,
+    /// Qualified names in source order. Empty without `for`.
+    pub operations: Vec<Vec<Ident>>,
+    /// The entries, using the argument form of an invocation.
+    pub entries: Vec<super::Property>,
+    /// Whether the entries stand on the header line.
+    pub line: bool,
 }
 
 /// A block of resources local to a file.

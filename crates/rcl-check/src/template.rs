@@ -105,7 +105,7 @@ impl<'a> Checker<'a> {
                     import.span,
                     "checking imports needs the project loader",
                 ),
-                Decl::Resources(_) | Decl::Params(_) | Decl::Test(_) => {}
+                Decl::Resources(_) | Decl::Params(_) | Decl::Test(_) | Decl::Defaults(_) => {}
             }
         }
         self.catalog = Rc::new(catalog);

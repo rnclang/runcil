@@ -1,0 +1,5 @@
+defaults for exec: cmd: ["echo", "hello"], readOnly: true
+
+exec as inherited
+exec ["echo", "override"] as custom
+output: [inherited.text, custom.text]

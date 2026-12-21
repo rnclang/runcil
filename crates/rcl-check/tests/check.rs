@@ -173,6 +173,63 @@ fn collect_item_fields_report_key_and_value_errors_at_the_source() {
 }
 
 #[test]
+fn defaults_match_explicit_arguments_and_replace_the_whole_map() {
+    fn without_positions(plan: &Plan) -> String {
+        plan.to_json()
+            .lines()
+            .map(|line| {
+                if line.contains("\"at\": \"main.rcl:") {
+                    "<position>"
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    let short = r#"param dir: string
+defaults for exec:
+    workdir: dir
+    env: "LANG": "C"
+exec "make"
+exec "make":
+    env: "HOME": "/opt"
+"#;
+    let explicit = r#"param dir: string
+exec "make":
+    workdir: dir
+    env: "LANG": "C"
+exec "make":
+    env: "HOME": "/opt"
+    workdir: dir
+"#;
+    let plan = check_all(short).unwrap();
+    round_trip("defaults", &plan);
+    assert_eq!(
+        without_positions(&plan),
+        without_positions(&check_all(explicit).unwrap())
+    );
+    for (source, code) in [
+        (
+            "defaults for exec: workdir: later\nvalues: later: \".\"\nexec \"make\"\n",
+            "RCL2009",
+        ),
+        (
+            "defaults for exec: workdir: 1\nexec \"make\": workdir: \".\"\n",
+            "RCL2301",
+        ),
+        (
+            "defaults for exec: readOnly: true, readOnly: false\n",
+            "RCL2204",
+        ),
+        ("defaults: policy.timeout: 30m\n", "RCL2104"),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), code, "{source}");
+    }
+}
+
+#[test]
 fn dotted_maps_read_both_names_and_record_keys_remain_static() {
     let source = r#"values:
     groups: map[map[int]]

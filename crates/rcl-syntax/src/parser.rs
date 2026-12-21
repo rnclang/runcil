@@ -448,6 +448,9 @@ impl<'a> Parser<'a> {
                         "params" if phase == 0 => self
                             .params(&mut has_primary)
                             .map(|entries| file.declarations.push(Decl::Params(entries))),
+                        "defaults" if phase == 0 => self
+                            .defaults()
+                            .map(|defaults| file.declarations.push(Decl::Defaults(defaults))),
                         "resources" if phase == 0 => self
                             .resources()
                             .map(|r| file.declarations.push(Decl::Resources(r))),
@@ -847,13 +850,7 @@ impl<'a> Parser<'a> {
             word if PROPERTY_WORDS.contains(&word) => {
                 return Err(self.unexpected(token, "the name of an argument"));
             }
-            _ => {
-                let token = self.bump();
-                let name = self.ident(token);
-                let value = self.key_value(true, true, "\":\" after the name of an argument")?;
-                let value = self.finish_argument(value)?;
-                return Ok(Property::Arg { name, value });
-            }
+            _ => return self.argument(false),
         };
         if !matches!(&prop, Property::Output(output) if output.value.ends_line()) {
             self.expect(Kind::Newline, "the end of the line")?;
@@ -953,17 +950,24 @@ impl<'a> Parser<'a> {
             word if PROPERTY_WORDS.contains(&word) => {
                 Err(self.unexpected(token, "the name of an argument"))
             }
-            _ => {
-                let token = self.bump();
-                let name = self.ident(token);
-                let value =
-                    match self.key_value(true, false, "\":\" after the name of an argument")? {
-                        Expr::Fields(fields) => ArgValue::Fields(*fields),
-                        expr => ArgValue::Expr(expr),
-                    };
-                Ok(Property::Arg { name, value })
-            }
+            _ => self.argument(true),
         }
+    }
+
+    /// The argument forms shared by invocations and defaults.
+    fn argument(&mut self, line: bool) -> R<Property> {
+        let token = self.bump();
+        let name = self.ident(token);
+        let expr = self.key_value(true, !line, "\":\" after the name of an argument")?;
+        let value = if line {
+            match expr {
+                Expr::Fields(fields) => ArgValue::Fields(*fields),
+                expr => ArgValue::Expr(expr),
+            }
+        } else {
+            self.finish_argument(expr)?
+        };
+        Ok(Property::Arg { name, value })
     }
 
     /// Whether the tokens at hand start a field: a key and a colon. A key
