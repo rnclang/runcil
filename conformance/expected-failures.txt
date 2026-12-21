@@ -99,7 +99,6 @@ check/errors.yaml	inferred type breaks the constraint
 check/errors.yaml	int and float operands
 check/errors.yaml	is missing does not narrow if it is true
 check/errors.yaml	is null does not make present
-check/errors.yaml	key given twice
 check/errors.yaml	list in brackets that does not fit the value before "in"
 check/errors.yaml	match cases without common type
 check/errors.yaml	match over a float
@@ -150,14 +149,9 @@ check/errors.yaml	unknown and missing field at one position
 check/errors.yaml	unknown argument name
 check/errors.yaml	unknown field in a construction
 check/errors.yaml	value of a typed map
-check/keys.yaml	insertion in a key of a record
 check/keys.yaml	key in quotes and dotted key with the same name in a record
-check/keys.yaml	key in quotes names a field
 check/keys.yaml	key that can be missing
-check/keys.yaml	key with an interpolation
 check/keys.yaml	keys of a typed construction of a map
-check/keys.yaml	member access as a key in parentheses
-check/keys.yaml	name and the same name in quotes in a record
 check/keys.yaml	parentheses in a key of a block of the type any
 check/keys.yaml	parentheses in a key of a record
 check/keys.yaml	secret as a key of a map
@@ -210,12 +204,10 @@ check/templates.yaml	values and sections that use each other
 syntax/accepted.yaml	fields named like declarations
 syntax/accepted.yaml	generic call and index
 syntax/accepted.yaml	handler and hooks hold values
-syntax/accepted.yaml	match as the name of a field and of a function
 syntax/accepted.yaml	match step with several patterns
 syntax/accepted.yaml	membership inside repetition
 syntax/accepted.yaml	patterns of several types
 syntax/accepted.yaml	presence tests and type tests
-syntax/accepted.yaml	reserved words as field names
 syntax/accepted.yaml	sensitive as an ordinary argument
 syntax/accepted.yaml	sensitive results
 syntax/accepted.yaml	session without settings
@@ -277,7 +269,6 @@ syntax/format.yaml	groups are blocks
 syntax/format.yaml	handler after a parameter
 syntax/format.yaml	nested block of a map with one name becomes a dotted key
 syntax/format.yaml	nested block with one entry becomes a dotted key
-syntax/format.yaml	nested block with one key in quotes in values goes on the line of its key
 syntax/format.yaml	optional field
 syntax/format.yaml	pipeline in a compact mapping
 syntax/format.yaml	pipeline of a primary argument
@@ -288,7 +279,6 @@ syntax/format.yaml	record element in a list
 syntax/format.yaml	spaces
 syntax/format.yaml	steps that are blocks
 syntax/format.yaml	words of import and defaults
-syntax/short-forms.yaml	block of a key of values keeps its block
 syntax/short-forms.yaml	block of a map with one name as its key becomes a dotted key
 syntax/short-forms.yaml	block with one entry goes on the line of the head
 syntax/short-forms.yaml	block with one entry on the line of its key becomes a dotted key

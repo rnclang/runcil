@@ -102,15 +102,13 @@ impl Parser<'_> {
 
     fn named_value(&mut self) -> R<NamedValue> {
         let key = self.expect_ident("a property name")?;
-        let colon = self
-            .expect(Kind::Colon, "\":\" after the property name")?
-            .span;
+        self.expect(Kind::Colon, "\":\" after the property name")?;
         let value = if key.name == "source" {
             let path = self.static_string("a template path")?;
             self.expect(Kind::Newline, "the end of the source path")?;
             ArgValue::Expr(Expr::Str(Box::new(path)))
         } else {
-            self.arg_value(colon)?
+            self.arg_value()?
         };
         Ok(NamedValue { key, value })
     }
@@ -210,8 +208,8 @@ impl Parser<'_> {
             }
             let at = p.bump().span;
             if word == "item" {
-                let colon = p.expect(Kind::Colon, "\":\" after item")?.span;
-                let value = p.arg_value(colon)?;
+                p.expect(Kind::Colon, "\":\" after item")?;
+                let value = p.arg_value()?;
                 if matches!(&value, ArgValue::Fields(fields) if fields.fields.is_empty()) {
                     p.issue(Code::MissingPart, marker, "collect item needs a value");
                 }

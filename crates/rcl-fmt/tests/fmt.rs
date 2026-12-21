@@ -344,3 +344,20 @@ fn collect_record_item_is_formatted_and_idempotent() {
     let quoted = "output: collect\n    each: server in servers\n    item:\n        \"max-connections\": 100\n";
     assert!(format_ok(quoted).contains("item: \"max-connections\": 100"));
 }
+
+#[test]
+fn nested_fields_use_the_printed_indent_and_keep_comments() {
+    // At two spaces the compact form fits. At the canonical four it is too long.
+    let text = "a".repeat(78);
+    let source = format!("values:\n  server:\n    a: \"{text}\"\n    b: 2\n");
+    let once = format_ok(&source);
+    assert_eq!(format_ok(&once), once);
+
+    let commented = "output:\n    inner:\n        # One field\n        key: 1\n    last: 2\n";
+    assert_eq!(format_ok(commented), commented);
+    let map =
+        "output: map[map[int]] =\n    \"web\":\n        \"http\": 80\n        \"https\": 443\n";
+    let clean = "output: map[map[int]] =\n    \"web\": \"http\": 80, \"https\": 443\n";
+    assert_eq!(format_ok(map), clean);
+    assert_eq!(format_ok(clean), clean);
+}

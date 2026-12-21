@@ -55,7 +55,8 @@ struct Printer<'a> {
 }
 
 fn is_block(expr: &Expr) -> bool {
-    matches!(expr, Expr::Str(s) if s.block.is_some()) || matches!(expr, Expr::Collect(_))
+    matches!(expr, Expr::Str(s) if s.block.is_some())
+        || matches!(expr, Expr::Collect(_) | Expr::Fields(_))
 }
 
 impl Printer<'_> {
@@ -234,7 +235,7 @@ impl Printer<'_> {
             }
         }
         if let Some(output) = &file.output {
-            let line = self.output(output);
+            let line = self.output(output, 0);
             self.unit(0, output.span.start, output.span.end, &line);
         }
         self.comments_before(self.text.len() as u32 + 1, 0);
@@ -263,7 +264,11 @@ impl Printer<'_> {
         let start = values.span.start;
         let head_end = start + "values".len() as u32;
         let head_col = self.column(start);
-        let bindings: Vec<String> = values.bindings.iter().map(|b| self.binding(b)).collect();
+        let bindings: Vec<String> = values
+            .bindings
+            .iter()
+            .map(|b| self.binding(b, indent + INDENT))
+            .collect();
         let line = format!("values: {}", bindings.join(", "));
         if (1..=3).contains(&bindings.len())
             && !values.bindings.iter().any(|b| is_block(&b.value))
@@ -280,14 +285,19 @@ impl Printer<'_> {
         self.block_end(head_col, indent + INDENT);
     }
 
-    fn binding(&mut self, binding: &Binding) -> String {
-        format!("{}: {}", binding.name.name, self.expr(&binding.value))
+    fn binding(&mut self, binding: &Binding, indent: usize) -> String {
+        self.named(
+            &binding.name.name,
+            binding.name.span,
+            &binding.value,
+            indent,
+        )
     }
 
-    fn output(&mut self, output: &Output) -> String {
+    fn output(&mut self, output: &Output, indent: usize) -> String {
         match &output.ty {
-            Some(ty) => format!("output: {ty} = {}", self.expr(&output.value)),
-            None => format!("output: {}", self.expr(&output.value)),
+            Some(ty) => self.after(&format!("output: {ty} ="), &output.value, indent),
+            None => self.after("output:", &output.value, indent),
         }
     }
 
@@ -365,7 +375,10 @@ impl Printer<'_> {
             self.unit(indent, head_start, invoke.span.end, &head);
             return;
         }
-        let on_line: Option<Vec<String>> = props.iter().map(|p| self.line_part(p)).collect();
+        let on_line: Option<Vec<String>> = props
+            .iter()
+            .map(|p| self.line_part(p, indent + INDENT))
+            .collect();
         if let Some(parts) = on_line
             && props.len() <= 3
             && !in_block
@@ -392,18 +405,18 @@ impl Printer<'_> {
     }
 
     /// A property on the line of a head, if it can stand there.
-    fn line_part(&mut self, prop: &Property) -> Option<String> {
+    fn line_part(&mut self, prop: &Property, indent: usize) -> Option<String> {
         match prop {
             Property::When { value, .. } => Some(format!("when: {}", self.expr(value))),
             Property::Description { value, .. } => {
                 Some(format!("description: {}", self.expr(value)))
             }
-            Property::Output(output) if output.ty.is_none() => Some(self.output(output)),
+            Property::Output(output) if output.ty.is_none() => Some(self.output(output, indent)),
             Property::Output(_) => None,
             Property::Arg {
                 name,
                 value: ArgValue::Expr(value),
-            } => Some(format!("{}: {}", name.name, self.expr(value))),
+            } => Some(format!("{}: {}", name.name, self.expr_at(value, indent))),
             Property::Arg {
                 value: ArgValue::Fields(_),
                 ..
@@ -416,7 +429,7 @@ impl Printer<'_> {
         let span = prop.span();
         match prop {
             Property::Output(output) => {
-                let line = self.output(output);
+                let line = self.output(output, indent);
                 self.unit(indent, span.start, span.end, &line);
             }
             Property::Arg {
@@ -424,7 +437,7 @@ impl Printer<'_> {
                 value: ArgValue::Fields(fields),
             } => self.fields(&name.name, name.span, fields, indent),
             _ => {
-                let line = self.line_part(prop).unwrap_or_default();
+                let line = self.line_part(prop, indent).unwrap_or_default();
                 self.unit(indent, span.start, span.end, &line);
             }
         }
@@ -436,18 +449,14 @@ impl Printer<'_> {
     /// because such a key has no dotted form.
     fn fields(&mut self, name: &str, name_span: Span, fields: &Fields, indent: usize) {
         let head_col = self.column(name_span.start);
-        let lines: Vec<String> = fields.fields.iter().map(|f| self.field(f)).collect();
+        let lines: Vec<String> = fields
+            .fields
+            .iter()
+            .map(|f| self.field(f, indent + INDENT))
+            .collect();
         let line = format!("{name}: {}", lines.join(", "));
         let end = fields.span.end.max(name_span.end);
-        let fit = match fields.fields.as_slice() {
-            [one] => !matches!(one.key, Key::Name(_)),
-            all => (2..=3).contains(&all.len()),
-        };
-        if fit
-            && !fields.fields.iter().any(|field| is_block(&field.value))
-            && !self.has_comment(name_span.start, end, fields.line, head_col)
-            && Self::fits(indent, &line)
-        {
+        if self.compact_fields(name_span, fields) && Self::fits(indent, &line) {
             self.unit(indent, name_span.start, end, &line);
             return;
         }
@@ -459,13 +468,55 @@ impl Printer<'_> {
     }
 
     /// Preserve quoted keys and the parentheses of expression keys.
-    fn field(&mut self, field: &Field) -> String {
+    fn field(&mut self, field: &Field, indent: usize) -> String {
         let key = match &field.key {
             Key::Name(id) => id.name.clone(),
             Key::Str(s) => self.src(s.span).to_owned(),
             Key::Expr(e) => self.expr(e),
         };
-        format!("{key}: {}", self.expr(&field.value))
+        self.named(&key, field.key.span(), &field.value, indent)
+    }
+
+    fn compact_fields(&self, head: Span, fields: &Fields) -> bool {
+        let fit = match fields.fields.as_slice() {
+            [one] => !matches!(one.key, Key::Name(_)),
+            all => (2..=3).contains(&all.len()),
+        };
+        fit && !fields.fields.iter().any(|field| is_block(&field.value))
+            && !self.has_comment(
+                head.start,
+                fields.span.end,
+                fields.line,
+                self.column(head.start),
+            )
+    }
+
+    /// Nested fields may share the line of their key, never the line of
+    /// the enclosing values block.
+    fn named(&mut self, key: &str, span: Span, value: &Expr, indent: usize) -> String {
+        if let Expr::Fields(fields) = value
+            && self.compact_fields(span, fields)
+        {
+            let entries: Vec<_> = fields
+                .fields
+                .iter()
+                .map(|f| self.field(f, indent + INDENT))
+                .collect();
+            let line = format!("{key}: {}", entries.join(", "));
+            if Self::fits(indent, &line) {
+                return line;
+            }
+        }
+        self.after(&format!("{key}:"), value, indent)
+    }
+
+    fn after(&mut self, head: &str, value: &Expr, indent: usize) -> String {
+        let separator = if matches!(value, Expr::Fields(_)) {
+            ""
+        } else {
+            " "
+        };
+        format!("{head}{separator}{}", self.expr_at(value, indent))
     }
 
     // ---- Expressions ----------------------------------------------------
@@ -539,6 +590,12 @@ impl Printer<'_> {
     }
 
     fn expr(&mut self, expr: &Expr) -> String {
+        self.expr_at(expr, 0)
+    }
+
+    /// The width of a block depends on its printed indentation. Using the
+    /// source column would let a second format choose a different layout.
+    fn expr_at(&mut self, expr: &Expr, indent: usize) -> String {
         match expr {
             Expr::Int(span)
             | Expr::Float(span)
@@ -588,6 +645,14 @@ impl Printer<'_> {
                 head
             }
             Expr::Field { base, name } => format!("{}.{}", self.expr(base), name.name),
+            Expr::Fields(fields) => {
+                let mut out = String::new();
+                for field in &fields.fields {
+                    out.push_str("\n    ");
+                    out.push_str(&self.field(field, indent + INDENT).replace('\n', "\n    "));
+                }
+                out
+            }
             Expr::Collect(collect) => {
                 let each = &collect.each;
                 let names = each
@@ -615,37 +680,25 @@ impl Printer<'_> {
                 match &*collect.item {
                     ArgValue::Expr(item) => out.push_str(&format!(
                         "\n    item: {}",
-                        self.expr(item).replace('\n', "\n    ")
+                        self.expr_at(item, indent + INDENT).replace('\n', "\n    ")
                     )),
                     ArgValue::Fields(fields) => {
                         let lines: Vec<String> = fields
                             .fields
                             .iter()
-                            .map(|field| self.field(field))
+                            .map(|field| self.field(field, indent + 2 * INDENT))
                             .collect();
                         let line = format!("item: {}", lines.join(", "));
-                        let fits = match fields.fields.as_slice() {
-                            [one] => !matches!(one.key, Key::Name(_)),
-                            all => (2..=3).contains(&all.len()),
-                        } && fields.fields.iter().all(|field| !is_block(&field.value))
-                            && !self.has_comment(
-                                collect.marker.start,
-                                fields.span.end,
-                                fields.line,
-                                self.column(collect.marker.start),
-                            )
-                            && Self::fits(
-                                self.column(collect.marker.start) as usize - 1 + INDENT,
-                                &line,
-                            );
+                        let fits = self.compact_fields(collect.marker, fields)
+                            && Self::fits(indent + INDENT, &line);
                         if fits {
                             out.push_str("\n    ");
                             out.push_str(&line);
                         } else {
                             out.push_str("\n    item:");
-                            for field in &fields.fields {
+                            for line in lines {
                                 out.push_str("\n        ");
-                                out.push_str(&self.field(field).replace('\n', "\n        "));
+                                out.push_str(&line.replace('\n', "\n        "));
                             }
                         }
                     }
