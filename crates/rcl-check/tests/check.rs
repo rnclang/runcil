@@ -3140,11 +3140,137 @@ fn an_explicit_current_target_resolves_to_the_same_operation() {
 }
 
 #[test]
+fn operation_each_checks_the_guard_first_and_exposes_only_aggregate_fields() {
+    let source = r#"param notes: list[string?]
+exec ["echo", note] as batch:
+    description: "Note $index"
+    output: "$index: $(result.text)"
+    when: note has value
+    each: index, note in notes
+output:
+    messages: batch.items
+    attempts: batch.attempts
+    runs: batch.iterations
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("guarded repeated operation", &plan);
+    let Step::Operation(op) = &plan.scenario.steps[0] else {
+        panic!()
+    };
+    let aggregate = &plan.var(op.name.unwrap()).ty;
+    assert_ne!(*aggregate, op.result_type);
+    let fields = &plan
+        .types
+        .iter()
+        .find(|r| Some(r.name.as_str()) == aggregate.record())
+        .unwrap()
+        .fields;
+    for (name, ty) in [
+        ("items", Type::list(Type::String)),
+        ("iterations", Type::list(op.result_type.clone())),
+    ] {
+        let field = fields.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(field.ty, ty);
+        assert!(!field.optional);
+    }
+    assert!(
+        fields
+            .iter()
+            .all(|f| f.name != "output" && f.name != "text")
+    );
+}
+
+#[test]
+fn operation_each_binds_map_keys_and_restores_the_surrounding_scope() {
+    let source = r#"param labels: map[string]
+message key + value: each: key, value in labels
+message value: each: value in labels
+message item as repeated: each: item in ["ok"]
+values:
+    item: repeated.status
+output: item
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("map and list iteration", &plan);
+}
+
+#[test]
+fn operation_each_respects_scope_and_collection_types() {
+    for (source, code) in [
+        ("message x: each: x in 3\n", "RCL2301"),
+        ("message x: each: x in x\n", "RCL2001"),
+        ("message x: each: x, x in [1]\n", "RCL2006"),
+        ("param x: int\nmessage x: each: x in [1]\n", "RCL2007"),
+        ("message x: each: x in [\"ok\"]\nmessage x\n", "RCL2001"),
+        ("message i: each: i, x in [\"ok\"]\n", "RCL2301"),
+        (
+            "message x as m: each: x in [\"ok\"]\noutput: m.items\n",
+            "RCL2002",
+        ),
+        (
+            "exec [x] as m: each: x in [\"ok\"]\noutput: m.text\n",
+            "RCL2002",
+        ),
+        (
+            "exec [x] as m: each: x in [\"ok\"], output: result.text\noutput: m.output\n",
+            "RCL2002",
+        ),
+        (
+            "param s: string?\nmessage s: each: x in [1], when: s has value\nmessage s\n",
+            "RCL2304",
+        ),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), code, "{source}\n{errors:?}");
+    }
+}
+
+#[test]
+fn operation_each_validates_bindings_source_scope_and_aggregate() {
+    let source = r#"param labels: map[string]
+message value as batch: each: key, value in labels, output: key
+output: batch.items
+"#;
+    let valid = check_all(source).unwrap();
+    round_trip("repeated message", &valid);
+    for change in 0..7 {
+        let mut p = valid.clone();
+        let Step::Operation(op) = &mut p.scenario.steps[0] else {
+            panic!()
+        };
+        let each = op.each.as_mut().unwrap();
+        let name = op.name.unwrap();
+        match change {
+            0 => each.first = Some(each.element),
+            1 => p.variables[each.element as usize].ty = Type::Bool,
+            2 => p.variables[each.first.unwrap() as usize].ty = Type::Int,
+            3 => each.source.kind = ExprKind::Var { var: each.element },
+            4 => p.scenario.output = op.output.clone(),
+            5 => p.variables[name as usize].ty = op.result_type.clone(),
+            _ => {
+                let aggregate = p.variables[name as usize].ty.record().unwrap();
+                let fields = &mut p
+                    .types
+                    .iter_mut()
+                    .find(|r| r.name == aggregate)
+                    .unwrap()
+                    .fields;
+                fields
+                    .iter_mut()
+                    .find(|f| f.name == "items")
+                    .unwrap()
+                    .optional = true;
+            }
+        }
+        assert!(p.validate().is_err(), "accepted invalid iteration {change}");
+    }
+}
+
+#[test]
 fn unimplemented_properties_cannot_silently_change_a_program() {
     for (source, at) in [
-        ("exec \"echo $x\": each: x in xs\n", (1, 17)),
         ("exec \"x\": notify: restart\n", (1, 11)),
-        ("exec \"x\": concurrency: 2, each: x in xs\n", (1, 27)),
+        ("exec \"x\": concurrency: 2, each: x in [1]\n", (1, 11)),
         ("exec \"x\": policy.timeout: 1m\n", (1, 11)),
         ("exec \"x\":\n    sensitive: true\n", (2, 5)),
         ("exec \"x\":\n    outputs.text: result.text\n", (2, 5)),

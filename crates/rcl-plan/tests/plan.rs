@@ -83,6 +83,7 @@ fn op(contract: &str, pos: Pos, result_type: &str) -> Operation {
         result_type: Type::Record(result_type.to_owned()),
         name: None,
         result: None,
+        each: None,
         guard: None,
         description: None,
         args: Vec::new(),

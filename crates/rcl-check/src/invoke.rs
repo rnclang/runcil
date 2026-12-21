@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rcl_contract::{Argument, Contract, Limit, Literal, Operation as Contracted};
 use rcl_diag::{Code, Span};
-use rcl_plan::{Arg, Expr, ExprKind, Field, MapEntry, Operation, RecordType, Type, VarId};
+use rcl_plan::{
+    Arg, Each, Expr, ExprKind, Field, MapEntry, Operation, RecordType, Type, VarId, VarKind,
+};
 use rcl_syntax::ast::{self, ArgValue, Key, Property};
 
 use crate::{Binding, Checker, Place};
@@ -171,8 +173,15 @@ impl<'a> Checker<'a> {
         alias: Option<VarId>,
         defaults: &ArgumentDefaults,
     ) -> Option<Operation> {
+        if let Some(Property::Each(each)) =
+            inv.props.iter().find(|p| matches!(p, Property::Each(_)))
+        {
+            return self.with_each(each, Place::Item(item), VarKind::Each, |checker, each| {
+                checker.check_invoke(inv, item, alias, defaults, Some(each))
+            });
+        }
         let mark = self.facts.len();
-        let operation = self.check_invoke(inv, item, alias, defaults);
+        let operation = self.check_invoke(inv, item, alias, defaults, None);
         self.facts.truncate(mark);
         operation
     }
@@ -183,21 +192,10 @@ impl<'a> Checker<'a> {
         item: usize,
         alias: Option<VarId>,
         defaults: &ArgumentDefaults,
+        each: Option<Each>,
     ) -> Option<Operation> {
         let operation = inv.operation_head();
         let (op, read) = self.resolve(operation, true)?;
-        // Iteration introduces names used even in the primary argument.
-        // Do not diagnose those names outside their future scope.
-        if let Some(Property::Each(each)) =
-            inv.props.iter().find(|p| matches!(p, Property::Each(_)))
-        {
-            self.error(
-                Code::NotSupported,
-                each.key,
-                "repeated operations are not supported yet",
-            );
-            return None;
-        }
         let head = operation[0].span;
         let mut failed = false;
 
@@ -275,13 +273,12 @@ impl<'a> Checker<'a> {
         }
         for prop in &inv.props {
             match prop {
-                Property::When { .. } => {}
+                Property::When { .. } | Property::Each(_) => {}
                 Property::Description { value, .. } => {
                     description = self.value(value, place, Some(&Type::String));
                     failed |= description.is_none();
                 }
                 Property::Hook { .. }
-                | Property::Each(_)
                 | Property::Notify { .. }
                 | Property::Limit { .. }
                 | Property::Sensitive { .. }
@@ -376,10 +373,16 @@ impl<'a> Checker<'a> {
             plain
         };
         if let (Some(alias), Some(ty)) = (alias, &result_type) {
-            self.set_type(alias, ty.clone());
+            let published = if each.is_some() {
+                self.aggregate_type(ty, output_type.as_ref())?
+            } else {
+                ty.clone()
+            };
+            self.set_type(alias, published);
             // Only later reads can see a skipped process. Its own output
             // reads the successful result above, before publication.
-            if args.iter().any(|a| path_condition(op, &a.name))
+            if each.is_none()
+                && args.iter().any(|a| path_condition(op, &a.name))
                 && let Some(decl) = self.names.get_mut(&self.vars[alias as usize].name)
             {
                 decl.guarded = true;
@@ -394,6 +397,7 @@ impl<'a> Checker<'a> {
             result_type: result_type?,
             name: alias,
             result: binding,
+            each,
             guard,
             description,
             args,
@@ -688,6 +692,53 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn required_field(name: &str, ty: Type) -> Field {
+        Field {
+            name: name.to_owned(),
+            ty,
+            optional: false,
+            default: None,
+        }
+    }
+
+    fn common_fields(&mut self) -> Option<Vec<Field>> {
+        Some(vec![
+            Self::required_field("status", Type::String),
+            Self::required_field("outcome", Type::String),
+            Self::required_field("succeeded", Type::Bool),
+            Self::required_field("failed", Type::Bool),
+            Self::required_field("skipped", Type::Bool),
+            Self::required_field("changed", Type::nullable(Type::Bool)),
+            Self::required_field("attempts", Type::Int),
+            Self::required_field("duration", Type::Duration),
+            Self::required_field("error", self.contract_type("Error?")?),
+        ])
+    }
+
+    /// The outer result has no contract fields or single output. Every
+    /// reached iteration contributes to iterations, only successes to items.
+    fn aggregate_type(&mut self, iteration: &Type, output: Option<&Type>) -> Option<Type> {
+        let name = format!("result.each({iteration})");
+        if !self.records.contains_key(&name) {
+            let mut fields = self.common_fields()?;
+            if let Some(ty) = output {
+                fields.push(Self::required_field("items", Type::list(ty.clone())));
+            }
+            fields.push(Self::required_field(
+                "iterations",
+                Type::list(iteration.clone()),
+            ));
+            self.records.insert(
+                name.clone(),
+                RecordType {
+                    name: name.clone(),
+                    fields,
+                },
+            );
+        }
+        Some(Type::Record(name))
+    }
+
     /// The record type of the result of `op`, with the field `output` of the
     /// type `output` if the invocation has an output. The common fields come
     /// from operations.md, section 1.1.
@@ -698,24 +749,7 @@ impl<'a> Checker<'a> {
             None => base,
         };
         if !self.records.contains_key(&name) {
-            let error = self.contract_type("Error?")?;
-            let field = |name: &str, ty: Type| Field {
-                name: name.to_owned(),
-                ty,
-                optional: false,
-                default: None,
-            };
-            let mut fields = vec![
-                field("status", Type::String),
-                field("outcome", Type::String),
-                field("succeeded", Type::Bool),
-                field("failed", Type::Bool),
-                field("skipped", Type::Bool),
-                field("changed", Type::nullable(Type::Bool)),
-                field("attempts", Type::Int),
-                field("duration", Type::Duration),
-                field("error", error),
-            ];
+            let mut fields = self.common_fields()?;
             if let Some(ty) = output {
                 fields.push(Field {
                     name: "output".to_owned(),

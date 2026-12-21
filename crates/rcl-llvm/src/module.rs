@@ -227,6 +227,12 @@ impl<'a> Gen<'a> {
             let Step::Operation(op) = step else {
                 continue;
             };
+            if op.each.is_some() {
+                return Err(Error(format!(
+                    "{}: native execution of repeated operations is not supported yet",
+                    op.at
+                )));
+            }
             let abi = self.operation(&op.contract)?;
             for arg in &op.args {
                 if !abi.args.contains(&arg.name) {
@@ -254,7 +260,7 @@ impl<'a> Gen<'a> {
                         continue;
                     }
                 }
-                VarKind::Args | VarKind::Params | VarKind::Collect => continue,
+                VarKind::Args | VarKind::Params | VarKind::Collect | VarKind::Each => continue,
             }
             self.slots[id] = Some(self.slot_count);
             self.slot_count += 1;
