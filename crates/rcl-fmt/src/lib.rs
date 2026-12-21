@@ -507,22 +507,27 @@ impl Printer<'_> {
 
     fn invoke(&mut self, invoke: &Invoke, indent: usize) -> bool {
         let head_start = invoke.head[0].span.start;
+        let (guard, properties) = match invoke.props.as_slice() {
+            [Property::When { value, .. }, rest @ ..] if invoke.header_guard => (Some(value), rest),
+            props => (None, props),
+        };
         let head_end = match (&invoke.alias, &invoke.primary) {
             (Some(alias), _) => alias.span.end,
             (None, Some(primary)) => primary.span().end,
             (None, None) => invoke.head[invoke.head.len() - 1].span.end,
         };
+        let head_end = guard.map_or(head_end, |value| value.span().end);
         let head_col = self.column(head_start);
         // An invocation without properties has no block in the source.
-        let line = invoke.line || invoke.props.is_empty();
+        let line = invoke.line || properties.is_empty();
         let in_block = self.has_comment(head_start, invoke.span.end, line, head_col)
-            || invoke.props.iter().any(block_property);
+            || properties.iter().any(block_property);
 
         // A description that is a string literal becomes a caption, unless
         // the block would keep nothing but comments.
         let mut described = None;
         if invoke.caption.is_none() {
-            described = invoke.props.iter().position(|p| {
+            described = properties.iter().position(|p| {
                 matches!(
                     p,
                     Property::Description {
@@ -531,11 +536,11 @@ impl Printer<'_> {
                     }
                 )
             });
-            if in_block && invoke.props.len() == 1 {
+            if in_block && properties.len() == 1 {
                 described = None;
             }
         }
-        let props: Vec<&Property> = (invoke.props.iter().enumerate())
+        let props: Vec<&Property> = (properties.iter().enumerate())
             .filter(|(i, _)| Some(*i) != described)
             .map(|(_, p)| p)
             .collect();
@@ -554,13 +559,17 @@ impl Printer<'_> {
             head.push_str(" as ");
             head.push_str(&alias.name);
         }
+        if let Some(value) = guard {
+            head.push_str(" when ");
+            head.push_str(&self.expr(value));
+        }
 
         if let Some(caption) = &invoke.caption {
             let text = self.src(caption.span).to_owned();
             self.unit(indent, caption.span.start, caption.span.end, &text);
         }
         if let Some(i) = described {
-            let Property::Description { value, .. } = &invoke.props[i] else {
+            let Property::Description { value, .. } = &properties[i] else {
                 unreachable!("the description was found above")
             };
             self.comments_before(head_start, indent);
@@ -576,7 +585,7 @@ impl Printer<'_> {
             self.unit(indent, head_start, invoke.span.end, &head);
             return false;
         }
-        let repeated = repeated_arguments(&invoke.props);
+        let repeated = repeated_arguments(properties);
         let on_line: Option<Vec<String>> = props
             .iter()
             .map(|p| self.line_part(p, indent + INDENT, &repeated))
@@ -592,7 +601,7 @@ impl Printer<'_> {
             }
         }
         self.unit_with(indent, head_start, head_end, &head, ":");
-        for (i, prop) in invoke.props.iter().enumerate() {
+        for (i, prop) in properties.iter().enumerate() {
             if Some(i) == described {
                 // The caption took its place: its comments stay, the line
                 // goes without an empty line.

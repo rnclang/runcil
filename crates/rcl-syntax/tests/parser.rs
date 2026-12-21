@@ -317,6 +317,51 @@ fn nested_group_suites_share_the_depth_limit() {
 }
 
 #[test]
+fn header_guards_keep_when_contextual_and_use_the_property_tree() {
+    for (source, argument, guard) in [
+        ("message when", Some("when"), None),
+        ("message when[0]", Some("when[0]"), None),
+        ("message when - 1", Some("when - 1"), None),
+        ("message when not in xs", Some("when not in xs"), None),
+        ("message when when ok", Some("when"), Some("ok")),
+        ("exec when enabled: cmd: [\"true\"]", None, Some("enabled")),
+        (
+            "exec when not blocked: cmd: [\"true\"]",
+            None,
+            Some("not blocked"),
+        ),
+        ("exec as x when (ok): cmd: [\"true\"]", None, Some("(ok)")),
+        ("ops.check arg as x when flag", Some("arg"), Some("flag")),
+        (
+            "message a if p else b when q if r else s",
+            Some("a if p else b"),
+            Some("q if r else s"),
+        ),
+        (
+            "message note when note has value: each: note in notes",
+            Some("note"),
+            Some("note has value"),
+        ),
+    ] {
+        let p = parse("main.rcl", source.as_bytes());
+        assert_eq!(p.diagnostics, [], "{source}");
+        let [Item::Invoke(inv)] = &p.file.items[..] else {
+            panic!()
+        };
+        assert_eq!(
+            inv.primary.as_ref().map(|arg| text(&p, arg.span())),
+            argument,
+            "{source}"
+        );
+        let condition = inv.props.iter().find_map(|prop| match prop {
+            Property::When { value, .. } => Some(text(&p, value.span())),
+            _ => None,
+        });
+        assert_eq!(condition, guard, "{source}");
+    }
+}
+
+#[test]
 fn short_forms_give_the_same_nodes() {
     let block = parse("a.rcl", b"exec \"a\":\n    when: b\n    workdir: \"/\"\n");
     let line = parse("b.rcl", b"exec \"a\": when: b, workdir: \"/\"\n");

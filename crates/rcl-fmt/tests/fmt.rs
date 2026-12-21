@@ -101,6 +101,21 @@ fn formatting_twice_changes_nothing() {
 }
 
 #[test]
+fn header_guards_keep_comments_and_wrap_only_the_tail() {
+    let source = "exec  [\"echo\",note]  as x  when note has value: # do this\n  # In the app.\n  workdir:\"app\"\n";
+    let expected = "exec [\"echo\", note] as x when note has value:    # do this\n    # In the app.\n    workdir: \"app\"\n";
+    assert_eq!(format_ok(source), expected);
+    assert_eq!(format_ok(expected), expected);
+    let arg = "a".repeat(75);
+    let long = format!("exec \"{arg}\" as a when ok: workdir: \"app\"\n");
+    let wrapped = format!("exec \"{arg}\" as a when ok:\n    workdir: \"app\"\n");
+    assert_eq!(format_ok(&long), wrapped);
+    assert_eq!(format_ok(&wrapped), wrapped);
+    let property = "message \"ready\": when: enabled    # keep\n";
+    assert_eq!(format_ok(property), property);
+}
+
+#[test]
 fn comments_are_kept() {
     let rows = [
         (

@@ -241,7 +241,7 @@ pub struct Caption {
     pub span: Span,
 }
 
-/// An invocation: `Head Expr? Alias? Tail`.
+/// An invocation with its header, guard and properties.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invoke {
     /// The caption on the line before the head.
@@ -252,7 +252,9 @@ pub struct Invoke {
     pub primary: Option<Expr>,
     /// The name after `as`.
     pub alias: Option<Ident>,
-    /// The properties, in the order of the source.
+    /// Whether the first property is a guard written on the header.
+    pub header_guard: bool,
+    /// The properties in source order, including a header guard if present.
     pub props: Vec<Property>,
     /// Whether the properties stand on the line of the head (short form
     /// S2). The nodes are the same as in a block.

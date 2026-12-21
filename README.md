@@ -150,6 +150,24 @@ This is your assertion. The command can still change state. Runcil reports
 you accept it with `okCodes`. The separate `probe` operation in the language
 specification accepts every exit code and adds an `ok` field.
 
+## Guard a step
+
+Put `when` after the argument and any alias. A false guard skips the
+step before it evaluates the arguments.
+
+```rcl
+param note: string? = null
+
+exec.read ["echo", note] as log when note has value
+
+output: log.text ?? "skipped"
+```
+
+With `--note ready`, the result is `"ready"`. With no argument it is
+`"skipped"`. The guard also tells the checker that `note` is a string
+when the command runs. The property `when: note has value` has the same
+effect. Choose one form per step. The formatter keeps your choice.
+
 ## Skip work based on a path
 
 ```rcl

@@ -2258,6 +2258,34 @@ for result in exists absent link invalid; do
     compare "pathcheck-$result-merged" "pathcheck-$result-objects"
 done
 
+cat >conditions.rcl <<'EOF'
+param raw: string = "invalid"
+param enabled: bool = false
+
+exec.read ["echo", "$(parse[int](raw))"] as a when enabled
+exec.read ["echo", "$(parse[int](raw))"] as b: when: enabled
+exec as c when not enabled: cmd: ["echo", "fallback"], readOnly: true
+
+output:
+    states: [a.status, b.status, c.status]
+    text: [a.text ?? "-", b.text ?? "-", c.text ?? "-"]
+EOF
+printf '%s\n' '{}' >conditions-0.json
+printf '%s\n' '{"enabled":true,"raw":"42"}' >conditions-1.json
+offline "$runcil" fmt --check conditions.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "conditions-$mode" conditions.rcl
+    capture "conditions-0-$mode" "./conditions-$mode" --args-file conditions-0.json
+    test "$(cat "conditions-0-$mode.status")" = 0
+    test "$(cat "conditions-0-$mode.out")" = '{"states":["skipped","skipped","success"],"text":["-","-","fallback"]}'
+    capture "conditions-1-$mode" "./conditions-$mode" --args-file conditions-1.json
+    test "$(cat "conditions-1-$mode.status")" = 0
+    test "$(cat "conditions-1-$mode.out")" = '{"states":["success","success","skipped"],"text":["42","42","-"]}'
+done
+for result in 0 1; do
+    compare "conditions-$result-merged" "conditions-$result-objects"
+done
+
 cat >dyncompare.rcl <<'EOF'
 type Item:
     name: string
