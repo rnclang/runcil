@@ -189,9 +189,7 @@ impl Checker<'_> {
                     Read::Index(root, key) => {
                         // Fold with the same rules as a field read. The
                         // ordinary check below reports an invalid key once.
-                        let before = self.diags.len();
-                        let field = self.record_key(key, Place::Default);
-                        self.diags.truncate(before);
+                        let field = self.probe(|c| c.record_key(key, Place::Default));
                         (
                             root == "args",
                             field.and_then(|id| indices.get(id.name.as_str()).copied()),

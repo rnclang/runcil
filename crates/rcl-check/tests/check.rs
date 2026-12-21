@@ -3392,6 +3392,39 @@ output: render(path, n: 9)
 }
 
 #[test]
+fn inferred_parameter_probes_preserve_generic_diagnostics() {
+    let source = r#"type Bad[T]:
+    a: T = 1
+    b: T = 2
+param name = args[json.decode[Bad[bool]]("{}").a]
+"#;
+    let errors = check_all(source).unwrap_err();
+    let lines: Vec<_> = errors
+        .iter()
+        .filter(|d| d.code == rcl_diag::Code::TypeMismatch && d.position.line < 4)
+        .map(|d| d.position.line)
+        .collect();
+    assert_eq!(lines, [2, 3], "{errors:?}");
+}
+
+#[test]
+fn inferred_parameter_signatures_preserve_generic_field_origins() {
+    let source = r#"type Box[T]:
+    value: T
+template first:
+    param box = json.decode[Box[int]]("{\"value\":1}")
+    text: "$(box.value)"
+values:
+    patch: partial[Box[int]]
+        value: 2
+output: patch.value ?? 0
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("partial after template input inference", &plan);
+    assert!(plan.record("partial[Box(int)]").unwrap().fields[0].optional);
+}
+
+#[test]
 fn inferred_parameter_types_resolve_before_binding_arguments() {
     for source in [
         "param a = args.b ?? 2\nparam b: int = a\noutput: args\n",

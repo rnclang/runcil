@@ -309,6 +309,7 @@ impl<'a> Checker<'a> {
             .into_iter()
             .map(|slot| slot.and_then(|id| checker.var_types[id as usize].take()))
             .collect();
+        self.record_origins.extend(checker.record_origins.drain());
         self.records.append(&mut checker.records);
         drop(checker);
         let catalog = Rc::get_mut(&mut self.catalog).expect("no reader during declaration");

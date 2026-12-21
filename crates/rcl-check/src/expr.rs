@@ -36,21 +36,6 @@ fn string_names<'e>(checker: &mut Checker, s: &'e ast::Str, out: &mut Vec<Read<'
     }
 }
 
-/// Resolve generic field types before collecting dependencies. A type
-/// parameter can stand for a map, whose bare keys are reads. The ordinary
-/// expression check reports any errors at the construction site.
-fn shape(checker: &mut Checker, ty: &ast::TypeRef) -> Option<Type> {
-    let before = checker.diags.len();
-    // A cached failure carries one cause to its parents. Discard the
-    // probe's cache with its diagnostics so the actual check still sees
-    // every independent error in the original declaration.
-    let saved = std::mem::take(&mut checker.failed_instances);
-    let result = checker.type_name(ty);
-    checker.failed_instances = saved;
-    checker.diags.truncate(before);
-    result
-}
-
 /// A map reads its keys as expressions. Record labels create no dependency.
 /// Propagate the element type through nested blocks and collect items.
 fn field_names<'e>(
@@ -149,7 +134,9 @@ fn value_names<'e>(
         }
         ast::Expr::Fields(fields) => field_names(checker, fields, expected, out),
         ast::Expr::Construct { ty, fields } => {
-            let ty = shape(checker, ty);
+            // A type argument can turn a field into a map, whose bare
+            // keys are dependencies.
+            let ty = checker.probe(|c| c.type_name(ty));
             field_names(checker, fields, ty.as_ref(), out)
         }
         ast::Expr::Match(value) => {
@@ -235,6 +222,18 @@ pub(crate) fn insertable(ty: &Type) -> bool {
 }
 
 impl Checker<'_> {
+    /// Resolve a dependency without reporting errors until the full
+    /// check. A failed instance caches only its first diagnostic, so
+    /// discard new failures together with the probe's diagnostics.
+    pub(super) fn probe<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.diags.len();
+        let saved = std::mem::take(&mut self.failed_instances);
+        let result = f(self);
+        self.failed_instances = saved;
+        self.diags.truncate(before);
+        result
+    }
+
     /// An expression in a place that requires a present value that is not
     /// null, of the type `expected` if it is given.
     pub(crate) fn value(
