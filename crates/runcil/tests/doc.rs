@@ -84,7 +84,7 @@ fn worked_examples_match_the_checked_reference_files() {
                 p.put(file, &fs::read_to_string(path).unwrap());
             }
         }
-        for format in ["md", "json"] {
+        for format in ["md", "json", "html"] {
             let reference =
                 fs::read_to_string(design().join(dir).join(format!("reference.{format}"))).unwrap();
             let got = p.text(&["--show-defaults", "--format", format, "-o", "-", entry]);
@@ -258,6 +258,88 @@ output: text
             .unwrap()
             .contains("\n\n# Heading |")
     );
+}
+
+#[test]
+fn html_is_portable_and_every_local_link_resolves_once() {
+    let a = Project::new("html-A");
+    let b = Project::new("html-B");
+    for p in [&a, &b] {
+        p.put(
+            "a-b.rcl",
+            r#"## <img src="file:absent"> & </nav>
+##
+## 'One' or "two"?
+
+import "./a_b.rcl" as lib
+
+## <a href="https://example.invalid">text</a>
+param private: string = "classified"
+
+output: render(lib.greet, private)
+"#,
+        );
+        p.put(
+            "a_b.rcl",
+            r#"## </h2><script>plain</script>
+template greet:
+    ## A name.
+    param name: string
+    text: "$name"
+"#,
+        );
+        p.put("a~<aside>.rcl", "output: false\n");
+    }
+    let html = a.text(&["--format=html", "a_b.rcl", "a-b.rcl", "a~<aside>.rcl"]);
+    assert_eq!(html, b.text(&["--format", "html", "."]));
+    assert_eq!(html.matches("<h1>").count(), 1);
+    assert_eq!(html.matches("<section ").count(), 4);
+    assert_eq!(html.matches("<h2 ").count(), 4);
+    assert!(html.contains("<nav aria-label=\"Contents\">"));
+    assert!(html.contains("default hidden"));
+    for expected in [
+        "&lt;img src=&quot;file:absent&quot;&gt; &amp; &lt;/nav&gt;",
+        "&#39;One&#39; or &quot;two&quot;?",
+        "a~&lt;aside&gt;.rcl",
+        "&lt;script&gt;plain&lt;/script&gt;",
+        "id=\"d-a_2Db_2Ercl\"",
+        "id=\"d-a_5Fb_2Ercl\"",
+        "id=\"d-a_7E_3Caside_3E_2Ercl\"",
+        "<a href=\"#d-a_5Fb_2Ercl--template--greet\"><code>lib.greet</code></a>",
+    ] {
+        assert!(html.contains(expected), "{expected}");
+    }
+    for forbidden in [
+        "<img",
+        "<script",
+        "<aside>",
+        "<iframe",
+        "<link ",
+        "<base ",
+        "<object",
+        "<form",
+        "url(",
+        "@import",
+        "classified",
+        a.0.to_str().unwrap(),
+    ] {
+        assert!(!html.contains(forbidden), "{forbidden}");
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for suffix in html.split(" id=\"").skip(1) {
+        let id = suffix.split_once('"').unwrap().0;
+        assert!(ids.insert(id), "duplicate {id}");
+    }
+    let mut count = 0;
+    for suffix in html.split(" href=\"").skip(1) {
+        let href = suffix.split_once('"').unwrap().0;
+        let id = href.strip_prefix('#').expect("a local fragment");
+        assert!(ids.contains(id), "missing {href}");
+        count += 1;
+    }
+    assert_eq!(count, 6);
+    let shown = a.text(&["--format=html", "--show-defaults", "a-b.rcl"]);
+    assert!(shown.contains("default <code>&quot;classified&quot;</code>"));
 }
 
 #[test]

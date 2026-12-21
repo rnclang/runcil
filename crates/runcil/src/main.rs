@@ -25,7 +25,7 @@ Commands:
   fmt --diff path...    Print how each file differs from its canonical text
   fmt -                 Format standard input to standard output
   doc [options] [path...]
-                        Write a scenario reference in Markdown or JSON
+                        Write a reference in Markdown, JSON or HTML
   test [options] [path...]
                         Run template tests in the given files or directories
                         (default .)
@@ -110,7 +110,7 @@ Check entries and local imports and write their public reference. A directory
 selects the .rcl files below it. The default is the current directory. Use
 one project root. No scenario, command or test runs.
 
-  --format md|json         Markdown (default) or version 1 JSON
+  --format md|json|html    Markdown (default), version 1 JSON or offline HTML
   --show-defaults          Publish reviewed scalar literals on scenario parameters
   -o path                  Create a new file. The default or - is standard output
   --project-root dir       Limit file references to this directory

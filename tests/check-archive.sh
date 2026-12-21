@@ -22,6 +22,9 @@ grep -Eq '^pack +[^ ]+ +release ' parts
 offline "$runcil" toolchain verify
 offline "$runcil" fmt --check hello.rcl
 offline "$runcil" check hello.rcl
+offline "$runcil" doc --format html -o hello.html hello.rcl
+grep -F '<a href="#d-hello_2Ercl">hello.rcl</a>' hello.html
+grep -F 'default hidden' hello.html
 offline "$runcil" doc hello.rcl >hello.md
 grep -Fx '## hello.rcl' hello.md
 grep -F '| hidden |' hello.md

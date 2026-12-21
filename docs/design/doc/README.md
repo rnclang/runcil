@@ -2,22 +2,20 @@
 
 Design for [#91](https://github.com/rnclang/runcil/issues/91). The
 [documentation contract](https://github.com/rnclang/rnclang/blob/master/spec/tool.md#doc)
-defines the command. The Markdown and JSON examples below are checked
-against the CLI. The HTML pages illustrate the proposed offline view.
+defines the command. The Markdown, JSON and HTML examples below are checked
+against the CLI.
 
-**Start with Markdown and versioned JSON.** Markdown belongs alongside
-the source and works in a repository viewer. Editors need stable
-identifiers and typed facts, which JSON can carry without layout
-conventions. Generate both from one checked model. Add offline HTML
-once that model has fixtures. HTML gives readers navigation without
-a Markdown renderer and needs separate accessibility and escaping tests.
+**All three views share one checked model.** Markdown belongs alongside
+the source and works in a repository viewer. Editors can use the stable
+identifiers and typed facts in JSON. HTML provides local links, keyboard
+navigation and a printable page with no external resources.
 
 ## Worked examples
 
 Each row describes one entry. Use its parent directory as the project
 root. Both examples opt in to showing reviewed, public literal defaults
 with `--show-defaults`. The two entries have been checked, built and
-run independently of this proposed command.
+run independently of the documentation command.
 
 | Inputs | Markdown | JSON v1 | Offline page |
 | --- | --- | --- | --- |

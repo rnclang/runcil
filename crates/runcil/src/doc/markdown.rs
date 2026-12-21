@@ -1,16 +1,11 @@
 //! Markdown tables with generated anchors. Author text is plain text.
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use super::model::{DefaultValue, Document, Output, Parameter};
 
 pub(super) fn render(document: &Document) -> String {
-    let names: HashMap<_, _> = document
-        .templates
-        .iter()
-        .map(|t| (&t.id, &t.name))
-        .collect();
+    let names = document.template_names();
     let mut out = String::from("# Runcil reference\n");
     for entry in &document.entries {
         heading(&mut out, &entry.id, &entry.path, entry.doc.as_deref());
@@ -33,7 +28,7 @@ pub(super) fn render(document: &Document) -> String {
             );
             let mut first = true;
             for id in &import.refs {
-                if let Some(name) = names.get(id) {
+                if let Some(name) = names.get(id.as_str()) {
                     out.push_str(if first { " See " } else { ", " });
                     first = false;
                     let label = code(&format!("{}.{name}", import.alias));

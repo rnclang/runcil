@@ -1,5 +1,6 @@
 //! Generate one document after all entries and imports have passed the check.
 
+mod html;
 mod markdown;
 mod model;
 
@@ -15,6 +16,7 @@ enum Format {
     #[default]
     Markdown,
     Json,
+    Html,
 }
 
 #[derive(Default)]
@@ -53,6 +55,7 @@ fn options<'a>(args: &[&'a str]) -> Result<Options<'a>, Failure> {
                 options.format = match value()? {
                     "md" => Format::Markdown,
                     "json" => Format::Json,
+                    "html" => Format::Html,
                     other => {
                         return Err(Failure::Usage(format!(
                             "unknown documentation format {other:?}"
@@ -111,6 +114,7 @@ pub fn doc(args: &[&str]) -> Result<u8, Failure> {
     let document = selection.finish();
     let text = match options.format {
         Format::Markdown => markdown::render(&document),
+        Format::Html => html::render(&document),
         Format::Json => {
             let mut json = serde_json::to_string_pretty(&document)
                 .map_err(|e| Failure::Input(e.to_string()))?;
