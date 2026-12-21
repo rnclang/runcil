@@ -1053,6 +1053,44 @@ for result in basic negative zero duration scale ratio instant overflow order; d
     compare "times-$result-merged" "times-$result-objects"
 done
 
+# Resolve decimal integer literals in float and nullable float contexts.
+cat >promotion.rcl <<'EOF'
+param ratio: float = -(2)
+param amount: float? = null
+param c: bool = true
+param vector: list[float?] = [1, null, -(2)]
+output:
+    values: [null, 1, (-2), ratio]
+    reversed: [ratio, 2, null]
+    optional: amount ?? 0
+    fallback: default(0, ratio)
+    relation: ratio > (1)
+    member: -1 in vector
+    list: ratio in [1, 2]
+    arithmetic: 1 + ratio * -(2)
+    huge: 9007199254740993 + ratio
+    selected: 1 if c else ratio
+    matched: match c
+        true: 1
+        else: ratio
+EOF
+offline "$runcil" fmt --check promotion.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "promotion-$mode" promotion.rcl
+    capture "promotion-negative-$mode" "./promotion-$mode"
+    test "$(cat "promotion-negative-$mode.status")" = 0
+    test "$(cat "promotion-negative-$mode.out")" = '{"values":[null,1.0,-2.0,-2.0],"reversed":[-2.0,2.0,null],"optional":0.0,"fallback":0.0,"relation":false,"member":false,"list":false,"arithmetic":5.0,"huge":9007199254740990.0,"selected":1.0,"matched":1.0}'
+    capture "promotion-given-$mode" "./promotion-$mode" --ratio 2 --amount 1.5 --c=false
+    test "$(cat "promotion-given-$mode.status")" = 0
+    test "$(cat "promotion-given-$mode.out")" = '{"values":[null,1.0,-2.0,2.0],"reversed":[2.0,2.0,null],"optional":1.5,"fallback":0.0,"relation":true,"member":false,"list":true,"arithmetic":-3.0,"huge":9007199254740994.0,"selected":2.0,"matched":2.0}'
+    capture "promotion-fraction-$mode" "./promotion-$mode" --ratio 0.25 --amount 0
+    test "$(cat "promotion-fraction-$mode.status")" = 0
+    test "$(cat "promotion-fraction-$mode.out")" = '{"values":[null,1.0,-2.0,0.25],"reversed":[0.25,2.0,null],"optional":0.0,"fallback":0.0,"relation":false,"member":false,"list":false,"arithmetic":0.5,"huge":9007199254740992.0,"selected":1.0,"matched":1.0}'
+done
+for result in negative given fraction; do
+    compare "promotion-$result-merged" "promotion-$result-objects"
+done
+
 # Test keys independently of their values. An index error belongs to the bracket.
 cat >access.rcl <<'EOF'
 param index: int

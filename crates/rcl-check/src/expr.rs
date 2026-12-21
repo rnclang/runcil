@@ -238,6 +238,40 @@ impl Checker<'_> {
         Some(self.narrow(value))
     }
 
+    // Only the literal itself can acquire a different type, through any
+    // parentheses and at most one minus sign (language.md, section 8.5).
+    fn decimal(&self, source: &ast::Expr) -> bool {
+        let mut expr = ungroup(source);
+        if let ast::Expr::Negative { operand, .. } = expr {
+            expr = ungroup(operand);
+        }
+        matches!(expr, ast::Expr::Int(span) if !self.source.text()[span.start as usize..span.end as usize].starts_with("0o"))
+    }
+
+    fn operands(
+        &mut self,
+        left: &ast::Expr,
+        right: &ast::Expr,
+        place: Place,
+    ) -> Option<(Expr, Expr)> {
+        // Defer reading a decimal magnitude until its peer supplies the type.
+        // This also admits a large decimal that fits a finite float but not int.
+        let reverse = self.decimal(left) && !self.decimal(right);
+        let (first, second) = if reverse {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        let first = self.expr(first, place, None)?;
+        let float = required(&first.ty) == &Type::Float && self.decimal(second);
+        let second = self.expr(second, place, float.then_some(&Type::Float))?;
+        Some(if reverse {
+            (second, first)
+        } else {
+            (first, second)
+        })
+    }
+
     fn unrefined(
         &mut self,
         expr: &ast::Expr,
@@ -252,7 +286,9 @@ impl Checker<'_> {
                 kind,
             })
         };
+        let wants_float = expected.map(required) == Some(&Type::Float);
         match expr {
+            ast::Expr::Int(span) if wants_float && self.decimal(expr) => self.float_literal(*span),
             ast::Expr::Int(span) => {
                 let text = &self.source.text()[span.start as usize..span.end as usize];
                 let value = match text.strip_prefix("0o") {
@@ -273,19 +309,7 @@ impl Checker<'_> {
             }
             ast::Expr::Bool(value, _) => node(Type::Bool, ExprKind::Bool { value: *value }),
             ast::Expr::Null(_) => node(Type::Null, ExprKind::Null),
-            ast::Expr::Float(span) => {
-                let text = &self.source.text()[span.start as usize..span.end as usize];
-                if let Some(f) = rcl_fold::parse_float(text) {
-                    node(Type::Float, ExprKind::Float { bits: f.to_bits() })
-                } else {
-                    self.error(
-                        Code::ConstantOutOfRange,
-                        *span,
-                        "the literal is outside the range of float",
-                    );
-                    None
-                }
-            }
+            ast::Expr::Float(span) => self.float_literal(*span),
             ast::Expr::Duration(span) => {
                 let text = &self.source.text()[span.start as usize..span.end as usize];
                 if let Some(nanos) = rcl_fold::parse_duration(text) {
@@ -344,13 +368,14 @@ impl Checker<'_> {
             ast::Expr::Negative { op, operand } => {
                 // A direct minus is part of the one exceptional magnitude
                 // whose positive counterpart cannot be represented.
-                if let ast::Expr::Int(span) = operand.as_ref() {
+                let as_float = wants_float && self.decimal(expr);
+                if !as_float && let ast::Expr::Int(span) = operand.as_ref() {
                     let text = &self.source.text()[span.start as usize..span.end as usize];
                     if text == "9223372036854775808" {
                         return node(Type::Int, ExprKind::Int { value: i64::MIN });
                     }
                 }
-                let arg = self.expr(operand, place, None)?;
+                let arg = self.expr(operand, place, as_float.then_some(&Type::Float))?;
                 if !matches!(
                     required(&arg.ty),
                     Type::Int | Type::Float | Type::Duration | Type::Null
@@ -414,6 +439,26 @@ impl Checker<'_> {
         }
     }
 
+    fn float_literal(&mut self, span: Span) -> Option<Expr> {
+        let text = &self.source.text()[span.start as usize..span.end as usize];
+        if let Some(value) = rcl_fold::parse_float(text) {
+            Some(Expr {
+                at: self.pos(span),
+                ty: Type::Float,
+                kind: ExprKind::Float {
+                    bits: value.to_bits(),
+                },
+            })
+        } else {
+            self.error(
+                Code::ConstantOutOfRange,
+                span,
+                "the literal is outside the range of float",
+            );
+            None
+        }
+    }
+
     fn binary(
         &mut self,
         op: BinOp,
@@ -460,9 +505,7 @@ impl Checker<'_> {
             | BinOp::Le
             | BinOp::Gt
             | BinOp::Ge => {
-                let l = self.expr(left, place, None);
-                let r = self.expr(right, place, None);
-                let (l, r) = (l?, r?);
+                let (l, r) = self.operands(left, right, place)?;
                 let Some((operation, ty)) = arithmetic(op, &l.ty, &r.ty) else {
                     self.error(
                         Code::InvalidOperands,
@@ -484,20 +527,15 @@ impl Checker<'_> {
                 // An operand whose own type is unknown, such as [], gets the
                 // type of the other operand.
                 let (l, r) = if is_empty_list(left) && !is_empty_list(right) {
-                    let r = self.expr(right, place, None);
-                    let want = r.as_ref().map(|r| plain(&r.ty));
-                    (self.expr(left, place, want.as_ref()), r)
-                } else {
-                    let l = self.expr(left, place, None);
-                    let want = l.as_ref().map(|l| plain(&l.ty));
-                    let r = if is_empty_list(right) {
-                        self.expr(right, place, want.as_ref())
-                    } else {
-                        self.expr(right, place, None)
-                    };
+                    let r = self.expr(right, place, None)?;
+                    (self.expr(left, place, Some(required(&r.ty)))?, r)
+                } else if is_empty_list(right) {
+                    let l = self.expr(left, place, None)?;
+                    let r = self.expr(right, place, Some(required(&l.ty)))?;
                     (l, r)
+                } else {
+                    self.operands(left, right, place)?
                 };
-                let (l, r) = (l?, r?);
                 let comparable = !matches!(plain(&l.ty), Type::Record(_) | Type::Map(_));
                 let null_test = matches!(
                     (&l.ty, &r.ty),
@@ -584,7 +622,9 @@ impl Checker<'_> {
     ) -> Option<Expr> {
         // [] on the left needs the collection's element type. In the
         // opposite direction a literal list gets the needle's type.
-        let (needle, collection) = if is_empty_list(left) && !is_empty_list(right) {
+        let literal = ungroup(right);
+        let infer_needle = self.decimal(left) && !matches!(literal, ast::Expr::List { .. });
+        let (needle, collection) = if infer_needle || is_empty_list(left) && !is_empty_list(right) {
             let collection = self.value(right, place, None)?;
             let expected = match &collection.ty {
                 Type::List(item) => Some(item.as_ref()),
@@ -593,10 +633,6 @@ impl Checker<'_> {
             (self.expr(left, place, expected)?, collection)
         } else {
             let needle = self.expr(left, place, None)?;
-            let mut literal = right;
-            while let ast::Expr::Paren { inner, .. } = literal {
-                literal = inner;
-            }
             let want = (matches!(literal, ast::Expr::List { .. }) && needle.ty != Type::Null)
                 .then(|| Type::list(needle.ty.clone()));
             let collection = self.expr(right, place, want.as_ref())?;
@@ -685,6 +721,9 @@ impl Checker<'_> {
     ) -> Option<Vec<Expr>> {
         let mut out = Vec::with_capacity(items.len());
         let mut common = expected.cloned();
+        // Direct decimal literals need no bindings. Resolve their magnitude
+        // after the other parts have selected int or float.
+        let mut only_literals = true;
         let mut failed = false;
         for (index, item) in items.enumerate() {
             // An empty list needs a sibling with a known element type.
@@ -696,30 +735,49 @@ impl Checker<'_> {
                 out.push((item, None));
                 continue;
             }
-            let mark = self.facts.len();
-            if let Some(test) = condition {
-                self.assume(test, index == 0);
-            }
-            // Only a declared type constrains the following expressions.
-            // An inferred int can still become int? when a later item is null.
-            let value = match expected {
-                Some(ty) if !matches!(ty, Type::Record(_)) && condition.is_some() => self
-                    .optional(item, place, Some(ty))
-                    .and_then(|v| self.fits(item.span(), v, Some(ty))),
-                Some(ty) if !matches!(ty, Type::Record(_)) => self.value(item, place, Some(ty)),
-                _ if is_empty_list(item) => self.value(item, place, common.as_ref()),
-                _ if condition.is_some() => self.optional(item, place, None),
-                _ => self.expr(item, place, None),
-            };
-            self.facts.truncate(mark);
-            let Some(value) = value else {
-                failed = true;
-                continue;
+            let value = if expected.is_none() && self.decimal(item) {
+                None
+            } else {
+                let mark = self.facts.len();
+                if let Some(test) = condition {
+                    self.assume(test, index == 0);
+                }
+                // Only a declared type constrains the following expressions.
+                // An inferred int can still become int? when a later item is null.
+                let value = match expected {
+                    Some(ty) if !matches!(ty, Type::Record(_)) && condition.is_some() => self
+                        .optional(item, place, Some(ty))
+                        .and_then(|v| self.fits(item.span(), v, Some(ty))),
+                    Some(ty) if !matches!(ty, Type::Record(_)) => self.value(item, place, Some(ty)),
+                    _ if is_empty_list(item) => self.value(item, place, common.as_ref()),
+                    _ if condition.is_some() => self.optional(item, place, None),
+                    _ => self.expr(item, place, None),
+                };
+                self.facts.truncate(mark);
+                let Some(value) = value else {
+                    failed = true;
+                    continue;
+                };
+                Some(value)
             };
             if expected.is_none() {
+                let current = common.as_ref().map(required);
+                let part = match &value {
+                    Some(v) => &v.ty,
+                    None if current == Some(&Type::Float) => &Type::Float,
+                    None => &Type::Int,
+                };
+                if only_literals && required(part) == &Type::Float && current == Some(&Type::Int) {
+                    common = Some(if matches!(common, Some(Type::Nullable(_))) {
+                        Type::nullable(Type::Float)
+                    } else {
+                        Type::Float
+                    });
+                }
+                only_literals &= value.is_none() || *part == Type::Null;
                 common = match &common {
-                    None => Some(value.ty.clone()),
-                    Some(ty) => match common_type(ty, &value.ty) {
+                    None => Some(part.clone()),
+                    Some(ty) => match common_type(ty, part) {
                         Some(ty) => Some(ty),
                         None => {
                             self.error(
@@ -733,7 +791,7 @@ impl Checker<'_> {
                     },
                 };
             }
-            out.push((item, Some(value)));
+            out.push((item, value));
         }
         if failed {
             return None;
@@ -1416,6 +1474,13 @@ impl Checker<'_> {
         };
         kind == VarKind::Result && decl.var == var && !decl.guarded
     }
+}
+
+fn ungroup(mut expr: &ast::Expr) -> &ast::Expr {
+    while let ast::Expr::Paren { inner, .. } = expr {
+        expr = inner;
+    }
+    expr
 }
 
 pub(super) fn is_empty_list(expr: &ast::Expr) -> bool {

@@ -117,9 +117,23 @@ impl Checker<'_> {
         let left_span = first.span;
         let right_span = second.span;
         let left_hint = expected.map(|ty| if coalesce { nullable(ty) } else { ty.clone() });
-        let left = self.fallback_part(first, place, left_hint.as_ref());
-        let right = self.fallback_part(second, place, expected);
-        let (left, right) = (left?, right?);
+        let left_literal = expected.is_none()
+            && matches!(first.value, ArgumentValue::Source(x) if self.decimal(x));
+        let right_literal = expected.is_none()
+            && matches!(second.value, ArgumentValue::Source(x) if self.decimal(x));
+        let (left, right) = if left_literal && !right_literal {
+            let right = self.fallback_part(second, place, None)?;
+            let hint = (known(&right).map(required) == Some(&Type::Float)).then_some(&Type::Float);
+            (self.fallback_part(first, place, hint)?, right)
+        } else {
+            let left = self.fallback_part(first, place, left_hint.as_ref())?;
+            let hint = if right_literal && known(&left).map(required) == Some(&Type::Float) {
+                Some(&Type::Float)
+            } else {
+                expected
+            };
+            (left, self.fallback_part(second, place, hint)?)
+        };
         let a = known(&left);
         let b = known(&right);
         let ty = match (expected, a, b) {
