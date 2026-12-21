@@ -18,7 +18,6 @@ check/errors.yaml	a test of a call does not narrow
 check/errors.yaml	an empty list in a function
 check/errors.yaml	an index of any that is a float
 check/errors.yaml	an unknown field in brackets
-check/errors.yaml	an unknown field of a block comes first
 check/errors.yaml	an unknown field of a record that can be null
 check/errors.yaml	argument bound twice
 check/errors.yaml	argument error comes first
@@ -40,17 +39,12 @@ check/errors.yaml	missing argument
 check/errors.yaml	mixed numbers in a function
 check/errors.yaml	operand types before presence
 check/errors.yaml	possibly missing value for a function argument with a default
-check/errors.yaml	required field not given
-check/errors.yaml	required field not given, no type name
 check/errors.yaml	sortBy an unknown field
 check/errors.yaml	sortBy of a list of numbers
 check/errors.yaml	too many arguments
 check/errors.yaml	type before presence
 check/errors.yaml	type test that cannot be true
-check/errors.yaml	unknown and missing field at one position
 check/errors.yaml	unknown argument name
-check/errors.yaml	unknown field in a construction
-check/keys.yaml	parentheses in a key of a record
 check/keys.yaml	secret as a key of a map
 check/policies.yaml	all policies of an operation and the policies of a group
 check/policies.yaml	backoff is no policy
