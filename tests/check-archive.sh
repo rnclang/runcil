@@ -1534,6 +1534,49 @@ for result in map port outside empty nil wrong-field wrong-index; do
     compare "lookup-$result-merged" "lookup-$result-objects"
 done
 
+# Preserve declared field order, explicit nulls and defaults when encoding documents.
+cat >documents.rcl <<'EOF'
+type Host:
+    zone: string
+    endpoint: string
+    replicas: int = 2
+    hint?: string?
+
+param host: Host
+param indent: int = 0
+
+output:
+    compact: json(host)
+    pretty: json(indent: indent, value: host)
+    asYaml: host |> yaml
+    empty: json[list[string]]([])
+    nil: json(null)
+    scalar: yaml(host.replicas)
+EOF
+printf '%s\n' '{"host":{"endpoint":"db","zone":"eu"}}' > cluster.json
+printf '%s\n' '{"host":{"endpoint":"ci","zone":"us","hint":null,"replicas":7}}' > nullable.json
+offline "$runcil" fmt --check documents.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "documents-$mode" documents.rcl
+    capture "documents-normal-$mode" "./documents-$mode" --args-file cluster.json
+    test "$(cat "documents-normal-$mode.status")" = 0
+    test "$(cat "documents-normal-$mode.out")" = '{"compact":"{\"zone\":\"eu\",\"endpoint\":\"db\",\"replicas\":2}","pretty":"{\"zone\":\"eu\",\"endpoint\":\"db\",\"replicas\":2}","asYaml":"zone: eu\nendpoint: db\nreplicas: 2\n","empty":"[]","nil":"null","scalar":"2\n"}'
+    capture "documents-nullable-$mode" "./documents-$mode" --args-file nullable.json --indent 2
+    test "$(cat "documents-nullable-$mode.status")" = 0
+    test "$(cat "documents-nullable-$mode.out")" = '{"compact":"{\"zone\":\"us\",\"endpoint\":\"ci\",\"replicas\":7,\"hint\":null}","pretty":"{\n  \"zone\": \"us\",\n  \"endpoint\": \"ci\",\n  \"replicas\": 7,\n  \"hint\": null\n}","asYaml":"zone: us\nendpoint: ci\nreplicas: 7\nhint: null\n","empty":"[]","nil":"null","scalar":"7\n"}'
+    capture "documents-negative-$mode" "./documents-$mode" --args-file cluster.json --indent=-1
+    test "$(cat "documents-negative-$mode.status")" = 1
+    test ! -s "documents-negative-$mode.out"
+    grep -F 'RCL4005 InvalidArgument at documents.rcl:12:13' "documents-negative-$mode.err" >/dev/null
+    capture "documents-high-$mode" "./documents-$mode" --args-file nullable.json --indent 17
+    test "$(cat "documents-high-$mode.status")" = 1
+    test ! -s "documents-high-$mode.out"
+    grep -F 'RCL4005 InvalidArgument at documents.rcl:12:13' "documents-high-$mode.err" >/dev/null
+done
+for result in normal nullable negative high; do
+    compare "documents-$result-merged" "documents-$result-objects"
+done
+
 # Choose list and scalar ordering overloads and bind text and byte arguments.
 cat >extrema.rcl <<'EOF'
 param ratio: float = 2.5

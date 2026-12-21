@@ -41,8 +41,8 @@ pub fn valid_call(name: &str, args: &[Expr], indices: &[u32], result: &Type) -> 
             return false;
         }
     }
-    if collection_function(name) {
-        return valid_collection(name, &inputs, result);
+    if generic_function(name) {
+        return valid_generic(name, &inputs, result);
     }
     if name == "sha256" {
         return *result == Type::String
@@ -62,10 +62,9 @@ pub fn valid_call(name: &str, args: &[Expr], indices: &[u32], result: &Type) -> 
     })
 }
 
-/// Collection and ordering functions with one inferred type parameter.
-/// It describes an element, a map entry or the operands of min or max. The arguments of a variadic call occupy consecutive
-/// positions in the parameter array.
-pub fn collection_function(name: &str) -> bool {
+/// Generic calls with a single inferred type parameter. Variadic
+/// arguments occupy consecutive slots in the parameter array.
+pub fn generic_function(name: &str) -> bool {
     matches!(
         name,
         "at" | "first"
@@ -86,12 +85,15 @@ pub fn collection_function(name: &str) -> bool {
             | "sort"
             | "min"
             | "max"
+            | "json"
+            | "yaml"
     )
 }
 
-fn valid_collection(name: &str, inputs: &[Option<&Type>], result: &Type) -> bool {
+fn valid_generic(name: &str, inputs: &[Option<&Type>], result: &Type) -> bool {
     use Type::{Int, List, Map, String};
     match (name, inputs) {
+        ("json", [Some(_), Some(Int)]) | ("yaml", [Some(_)]) => *result == String,
         ("first" | "last", [Some(List(item))])
         | ("at", [Some(List(item)), Some(Int)])
         | ("at", [Some(Map(item)), Some(String)]) => item.as_ref() == result,
