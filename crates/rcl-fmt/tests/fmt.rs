@@ -189,7 +189,7 @@ fn keys_are_printed_as_written() {
 #[test]
 fn record_fields_and_embedded_types_keep_comments_and_empty_lines() {
     let source = "type Pair [ A,B, ] : # header\n  embed mod.Base [ A ] # base\n  # optional\n  embed ? : B ?\n\n  values : int=1+2\nparams:\n  embed Pair [ string,bool ]\n  primary: string\n";
-    let want = "type Pair[A, B]: # header\n    embed mod.Base[A] # base\n    # optional\n    embed?: B?\n\n    values: int = 1 + 2\n\nparams:\n    embed Pair[string, bool]\n    primary: string\n";
+    let want = "type Pair[A, B]:    # header\n    embed mod.Base[A]    # base\n    # optional\n    embed?: B?\n\n    values: int = 1 + 2\n\nparams:\n    embed Pair[string, bool]\n    primary: string\n";
     assert_eq!(format_ok(source), want);
     assert_eq!(format_ok(want), want);
 }
@@ -433,7 +433,7 @@ fn match_values_keep_arm_comments_and_block_indentation() {
     for (source, want) in [
         (
             "output: match x\n    true: # choose one\n        key: \"A\"\n    else: \"B\"\n",
-            "output: match x\n    true: # choose one\n        key: \"A\"\n    else: \"B\"\n",
+            "output: match x\n    true:    # choose one\n        key: \"A\"\n    else: \"B\"\n",
         ),
         (
             "output: match x\n  - 1,  0: match y\n    \"a\": true\n    else: false\n",
@@ -516,7 +516,7 @@ fn dotted_keys_keep_comments_quoted_names_and_grouped_prefixes() {
         ),
         (
             "deploy:\n   long.section.key: # keep\n       - \"ok\"\n",
-            "deploy:\n    long:\n        section:\n            key: # keep\n                - \"ok\"\n",
+            "deploy:\n    long:\n        section:\n            key:    # keep\n                - \"ok\"\n",
         ),
         (
             "values:\n    servers:\n        - name: \"web\"\n          info:\n              port: 80\n              # port note\n",
