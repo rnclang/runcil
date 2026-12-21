@@ -8,6 +8,7 @@
 mod call;
 mod decl;
 mod dotted;
+mod operator;
 mod selection;
 
 use rcl_diag::{Code, Diagnostic, Position, Source, Span};
@@ -1150,7 +1151,8 @@ impl<'a> Parser<'a> {
     /// Whether `token` can start an expression.
     fn starts_expr(&self, token: &Token) -> bool {
         match &token.kind {
-            Kind::Int
+            Kind::Minus
+            | Kind::Int
             | Kind::Float
             | Kind::Duration
             | Kind::Str(_)
@@ -1183,11 +1185,12 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// `Expr = Or`.
+    /// An expression, with the nesting budget restored after any error.
     fn expr(&mut self) -> R<Expr> {
         self.enter()?;
-        let result = self.or();
-        self.depth -= 1;
+        let depth = self.depth - 1;
+        let result = self.conditional();
+        self.depth = depth;
         result
     }
 
@@ -1252,33 +1255,6 @@ impl<'a> Parser<'a> {
         Ok(Expr::Not {
             op,
             operand: Box::new(operand?),
-        })
-    }
-
-    /// `Test = Sum (Compare Sum)?`.
-    fn test(&mut self) -> R<Expr> {
-        let left = self.sum()?;
-        let op = match self.peek().kind {
-            Kind::Eq => BinOp::Eq,
-            Kind::NotEq => BinOp::NotEq,
-            _ => return Ok(left),
-        };
-        let op_span = self.bump().span;
-        let right = self.sum()?;
-        Ok(self.binary(op, op_span, left, right))
-    }
-
-    /// `Sum = Product ("+" Product)*`.
-    fn sum(&mut self) -> R<Expr> {
-        self.chain(Self::product, |p| {
-            (p.peek().kind == Kind::Plus).then_some(BinOp::Add)
-        })
-    }
-
-    /// `Product = Postfix ("*" Postfix)*`.
-    fn product(&mut self) -> R<Expr> {
-        self.chain(Self::postfix, |p| {
-            (p.peek().kind == Kind::Star).then_some(BinOp::Mul)
         })
     }
 

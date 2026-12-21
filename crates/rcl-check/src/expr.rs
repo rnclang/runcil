@@ -90,7 +90,19 @@ fn value_names(expr: &ast::Expr, expected: Option<&ast::TypeRef>, out: &mut Vec<
             );
         }
         ast::Expr::Paren { inner, .. } => names(inner, out),
-        ast::Expr::Not { operand, .. } => names(operand, out),
+        ast::Expr::Not { operand, .. }
+        | ast::Expr::Negative { operand, .. }
+        | ast::Expr::Test { operand, .. } => names(operand, out),
+        ast::Expr::Conditional {
+            value,
+            condition,
+            fallback,
+            ..
+        } => {
+            value_names(value, expected, out);
+            names(condition, out);
+            value_names(fallback, expected, out);
+        }
         ast::Expr::Binary { left, right, .. } => {
             names(left, out);
             names(right, out);
@@ -257,6 +269,16 @@ impl Checker<'_> {
                     _ => Some(value),
                 }
             }
+            ast::Expr::Negative { op, .. }
+            | ast::Expr::Test { op, .. }
+            | ast::Expr::Conditional { keyword: op, .. } => {
+                self.error(
+                    Code::NotSupported,
+                    *op,
+                    "this operator is not supported yet",
+                );
+                None
+            }
             ast::Expr::Not { operand, .. } => {
                 let operand = self.value(operand, place, Some(&Type::Bool))?;
                 node(
@@ -361,6 +383,23 @@ impl Checker<'_> {
                     BinaryOp::Ne
                 };
                 build(Type::Bool, op, l, r)
+            }
+            BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::In
+            | BinOp::NotIn
+            | BinOp::Coalesce
+            | BinOp::Sub
+            | BinOp::Div
+            | BinOp::Rem => {
+                self.error(
+                    Code::NotSupported,
+                    op_span,
+                    format!("the operator {} is not supported yet", op.text()),
+                );
+                None
             }
         }
     }

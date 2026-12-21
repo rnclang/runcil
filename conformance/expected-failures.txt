@@ -186,15 +186,12 @@ check/templates.yaml	values and sections that use each other
 syntax/accepted.yaml	generic call and index
 syntax/accepted.yaml	handler and hooks hold values
 syntax/accepted.yaml	membership inside repetition
-syntax/accepted.yaml	presence tests and type tests
 syntax/accepted.yaml	sensitive as an ordinary argument
 syntax/accepted.yaml	sensitive results
 syntax/accepted.yaml	session without settings
 syntax/accepted.yaml	structural words as arguments
-syntax/errors.yaml	chained comparison
 syntax/errors.yaml	description of a group
 syntax/errors.yaml	group without steps
-syntax/errors.yaml	is not
 syntax/errors.yaml	limit without repetition
 syntax/errors.yaml	pipeline into something that is not a function
 syntax/errors.yaml	sensitive given twice
@@ -211,7 +208,6 @@ syntax/execution.yaml	limits on the line of the head
 syntax/execution.yaml	on as the name of an argument
 syntax/execution.yaml	output and outputs
 syntax/execution.yaml	repetition and notification on the line of the head
-syntax/format.yaml	binary operators
 syntax/format.yaml	groups are blocks
 syntax/format.yaml	handler after a parameter
 syntax/format.yaml	pipeline in a compact mapping
@@ -219,5 +215,4 @@ syntax/format.yaml	pipeline of a primary argument
 syntax/format.yaml	pipeline on one line
 syntax/format.yaml	pipeline on several lines
 syntax/format.yaml	prefix target is removed
-syntax/format.yaml	spaces
 syntax/format.yaml	steps that are blocks

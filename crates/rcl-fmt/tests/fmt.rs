@@ -254,6 +254,32 @@ test 'example':
 }
 
 #[test]
+fn operators_keep_unary_signs_and_parentheses() {
+    for (input, want) in [
+        ("-(a+b)- - c%2/ 4", "-(a + b) - -c % 2 / 4"),
+        ("b if x<=y else a??d??e", "b if x <= y else a ?? d ?? e"),
+        (
+            "not a not  in[1,2] and x>0",
+            "not a not in [1, 2] and x > 0",
+        ),
+        ("n is list[ map[ string? ] ] ?", "n is list[map[string?]]?"),
+        (
+            "x is missing or y has   value",
+            "x is missing or y has value",
+        ),
+        (
+            "x is null or args.y is present",
+            "x is null or args.y is present",
+        ),
+        ("a>=b or c<d", "a >= b or c < d"),
+    ] {
+        let formatted = format_ok(&format!("output: {input}\n"));
+        assert_eq!(formatted, format!("output: {want}\n"));
+        assert_eq!(format_ok(&formatted), formatted);
+    }
+}
+
+#[test]
 fn calls_can_mix_named_arguments_with_indexes_and_multiplication() {
     let source = r#"template times:
     param x: string

@@ -1,0 +1,14 @@
+param ids: list[int]
+param item: int
+
+values:
+    allowed: item in ids and item >= 0
+    selected: item if allowed else -1
+    value: args.item ?? 1
+    named: args.item is present
+    known: item has value
+    typed: ids is list[int]
+    outside: item not in [0, 1]
+    result: -(selected - 1) / 2 % 3
+
+output: result

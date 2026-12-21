@@ -14,8 +14,8 @@ use std::collections::BTreeSet;
 use rcl_diag::{Diagnostic, Span};
 use rcl_syntax::Comment;
 use rcl_syntax::ast::{
-    ArgValue, Binding, Expr, Field, Fields, File, Invoke, Item, Key, Output, Param, Property,
-    Values,
+    ArgValue, Binding, Expr, Field, Fields, File, Invoke, Item, Key, Output, Param, Predicate,
+    Property, Values,
 };
 
 /// The widest line that a short form may make, in characters.
@@ -916,6 +916,29 @@ impl Printer<'_> {
             }
             Expr::Paren { inner, .. } => format!("({})", self.expr(inner)),
             Expr::Not { operand, .. } => format!("not {}", self.expr(operand)),
+            Expr::Negative { operand, .. } => format!("-{}", self.expr(operand)),
+            Expr::Conditional {
+                value,
+                condition,
+                fallback,
+                ..
+            } => format!(
+                "{} if {} else {}",
+                self.expr(value),
+                self.expr(condition),
+                self.expr(fallback)
+            ),
+            Expr::Test { operand, test, .. } => {
+                let mut out = self.expr(operand);
+                match test.as_ref() {
+                    Predicate::Missing => out.push_str(" is missing"),
+                    Predicate::Present => out.push_str(" is present"),
+                    Predicate::Null => out.push_str(" is null"),
+                    Predicate::HasValue => out.push_str(" has value"),
+                    Predicate::Is(ty) => out.push_str(&format!(" is {ty}")),
+                }
+                out
+            }
             Expr::Binary {
                 op, left, right, ..
             } => format!("{} {} {}", self.expr(left), op.text(), self.expr(right)),
