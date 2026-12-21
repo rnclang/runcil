@@ -943,6 +943,55 @@ for result in omitted supplied; do
     compare "fielddefaults-$result-merged" "fielddefaults-$result-objects"
 done
 
+# Parse, compare and format every ordered scalar from typed arguments.
+cat >scalars.rcl <<'EOF'
+type Limits:
+    ratio: float = parse[float]("0.5")
+    epoch: datetime = parse[datetime]("2024-02-29T04:05:06.010Z")
+    timeout: duration = parse[duration]("3s")
+
+param limits: Limits
+param value: float
+param when: datetime
+param raw: string = "0.5"
+param stamp: string = "2024-02-29T05:05:06.01+01:00"
+
+output:
+    configured: limits
+    large: value > limits.ratio
+    later: when > limits.epoch
+    same: parse[datetime](stamp) == limits.epoch
+    parsed: raw |> parse[float]
+    text: "$(value) $(when) $(limits.timeout)"
+EOF
+printf '%s\n' '{"limits":{}}' >limits.json
+printf '%s\n' '{"limits":{"ratio":1.5,"epoch":"2025-01-01T00:00:00Z","timeout":"7s"},"value":0.25,"when":"2024-10-01T01:30:00+01:30","raw":"2.75"}' >given-limits.json
+offline "$runcil" fmt --check scalars.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o scalars scalars.rcl
+    capture "scalars-defaults-$mode" ./scalars --args-file limits.json --value 0.75 --when 2024-03-01T00:00:00Z
+    test "$(cat "scalars-defaults-$mode.status")" = 0
+    test "$(cat "scalars-defaults-$mode.out")" = '{"configured":{"ratio":0.5,"epoch":"2024-02-29T04:05:06.01Z","timeout":"3s"},"large":true,"later":true,"same":true,"parsed":0.5,"text":"0.75 2024-03-01T00:00:00Z 3s"}'
+    capture "scalars-given-$mode" ./scalars --args-file given-limits.json
+    test "$(cat "scalars-given-$mode.status")" = 0
+    test "$(cat "scalars-given-$mode.out")" = '{"configured":{"ratio":1.5,"epoch":"2025-01-01T00:00:00Z","timeout":"7s"},"large":false,"later":false,"same":false,"parsed":2.75,"text":"0.25 2024-10-01T00:00:00Z 7s"}'
+    capture "scalars-float-$mode" ./scalars --args-file limits.json --value 0.75 --when 2024-03-01T00:00:00Z --raw NaN
+    test "$(cat "scalars-float-$mode.status")" = 1
+    test ! -s "scalars-float-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at scalars.rcl:17:20' "scalars-float-$mode.err" >/dev/null
+    capture "scalars-date-$mode" ./scalars --args-file limits.json --value 0.75 --when 2024-03-01T00:00:00Z --stamp 2023-02-29T00:00:00Z
+    test "$(cat "scalars-date-$mode.status")" = 1
+    test ! -s "scalars-date-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at scalars.rcl:16:11' "scalars-date-$mode.err" >/dev/null
+    capture "scalars-cli-$mode" ./scalars --args-file limits.json --value NaN --when 2024-03-01T00:00:00Z
+    test "$(cat "scalars-cli-$mode.status")" = 2
+    test ! -s "scalars-cli-$mode.out"
+    grep -F '"NaN" is not a value of the type float' "scalars-cli-$mode.err" >/dev/null
+done
+for result in defaults given float date cli; do
+    compare "scalars-$result-merged" "scalars-$result-objects"
+done
+
 # Test keys independently of their values. An index error belongs to the bracket.
 cat >access.rcl <<'EOF'
 param index: int

@@ -184,6 +184,69 @@ fn record_field_defaults_diagnose_even_unused_types() {
 }
 
 #[test]
+fn scalar_types_bind_parse_compare_and_format() {
+    let source = r#"type Data:
+    dates: list[datetime?]
+    ratio: float = parse[float]("0.5")
+    epoch: datetime = parse[datetime]("2000-02-29T00:00:00Z")
+
+param at: datetime
+param data: Data
+param limits: map[float]
+exec "test" as step
+output:
+    old: at <= data.epoch
+    past: data.dates
+    high: data.ratio >= parse[float]("0.75")
+    elapsed: "$(step.duration)"
+"#;
+    let mut p = check_all(source).unwrap();
+    round_trip("scalar types", &p);
+    let i = p.types.iter().position(|t| t.name == "Data").unwrap();
+    p.types[i].fields[1].default = Some(rcl_plan::Constant::Float(f64::INFINITY.to_bits()));
+    assert!(p.validate().is_err());
+    p.types[i].fields[1].default = None;
+    for s in [
+        "0000-01-01T00:00:00Z",
+        "1900-02-29T00:00:00Z",
+        "2000-02-30T00:00:00Z",
+        "2000-02-29T24:00:00Z",
+        "2000-02-29T00:00:60Z",
+        "2000-02-29T00:00:00.1234567890Z",
+        "2000-02-29T00:00:00.Z",
+        "ø",
+    ] {
+        p.types[i].fields[2].default = Some(rcl_plan::Constant::Datetime(s.into()));
+        assert!(p.validate().is_err(), "{s}");
+    }
+}
+
+#[test]
+fn scalar_types_share_runtime_conversions_for_constants() {
+    for (expr, expected) in [
+        (r#"parse[float]("0.25") < parse[float]("1")"#, true),
+        (
+            r#"parse[datetime]("2024-02-29T04:05:06Z") != parse[datetime]("2024-02-29T05:05:06+01:00")"#,
+            false,
+        ),
+    ] {
+        let p = check_all(&format!("output: {expr}\n")).unwrap();
+        let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_bool(), Some(expected), "{expr}");
+    }
+    for (ty, bad) in [
+        ("float", "NaN"),
+        ("float", "1e309"),
+        ("datetime", "2023-02-29T00:00:00Z"),
+    ] {
+        let errors = check_all(&format!("param x: {ty} = parse[{ty}](\"{bad}\")\n")).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), "RCL4006", "{bad}");
+    }
+}
+
+#[test]
 fn unchecked_types_and_embedded_parameters_are_not_ignored() {
     for (source, at) in [
         ("type T[A]:\n    a: A\n", (1, 6)),
@@ -1579,7 +1642,7 @@ fn errors_of_slice_1() {
             11,
         ),
         ("unknown operation", "exec.foo \"a\"\n", "RCL2004", 1, 6),
-        ("unknown type", "param a: float\n", "RCL2005", 1, 10),
+        ("unknown type", "param a: Unknown\n", "RCL2005", 1, 10),
         (
             "list without a type argument",
             "param a: list\n",
@@ -1641,9 +1704,9 @@ fn errors_of_slice_1() {
         (
             "duration field",
             "exec \"a\" as x\nmessage x.duration\n",
-            "RCL2104",
+            "RCL2301",
             2,
-            11,
+            9,
         ),
         (
             "primary argument too many",

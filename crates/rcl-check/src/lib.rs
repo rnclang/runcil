@@ -417,7 +417,15 @@ impl<'a> Checker<'a> {
     fn type_name(&mut self, id: &ast::TypeRef) -> Option<Type> {
         if !matches!(
             id.name.as_str(),
-            "string" | "bytes" | "int" | "bool" | "duration" | "list" | "map"
+            "string"
+                | "bytes"
+                | "int"
+                | "bool"
+                | "duration"
+                | "float"
+                | "datetime"
+                | "list"
+                | "map"
         ) && !self.record_names.contains_key(&id.name)
         {
             self.error(
@@ -442,6 +450,8 @@ impl<'a> Checker<'a> {
             "int" => Type::Int,
             "bool" => Type::Bool,
             "duration" => Type::Duration,
+            "datetime" => Type::Datetime,
+            "float" => Type::Float,
             "list" | "map" => {
                 let Some(arg) = id.args.first() else {
                     self.error(

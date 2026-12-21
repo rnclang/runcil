@@ -82,9 +82,7 @@ check/errors.yaml	forward of a missing field to a required one
 check/errors.yaml	forward of a record that can be null
 check/errors.yaml	forward only a field that the target does not have
 check/errors.yaml	inferred type breaks the constraint
-check/errors.yaml	int and float operands
 check/errors.yaml	is missing does not narrow if it is true
-check/errors.yaml	list in brackets that does not fit the value before "in"
 check/errors.yaml	match over a float
 check/errors.yaml	match over a value that can be null
 check/errors.yaml	membership in a list in brackets
@@ -100,7 +98,6 @@ check/errors.yaml	nested literal does not adapt
 check/errors.yaml	not in front of a number
 check/errors.yaml	null in a block list
 check/errors.yaml	null with a value that cannot be null
-check/errors.yaml	octal literal is no float
 check/errors.yaml	operand types before presence
 check/errors.yaml	or does not narrow the result
 check/errors.yaml	or narrows its right side if the left is false

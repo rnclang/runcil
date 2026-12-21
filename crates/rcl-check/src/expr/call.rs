@@ -330,7 +330,7 @@ impl Checker<'_> {
         }
         self.single_argument(call, &args, input)?;
         let ty = self.type_name(target)?;
-        if !matches!(ty, Type::String | Type::Int | Type::Bool | Type::Duration) {
+        if !ty.scalar() {
             self.error(
                 Code::InvalidTypeArguments,
                 target.span,
