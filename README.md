@@ -99,9 +99,7 @@ so the program sees the end of its input.
 ```rcl
 param text: string
 
-exec "wc -c" as size:
-    stdin: text
-    readOnly: true
+exec "wc -c" as size: stdin: text, readOnly: true
 
 output: trim(size.text)
 ```
