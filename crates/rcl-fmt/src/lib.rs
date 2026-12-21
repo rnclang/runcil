@@ -109,6 +109,7 @@ fn block_property(prop: &Property) -> bool {
             value: ArgValue::Expr(value),
             ..
         } => is_block(value),
+        Property::Hook { .. } => true,
         Property::Output(output) => is_block(&output.value),
         _ => false,
     }

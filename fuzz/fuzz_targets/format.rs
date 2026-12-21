@@ -1,12 +1,15 @@
 //! Formats arbitrary bytes that parse. The result must parse, keep every
-//! comment, and stay the same when it is formatted again.
+//! comment and the same tree, and stay the same when formatted again.
 
 #![no_main]
 
-use libfuzzer_sys::fuzz_target;
+#[path = "../../crates/rcl-fmt/tests/support/structure.rs"]
+mod support;
 
-fn contents(text: &[u8]) -> (Vec<String>, Vec<Vec<String>>) {
-    let parsed = rcl_syntax::parse("fuzz.rcl", text);
+use libfuzzer_sys::fuzz_target;
+use rcl_syntax::{Parsed, parse};
+
+fn contents(parsed: &Parsed) -> (Vec<String>, Vec<Vec<String>>) {
     let mut comments: Vec<String> = parsed
         .comments
         .iter()
@@ -36,9 +39,16 @@ fuzz_target!(|data: &[u8]| {
     let twice = rcl_fmt::format("fuzz.rcl", once.as_bytes())
         .unwrap_or_else(|d| panic!("the formatted text does not parse: {once:?}: {d:?}"));
     assert_eq!(once, twice, "formatting twice changes the text");
+    let original = parse("fuzz.rcl", data);
+    let formatted = parse("fuzz.rcl", once.as_bytes());
     assert_eq!(
-        contents(data),
-        contents(once.as_bytes()),
+        contents(&original),
+        contents(&formatted),
         "a comment or block changed"
+    );
+    assert_eq!(
+        support::structure(original),
+        support::structure(formatted),
+        "formatting changed the syntax tree: {once:?}"
     );
 });

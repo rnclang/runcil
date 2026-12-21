@@ -54,6 +54,8 @@ impl Printer<'_> {
             && case.output.is_none()
             && let [Item::Invoke(inv)] = case.items.as_slice()
             && inv.caption.is_none()
+            // Probing a block would print every nested hook a second time.
+            && !inv.props.iter().any(super::block_property)
             && !self.has_comment(case.span.start, case.span.end, false, col)
         {
             // Use the ordinary invocation printer to account for captions
