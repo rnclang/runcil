@@ -636,6 +636,10 @@ pub enum PresenceTest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BinaryOp {
+    /// `default(a, b)`, evaluating b only when a is missing.
+    Default,
+    /// `a ?? b`, evaluating b only when a is missing or null.
+    Coalesce,
     /// `a or b`, for two `bool`.
     Or,
     /// `a and b`, for two `bool`.
@@ -1309,6 +1313,11 @@ impl<'a> Validator<'a> {
             }
             ExprKind::Binary { op, left, right } => {
                 let valid = match op {
+                    BinaryOp::Default => left.ty == expr.ty && right.ty == expr.ty,
+                    BinaryOp::Coalesce => {
+                        (left.ty == expr.ty || left.ty == Type::nullable(expr.ty.clone()))
+                            && right.ty == expr.ty
+                    }
                     BinaryOp::MapIndex => {
                         matches!(&left.ty, Type::Map(t) if **t == expr.ty)
                             && right.ty == Type::String

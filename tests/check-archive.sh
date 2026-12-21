@@ -666,6 +666,55 @@ for result in signed zero invalid; do
     compare "pipeline-$result-merged" "pipeline-$result-objects"
 done
 
+# Only the selected fallback may parse its input. Preserve an explicit null in default.
+cat >fallback.rcl <<'EOF'
+param title: string? = "bound"
+param raw: string = "42"
+
+values:
+    supplied: args.title
+    labels: map[string?]
+        "off": null
+        "set": "configured"
+    first: labels["absent"] ?? supplied
+    lazy: 7
+    selected: null if raw != "skip" else 9
+
+output:
+    defaulted: default(supplied, "missing")
+    coalesced: supplied ?? "unset"
+    piped: supplied |> default(fallback: "none")
+    named: default(fallback: "key", value: labels["off"])
+    lookup: labels["set"] ?? "unset"
+    carried: first is missing
+    used: selected ?? parse[int](raw)
+    quiet: default(lazy, parse[int](raw))
+EOF
+printf '%s\n' '{"title":null}' >null-fallback.json
+offline "$runcil" fmt --check fallback.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "fallback-$mode" fallback.rcl
+    capture "fallback-omitted-$mode" "./fallback-$mode"
+    test "$(cat "fallback-omitted-$mode.status")" = 0
+    test "$(cat "fallback-omitted-$mode.out")" = '{"defaulted":"missing","coalesced":"unset","piped":"none","named":null,"lookup":"configured","carried":true,"used":42,"quiet":7}'
+    capture "fallback-null-$mode" "./fallback-$mode" --args-file null-fallback.json
+    test "$(cat "fallback-null-$mode.status")" = 0
+    test "$(cat "fallback-null-$mode.out")" = '{"defaulted":null,"coalesced":"unset","piped":null,"named":null,"lookup":"configured","carried":false,"used":42,"quiet":7}'
+    capture "fallback-empty-$mode" "./fallback-$mode" --title '' --raw skip
+    test "$(cat "fallback-empty-$mode.status")" = 0
+    test "$(cat "fallback-empty-$mode.out")" = '{"defaulted":"","coalesced":"","piped":"","named":null,"lookup":"configured","carried":false,"used":9,"quiet":7}'
+    capture "fallback-text-$mode" "./fallback-$mode" --title ok --raw skip
+    test "$(cat "fallback-text-$mode.status")" = 0
+    test "$(cat "fallback-text-$mode.out")" = '{"defaulted":"ok","coalesced":"ok","piped":"ok","named":null,"lookup":"configured","carried":false,"used":9,"quiet":7}'
+    capture "fallback-invalid-$mode" "./fallback-$mode" --raw bad
+    test "$(cat "fallback-invalid-$mode.status")" = 1
+    test ! -s "fallback-invalid-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at fallback.rcl:20:23' "fallback-invalid-$mode.err" >/dev/null
+done
+for result in omitted null empty text invalid; do
+    compare "fallback-$result-merged" "fallback-$result-objects"
+done
+
 # Presence is independent of nullability, even through a local binding.
 cat >presence.rcl <<'EOF'
 param title: string? = "default"

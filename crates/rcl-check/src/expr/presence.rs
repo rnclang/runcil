@@ -31,6 +31,11 @@ impl Checker<'_> {
                 op: BinaryOp::MapIndex,
                 ..
             } => Presence::Optional,
+            ExprKind::Binary {
+                op: BinaryOp::Coalesce | BinaryOp::Default,
+                right,
+                ..
+            } => self.presence(right, place),
             ExprKind::Conditional {
                 value, fallback, ..
             } => {

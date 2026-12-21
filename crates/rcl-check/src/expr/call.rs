@@ -1,5 +1,7 @@
 //! Standard functions. Keep the error order of language.md, section 8.6.
 
+mod fallback;
+
 use rcl_contract::Function;
 use rcl_diag::{Code, Span};
 use rcl_plan::{Expr, ExprKind, Type};
@@ -17,13 +19,28 @@ struct Argument<'a> {
 
 enum ArgumentValue<'a> {
     Checked(Expr),
-    EmptyList(&'a ast::Expr),
+    Source(&'a ast::Expr),
     Invalid,
 }
 
+impl<'a> Argument<'a> {
+    fn source(name: Option<&'a ast::Ident>, expr: &'a ast::Expr) -> Self {
+        Self {
+            name,
+            span: expr.span(),
+            value: ArgumentValue::Source(expr),
+        }
+    }
+}
+
 impl Checker<'_> {
-    pub(super) fn call_expr(&mut self, call: &ast::Call, place: Place) -> Option<Expr> {
-        self.check_call(call, place, None)
+    pub(super) fn call_expr(
+        &mut self,
+        call: &ast::Call,
+        place: Place,
+        expected: Option<&Type>,
+    ) -> Option<Expr> {
+        self.check_call(call, place, None, expected)
     }
 
     /// Check stages from left to right. Move the result of each stage into
@@ -33,11 +50,17 @@ impl Checker<'_> {
         input: &ast::Expr,
         stages: &[ast::Stage],
         place: Place,
+        expected: Option<&Type>,
     ) -> Option<Expr> {
-        let mut left = self.call_argument(None, input, place);
-        for stage in stages {
+        let mut left = Argument::source(None, input);
+        for (index, stage) in stages.iter().enumerate() {
             let at = stage.call.span;
-            let result = self.check_call(&stage.call, place, Some(left));
+            let hint = if index + 1 == stages.len() {
+                expected
+            } else {
+                None
+            };
+            let result = self.check_call(&stage.call, place, Some(left), hint);
             left = Argument {
                 name: None,
                 span: at,
@@ -50,30 +73,12 @@ impl Checker<'_> {
         }
     }
 
-    fn call_argument<'a>(
-        &mut self,
-        name: Option<&'a ast::Ident>,
-        expr: &'a ast::Expr,
-        place: Place,
-    ) -> Argument<'a> {
-        let value = if super::is_empty_list(expr) {
-            ArgumentValue::EmptyList(expr)
-        } else {
-            self.expr(expr, place, None)
-                .map_or(ArgumentValue::Invalid, ArgumentValue::Checked)
-        };
-        Argument {
-            name,
-            span: expr.span(),
-            value,
-        }
-    }
-
     fn check_call(
         &mut self,
         call: &ast::Call,
         place: Place,
         left: Option<Argument<'_>>,
+        expected: Option<&Type>,
     ) -> Option<Expr> {
         let piped = left.is_some();
         let name = call.name();
@@ -95,7 +100,7 @@ impl Checker<'_> {
                 return None;
             }
             return self.render(call, place);
-        } else if !matches!(name.as_str(), "parse" | "len" | "trim") {
+        } else if !matches!(name.as_str(), "parse" | "len" | "trim" | "default") {
             self.error(
                 Code::NotSupported,
                 at,
@@ -103,12 +108,29 @@ impl Checker<'_> {
             );
             return None;
         }
-        // Check the inside of every argument, even after an unknown name.
-        // An empty list needs its expected type in the last step instead.
         let mut args = Vec::with_capacity(call.args.len() + usize::from(piped));
         args.extend(left);
-        for arg in &call.args {
-            args.push(self.call_argument(arg.name.as_ref(), &arg.value, place));
+        args.extend(
+            call.args
+                .iter()
+                .map(|arg| Argument::source(arg.name.as_ref(), &arg.value)),
+        );
+        if name == "default" {
+            return self.default_call(call, function?, args, place, piped, expected);
+        }
+        // Check each ordinary input, including a previous pipeline stage.
+        // Leave an empty list for the selected signature.
+        for arg in &mut args {
+            let value = match std::mem::replace(&mut arg.value, ArgumentValue::Invalid) {
+                ArgumentValue::Checked(value) => self.require_present(value, arg.span, place),
+                ArgumentValue::Source(expr) if super::is_empty_list(expr) => {
+                    arg.value = ArgumentValue::Source(expr);
+                    continue;
+                }
+                ArgumentValue::Source(expr) => self.expr(expr, place, None),
+                ArgumentValue::Invalid => None,
+            };
+            arg.value = value.map_or(ArgumentValue::Invalid, ArgumentValue::Checked);
         }
         if args
             .iter()
@@ -134,7 +156,7 @@ impl Checker<'_> {
         if let Some(at) = stage {
             let fits = match &arg.value {
                 ArgumentValue::Checked(value) => value.ty.widens_to(want),
-                ArgumentValue::EmptyList(_) => matches!(want, Type::List(_)),
+                ArgumentValue::Source(_) => matches!(want, Type::List(_)),
                 ArgumentValue::Invalid => return None,
             };
             if !fits {
@@ -151,7 +173,7 @@ impl Checker<'_> {
         }
         match arg.value {
             ArgumentValue::Checked(value) => self.fits(arg.span, value, Some(want)),
-            ArgumentValue::EmptyList(expr) => self.value(expr, place, Some(want)),
+            ArgumentValue::Source(expr) => self.value(expr, place, Some(want)),
             ArgumentValue::Invalid => None,
         }
     }
