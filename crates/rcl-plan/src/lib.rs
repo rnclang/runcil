@@ -438,6 +438,13 @@ pub struct Expr {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExprKind {
+    /// An explicit null, distinct from an absent binding.
+    Null,
+    /// A lossless change of static type, such as an int used as an int?.
+    Widen {
+        /// The unchanged value at its original type.
+        value: Box<Expr>,
+    },
     /// A read of an immutable asset. Only the logical path belongs here.
     Resource {
         /// Entry of [Plan::resources] with the size and digest.
@@ -1118,6 +1125,18 @@ impl<'a> Validator<'a> {
         self.ty(&expr.ty)?;
         self.pos(&expr.at)?;
         match &expr.kind {
+            ExprKind::Null => {
+                if expr.ty != Type::Null {
+                    fail!("{} gives a null literal the type {}", expr.at, expr.ty);
+                }
+                Ok(())
+            }
+            ExprKind::Widen { value } => {
+                if !value.ty.widens_to(&expr.ty) {
+                    fail!("{} cannot widen {} to {}", expr.at, value.ty, expr.ty);
+                }
+                self.expr_in(value, scope)
+            }
             ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => Ok(()),
             ExprKind::Var { var } => {
                 let value = self.var(*var)?;
@@ -1353,7 +1372,9 @@ impl<'a> Validator<'a> {
 
     fn ty(&self, ty: &Type) -> Result<(), Error> {
         match ty {
-            Type::String | Type::Bytes | Type::Int | Type::Bool | Type::Duration => Ok(()),
+            Type::String | Type::Bytes | Type::Int | Type::Bool | Type::Duration | Type::Null => {
+                Ok(())
+            }
             Type::List(inner) | Type::Map(inner) | Type::Nullable(inner) => self.ty(inner),
             Type::Record(name) if self.records.contains_key(&**name) => Ok(()),
             Type::Record(name) => fail!("the record type {name:?} is not declared"),

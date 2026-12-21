@@ -9,7 +9,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 ///
 /// In JSON a type is a string in the type grammar of the language:
 /// `string`, `bytes`, `int`, `bool`, `duration`, `list[T]`, `map[T]` and `T?` for
-/// the nullable form of `T`. A record type is the name of an entry of
+/// the nullable form of `T`. The inferred type `null` is reserved for
+/// expressions. A record type is the name of an entry of
 /// [`Plan::types`](crate::Plan::types), such as `core/exec.result`.
 ///
 /// The name of a record type is a word and an optional type in parentheses:
@@ -33,6 +34,8 @@ pub enum Type {
     List(Box<Type>),
     /// `map[T]`: a map from strings to values of the type `T`.
     Map(Box<Type>),
+    /// The inferred type of a null literal. It cannot be declared in source.
+    Null,
     /// `T?`: a value of the type `T`, or null.
     Nullable(Box<Type>),
     /// A record type of [`Plan::types`](crate::Plan::types), by its name.
@@ -55,6 +58,22 @@ impl Type {
         Type::Nullable(Box::new(inner))
     }
 
+    /// Whether a value of this type can take the wider type without
+    /// changing its representation. Record permutations are handled separately.
+    pub fn widens_to(&self, target: &Type) -> bool {
+        if self == target {
+            return true;
+        }
+        match (self, target) {
+            (Type::Null, Type::Nullable(_)) => true,
+            (Type::Nullable(a), Type::Nullable(b))
+            | (Type::List(a), Type::List(b))
+            | (Type::Map(a), Type::Map(b)) => a.widens_to(b),
+            (_, Type::Nullable(inner)) => self.widens_to(inner),
+            _ => false,
+        }
+    }
+
     /// The name of the record type, if this is one.
     pub fn record(&self) -> Option<&str> {
         match self {
@@ -73,6 +92,7 @@ impl fmt::Display for Type {
             Type::Int => f.write_str("int"),
             Type::Bool => f.write_str("bool"),
             Type::Duration => f.write_str("duration"),
+            Type::Null => f.write_str("null"),
             Type::List(item) => write!(f, "list[{item}]"),
             Type::Map(value) => write!(f, "map[{value}]"),
             Type::Nullable(inner) => write!(f, "{inner}?"),
@@ -102,7 +122,7 @@ impl FromStr for Type {
         if let Some(inner) = s.strip_suffix('?') {
             let inner: Type = inner.parse().map_err(|_| bad())?;
             // A nullable type of a nullable type has no text of its own.
-            if matches!(inner, Type::Nullable(_)) {
+            if matches!(inner, Type::Nullable(_) | Type::Null) {
                 return Err(bad());
             }
             return Ok(Type::nullable(inner));
@@ -122,6 +142,7 @@ impl FromStr for Type {
             "int" => Type::Int,
             "bool" => Type::Bool,
             "duration" => Type::Duration,
+            "null" => Type::Null,
             _ if record_name(s) => Type::Record(s.to_owned()),
             _ => return Err(bad()),
         })
@@ -143,7 +164,7 @@ fn record_name(s: &str) -> bool {
         && word.chars().all(plain)
         && !matches!(
             word,
-            "string" | "bytes" | "int" | "bool" | "duration" | "list" | "map"
+            "string" | "bytes" | "int" | "bool" | "duration" | "null" | "list" | "map"
         )
         && arg.is_none_or(|a| a.parse::<Type>().is_ok())
 }

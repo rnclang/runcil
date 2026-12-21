@@ -700,3 +700,12 @@ fn resources_require_the_exact_contents_and_text_requires_utf8() {
     plan.resources.clear();
     assert!(plan.validate().is_err());
 }
+
+#[test]
+fn nullable_values_use_the_null_constructor_and_no_conversion() {
+    let source = "param n: int? = null\n\noutput: [n, null, 2 + 3]\n";
+    let ir = generate(&plan(source), &pack()).unwrap();
+    assert_eq!(ir.matches("call void @rcl_v_null(").count(), 2);
+    assert_eq!(ir.matches("call i32 @rcl_int_add(").count(), 1);
+    assemble(&llvm_as(), "nullable", &ir).expect("a module with nulls");
+}

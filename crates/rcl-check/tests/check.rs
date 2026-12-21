@@ -207,6 +207,88 @@ fn collect_item_fields_report_key_and_value_errors_at_the_source() {
     }
 }
 
+#[test]
+fn nullable_values_keep_their_common_type_and_source_order() {
+    let optional = Type::nullable(Type::Int);
+    for (text, ty) in [
+        ("[null, 1]", Type::list(optional.clone())),
+        ("[1, (null)]", Type::list(optional.clone())),
+        ("[null, null]", Type::list(Type::Null)),
+        ("[[1], [null, 2]]", Type::list(Type::list(optional.clone()))),
+        (
+            "[[], null, [], [1]]",
+            Type::list(Type::nullable(Type::list(Type::Int))),
+        ),
+        ("match true\n    true: null\n    else: 3", optional.clone()),
+        ("match true\n    true: 3\n    else: null", optional.clone()),
+    ] {
+        let p = check_all(&format!("output: {text}\n")).unwrap();
+        round_trip(text, &p);
+        assert_eq!(p.scenario.output.as_ref().unwrap().ty, ty, "{text}");
+    }
+
+    let p = check_all("output: [[], null, [1], []]\n").unwrap();
+    let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
+        .unwrap()
+        .unwrap();
+    let items = value.as_list().unwrap();
+    assert!(items[0].as_list().unwrap().is_empty());
+    assert!(items[1].is_null());
+    assert_eq!(items[2].as_list().unwrap()[0].as_int(), Some(1));
+    assert!(items[3].as_list().unwrap().is_empty());
+}
+
+#[test]
+fn null_defaults_accept_both_alternatives_and_compare_as_values() {
+    let source = "param a: int? = 1 + 2\nparam b: int? = null\nparam c: list[int?]? = []\nparam d: list[int?] = [null, 1, 2]\n\noutput: [a == null, null != b, a == 3]\n";
+    let p = check_all(source).unwrap();
+    round_trip("nullable parameters", &p);
+    for (expr, expected) in [("null == null", true), ("null != null", false)] {
+        let p = check_all(&format!("output: {expr}\n")).unwrap();
+        let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_bool(), Some(expected));
+    }
+}
+
+#[test]
+fn null_in_a_required_position_points_to_the_literal() {
+    for line in [
+        "param count: int = null",
+        "param ports: list[int] = [80, (null)]",
+        "output: null + 1",
+        "output: 1 * null",
+        "output: trim(null)",
+    ] {
+        let d = &check_all(&format!("{line}\n")).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), "RCL2304", "{line}");
+        assert_eq!(
+            d.position.column as usize,
+            line.find("null").unwrap() + 1,
+            "{line}"
+        );
+    }
+    let errors = check_all("output: [1, null, \"two\"]\n").unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2301");
+    assert_eq!(errors[0].position.column, 19);
+}
+
+#[test]
+fn a_plan_cannot_widen_null_to_a_required_value() {
+    let mut p = check_all("output: null\n").unwrap();
+    p.scenario.output.as_mut().unwrap().ty = Type::Int;
+    assert!(p.validate().is_err());
+
+    let mut p = check_all("output: [null, 1]\n").unwrap();
+    let ExprKind::List { items } = &mut p.scenario.output.as_mut().unwrap().kind else {
+        panic!()
+    };
+    assert!(matches!(items[0].kind, ExprKind::Widen { .. }));
+    items[0].ty = Type::Int;
+    assert!(p.validate().is_err());
+}
+
 fn without_positions(plan: &Plan) -> String {
     plan.to_json()
         .lines()

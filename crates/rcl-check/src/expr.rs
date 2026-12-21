@@ -164,11 +164,17 @@ impl Checker<'_> {
     pub(super) fn fits(
         &mut self,
         span: Span,
-        value: Expr,
+        mut value: Expr,
         expected: Option<&Type>,
     ) -> Option<Expr> {
-        if let Type::Nullable(inner) = &value.ty
-            && expected.is_none_or(|e| **inner == *e)
+        if let Some(want) = expected
+            && value.ty.widens_to(want)
+        {
+            widen(&mut value, want);
+            return Some(value);
+        }
+        if value.ty == Type::Null
+            || matches!(&value.ty, Type::Nullable(inner) if expected.is_none_or(|e| **inner == *e))
         {
             self.error(Code::NullValueRead, span, "the value can be null");
             return None;
@@ -227,7 +233,8 @@ impl Checker<'_> {
                 }
             }
             ast::Expr::Bool(value, _) => node(Type::Bool, ExprKind::Bool { value: *value }),
-            ast::Expr::Float(span) | ast::Expr::Duration(span) | ast::Expr::Null(span) => {
+            ast::Expr::Null(_) => node(Type::Null, ExprKind::Null),
+            ast::Expr::Float(span) | ast::Expr::Duration(span) => {
                 self.error(
                     Code::NotSupported,
                     *span,
@@ -256,9 +263,9 @@ impl Checker<'_> {
             }
             ast::Expr::Field { base, name } => self.field(expr, base, name, place),
             ast::Expr::List { items, span } | ast::Expr::Elements { items, span } => {
-                self.list(items, *span, place, expected)
+                self.list(items, *span, place, expected.map(required))
             }
-            ast::Expr::Fields(fields) => self.fields(fields, place, expected),
+            ast::Expr::Fields(fields) => self.fields(fields, place, expected.map(required)),
             ast::Expr::Construct { ty, fields } => {
                 let declared = self.type_name(ty)?;
                 if !matches!(declared, Type::Map(_)) {
@@ -274,7 +281,7 @@ impl Checker<'_> {
                 Some(value)
             }
             ast::Expr::Match(value) => self.match_value(value, place, expected),
-            ast::Expr::Collect(collect) => self.collect(collect, place, expected),
+            ast::Expr::Collect(collect) => self.collect(collect, place, expected.map(required)),
             ast::Expr::Paren { inner, .. } => {
                 let value = self.expr(inner, place, expected)?;
                 match expected {
@@ -348,6 +355,12 @@ impl Checker<'_> {
                 let l = self.expr(left, place, None);
                 let r = self.expr(right, place, None);
                 let (l, r) = (l?, r?);
+                if l.ty == Type::Null {
+                    return self.fits(left.span(), l, None);
+                }
+                if r.ty == Type::Null {
+                    return self.fits(right.span(), r, None);
+                }
                 let operation = match (op, plain(&l.ty), plain(&r.ty)) {
                     (BinOp::Add, Type::Int, Type::Int) => BinaryOp::Add,
                     (BinOp::Mul, Type::Int, Type::Int) => BinaryOp::Mul,
@@ -385,7 +398,11 @@ impl Checker<'_> {
                 };
                 let (l, r) = (l?, r?);
                 let comparable = !matches!(plain(&l.ty), Type::Record(_) | Type::Map(_));
-                if plain(&l.ty) != plain(&r.ty) || !comparable {
+                let null_test = matches!(
+                    (&l.ty, &r.ty),
+                    (Type::Null, Type::Nullable(_)) | (Type::Nullable(_), Type::Null)
+                );
+                if !null_test && (plain(&l.ty) != plain(&r.ty) || !comparable) {
                     self.error(
                         Code::InvalidOperands,
                         op_span,
@@ -466,53 +483,83 @@ impl Checker<'_> {
     ) -> Option<Vec<Expr>> {
         let mut out = Vec::with_capacity(items.len());
         let mut common = expected.cloned();
-        let mut leading_empty = Vec::new();
         let mut failed = false;
         for item in items {
-            // A later element can supply the type of leading empty lists.
-            if common.is_none() && is_empty_list(item) {
-                leading_empty.push(item);
+            // An empty list needs a sibling with a known element type.
+            // A preceding null cannot supply it.
+            if expected.is_none()
+                && is_empty_list(item)
+                && matches!(common, None | Some(Type::Null))
+            {
+                out.push((item, None));
                 continue;
             }
-            // The first record establishes the common field order. A later
-            // record may supply the same fields in a different order.
-            let expected = common.as_ref().filter(|ty| !matches!(ty, Type::Record(_)));
-            match self.value(item, place, expected) {
-                Some(mut value) => {
-                    if let Some(ty) = &common
-                        && !self.align_element(&mut value, ty)
-                    {
-                        self.error(
-                            Code::TypeMismatch,
-                            item.span(),
-                            "the values have incompatible types",
-                        );
-                        failed = true;
-                        continue;
-                    }
-                    if common.is_none() {
-                        common = Some(value.ty.clone());
-                    }
-                    out.push(value);
-                }
-                None => failed = true,
+            // Only a declared type constrains the following expressions.
+            // An inferred int can still become int? when a later item is null.
+            let value = match expected {
+                Some(ty) if !matches!(ty, Type::Record(_)) => self.value(item, place, Some(ty)),
+                _ if is_empty_list(item) => self.value(item, place, common.as_ref()),
+                _ => self.expr(item, place, None),
+            };
+            let Some(value) = value else {
+                failed = true;
+                continue;
+            };
+            if expected.is_none() {
+                common = match &common {
+                    None => Some(value.ty.clone()),
+                    Some(ty) => match common_type(ty, &value.ty) {
+                        Some(ty) => Some(ty),
+                        None => {
+                            self.error(
+                                Code::TypeMismatch,
+                                item.span(),
+                                "the values have incompatible types",
+                            );
+                            failed = true;
+                            continue;
+                        }
+                    },
+                };
             }
+            out.push((item, Some(value)));
         }
         if failed {
             return None;
         }
-        for item in &leading_empty {
-            out.push(self.value(item, place, common.as_ref())?);
+        let mut values = Vec::with_capacity(out.len());
+        for (item, value) in out {
+            let Some(mut value) = value else {
+                let hint = common.as_ref().filter(|ty| **ty != Type::Null);
+                values.push(self.value(item, place, hint)?);
+                continue;
+            };
+            let ty = common.as_ref()?;
+            if !self.align_element(&mut value, ty) {
+                self.error(
+                    Code::TypeMismatch,
+                    item.span(),
+                    "the values have incompatible types",
+                );
+                return None;
+            }
+            values.push(value);
         }
-        out.rotate_right(leading_empty.len());
-        Some(out)
+        Some(values)
     }
 
     /// Give a record literal the common type without changing evaluation
     /// order. Field access uses the indices of that type, including in
     /// nested records. Lists can themselves contain record literals.
     fn align_element(&self, value: &mut Expr, common: &Type) -> bool {
-        if &value.ty == common {
+        if value.ty.widens_to(common) {
+            widen(value, common);
+            return true;
+        }
+        if let Type::Nullable(inner) = common
+            && self.align_element(value, inner)
+        {
+            widen(value, common);
             return true;
         }
         match (&mut value.kind, common) {
@@ -1167,6 +1214,49 @@ pub(super) fn is_empty_list(expr: &ast::Expr) -> bool {
         ast::Expr::List { items, .. } => items.is_empty(),
         ast::Expr::Paren { inner, .. } => is_empty_list(inner),
         _ => false,
+    }
+}
+
+/// A wider static type does not change the stored value. Keep the
+/// original expression intact so validation can still check its operands.
+fn widen(value: &mut Expr, target: &Type) {
+    if value.ty != *target {
+        let inner = Expr {
+            at: value.at.clone(),
+            ty: std::mem::replace(&mut value.ty, target.clone()),
+            kind: std::mem::replace(&mut value.kind, ExprKind::Null),
+        };
+        value.kind = ExprKind::Widen {
+            value: Box::new(inner),
+        };
+    }
+}
+
+/// Compute the common type of two inferred parts. Record compatibility
+/// and any permutation of their fields are checked by align_element.
+fn common_type(a: &Type, b: &Type) -> Option<Type> {
+    if b.widens_to(a) {
+        return Some(a.clone());
+    }
+    if a.widens_to(b) {
+        return Some(b.clone());
+    }
+    Some(match (a, b) {
+        (Type::Null, ty) | (ty, Type::Null) => Type::nullable(ty.clone()),
+        (Type::Nullable(_), _) | (_, Type::Nullable(_)) => {
+            Type::nullable(common_type(&plain(a), &plain(b))?)
+        }
+        (Type::List(a), Type::List(b)) => Type::list(common_type(a, b)?),
+        (Type::Map(a), Type::Map(b)) => Type::map(common_type(a, b)?),
+        (Type::Record(_), Type::Record(_)) => a.clone(),
+        _ => return None,
+    })
+}
+
+fn required(ty: &Type) -> &Type {
+    match ty {
+        Type::Nullable(inner) => inner,
+        _ => ty,
     }
 }
 

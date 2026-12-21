@@ -527,6 +527,7 @@ impl<'a> Gen<'a> {
             Type::Int => ("int", Word::Null),
             Type::Bool => ("bool", Word::Null),
             Type::Duration => ("duration", Word::Null),
+            Type::Null => return Err(Error("null cannot be a declared type".into())),
             Type::List(item) => ("list", self.type_ref(item)?),
             Type::Map(value) => ("map", self.type_ref(value)?),
             Type::Nullable(ty) => ("nullable", self.type_ref(ty)?),
@@ -807,6 +808,10 @@ impl<'a> Gen<'a> {
                 let s = format!("@{}", self.strings.get(value));
                 self.call(body, "rcl_v_str", &[&s, &len(value).to_string(), dest])?;
             }
+            ExprKind::Null => {
+                self.call(body, "rcl_v_null", &[dest])?;
+            }
+            ExprKind::Widen { value } => self.eval(body, value, dest)?,
             ExprKind::Int { value } => {
                 self.call(body, "rcl_v_int", &[&value.to_string(), dest])?;
             }

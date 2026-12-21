@@ -24,7 +24,9 @@ impl Checker<'_> {
             };
         }
         match &expr.kind {
-            ExprKind::Parse { text: operand } | ExprKind::Not { operand } => {
+            ExprKind::Widen { value: operand }
+            | ExprKind::Parse { text: operand }
+            | ExprKind::Not { operand } => {
                 self.constant(operand);
             }
             ExprKind::Binary { left, right, .. } => {
@@ -84,6 +86,7 @@ impl Checker<'_> {
             ExprKind::Resource { .. }
             | ExprKind::String { .. }
             | ExprKind::Int { .. }
+            | ExprKind::Null
             | ExprKind::Bool { .. }
             | ExprKind::Var { .. } => {}
         }
