@@ -789,6 +789,22 @@ fn unimplemented_handlers_and_hooks_are_never_skipped() {
 }
 
 #[test]
+fn an_explicit_current_target_resolves_to_the_same_operation() {
+    for source in [
+        "exec \"uptime\"\n",
+        "exec \"echo ok\" as probe: readOnly: true\n\noutput: probe.text\n",
+        "message \"ready\"\n",
+    ] {
+        let short = check_all(source).unwrap();
+        let long = check_all(&format!("target.{source}")).unwrap();
+        assert_eq!(without_positions(&short), without_positions(&long));
+    }
+    let errors = check_all("target.unknown \"x\"\n").unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2004");
+    assert_eq!(errors[0].position.column, 8);
+}
+
+#[test]
 fn unimplemented_properties_cannot_silently_change_a_program() {
     for (source, at) in [
         ("exec \"echo $x\": each: x in xs\n", (1, 17)),

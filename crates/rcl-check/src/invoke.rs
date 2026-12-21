@@ -123,7 +123,8 @@ impl<'a> Checker<'a> {
         alias: Option<VarId>,
         defaults: &ArgumentDefaults,
     ) -> Option<Operation> {
-        let op = self.resolve(&inv.head)?;
+        let operation = inv.operation_head();
+        let op = self.resolve(operation)?;
         // Iteration introduces names used even in the primary argument.
         // Do not diagnose those names outside their future scope.
         if let Some(Property::Each(each)) =
@@ -136,7 +137,7 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        let head = inv.head[0].span;
+        let head = operation[0].span;
         let mut failed = false;
 
         let provided = match &op.interface {

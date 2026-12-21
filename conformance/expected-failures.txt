@@ -171,4 +171,3 @@ check/templates.yaml	render in the default of a field
 check/templates.yaml	separator that is no string
 check/templates.yaml	value and section of a template with one name
 check/templates.yaml	values and sections that use each other
-syntax/format.yaml	prefix target is removed

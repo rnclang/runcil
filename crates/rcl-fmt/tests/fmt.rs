@@ -515,6 +515,35 @@ fn hooks_and_handlers_preserve_comments_and_their_own_scope() {
 }
 
 #[test]
+fn the_current_target_is_implicit_only_on_invocations() {
+    for (before, want) in [
+        ("target.exec \"uptime\"\n", "exec \"uptime\"\n"),
+        ("target.fs.read file\n", "fs.read file\n"),
+        ("target.target.exec name\n", "exec name\n"),
+        (
+            "\"Caption\"\ntarget.exec cmd: when: ready # now\n",
+            "\"Caption\"\nexec cmd: when: ready    # now\n",
+        ),
+        (
+            "target.exec target.cmd as check\n",
+            "exec target.cmd as check\n",
+        ),
+        (
+            "match x:\n    1: target.exec cmd\n",
+            "match x:\n    1: exec cmd\n",
+        ),
+        ("other.target.exec cmd\n", "other.target.exec cmd\n"),
+        ("target\n", "target\n"),
+        ("target.match x\n", "target.match x\n"),
+        ("target.output x\n", "target.output x\n"),
+        ("target.false x\n", "target.false x\n"),
+    ] {
+        assert_eq!(format_ok(before), want, "{before}");
+        assert_eq!(format_ok(want), want, "{before}");
+    }
+}
+
+#[test]
 fn step_properties_keep_evaluation_order_and_ordinary_argument_names() {
     for (source, want) in [
         (
