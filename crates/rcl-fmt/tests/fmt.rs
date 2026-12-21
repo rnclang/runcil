@@ -276,16 +276,16 @@ fn keys_are_printed_as_written() {
     // Each row: a source and its formatted text.
     let rows = [
         (
-            "exec \"a\":\n    env: \"A$b\": \"1\", 'C': \"2\", (d + \"_E\"): \"3\"\n",
-            "exec \"a\":\n    env: \"A$b\": \"1\", 'C': \"2\", (d + \"_E\"): \"3\"\n",
+            "exec \"a\":\n    env: \"A$b\": \"1\", 'C': \"2\", \"$(d)_E\": \"3\"\n",
+            "exec \"a\":\n    env: \"A$b\": \"1\", 'C': \"2\", \"$(d)_E\": \"3\"\n",
         ),
         (
-            "exec \"a\":\n    env:\n        (d.e):   \"1\"\n        \"F\": \"2\"\n        ((g)): \"3\"\n        h: \"4\"\n",
-            "exec \"a\":\n    env:\n        (d.e): \"1\"\n        \"F\": \"2\"\n        ((g)): \"3\"\n        h: \"4\"\n",
+            "exec \"a\":\n    env:\n        \"$(d.e)\":   \"1\"\n        \"F\": \"2\"\n        \"$(g)\": \"3\"\n        h: \"4\"\n",
+            "exec \"a\":\n    env:\n        \"$(d.e)\": \"1\"\n        \"F\": \"2\"\n        \"$(g)\": \"3\"\n        h: \"4\"\n",
         ),
         (
-            "exec \"a\":\n    env:\n        (d.e): \"1\"\n    workdir: \"/\"\n",
-            "exec \"a\":\n    env:\n        (d.e): \"1\"\n    workdir: \"/\"\n",
+            "exec \"a\":\n    env:\n        \"$(d.e)\": \"1\"\n    workdir: \"/\"\n",
+            "exec \"a\":\n    env:\n        \"$(d.e)\": \"1\"\n    workdir: \"/\"\n",
         ),
     ];
     for (source, want) in rows {
@@ -469,10 +469,10 @@ fn nested_arguments_keep_comments_once_and_in_order() {
 }
 
 #[test]
-fn formatting_a_parenthesized_key_does_not_accumulate_indentation() {
-    let source = "s:\n    ece:(\n  t ):js\n # r";
+fn formatting_a_computed_key_does_not_accumulate_indentation() {
+    let source = "s:\n    ece:\"$(t)\":js\n # r";
     let once = format_ok(source);
-    assert!(once.contains("(t): js"), "{once:?}");
+    assert!(once.contains("\"$(t)\": js"), "{once:?}");
     assert_eq!(format_ok(&once), once);
 }
 

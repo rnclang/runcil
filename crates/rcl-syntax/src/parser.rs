@@ -1207,9 +1207,8 @@ impl<'a> Parser<'a> {
     }
 
     /// `Field = Key ":" Expr`, without the end of the line, with
-    /// `Key = ID | STR | RAW | "(" Expr ")"`. Whether a key may insert or
-    /// be an expression depends on the expected type of the block, so the
-    /// checker decides it.
+    /// `Key = ID | STR | RAW`. Whether a string key may insert values
+    /// depends on the expected type of the block, so the checker decides it.
     fn field(&mut self, allow_block: bool) -> R<Field> {
         let token = self.peek();
         let key = match &token.kind {
@@ -1221,7 +1220,10 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Key::Str(self.string(token)?)
             }
-            Kind::LParen => Key::Expr(self.atom()?),
+            Kind::LParen if self.nth(1).kind == Kind::RParen => {
+                // Preserve the established position for an empty key.
+                return Err(self.unexpected(self.nth(1), "a key"));
+            }
             _ => return Err(self.unexpected(token, "a key")),
         };
         let value = self.key_value(

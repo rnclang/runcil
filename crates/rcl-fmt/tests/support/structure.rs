@@ -139,7 +139,7 @@ variants! {
     SectionPart { Each(e), When(k, v), Separator(k, v) }
     Item { Values(v), Invoke(i), Group(g), Match(m) }
     GroupPart { Property(p), Defaults(d), Values(v), Handler(h), Steps(s) }
-    Key { Name(n), Str(s), Expr(e) }
+    Key { Name(n), Str(s) }
     ArgValue { Expr(e), Fields(f) }
 }
 

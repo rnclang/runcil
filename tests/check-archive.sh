@@ -329,7 +329,7 @@ cat >ports.rcl <<'EOF'
 param key: string
 
 output: map[map[int]] =
-    key:
+    "$key":
         "http": 80
         "https": 443
 
@@ -338,10 +338,10 @@ cat >typed-map.rcl <<'EOF'
 param env: string
 values:
     ports: map[map[int]]
-        alias:
-            prefix: 80
+        "$alias":
+            "$prefix": 80
             "https-$env": 443
-            (service.name): admin
+            "$(service.name)": admin
     alias: "web"
     prefix: "http"
     service: name: "admin"
@@ -354,13 +354,19 @@ param second: string
 
 values:
     labels: map[string]
-        first: "1"
-        second: "2"
+        "$first": "1"
+        "$second": "2"
 
 output: labels
 EOF
+cat >literal-key-collision.rcl <<'EOF'
+param key: string
+output: map[string] =
+    key: "literal"
+    "$key": "computed"
+EOF
 for mode in merged objects; do
-    for source in inventory ports typed-map same-key; do
+    for source in inventory ports typed-map same-key literal-key-collision; do
         offline "$runcil" build --link "$mode" -o "$source-$mode" "$source.rcl"
     done
     capture "inventory-$mode" "./inventory-$mode" --env prod
@@ -376,8 +382,15 @@ for mode in merged objects; do
     test "$(cat "same-key-$mode.status")" = 1
     test ! -s "same-key-$mode.out"
     grep -Fq 'RCL4007 DuplicateKey at same-key.rcl:7:9' "same-key-$mode.log"
+    capture "literal-key-ok-$mode" "./literal-key-collision-$mode" --key other
+    test "$(cat "literal-key-ok-$mode.status")" = 0
+    test "$(cat "literal-key-ok-$mode.out")" = '{"key":"literal","other":"computed"}'
+    capture "literal-key-duplicate-$mode" "./literal-key-collision-$mode" --key key
+    test "$(cat "literal-key-duplicate-$mode.status")" = 1
+    test ! -s "literal-key-duplicate-$mode.out"
+    grep -Fq 'RCL4007 DuplicateKey at literal-key-collision.rcl:4:5' "literal-key-duplicate-$mode.log"
 done
-for source in inventory ports typed-map same-key; do
+for source in inventory ports typed-map same-key literal-key-ok literal-key-duplicate; do
     compare "$source-merged" "$source-objects"
 done
 
@@ -443,7 +456,7 @@ cat >map-list.rcl <<'EOF'
 values:
     store: map[list[map[int]]]
         "ports":
-            - key: 1
+            - "$key": 1
               "static": 2
             - "other": 3
     key: "web"
@@ -489,10 +502,12 @@ values:
             each: i in [1, 2]
             item:
                 id: i
-                weights.key: i
+                weights:
+                    "$key": i
         active:
             id: 8
-            weights.key: 3
+            weights:
+                "$key": 3
     key: "port"
 output: config
 EOF
@@ -507,7 +522,7 @@ for result in keys; do
     compare "nested-$result-merged" "nested-$result-objects"
 done
 
-# The two identifiers in a dotted map key both read string parameters.
+# Interpolated keys at each map level read string parameters.
 cat >dotted.rcl <<'EOF'
 param env: string
 param role: string
@@ -519,7 +534,8 @@ values:
         build.label.tag: "edge"
         "name.with.dots": 42
     groups: map[map[string]]
-        env.role: config.web.name
+        "$env":
+            "$role": config.web.name
 
 output:
     endpoint: "$(config.web.name):$(config.web.port)"

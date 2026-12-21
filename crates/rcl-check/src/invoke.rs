@@ -515,12 +515,10 @@ impl<'a> Checker<'a> {
     }
 
     /// A block of fields for an argument of the type `map[E]`
-    /// (language.md, section 11.2). A key is an expression of the type
-    /// `string`: a string literal, which can insert values, a name, or an
-    /// expression in parentheses. For each entry the key is checked before
-    /// the value. Two keys that are equal constants, or the same name, are
-    /// `RCL2204` at the second. In a block of any other type a key is a
-    /// name, and an insertion or parentheses are `RCL1204`.
+    /// (language.md, section 11.2). A bare key is a literal string;
+    /// a quoted key may insert values. Each key is checked before its
+    /// value. Statically equal keys are `RCL2204` at the second key.
+    /// In a record, an interpolated key is `RCL1204`.
     pub(super) fn map(&mut self, fields: &ast::Fields, ty: &Type, place: Place) -> Option<Expr> {
         let first = fields.fields.first().map_or(fields.span, |f| f.key.span());
         let element = match ty {
@@ -560,36 +558,37 @@ impl<'a> Checker<'a> {
                     kind: ExprKind::String { value },
                 })
             } else {
-                let key = match &field.key {
-                    Key::Name(id) => ast::Expr::Name(id.clone()),
-                    Key::Str(s) => ast::Expr::Str(Box::new(s.clone())),
-                    Key::Expr(e) => e.clone(),
-                };
-                self.value(&key, place, Some(&Type::String))
+                match &field.key {
+                    Key::Name(id) => Some(Expr {
+                        ty: Type::String,
+                        at: self.pos(id.span),
+                        kind: ExprKind::String {
+                            value: id.name.clone(),
+                        },
+                    }),
+                    Key::Str(s) => self.value(
+                        &ast::Expr::Str(Box::new(s.clone())),
+                        place,
+                        Some(&Type::String),
+                    ),
+                }
             };
             if let Some(key) = &key {
                 // The error of a constant key is reported with the whole
                 // argument, by `argument`.
-                let same = match &key.kind {
-                    ExprKind::Var { var } => Some(Same::Var(*var)),
-                    _ if consts::is_constant(key) => match consts::eval(key) {
-                        Ok(Some(value)) => value.as_str().map(|s| Same::Str(s.to_owned())),
+                let same = if consts::is_constant(key) {
+                    match consts::eval(key) {
+                        Ok(Some(value)) => value.as_str().map(str::to_owned),
                         _ => None,
-                    },
-                    _ => None,
+                    }
+                } else {
+                    None
                 };
                 if let Some(same) = same.and_then(|key| seen.replace(key)) {
-                    let span = field.key.span();
-                    let shown = match &same {
-                        Same::Var(_) => {
-                            self.source.text()[span.start as usize..span.end as usize].to_owned()
-                        }
-                        Same::Str(s) => format!("{s:?}"),
-                    };
                     self.error(
                         Code::DuplicateBinding,
                         field.key.span(),
-                        format!("the key {shown} occurs twice"),
+                        format!("the key {same:?} occurs twice"),
                     );
                     failed = true;
                     continue;
@@ -622,7 +621,6 @@ impl<'a> Checker<'a> {
                 }
                 "only a key of a map can insert a value: write $$ for a dollar sign"
             }
-            Key::Expr(_) => "only a key of a map can be an expression in parentheses",
         };
         self.error(Code::NotStatic, key.span(), message);
         None
@@ -795,13 +793,4 @@ impl<'a> Checker<'a> {
         }
         Some(Type::Record(name))
     }
-}
-
-/// What makes two keys of a map the same before the scenario runs.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Same {
-    /// A constant string.
-    Str(String),
-    /// A name.
-    Var(VarId),
 }
