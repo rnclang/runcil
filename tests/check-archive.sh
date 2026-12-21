@@ -1865,40 +1865,40 @@ for result in normal large empty zero negative; do
 done
 
 # Run the fallback suggested for a possibly missing dynamic output.
-cat >lookup.rcl <<'EOF'
+cat >maybe-output.rcl <<'EOF'
 param raw: string = '{"releases":[{"name":"api"}]}'
 
 output: json.decode[any](raw).releases[0].name ?? null
 EOF
-offline "$runcil" fmt --check lookup.rcl
+offline "$runcil" fmt --check maybe-output.rcl
 for mode in merged objects; do
-    offline "$runcil" build --link "$mode" -o "lookup-$mode" lookup.rcl
-    capture "lookup-default-$mode" "./lookup-$mode"
-    test "$(cat "lookup-default-$mode.status")" = 0
-    test "$(cat "lookup-default-$mode.out")" = '"api"'
-    capture "lookup-empty-$mode" "./lookup-$mode" --raw '{"releases":[]}'
-    test "$(cat "lookup-empty-$mode.status")" = 0
-    test "$(cat "lookup-empty-$mode.out")" = 'null'
-    capture "lookup-absent-$mode" "./lookup-$mode" --raw '{"releases":[{}]}'
-    test "$(cat "lookup-absent-$mode.status")" = 0
-    test "$(cat "lookup-absent-$mode.out")" = 'null'
-    capture "lookup-null-$mode" "./lookup-$mode" --raw '{"releases":[{"name":null}]}'
-    test "$(cat "lookup-null-$mode.status")" = 0
-    test "$(cat "lookup-null-$mode.out")" = 'null'
-    capture "lookup-number-$mode" "./lookup-$mode" --raw '{"releases":[{"name":99}]}'
-    test "$(cat "lookup-number-$mode.status")" = 0
-    test "$(cat "lookup-number-$mode.out")" = '99'
-    capture "lookup-wrong-$mode" "./lookup-$mode" --raw '{"releases":1}'
-    test "$(cat "lookup-wrong-$mode.status")" = 1
-    test ! -s "lookup-wrong-$mode.out"
-    grep -F 'RCL4009 DynamicTypeMismatch at lookup.rcl:3:39' "lookup-wrong-$mode.err" >/dev/null
-    capture "lookup-malformed-$mode" "./lookup-$mode" --raw '{'
-    test "$(cat "lookup-malformed-$mode.status")" = 1
-    test ! -s "lookup-malformed-$mode.out"
-    grep -F 'RCL6101 MalformedDocument at lookup.rcl:3:9' "lookup-malformed-$mode.err" >/dev/null
+    offline "$runcil" build --link "$mode" -o "maybe-output-$mode" maybe-output.rcl
+    capture "maybe-output-default-$mode" "./maybe-output-$mode"
+    test "$(cat "maybe-output-default-$mode.status")" = 0
+    test "$(cat "maybe-output-default-$mode.out")" = '"api"'
+    capture "maybe-output-empty-$mode" "./maybe-output-$mode" --raw '{"releases":[]}'
+    test "$(cat "maybe-output-empty-$mode.status")" = 0
+    test "$(cat "maybe-output-empty-$mode.out")" = 'null'
+    capture "maybe-output-absent-$mode" "./maybe-output-$mode" --raw '{"releases":[{}]}'
+    test "$(cat "maybe-output-absent-$mode.status")" = 0
+    test "$(cat "maybe-output-absent-$mode.out")" = 'null'
+    capture "maybe-output-null-$mode" "./maybe-output-$mode" --raw '{"releases":[{"name":null}]}'
+    test "$(cat "maybe-output-null-$mode.status")" = 0
+    test "$(cat "maybe-output-null-$mode.out")" = 'null'
+    capture "maybe-output-number-$mode" "./maybe-output-$mode" --raw '{"releases":[{"name":99}]}'
+    test "$(cat "maybe-output-number-$mode.status")" = 0
+    test "$(cat "maybe-output-number-$mode.out")" = '99'
+    capture "maybe-output-wrong-$mode" "./maybe-output-$mode" --raw '{"releases":1}'
+    test "$(cat "maybe-output-wrong-$mode.status")" = 1
+    test ! -s "maybe-output-wrong-$mode.out"
+    grep -F 'RCL4009 DynamicTypeMismatch at maybe-output.rcl:3:39' "maybe-output-wrong-$mode.err" >/dev/null
+    capture "maybe-output-malformed-$mode" "./maybe-output-$mode" --raw '{'
+    test "$(cat "maybe-output-malformed-$mode.status")" = 1
+    test ! -s "maybe-output-malformed-$mode.out"
+    grep -F 'RCL6101 MalformedDocument at maybe-output.rcl:3:9' "maybe-output-malformed-$mode.err" >/dev/null
 done
 for result in default empty absent null number wrong malformed; do
-    compare "lookup-$result-merged" "lookup-$result-objects"
+    compare "maybe-output-$result-merged" "maybe-output-$result-objects"
 done
 
 # Check every member of dynamic data and use the tested record layout in the branch.
