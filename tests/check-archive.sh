@@ -445,6 +445,61 @@ done
 compare defaults-merged defaults-objects
 compare explicit-merged explicit-objects
 
+# A match evaluates one subject and one arm. The failing conversion must
+# run only when both the outer and inner cases select it. The collect
+# checks that each callback sees the caller's frame and record layout.
+cat >choices.rcl <<'EOF'
+param system: string
+param text: string
+param n: int
+
+output:
+    family: match system
+        "debian", "ubuntu": "apt"
+        "fedora": "dnf"
+    value: match n
+        -1, 0: 0
+        else: match text
+            "skip": 1
+            else: parse[int](text)
+    ports: collect
+        each: i, name in ["web", "db"]
+        item: match name
+            "web":
+                name: name
+                port: 80
+            else:
+                port: 5000 + i
+                name: name
+    enabled: match n == 0
+        true: "yes"
+        false: "no"
+EOF
+offline "$runcil" fmt --check choices.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "choices-$mode" choices.rcl
+    capture "choices-$mode" "./choices-$mode" --system ubuntu --n 0 --text bad
+    test "$(cat "choices-$mode.status")" = 0
+    test "$(cat "choices-$mode.out")" = '{"family":"apt","value":0,"ports":[{"name":"web","port":80},{"name":"db","port":5001}],"enabled":"yes"}'
+    capture "skip-$mode" "./choices-$mode" --system fedora --n 1 --text skip
+    test "$(cat "skip-$mode.status")" = 0
+    test "$(cat "skip-$mode.out")" = '{"family":"dnf","value":1,"ports":[{"name":"web","port":80},{"name":"db","port":5001}],"enabled":"no"}'
+    capture "convert-$mode" "./choices-$mode" --system fedora --n 1 --text 42
+    test "$(cat "convert-$mode.status")" = 0
+    test "$(cat "convert-$mode.out")" = '{"family":"dnf","value":42,"ports":[{"name":"web","port":80},{"name":"db","port":5001}],"enabled":"no"}'
+    capture "unmatched-$mode" "./choices-$mode" --system unknown --n 1 --text bad
+    test "$(cat "unmatched-$mode.status")" = 1
+    test ! -s "unmatched-$mode.out"
+    grep -F 'RCL4010 NoMatchingCase at choices.rcl:6:19' "unmatched-$mode.err" >/dev/null
+    grep -F 'no case matches system = "unknown"' "unmatched-$mode.err" >/dev/null
+    capture "failed-$mode" "./choices-$mode" --system fedora --n 1 --text bad
+    test "$(cat "failed-$mode.status")" = 1
+    grep -F 'RCL4006 ConversionFailed at choices.rcl:13:19' "failed-$mode.err" >/dev/null
+done
+for result in choices skip convert unmatched failed; do
+    compare "$result-merged" "$result-objects"
+done
+
 # Template values use collect in the same child-frame ABI as scenario values.
 cat >collect-template.rcl <<'EOF'
 template servers:

@@ -2,7 +2,7 @@
 //! the generated program. This crate has no frame and cannot read names.
 
 use rcl_diag::{Code, Diagnostic, Position};
-use rcl_plan::{BinaryOp, Expr, ExprKind, Type};
+use rcl_plan::{BinaryOp, Expr, ExprKind, MatchPattern, Type};
 use rcl_value::{EvalError, Pos, func, ops, value};
 
 pub use rcl_value::Value;
@@ -18,6 +18,9 @@ pub fn is_constant(expr: &Expr) -> bool {
         | ExprKind::Render { .. }
         | ExprKind::Collect { .. }
         | ExprKind::Block { .. } => false,
+        ExprKind::Match { subject, arms, .. } => {
+            is_constant(subject) && arms.iter().all(|a| is_constant(&a.value))
+        }
         ExprKind::Call { args, .. } => args.iter().all(is_constant),
         ExprKind::Parse { text: operand } | ExprKind::Not { operand } => is_constant(operand),
         ExprKind::Binary { left, right, .. } => is_constant(left) && is_constant(right),
@@ -71,6 +74,23 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         | ExprKind::Collect { .. }
         | ExprKind::Block { .. } => {
             unreachable!("a name or render is not constant")
+        }
+        ExprKind::Match {
+            subject,
+            label,
+            arms,
+        } => {
+            let value = evaluate(subject)?;
+            let matches = |pattern: &MatchPattern| match pattern {
+                MatchPattern::String(s) => value.as_str() == Some(s.as_str()),
+                MatchPattern::Int(n) => value.as_int() == Some(*n),
+                MatchPattern::Bool(b) => value.as_bool() == Some(*b),
+            };
+            let arm = arms
+                .iter()
+                .find(|arm| arm.patterns.is_empty() || arm.patterns.iter().any(matches))
+                .ok_or_else(|| report(ops::no_matching_case(Pos::NONE, label, &value)))?;
+            evaluate(&arm.value)?
         }
         ExprKind::Call { function, args } => {
             let input = evaluate(&args[0])?;

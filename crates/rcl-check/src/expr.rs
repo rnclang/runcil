@@ -1,6 +1,7 @@
 //! Expressions: names, types, presence and the plan nodes.
 
 mod call;
+mod selection;
 
 use rcl_diag::{Code, Span};
 use rcl_plan::{BinaryOp, Expr, ExprKind, Field, RecordType, Type, VarKind};
@@ -244,14 +245,7 @@ impl Checker<'_> {
                 value.at = self.pos(ty.span);
                 Some(value)
             }
-            ast::Expr::Match(value) => {
-                self.error(
-                    Code::NotSupported,
-                    value.span,
-                    "match values are not supported yet",
-                );
-                None
-            }
+            ast::Expr::Match(value) => self.match_value(value, place, expected),
             ast::Expr::Collect(collect) => self.collect(collect, place, expected),
             ast::Expr::Paren { inner, .. } => {
                 let value = self.expr(inner, place, expected)?;
@@ -392,10 +386,39 @@ impl Checker<'_> {
             }
             None => None,
         };
+        let out = self.common_values(items.iter(), place, element.as_ref())?;
+        // A list for an expected type of another kind does not fit as a
+        // whole. The caller reports it.
+        let ty = Type::list(
+            out.first()
+                .map(|v| v.ty.clone())
+                .or(element)
+                .unwrap_or(Type::String),
+        );
+        Some(Expr {
+            ty,
+            at,
+            kind: ExprKind::List { items: out },
+        })
+    }
+
+    /// List elements and match arms follow the same rules for a common type.
+    fn common_values<'a>(
+        &mut self,
+        items: impl ExactSizeIterator<Item = &'a ast::Expr>,
+        place: Place,
+        expected: Option<&Type>,
+    ) -> Option<Vec<Expr>> {
         let mut out = Vec::with_capacity(items.len());
-        let mut common = element.clone();
+        let mut common = expected.cloned();
+        let mut leading_empty = Vec::new();
         let mut failed = false;
         for item in items {
+            // A later element can supply the type of leading empty lists.
+            if common.is_none() && is_empty_list(item) {
+                leading_empty.push(item);
+                continue;
+            }
             // The first record establishes the common field order. A later
             // record may supply the same fields in a different order.
             let expected = common.as_ref().filter(|ty| !matches!(ty, Type::Record(_)));
@@ -407,7 +430,7 @@ impl Checker<'_> {
                         self.error(
                             Code::TypeMismatch,
                             item.span(),
-                            "list elements have incompatible types",
+                            "the values have incompatible types",
                         );
                         failed = true;
                         continue;
@@ -423,14 +446,11 @@ impl Checker<'_> {
         if failed {
             return None;
         }
-        // A list for an expected type of another kind does not fit as a
-        // whole; the caller reports it.
-        let ty = Type::list(common.unwrap_or(Type::String));
-        Some(Expr {
-            ty,
-            at,
-            kind: ExprKind::List { items: out },
-        })
+        for item in &leading_empty {
+            out.push(self.value(item, place, common.as_ref())?);
+        }
+        out.rotate_right(leading_empty.len());
+        Some(out)
     }
 
     /// Give a record literal the common type without changing evaluation
@@ -480,6 +500,14 @@ impl Checker<'_> {
                     indices.clear();
                 }
                 *field_indices = indices;
+            }
+            (ExprKind::Match { arms, .. }, _) => {
+                if !arms
+                    .iter_mut()
+                    .all(|a| self.align_element(&mut a.value, common))
+                {
+                    return false;
+                }
             }
             (ExprKind::List { items }, Type::List(element)) => {
                 if !items.iter_mut().all(|v| self.align_element(v, element)) {

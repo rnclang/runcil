@@ -450,8 +450,13 @@ output: match system
     else: ["unsupported"]
 ```
 
-The parser and formatter support both forms. Checking and running
-`match` are still in development.
+Run this example with `runcil run main.rcl --system ubuntu` to print
+`["apt","install"]`. The program evaluates the subject once and runs only
+the selected arm. Without `else`, an unmatched value reports RCL4010 at
+the subject. All arms must return the same type.
+
+A match **step** can be parsed and formatted. Checking and running steps
+of this form are still in development.
 
 ## Check language conformance
 

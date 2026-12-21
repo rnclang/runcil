@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use rcl_plan::{
-    BinaryOp, Expr, ExprKind, MapEntry, Plan, Pos, Step, Template, TemplateId, Type, VarId, VarKind,
+    BinaryOp, Expr, ExprKind, MapEntry, MatchArm, MatchPattern, Plan, Pos, Step, Template,
+    TemplateId, Type, VarId, VarKind,
 };
 
 use rcl_plan::{RecordType, ResourceStore};
@@ -728,6 +729,77 @@ impl<'a> Gen<'a> {
             .ok_or_else(|| self.unknown(&format!("the result field {field} of {}", op.name)))
     }
 
+    /// Evaluate the subject once. Every alternative of one arm shares a
+    /// callback that runs in the caller's frame, including inside collect.
+    fn selection(
+        &mut self,
+        body: &mut Body,
+        at: &Pos,
+        subject: &Expr,
+        label: &str,
+        arms: &[MatchArm],
+        dest: &str,
+    ) -> Result<(), Error> {
+        let input = self.temp(body);
+        self.eval(body, subject, &input)?;
+        let count = arms.iter().map(|a| a.patterns.len()).sum::<usize>();
+        let first = body.reserve(count);
+        // Use the index of the first arm's thunk. Reserve its name before
+        // emitting the arm, which may itself end in another match.
+        let table = format!("@match.{}", self.functions.len());
+        let mut callbacks = Vec::with_capacity(count);
+        let mut fallback = "null".to_owned();
+        for arm in arms {
+            let callback = format!("@{}", self.thunk(&arm.value)?);
+            if arm.patterns.is_empty() {
+                fallback = callback;
+                continue;
+            }
+            for pattern in &arm.patterns {
+                let slot = body.slot(first + callbacks.len());
+                match pattern {
+                    MatchPattern::String(value) => {
+                        let s = format!("@{}", self.strings.get(value));
+                        self.call(body, "rcl_v_str", &[&s, &len(value).to_string(), &slot])?;
+                    }
+                    MatchPattern::Int(value) => {
+                        self.call(body, "rcl_v_int", &[&value.to_string(), &slot])?;
+                    }
+                    MatchPattern::Bool(value) => {
+                        let b = if *value { "1" } else { "0" };
+                        self.call(body, "rcl_v_bool", &[b, &slot])?;
+                    }
+                }
+                callbacks.push(format!("ptr {callback}"));
+            }
+        }
+        let _ = writeln!(
+            self.tables,
+            "{table} = private unnamed_addr constant [{count} x ptr] [{}]",
+            callbacks.join(", ")
+        );
+        let pos = self.pos(at).to_string();
+        let name = format!("@{}", self.strings.get(label));
+        let patterns = body.slot(first);
+        self.call_checked(
+            body,
+            "rcl_match",
+            &[
+                "%ctx",
+                &pos,
+                "%frame",
+                &input,
+                &name,
+                &len(label).to_string(),
+                &patterns,
+                &table,
+                &count.to_string(),
+                &fallback,
+                dest,
+            ],
+        )
+    }
+
     /// Writes the code that evaluates `expr` into the value at `dest`.
     fn eval(&mut self, body: &mut Body, expr: &Expr, dest: &str) -> Result<(), Error> {
         match &expr.kind {
@@ -864,6 +936,13 @@ impl<'a> Gen<'a> {
                 let items: Vec<&Expr> = items.iter().collect();
                 let (first, count) = self.values(body, &items)?;
                 self.call(body, "rcl_list_new", &[&first, &count, dest])?;
+            }
+            ExprKind::Match {
+                subject,
+                label,
+                arms,
+            } => {
+                self.selection(body, &expr.at, subject, label, arms, dest)?;
             }
             ExprKind::Collect {
                 source,

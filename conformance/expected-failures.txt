@@ -100,7 +100,6 @@ check/errors.yaml	int and float operands
 check/errors.yaml	is missing does not narrow if it is true
 check/errors.yaml	is null does not make present
 check/errors.yaml	list in brackets that does not fit the value before "in"
-check/errors.yaml	match cases without common type
 check/errors.yaml	match over a float
 check/errors.yaml	match over a value that can be null
 check/errors.yaml	membership in a list in brackets
