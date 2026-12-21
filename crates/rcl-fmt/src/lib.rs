@@ -260,7 +260,7 @@ impl Printer<'_> {
             && matches!(self.text[end as usize..c.span.start as usize].trim(), "" | ":")
         {
             let text = self.src(c.span).trim_end().to_owned();
-            self.out.push(' ');
+            self.out.push_str("    ");
             self.out.push_str(&text);
             self.prev_end = Some(c.span.end);
             self.next += 1;

@@ -212,7 +212,6 @@ syntax/execution.yaml	on as the name of an argument
 syntax/execution.yaml	output and outputs
 syntax/execution.yaml	repetition and notification on the line of the head
 syntax/format.yaml	binary operators
-syntax/format.yaml	comments
 syntax/format.yaml	groups are blocks
 syntax/format.yaml	handler after a parameter
 syntax/format.yaml	pipeline in a compact mapping
