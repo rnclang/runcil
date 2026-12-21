@@ -803,6 +803,20 @@ fn defaults_are_declarations_with_qualified_heads_and_dotted_entries() {
 }
 
 #[test]
+fn nested_fields_on_one_line_suggest_a_dotted_key_in_the_enclosing_block() {
+    for source in [
+        "deploy: config: server: 1\n",
+        "deploy:\n    config: server: port: 1\n",
+    ] {
+        let parsed = parse("main.rcl", source.as_bytes());
+        let d = &parsed.diagnostics[0];
+        assert_eq!(d.code.to_string(), "RCL1101");
+        assert!(d.message.contains("dotted key"), "{d:?}");
+        assert_eq!(d.position.offset as usize, source.rfind(':').unwrap());
+    }
+}
+
+#[test]
 fn dotted_arguments_group_adjacent_prefixes_at_each_level() {
     let source = "deploy: config.web.host: 1, config.web.port: 2, config.db: 3\n";
     let parsed = parse("keys.rcl", source.as_bytes());
