@@ -1402,7 +1402,9 @@
         "workdir",
         "readOnly",
         "okCodes",
-        "stdin"
+        "stdin",
+        "creates",
+        "removes"
       ],
       "name": "core/exec",
       "result": [

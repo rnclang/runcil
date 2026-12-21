@@ -2215,6 +2215,49 @@ for result in 0 1 2 3 ignored; do
     compare "stdinput-$result-merged" "stdinput-$result-objects"
 done
 
+# Check paths before starting a command or evaluating its output.
+cat >pathcheck.rcl <<'EOF'
+param flag: string
+
+defaults for exec: creates: flag
+
+exec.read "echo run" as item: output: result.text
+exec ["echo", "second"] as again: removes: flag, creates: "not-here"
+
+exec ["/bin/sh", "-c", "echo ran > pathcheck-unexpected"]: creates: "pathcheck-link"
+
+output:
+    first: item.status
+    second: again.status
+    value: item.output ?? "-"
+    text: again.text ?? "-"
+    attempts: [item.attempts, again.attempts]
+    changed: item.changed
+EOF
+printf 'exists' >pathcheck-existing
+ln -sf pathcheck-absent pathcheck-link
+offline "$runcil" fmt --check pathcheck.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "pathcheck-$mode" pathcheck.rcl
+    capture "pathcheck-exists-$mode" "./pathcheck-$mode" --flag pathcheck-existing
+    test "$(cat "pathcheck-exists-$mode.status")" = 0
+    test "$(cat "pathcheck-exists-$mode.out")" = '{"first":"skipped","second":"success","value":"-","text":"second","attempts":[0,1],"changed":false}'
+    capture "pathcheck-absent-$mode" "./pathcheck-$mode" --flag pathcheck-absent
+    test "$(cat "pathcheck-absent-$mode.status")" = 0
+    test "$(cat "pathcheck-absent-$mode.out")" = '{"first":"success","second":"skipped","value":"run","text":"-","attempts":[1,0],"changed":false}'
+    capture "pathcheck-link-$mode" "./pathcheck-$mode" --flag pathcheck-link
+    test "$(cat "pathcheck-link-$mode.status")" = 0
+    test "$(cat "pathcheck-link-$mode.out")" = '{"first":"skipped","second":"success","value":"-","text":"second","attempts":[0,1],"changed":false}'
+    capture "pathcheck-invalid-$mode" "./pathcheck-$mode" --flag ''
+    test "$(cat "pathcheck-invalid-$mode.status")" = 1
+    test ! -s "pathcheck-invalid-$mode.out"
+    grep -F 'RCL4005' "pathcheck-invalid-$mode.err" >/dev/null
+    test ! -e pathcheck-unexpected
+done
+for result in exists absent link invalid; do
+    compare "pathcheck-$result-merged" "pathcheck-$result-objects"
+done
+
 cat >dyncompare.rcl <<'EOF'
 type Item:
     name: string
