@@ -310,4 +310,11 @@ fn collect_is_formatted_and_idempotent() {
     let formatted = format_ok(commented);
     assert!(formatted.contains("# keep this comment"));
     assert_eq!(format_ok(&formatted), formatted);
+
+    let multiline = "output: collect\n  each: x in [\n    1,\n  ]\n  when: [\n    true,\n  ][0]\n  key: join([\n    \"a\",\n  ], \"\")\n  item: x\n";
+    let formatted = format_ok(multiline);
+    assert_eq!(format_ok(&formatted), formatted);
+    assert!(formatted.contains("each: x in [\n        1,\n    ]"));
+    assert!(formatted.contains("when: [\n        true,\n    ][0]"));
+    assert!(formatted.contains("key: join([\n        \"a\",\n    ], \"\")"));
 }

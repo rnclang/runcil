@@ -848,7 +848,9 @@ impl<'a> Parser<'a> {
                 return Ok(Property::Arg { name, value });
             }
         };
-        self.expect(Kind::Newline, "the end of the line")?;
+        if !matches!(&prop, Property::Output(output) if matches!(output.value, Expr::Collect(_))) {
+            self.expect(Kind::Newline, "the end of the line")?;
+        }
         Ok(prop)
     }
 

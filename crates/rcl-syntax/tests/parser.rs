@@ -635,3 +635,10 @@ fn collect_can_still_name_a_variable_without_a_block() {
     };
     assert_eq!(name.name, "collect");
 }
+
+#[test]
+fn collect_can_be_the_output_of_an_invocation() {
+    let source = "message:\n    output: collect\n        each: x in xs\n        item: x\n";
+    let parsed = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&parsed), []);
+}

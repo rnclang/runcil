@@ -596,12 +596,21 @@ impl Printer<'_> {
                     .map(|n| n.name.as_str())
                     .collect::<Vec<_>>()
                     .join(", ");
-                let mut out = format!("collect\n    each: {names} in {}", self.expr(&each.items));
+                let mut out = format!(
+                    "collect\n    each: {names} in {}",
+                    self.expr(&each.items).replace('\n', "\n    ")
+                );
                 if let Some((_, when)) = &collect.when {
-                    out.push_str(&format!("\n    when: {}", self.expr(when)));
+                    out.push_str(&format!(
+                        "\n    when: {}",
+                        self.expr(when).replace('\n', "\n    ")
+                    ));
                 }
                 if let Some((_, key)) = &collect.key {
-                    out.push_str(&format!("\n    key: {}", self.expr(key)));
+                    out.push_str(&format!(
+                        "\n    key: {}",
+                        self.expr(key).replace('\n', "\n    ")
+                    ));
                 }
                 out.push_str(&format!(
                     "\n    item: {}",
