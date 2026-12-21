@@ -2134,6 +2134,38 @@ for result in 0 1 2 3; do
     compare "dotmaps-$result-merged" "dotmaps-$result-objects"
 done
 
+# Keep the exit policy and result fields of exec in the read-only form.
+cat >execread.rcl <<'EOF'
+param fail: bool = false
+
+defaults for exec: readOnly: false
+
+exec.read "echo ok" as short
+exec ["echo", "ok"] as explicit: readOnly: true
+exec.read ["false"] as accepted: okCodes: [1]
+exec.read "false": when: fail
+
+output:
+    same: short.text == explicit.text
+    changed: [short.changed, explicit.changed, accepted.changed]
+    code: accepted.exitCode
+    ok: accepted.succeeded
+EOF
+offline "$runcil" fmt --check execread.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "execread-$mode" execread.rcl
+    capture "execread-same-$mode" "./execread-$mode"
+    test "$(cat "execread-same-$mode.status")" = 0
+    test "$(cat "execread-same-$mode.out")" = '{"same":true,"changed":[false,false,false],"code":1,"ok":true}'
+    capture "execread-fail-$mode" "./execread-$mode" --fail
+    test "$(cat "execread-fail-$mode.status")" = 1
+    test ! -s "execread-fail-$mode.out"
+    grep -F 'RCL5101 UnacceptedExitCode at execread.rcl:8:1' "execread-fail-$mode.err" >/dev/null
+done
+for result in same fail; do
+    compare "execread-$result-merged" "execread-$result-objects"
+done
+
 # Deliver standard input byte for byte, including when a child exits early.
 cat >stdinput.rcl <<'EOF'
 param text: string

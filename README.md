@@ -110,6 +110,23 @@ only for the steps that use them. A default can read parameters.
 It stays in its own file. Policy defaults and group scopes are still
 in development.
 
+## Declare a read-only command
+
+```rcl
+exec.read "git rev-parse HEAD" as rev
+
+output: rev.text
+```
+
+`exec.read` means `exec` with `readOnly: true`, even when the default is
+`false`. A second `readOnly` on that invocation is an error. You can also
+write `exec.read ["git", "rev-parse", "HEAD"] as rev`.
+
+This is your assertion. The command can still change state. Runcil reports
+`changed: false` and keeps the usual exit policy. Exit code 1 fails unless
+you accept it with `okCodes`. The separate `probe` operation in the language
+specification accepts every exit code and adds an `ok` field.
+
 ## Pass input to a program
 
 Give `exec` a string or bytes as `stdin`. Runcil encodes a string as

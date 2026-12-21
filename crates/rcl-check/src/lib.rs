@@ -7,9 +7,9 @@
 //! becomes the description of its invocation.
 //!
 //! Contracts and the profile of the target are inputs. The checker knows no
-//! operation and no target by its name (constraint B8 of
-//! `design/backends.md` in rnclang/rnclang). It knows the parts of the
-//! language: the common fields of a result (`operations.md`, section 1.1)
+//! target names (constraint B8 of `design/backends.md` in rnclang/rnclang).
+//! It expands the built-in short forms against the supplied contracts.
+//! It knows the common fields of a result (`operations.md`, section 1.1)
 //! and the predeclared names `args`, `params`, `resources` and `result`.
 //!
 //! Diagnostics are ordered by position and then by code. An expression with
@@ -27,6 +27,7 @@ mod record;
 mod resource;
 mod template;
 
+pub use invoke::complete_operation;
 pub use project::{Module, check_project};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
