@@ -521,6 +521,26 @@ impl Printer<'_> {
         repeated: &BTreeSet<&str>,
     ) -> Option<String> {
         match prop {
+            Property::Each(each) => Some(self.after(
+                &format!("each: {} in", decl::names(&each.names, ", ")),
+                &each.items,
+                indent,
+            )),
+            Property::Limit { name, value } => {
+                Some(self.after(&format!("{}:", name.name), value, indent))
+            }
+            Property::Sensitive { .. } => None,
+            Property::Notify {
+                names, bracketed, ..
+            } => {
+                let list = decl::names(names, ", ");
+                Some(if *bracketed {
+                    format!("notify: [{list}]")
+                } else {
+                    format!("notify: {list}")
+                })
+            }
+            Property::Fields { name, .. } if name.name == "args" => None,
             Property::When { value, .. } => Some(format!("when: {}", self.expr(value))),
             Property::Description { value, .. } => {
                 Some(format!("description: {}", self.expr(value)))
@@ -531,7 +551,8 @@ impl Printer<'_> {
                 name,
                 value: ArgValue::Expr(value),
             } => Some(self.after(&format!("{}:", name.name), value, indent)),
-            Property::Arg {
+            Property::Fields { name, fields }
+            | Property::Arg {
                 name,
                 value: ArgValue::Fields(fields),
             } => {
@@ -548,11 +569,19 @@ impl Printer<'_> {
     fn part(&mut self, prop: &Property, indent: usize, repeated: &BTreeSet<&str>) {
         let span = prop.span();
         match prop {
+            Property::Sensitive { value, .. } => {
+                let line = self.after("sensitive:", value, indent);
+                self.unit(indent, span.start, span.end, &line);
+            }
+            Property::Fields { name, fields } if name.name == "args" => {
+                self.fields(&name.name, name.span, fields, indent);
+            }
             Property::Output(output) => {
                 let line = self.output(output, indent);
                 self.unit(indent, span.start, span.end, &line);
             }
-            Property::Arg {
+            Property::Fields { name, fields }
+            | Property::Arg {
                 name,
                 value: ArgValue::Fields(fields),
             } => {

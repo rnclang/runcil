@@ -124,6 +124,18 @@ impl<'a> Checker<'a> {
         defaults: &ArgumentDefaults,
     ) -> Option<Operation> {
         let op = self.resolve(&inv.head)?;
+        // Iteration introduces names used even in the primary argument.
+        // Do not diagnose those names outside their future scope.
+        if let Some(Property::Each(each)) =
+            inv.props.iter().find(|p| matches!(p, Property::Each(_)))
+        {
+            self.error(
+                Code::NotSupported,
+                each.key,
+                "repeated operations are not supported yet",
+            );
+            return None;
+        }
         let head = inv.head[0].span;
         let mut failed = false;
 
@@ -191,6 +203,18 @@ impl<'a> Checker<'a> {
                 Property::Description { value, .. } => {
                     description = self.value(value, place, Some(&Type::String));
                     failed |= description.is_none();
+                }
+                Property::Each(_)
+                | Property::Notify { .. }
+                | Property::Limit { .. }
+                | Property::Sensitive { .. }
+                | Property::Fields { .. } => {
+                    self.error(
+                        Code::NotSupported,
+                        prop.span(),
+                        "this property is not supported yet",
+                    );
+                    failed = true;
                 }
                 Property::Output(out) => output_prop = Some(out),
                 Property::Arg { name, value } => {

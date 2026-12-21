@@ -213,7 +213,12 @@ fn short_forms_give_the_same_nodes() {
                 Property::When { .. } => "when".to_owned(),
                 Property::Description { .. } => "description".to_owned(),
                 Property::Output(_) => "output".to_owned(),
-                Property::Arg { name, .. } => name.name.clone(),
+                Property::Each(_) => "each".to_owned(),
+                Property::Notify { .. } => "notify".to_owned(),
+                Property::Sensitive { .. } => "sensitive".to_owned(),
+                Property::Fields { name, .. }
+                | Property::Limit { name, .. }
+                | Property::Arg { name, .. } => name.name.clone(),
             })
             .collect()
     };
@@ -827,6 +832,62 @@ fn field_values_are_bounded_and_do_not_consume_the_next_statement() {
     }
     let parsed = parse("deep.rcl", deep.as_bytes());
     assert!(errors(&parsed).iter().any(|e| e.0 == "RCL1102"));
+}
+
+#[test]
+fn repetition_and_notifications_retain_names_and_positions() {
+    let source = b"exec \"test\": concurrency: 2, each: k, v in labels, notify: [a, b,]\n";
+    let p = parse("step.rcl", source);
+    assert_eq!(p.diagnostics, []);
+    let [Item::Invoke(step)] = &p.file.items[..] else {
+        panic!()
+    };
+    let [
+        Property::Limit { name, .. },
+        Property::Each(each),
+        Property::Notify {
+            names,
+            span,
+            bracketed,
+            ..
+        },
+    ] = &step.props[..]
+    else {
+        panic!()
+    };
+    assert_eq!(name.name, "concurrency");
+    assert_eq!(each.names[0].name, "k");
+    assert_eq!(each.names[1].name, "v");
+    assert_eq!(text(&p, each.items.span()), "labels");
+    assert!(*bracketed);
+    assert_eq!(names[0].name, "a");
+    assert_eq!(names[1].name, "b");
+    assert_eq!(text(&p, *span), "notify: [a, b,]");
+}
+
+#[test]
+fn property_grammar_is_distinct_from_ordinary_arguments() {
+    for source in [
+        "a: notify: []\n",
+        "a: notify: [a, true + 1]\n",
+        "a: sensitive: true\n",
+        "a: each: x, y, z in a\n",
+        "a: args.when: false\n",
+        "a:\n    policy: 3\n",
+        "a:\n    outputs: true\n",
+    ] {
+        let p = parse("step.rcl", source.as_bytes());
+        assert_eq!(p.diagnostics[0].code.to_string(), "RCL1101", "{source}");
+    }
+    for (parts, code) in [
+        ("each: x in xs, each: y in ys", "RCL1201"),
+        ("notify: a, notify: b", "RCL1201"),
+        ("maxFailures: 1", "RCL1202"),
+        ("outputs.x: 1, output: 1", "RCL1203"),
+    ] {
+        let p = parse("step.rcl", format!("a: {parts}\n").as_bytes());
+        assert_eq!(p.diagnostics[0].code.to_string(), code, "{parts}");
+    }
 }
 
 #[test]

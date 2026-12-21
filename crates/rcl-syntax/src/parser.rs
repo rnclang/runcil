@@ -9,6 +9,7 @@ mod call;
 mod decl;
 mod dotted;
 mod operator;
+mod property;
 mod selection;
 
 use rcl_diag::{Code, Diagnostic, Position, Source, Span};
@@ -859,36 +860,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Checks that `when`, `description` and `output` occur at most once
-    /// (`RCL1201`), and that a caption has no `description` (`RCL1203`).
-    fn check_props(&mut self, invoke: &Invoke) {
-        let mut seen: Vec<&str> = Vec::new();
-        for prop in &invoke.props {
-            let (word, key) = match prop {
-                Property::When { key, .. } => ("when", *key),
-                Property::Description { key, .. } => ("description", *key),
-                Property::Output(o) => ("output", o.key),
-                Property::Arg { .. } => continue,
-            };
-            if word == "description" && invoke.caption.is_some() {
-                let position = self.source.position(key.start);
-                self.report(
-                    Code::ConflictingParts,
-                    position,
-                    "the invocation has a caption and a description",
-                );
-            }
-            if seen.contains(&word) {
-                let position = self.source.position(key.start);
-                self.report(Code::Repeated, position, format!("{word} is given twice"));
-            }
-            seen.push(word);
-        }
-    }
-
-    /// A line of the block of an invocation:
-    /// `Guard | Describe | Output | ArgKey ":" (Fields | Value)`. A block of
-    /// fields ends with its `OUT`; every other part with `NL`.
+    /// A property in the body of an invocation (`Part`).
     fn part(&mut self) -> R<Property> {
         let token = self.peek();
         if token.kind != Kind::Ident {
@@ -897,6 +869,8 @@ impl<'a> Parser<'a> {
         let prop = match self.text(token.span) {
             "when" | "description" => self.guard_or_description()?,
             "output" => Property::Output(self.output_value(true)?),
+            "each" | "concurrency" | "maxFailures" | "sensitive" | "notify" => self.control()?,
+            "policy" | "args" | "outputs" => return self.field_property(false),
             word if PROPERTY_WORDS.contains(&word) => {
                 return Err(self.unexpected(token, "the name of an argument"));
             }
@@ -987,8 +961,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// A property on the line of a head:
-    /// `("when" | "description" | "output" | ArgKey) ":" Expr`.
+    /// A property that can stand on the line of an invocation (`LinePart`).
     fn line_part(&mut self) -> R<Property> {
         let token = self.peek();
         if token.kind != Kind::Ident {
@@ -997,6 +970,8 @@ impl<'a> Parser<'a> {
         match self.text(token.span) {
             "when" | "description" => self.guard_or_description(),
             "output" => Ok(Property::Output(self.output_value(false)?)),
+            "each" | "concurrency" | "maxFailures" | "notify" => self.control(),
+            "policy" | "outputs" => self.field_property(true),
             word if PROPERTY_WORDS.contains(&word) => {
                 Err(self.unexpected(token, "the name of an argument"))
             }

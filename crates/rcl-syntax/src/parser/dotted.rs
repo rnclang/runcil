@@ -35,14 +35,15 @@ impl Entry for Field {
 impl Entry for Property {
     fn name(&self) -> Option<&Ident> {
         match self {
-            Property::Arg { name, .. } => Some(name),
+            Property::Arg { name, .. } | Property::Fields { name, .. } => Some(name),
             _ => None,
         }
     }
 
     fn nested(&mut self) -> Option<&mut Fields> {
         match self {
-            Property::Arg {
+            Property::Fields { fields: block, .. }
+            | Property::Arg {
                 value: ArgValue::Fields(block),
                 ..
             } if block.dotted => Some(block),

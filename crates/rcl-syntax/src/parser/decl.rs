@@ -22,7 +22,7 @@ fn alias_for(path: &str) -> Option<&str> {
 }
 
 impl Parser<'_> {
-    fn issue(&mut self, code: Code, span: Span, message: impl Into<String>) {
+    pub(super) fn issue(&mut self, code: Code, span: Span, message: impl Into<String>) {
         self.report(code, self.source.position(span.start), message);
     }
 
@@ -298,7 +298,7 @@ impl Parser<'_> {
         }))
     }
 
-    fn each(&mut self, key: Span) -> R<Each> {
+    pub(super) fn each(&mut self, key: Span) -> R<Each> {
         let mut names = vec![self.expect_ident("the name of an element")?];
         if self.peek().kind == Kind::Comma {
             self.bump();

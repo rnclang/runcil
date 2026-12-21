@@ -231,6 +231,40 @@ pub struct Invoke {
 /// A property of an invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Property {
+    /// One iteration for each item in a collection.
+    Each(Each),
+    /// A concurrency or failure limit on a repeated step.
+    Limit {
+        /// `concurrency` or `maxFailures`.
+        name: Ident,
+        /// The limit expression.
+        value: Expr,
+    },
+    /// Handlers notified when the operation changes something.
+    Notify {
+        /// The word `notify`.
+        key: Span,
+        /// One or more names in declaration order.
+        names: Vec<Ident>,
+        /// Whether the source used brackets, even for one handler.
+        bracketed: bool,
+        /// From the keyword through the last name or closing bracket.
+        span: Span,
+    },
+    /// Redaction of the result or some of its fields.
+    Sensitive {
+        /// The word `sensitive`.
+        key: Span,
+        /// An expression naming the sensitive fields or a boolean.
+        value: Expr,
+    },
+    /// A block of fields with a structural meaning.
+    Fields {
+        /// `policy`, `args` or `outputs`.
+        name: Ident,
+        /// The entries of this property.
+        fields: Fields,
+    },
     /// `when: guard`.
     When {
         /// The word `when`.
@@ -263,6 +297,11 @@ impl Property {
             Property::When { key, value } | Property::Description { key, value } => {
                 key.to(value.span())
             }
+            Property::Each(each) => each.key.to(each.items.span()),
+            Property::Limit { name, value } => name.span.to(value.span()),
+            Property::Notify { span, .. } => *span,
+            Property::Sensitive { key, value } => key.to(value.span()),
+            Property::Fields { name, fields } => name.span.to(fields.span),
             Property::Output(output) => output.span,
             Property::Arg { name, value } => name.span.to(value.span()),
         }
