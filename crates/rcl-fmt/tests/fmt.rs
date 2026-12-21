@@ -387,6 +387,7 @@ fn typed_blocks_keep_the_type_on_the_first_line() {
 #[test]
 fn defaults_keep_their_scope_comments_and_block_values() {
     for source in [
+        "defaults for exec:\n    workdir: |-\n",
         "defaults for exec:\n    # Use the project root\n    workdir: \".\"\n",
         "defaults for exec:\n    cmd:\n        - \"echo\"\n        - \"done\"\n",
         "defaults for net.get, net.put: config.server.port: 80\n",

@@ -54,6 +54,18 @@ struct Printer<'a> {
     out: String,
 }
 
+// An empty block string may fit on a line but still needs block syntax.
+fn block_property(prop: &Property) -> bool {
+    match prop {
+        Property::Arg {
+            value: ArgValue::Expr(value),
+            ..
+        } => is_block(value),
+        Property::Output(output) => is_block(&output.value),
+        _ => false,
+    }
+}
+
 fn is_block(expr: &Expr) -> bool {
     matches!(expr, Expr::Str(s) if s.block.is_some())
         || matches!(
@@ -315,14 +327,7 @@ impl Printer<'_> {
         // An invocation without properties has no block in the source.
         let line = invoke.line || invoke.props.is_empty();
         let in_block = self.has_comment(head_start, invoke.span.end, line, head_col)
-            || invoke.props.iter().any(|prop| match prop {
-                Property::Arg {
-                    value: ArgValue::Expr(value),
-                    ..
-                } => is_block(value),
-                Property::Output(output) => is_block(&output.value),
-                _ => false,
-            });
+            || invoke.props.iter().any(block_property);
 
         // A description that is a string literal becomes a caption, unless
         // the block would keep nothing but comments.

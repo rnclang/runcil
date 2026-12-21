@@ -94,6 +94,7 @@ impl Printer<'_> {
         let end = entries.last().map_or(header.end, |e| e.span().end);
         let column = self.column(header.start);
         if entries.len() <= 3
+            && !entries.iter().any(super::block_property)
             && !self.has_comment(header.start, end, defaults.line, column)
             && let Some(parts) = entries
                 .iter()
