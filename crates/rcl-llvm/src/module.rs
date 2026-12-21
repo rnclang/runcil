@@ -1123,6 +1123,8 @@ impl<'a> Gen<'a> {
                         }
                         BinaryOp::DatetimeSub => ("rcl_datetime_sub", true),
                         BinaryOp::DatetimeDiff => ("rcl_datetime_diff", true),
+                        BinaryOp::AnyField => ("rcl_any_field", true),
+                        BinaryOp::AnyIndex => ("rcl_any_index", true),
                         BinaryOp::MapIndex => ("rcl_map_index", false),
                         BinaryOp::ListIndex => ("rcl_list_index", true),
                         BinaryOp::InList => ("rcl_in_list", false),

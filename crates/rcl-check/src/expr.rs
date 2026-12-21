@@ -99,7 +99,7 @@ fn value_names(
                 }
             }
         }
-        ast::Expr::Field { base, name } => match parameter_record(base) {
+        ast::Expr::Field { base, name, .. } => match parameter_record(base) {
             // Keep a qualified read distinct from reading all of params.
             Some(root) if root.name == "params" => out.push(format!("params.{}", name.name)),
             _ => names(checker, base, out),
@@ -380,7 +380,7 @@ impl Checker<'_> {
                 index,
                 brackets,
             } => self.index(base, index, *brackets, place),
-            ast::Expr::Field { base, name } => self.field(expr, base, name, place),
+            ast::Expr::Field { base, dot, name } => self.field(expr, base, *dot, name, place),
             ast::Expr::List { items, span } | ast::Expr::Elements { items, span } => {
                 self.list(items, *span, place, expected.map(required))
             }
@@ -625,6 +625,45 @@ impl Checker<'_> {
         }
     }
 
+    /// Only a dynamic left operand can be absent or null throughout a
+    /// chain. A string subscript and a dot read share the same operation.
+    fn dynamic_read(
+        &mut self,
+        base: Expr,
+        key: Expr,
+        at: Span,
+        key_span: Span,
+        place: Place,
+    ) -> Option<Expr> {
+        let op = match required(&key.ty) {
+            Type::Int => BinaryOp::AnyIndex,
+            Type::String => BinaryOp::AnyField,
+            Type::Null => {
+                self.error(Code::NullValueRead, key_span, "an index cannot be null");
+                return None;
+            }
+            _ => {
+                self.error(
+                    Code::TypeMismatch,
+                    key_span,
+                    "an index into any must be a string or an integer",
+                );
+                return None;
+            }
+        };
+        let key = self.require_present(key, key_span, place)?;
+        let key = self.fits(key_span, key, None)?;
+        Some(Expr {
+            at: self.pos(at),
+            ty: Type::Any,
+            kind: ExprKind::Binary {
+                op,
+                left: Box::new(base),
+                right: Box::new(key),
+            },
+        })
+    }
+
     fn index(
         &mut self,
         base: &ast::Expr,
@@ -632,7 +671,14 @@ impl Checker<'_> {
         brackets: Span,
         place: Place,
     ) -> Option<Expr> {
-        let collection = self.value(base, place, None)?;
+        let mut collection = self.optional(base, place, None)?;
+        if *required(&collection.ty) == Type::Any {
+            widen(&mut collection, &Type::Any);
+            let key = self.optional(index, place, None)?;
+            return self.dynamic_read(collection, key, brackets, ungroup(index).span(), place);
+        }
+        let collection = self.require_present(collection, ungroup(base).span(), place)?;
+        let collection = self.fits(base.span(), collection, None)?;
         let (op, ty, key) = match &collection.ty {
             Type::List(item) => (BinaryOp::ListIndex, (**item).clone(), Type::Int),
             Type::Map(item) => (BinaryOp::MapIndex, (**item).clone(), Type::String),
@@ -1437,6 +1483,7 @@ impl Checker<'_> {
         &mut self,
         whole: &ast::Expr,
         base: &ast::Expr,
+        dot: Span,
         name: &ast::Ident,
         place: Place,
     ) -> Option<Expr> {
@@ -1480,7 +1527,19 @@ impl Checker<'_> {
             });
         }
 
-        let base_value = self.expr(base, place, None)?;
+        let mut base_value = self.optional(base, place, None)?;
+        if *required(&base_value.ty) == Type::Any {
+            widen(&mut base_value, &Type::Any);
+            let key = Expr {
+                ty: Type::String,
+                at: self.pos(name.span),
+                kind: ExprKind::String {
+                    value: name.name.clone(),
+                },
+            };
+            return self.dynamic_read(base_value, key, dot, name.span, place);
+        }
+        let base_value = self.require_present(base_value, ungroup(base).span(), place)?;
         if matches!(base_value.ty, Type::Nullable(_)) {
             self.error(Code::NullValueRead, base.span(), "the value can be null");
             return None;

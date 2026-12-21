@@ -2626,6 +2626,66 @@ fn presence_tests_treat_false_zero_and_empty_values_as_supplied() {
 }
 
 #[test]
+fn dynamic_lookups_use_the_operator_position_and_validate_key_and_container_types() {
+    use rcl_plan::BinaryOp;
+    for (form, column, expected, other) in [
+        ("v.a", 10, BinaryOp::AnyField, BinaryOp::AnyIndex),
+        ("v  . a", 12, BinaryOp::AnyField, BinaryOp::AnyIndex),
+        ("v[\"a\"]", 10, BinaryOp::AnyField, BinaryOp::AnyIndex),
+        ("v[0]", 10, BinaryOp::AnyIndex, BinaryOp::AnyField),
+    ] {
+        let source = format!("param v: any\noutput: {form} is present\n");
+        let p = check_all(&source).unwrap();
+        round_trip("dynamic read", &p);
+        for case in 0..3 {
+            let mut bad = p.clone();
+            let ExprKind::Test { operand, .. } = &mut bad.scenario.output.as_mut().unwrap().kind
+            else {
+                panic!("test")
+            };
+            assert_eq!(operand.ty, Type::Any);
+            assert_eq!((operand.at.line, operand.at.column), (2, column));
+            let ExprKind::Binary { op, left, .. } = &mut operand.kind else {
+                panic!("dynamic read")
+            };
+            assert_eq!(*op, expected);
+            match case {
+                0 => *op = other,
+                1 => left.ty = Type::Bool,
+                _ => operand.ty = Type::String,
+            }
+            assert!(bad.validate().is_err());
+        }
+    }
+}
+
+#[test]
+fn dynamic_lookups_propagate_absence_and_share_constant_field_guards() {
+    let source = r#"param v: any = null
+param key: string
+values:
+    nested: args.v.items[0].name
+output:
+    selected: v["items"][0].name if v.items[0]["name"] is present else "-"
+    empty: nested is missing
+    chosen: v[key][0] ?? null
+"#;
+    round_trip("dynamic navigation", &check_all(source).unwrap());
+    for (expr, code, col) in [
+        ("v[false] is missing", "RCL2301", 11),
+        ("v.name", "RCL2303", 9),
+        ("v.a if v.b is present else 0", "RCL2303", 9),
+        ("v[v.name] is present", "RCL2301", 11),
+        ("v[null] is present", "RCL2304", 11),
+    ] {
+        let source = format!("param v: any\noutput: {expr}\n");
+        let d = &check_all(&source).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{expr} {d:?}");
+        assert_eq!((d.position.line, d.position.column), (2, col), "{expr}");
+    }
+}
+
+#[test]
 fn invalid_map_reads_and_presence_tests_do_not_reach_the_pack() {
     let good = check_all("param m: map[string]\noutput: m[\"k\"] has value\n").unwrap();
     for change in 0..4 {

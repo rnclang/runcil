@@ -124,7 +124,7 @@ fn label(subject: &ast::Expr) -> Option<String> {
     match subject {
         ast::Expr::Name(id) => Some(id.name.clone()),
         ast::Expr::Call(call) => Some(call.name()),
-        ast::Expr::Field { base, name } => Some(format!("{}.{}", label(base)?, name.name)),
+        ast::Expr::Field { base, name, .. } => Some(format!("{}.{}", label(base)?, name.name)),
         ast::Expr::Paren { inner, .. } => label(inner),
         _ => None,
     }

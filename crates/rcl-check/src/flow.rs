@@ -31,17 +31,23 @@ impl Reference {
                 Some(reference)
             }
             ExprKind::Binary {
-                op: op @ (BinaryOp::ListIndex | BinaryOp::MapIndex),
+                op:
+                    op @ (BinaryOp::ListIndex
+                    | BinaryOp::MapIndex
+                    | BinaryOp::AnyField
+                    | BinaryOp::AnyIndex),
                 left,
                 right,
             } => {
                 let mut reference = Self::of(left)?;
                 let index = rcl_fold::eval(right).ok()??;
-                reference.parts.push(if *op == BinaryOp::ListIndex {
-                    Part::Index(index.as_int()?)
-                } else {
-                    Part::Key(index.as_str()?.to_owned())
-                });
+                reference
+                    .parts
+                    .push(if matches!(op, BinaryOp::ListIndex | BinaryOp::AnyIndex) {
+                        Part::Index(index.as_int()?)
+                    } else {
+                        Part::Key(index.as_str()?.to_owned())
+                    });
                 Some(reference)
             }
             ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => Self::of(value),
@@ -146,7 +152,10 @@ impl Checker<'_> {
                 ExprKind::Var { .. }
                     | ExprKind::Field { .. }
                     | ExprKind::Binary {
-                        op: BinaryOp::ListIndex | BinaryOp::MapIndex,
+                        op: BinaryOp::ListIndex
+                            | BinaryOp::MapIndex
+                            | BinaryOp::AnyField
+                            | BinaryOp::AnyIndex,
                         ..
                     }
             )

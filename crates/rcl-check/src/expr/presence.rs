@@ -31,7 +31,7 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Binary {
-                op: BinaryOp::MapIndex,
+                op: BinaryOp::MapIndex | BinaryOp::AnyField | BinaryOp::AnyIndex,
                 ..
             } => Presence::Optional,
             ExprKind::Binary {

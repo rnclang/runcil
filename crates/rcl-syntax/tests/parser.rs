@@ -781,9 +781,10 @@ fn calls_indexes_and_products_keep_their_source() {
     };
     assert_eq!(text(&p, *op_span), "*");
     assert_eq!(text(&p, right.span()), "parse[int](count)");
-    let Expr::Field { base, name } = left.as_ref() else {
+    let Expr::Field { base, name, dot } = left.as_ref() else {
         panic!("field")
     };
+    assert_eq!(dot.end, name.span.start);
     assert_eq!(name.name, "port");
     let Expr::Index {
         base,
