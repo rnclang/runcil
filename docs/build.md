@@ -91,17 +91,19 @@ nothing into the cache.
 | `merged` | The bitcode of the scenario and `rt.bc`, the runtime as bitcode. The two are optimized as one module. The default of `build` |
 | `objects` | The bitcode of the scenario and `rt.a`, the runtime as native objects. Faster to link. The default of `run` |
 
-Both modes remove everything that the scenario does not reach: a program
-whose scenario has no `exec` step has no code of `exec`. A program behaves
-the same in both modes.
+Both modes remove unreachable code. For example, a program without an
+`exec` step omits the `exec` operation. The local machine interface can
+still reference its process launcher. A program behaves the same in both
+modes.
 
 ## The toolchain
 
 A build needs two parts besides `runcil`: the kit of the machine that builds,
 with `llvm-as` and `lld`, and the pack of the target, with the runtime.
-`toolchain.lock` of `runcil` names the archive and the SHA-256 digest of
-each. A missing part is downloaded into the cache on first use and checked
-against its digest.
+The [source installer](install.md) builds and verifies both parts. Keep
+`bin/` and `lib/` together. The repository's `toolchain.lock` has no
+published archives yet. Once the lock names a download URL and SHA-256
+digest for a part, `runcil` can fetch it on first use and check its digest.
 
 ```text
 runcil toolchain list                         The parts that are present, and the missing ones
@@ -122,5 +124,4 @@ files to copy, and `runcil toolchain install` checks and unpacks them.
 | `RUNCIL_LINK` | The link mode of every command that is not given `--link` |
 | `RUNCIL_CACHE_SIZE` | The size limit of the build cache, such as `512MiB`. 1 GiB without it |
 
-To build with packs and a kit from source, see [AGENTS.md](../AGENTS.md),
-section "Packs and kits".
+For a development checkout, see [Packs and kits](../AGENTS.md#packs-and-kits).

@@ -6,9 +6,14 @@ scenarios. It compiles a `.rcl` scenario to LLVM, links it with the
 executable. Linux programs are static. On macOS they use the system library.
 
 The first working subset supports parameters, values, messages, commands,
-guards and an output. Releases are still in preparation. To build from
-source, follow [Packs and kits](AGENTS.md#packs-and-kits) with the runtime
-commit pinned as `RUNTIME_REVISION` in [CI](.github/workflows/ci.yml).
+guards and an output.
+
+## Install
+
+[Install from source](docs/install.md) on macOS or Linux. The
+[installer](install-runcil.sh) builds the compiler, host kit and native
+runtime pack for your user. Use `--linux-amd64` to add a Linux x86-64
+cross build. Release archives are still in preparation.
 
 ## Run a scenario
 
