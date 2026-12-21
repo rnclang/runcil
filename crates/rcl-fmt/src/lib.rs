@@ -1,5 +1,5 @@
 //! The formatter of Runcil source. It works on the tokens and the tree, and
-//! prints the canonical text of language.md, section 39.4.
+//! prints the canonical text of format.md, keeping the source layout.
 //!
 //! Comments are never lost or moved. A comment line keeps its place, with
 //! the indentation of its block. A comment at the end of a line stays at the
@@ -8,8 +8,6 @@
 
 mod decl;
 mod selection;
-
-use std::collections::BTreeSet;
 
 use rcl_diag::{Diagnostic, Span};
 use rcl_syntax::Comment;
@@ -53,6 +51,7 @@ pub fn format(name: &str, bytes: &[u8]) -> Result<String, Vec<Diagnostic>> {
         text: parsed.source.text(),
         source: &parsed.source,
         comments: &parsed.comments,
+        tokens: &parsed.tokens,
         literal_ends: &literal_ends,
         kept_ends: &kept_ends,
         next: 0,
@@ -68,6 +67,7 @@ struct Printer<'a> {
     text: &'a str,
     source: &'a rcl_diag::Source,
     comments: &'a [Comment],
+    tokens: &'a [rcl_syntax::Token],
     /// In source order, the ends of lines whose trailing spaces are data.
     literal_ends: &'a [u32],
     /// Inserting a blank here would extend the text of a block ending in '+'.
@@ -81,25 +81,27 @@ struct Printer<'a> {
     out: String,
 }
 
-/// Dotted keys are grouped by their root. Shortening either occurrence
-/// of a repeated name could combine two entries or introduce RCL1201.
-fn duplicates<'a>(names: impl Iterator<Item = &'a str>) -> BTreeSet<&'a str> {
-    let mut seen = BTreeSet::new();
-    names.filter(|name| !seen.insert(*name)).collect()
-}
-
-fn repeated_fields(fields: &Fields) -> BTreeSet<&str> {
-    duplicates(fields.fields.iter().filter_map(|field| match &field.key {
-        Key::Name(name) => Some(name.name.as_str()),
-        _ => None,
-    }))
-}
-
-fn repeated_arguments(props: &[Property]) -> BTreeSet<&str> {
-    duplicates(props.iter().filter_map(|prop| match prop {
-        Property::Arg { name, .. } => Some(name.name.as_str()),
-        _ => None,
-    }))
+/// The parser groups adjacent paths for the checker. Recover each written
+/// path for printing, stopping at an explicit (non-dotted) block.
+fn paths<'a>(prefix: &str, fields: &'a Fields) -> Vec<(String, Span, &'a Expr)> {
+    fn visit<'a>(prefix: &str, fields: &'a Fields, out: &mut Vec<(String, Span, &'a Expr)>) {
+        for field in &fields.fields {
+            let Key::Name(id) = &field.key else {
+                unreachable!("only identifiers form a dotted key");
+            };
+            let name = format!("{prefix}.{}", id.name);
+            if let Expr::Fields(child) = &field.value
+                && child.dotted
+            {
+                visit(&name, child, out);
+            } else {
+                out.push((name, id.span, &field.value));
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    visit(prefix, fields, &mut entries);
+    entries
 }
 
 // An empty block string may fit on a line but still needs block syntax.
@@ -358,9 +360,19 @@ impl Printer<'_> {
         }
     }
 
-    /// Whether `line`, at `indent`, fits in [`MAX_WIDTH`].
-    fn fits(indent: usize, line: &str) -> bool {
-        !line.contains('\n') && indent + line.chars().count() <= MAX_WIDTH
+    /// Measure the printed line, including the canonical gap before a
+    /// trailing comment. The source can use a different number of spaces.
+    fn fits(&self, indent: usize, line: &str, end: u32) -> bool {
+        if line.contains('\n') {
+            return false;
+        }
+        let next = self.comments.partition_point(|c| c.span.start < end);
+        let suffix = self
+            .comments
+            .get(next)
+            .filter(|c| !c.own_line && self.after_block(c, end, 0))
+            .map_or(0, |c| 4 + self.src(c.span).trim_end().chars().count());
+        indent + line.chars().count() + suffix <= MAX_WIDTH
     }
 
     // ---- Statements -----------------------------------------------------
@@ -425,10 +437,9 @@ impl Printer<'_> {
         head.push(':');
         self.unit(indent, group.header.start, group.header.end, &head);
         let inner = indent + INDENT;
-        let repeated = BTreeSet::new();
         for part in &group.parts {
             match part {
-                GroupPart::Property(p) => self.part(p, inner, &repeated),
+                GroupPart::Property(p) => self.part(p, inner),
                 GroupPart::Values(v) => self.values(v, inner),
                 GroupPart::Defaults(d) => self.defaults(d, inner),
                 GroupPart::Handler(h) => {
@@ -469,10 +480,11 @@ impl Printer<'_> {
             .map(|b| self.binding(b, indent + INDENT))
             .collect();
         let line = format!("values: {}", bindings.join(", "));
-        if (1..=3).contains(&bindings.len())
+        if values.line
+            && (1..=3).contains(&bindings.len())
             && !values.bindings.iter().any(|b| is_block(&b.value))
             && !self.has_comment(start, values.span.end, values.line, head_col)
-            && Self::fits(indent, &line)
+            && self.fits(indent, &line, values.span.end)
         {
             self.unit(indent, start, values.span.end, &line);
             return;
@@ -518,39 +530,7 @@ impl Printer<'_> {
         };
         let head_end = guard.map_or(head_end, |value| value.span().end);
         let head_col = self.column(head_start);
-        // An invocation without properties has no block in the source.
-        let line = invoke.line || properties.is_empty();
-        let in_block = self.has_comment(head_start, invoke.span.end, line, head_col)
-            || properties.iter().any(block_property);
-
-        // A description that is a string literal becomes a caption, unless
-        // the block would keep nothing but comments.
-        let mut described = None;
-        if invoke.caption.is_none() {
-            described = properties.iter().position(|p| {
-                matches!(
-                    p,
-                    Property::Description {
-                        value: Expr::Str(_),
-                        ..
-                    }
-                )
-            });
-            if in_block && properties.len() == 1 {
-                described = None;
-            }
-        }
-        let props: Vec<&Property> = (properties.iter().enumerate())
-            .filter(|(i, _)| Some(*i) != described)
-            .map(|(_, p)| p)
-            .collect();
-
-        let names: Vec<&str> = invoke
-            .operation_head()
-            .iter()
-            .map(|id| id.name.as_str())
-            .collect();
-        let mut head = names.join(".");
+        let mut head = decl::names(&invoke.head, ".");
         if let Some(primary) = &invoke.primary {
             head.push(' ');
             head.push_str(&self.expr(primary));
@@ -568,61 +548,58 @@ impl Printer<'_> {
             let text = self.src(caption.span).to_owned();
             self.unit(indent, caption.span.start, caption.span.end, &text);
         }
-        if let Some(i) = described {
-            let Property::Description { value, .. } = &properties[i] else {
-                unreachable!("the description was found above")
-            };
-            self.comments_before(head_start, indent);
-            self.blank_before(head_start);
-            let text = self.src(value.span()).to_owned();
-            self.put(indent, &text);
-            self.out.push('\n');
-            // The step follows its caption without an empty line.
-            self.prev_end = Some(head_start);
-        }
-
-        if props.is_empty() {
+        if properties.is_empty() {
             self.unit(indent, head_start, invoke.span.end, &head);
             return false;
         }
-        let repeated = repeated_arguments(properties);
-        let on_line: Option<Vec<String>> = props
-            .iter()
-            .map(|p| self.line_part(p, indent + INDENT, &repeated))
-            .collect();
-        if let Some(parts) = on_line
-            && props.len() <= 3
-            && !in_block
+        if invoke.line
+            && !self.has_comment(head_start, invoke.span.end, true, head_col)
+            && let Some(parts) = self.line_parts(properties, indent + INDENT)
         {
-            let line = format!("{head}: {}", parts.join(", "));
-            if Self::fits(indent, &line) {
+            let line = format!("{head}: {parts}");
+            if self.fits(indent, &line, invoke.span.end) {
                 self.unit(indent, head_start, invoke.span.end, &line);
                 return false;
             }
         }
         self.unit_with(indent, head_start, head_end, &head, ":");
-        for (i, prop) in properties.iter().enumerate() {
-            if Some(i) == described {
-                // The caption took its place: its comments stay, the line
-                // goes without an empty line.
-                let span = prop.span();
-                self.comments_before(span.start, indent + INDENT);
-                self.prev_end = Some(span.end);
-            } else {
-                self.part(prop, indent + INDENT, &repeated);
-            }
+        for prop in properties {
+            self.part(prop, indent + INDENT);
         }
         self.block_end(head_col, indent + INDENT);
         true
     }
 
-    /// A property on the line of a head, if it can stand there.
-    fn line_part(
-        &mut self,
-        prop: &Property,
-        indent: usize,
-        repeated: &BTreeSet<&str>,
-    ) -> Option<String> {
+    /// Count the written properties before grouping shared dotted prefixes.
+    fn line_parts(&mut self, props: &[Property], indent: usize) -> Option<String> {
+        if props.len() > 3 || props.iter().any(block_property) {
+            return None;
+        }
+        let mut parts = Vec::new();
+        for prop in props {
+            match prop {
+                Property::Fields { name, fields }
+                | Property::Arg {
+                    name,
+                    value: ArgValue::Fields(fields),
+                } => {
+                    if !fields.dotted || name.name == "args" {
+                        return None;
+                    }
+                    for (path, span, value) in paths(&name.name, fields) {
+                        if is_block(value) {
+                            return None;
+                        }
+                        parts.push(self.named(&path, span, value, indent));
+                    }
+                }
+                _ => parts.push(self.line_part(prop, indent)?),
+            }
+        }
+        (parts.len() <= 3).then(|| parts.join(", "))
+    }
+
+    fn line_part(&mut self, prop: &Property, indent: usize) -> Option<String> {
         match prop {
             Property::Each(each) => Some(self.after(
                 &format!("each: {} in", decl::names(&each.names, ", ")),
@@ -643,7 +620,6 @@ impl Printer<'_> {
                     format!("notify: {list}")
                 })
             }
-            Property::Fields { name, .. } if name.name == "args" => None,
             Property::When { value, .. } => Some(format!("when: {}", self.expr(value))),
             Property::Description { value, .. } => {
                 Some(format!("description: {}", self.expr(value)))
@@ -654,31 +630,22 @@ impl Printer<'_> {
                 name,
                 value: ArgValue::Expr(value),
             } => Some(self.after(&format!("{}:", name.name), value, indent)),
-            Property::Fields { name, fields }
+            Property::Fields { .. }
             | Property::Arg {
-                name,
-                value: ArgValue::Fields(fields),
-            } => {
-                if repeated.contains(name.name.as_str()) {
-                    return None;
-                }
-                let (key, value) = self.dotted(&name.name, name.span, fields)?;
-                (!is_block(value)).then(|| self.named(&key, name.span, value, indent))
-            }
+                value: ArgValue::Fields(_),
+                ..
+            } => None,
         }
     }
 
     /// A property in the block of an invocation.
-    fn part(&mut self, prop: &Property, indent: usize, repeated: &BTreeSet<&str>) {
+    fn part(&mut self, prop: &Property, indent: usize) {
         let span = prop.span();
         match prop {
             Property::Hook { kind, body } => self.suite(kind.text(), body, indent),
             Property::Sensitive { value, .. } => {
                 let line = self.after("sensitive:", value, indent);
                 self.unit(indent, span.start, span.end, &line);
-            }
-            Property::Fields { name, fields } if name.name == "args" => {
-                self.fields(&name.name, name.span, fields, indent);
             }
             Property::Output(output) => {
                 let line = self.output(output, indent);
@@ -689,32 +656,44 @@ impl Printer<'_> {
                 name,
                 value: ArgValue::Fields(fields),
             } => {
-                if !repeated.contains(name.name.as_str())
-                    && let Some((key, value)) = self.dotted(&name.name, name.span, fields)
-                {
-                    let line = self.named(&key, name.span, value, indent);
-                    self.unit(indent, span.start, span.end, &line);
-                } else {
-                    self.fields(&name.name, name.span, fields, indent);
-                }
+                self.fields(&name.name, name.span, fields, indent);
             }
             _ => {
-                let line = self.line_part(prop, indent, repeated).unwrap_or_default();
+                let line = self.line_part(prop, indent).unwrap_or_default();
                 self.unit(indent, span.start, span.end, &line);
             }
         }
     }
 
-    /// An argument whose value is a block of fields. Two or three entries
-    /// stand on the line of the name if they fit (format.md, section 9.3),
-    /// and so does one entry whose key is in quotes or in parentheses,
-    /// because such a key has no dotted form.
+    /// A grouped path retains the span of its last name. Include the
+    /// preceding names and dots when printing source around comments.
+    fn path_span(&self, path: &str, leaf: Span) -> Span {
+        let i = self
+            .tokens
+            .partition_point(|token| token.span.start < leaf.start);
+        let first = i - 2 * path.matches('.').count();
+        self.tokens[first].span.to(leaf)
+    }
+
+    /// Print paths in source order without collapsing a nested block.
     fn fields(&mut self, name: &str, name_span: Span, fields: &Fields, indent: usize) {
+        if fields.dotted {
+            for (path, span, value) in paths(name, fields) {
+                let span = self.path_span(&path, span);
+                if let Expr::Fields(nested) = value {
+                    self.fields(&path, span, nested, indent);
+                } else {
+                    let line = self.named(&path, span, value, indent);
+                    self.unit(indent, span.start, value.span().end, &line);
+                }
+            }
+            return;
+        }
         let head_col = self.column(name_span.start);
         if self.compact_fields(name_span, fields) {
             let lines = self.field_lines(fields, indent + INDENT);
             let line = format!("{name}: {}", lines.join(", "));
-            if Self::fits(indent, &line) {
+            if self.fits(indent, &line, fields.span.end) {
                 let end = fields.span.end.max(name_span.end);
                 self.unit(indent, name_span.start, end, &line);
                 return;
@@ -725,22 +704,13 @@ impl Printer<'_> {
     }
 
     fn field_body(&mut self, head_col: u32, fields: &Fields, indent: usize) {
-        let repeated = repeated_fields(fields);
         for field in &fields.fields {
-            // Print nested blocks with their own closing comments. Moving a
-            // comment up a level can make a second pass shorten its key.
             if let Key::Name(id) = &field.key
                 && let Expr::Fields(inner) = &field.value
-                && self.has_comment(
-                    id.span.start,
-                    inner.span.end,
-                    inner.line,
-                    self.column(id.span.start),
-                )
             {
                 self.fields(&id.name, id.span, inner, indent + INDENT);
             } else {
-                let line = self.field(field, indent + INDENT, &repeated);
+                let line = self.field(field, indent + INDENT);
                 self.unit(indent + INDENT, field.span.start, field.span.end, &line);
             }
         }
@@ -748,11 +718,10 @@ impl Printer<'_> {
     }
 
     fn field_lines(&mut self, fields: &Fields, indent: usize) -> Vec<String> {
-        let repeated = repeated_fields(fields);
         let mut lines: Vec<_> = fields
             .fields
             .iter()
-            .map(|field| self.field(field, indent, &repeated))
+            .map(|field| self.field(field, indent))
             .collect();
         if let Some(fwd) = &fields.forward {
             let at = fields
@@ -774,65 +743,30 @@ impl Printer<'_> {
     }
 
     /// Preserve quoted keys and the parentheses of expression keys.
-    fn field(&mut self, field: &Field, indent: usize, repeated: &BTreeSet<&str>) -> String {
+    fn field(&mut self, field: &Field, indent: usize) -> String {
         let key = match &field.key {
             Key::Name(id) => id.name.clone(),
             Key::Str(s) => self.src(s.span).to_owned(),
             Key::Expr(e) => self.expr(e),
         };
         let span = field.key.span();
-        if let Key::Name(_) = &field.key
-            && !repeated.contains(key.as_str())
-            && let Expr::Fields(fields) = &field.value
-            && let Some((path, value)) = self.dotted(&key, span, fields)
+        if let Expr::Fields(fields) = &field.value
+            && fields.dotted
         {
-            return self.named(&path, span, value, indent);
+            return paths(&key, fields)
+                .into_iter()
+                .map(|(path, span, value)| self.named(&path, span, value, indent))
+                .collect::<Vec<_>>()
+                .join("\n");
         }
         self.named(&key, span, &field.value, indent)
     }
 
-    /// Only field keys and argument names can absorb a nested key.
-    /// A binding, a constructor and a list element keep their own block.
-    fn dotted<'a>(&self, name: &str, head: Span, fields: &'a Fields) -> Option<(String, &'a Expr)> {
-        if self.has_comment(
-            head.start,
-            fields.span.end,
-            fields.line,
-            self.column(head.start),
-        ) {
-            return None;
-        }
-        let mut path = name.to_owned();
-        let mut block = fields;
-        let mut last = None;
-        while let [field] = block.fields.as_slice()
-            && let Key::Name(id) = &field.key
-        {
-            path.push('.');
-            path.push_str(&id.name);
-            last = Some(&field.value);
-            let Expr::Fields(inner) = &field.value else {
-                break;
-            };
-            block = inner;
-        }
-        // A shared dotted prefix can expand to several fields. Once they
-        // move to separate lines, a trailing comment belongs to the last
-        // field. Account for it before deciding to shorten the prefix.
-        if matches!(last, Some(Expr::Fields(_)))
-            && self.has_comment(head.start, fields.span.end, false, self.column(head.start))
-        {
-            return None;
-        }
-        last.map(|value| (path, value))
-    }
-
     fn compact_fields(&self, head: Span, fields: &Fields) -> bool {
-        let fit = match fields.fields.as_slice() {
-            [one] => !matches!(one.key, Key::Name(_)),
-            all => (2..=3).contains(&all.len()),
-        };
-        fit && !fields.fields.iter().any(|field| is_block(&field.value))
+        fields.line
+            && !fields.dotted
+            && (1..=3).contains(&fields.fields.len())
+            && !fields.fields.iter().any(|field| is_block(&field.value))
             && !self.has_comment(
                 head.start,
                 fields.span.end,
@@ -849,7 +783,7 @@ impl Printer<'_> {
         {
             let entries = self.field_lines(fields, indent + INDENT);
             let line = format!("{key}: {}", entries.join(", "));
-            if Self::fits(indent, &line) {
+            if self.fits(indent, &line, fields.span.end) {
                 return line;
             }
         }
@@ -1095,7 +1029,7 @@ impl Printer<'_> {
                         let lines = self.field_lines(fields, indent + 2 * INDENT);
                         let line = format!("item: {}", lines.join(", "));
                         let fits = self.compact_fields(collect.marker, fields)
-                            && Self::fits(indent + INDENT, &line);
+                            && self.fits(indent + INDENT, &line, fields.span.end);
                         if fits {
                             out.push_str("\n    ");
                             out.push_str(&line);

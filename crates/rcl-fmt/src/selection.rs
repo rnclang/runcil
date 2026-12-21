@@ -50,19 +50,19 @@ impl Printer<'_> {
     fn case(&mut self, case: &Case, indent: usize) {
         let head = self.case_head(&case.head);
         let col = self.column(case.span.start);
-        if !case.head.patterns.is_empty()
+        if case.line && !case.head.patterns.is_empty()
             && case.output.is_none()
             && let [Item::Invoke(inv)] = case.items.as_slice()
             && inv.caption.is_none()
             // Probing a block would print every nested hook a second time.
             && !inv.props.iter().any(super::block_property)
-            && !self.has_comment(case.span.start, case.span.end, false, col)
+            && !self.has_comment(case.span.start, case.span.end, true, col)
         {
-            // Use the ordinary invocation printer to account for captions
-            // derived from descriptions, multiline arguments and widths.
+            // Measure the whole line, with the patterns and any comment.
             let mut probe = Printer {
                 text: self.text,
                 source: self.source,
+                tokens: self.tokens,
                 comments: &[],
                 literal_ends: self.literal_ends,
                 kept_ends: self.kept_ends,
@@ -73,7 +73,7 @@ impl Printer<'_> {
             };
             probe.invoke(inv, 0);
             let line = format!("{head} {}", probe.out.trim_end_matches('\n'));
-            if Self::fits(indent, &line) {
+            if self.fits(indent, &line, case.span.end) {
                 self.unit(indent, case.span.start, case.span.end, &line);
                 return;
             }
