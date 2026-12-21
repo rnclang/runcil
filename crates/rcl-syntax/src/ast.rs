@@ -587,6 +587,8 @@ pub enum Expr {
     Field {
         /// The value whose field is read.
         base: Box<Expr>,
+        /// The dot that selects the field.
+        dot: Span,
         /// The name of the field.
         name: Ident,
     },
@@ -693,7 +695,7 @@ impl Expr {
             Expr::Fields(fields) => fields.span,
             Expr::Construct { ty, fields } => ty.span.to(fields.span),
             Expr::Index { base, brackets, .. } => base.span().to(*brackets),
-            Expr::Field { base, name } => base.span().to(name.span),
+            Expr::Field { base, name, .. } => base.span().to(name.span),
             Expr::List { span, .. } | Expr::Elements { span, .. } | Expr::Paren { span, .. } => {
                 *span
             }

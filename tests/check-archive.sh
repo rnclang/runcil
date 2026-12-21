@@ -1213,6 +1213,56 @@ for result in basic substitute order port; do
     compare "typed-$result-merged" "typed-$result-objects"
 done
 
+# Traverse dynamic data and report the failing dot or opening bracket.
+cat >lookup.rcl <<'EOF'
+param reply: any
+param item: int = 0
+param key: string = "name"
+
+output:
+    name: reply.data.items[item][key] ?? "-"
+    empty: reply.data.items[-1] is missing
+    absent: reply.none.deep[0]["x"] is missing
+    missing: reply.none is missing
+    nil: reply.none is null
+    same: reply["data"].items[0].name if reply.data.items[0]["name"] is present else "absent"
+EOF
+printf '%s\n' '{"reply":{"data":{"items":[{"name":"web","port":443}]},"none":null}}' > lookup-map.json
+printf '%s\n' '{"reply":{}}' > lookup-empty.json
+printf '%s\n' '{"reply":null}' > lookup-nil.json
+printf '%s\n' '{"reply":"host"}' > lookup-invalid.json
+printf '%s\n' '{"reply":{"data":{"items":{}}}}' > lookup-wrong.json
+offline "$runcil" fmt --check lookup.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "lookup-$mode" lookup.rcl
+    capture "lookup-map-$mode" "./lookup-$mode" --args-file lookup-map.json
+    test "$(cat "lookup-map-$mode.status")" = 0
+    test "$(cat "lookup-map-$mode.out")" = '{"name":"web","empty":true,"absent":true,"missing":false,"nil":true,"same":"web"}'
+    capture "lookup-port-$mode" "./lookup-$mode" --args-file lookup-map.json --key port
+    test "$(cat "lookup-port-$mode.status")" = 0
+    test "$(cat "lookup-port-$mode.out")" = '{"name":443,"empty":true,"absent":true,"missing":false,"nil":true,"same":"web"}'
+    capture "lookup-outside-$mode" "./lookup-$mode" --args-file lookup-map.json --item 3
+    test "$(cat "lookup-outside-$mode.status")" = 0
+    test "$(cat "lookup-outside-$mode.out")" = '{"name":"-","empty":true,"absent":true,"missing":false,"nil":true,"same":"web"}'
+    capture "lookup-empty-$mode" "./lookup-$mode" --args-file lookup-empty.json
+    test "$(cat "lookup-empty-$mode.status")" = 0
+    test "$(cat "lookup-empty-$mode.out")" = '{"name":"-","empty":true,"absent":true,"missing":true,"nil":false,"same":"absent"}'
+    capture "lookup-nil-$mode" "./lookup-$mode" --args-file lookup-nil.json
+    test "$(cat "lookup-nil-$mode.status")" = 0
+    test "$(cat "lookup-nil-$mode.out")" = '{"name":"-","empty":true,"absent":true,"missing":true,"nil":false,"same":"absent"}'
+    capture "lookup-wrong-field-$mode" "./lookup-$mode" --args-file lookup-invalid.json
+    test "$(cat "lookup-wrong-field-$mode.status")" = 1
+    test ! -s "lookup-wrong-field-$mode.out"
+    grep -F 'RCL4009 DynamicTypeMismatch at lookup.rcl:6:16' "lookup-wrong-field-$mode.err" >/dev/null
+    capture "lookup-wrong-index-$mode" "./lookup-$mode" --args-file lookup-wrong.json
+    test "$(cat "lookup-wrong-index-$mode.status")" = 1
+    test ! -s "lookup-wrong-index-$mode.out"
+    grep -F 'RCL4009 DynamicTypeMismatch at lookup.rcl:6:27' "lookup-wrong-index-$mode.err" >/dev/null
+done
+for result in map port outside empty nil wrong-field wrong-index; do
+    compare "lookup-$result-merged" "lookup-$result-objects"
+done
+
 # Test keys independently of their values. An index error belongs to the bracket.
 cat >access.rcl <<'EOF'
 param index: int

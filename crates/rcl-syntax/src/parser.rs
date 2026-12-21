@@ -1283,11 +1283,12 @@ impl<'a> Parser<'a> {
                 };
                 continue;
             }
-            self.bump();
+            let dot = self.bump().span;
             let name = self.expect_ident("the name of a field")?;
             let base = std::mem::replace(expr, Expr::Null(name.span));
             *expr = Expr::Field {
                 base: Box::new(base),
+                dot,
                 name,
             };
         }

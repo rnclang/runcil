@@ -683,6 +683,10 @@ pub enum BinaryOp {
     ListIndex,
     /// `m[key]`, for a map and a string key. The result can be missing.
     MapIndex,
+    /// `v.name` or `v[key]` on dynamic data, including missing parents.
+    AnyField,
+    /// `v[i]` on dynamic data. An out-of-range index yields Missing.
+    AnyIndex,
     /// `x in xs`, for an element and a list.
     InList,
     /// `key in m`, for a string key and a map.
@@ -1279,7 +1283,10 @@ impl<'a> Validator<'a> {
                         ExprKind::Var { .. }
                             | ExprKind::Field { .. }
                             | ExprKind::Binary {
-                                op: BinaryOp::ListIndex | BinaryOp::MapIndex,
+                                op: BinaryOp::ListIndex
+                                    | BinaryOp::MapIndex
+                                    | BinaryOp::AnyField
+                                    | BinaryOp::AnyIndex,
                                 ..
                             }
                     )
@@ -1424,6 +1431,16 @@ impl<'a> Validator<'a> {
                     BinaryOp::Coalesce => {
                         (left.ty == expr.ty || left.ty == Type::nullable(expr.ty.clone()))
                             && right.ty == expr.ty
+                    }
+                    BinaryOp::AnyField | BinaryOp::AnyIndex => {
+                        left.ty == Type::Any
+                            && expr.ty == Type::Any
+                            && right.ty
+                                == if *op == BinaryOp::AnyIndex {
+                                    Type::Int
+                                } else {
+                                    Type::String
+                                }
                     }
                     BinaryOp::MapIndex => {
                         matches!(&left.ty, Type::Map(t) if **t == expr.ty)

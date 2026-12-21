@@ -274,8 +274,9 @@ impl Normalize for Expr {
                 index.normalize(source);
                 brackets.normalize(source);
             }
-            Self::Field { base, name } => {
+            Self::Field { base, dot, name } => {
                 base.normalize(source);
+                dot.normalize(source);
                 name.normalize(source);
             }
             Self::Elements { items, span } | Self::List { items, span } => {

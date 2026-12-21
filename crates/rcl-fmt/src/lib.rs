@@ -1003,7 +1003,7 @@ impl Printer<'_> {
                 }
                 out
             }
-            Expr::Field { base, name } => format!("{}.{}", self.expr(base), name.name),
+            Expr::Field { base, name, .. } => format!("{}.{}", self.expr(base), name.name),
             Expr::Fields(fields) | Expr::Construct { fields, .. } => {
                 let mut out = match expr {
                     Expr::Construct { ty, .. } => ty.to_string(),

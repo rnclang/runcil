@@ -40,7 +40,7 @@ impl Checker<'_> {
         };
         let path = match &first.value {
             ast::Expr::Name(id) => vec![id.clone()],
-            ast::Expr::Field { base, name } if let ast::Expr::Name(alias) = base.as_ref() => {
+            ast::Expr::Field { base, name, .. } if let ast::Expr::Name(alias) = base.as_ref() => {
                 vec![alias.clone(), name.clone()]
             }
             other => {

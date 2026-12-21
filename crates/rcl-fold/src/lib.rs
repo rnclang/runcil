@@ -217,6 +217,12 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
                 BinaryOp::And if a.as_bool() == Some(false) => a,
                 BinaryOp::Or if a.as_bool() == Some(true) => a,
                 BinaryOp::And | BinaryOp::Or => evaluate(right)?,
+                BinaryOp::AnyField => {
+                    ops::any_field(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::AnyIndex => {
+                    ops::any_index(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
                 BinaryOp::MapIndex => ops::map_index(&a, &evaluate(right)?),
                 BinaryOp::ListIndex => {
                     ops::list_index(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
