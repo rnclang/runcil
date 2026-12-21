@@ -208,6 +208,5 @@ syntax/execution.yaml	output and outputs
 syntax/execution.yaml	repetition and notification on the line of the head
 syntax/format.yaml	groups are blocks
 syntax/format.yaml	handler after a parameter
-syntax/format.yaml	pipeline on several lines
 syntax/format.yaml	prefix target is removed
 syntax/format.yaml	steps that are blocks
