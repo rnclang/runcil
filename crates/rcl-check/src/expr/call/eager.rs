@@ -86,7 +86,7 @@ impl Checker<'_> {
 
     /// Check inner expressions before reporting errors of the call itself.
     /// A decimal literal or an empty list needs the parameter type first.
-    fn prepare_inputs<'t>(
+    pub(super) fn prepare_inputs<'t>(
         &mut self,
         args: &mut [Argument<'_>],
         place: Place,
@@ -107,7 +107,7 @@ impl Checker<'_> {
         Some(())
     }
 
-    fn bind_inputs(
+    pub(super) fn bind_inputs(
         call: &ast::Call,
         sig: &Signature,
         args: &[Argument<'_>],
@@ -132,7 +132,11 @@ impl Checker<'_> {
                     ));
                 }
                 slot
-            } else if params.get(index).is_some_and(|p| !p.named) {
+            } else if params
+                .get(index)
+                .or_else(|| params.last().filter(|p| p.variadic))
+                .is_some_and(|p| !p.named)
+            {
                 index
             } else {
                 return Err((
@@ -141,11 +145,13 @@ impl Checker<'_> {
                     format!("too many positional arguments to {}", call.name()),
                 ));
             };
-            seen[slot] = true;
+            // Extra positional inputs share the last contract parameter,
+            // but each still occupies its own slot in the call.
+            seen[slot.min(params.len() - 1)] = true;
             slots.push(slot);
         }
         for (param, given) in params.iter().zip(seen) {
-            if !given && param.default.is_none() {
+            if !given && !param.variadic && param.default.is_none() {
                 return Err((
                     Code::MissingArgument,
                     call.path[0].span,
@@ -156,7 +162,7 @@ impl Checker<'_> {
         Ok(slots)
     }
 
-    fn checked_input(
+    pub(super) fn checked_input(
         &mut self,
         arg: Argument<'_>,
         want: &Type,
@@ -187,7 +193,7 @@ impl Checker<'_> {
     }
 }
 
-fn permutation(slots: Vec<usize>) -> Vec<u32> {
+pub(super) fn permutation(slots: Vec<usize>) -> Vec<u32> {
     if slots.iter().copied().eq(0..slots.len()) {
         Vec::new()
     } else {

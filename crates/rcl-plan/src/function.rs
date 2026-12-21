@@ -25,7 +25,9 @@ pub fn fixed_signature(name: &str) -> Option<(Vec<Type>, Type)> {
     })
 }
 
-pub(super) fn valid_call(name: &str, args: &[Expr], indices: &[u32], result: &Type) -> bool {
+/// Check an eager call against the supported signatures before invoking
+/// its native or constant implementation. Arguments are in source order.
+pub fn valid_call(name: &str, args: &[Expr], indices: &[u32], result: &Type) -> bool {
     if !indices.is_empty() && indices.len() != args.len() {
         return false;
     }
@@ -39,6 +41,9 @@ pub(super) fn valid_call(name: &str, args: &[Expr], indices: &[u32], result: &Ty
             return false;
         }
     }
+    if collection_function(name) {
+        return valid_collection(name, &inputs, result);
+    }
     if name == "len" {
         return *result == Type::Int
             && matches!(
@@ -51,4 +56,57 @@ pub(super) fn valid_call(name: &str, args: &[Expr], indices: &[u32], result: &Ty
     fixed_signature(name).is_some_and(|(params, out)| {
         out == *result && inputs.into_iter().eq(params.iter().map(Some))
     })
+}
+
+/// Collection functions whose single inferred parameter is the element
+/// or map entry type. The arguments of a variadic call occupy consecutive
+/// positions in the parameter array.
+pub fn collection_function(name: &str) -> bool {
+    matches!(
+        name,
+        "at" | "first"
+            | "last"
+            | "flatten"
+            | "concat"
+            | "unique"
+            | "reverse"
+            | "take"
+            | "drop"
+            | "chunk"
+            | "keys"
+            | "values"
+            | "merge"
+            | "pick"
+            | "omit"
+            | "emptyMap"
+            | "sort"
+    )
+}
+
+fn valid_collection(name: &str, inputs: &[Option<&Type>], result: &Type) -> bool {
+    use Type::{Int, List, Map, String};
+    match (name, inputs) {
+        ("first" | "last", [Some(List(item))])
+        | ("at", [Some(List(item)), Some(Int)])
+        | ("at", [Some(Map(item)), Some(String)]) => item.as_ref() == result,
+        ("flatten", [Some(List(item))]) => matches!(result, List(_)) && item.as_ref() == result,
+        ("concat", [_, _, ..]) => {
+            matches!(result, List(_)) && inputs.iter().all(|t| *t == Some(result))
+        }
+        ("unique" | "reverse", [Some(List(_))]) | ("take" | "drop", [Some(List(_)), Some(Int)]) => {
+            inputs[0] == Some(result)
+        }
+        ("sort", [Some(List(item))]) => item.ordered() && inputs[0] == Some(result),
+        ("chunk", [Some(List(_)), Some(Int)]) => {
+            matches!(result, List(t) if inputs[0] == Some(t.as_ref()))
+        }
+        ("keys", [Some(Map(_))]) => matches!(result, List(t) if **t == String),
+        ("values", [Some(Map(item))]) => matches!(result, List(t) if t == item),
+        ("merge", [_, ..]) => matches!(result, Map(_)) && inputs.iter().all(|t| *t == Some(result)),
+        ("pick" | "omit", [Some(Map(_)), Some(List(t))]) => {
+            **t == String && inputs[0] == Some(result)
+        }
+        ("emptyMap", []) => matches!(result, Map(_)),
+        _ => false,
+    }
 }

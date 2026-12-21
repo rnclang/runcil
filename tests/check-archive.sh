@@ -1486,6 +1486,58 @@ for result in map port outside empty nil wrong-field wrong-index; do
     compare "lookup-$result-merged" "lookup-$result-objects"
 done
 
+# Infer collection elements, bind variadic inputs and propagate missing results.
+cat >collections.rcl <<'EOF'
+param n: int = 2
+param items: list[int] = [3, 1, 3, 2]
+values:
+    labels: map[int]
+        "b": 2
+        "a": 1
+    extra: map[int]
+        "b": 9
+        "z": 7
+    both: merge(labels, emptyMap[int](), extra)
+output:
+    edges: [first(items) ?? -1, last(items) ?? -1, at(items, n) ?? -1]
+    text: [at(both, "b") ?? 0, at(both, "none") ?? -1]
+    dedup: items |> unique |> reverse
+    head: take(count: n, items: items)
+    tail: drop(items, n)
+    groups: chunk(items, n)
+    flat: items |> chunk(n) |> flatten
+    sorted: concat(items, [], [9], [5]) |> sort
+    names: keys(both)
+    entries: values(both)
+    chosen: pick(both, ["a", "z"])
+    rest: omit(both, ["b"])
+EOF
+printf '%s\n' '{"items":[]}' > empty.json
+offline "$runcil" fmt --check collections.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "collections-$mode" collections.rcl
+    capture "collections-normal-$mode" "./collections-$mode"
+    test "$(cat "collections-normal-$mode.status")" = 0
+    test "$(cat "collections-normal-$mode.out")" = '{"edges":[3,2,3],"text":[9,-1],"dedup":[2,1,3],"head":[3,1],"tail":[3,2],"groups":[[3,1],[3,2]],"flat":[3,1,3,2],"sorted":[1,2,3,3,5,9],"names":["a","b","z"],"entries":[1,9,7],"chosen":{"a":1,"z":7},"rest":{"a":1,"z":7}}'
+    capture "collections-large-$mode" "./collections-$mode" --n 9
+    test "$(cat "collections-large-$mode.status")" = 0
+    test "$(cat "collections-large-$mode.out")" = '{"edges":[3,2,-1],"text":[9,-1],"dedup":[2,1,3],"head":[3,1,3,2],"tail":[],"groups":[[3,1,3,2]],"flat":[3,1,3,2],"sorted":[1,2,3,3,5,9],"names":["a","b","z"],"entries":[1,9,7],"chosen":{"a":1,"z":7},"rest":{"a":1,"z":7}}'
+    capture "collections-empty-$mode" "./collections-$mode" --args-file empty.json
+    test "$(cat "collections-empty-$mode.status")" = 0
+    test "$(cat "collections-empty-$mode.out")" = '{"edges":[-1,-1,-1],"text":[9,-1],"dedup":[],"head":[],"tail":[],"groups":[],"flat":[],"sorted":[5,9],"names":["a","b","z"],"entries":[1,9,7],"chosen":{"a":1,"z":7},"rest":{"a":1,"z":7}}'
+    capture "collections-zero-$mode" "./collections-$mode" --n 0
+    test "$(cat "collections-zero-$mode.status")" = 1
+    test ! -s "collections-zero-$mode.out"
+    grep -F 'RCL4005 InvalidArgument at collections.rcl:17:13' "collections-zero-$mode.err" >/dev/null
+    capture "collections-negative-$mode" "./collections-$mode" --n=-1
+    test "$(cat "collections-negative-$mode.status")" = 1
+    test ! -s "collections-negative-$mode.out"
+    grep -F 'RCL4005 InvalidArgument at collections.rcl:15:11' "collections-negative-$mode.err" >/dev/null
+done
+for result in normal large empty zero negative; do
+    compare "collections-$result-merged" "collections-$result-objects"
+done
+
 # Test keys independently of their values. An index error belongs to the bracket.
 cat >access.rcl <<'EOF'
 param index: int

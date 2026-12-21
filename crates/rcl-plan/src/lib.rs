@@ -57,7 +57,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use constant::Constant;
-pub use function::fixed_signature;
+pub use function::{collection_function, fixed_signature, valid_call};
 pub use resource::ResourceStore;
 pub use ty::{BadType, Type};
 
