@@ -6,7 +6,7 @@ use rcl_diag::{Code, Span};
 use rcl_plan::{BinaryOp, Expr, ExprKind, Type, VarKind};
 use rcl_syntax::ast::{self, BinOp, Piece};
 
-use crate::{Checker, Place};
+use crate::{Checker, Decl, PREDECLARED, Place};
 
 /// The names that an expression reads at its roots, with repetitions.
 pub(crate) fn names(expr: &ast::Expr, out: &mut Vec<String>) {
@@ -188,14 +188,7 @@ impl Checker<'_> {
             }
             ast::Expr::Field { base, name } => self.field(expr, base, name, place),
             ast::Expr::List { items, span } => self.list(items, *span, place, expected),
-            ast::Expr::Collect(collect) => {
-                self.error(
-                    Code::NotSupported,
-                    collect.marker,
-                    "collect checking is still in development",
-                );
-                None
-            }
+            ast::Expr::Collect(collect) => self.collect(collect, place, expected),
             ast::Expr::Paren { inner, .. } => {
                 let value = self.expr(inner, place, expected)?;
                 match expected {
@@ -360,6 +353,110 @@ impl Checker<'_> {
             at,
             kind: ExprKind::List { items: out },
         })
+    }
+
+    fn collect(
+        &mut self,
+        collect: &ast::Collect,
+        place: Place,
+        expected: Option<&Type>,
+    ) -> Option<Expr> {
+        let source = self.value(&collect.each.items, place, None)?;
+        let (first_ty, element_ty) = match &source.ty {
+            Type::List(item) => (Type::Int, (**item).clone()),
+            Type::Map(item) => (Type::String, (**item).clone()),
+            _ => {
+                self.error(
+                    Code::TypeMismatch,
+                    collect.each.items.span(),
+                    format!("collect needs a list or map, not {}", source.ty),
+                );
+                return None;
+            }
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut invalid = false;
+        for name in &collect.each.names {
+            let issue = if !seen.insert(name.name.as_str()) {
+                Some((Code::DuplicateDeclaration, "is declared twice in collect"))
+            } else if PREDECLARED.contains(&name.name.as_str())
+                || self
+                    .names
+                    .get(&name.name)
+                    .is_some_and(|decl| match (decl.kind, place) {
+                        (VarKind::Collect | VarKind::Param, _) | (_, Place::End) => true,
+                        (_, Place::Default) => false,
+                        (VarKind::Value, Place::Item(i)) => decl.item <= i,
+                        (_, Place::Item(i) | Place::Output(i)) => decl.item < i,
+                    })
+            {
+                Some((Code::Shadowing, "hides a visible name"))
+            } else {
+                None
+            };
+            if let Some((code, message)) = issue {
+                self.error(code, name.span, format!("{} {message}", name.name));
+                invalid = true;
+            }
+        }
+        if invalid {
+            return None;
+        }
+        let mut ids = Vec::new();
+        for (index, name) in collect.each.names.iter().enumerate() {
+            let ty = if index == 0 && collect.each.names.len() == 2 {
+                first_ty.clone()
+            } else {
+                element_ty.clone()
+            };
+            let var = self.new_var(&name.name, VarKind::Collect, Some(ty), self.pos(name.span));
+            self.names.insert(
+                name.name.clone(),
+                Decl {
+                    var,
+                    kind: VarKind::Collect,
+                    item: 0,
+                    guarded: false,
+                },
+            );
+            ids.push(var);
+        }
+        let checked = (|| {
+            let when = match &collect.when {
+                Some((_, expr)) => Some(Box::new(self.value(expr, place, Some(&Type::Bool))?)),
+                None => None,
+            };
+            let key = match &collect.key {
+                Some((_, expr)) => Some(Box::new(self.value(expr, place, Some(&Type::String))?)),
+                None => None,
+            };
+            let expected_item = match (expected, key.is_some()) {
+                (Some(Type::List(item)), false) | (Some(Type::Map(item)), true) => Some(&**item),
+                _ => None,
+            };
+            let item = Box::new(self.value(&collect.item, place, expected_item)?);
+            let ty = if key.is_some() {
+                Type::map(item.ty.clone())
+            } else {
+                Type::list(item.ty.clone())
+            };
+            Some(Expr {
+                ty,
+                at: self.pos(collect.marker),
+                kind: ExprKind::Collect {
+                    source: Box::new(source),
+                    first: (ids.len() == 2).then_some(ids[0]),
+                    element: *ids.last().expect("each has an element"),
+                    when,
+                    key,
+                    item,
+                },
+            })
+        })();
+        for name in &collect.each.names {
+            self.names.remove(&name.name);
+        }
+        checked
     }
 
     /// A string literal that is no command line.
@@ -565,6 +662,7 @@ impl Checker<'_> {
                     return None;
                 };
                 let visible = match (decl.kind, place) {
+                    (VarKind::Collect, _) => true,
                     (VarKind::Param, Place::Default) if !self.isolated => {
                         self.error(
                             Code::NotSupported,

@@ -169,6 +169,8 @@ pub enum VarKind {
     Param,
     /// An entry of a `values` block.
     Value,
+    /// An index, key, or element bound for one iteration of `collect`.
+    Collect,
     /// The result of an operation, with the name after `as`. Its value is
     /// published after the operation, also when it was skipped.
     Result,
@@ -478,6 +480,21 @@ pub enum ExprKind {
     List {
         /// The elements.
         items: Vec<Expr>,
+    },
+    /// A list or map built by visiting a collection in a child frame.
+    Collect {
+        /// The collection, evaluated once in the enclosing frame.
+        source: Box<Expr>,
+        /// The optional first variable, bound to the index or map key.
+        first: Option<VarId>,
+        /// The element variable.
+        element: VarId,
+        /// The optional guard, evaluated in the child frame.
+        when: Option<Box<Expr>>,
+        /// The optional output map key, evaluated after the guard.
+        key: Option<Box<Expr>>,
+        /// The output element, evaluated after the key.
+        item: Box<Expr>,
     },
     /// A block of fields that builds a map. For each entry, in the order
     /// of the source, the key is evaluated and then the value. The map
@@ -929,20 +946,21 @@ impl<'a> Validator<'a> {
         let mut locals = false;
         for (i, var) in template.variables.iter().enumerate() {
             if var.id as usize != i
-                || !matches!(var.kind, VarKind::Param | VarKind::Value)
+                || !matches!(var.kind, VarKind::Param | VarKind::Value | VarKind::Collect)
                 || (locals && var.kind == VarKind::Param)
             {
                 fail!("{} has an invalid template slot {i}", template.at);
             }
             self.ty(&var.ty)?;
             self.pos(&var.at)?;
-            locals |= var.kind == VarKind::Value;
+            locals |= var.kind != VarKind::Param;
         }
         let mut values = false;
         for entry in &template.bindings {
             let var = self.var(entry.var)?;
             if !initialized.insert(entry.var)
                 || entry.value.ty != var.ty
+                || !matches!(var.kind, VarKind::Param | VarKind::Value)
                 || (values && var.kind == VarKind::Param)
             {
                 fail!(
@@ -1159,6 +1177,49 @@ impl<'a> Validator<'a> {
             }
             ExprKind::List { items } | ExprKind::Text { parts: items } => {
                 items.iter().try_for_each(|item| self.expr(item))
+            }
+            ExprKind::Collect {
+                source,
+                first,
+                element,
+                when,
+                key,
+                item,
+            } => {
+                let (first_ty, element_ty) = match &source.ty {
+                    Type::List(item) => (Type::Int, &**item),
+                    Type::Map(item) => (Type::String, &**item),
+                    _ => fail!("{} has a collect source of type {}", source.at, source.ty),
+                };
+                self.var_of(*element, VarKind::Collect)?;
+                if self.var(*element)?.ty != *element_ty {
+                    fail!("{} has the wrong collect element type", expr.at);
+                }
+                if let Some(first) = first {
+                    self.var_of(*first, VarKind::Collect)?;
+                    if first == element || self.var(*first)?.ty != first_ty {
+                        fail!("{} has the wrong collect index or key type", expr.at);
+                    }
+                }
+                if when.as_ref().is_some_and(|e| e.ty != Type::Bool)
+                    || key.as_ref().is_some_and(|e| e.ty != Type::String)
+                    || expr.ty
+                        != if key.is_some() {
+                            Type::map(item.ty.clone())
+                        } else {
+                            Type::list(item.ty.clone())
+                        }
+                {
+                    fail!("{} has inconsistent collect types", expr.at);
+                }
+                self.expr(source)?;
+                if let Some(when) = when {
+                    self.expr(when)?;
+                }
+                if let Some(key) = key {
+                    self.expr(key)?;
+                }
+                self.expr(item)
             }
             ExprKind::Map { entries } => {
                 let mut keys = BTreeSet::new();

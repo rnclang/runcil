@@ -108,6 +108,7 @@ fn generator<'a>(
         functions: Vec::new(),
         tables: String::new(),
         slots: Vec::new(),
+        local_scopes: Vec::new(),
         slot_count: 0,
         results: BTreeMap::new(),
         parameter_slots: BTreeMap::new(),
@@ -177,6 +178,8 @@ struct Gen<'a> {
     tables: String,
     /// The slot of each variable in the frame of the scenario.
     slots: Vec<Option<u64>>,
+    /// Collect locals in nested child frames, from outermost to innermost.
+    local_scopes: Vec<BTreeMap<VarId, u64>>,
     slot_count: u64,
     /// The operation of each record type of a result, by the name of the
     /// type.
@@ -250,7 +253,7 @@ impl<'a> Gen<'a> {
                         continue;
                     }
                 }
-                VarKind::Args | VarKind::Params => continue,
+                VarKind::Args | VarKind::Params | VarKind::Collect => continue,
             }
             self.slots[id] = Some(self.slot_count);
             self.slot_count += 1;
@@ -655,10 +658,26 @@ impl<'a> Gen<'a> {
         Ok(name)
     }
 
-    /// A pointer to the slot of a variable in the frame.
-    fn variable(&self, body: &mut Body, slot: u64) -> Result<String, Error> {
-        self.call(body, "rcl_frame_get", &["%frame", "0", &slot.to_string()])?
-            .ok_or_else(|| self.unknown("rcl_frame_get with a result"))
+    /// A pointer to a variable in the current or an enclosing frame.
+    fn variable(&self, body: &mut Body, depth: u64, slot: u64) -> Result<String, Error> {
+        self.call(
+            body,
+            "rcl_frame_get",
+            &["%frame", &depth.to_string(), &slot.to_string()],
+        )?
+        .ok_or_else(|| self.unknown("rcl_frame_get with a result"))
+    }
+
+    fn slot_of(&self, var: VarId) -> Option<(u64, u64)> {
+        for (index, scope) in self.local_scopes.iter().enumerate().rev() {
+            if let Some(&slot) = scope.get(&var) {
+                return Some(((self.local_scopes.len() - index - 1) as u64, slot));
+            }
+        }
+        self.slots
+            .get(var as usize)
+            .and_then(|slot| *slot)
+            .map(|slot| (self.local_scopes.len() as u64, slot))
     }
 
     /// Read the supplied arguments or the bound parameters. Missing
@@ -676,10 +695,15 @@ impl<'a> Gen<'a> {
                 self.call(
                     body,
                     "rcl_frame_arg",
-                    &["%frame", "0", &slot.to_string(), &field],
+                    &[
+                        "%frame",
+                        &self.local_scopes.len().to_string(),
+                        &slot.to_string(),
+                        &field,
+                    ],
                 )?;
             } else {
-                let p = self.variable(body, slot)?;
+                let p = self.variable(body, self.local_scopes.len() as u64, slot)?;
                 self.call(body, "rcl_v_copy", &[&p, &field])?;
             }
         }
@@ -719,10 +743,13 @@ impl<'a> Gen<'a> {
                 self.call(body, "rcl_v_bool", &[b, dest])?;
             }
             ExprKind::Var { var } => {
-                if let Some(slot) = self.slots[*var as usize] {
-                    let p = self.variable(body, slot)?;
+                if let Some((depth, slot)) = self.slot_of(*var) {
+                    let p = self.variable(body, depth, slot)?;
                     self.call(body, "rcl_v_copy", &[&p, dest])?;
                 } else {
+                    if !self.parameter_slots.contains_key(var) {
+                        return Err(Error(format!("the variable {var} has no frame slot")));
+                    }
                     self.parameter_record(body, *var, dest)?;
                 }
             }
@@ -731,9 +758,9 @@ impl<'a> Gen<'a> {
                 // Read a frame slot in place. Compute any other base in
                 // a temporary slot, including a predeclared record.
                 let p = if let ExprKind::Var { var } = &base.kind
-                    && let Some(slot) = self.slots[*var as usize]
+                    && let Some((depth, slot)) = self.slot_of(*var)
                 {
-                    self.variable(body, slot)?
+                    self.variable(body, depth, slot)?
                 } else {
                     let t = self.temp(body);
                     self.eval(body, base, &t)?;
@@ -834,6 +861,44 @@ impl<'a> Gen<'a> {
                 let items: Vec<&Expr> = items.iter().collect();
                 let (first, count) = self.values(body, &items)?;
                 self.call(body, "rcl_list_new", &[&first, &count, dest])?;
+            }
+            ExprKind::Collect {
+                source,
+                first,
+                element,
+                when,
+                key,
+                item,
+            } => {
+                let input = self.temp(body);
+                self.eval(body, source, &input)?;
+                let mut scope = BTreeMap::new();
+                if let Some(first) = first {
+                    scope.insert(*first, 0);
+                }
+                scope.insert(*element, 1);
+                self.local_scopes.push(scope);
+                let callbacks = (|| {
+                    let when = when.as_ref().map(|e| self.thunk(e)).transpose()?;
+                    let key = key.as_ref().map(|e| self.thunk(e)).transpose()?;
+                    let item = self.thunk(item)?;
+                    Ok::<_, Error>((when, key, item))
+                })();
+                self.local_scopes.pop();
+                let (when, key_cb, item_cb) = callbacks?;
+                let when = when.map_or("null".to_owned(), |s| format!("@{s}"));
+                let key_cb = key_cb.map_or("null".to_owned(), |s| format!("@{s}"));
+                let item_cb = format!("@{item_cb}");
+                let pos = self
+                    .pos(key.as_ref().map_or(&expr.at, |e| &e.at))
+                    .to_string();
+                self.call_checked(
+                    body,
+                    "rcl_collect",
+                    &[
+                        "%ctx", &pos, "%frame", &input, &when, &key_cb, &item_cb, dest,
+                    ],
+                )?;
             }
             ExprKind::Block { parts, fragments } => {
                 let name = format!("fragments.{}", self.block_arrays);

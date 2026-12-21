@@ -49,7 +49,7 @@ impl Gen<'_> {
             self.slots = template
                 .variables
                 .iter()
-                .map(|v| Some(u64::from(v.id)))
+                .map(|v| (v.kind != rcl_plan::VarKind::Collect).then_some(u64::from(v.id)))
                 .collect();
             let mut rows = Vec::new();
             for entry in &template.bindings {
