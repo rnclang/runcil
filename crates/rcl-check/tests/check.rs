@@ -3072,6 +3072,58 @@ fn exec_read_completion_respects_qualified_operations_and_the_contract() {
 }
 
 #[test]
+fn path_conditions_guard_optional_result_fields_after_defaults() {
+    for invocation in [
+        "exec \"x\" as step: creates: \"flag\"",
+        "target.exec.read \"x\" as step: removes: \"flag\"",
+        "defaults for exec: creates: \"flag\"\nexec \"x\" as step",
+        "defaults for exec: removes: \"flag\"\nexec.read \"x\" as step",
+        "probe \"x\" as step: removes: \"flag\"",
+    ] {
+        for field in ["text", "stdout", "stderr", "exitCode"] {
+            let source = format!("{invocation}\noutput: step.{field}\n");
+            let d = &check_all(&source).unwrap_err()[0];
+            assert_eq!(d.code.to_string(), "RCL2303", "{source}");
+            assert_eq!(
+                (d.position.line as usize, d.position.column),
+                (source.lines().count(), 9)
+            );
+        }
+        let source = format!("{invocation}\noutput: step.text if step.succeeded else \"-\"\n");
+        round_trip("guarded path", &check_all(&source).unwrap());
+        check_all(&format!("{invocation}\noutput: step.text ?? \"-\"\n")).unwrap();
+    }
+}
+
+#[test]
+fn path_conditions_keep_the_result_present_inside_the_success_output() {
+    let source = "exec \"x\" as p:\n    creates: \"flag\"\n    output: result.text\n";
+    for tail in [
+        "output: p.output ?? \"-\"",
+        "message p.output: when: p.succeeded",
+    ] {
+        check_all(&format!("{source}{tail}\n")).unwrap();
+    }
+    let d = &check_all(&format!("{source}output: p.output\n")).unwrap_err()[0];
+    assert_eq!(d.code.to_string(), "RCL2303");
+    assert_eq!((d.position.line, d.position.column), (4, 9));
+    check_all("defaults for exec: creates: \"flag\"\nprobe \"x\" as probe\noutput: probe.ok\n")
+        .unwrap();
+}
+
+#[test]
+fn path_conditions_reject_empty_and_nul_constant_paths() {
+    for (prefix, path) in [
+        ("exec \"x\": creates: ", r#""""#),
+        ("defaults for exec: removes: ", r#""a\u0000b""#),
+    ] {
+        let d = &check_all(&format!("{prefix}{path}\n")).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), "RCL4005", "{d:?}");
+        assert_eq!(d.position.column as usize, prefix.len() + 1);
+    }
+}
+
+#[test]
 fn an_explicit_current_target_resolves_to_the_same_operation() {
     for source in [
         "exec \"uptime\"\n",

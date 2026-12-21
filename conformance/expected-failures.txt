@@ -10,10 +10,8 @@ check/policies.yaml	policy that a group cannot have
 check/policies.yaml	recovery is no policy
 check/policies.yaml	result in a group policy
 check/policies.yaml	timeout of zero
-check/processes.yaml	a probe skipped by removes can have no ok field
 check/processes.yaml	a script cannot insert a value after a here-document operator
 check/processes.yaml	a variable cannot be the whole script
-check/processes.yaml	creates makes the text optional
 check/short-forms.yaml	one name for package
 check/templates.yaml	condition of a section that reads the element
 check/templates.yaml	data that can be missing

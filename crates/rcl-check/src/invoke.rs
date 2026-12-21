@@ -17,6 +17,14 @@ pub(super) type ArgumentDefaults = BTreeMap<String, Vec<Arg>>;
 
 const EXEC_READ: &str = "exec.read";
 
+/// Section 3.6 of operations.md. An unrelated operation can use these
+/// names for arguments with different meanings.
+fn path_condition(op: &Contracted, name: &str) -> bool {
+    op.contract == "core"
+        && matches!(op.name.as_str(), "exec" | "probe")
+        && matches!(name, "creates" | "removes")
+}
+
 /// S12 needs the built-in contract. An exact operation name takes precedence.
 fn read_only_exec(contracts: &[Contract]) -> Option<&Contracted> {
     let exec = contracts.iter().find_map(|c| c.operation("exec"))?;
@@ -91,7 +99,7 @@ impl<'a> Checker<'a> {
                         );
                         continue;
                     }
-                    if let Some(checked) = self.argument(arg, value, Place::ArgumentDefault) {
+                    if let Some(checked) = self.argument(op, arg, value, Place::ArgumentDefault) {
                         defaults.entry(op.name.clone()).or_default().push(checked);
                     }
                 }
@@ -252,7 +260,7 @@ impl<'a> Checker<'a> {
                         .arg(name)
                         .expect("the contract declares its primary argument");
                     bound.push(&arg.name);
-                    match self.argument(arg, &ArgValue::Expr(primary.clone()), place) {
+                    match self.argument(op, arg, &ArgValue::Expr(primary.clone()), place) {
                         Some(a) => args.push(a),
                         None => failed = true,
                     }
@@ -263,7 +271,7 @@ impl<'a> Checker<'a> {
             let argument = op.arg("readOnly")?;
             bound.push(&argument.name);
             let value = ArgValue::Expr(ast::Expr::Bool(true, span));
-            args.push(self.argument(argument, &value, place)?);
+            args.push(self.argument(op, argument, &value, place)?);
         }
         for prop in &inv.props {
             match prop {
@@ -306,7 +314,7 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     bound.push(&arg.name);
-                    match self.argument(arg, value, place) {
+                    match self.argument(op, arg, value, place) {
                         Some(a) => args.push(a),
                         None => failed = true,
                     }
@@ -369,6 +377,13 @@ impl<'a> Checker<'a> {
         };
         if let (Some(alias), Some(ty)) = (alias, &result_type) {
             self.set_type(alias, ty.clone());
+            // Only later reads can see a skipped process. Its own output
+            // reads the successful result above, before publication.
+            if args.iter().any(|a| path_condition(op, &a.name))
+                && let Some(decl) = self.names.get_mut(&self.vars[alias as usize].name)
+            {
+                decl.guarded = true;
+            }
         }
         if failed {
             return None;
@@ -388,7 +403,13 @@ impl<'a> Checker<'a> {
 
     /// One argument: its value against the type of the contract, and a
     /// constant value against the limits of the contract.
-    fn argument(&mut self, arg: &Argument, value: &ArgValue, place: Place) -> Option<Arg> {
+    fn argument(
+        &mut self,
+        op: &Contracted,
+        arg: &Argument,
+        value: &ArgValue,
+        place: Place,
+    ) -> Option<Arg> {
         let ty = self.contract_type(&arg.ty)?;
         let start = value.span();
         if matches!(arg.literal, Some(Literal::Command | Literal::Script))
@@ -415,6 +436,18 @@ impl<'a> Checker<'a> {
             (ArgValue::Expr(expr), _) => self.value(expr, place, Some(&ty))?,
         };
         if let Some(constant) = self.constant(&value) {
+            if path_condition(op, &arg.name)
+                && constant
+                    .as_str()
+                    .is_some_and(|s| s.is_empty() || s.contains('\0'))
+            {
+                self.error(
+                    Code::InvalidArgument,
+                    start,
+                    format!("{} needs a nonempty path without U+0000", arg.name),
+                );
+                return None;
+            }
             self.limits(arg, &constant, start)?;
         }
         Some(Arg {
