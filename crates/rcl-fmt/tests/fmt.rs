@@ -322,7 +322,7 @@ fn collect_is_formatted_and_idempotent() {
 #[test]
 fn collect_record_item_is_formatted_and_idempotent() {
     let source = "output: collect\n  each: server in servers\n  item:\n    name:server.name\n    address:server.host\n";
-    let want = "output: collect\n    each: server in servers\n    item:\n        name: server.name\n        address: server.host\n";
+    let want = "output: collect\n    each: server in servers\n    item: name: server.name, address: server.host\n";
     assert_eq!(format_ok(source), want);
     assert_eq!(format_ok(want), want);
 
@@ -335,4 +335,12 @@ fn collect_record_item_is_formatted_and_idempotent() {
     let formatted = format_ok(commented);
     assert!(formatted.contains("# keep this field"));
     assert_eq!(format_ok(&formatted), formatted);
+
+    let long = "output: collect\n    each: server in servers\n    item: name: \"a long name for a server that makes this line wider than one hundred columns\", address: server.host\n";
+    let formatted = format_ok(long);
+    assert!(formatted.contains("item:\n        name:"));
+    assert_eq!(format_ok(&formatted), formatted);
+
+    let quoted = "output: collect\n    each: server in servers\n    item:\n        \"max-connections\": 100\n";
+    assert!(format_ok(quoted).contains("item: \"max-connections\": 100"));
 }

@@ -618,10 +618,35 @@ impl Printer<'_> {
                         self.expr(item).replace('\n', "\n    ")
                     )),
                     ArgValue::Fields(fields) => {
-                        out.push_str("\n    item:");
-                        for field in &fields.fields {
-                            out.push_str("\n        ");
-                            out.push_str(&self.field(field).replace('\n', "\n        "));
+                        let lines: Vec<String> = fields
+                            .fields
+                            .iter()
+                            .map(|field| self.field(field))
+                            .collect();
+                        let line = format!("item: {}", lines.join(", "));
+                        let fits = match fields.fields.as_slice() {
+                            [one] => !matches!(one.key, Key::Name(_)),
+                            all => (2..=3).contains(&all.len()),
+                        } && fields.fields.iter().all(|field| !is_block(&field.value))
+                            && !self.has_comment(
+                                collect.marker.start,
+                                fields.span.end,
+                                fields.line,
+                                self.column(collect.marker.start),
+                            )
+                            && Self::fits(
+                                self.column(collect.marker.start) as usize - 1 + INDENT,
+                                &line,
+                            );
+                        if fits {
+                            out.push_str("\n    ");
+                            out.push_str(&line);
+                        } else {
+                            out.push_str("\n    item:");
+                            for field in &fields.fields {
+                                out.push_str("\n        ");
+                                out.push_str(&self.field(field).replace('\n', "\n        "));
+                            }
                         }
                     }
                 }
