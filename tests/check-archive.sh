@@ -10,8 +10,9 @@ mkdir "$work/releases"
 cp examples/releases/*.rcl examples/releases/releases.json "$work/releases/"
 cd "$work"
 mkdir path
-ln -s "$(type -P echo)" path/echo
-ln -s "$(type -P printf)" path/printf
+for utility in echo printf cat wc true; do
+    ln -s "$(type -P "$utility")" "path/$utility"
+done
 offline() {
     env -i PATH="$work/path" RUNCIL_OFFLINE=1 RUNCIL_CACHE="$work/cache" "$@"
 }
@@ -2091,7 +2092,7 @@ for result in all missing null extra tags wrong; do
     compare "guarded-$result-merged" "guarded-$result-objects"
 done
 
-# Instantiate nested generic records and keep the written types in CLI help.
+# Deliver standard input byte for byte, including when a child exits early.
 cat >stdinput.rcl <<'EOF'
 param text: string
 param ignored: string = ""
@@ -2311,6 +2312,7 @@ for result in 0 1 2 3; do
     compare "assignments-$result-merged" "assignments-$result-objects"
 done
 
+# Instantiate nested generic records and keep the written types in CLI help.
 cat >generic.rcl <<'EOF'
 type Pair[A, B]:
     left: A
