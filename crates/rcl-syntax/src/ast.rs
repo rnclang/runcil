@@ -229,6 +229,8 @@ impl ArgValue {
 /// A block of fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fields {
+    /// Whether this level of nesting was written with a dotted key.
+    pub dotted: bool,
     /// The fields, in the order of the source.
     pub fields: Vec<Field>,
     /// Whether the fields stand on the line of the name of the argument.

@@ -421,9 +421,12 @@ impl Printer<'_> {
                 value: ArgValue::Expr(value),
             } => Some(self.after(&format!("{}:", name.name), value, indent)),
             Property::Arg {
-                value: ArgValue::Fields(_),
-                ..
-            } => None,
+                name,
+                value: ArgValue::Fields(fields),
+            } => {
+                let (key, value) = self.dotted(&name.name, name.span, fields)?;
+                (!is_block(value)).then(|| self.named(&key, name.span, value, indent))
+            }
         }
     }
 
@@ -438,7 +441,14 @@ impl Printer<'_> {
             Property::Arg {
                 name,
                 value: ArgValue::Fields(fields),
-            } => self.fields(&name.name, name.span, fields, indent),
+            } => {
+                if let Some((key, value)) = self.dotted(&name.name, name.span, fields) {
+                    let line = self.named(&key, name.span, value, indent);
+                    self.unit(indent, span.start, span.end, &line);
+                } else {
+                    self.fields(&name.name, name.span, fields, indent);
+                }
+            }
             _ => {
                 let line = self.line_part(prop, indent).unwrap_or_default();
                 self.unit(indent, span.start, span.end, &line);
@@ -477,7 +487,42 @@ impl Printer<'_> {
             Key::Str(s) => self.src(s.span).to_owned(),
             Key::Expr(e) => self.expr(e),
         };
-        self.named(&key, field.key.span(), &field.value, indent)
+        let span = field.key.span();
+        if let Key::Name(_) = &field.key
+            && let Expr::Fields(fields) = &field.value
+            && let Some((path, value)) = self.dotted(&key, span, fields)
+        {
+            return self.named(&path, span, value, indent);
+        }
+        self.named(&key, span, &field.value, indent)
+    }
+
+    /// Only field keys and argument names can absorb a nested key.
+    /// A binding, a constructor and a list element keep their own block.
+    fn dotted<'a>(&self, name: &str, head: Span, fields: &'a Fields) -> Option<(String, &'a Expr)> {
+        if self.has_comment(
+            head.start,
+            fields.span.end,
+            fields.line,
+            self.column(head.start),
+        ) {
+            return None;
+        }
+        let mut path = name.to_owned();
+        let mut block = fields;
+        let mut last = None;
+        while let [field] = block.fields.as_slice()
+            && let Key::Name(id) = &field.key
+        {
+            path.push('.');
+            path.push_str(&id.name);
+            last = Some(&field.value);
+            let Expr::Fields(inner) = &field.value else {
+                break;
+            };
+            block = inner;
+        }
+        last.map(|value| (path, value))
     }
 
     fn compact_fields(&self, head: Span, fields: &Fields) -> bool {

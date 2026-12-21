@@ -375,6 +375,37 @@ for source in servers map-list order order-error; do
     compare "$source-merged" "$source-objects"
 done
 
+# The two identifiers in a dotted map key both read string parameters.
+cat >dotted.rcl <<'EOF'
+param env: string
+param role: string
+
+values:
+    config:
+        web.name: "api-$env"
+        web.port: 443
+        build.label.tag: "edge"
+        "name.with.dots": 42
+    groups: map[map[string]]
+        env.role: config.web.name
+
+output:
+    endpoint: "$(config.web.name):$(config.web.port)"
+    groups: groups
+    config: config
+EOF
+for mode in merged objects; do
+    if test "$mode" = objects; then
+        offline "$runcil" fmt dotted.rcl
+        offline "$runcil" fmt --check dotted.rcl
+    fi
+    offline "$runcil" build --link "$mode" -o "dotted-$mode" dotted.rcl
+    capture "dotted-$mode" "./dotted-$mode" --env dev --role api
+    test "$(cat "dotted-$mode.status")" = 0
+    test "$(cat "dotted-$mode.out")" = '{"endpoint":"api-dev:443","groups":{"dev":{"api":"api-dev"}},"config":{"web":{"name":"api-dev","port":443},"build":{"label":{"tag":"edge"}},"name.with.dots":42}}'
+done
+compare dotted-merged dotted-objects
+
 # Template values use collect in the same child-frame ABI as scenario values.
 cat >collect-template.rcl <<'EOF'
 template servers:

@@ -147,7 +147,6 @@ check/errors.yaml	type with a built-in name
 check/errors.yaml	unknown and missing field at one position
 check/errors.yaml	unknown argument name
 check/errors.yaml	unknown field in a construction
-check/keys.yaml	key in quotes and dotted key with the same name in a record
 check/keys.yaml	key that can be missing
 check/keys.yaml	parentheses in a key of a block of the type any
 check/keys.yaml	parentheses in a key of a record
@@ -169,7 +168,6 @@ check/short-forms.yaml	argument in defaults without for
 check/short-forms.yaml	argument that is not marked
 check/short-forms.yaml	default that reads a parameter
 check/short-forms.yaml	defaults for an operation
-check/short-forms.yaml	dotted key into a map with a name that is not declared
 check/short-forms.yaml	entry of the wrong type
 check/short-forms.yaml	entry that another operation of the list does not have
 check/short-forms.yaml	entry that the operation does not have
@@ -177,7 +175,6 @@ check/short-forms.yaml	entry that two blocks give
 check/short-forms.yaml	field of the output after an operation with a guard
 check/short-forms.yaml	field of the output read through the result
 check/short-forms.yaml	field that the output does not have
-check/short-forms.yaml	key that two dotted keys repeat
 check/short-forms.yaml	name after for that is no operation
 check/short-forms.yaml	one name for package
 check/short-forms.yaml	one name where a list is expected
@@ -252,18 +249,13 @@ syntax/format.yaml	binary operators
 syntax/format.yaml	canonical text stays as it is
 syntax/format.yaml	case with a comment keeps its block
 syntax/format.yaml	case with one invocation goes on its line
-syntax/format.yaml	chain of blocks with one entry
 syntax/format.yaml	comments
 syntax/format.yaml	declarations of different kinds
 syntax/format.yaml	defaults and the forms of S7 and S9 stay as written
-syntax/format.yaml	dotted key into a map stays as it is written
-syntax/format.yaml	dotted keys with the same first part become one block
 syntax/format.yaml	entries of defaults with a block
 syntax/format.yaml	entries of defaults with a dotted key
 syntax/format.yaml	groups are blocks
 syntax/format.yaml	handler after a parameter
-syntax/format.yaml	nested block of a map with one name becomes a dotted key
-syntax/format.yaml	nested block with one entry becomes a dotted key
 syntax/format.yaml	optional field
 syntax/format.yaml	pipeline in a compact mapping
 syntax/format.yaml	pipeline of a primary argument
@@ -273,27 +265,12 @@ syntax/format.yaml	prefix target is removed
 syntax/format.yaml	spaces
 syntax/format.yaml	steps that are blocks
 syntax/format.yaml	words of import and defaults
-syntax/short-forms.yaml	block of a map with one name as its key becomes a dotted key
-syntax/short-forms.yaml	block with one entry goes on the line of the head
-syntax/short-forms.yaml	block with one entry on the line of its key becomes a dotted key
-syntax/short-forms.yaml	blocks with one entry become one dotted key
 syntax/short-forms.yaml	caption at the end of a case
 syntax/short-forms.yaml	caption in a case
 syntax/short-forms.yaml	case with an invocation that has a block keeps its block
 syntax/short-forms.yaml	case with one invocation goes on its line
 syntax/short-forms.yaml	case with two steps keeps its block
 syntax/short-forms.yaml	cases on one line
-syntax/short-forms.yaml	dotted key in a block of a key of values
-syntax/short-forms.yaml	dotted key in a block of a map is printed as it is written
-syntax/short-forms.yaml	dotted key in a block of fields
-syntax/short-forms.yaml	dotted key in a block of fields on a line
-syntax/short-forms.yaml	dotted key into a map is printed as it is written
-syntax/short-forms.yaml	dotted key on the line of the head
-syntax/short-forms.yaml	dotted keys in the block of an invocation
-syntax/short-forms.yaml	dotted keys separated by another entry
-syntax/short-forms.yaml	dotted keys with the same first part are printed as one block
 syntax/short-forms.yaml	else on one line
-syntax/short-forms.yaml	key and dotted key with the same first part
-syntax/short-forms.yaml	key in quotes and dotted key with the same text
 syntax/short-forms.yaml	line indented after a case on one line
 syntax/short-forms.yaml	values on the line of a case

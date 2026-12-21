@@ -163,6 +163,30 @@ values:
 output: ports
 ```
 
+## Write nested fields with dots
+
+A dotted key creates nested fields. Keep entries that share a prefix
+next to each other. A quoted key such as `"app.port"` stays a single key.
+In a map each part of a dotted key reads a variable.
+
+```rcl
+param group: string
+param role: string
+
+values:
+    config:
+        app.host: "api"
+        app.port: 443
+    groups: map[map[string]]
+        group.role: config.app.host
+
+output: groups
+```
+
+With `--group frontend --role owner` the program prints
+`{"frontend":{"owner":"api"}}`. To use the value of a field as one
+map key, put the expression in parentheses, as in `(config.app.host): 443`.
+
 ## Convert an argument
 
 Save the following as `count.rcl` and run `runcil run count.rcl --text 3`.

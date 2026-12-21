@@ -385,6 +385,36 @@ fn typed_blocks_keep_the_type_on_the_first_line() {
 }
 
 #[test]
+fn dotted_keys_keep_comments_quoted_names_and_grouped_prefixes() {
+    for (source, want) in [
+        (
+            "deploy: x.a.b: 1, x.a.c: 2\n",
+            "deploy:\n    x.a: b: 1, c: 2\n",
+        ),
+        (
+            "deploy:\n    x:\n        # comment\n        y: 1\n",
+            "deploy:\n    x:\n        # comment\n        y: 1\n",
+        ),
+        (
+            "deploy:\n    x.a: 1\n    # note\n    x.b: 2\n",
+            "deploy:\n    x:\n        a: 1\n        # note\n        b: 2\n",
+        ),
+        (
+            "output:\n    a:\n        b:\n            c: 1\n    \"a.b\": 2\n",
+            "output:\n    a.b.c: 1\n    \"a.b\": 2\n",
+        ),
+        (
+            "values:\n    a:\n        b: 1\n",
+            "values:\n    a:\n        b: 1\n",
+        ),
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once, want, "{source}");
+        assert_eq!(format_ok(&once), once, "{source}");
+    }
+}
+
+#[test]
 fn block_lists_are_stable_in_arguments_collections_and_nested_values() {
     for source in [
         "exec:\n    cmd:\n        - \"echo\"\n        - \"a\"\n",
