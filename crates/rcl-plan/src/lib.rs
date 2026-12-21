@@ -45,6 +45,7 @@
 //! ```
 
 mod constant;
+mod function;
 mod resource;
 mod ty;
 
@@ -56,6 +57,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use constant::Constant;
+pub use function::fixed_signature;
 pub use resource::ResourceStore;
 pub use ty::{BadType, Type};
 
@@ -476,8 +478,11 @@ pub enum ExprKind {
     Call {
         /// Name of the function in the contract.
         function: String,
-        /// Arguments in parameter order.
+        /// Arguments in source order, followed by any applied defaults.
         args: Vec<Expr>,
+        /// The parameter index of each argument. Empty means identity.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        argument_indices: Vec<u32>,
     },
     /// A template invocation. Arguments stay in source order.
     Render {
@@ -1376,19 +1381,12 @@ impl<'a> Validator<'a> {
                 }
                 Ok(())
             }
-            ExprKind::Call { function, args } => {
-                let valid = match (function.as_str(), args.as_slice()) {
-                    ("len", [value]) => {
-                        expr.ty == Type::Int
-                            && matches!(
-                                value.ty,
-                                Type::String | Type::Bytes | Type::List(_) | Type::Map(_)
-                            )
-                    }
-                    ("trim", [value]) => expr.ty == Type::String && value.ty == Type::String,
-                    _ => false,
-                };
-                if !valid {
+            ExprKind::Call {
+                function,
+                args,
+                argument_indices,
+            } => {
+                if !function::valid_call(function, args, argument_indices, &expr.ty) {
                     fail!("{} has an invalid call to {function}", expr.at);
                 }
                 args.iter().try_for_each(|a| self.expr_in(a, scope))

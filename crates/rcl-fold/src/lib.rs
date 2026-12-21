@@ -160,13 +160,18 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
                 .ok_or_else(|| report(ops::no_matching_case(Pos::NONE, label, &value)))?;
             evaluate(&arm.value)?
         }
-        ExprKind::Call { function, args } => {
-            let input = evaluate(&args[0])?;
-            match function.as_str() {
-                "len" => func::collections::len(&input),
-                "trim" => func::text::trim(&input),
-                _ => unreachable!("a checked standard function"),
+        ExprKind::Call {
+            function,
+            args,
+            argument_indices,
+        } => {
+            let mut values = vec![Value::MISSING; args.len()];
+            for (i, arg) in args.iter().enumerate() {
+                let index = argument_indices.get(i).map_or(i, |&j| j as usize);
+                values[index] = evaluate(arg)?;
             }
+            let call = func::checked::lookup(function).expect("a checked standard function");
+            call(Pos::NONE, &values, None).map_err(report)?
         }
         ExprKind::Parse { text } => {
             let input = evaluate(text)?;

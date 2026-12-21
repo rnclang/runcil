@@ -673,6 +673,61 @@ capture collect-template-run "$runcil" run collect-template.rcl
 test "$(cat collect-template-run.status)" = 0
 test "$(cat collect-template-run.out)" = '"server a\nserver b\n"'
 
+# Evaluate eager arguments in source order and bind them by contract name.
+cat >standard.rcl <<'EOF'
+param text: string = "Cat,dog"
+param sep: string = ","
+param needle: string = "Cat"
+param data: string = "4869"
+param n: float = 2.5
+
+output:
+    order: join(separator: hex.encode(hex.decode(data)), items: split(text, sep))
+    mixed: text |> lower |> split(sep) |> join(" ")
+    upper: upper(text)
+    lines: lines("web\ndb\n")
+    changed: replace(new: "web", old: needle, text: text)
+    checks: [startsWith(text, needle), endsWith(text, "dog"), contains(text, sep)]
+    quotes: [quote.rcl(text), quote.sh(text)]
+    escaped: [escape.html("<&"), escape.xml("<&"), escape.url("a b")]
+    encoded: data |> hex.decode |> base64.encode
+    back: "SGk=" |> base64.decode |> hex.encode
+    rounded: [floor(n), ceil(n), round(n), round(2)]
+EOF
+offline "$runcil" fmt --check standard.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "standard-$mode" standard.rcl
+    capture "standard-normal-$mode" "./standard-$mode"
+    test "$(cat "standard-normal-$mode.status")" = 0
+    test "$(cat "standard-normal-$mode.out")" = '{"order":"Cat4869dog","mixed":"cat dog","upper":"CAT,DOG","lines":["web","db"],"changed":"web,dog","checks":[true,true,true],"quotes":["\"Cat,dog\"","'\''Cat,dog'\''"],"escaped":["&lt;&amp;","&lt;&amp;","a%20b"],"encoded":"SGk=","back":"4869","rounded":[2,3,3,2]}'
+    capture "standard-binary-$mode" "./standard-$mode" --n=-2.7 --data 00FF
+    test "$(cat "standard-binary-$mode.status")" = 0
+    test "$(cat "standard-binary-$mode.out")" = '{"order":"Cat00ffdog","mixed":"cat dog","upper":"CAT,DOG","lines":["web","db"],"changed":"web,dog","checks":[true,true,true],"quotes":["\"Cat,dog\"","'\''Cat,dog'\''"],"escaped":["&lt;&amp;","&lt;&amp;","a%20b"],"encoded":"AP8=","back":"4869","rounded":[-3,-2,-3,2]}'
+    capture "standard-empty-$mode" "./standard-$mode" --sep ''
+    test "$(cat "standard-empty-$mode.status")" = 1
+    test ! -s "standard-empty-$mode.out"
+    grep -F 'RCL4005 InvalidArgument at standard.rcl:8:65' "standard-empty-$mode.err" >/dev/null
+    capture "standard-replace-$mode" "./standard-$mode" --needle ''
+    test "$(cat "standard-replace-$mode.status")" = 1
+    test ! -s "standard-replace-$mode.out"
+    grep -F 'RCL4005 InvalidArgument at standard.rcl:12:14' "standard-replace-$mode.err" >/dev/null
+    capture "standard-hex-$mode" "./standard-$mode" --data nope
+    test "$(cat "standard-hex-$mode.status")" = 1
+    test ! -s "standard-hex-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at standard.rcl:8:39' "standard-hex-$mode.err" >/dev/null
+    capture "standard-overflow-$mode" "./standard-$mode" --n 1.0e307
+    test "$(cat "standard-overflow-$mode.status")" = 1
+    test ! -s "standard-overflow-$mode.out"
+    grep -F 'RCL4001 IntegerOverflow at standard.rcl:18:15' "standard-overflow-$mode.err" >/dev/null
+    capture "standard-order-$mode" "./standard-$mode" --sep '' --data wrong
+    test "$(cat "standard-order-$mode.status")" = 1
+    test ! -s "standard-order-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at standard.rcl:8:39' "standard-order-$mode.err" >/dev/null
+done
+for result in normal binary empty replace hex overflow order; do
+    compare "standard-$result-merged" "standard-$result-objects"
+done
+
 # A pipeline passes each result to the next stage and keeps its location.
 cat >pipeline.rcl <<'EOF'
 param raw: string

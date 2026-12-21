@@ -562,6 +562,87 @@ fn pipeline_stages_use_the_same_plan_as_nested_calls() {
 }
 
 #[test]
+fn eager_calls_bind_by_name_and_reject_invalid_parameter_layouts() {
+    let source = r#"output: join(separator: "-", items: ["one", "two"])"#;
+    let plan = check_all(source).unwrap();
+    round_trip("named function arguments", &plan);
+    let output = plan.scenario.output.as_ref().unwrap();
+    assert_eq!(
+        rcl_fold::eval(output).unwrap().unwrap().as_str(),
+        Some("one-two")
+    );
+    for indices in [vec![1], vec![1, 1], vec![1, 2], vec![], vec![0, 1]] {
+        let mut bad = plan.clone();
+        let ExprKind::Call {
+            argument_indices, ..
+        } = &mut bad.scenario.output.as_mut().unwrap().kind
+        else {
+            panic!("call")
+        };
+        assert_eq!(argument_indices, &[1, 0]);
+        *argument_indices = indices.clone();
+        assert!(bad.validate().is_err(), "{indices:?}");
+    }
+    let raw = plan.to_json();
+    for other in ["unknown", "lower", "json.decode", "len", "split"] {
+        let bad = raw.replace("\"join\"", &format!("\"{other}\""));
+        assert!(Plan::from_json(&bad).is_err(), "{other}");
+    }
+}
+
+#[test]
+fn eager_calls_follow_source_order_in_the_folder_and_use_parameter_types() {
+    for (expr, code, word) in [
+        (
+            r#"join(separator: hex.encode(hex.decode("z")), items: split("x", ""))"#,
+            "RCL4006",
+            "hex.decode",
+        ),
+        (
+            r#"join(items: split("x", ""), separator: hex.encode(hex.decode("z")))"#,
+            "RCL4005",
+            "split",
+        ),
+        (r#"replace("a", new: "b", old: "")"#, "RCL4005", "replace"),
+        (r#"join[int](badName)"#, "RCL2001", "badName"),
+        (r#"join([unknown], ",", "x")"#, "RCL2001", "unknown"),
+        (r#"join([1], bad: ",")"#, "RCL2202", "bad"),
+        (r#"join[int]([], "")"#, "RCL2305", "int"),
+        (
+            r#"["x"] |> join(items: [], separator: "-")"#,
+            "RCL2204",
+            "items",
+        ),
+        (r#""a" |> join(",")"#, "RCL2302", "join"),
+        (r#"join([1], ",")"#, "RCL2301", "1"),
+        (r#"floor(n)"#, "RCL2301", "n)"),
+    ] {
+        let line = format!("output: {expr}");
+        let d = &check_all(&format!("param n: int\n{line}\n")).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{line} {d:?}");
+        assert_eq!(
+            d.position.column as usize,
+            1 + line.find(word).unwrap(),
+            "{line} {d:?}"
+        );
+    }
+    for (expr, expected) in [
+        (r#"[] |> join(",")"#, ""),
+        (r#""A,b" |> lower |> split(",") |> join("-")"#, "a-b"),
+        (r#"replace(new: "z", old: "b", text: "abc")"#, "azc"),
+        (r#""4869" |> hex.decode |> base64.encode"#, "SGk="),
+        (r#"escape.url("a b")"#, "a%20b"),
+    ] {
+        let plan = check_all(&format!("output: {expr}\n")).unwrap();
+        round_trip(expr, &plan);
+        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_str(), Some(expected), "{expr}");
+    }
+}
+
+#[test]
 fn pipeline_diagnostics_follow_the_call_order_and_retain_positions() {
     for (expr, code, word) in [
         ("1 |> trim", "RCL2302", "trim"),

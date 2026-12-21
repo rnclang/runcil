@@ -1,5 +1,6 @@
 //! Standard functions. Keep the error order of language.md, section 8.6.
 
+mod eager;
 mod fallback;
 
 use rcl_contract::Function;
@@ -82,6 +83,7 @@ impl Checker<'_> {
     ) -> Option<Expr> {
         let piped = left.is_some();
         let name = call.name();
+        let fixed = rcl_plan::fixed_signature(&name);
         let at = call.path[0].span;
         let function = self.contracts.iter().find_map(|c| c.function(&name));
         if function.is_none() {
@@ -108,7 +110,7 @@ impl Checker<'_> {
                 return None;
             }
             return self.render(call, place);
-        } else if !matches!(name.as_str(), "parse" | "len" | "trim" | "default") {
+        } else if fixed.is_none() && !matches!(name.as_str(), "parse" | "len" | "default") {
             self.error(
                 Code::NotSupported,
                 at,
@@ -125,6 +127,9 @@ impl Checker<'_> {
         );
         if name == "default" {
             return self.default_call(call, function?, args, place, piped, expected);
+        }
+        if let Some(signature) = fixed {
+            return self.fixed_call(call, function?, args, place, piped, signature);
         }
         // Check each ordinary input, including a previous pipeline stage.
         // Leave an empty list for the selected signature.
@@ -150,7 +155,7 @@ impl Checker<'_> {
         if name == "parse" {
             self.parse_call(call, function, args, place, piped)
         } else {
-            self.unary_call(call, function, args, place, piped)
+            self.len_call(call, function, args, place, piped)
         }
     }
 
@@ -188,7 +193,7 @@ impl Checker<'_> {
 
     /// One eager argument. An overload is selected before checking
     /// nullability. An untyped empty list waits for its element type.
-    fn unary_call(
+    fn len_call(
         &mut self,
         call: &ast::Call,
         function: &Function,
@@ -203,7 +208,7 @@ impl Checker<'_> {
             Some(ArgumentValue::Checked(v)) => Some(super::required(&v.ty)),
             _ => None,
         };
-        let (want, ty) = if name == "len" {
+        let want = {
             let mismatch = |checker: &mut Self| {
                 checker.error(
                     if piped {
@@ -257,42 +262,16 @@ impl Checker<'_> {
                 self.error(Code::NotSupported, at, "unsupported contract for len");
                 return None;
             }
-            (want, Type::Int)
-        } else {
-            if let Some(id) = call.types.first() {
-                self.error(
-                    Code::InvalidTypeArguments,
-                    id.span,
-                    "trim takes no type arguments",
-                );
-                return None;
-            }
-            let [sig] = function.signatures.as_slice() else {
-                self.error(Code::NotSupported, at, "unsupported contract for trim");
-                return None;
-            };
-            let [input] = sig.arguments.as_slice() else {
-                self.error(Code::NotSupported, at, "trim needs one string argument");
-                return None;
-            };
-            if input.ty != "string"
-                || sig.returns != "string"
-                || sig.returns_missing
-                || !sig.parameters.is_empty()
-            {
-                self.error(Code::NotSupported, at, "unsupported contract for trim");
-                return None;
-            }
-            self.single_argument(call, &args, &input.name)?;
-            (Type::String, Type::String)
+            want
         };
         let value = self.call_input(args.pop()?, place, &want, piped.then_some(at))?;
         Some(Expr {
             at: self.pos(at),
-            ty,
+            ty: Type::Int,
             kind: ExprKind::Call {
                 function: name.clone(),
                 args: vec![value],
+                argument_indices: Vec::new(),
             },
         })
     }
