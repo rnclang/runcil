@@ -562,6 +562,118 @@ fn pipeline_stages_use_the_same_plan_as_nested_calls() {
 }
 
 #[test]
+fn collection_calls_infer_elements_and_apply_expected_types() {
+    for source in [
+        "output: concat([], [1], [2], [3]) == [1, 2, 3]",
+        "output: reverse[float]([1]) == [1.0]",
+        "output: (at[float]([1], 0) ?? 0.0) == 1.0",
+        "output: reverse([null, 2]) == [2, null]",
+        "output: at(index: 3, items: [2]) is missing",
+        "output: last(take([1], 0)) is missing",
+        "output: first([null]) is null",
+        "output: len(merge(emptyMap[int]())) == 0",
+        "output: unique([1, 3, 1, 2]) == [1, 3, 2]",
+        "output: flatten(chunk([1, 2, 3], 2)) == [1, 2, 3]",
+    ] {
+        let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
+        round_trip(source, &plan);
+        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_bool(), Some(true), "{source}");
+    }
+    let source = "param x: list[int] = reverse([])\nparam y: map[string] = emptyMap()\noutput: [len(x), len(y)]";
+    round_trip(source, &check_all(source).unwrap());
+}
+
+#[test]
+fn infer_nested_empty_collections_from_siblings_results_and_overloads() {
+    for source in [
+        "param m: map[int]\noutput: merge(m, emptyMap())",
+        "param m: map[int]\noutput: merge((emptyMap()), m)",
+        "param rows: list[list[int]] = reverse([[]])\noutput: rows",
+        "param m: map[int] = merge(emptyMap(), emptyMap())\noutput: m",
+        "output: concat([[]], [[1]])",
+        "output: concat([[1]], [[], []])",
+        "output: [emptyMap(), merge(emptyMap[int](), emptyMap())]",
+        "output: [emptyMap[int](), emptyMap()]",
+        "output: at[int](items: emptyMap(), key: \"k\") is missing",
+        "output: at[int](key: \"k\", items: (emptyMap())) is missing",
+        "output: at[int](emptyMap(), \"k\") is missing",
+        "output: at[float](items: [1], index: 0) is present",
+        "output: emptyMap() |> merge(emptyMap[int]())",
+    ] {
+        let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
+        round_trip(source, &plan);
+    }
+}
+
+#[test]
+fn collection_calls_report_bindings_constraints_and_bounds() {
+    for (expr, code, word) in [
+        ("reverse(42)", "RCL2301", "42"),
+        ("first([])", "RCL2307", "[]"),
+        ("keys(emptyMap())", "RCL2307", "emptyMap"),
+        ("merge(emptyMap(), unknown)", "RCL2001", "unknown"),
+        ("merge(emptyMap(), emptyMap())", "RCL2307", "emptyMap"),
+        ("at[int](items: emptyMap(), index: 0)", "RCL2301", "at"),
+        ("reverse([[], unknown])", "RCL2001", "unknown"),
+        ("at([], 'no')", "RCL2301", "at"),
+        ("sort([1, null])", "RCL2305", "sort"),
+        ("sort[bool]([true])", "RCL2305", "bool"),
+        ("1 |> take(2)", "RCL2302", "take"),
+        ("take([1], -1)", "RCL4005", "take"),
+        ("false and len(chunk([1], 0)) == 1", "RCL4005", "chunk"),
+        ("first([1])", "RCL2303", "first"),
+        ("concat([1], ['x'])", "RCL2301", "['x']"),
+        ("emptyMap[int](3)", "RCL2201", "3"),
+        ("concat([1])", "RCL2203", "concat"),
+        ("reverse[NoSuchType](unknown)", "RCL2001", "unknown"),
+    ] {
+        let line = format!("output: {expr}");
+        let d = &check_all(&line).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{line} {d:?}");
+        assert_eq!(
+            d.position.column as usize,
+            1 + line.find(word).unwrap(),
+            "{line} {d:?}"
+        );
+    }
+}
+
+#[test]
+fn collection_calls_validate_permutations_and_variadic_tail_types() {
+    let source = "output: take(count: 2, items: [3, 4, 5])";
+    let mut bad = check_all(source).unwrap();
+    let ExprKind::Call {
+        argument_indices, ..
+    } = &mut bad.scenario.output.as_mut().unwrap().kind
+    else {
+        panic!("call")
+    };
+    assert_eq!(argument_indices, &[1, 0]);
+    argument_indices.clear();
+    assert!(bad.validate().is_err());
+    let mut bad = check_all("output: concat([1], [2], [3])").unwrap();
+    let ExprKind::Call { args, .. } = &mut bad.scenario.output.as_mut().unwrap().kind else {
+        panic!("call")
+    };
+    args[2] = check_all("output: ['x']").unwrap().scenario.output.unwrap();
+    assert!(bad.validate().is_err());
+    for (expr, name, other) in [
+        ("reverse([true])", "reverse", "sort"),
+        ("reverse([1])", "reverse", "concat"),
+        ("last([1]) is missing", "last", "keys"),
+    ] {
+        let plan = check_all(&format!("output: {expr}")).unwrap();
+        let data = plan
+            .to_json()
+            .replace(&format!("\"{name}\""), &format!("\"{other}\""));
+        assert!(Plan::from_json(&data).is_err(), "{expr}");
+    }
+}
+
+#[test]
 fn format_checks_follow_argument_binding_and_preserve_missing_results() {
     for (expr, code, word) in [
         (

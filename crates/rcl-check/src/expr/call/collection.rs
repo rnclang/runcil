@@ -1,0 +1,351 @@
+//! Collection calls with one type variable. A list or map supplies its
+//! element type, never the outer container's nullability or presence.
+
+use rcl_contract::{Function, Signature};
+use rcl_diag::{Code, Span};
+use rcl_plan::{Expr, ExprKind, Type};
+use rcl_syntax::ast;
+
+use super::{Argument, ArgumentValue, eager::permutation};
+use crate::{Checker, Place, expr};
+
+impl Checker<'_> {
+    pub(super) fn collection_call(
+        &mut self,
+        call: &ast::Call,
+        function: &Function,
+        mut args: Vec<Argument<'_>>,
+        place: Place,
+        piped: bool,
+        expected: Option<&Type>,
+    ) -> Option<Expr> {
+        let at = call.path[0].span;
+        let name = &function.name;
+        let overload = function.signatures.len() > 1;
+        let mismatch = if piped {
+            Code::IncompatiblePipelineStage
+        } else {
+            Code::TypeMismatch
+        };
+        let before = self.diags.len();
+        let explicit = call.types.first().and_then(|t| self.type_name(t));
+        if !call.types.is_empty() && explicit.is_none() {
+            // An error inside an argument takes precedence over a bad
+            // type argument. It cannot depend on the unresolved type.
+            let errors = self.diags.split_off(before);
+            self.prepare_inputs(&mut args, place, |_| None)?;
+            self.diags.extend(errors);
+            return None;
+        }
+        let hints = explicit.as_ref().map(|t| hints(call, &args, function, t));
+        self.prepare_inputs(&mut args, place, |i| hints.as_ref()?.get(i)?.as_ref())?;
+        if let Some(extra) = call.types.get(1) {
+            if overload {
+                self.error(
+                    mismatch,
+                    at,
+                    format!("no signature of {name} takes these types"),
+                );
+            } else {
+                self.error(
+                    Code::InvalidTypeArguments,
+                    extra.span,
+                    format!("{name} takes one type argument"),
+                );
+            }
+            return None;
+        }
+        let mut selected = None;
+        for sig in &function.signatures {
+            let slots = match Self::bind_inputs(call, sig, &args) {
+                Ok(slots) => slots,
+                Err(_) if overload => continue,
+                Err((code, span, message)) => {
+                    self.error(code, span, message);
+                    return None;
+                }
+            };
+            if !overload
+                || args
+                    .iter()
+                    .zip(&slots)
+                    .all(|(arg, &i)| accepts(param(sig, i), arg, explicit.as_ref()))
+            {
+                selected = Some((sig, slots));
+                break;
+            }
+        }
+        let Some((sig, slots)) = selected else {
+            self.error(
+                mismatch,
+                at,
+                format!("no signature of {name} fits these arguments"),
+            );
+            return None;
+        };
+        let [parameter] = sig.parameters.as_slice() else {
+            self.error(
+                Code::NotSupported,
+                at,
+                format!("unsupported signature of {name}"),
+            );
+            return None;
+        };
+        if function.rule.is_some() || !supported(name, sig) {
+            self.error(
+                Code::NotSupported,
+                at,
+                format!("unsupported signature of {name}"),
+            );
+            return None;
+        }
+        let elem = match explicit {
+            Some(t) => t,
+            None => self.infer_element(sig, &args, &slots, expected, at, piped)?,
+        };
+        if parameter.constraint.as_deref() == Some("ordered") && !elem.ordered() {
+            self.error(
+                Code::InvalidTypeArguments,
+                call.types.first().map_or(at, |id| id.span),
+                format!("{name} needs an ordered element type, got {elem}"),
+            );
+            return None;
+        }
+        let Some(ty) = substitute(&sig.returns, &elem) else {
+            self.error(
+                Code::NotSupported,
+                at,
+                format!("unsupported result type of {name}"),
+            );
+            return None;
+        };
+        let mut inputs = Vec::new();
+        for (i, (arg, &slot)) in args.into_iter().zip(&slots).enumerate() {
+            let Some(want) = substitute(param(sig, slot), &elem) else {
+                self.error(
+                    Code::NotSupported,
+                    at,
+                    format!("unsupported input type of {name}"),
+                );
+                return None;
+            };
+            inputs.push(self.checked_input(arg, &want, place, (i == 0 && piped).then_some(at))?);
+        }
+        for (value, &slot) in inputs.iter().zip(&slots) {
+            let arg = &sig.arguments[slot.min(sig.arguments.len() - 1)];
+            if let Some(minimum) = arg.minimum
+                && let Ok(Some(value)) = rcl_fold::eval(value)
+                && value.as_int().is_some_and(|n| n < minimum)
+            {
+                self.error(
+                    Code::InvalidArgument,
+                    at,
+                    format!("{} requires {} of at least {minimum}", name, arg.name),
+                );
+                return None;
+            }
+        }
+        let argument_indices = permutation(slots);
+        if !rcl_plan::valid_call(name, &inputs, &argument_indices, &ty) {
+            self.error(
+                Code::NotSupported,
+                at,
+                format!("unsupported signature of {name}"),
+            );
+            return None;
+        }
+        Some(Expr {
+            at: self.pos(at),
+            ty,
+            kind: ExprKind::Call {
+                function: name.clone(),
+                args: inputs,
+                argument_indices,
+            },
+        })
+    }
+
+    fn infer_element(
+        &mut self,
+        sig: &Signature,
+        args: &[Argument<'_>],
+        slots: &[usize],
+        expected: Option<&Type>,
+        at: Span,
+        piped: bool,
+    ) -> Option<Type> {
+        let mut inferred = None;
+        let mut empty = None;
+        for (i, (arg, &slot)) in args.iter().zip(slots).enumerate() {
+            let form = param(sig, slot);
+            if !form.contains('T') {
+                continue;
+            }
+            if let ArgumentValue::Source(source) = arg.value
+                && expr::needs_element_type(source)
+                && accepts(form, arg, None)
+            {
+                empty.get_or_insert(arg.span);
+                continue;
+            }
+            let candidate = match &arg.value {
+                ArgumentValue::Checked(value) => extract(form, expr::required(&value.ty)),
+                _ => None,
+            };
+            let Some(candidate) = candidate else {
+                if piped && i == 0 {
+                    self.error(
+                        Code::IncompatiblePipelineStage,
+                        at,
+                        "the input has the wrong collection type",
+                    );
+                } else if matches!(&arg.value, ArgumentValue::Checked(v) if v.ty == Type::Null) {
+                    self.error(Code::NullValueRead, arg.span, "a collection cannot be null");
+                } else {
+                    self.error(Code::TypeMismatch, arg.span, format!("expected {form}"));
+                }
+                return None;
+            };
+            inferred = Some(if let Some(prev) = &inferred {
+                let Some(common) = expr::common_type(prev, candidate) else {
+                    self.error(
+                        Code::TypeMismatch,
+                        arg.span,
+                        "the collections have incompatible element types",
+                    );
+                    return None;
+                };
+                common
+            } else {
+                candidate.clone()
+            });
+        }
+        inferred
+            .or_else(|| {
+                expected
+                    .and_then(|t| extract(&sig.returns, expr::required(t)))
+                    .cloned()
+            })
+            .or_else(|| {
+                self.error(
+                    Code::CannotInferType,
+                    empty.unwrap_or(at),
+                    "cannot infer the element type",
+                );
+                None
+            })
+    }
+}
+
+fn supported(name: &str, sig: &Signature) -> bool {
+    sig.returns_missing == matches!(name, "at" | "first" | "last")
+        && sig.parameters.iter().all(|p| {
+            p.name == "T"
+                && !p.explicit
+                && matches!(
+                    p.constraint.as_deref(),
+                    None | Some("comparable" | "ordered")
+                )
+        })
+        && sig.arguments.iter().all(|a| {
+            !a.lazy
+                && !a.missing
+                && a.default.is_none()
+                && a.maximum.is_none()
+                && a.format.is_none()
+        })
+}
+
+// Named arguments can identify one overload by themselves. While both
+// signatures of at are possible, only a list literal identifies its form.
+fn hints(
+    call: &ast::Call,
+    args: &[Argument<'_>],
+    function: &Function,
+    t: &Type,
+) -> Vec<Option<Type>> {
+    let mut bound = function.signatures.iter().filter_map(|sig| {
+        Checker::bind_inputs(call, sig, args)
+            .ok()
+            .map(|slots| (sig, slots))
+    });
+    let Some((sig, slots)) = bound.next() else {
+        return Vec::new();
+    };
+    let ambiguous = bound.next().is_some();
+    args.iter()
+        .zip(slots)
+        .map(|(arg, i)| {
+            let form = param(sig, i);
+            if ambiguous
+                && !(form.starts_with("list[")
+                    && matches!(arg.value, ArgumentValue::Source(source) if list_literal(source)))
+            {
+                return None;
+            }
+            substitute(form, t)
+        })
+        .collect()
+}
+
+fn list_literal(e: &ast::Expr) -> bool {
+    match e {
+        ast::Expr::List { .. } => true,
+        ast::Expr::Paren { inner, .. } => list_literal(inner),
+        _ => false,
+    }
+}
+
+/// A variadic parameter describes the entire tail of the argument array.
+fn param(sig: &Signature, index: usize) -> &str {
+    &sig.arguments[index.min(sig.arguments.len() - 1)].ty
+}
+
+fn substitute(form: &str, t: &Type) -> Option<Type> {
+    Some(match form {
+        "T" => t.clone(),
+        "list[T]" => Type::list(t.clone()),
+        "list[list[T]]" => Type::list(Type::list(t.clone())),
+        "map[T]" => Type::map(t.clone()),
+        "list[string]" => Type::list(Type::String),
+        "string" => Type::String,
+        "int" => Type::Int,
+        _ => return None,
+    })
+}
+
+fn extract<'a>(form: &str, ty: &'a Type) -> Option<&'a Type> {
+    match (form, ty) {
+        ("T", t) => Some(t),
+        ("list[T]", Type::List(t)) | ("map[T]", Type::Map(t)) => Some(t),
+        ("list[list[T]]", Type::List(t)) => extract("list[T]", t),
+        _ => None,
+    }
+}
+
+fn accepts(form: &str, arg: &Argument<'_>, explicit: Option<&Type>) -> bool {
+    match &arg.value {
+        ArgumentValue::Checked(value) => {
+            let ty = expr::required(&value.ty);
+            match form {
+                "int" => ty == &Type::Int,
+                "string" => ty == &Type::String,
+                _ => {
+                    extract(form, ty).is_some_and(|item| explicit.is_none_or(|t| item.widens_to(t)))
+                }
+            }
+        }
+        ArgumentValue::Source(source) => {
+            if expr::needs_element_type(source) {
+                if list_literal(source) {
+                    form.starts_with("list[")
+                } else {
+                    form.starts_with("map[")
+                }
+            } else {
+                form == "int"
+            }
+        }
+        ArgumentValue::Invalid => false,
+    }
+}

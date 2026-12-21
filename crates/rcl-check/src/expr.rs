@@ -834,10 +834,10 @@ impl Checker<'_> {
         let mut only_literals = true;
         let mut failed = false;
         for (index, item) in items.enumerate() {
-            // An empty list needs a sibling with a known element type.
+            // Empty collections need a sibling with a known element type.
             // A preceding null cannot supply it.
             if expected.is_none()
-                && is_empty_list(item)
+                && needs_element_type(item)
                 && matches!(common, None | Some(Type::Null))
             {
                 out.push((item, None));
@@ -860,7 +860,7 @@ impl Checker<'_> {
                         .optional(item, place, Some(ty))
                         .and_then(|v| self.fits(item.span(), v, Some(ty))),
                     Some(ty) => self.value(item, place, Some(ty)),
-                    _ if is_empty_list(item) => self.value(item, place, common.as_ref()),
+                    _ if needs_element_type(item) => self.value(item, place, common.as_ref()),
                     _ if condition.is_some() => self.optional(item, place, None),
                     _ => self.expr(item, place, None),
                 };
@@ -1659,6 +1659,19 @@ fn ungroup(mut expr: &ast::Expr) -> &ast::Expr {
         expr = inner;
     }
     expr
+}
+
+/// Only defer expressions that cannot supply a type and have no other
+/// inputs to check. Leave every call with arguments in source order so
+/// its own errors take precedence over a binding or inference error.
+fn needs_element_type(source: &ast::Expr) -> bool {
+    match ungroup(source) {
+        ast::Expr::List { items, .. } => items.iter().all(needs_element_type),
+        ast::Expr::Call(call) => {
+            call.types.is_empty() && call.args.is_empty() && call.name() == "emptyMap"
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn is_empty_list(expr: &ast::Expr) -> bool {

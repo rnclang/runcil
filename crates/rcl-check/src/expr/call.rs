@@ -1,5 +1,6 @@
 //! Standard functions. Keep the error order of language.md, section 8.6.
 
+mod collection;
 mod eager;
 mod fallback;
 
@@ -110,7 +111,10 @@ impl Checker<'_> {
                 return None;
             }
             return self.render(call, place);
-        } else if fixed.is_none() && !matches!(name.as_str(), "parse" | "len" | "default") {
+        } else if fixed.is_none()
+            && !rcl_plan::collection_function(&name)
+            && !matches!(name.as_str(), "parse" | "len" | "default")
+        {
             // Even while a call is unsupported, its inputs may read a
             // parameter and close a default cycle (for example JSON of
             // the entire params record).
@@ -135,6 +139,9 @@ impl Checker<'_> {
         );
         if name == "default" {
             return self.default_call(call, function?, args, place, piped, expected);
+        }
+        if rcl_plan::collection_function(&name) {
+            return self.collection_call(call, function?, args, place, piped, expected);
         }
         if let Some(signature) = fixed {
             return self.fixed_call(call, function?, args, place, piped, signature);

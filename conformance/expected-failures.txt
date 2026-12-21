@@ -4,24 +4,18 @@ check/accepted.yaml	all type arguments
 check/accepted.yaml	construction with a default
 check/accepted.yaml	integer literals become floats
 check/accepted.yaml	navigation in any
-check/errors.yaml	a constant argument in a pipeline
 check/errors.yaml	a constant pointer that is none
 check/errors.yaml	a required field that the source does not give
 check/errors.yaml	a secret as data
 check/errors.yaml	a session as data
-check/errors.yaml	a test of a call does not narrow
-check/errors.yaml	an empty list in a function
 check/errors.yaml	bind of a list
 check/errors.yaml	bind to a number
 check/errors.yaml	constant argument above the maximum
-check/errors.yaml	constant argument below the minimum
 check/errors.yaml	convert from a list to a string
-check/errors.yaml	emptyMap without a type
 check/errors.yaml	forward of a field with another type
 check/errors.yaml	forward of a missing field to a required one
 check/errors.yaml	forward of a record that can be null
 check/errors.yaml	forward only a field that the target does not have
-check/errors.yaml	inferred type breaks the constraint
 check/errors.yaml	mixed numbers in a function
 check/errors.yaml	possibly missing value for a function argument with a default
 check/errors.yaml	sortBy an unknown field
