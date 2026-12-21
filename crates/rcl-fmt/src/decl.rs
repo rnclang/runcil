@@ -91,6 +91,7 @@ impl Printer<'_> {
         head.push(':');
         let header = defaults.header;
         let entries = &defaults.entries;
+        let repeated = super::repeated_arguments(entries);
         let end = entries.last().map_or(header.end, |e| e.span().end);
         let column = self.column(header.start);
         if entries.len() <= 3
@@ -98,7 +99,7 @@ impl Printer<'_> {
             && !self.has_comment(header.start, end, defaults.line, column)
             && let Some(parts) = entries
                 .iter()
-                .map(|e| self.line_part(e, indent + INDENT))
+                .map(|e| self.line_part(e, indent + INDENT, &repeated))
                 .collect::<Option<Vec<_>>>()
         {
             let line = format!("{head} {}", parts.join(", "));
@@ -109,7 +110,7 @@ impl Printer<'_> {
         }
         self.unit(indent, header.start, header.end, &head);
         for entry in entries {
-            self.part(entry, indent + INDENT);
+            self.part(entry, indent + INDENT, &repeated);
         }
         self.block_end(column, indent + INDENT);
     }
