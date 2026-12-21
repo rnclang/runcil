@@ -925,6 +925,9 @@ impl<'a> Gen<'a> {
                     self.eval(body, left, &a)?;
                     self.eval(body, right, &b)?;
                     let (function, checked) = match op {
+                        BinaryOp::ListIndex => ("rcl_list_index", true),
+                        BinaryOp::InList => ("rcl_in_list", false),
+                        BinaryOp::InMap => ("rcl_in_map", false),
                         BinaryOp::Eq => ("rcl_eq", false),
                         BinaryOp::Ne => ("rcl_ne", false),
                         BinaryOp::Lt => ("rcl_lt", false),

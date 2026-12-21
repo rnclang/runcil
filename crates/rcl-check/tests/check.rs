@@ -664,6 +664,78 @@ fn match_arms_share_a_type_and_preserve_pattern_order() {
 }
 
 #[test]
+fn list_indices_and_membership_use_checked_element_types() {
+    for (expr, ty) in [
+        ("xs[0]", Type::Int),
+        ("[xs, xs][1][0]", Type::Int),
+        ("[1, null][0]", Type::nullable(Type::Int)),
+        ("xs[0] in xs", Type::Bool),
+        ("3 not in []", Type::Bool),
+        ("[] in [xs]", Type::Bool),
+        ("null in [1, null]", Type::Bool),
+        ("\"key\" in m", Type::Bool),
+        ("\"key\" not in m", Type::Bool),
+    ] {
+        let p = check_all(&format!(
+            "param xs: list[int]\nparam m: map[int?]\noutput: {expr}\n"
+        ))
+        .unwrap();
+        round_trip(expr, &p);
+        assert_eq!(p.scenario.output.as_ref().unwrap().ty, ty, "{expr}");
+    }
+}
+
+#[test]
+fn collection_access_reports_the_key_bracket_or_operator() {
+    for (expr, code, word) in [
+        ("xs[\"x\"]", "RCL2301", "\"x\""),
+        ("m[1]", "RCL2301", "1"),
+        ("42[0]", "RCL2306", "["),
+        ("[1, 2][2]", "RCL4004", "[2]"),
+        ("[1, 2][-1]", "RCL4004", "[-1]"),
+        ("\"x\" in xs", "RCL2306", "in"),
+        ("1 in [1, \"x\"]", "RCL2301", "\"x\""),
+        ("\"x\" in \"x\"", "RCL2306", "in"),
+        ("1 not in m", "RCL2306", "not"),
+    ] {
+        let line = format!("output: {expr}");
+        let source = format!("param xs: list[int]\nparam m: map[int]\n{line}\n");
+        let errors = check_all(&source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), code, "{line}");
+        assert_eq!(d.position.line, 3);
+        assert_eq!(
+            d.position.column as usize,
+            1 + line.find(word).unwrap(),
+            "{line}"
+        );
+    }
+    check_all("output: false and [1, 2][2] == 1\n").unwrap();
+}
+
+#[test]
+fn invalid_collection_plans_are_rejected_before_native_calls() {
+    for expr in ["xs[n]", "n in xs", "\"key\" in m"] {
+        let source =
+            format!("param xs: list[int]\nparam n: int\nparam m: map[int]\noutput: {expr}\n");
+        let good = check_all(&source).unwrap();
+        for change in 0..3 {
+            let mut p = good.clone();
+            let out = p.scenario.output.as_mut().unwrap();
+            let ExprKind::Binary { left, right, .. } = &mut out.kind else {
+                panic!("{expr}")
+            };
+            match change {
+                0 => left.ty = Type::Bool,
+                1 => right.ty = Type::Bool,
+                _ => out.ty = Type::String,
+            }
+            assert!(p.validate().is_err(), "{expr} with change {change}");
+        }
+    }
+}
+
+#[test]
 fn malformed_match_plans_are_rejected_before_codegen() {
     let good = check_all("param n: int\noutput: match n\n    0: 1\n    else: 2\n").unwrap();
     for change in 0..7 {

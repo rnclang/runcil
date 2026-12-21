@@ -657,6 +657,46 @@ capture import-rows "$runcil" run import-rows.rcl
 test "$(cat import-rows.status)" = 0
 test "$(cat import-rows.out)" = '"web\ndb\n"'
 
+# Test keys independently of their values. An index error belongs to the bracket.
+cat >access.rcl <<'EOF'
+param index: int
+param key: string
+
+values:
+    ports: [80, 443]
+    labels: map[int?]
+        "http": 80
+        "disabled": null
+
+output:
+    selected: ports[index]
+    secure: ports[index] in [443, 8443]
+    known: key in labels
+    other: key not in labels
+    empty: index in []
+EOF
+offline "$runcil" fmt --check access.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "access-$mode" access.rcl
+    capture "access-present-$mode" "./access-$mode" --index 1 --key disabled
+    test "$(cat "access-present-$mode.status")" = 0
+    test "$(cat "access-present-$mode.out")" = '{"selected":443,"secure":true,"known":true,"other":false,"empty":false}'
+    capture "access-absent-$mode" "./access-$mode" --index 0 --key missing
+    test "$(cat "access-absent-$mode.status")" = 0
+    test "$(cat "access-absent-$mode.out")" = '{"selected":80,"secure":false,"known":false,"other":true,"empty":false}'
+    capture "access-negative-$mode" "./access-$mode" --index=-1 --key http
+    test "$(cat "access-negative-$mode.status")" = 1
+    test ! -s "access-negative-$mode.out"
+    grep -F 'RCL4004 IndexOutOfRange at access.rcl:11:20' "access-negative-$mode.err" >/dev/null
+    capture "access-too-high-$mode" "./access-$mode" --index 2 --key http
+    test "$(cat "access-too-high-$mode.status")" = 1
+    test ! -s "access-too-high-$mode.out"
+    grep -F 'RCL4004 IndexOutOfRange at access.rcl:11:20' "access-too-high-$mode.err" >/dev/null
+done
+for result in present absent negative too-high; do
+    compare "access-$result-merged" "access-$result-objects"
+done
+
 # Select one physical file three ways. Keep the first spelling in reports.
 ln -s other.rcl suite/alias.rcl
 ln suite/other.rcl suite/hard.rcl

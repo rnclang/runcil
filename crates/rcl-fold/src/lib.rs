@@ -133,6 +133,11 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
                 BinaryOp::And if a.as_bool() == Some(false) => a,
                 BinaryOp::Or if a.as_bool() == Some(true) => a,
                 BinaryOp::And | BinaryOp::Or => evaluate(right)?,
+                BinaryOp::ListIndex => {
+                    ops::list_index(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::InList => ops::in_list(&a, &evaluate(right)?),
+                BinaryOp::InMap => ops::in_map(&a, &evaluate(right)?),
                 BinaryOp::Eq => ops::eq(&a, &evaluate(right)?),
                 BinaryOp::Ne => ops::ne(&a, &evaluate(right)?),
                 BinaryOp::Lt => ops::lt(&a, &evaluate(right)?),

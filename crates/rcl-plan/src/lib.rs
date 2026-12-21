@@ -622,6 +622,12 @@ pub enum BinaryOp {
     Gt,
     /// `a >= b` for operands of one ordered type.
     Ge,
+    /// `xs[i]`, for a list and a zero-based integer index.
+    ListIndex,
+    /// `x in xs`, for an element and a list.
+    InList,
+    /// `key in m`, for a string key and a map.
+    InMap,
     /// `a - b`, for two `int`.
     Sub,
     /// `a / b`, for two `int`, rounded toward zero.
@@ -1257,8 +1263,31 @@ impl<'a> Validator<'a> {
                 }
                 self.expr_in(operand, scope)
             }
-            ExprKind::Not { operand } => self.expr_in(operand, scope),
+            ExprKind::Not { operand } => {
+                if expr.ty != Type::Bool || operand.ty != Type::Bool {
+                    fail!("{} has a non-boolean operand or result of not", expr.at);
+                }
+                self.expr_in(operand, scope)
+            }
             ExprKind::Binary { op, left, right } => {
+                let valid = match op {
+                    BinaryOp::ListIndex => {
+                        matches!(&left.ty, Type::List(t) if **t == expr.ty) && right.ty == Type::Int
+                    }
+                    BinaryOp::InList => {
+                        matches!(&right.ty, Type::List(t) if **t == left.ty)
+                            && expr.ty == Type::Bool
+                    }
+                    BinaryOp::InMap => {
+                        matches!(right.ty, Type::Map(_))
+                            && left.ty == Type::String
+                            && expr.ty == Type::Bool
+                    }
+                    _ => true,
+                };
+                if !valid {
+                    fail!("{} has incompatible types for {op:?}", expr.at);
+                }
                 if matches!(
                     op,
                     BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
