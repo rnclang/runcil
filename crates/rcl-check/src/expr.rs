@@ -31,6 +31,8 @@ fn string_names(checker: &Checker, s: &ast::Str, out: &mut Vec<String>) {
 /// dependencies. Leave type diagnostics to the ordinary check.
 fn shape(checker: &Checker, ty: &ast::TypeRef) -> Type {
     match (ty.name.as_str(), ty.args.first()) {
+        // Optional fields and defaults do not change the meaning of keys.
+        ("partial", Some(item)) => shape(checker, item),
         ("list", Some(item)) => Type::list(shape(checker, item)),
         ("map", Some(item)) => Type::map(shape(checker, item)),
         (name, _) => checker

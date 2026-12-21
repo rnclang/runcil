@@ -46,7 +46,8 @@ impl<'a> Checker<'a> {
         checker.catalog = Rc::clone(&self.catalog);
         checker.isolated = true;
         checker.record_names.clone_from(&self.record_names);
-        for name in self.record_names.values() {
+        checker.record_origins.clone_from(&self.record_origins);
+        for name in self.record_origins.keys() {
             if let Some(record) = self.records.get(name) {
                 checker.records.insert(name.clone(), record.clone());
             }
@@ -98,13 +99,19 @@ impl<'a> Checker<'a> {
             }
         }
 
+        // A signature can refer to a derived layout such as partial[Config].
+        self.catalog = Rc::new(catalog);
+        for source in records {
+            self.declare_record(source);
+        }
+        let mut local = HashMap::new();
         let mut sources = Vec::new();
         let mut indices = HashMap::new();
         for decl in &file.declarations {
             match decl {
                 Decl::Template(t) => {
                     let name = &t.name.name;
-                    if catalog.local.contains_key(name) {
+                    if local.contains_key(name) {
                         self.error(
                             Code::DuplicateDeclaration,
                             t.name.span,
@@ -114,11 +121,9 @@ impl<'a> Checker<'a> {
                     }
                     indices.insert(name.as_str(), sources.len());
                     sources.push(t.as_ref());
-                    Rc::get_mut(&mut catalog.local)
-                        .expect("declarations have no readers yet")
-                        .insert(name.clone(), self.signature(t));
+                    local.insert(name.clone(), self.signature(t));
                 }
-                Decl::Import(import) if catalog.imports.contains_key(&import.alias.name) => {}
+                Decl::Import(import) if self.catalog.imports.contains_key(&import.alias.name) => {}
                 Decl::Import(import) => self.error(
                     Code::NotSupported,
                     import.span,
@@ -143,12 +148,10 @@ impl<'a> Checker<'a> {
                 Decl::Resources(_) | Decl::Test(_) | Decl::Defaults(_) => {}
             }
         }
-        self.catalog = Rc::new(catalog);
-        let mut origins = HashMap::new();
-        for source in records {
-            self.declare_record(source, &mut origins);
-        }
-        let params = self.parameter_sources(file, &origins);
+        Rc::get_mut(&mut self.catalog)
+            .expect("declarations have no readers yet")
+            .local = Rc::new(local);
+        let params = self.parameter_sources(file);
 
         let mut templates = Vec::new();
         let mut reads = Vec::new();

@@ -2059,6 +2059,72 @@ for result in all missing null extra tags wrong; do
     compare "guarded-$result-merged" "guarded-$result-objects"
 done
 
+# Partial records keep explicit null and the full schema of nested records.
+cat >partial.rcl <<'EOF'
+type Node:
+    id: int
+    address: Address
+    enabled: bool = true
+    label?: string?
+type Address:
+    city: string
+    port: int = 80
+type Patch:
+    embed partial[Node]
+    stamp: int
+type Change:
+    before: Node
+    after: partial[Node]
+
+param nodes: list[partial[Node]]
+param config: partial[Node]
+param patch: Patch
+
+values:
+    first: partial[Node]
+        label: null
+        id: 8
+
+output:
+    nodes: nodes
+    config: config
+    patch: patch
+    first: first
+    decoded: json.decode[partial[Node]]("{}")
+EOF
+printf '%s\n' '{"nodes":[{},{"id":7,"label":null}],"config":{},"patch":{"stamp":42}}' >partial-0.json
+printf '%s\n' '{"nodes":[],"config":{"address":{"city":"Chicago"},"label":null},"patch":{"stamp":3,"enabled":false}}' >partial-1.json
+printf '%s\n' '{"nodes":[],"config":{"address":{}},"patch":{"stamp":3}}' >partial-2.json
+printf '%s\n' '{"nodes":[],"config":{"id":null},"patch":{"stamp":1}}' >partial-3.json
+printf '%s\n' '{"nodes":[{"bad":true}],"config":{},"patch":{"stamp":1}}' >partial-4.json
+offline "$runcil" fmt --check partial.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "partial-$mode" partial.rcl
+    # Keep argv[0] stable in argument diagnostics.
+    ln -sf "partial-$mode" partial-run
+    capture "partial-missing-$mode" ./partial-run --args-file partial-0.json
+    test "$(cat "partial-missing-$mode.status")" = 0
+    test "$(cat "partial-missing-$mode.out")" = '{"nodes":[{},{"id":7,"label":null}],"config":{},"patch":{"stamp":42},"first":{"id":8,"label":null},"decoded":{}}'
+    capture "partial-nested-$mode" ./partial-run --args-file partial-1.json
+    test "$(cat "partial-nested-$mode.status")" = 0
+    test "$(cat "partial-nested-$mode.out")" = '{"nodes":[],"config":{"address":{"city":"Chicago","port":80},"label":null},"patch":{"enabled":false,"stamp":3},"first":{"id":8,"label":null},"decoded":{}}'
+    capture "partial-required-$mode" ./partial-run --args-file partial-2.json
+    test "$(cat "partial-required-$mode.status")" = 2
+    test ! -s "partial-required-$mode.out"
+    grep -F 'RCL6103 /config/address/city:' "partial-required-$mode.err" >/dev/null
+    capture "partial-null-$mode" ./partial-run --args-file partial-3.json
+    test "$(cat "partial-null-$mode.status")" = 2
+    test ! -s "partial-null-$mode.out"
+    grep -F 'RCL6103 /config/id:' "partial-null-$mode.err" >/dev/null
+    capture "partial-extra-$mode" ./partial-run --args-file partial-4.json
+    test "$(cat "partial-extra-$mode.status")" = 2
+    test ! -s "partial-extra-$mode.out"
+    grep -F 'RCL6103 /nodes/0/bad:' "partial-extra-$mode.err" >/dev/null
+done
+for result in missing nested required null extra; do
+    compare "partial-$result-merged" "partial-$result-objects"
+done
+
 # Explicit fields win over forwarding. Only missing values use a receiving default.
 cat >forwarded.rcl <<'EOF'
 type Source:

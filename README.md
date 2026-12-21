@@ -152,6 +152,28 @@ params:
 Checking record declarations and embedded parameters is tracked in
 [#19](https://github.com/rnclang/runcil/issues/19).
 
+## Read a partial configuration
+
+Use `partial[T]` for a patch that supplies any subset of a record's
+fields. A missing key stays absent, even when the original field has
+a default. An explicit `null` still needs a nullable type.
+
+```rcl
+type Settings:
+    host: string
+    port: int = 80
+    note: string?
+
+param patch: partial[Settings]
+
+output: patch
+```
+
+With `{"patch":{"note":null}}` in an argument file, this prints
+`{"note":null}`. With `{"patch":{}}`, it prints `{}`. A nested record
+keeps its required fields and defaults. Use `partial` on that record
+too if its fields should be optional.
+
 ## Copy fields into a record
 
 Use `forward` to copy matching fields from a record. Give the receiver
