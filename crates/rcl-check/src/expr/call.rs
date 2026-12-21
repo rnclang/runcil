@@ -194,7 +194,7 @@ impl Checker<'_> {
     ) -> Option<Expr> {
         if let Some(at) = stage {
             let fits = match &arg.value {
-                ArgumentValue::Checked(value) => value.ty.widens_to(want),
+                ArgumentValue::Checked(value) => self.assignable(&value.ty, want),
                 ArgumentValue::Source(_) => matches!(want, Type::List(_)),
                 ArgumentValue::Invalid => return None,
             };

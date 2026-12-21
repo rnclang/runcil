@@ -904,14 +904,19 @@ impl<'a> Gen<'a> {
             ExprKind::Null => {
                 self.call(body, "rcl_v_null", &[dest])?;
             }
-            ExprKind::Narrow { value, .. } if value.ty != expr.ty && expr.ty.contains_record() => {
-                let input = self.temp(body);
-                self.eval(body, value, &input)?;
-                let target = self.type_ref(&expr.ty)?.typed().1;
-                self.call(body, "rcl_narrow", &[&input, &target, dest])?;
-            }
             ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => {
-                self.eval(body, value, dest)?
+                let needs_view = match expr.kind {
+                    ExprKind::Widen { .. } => !value.ty.widens_to(&expr.ty),
+                    _ => value.ty != expr.ty && expr.ty.contains_record(),
+                };
+                if needs_view {
+                    let input = self.temp(body);
+                    self.eval(body, value, &input)?;
+                    let target = self.type_ref(&expr.ty)?.typed().1;
+                    self.call(body, "rcl_narrow", &[&input, &target, dest])?;
+                } else {
+                    self.eval(body, value, dest)?;
+                }
             }
             ExprKind::Int { value } => {
                 self.call(body, "rcl_v_int", &[&value.to_string(), dest])?;

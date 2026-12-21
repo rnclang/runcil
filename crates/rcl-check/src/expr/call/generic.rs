@@ -70,7 +70,7 @@ impl Checker<'_> {
                 || args
                     .iter()
                     .zip(&slots)
-                    .all(|(arg, &i)| accepts(param(sig, i), arg, explicit.as_ref()))
+                    .all(|(arg, &i)| accepts(self, param(sig, i), arg, explicit.as_ref()))
             {
                 selected = Some((sig, slots));
                 break;
@@ -234,7 +234,7 @@ impl Checker<'_> {
             }
             if let ArgumentValue::Source(source) = arg.value
                 && expr::needs_element_type(source)
-                && (form == "T" || accepts(form, arg, None))
+                && (form == "T" || accepts(self, form, arg, None))
             {
                 empty.get_or_insert(arg.span);
                 continue;
@@ -442,16 +442,15 @@ fn extract<'a>(form: &str, ty: &'a Type) -> Option<&'a Type> {
     }
 }
 
-fn accepts(form: &str, arg: &Argument<'_>, explicit: Option<&Type>) -> bool {
+fn accepts(checker: &Checker<'_>, form: &str, arg: &Argument<'_>, explicit: Option<&Type>) -> bool {
     match &arg.value {
         ArgumentValue::Checked(value) => {
             let ty = expr::required(&value.ty);
             match form {
                 "int" => ty == &Type::Int,
                 "string" => ty == &Type::String,
-                _ => {
-                    extract(form, ty).is_some_and(|item| explicit.is_none_or(|t| item.widens_to(t)))
-                }
+                _ => extract(form, ty)
+                    .is_some_and(|item| explicit.is_none_or(|t| checker.assignable(item, t))),
             }
         }
         ArgumentValue::Source(source) => {

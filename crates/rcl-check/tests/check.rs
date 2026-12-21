@@ -58,6 +58,97 @@ output: Node.host
 }
 
 #[test]
+fn structural_assignments_match_fields_by_name_at_every_depth() {
+    let source = r#"type Data:
+    name: string
+    count: int
+    note?: string?
+type View:
+    count: int?
+    name: any
+    extra?: bool
+    note?: string?
+type Source:
+    rows: map[list[Data?]]
+type Target:
+    rows: map[list[View?]]
+    info?: string
+param s: Source
+param row: Data
+param view: View = row
+param data: any = s
+output: Target = s
+"#;
+    let mut plan = check_all(source).unwrap();
+    round_trip("structural assignment", &plan);
+    let output = plan.scenario.output.as_mut().unwrap();
+    assert_eq!(output.ty, Type::Record("Target".into()));
+    let ExprKind::Widen { value } = &output.kind else {
+        panic!()
+    };
+    assert_eq!(value.ty, Type::Record("Source".into()));
+    output.ty = Type::Record("View".into());
+    assert!(
+        plan.validate()
+            .unwrap_err()
+            .to_string()
+            .contains("cannot widen")
+    );
+}
+
+#[test]
+fn structural_assignments_work_in_typed_places_and_calls() {
+    for output in [
+        "list[View] = [row]",
+        "View? = row",
+        "list[View?] = rows",
+        "any = rows",
+        "list[any] = rows",
+        "reverse[View](rows)",
+        "rows |> reverse[View]()",
+        "row in views",
+        "Box =\n    value: row",
+    ] {
+        let source = format!(
+            r#"type Data:
+    id: int
+type View:
+    tag?: string
+    id: int?
+type Box:
+    value: View
+param row: Data
+param rows: list[Data]
+param views: list[View]
+output: {output}
+"#
+        );
+        let plan = check_all(&source).unwrap_or_else(|errors| panic!("{output}: {errors:?}"));
+        round_trip(output, &plan);
+    }
+}
+
+#[test]
+fn structural_assignments_never_add_required_fields_or_drop_source_fields() {
+    for (fields, from, to, code) in [
+        ("id: int\n    extra?: bool", "View", "Data", "RCL2301"),
+        ("id: int\n    port: int = 80", "Data", "View", "RCL2301"),
+        ("id: string", "Data?", "View", "RCL2301"),
+        ("id: int", "partial[Data]", "View", "RCL2301"),
+        ("id: int", "Data?", "View", "RCL2304"),
+        ("id: int", "Data", "map[any]", "RCL2301"),
+        ("id: int", "list[Data?]", "list[View]", "RCL2301"),
+        ("id: int", "any", "View", "RCL2301"),
+    ] {
+        let source = format!(
+            "type Data:\n    id: int\ntype View:\n    {fields}\nparam input: {from}\noutput: {to} = input\n"
+        );
+        let errors = check_all(&source).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), code, "{source} {errors:?}");
+    }
+}
+
+#[test]
 fn partial_records_only_clear_top_level_requirements_and_defaults() {
     let source = r#"type Node:
     id: int

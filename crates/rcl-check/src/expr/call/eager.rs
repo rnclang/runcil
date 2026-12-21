@@ -175,7 +175,7 @@ impl Checker<'_> {
             ArgumentValue::Invalid => return None,
         };
         if let Some(at) = stage
-            && !value.ty.widens_to(want)
+            && !self.assignable(&value.ty, want)
         {
             self.error(
                 Code::IncompatiblePipelineStage,
@@ -185,7 +185,7 @@ impl Checker<'_> {
             return None;
         }
         // Type compatibility takes precedence over presence and nullability.
-        if value.ty != Type::Null && !expr::required(&value.ty).widens_to(want) {
+        if value.ty != Type::Null && !self.assignable(expr::required(&value.ty), want) {
             return self.fits(arg.span, value, Some(want));
         }
         let value = self.require_present(value, arg.span, place)?;
