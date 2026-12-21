@@ -1,0 +1,10 @@
+exec "configure $key": each: key, value in labels, when: value != "", notify: [reload, restart]
+
+exec "prepare":
+    each: item in nodes
+    concurrency: 2
+    maxFailures: 1
+    sensitive: ["stdout"]
+    policy: timeout: 30m, allowFail: true
+    outputs.path: result.text
+    args: when: true, notify: 1

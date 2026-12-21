@@ -439,6 +439,39 @@ fn typed_blocks_keep_the_type_on_the_first_line() {
 }
 
 #[test]
+fn step_properties_keep_evaluation_order_and_ordinary_argument_names() {
+    for (source, want) in [
+        (
+            "exec \"test\":\n    each: key,value in labels\n    maxFailures: 1\n    notify: [a,b,]\n",
+            "exec \"test\": each: key, value in labels, maxFailures: 1, notify: [a, b]\n",
+        ),
+        (
+            "exec \"test\": policy.timeout: 1m, outputs.id: 2\n",
+            "exec \"test\": policy.timeout: 1m, outputs.id: 2\n",
+        ),
+        (
+            "exec \"a\":\n    args:\n        sensitive: 1\n    sensitive: false\n",
+            "exec \"a\":\n    args:\n        sensitive: 1\n    sensitive: false\n",
+        ),
+        (
+            "exec \"a\":\n    notify: [\n        a, # after a\n        b\n    ]\n",
+            "exec \"a\":\n    notify: [\n        a,    # after a\n        b\n    ]\n",
+        ),
+        (
+            "exec \"a\":\n    policy:\n        timeout: 1m\n        # retry\n        retries: 1\n",
+            "exec \"a\":\n    policy:\n        timeout: 1m\n        # retry\n        retries: 1\n",
+        ),
+        (
+            "exec \"a\":\n    each: x in xs\n    when: x == 2\n    notify: y\n    concurrency: 1\n",
+            "exec \"a\":\n    each: x in xs\n    when: x == 2\n    notify: y\n    concurrency: 1\n",
+        ),
+    ] {
+        assert_eq!(format_ok(source), want);
+        assert_eq!(format_ok(want), want);
+    }
+}
+
+#[test]
 fn repeated_roots_keep_distinct_bindings_instead_of_dotted_paths() {
     for source in [
         "deploy:\n    rows: table\n    rows: name: value\n",

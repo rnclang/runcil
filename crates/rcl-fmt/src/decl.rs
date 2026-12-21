@@ -9,7 +9,7 @@ use rcl_syntax::ast::{
 
 use super::{INDENT, Printer};
 
-fn names(ids: &[Ident], separator: &str) -> String {
+pub(super) fn names(ids: &[Ident], separator: &str) -> String {
     ids.iter()
         .map(|id| id.name.as_str())
         .collect::<Vec<_>>()

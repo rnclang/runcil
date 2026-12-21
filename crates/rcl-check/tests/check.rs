@@ -554,6 +554,24 @@ fn malformed_match_plans_are_rejected_before_codegen() {
 }
 
 #[test]
+fn unimplemented_properties_cannot_silently_change_a_program() {
+    for (source, at) in [
+        ("exec \"echo $x\": each: x in xs\n", (1, 17)),
+        ("exec \"x\": notify: restart\n", (1, 11)),
+        ("exec \"x\": concurrency: 2, each: x in xs\n", (1, 27)),
+        ("exec \"x\": policy.timeout: 1m\n", (1, 11)),
+        ("exec \"x\":\n    sensitive: true\n", (2, 5)),
+        ("exec \"x\":\n    outputs.text: result.text\n", (2, 5)),
+        ("exec \"x\":\n    args:\n        when: false\n", (2, 5)),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), "RCL2104", "{source}");
+        assert_eq!((d.position.line, d.position.column), at, "{source}");
+    }
+}
+
+#[test]
 fn match_step_reports_unsupported_before_it_can_be_skipped() {
     let source = "match true:\n    true: message \"one\"\nmessage \"two\"\n";
     let errors = check_all(source).unwrap_err();
