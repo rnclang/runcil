@@ -12,8 +12,6 @@ check/errors.yaml	forward of a field with another type
 check/errors.yaml	forward of a missing field to a required one
 check/errors.yaml	forward of a record that can be null
 check/errors.yaml	forward only a field that the target does not have
-check/errors.yaml	sortBy an unknown field
-check/errors.yaml	sortBy of a list of numbers
 check/errors.yaml	type test that cannot be true
 check/keys.yaml	secret as a key of a map
 check/policies.yaml	all policies of an operation and the policies of a group

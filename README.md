@@ -209,6 +209,12 @@ output: collect
 This prints `["web01:80","web02:443"]`. The [server example](fuzz/seeds/servers.rcl)
 also uses nested records and a list of strings.
 
+To sort the servers by port, use `each: server in servers |> sortBy("port")`.
+Servers with the same port keep their original order. Choose a required
+field of type `int`, `float`, `string`, `duration` or `datetime`. A constant
+field name is checked at compile time. If the name comes from a parameter,
+an invalid choice reports `RCL4005` even when the list is empty.
+
 ## Return structured data
 
 A block of fields in `values` or `output` builds a record. Use a dot to read

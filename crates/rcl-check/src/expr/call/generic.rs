@@ -92,7 +92,7 @@ impl Checker<'_> {
             );
             return None;
         };
-        if function.rule.is_some() || !supported(name, sig) {
+        if !supported(function, sig) {
             self.error(
                 Code::NotSupported,
                 at,
@@ -112,6 +112,14 @@ impl Checker<'_> {
             );
             return None;
         }
+        if parameter.constraint.as_deref() == Some("record") && elem.record().is_none() {
+            self.error(
+                Code::InvalidTypeArguments,
+                call.types.first().map_or(at, |id| id.span),
+                format!("{name} needs a record element type, got {elem}"),
+            );
+            return None;
+        }
         let Some(ty) = substitute(&sig.returns, &elem) else {
             self.error(
                 Code::NotSupported,
@@ -121,6 +129,7 @@ impl Checker<'_> {
             return None;
         };
         let mut inputs = Vec::new();
+        let mut sort_key = None;
         for (i, (arg, &slot)) in args.into_iter().zip(&slots).enumerate() {
             let Some(want) = substitute(param(sig, slot), &elem) else {
                 self.error(
@@ -130,7 +139,13 @@ impl Checker<'_> {
                 );
                 return None;
             };
+            if name == "sortBy" && slot == 1 {
+                sort_key = Some((i, arg.span));
+            }
             inputs.push(self.checked_input(arg, &want, place, (i == 0 && piped).then_some(at))?);
+        }
+        if let Some((i, span)) = sort_key {
+            self.sort_field(&elem, &inputs[i], span)?;
         }
         for (value, &slot) in inputs.iter().zip(&slots) {
             let arg = &sig.arguments[slot.min(sig.arguments.len() - 1)];
@@ -175,6 +190,29 @@ impl Checker<'_> {
                 argument_indices,
             },
         })
+    }
+
+    /// A computed key uses the same check in the native function, even
+    /// when the input list contains no records.
+    fn sort_field(&mut self, elem: &Type, key: &Expr, at: Span) -> Option<()> {
+        let Ok(Some(value)) = rcl_fold::eval(key) else {
+            return Some(());
+        };
+        let name = value.as_str()?;
+        let Some((_, field)) = self.lookup_field(elem, name) else {
+            self.error(
+                Code::UnknownField,
+                at,
+                format!("{elem} has no field {name:?}"),
+            );
+            return None;
+        };
+        if field.optional || !field.ty.ordered() {
+            self.error(Code::TypeMismatch, at,
+                format!("sortBy needs an ordered field that is always present and never null, got {name:?}"));
+            return None;
+        }
+        Some(())
     }
 
     fn infer_element(
@@ -272,7 +310,30 @@ impl Checker<'_> {
     }
 }
 
-fn supported(name: &str, sig: &Signature) -> bool {
+fn supported(function: &Function, sig: &Signature) -> bool {
+    let name = function.name.as_str();
+    if name == "sortBy" {
+        return function.rule.as_deref() == Some("sortBy")
+            && sig.returns == "list[T]"
+            && !sig.returns_missing
+            && matches!(sig.parameters.as_slice(), [t] if !t.explicit && t.name == "T" && t.constraint.as_deref() == Some("record"))
+            && matches!(sig.arguments.as_slice(), [items, field]
+                if items.name == "items" && items.ty == "list[T]"
+                && field.name == "field" && field.ty == "string")
+            && sig.arguments.iter().all(|a| {
+                !a.lazy
+                    && !a.missing
+                    && !a.named
+                    && !a.variadic
+                    && a.default.is_none()
+                    && a.format.is_none()
+                    && a.minimum.is_none()
+                    && a.maximum.is_none()
+            });
+    }
+    if function.rule.is_some() {
+        return false;
+    }
     if matches!(name, "json" | "yaml") {
         let [item, tail @ ..] = sig.arguments.as_slice() else {
             return false;
