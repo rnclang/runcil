@@ -18,9 +18,115 @@ fn check_all(source: &str) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
 }
 
 #[test]
+fn record_declarations_resolve_later_types_and_keep_embedded_field_order() {
+    let source = r#"type Node:
+    id: int
+    embed Address
+    owner?: string?
+    children: map[list[Address?]]
+
+type Address:
+    host: string
+    port?: int
+
+param Node: Node
+output: Node.host
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("record declaration", &p);
+    let node = p.record("Node").unwrap();
+    assert_eq!(
+        node.fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.optional))
+            .collect::<Vec<_>>(),
+        [
+            ("id", false),
+            ("host", false),
+            ("port", true),
+            ("owner", true),
+            ("children", false)
+        ]
+    );
+    assert_eq!(node.fields[3].ty, Type::nullable(Type::String));
+    assert_eq!(
+        node.fields[4].ty,
+        Type::map(Type::list(Type::nullable(Type::Record("Address".into()))))
+    );
+    let out = p.scenario.output.unwrap();
+    assert!(matches!(out.kind, ExprKind::Field { index: 1, .. }));
+}
+
+#[test]
+fn record_declarations_check_names_and_cycles_before_use() {
+    for (source, code, at) in [
+        ("type Args:\n    id: int\n", "RCL2006", (1, 6)),
+        ("type S:\n    a: int\n    a?: int\n", "RCL2006", (3, 5)),
+        (
+            "type S:\n    a: int\n\ntype S:\n    b: int\n",
+            "RCL2006",
+            (4, 6),
+        ),
+        (
+            "type S:\n    a: int\n\ntype T:\n    a: int\n    embed S\n",
+            "RCL2006",
+            (6, 11),
+        ),
+        ("type S:\n    a: map[list[S?]]\n", "RCL2008", (1, 6)),
+        (
+            "type S:\n    embed T\n\ntype T:\n    a: S\n",
+            "RCL2008",
+            (1, 6),
+        ),
+        ("type S:\n    a: Missing[int]\n", "RCL2005", (2, 8)),
+        ("type S:\n    embed list[int]\n", "RCL2301", (2, 11)),
+        (
+            "type S:\n    a: int\n\ntype T:\n    embed S?\n",
+            "RCL2301",
+            (5, 11),
+        ),
+        (
+            "type S:\n    a: int\n\nparam a: S[int]\n",
+            "RCL2305",
+            (4, 12),
+        ),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), code, "{source} {d:?}");
+        assert_eq!((d.position.line, d.position.column), at, "{source} {d:?}");
+    }
+}
+
+#[test]
+fn record_declarations_do_not_collide_with_parameter_records() {
+    for name in ["args", "params"] {
+        let p = check_all(&format!("type {name}:\n    label: string\n\nparam entry: {name}\noutput:\n    all: {name}\n    label: entry.label\n")).unwrap();
+        round_trip(name, &p);
+        assert_eq!(p.record(name).unwrap().fields[0].name, "label");
+    }
+}
+
+#[test]
+fn record_declarations_are_visible_in_isolated_templates() {
+    let source = r#"type Package:
+    name: string
+
+template label:
+    param pkg: Package
+    text: "$(pkg.name)"
+
+param v: Package
+output: render(label, pkg: v)
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("a template input of a declared type", &p);
+}
+
+#[test]
 fn unchecked_types_and_embedded_parameters_are_not_ignored() {
     for (source, at) in [
-        ("type T:\n    a: int\n", (1, 6)),
+        ("type T:\n    a: int = 0\n", (2, 14)),
         ("params:\n    embed T\n", (2, 5)),
     ] {
         let errors = check_all(source).unwrap_err();

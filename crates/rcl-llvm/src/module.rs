@@ -518,9 +518,50 @@ impl<'a> Gen<'a> {
     /// Emit children first so each distinct type gets a single address.
     /// The spelling shown in help does not participate in binding.
     fn type_ref(&mut self, ty: &Type) -> Result<Word, Error> {
-        if let Some(name) = self.types.get(ty) {
-            return Ok(Word::Ptr(name.clone()));
+        let plan = self.plan;
+        let mut pending = vec![(ty, false)];
+        let mut visiting = BTreeSet::new();
+        while let Some((current, ready)) = pending.pop() {
+            if self.types.contains_key(current) {
+                continue;
+            }
+            if ready {
+                visiting.remove(current);
+                self.emit_type(current)?;
+                continue;
+            }
+            if !visiting.insert(current) {
+                return Err(Error(format!("cyclic parameter type {current}")));
+            }
+            pending.push((current, true));
+            match current {
+                Type::List(inner) | Type::Map(inner) | Type::Nullable(inner) => {
+                    pending.push((inner, false));
+                }
+                Type::Record(name) => {
+                    let record = plan
+                        .record(name)
+                        .ok_or_else(|| Error(format!("unknown record {name}")))?;
+                    pending.extend(record.fields.iter().rev().map(|field| (&field.ty, false)));
+                }
+                _ => {}
+            }
         }
+        self.emitted_type(ty)
+    }
+
+    fn emitted_type(&self, ty: &Type) -> Result<Word, Error> {
+        self.types
+            .get(ty)
+            .cloned()
+            .map(Word::Ptr)
+            .ok_or_else(|| Error(format!("no type descriptor for {ty}")))
+    }
+
+    fn emit_type(&mut self, ty: &Type) -> Result<(), Error> {
+        let name = format!("type.{}", self.types.len());
+        let mut record = Word::Null;
+        let mut members = Word::Null;
         let (kind, inner) = match ty {
             Type::String => ("string", Word::Null),
             Type::Bytes => ("bytes", Word::Null),
@@ -528,13 +569,27 @@ impl<'a> Gen<'a> {
             Type::Bool => ("bool", Word::Null),
             Type::Duration => ("duration", Word::Null),
             Type::Null => return Err(Error("null cannot be a declared type".into())),
-            Type::List(item) => ("list", self.type_ref(item)?),
-            Type::Map(value) => ("map", self.type_ref(value)?),
-            Type::Nullable(ty) => ("nullable", self.type_ref(ty)?),
-            Type::Record(name) => {
-                return Err(Error(format!(
-                    "cannot bind a parameter of record type {name}"
-                )));
+            Type::List(item) => ("list", self.emitted_type(item)?),
+            Type::Map(value) => ("map", self.emitted_type(value)?),
+            Type::Nullable(ty) => ("nullable", self.emitted_type(ty)?),
+            Type::Record(id) => {
+                let declared = self
+                    .plan
+                    .record(id)
+                    .ok_or_else(|| Error(format!("unknown record {id}")))?;
+                self.record_layout(declared, &name)?;
+                record = Word::Ptr(format!("record.{name}"));
+                let mut rows = Vec::with_capacity(declared.fields.len());
+                for field in &declared.fields {
+                    rows.push(vec![
+                        ("ty", self.emitted_type(&field.ty)?),
+                        ("optional", Word::Int(field.optional.into())),
+                    ]);
+                }
+                members = self
+                    .array(&format!("members.{name}"), "rcl_member", &rows)?
+                    .0;
+                ("record", Word::Null)
             }
         };
         let code = self
@@ -548,17 +603,16 @@ impl<'a> Gen<'a> {
             &[
                 ("kind", Word::Int(*code)),
                 ("inner", inner),
-                ("record", Word::Null),
-                ("members", Word::Null),
+                ("record", record),
+                ("members", members),
             ],
         )?;
-        let name = format!("type.{}", self.types.len());
         let _ = writeln!(
             self.tables,
             "@{name} = private unnamed_addr constant {layout} {value}"
         );
-        self.types.insert(ty.clone(), name.clone());
-        Ok(Word::Ptr(name))
+        self.types.insert(ty.clone(), name);
+        Ok(())
     }
 
     /// The row of a parameter.

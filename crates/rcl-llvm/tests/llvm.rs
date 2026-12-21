@@ -733,6 +733,35 @@ fn fallback_checks_one_input_and_branches_before_conversion() {
 }
 
 #[test]
+fn record_declarations_emit_one_layout_per_parameter_type() {
+    let source = "type T:\n    key: int\n    extra?: string?\n\nparam a: T\nparam b: map[list[T]]\noutput: a.key\n";
+    let p = plan(source);
+    let ir = generate(&p, &pack()).unwrap();
+    assert_eq!(
+        ir.lines()
+            .filter(|l| l.starts_with("@record.type."))
+            .count(),
+        1
+    );
+    assert_eq!(
+        ir.lines()
+            .filter(|l| l.starts_with("@members.type."))
+            .count(),
+        1
+    );
+    assemble(&llvm_as(), "record-type", &ir).expect("record parameter");
+    let mut invalid = p;
+    invalid
+        .types
+        .iter_mut()
+        .find(|r| r.name == "T")
+        .unwrap()
+        .fields[1]
+        .ty = rcl_plan::Type::Record("T".into());
+    assert!(generate(&invalid, &pack()).is_err());
+}
+
+#[test]
 fn a_presence_test_evaluates_its_operand_once() {
     let source = "param title: string? = null\nparam m: map[int]\noutput: [m[\"k\"] has value, args.title is present]\n";
     let ir = generate(&plan(source), &pack()).unwrap();

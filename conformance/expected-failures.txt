@@ -7,8 +7,6 @@ check/accepted.yaml	empty list with an expected type
 check/accepted.yaml	integer literals become floats
 check/accepted.yaml	navigation in any
 check/accepted.yaml	optional output field
-check/accepted.yaml	output that can be missing
-check/accepted.yaml	present and not null
 check/errors.yaml	a block in the place of a list
 check/errors.yaml	a block list in the place of a string
 check/errors.yaml	a branch of a conditional is no literal
@@ -74,9 +72,7 @@ check/errors.yaml	constant argument below the minimum
 check/errors.yaml	constant argument that is no version
 check/errors.yaml	constant pattern that is not valid
 check/errors.yaml	convert from a list to a string
-check/errors.yaml	cycle of record types
 check/errors.yaml	embed of a map
-check/errors.yaml	embedded field collides
 check/errors.yaml	embedded parameters with an optional field
 check/errors.yaml	emptyMap without a type
 check/errors.yaml	equality of a value that can be missing
@@ -89,7 +85,6 @@ check/errors.yaml	forward only a field that the target does not have
 check/errors.yaml	inferred type breaks the constraint
 check/errors.yaml	int and float operands
 check/errors.yaml	is missing does not narrow if it is true
-check/errors.yaml	is null does not make present
 check/errors.yaml	list in brackets that does not fit the value before "in"
 check/errors.yaml	match over a float
 check/errors.yaml	match over a value that can be null
@@ -112,10 +107,8 @@ check/errors.yaml	or does not narrow the result
 check/errors.yaml	or narrows its right side if the left is false
 check/errors.yaml	order of null
 check/errors.yaml	order of truth values
-check/errors.yaml	output that can be missing, unhandled
 check/errors.yaml	params as a whole in a default
 check/errors.yaml	possibly missing value for a function argument with a default
-check/errors.yaml	record type that contains itself
 check/errors.yaml	required field not given
 check/errors.yaml	required field not given, no type name
 check/errors.yaml	result without an operation
@@ -125,11 +118,7 @@ check/errors.yaml	too many arguments
 check/errors.yaml	two errors in one call
 check/errors.yaml	two iteration variables with one name
 check/errors.yaml	type before presence
-check/errors.yaml	type parameter twice
-check/errors.yaml	type parameter with a built-in name
-check/errors.yaml	type parameter with the name of a generated type
 check/errors.yaml	type test that cannot be true
-check/errors.yaml	type with a built-in name
 check/errors.yaml	unknown and missing field at one position
 check/errors.yaml	unknown argument name
 check/errors.yaml	unknown field in a construction

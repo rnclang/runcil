@@ -22,6 +22,7 @@ mod flow;
 mod invoke;
 mod order;
 mod project;
+mod record;
 mod resource;
 mod template;
 
@@ -137,6 +138,8 @@ struct Checker<'a> {
     /// error in its declaration.
     var_types: Vec<Option<Type>>,
     records: BTreeMap<String, RecordType>,
+    /// From a type name in this file to its identity in the shared plan.
+    record_names: HashMap<String, String>,
     names: HashMap<String, Decl>,
     /// The parameters in the order of their declarations.
     params: Vec<VarId>,
@@ -169,6 +172,7 @@ impl<'a> Checker<'a> {
             vars: Vec::new(),
             var_types: Vec::new(),
             records: BTreeMap::new(),
+            record_names: HashMap::new(),
             names: HashMap::new(),
             params: Vec::new(),
             defaults: Vec::new(),
@@ -365,6 +369,18 @@ impl<'a> Checker<'a> {
 
     /// Resolve a source type and report the first excess type argument at its source.
     fn type_name(&mut self, id: &ast::TypeRef) -> Option<Type> {
+        if !matches!(
+            id.name.as_str(),
+            "string" | "bytes" | "int" | "bool" | "duration" | "list" | "map"
+        ) && !self.record_names.contains_key(&id.name)
+        {
+            self.error(
+                Code::UnknownType,
+                id.name_span,
+                format!("no type has the name {}", id.name),
+            );
+            return None;
+        }
         let expected = usize::from(matches!(id.name.as_str(), "list" | "map"));
         if let Some(arg) = id.args.get(expected) {
             self.error(
@@ -396,14 +412,7 @@ impl<'a> Checker<'a> {
                     Type::map(element)
                 }
             }
-            name => {
-                self.error(
-                    Code::UnknownType,
-                    id.name_span,
-                    format!("no type has the name {name}"),
-                );
-                return None;
-            }
+            name => Type::Record(self.record_names.get(name)?.clone()),
         };
         Some(if id.nullable { Type::nullable(ty) } else { ty })
     }

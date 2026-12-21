@@ -1222,6 +1222,12 @@ impl Checker<'_> {
     /// The variable of a predeclared record, `args` or `params`, and the
     /// name of its record type.
     fn record_var(&mut self, name: &str) -> (String, u32) {
+        // The value names args and params do not reserve lowercase type names.
+        let layout = match name {
+            "args" if self.record_names.contains_key(name) => "Args",
+            "params" if self.record_names.contains_key(name) => "Params",
+            _ => name,
+        };
         let fields = self
             .params
             .iter()
@@ -1233,9 +1239,9 @@ impl Checker<'_> {
             })
             .collect();
         self.records.insert(
-            name.to_owned(),
+            layout.to_owned(),
             rcl_plan::RecordType {
-                name: name.to_owned(),
+                name: layout.to_owned(),
                 fields,
             },
         );
@@ -1251,14 +1257,14 @@ impl Checker<'_> {
             } else {
                 VarKind::Params
             };
-            self.new_var(name, kind, Some(Type::Record(name.to_owned())), at)
+            self.new_var(name, kind, Some(Type::Record(layout.to_owned())), at)
         });
         if name == "args" {
             self.args_var = Some(id);
         } else {
             self.params_var = Some(id);
         }
-        (name.to_owned(), id)
+        (layout.to_owned(), id)
     }
 
     /// `base.name`.

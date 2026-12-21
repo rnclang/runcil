@@ -852,6 +852,61 @@ capture rows-with-args "$runcil" run rows-with-args.rcl
 test "$(cat rows-with-args.status)" = 0
 test "$(cat rows-with-args.out)" = '{"rows":"web\ndb\n","absent":true}'
 
+# Bind concrete record parameters in field order and diagnose invalid nested inputs.
+cat >record.rcl <<'EOF'
+type Service:
+    name: string
+    embed Address
+    region?: string?
+    replicas: list[Address]
+
+type Address:
+    host: string
+    port: int
+
+param server: Service
+
+output:
+    service: server
+    first: server.replicas[0].host
+    supplied: server.region is present
+    region: trim(server.region) if server.region has value else "-"
+EOF
+printf '%s\n' '{"server":{"port":443,"host":"main","name":"api","replicas":[{"port":8443,"host":"replica"}]}}' >record-absent.json
+printf '%s\n' '{"server":{"name":"api","host":"main","port":443,"replicas":[{"host":"replica","port":8443}],"region":null}}' >record-null.json
+printf '%s\n' '{"server":{"name":"api","host":"main","port":443,"region":"  cz ","replicas":[{"host":"replica","port":8443}]}}' >record-given.json
+printf '%s\n' '{"server":{"name":"api","host":"main","replicas":[]}}' >record-missing.json
+printf '%s\n' '{"server":{"name":"api","host":"main","port":443,"replicas":[],"zone":"us"}}' >record-extra.json
+printf '%s\n' '{"server":{"name":"api","host":"main","port":443,"replicas":[{"host":"child","port":true}]}}' >record-wrong.json
+offline "$runcil" fmt --check record.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o record record.rcl
+    capture "record-absent-$mode" ./record --args-file record-absent.json
+    test "$(cat "record-absent-$mode.status")" = 0
+    test "$(cat "record-absent-$mode.out")" = '{"service":{"name":"api","host":"main","port":443,"replicas":[{"host":"replica","port":8443}]},"first":"replica","supplied":false,"region":"-"}'
+    capture "record-null-$mode" ./record --args-file record-null.json
+    test "$(cat "record-null-$mode.status")" = 0
+    test "$(cat "record-null-$mode.out")" = '{"service":{"name":"api","host":"main","port":443,"region":null,"replicas":[{"host":"replica","port":8443}]},"first":"replica","supplied":true,"region":"-"}'
+    capture "record-given-$mode" ./record --args-file record-given.json
+    test "$(cat "record-given-$mode.status")" = 0
+    test "$(cat "record-given-$mode.out")" = '{"service":{"name":"api","host":"main","port":443,"region":"  cz ","replicas":[{"host":"replica","port":8443}]},"first":"replica","supplied":true,"region":"cz"}'
+    capture "record-missing-$mode" ./record --args-file record-missing.json
+    test "$(cat "record-missing-$mode.status")" = 2
+    test ! -s "record-missing-$mode.out"
+    grep -F 'RCL6103 /server/port:' "record-missing-$mode.err" >/dev/null
+    capture "record-extra-$mode" ./record --args-file record-extra.json
+    test "$(cat "record-extra-$mode.status")" = 2
+    test ! -s "record-extra-$mode.out"
+    grep -F 'RCL6103 /server/zone:' "record-extra-$mode.err" >/dev/null
+    capture "record-wrong-$mode" ./record --args-file record-wrong.json
+    test "$(cat "record-wrong-$mode.status")" = 2
+    test ! -s "record-wrong-$mode.out"
+    grep -F 'RCL6103 /server/replicas/0/port:' "record-wrong-$mode.err" >/dev/null
+done
+for result in absent null given missing extra wrong; do
+    compare "record-$result-merged" "record-$result-objects"
+done
+
 # Test keys independently of their values. An index error belongs to the bracket.
 cat >access.rcl <<'EOF'
 param index: int
