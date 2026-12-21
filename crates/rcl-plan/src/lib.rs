@@ -180,6 +180,8 @@ pub enum VarKind {
     Value,
     /// An index, key, or element bound for one iteration of `collect`.
     Collect,
+    /// An index, key, or element of a repeated operation.
+    Each,
     /// The result of an operation, with the name after `as`. Its value is
     /// published after the operation, also when it was skipped.
     Result,
@@ -336,11 +338,24 @@ pub struct Entry {
     pub value: Expr,
 }
 
+/// A collection evaluated once, with bindings local to one iteration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Each {
+    /// A list or map in the enclosing scope.
+    pub source: Expr,
+    /// An optional list index or map key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<VarId>,
+    /// The element of the list or value of the map.
+    pub element: VarId,
+}
+
 /// An invocation of an operation.
 ///
-/// Its expressions are evaluated in the order of the fields: the guard;
-/// if it is true, the description, then the arguments in their order; the
-/// operation runs; after a success, the output.
+/// Evaluate the collection first, if present. For each iteration, evaluate
+/// the guard before the description and arguments. Run the operation and
+/// evaluate the output on success.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Operation {
@@ -350,10 +365,12 @@ pub struct Operation {
     pub contract: String,
     /// The first word of the head.
     pub at: Pos,
-    /// The record type of the result, with the field `output` if the
+    /// The record type of a single result, with the field `output` if the
     /// operation has an output.
     pub result_type: Type,
-    /// The variable after `as`, of the kind [`VarKind::Result`].
+    /// The variable after `as`, of the kind [`VarKind::Result`]. For a
+    /// repeated operation it holds the aggregate with `iterations` and,
+    /// if the step has an output, `items`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<VarId>,
     /// The variable `result` that the output reads, of the kind
@@ -361,6 +378,9 @@ pub struct Operation {
     /// `output`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<VarId>,
+    /// The collection and its bindings for a repeated operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub each: Option<Each>,
     /// The guard, of the type `bool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<Expr>,
@@ -1266,19 +1286,84 @@ impl<'a> Validator<'a> {
                 if let Some(result) = op.result {
                     self.var_of(result, VarKind::ResultBinding)?;
                 }
+                let scope = match &op.each {
+                    Some(each) => {
+                        if let Some(name) = op.name {
+                            self.check_aggregate(op, name)?;
+                        }
+                        self.iteration(&each.source, each.first, each.element, VarKind::Each, &[])?
+                    }
+                    None => Vec::new(),
+                };
                 for expr in [&op.guard, &op.description, &op.output]
                     .into_iter()
                     .flatten()
                 {
-                    self.expr(expr)?;
+                    self.expr_in(expr, &scope)?;
                 }
                 for arg in &op.args {
                     self.pos(&arg.at)?;
-                    self.expr(&arg.value)?;
+                    self.expr_in(&arg.value, &scope)?;
                 }
             }
         }
         Ok(())
+    }
+
+    fn check_aggregate(&self, op: &Operation, name: VarId) -> Result<(), Error> {
+        let Some(record) = self
+            .var(name)?
+            .ty
+            .record()
+            .and_then(|n| self.records.get(n))
+        else {
+            fail!("{} has no aggregate result", op.at);
+        };
+        let field = |name| record.fields.iter().find(|f| f.name == name);
+        let list_of = |name, item: &Type| {
+            field(name)
+                .is_some_and(|f| !f.optional && matches!(&f.ty, Type::List(t) if **t == *item))
+        };
+        if !list_of("iterations", &op.result_type)
+            || field("output").is_some()
+            || match &op.output {
+                Some(out) => !list_of("items", &out.ty),
+                None => field("items").is_some(),
+            }
+        {
+            fail!("{} has inconsistent aggregate result fields", op.at);
+        }
+        Ok(())
+    }
+
+    fn iteration(
+        &self,
+        source: &Expr,
+        first: Option<VarId>,
+        element: VarId,
+        kind: VarKind,
+        scope: &[VarId],
+    ) -> Result<Vec<VarId>, Error> {
+        let (first_ty, element_ty) = match &source.ty {
+            Type::List(item) => (Type::Int, &**item),
+            Type::Map(item) => (Type::String, &**item),
+            _ => fail!("{} has a collection of type {}", source.at, source.ty),
+        };
+        self.expr_in(source, scope)?;
+        self.var_of(element, kind)?;
+        if self.var(element)?.ty != *element_ty || scope.contains(&element) {
+            fail!("{} has an invalid element binding", source.at);
+        }
+        let mut child = scope.to_vec();
+        if let Some(first) = first {
+            self.var_of(first, kind)?;
+            if first == element || self.var(first)?.ty != first_ty || scope.contains(&first) {
+                fail!("{} has an invalid index or key binding", source.at);
+            }
+            child.push(first);
+        }
+        child.push(element);
+        Ok(child)
     }
 
     fn expr(&self, expr: &Expr) -> Result<(), Error> {
@@ -1343,8 +1428,8 @@ impl<'a> Validator<'a> {
             ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => Ok(()),
             ExprKind::Var { var } => {
                 let value = self.var(*var)?;
-                if value.kind == VarKind::Collect && !scope.contains(var) {
-                    fail!("{} reads a collect variable outside its scope", expr.at);
+                if matches!(value.kind, VarKind::Collect | VarKind::Each) && !scope.contains(var) {
+                    fail!("{} reads an iteration variable outside its scope", expr.at);
                 }
                 Ok(())
             }
@@ -1585,21 +1670,8 @@ impl<'a> Validator<'a> {
                 key,
                 item,
             } => {
-                let (first_ty, element_ty) = match &source.ty {
-                    Type::List(item) => (Type::Int, &**item),
-                    Type::Map(item) => (Type::String, &**item),
-                    _ => fail!("{} has a collect source of type {}", source.at, source.ty),
-                };
-                self.var_of(*element, VarKind::Collect)?;
-                if self.var(*element)?.ty != *element_ty {
-                    fail!("{} has the wrong collect element type", expr.at);
-                }
-                if let Some(first) = first {
-                    self.var_of(*first, VarKind::Collect)?;
-                    if first == element || self.var(*first)?.ty != first_ty {
-                        fail!("{} has the wrong collect index or key type", expr.at);
-                    }
-                }
+                let child_scope =
+                    self.iteration(source, *first, *element, VarKind::Collect, scope)?;
                 if when.as_ref().is_some_and(|e| e.ty != Type::Bool)
                     || key.as_ref().is_some_and(|e| e.ty != Type::String)
                     || expr.ty
@@ -1611,12 +1683,6 @@ impl<'a> Validator<'a> {
                 {
                     fail!("{} has inconsistent collect types", expr.at);
                 }
-                self.expr_in(source, scope)?;
-                let mut child_scope = scope.to_vec();
-                if let Some(first) = first {
-                    child_scope.push(*first);
-                }
-                child_scope.push(*element);
                 if let Some(when) = when {
                     self.expr_in(when, &child_scope)?;
                 }

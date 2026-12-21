@@ -8,7 +8,7 @@ mod presence;
 mod selection;
 
 use rcl_diag::{Code, Span};
-use rcl_plan::{BinaryOp, Expr, ExprKind, Field, RecordType, Type, VarKind};
+use rcl_plan::{BinaryOp, Each, Expr, ExprKind, Field, RecordType, Type, VarKind};
 use rcl_syntax::ast::{self, BinOp, Piece};
 
 use crate::{Checker, Decl, PREDECLARED, Place};
@@ -1090,36 +1090,40 @@ impl Checker<'_> {
         true
     }
 
-    fn collect(
+    /// Evaluate the source outside the new scope. Both collect and repeated
+    /// operations must restore names and facts even if the body fails.
+    pub(super) fn with_each<T>(
         &mut self,
-        collect: &ast::Collect,
+        each: &ast::Each,
         place: Place,
-        expected: Option<&Type>,
-    ) -> Option<Expr> {
-        let source = self.value(&collect.each.items, place, None)?;
+        kind: VarKind,
+        body: impl FnOnce(&mut Self, Each) -> Option<T>,
+    ) -> Option<T> {
+        let source = self.value(&each.items, place, None)?;
         let (first_ty, element_ty) = match &source.ty {
             Type::List(item) => (Type::Int, (**item).clone()),
             Type::Map(item) => (Type::String, (**item).clone()),
             _ => {
                 self.error(
                     Code::TypeMismatch,
-                    collect.each.items.span(),
-                    format!("collect needs a list or map, not {}", source.ty),
+                    each.items.span(),
+                    format!("each requires a list or map, found {}", source.ty),
                 );
                 return None;
             }
         };
         let mut seen = std::collections::HashSet::new();
         let mut invalid = false;
-        for name in &collect.each.names {
+        for name in &each.names {
             let issue = if !seen.insert(name.name.as_str()) {
-                Some((Code::DuplicateDeclaration, "is declared twice in collect"))
+                Some((Code::DuplicateDeclaration, "is declared twice in each"))
             } else if PREDECLARED.contains(&name.name.as_str())
                 || self
                     .names
                     .get(&name.name)
                     .is_some_and(|decl| match (decl.kind, place) {
-                        (VarKind::Collect | VarKind::Param, _) | (_, Place::End) => true,
+                        (VarKind::Collect | VarKind::Each | VarKind::Param, _)
+                        | (_, Place::End) => true,
                         (_, Place::Default | Place::ArgumentDefault | Place::FieldDefault) => false,
                         (VarKind::Value, Place::Item(i)) => decl.item <= i,
                         (_, Place::Item(i) | Place::Output(i)) => decl.item < i,
@@ -1139,18 +1143,18 @@ impl Checker<'_> {
         }
         let mut ids = Vec::new();
         let mut saved = Vec::new();
-        for (index, name) in collect.each.names.iter().enumerate() {
-            let ty = if index == 0 && collect.each.names.len() == 2 {
+        for (index, name) in each.names.iter().enumerate() {
+            let ty = if index == 0 && each.names.len() == 2 {
                 first_ty.clone()
             } else {
                 element_ty.clone()
             };
-            let var = self.new_var(&name.name, VarKind::Collect, Some(ty), self.pos(name.span));
+            let var = self.new_var(&name.name, kind, Some(ty), self.pos(name.span));
             let previous = self.names.insert(
                 name.name.clone(),
                 Decl {
                     var,
-                    kind: VarKind::Collect,
+                    kind,
                     item: 0,
                     guarded: false,
                 },
@@ -1159,47 +1163,14 @@ impl Checker<'_> {
             ids.push(var);
         }
         let mark = self.facts.len();
-        let checked = (|| {
-            let when = match &collect.when {
-                Some((_, expr)) => Some(Box::new(self.value(expr, place, Some(&Type::Bool))?)),
-                None => None,
-            };
-            if let Some(test) = &when {
-                self.assume(test, true);
-            }
-            let key = match &collect.key {
-                Some((_, expr)) => Some(Box::new(self.value(expr, place, Some(&Type::String))?)),
-                None => None,
-            };
-            let expected_item = match (expected, key.is_some()) {
-                (Some(Type::List(item)), false) | (Some(Type::Map(item)), true) => Some(&**item),
-                _ => None,
-            };
-            let item = Box::new(match &*collect.item {
-                ast::ArgValue::Expr(expr) => self.value(expr, place, expected_item)?,
-                ast::ArgValue::Fields(fields) => {
-                    let item = self.fields(fields, place, expected_item.map(required))?;
-                    self.fits(fields.span, item, expected_item)?
-                }
-            });
-            let ty = if key.is_some() {
-                Type::map(item.ty.clone())
-            } else {
-                Type::list(item.ty.clone())
-            };
-            Some(Expr {
-                ty,
-                at: self.pos(collect.marker),
-                kind: ExprKind::Collect {
-                    source: Box::new(source),
-                    first: (ids.len() == 2).then_some(ids[0]),
-                    element: *ids.last().expect("each has an element"),
-                    when,
-                    key,
-                    item,
-                },
-            })
-        })();
+        let checked = body(
+            self,
+            Each {
+                source,
+                first: (ids.len() == 2).then_some(ids[0]),
+                element: *ids.last().expect("each has an element"),
+            },
+        );
         self.facts.truncate(mark);
         for (name, previous) in saved {
             if let Some(previous) = previous {
@@ -1209,6 +1180,57 @@ impl Checker<'_> {
             }
         }
         checked
+    }
+
+    fn collect(
+        &mut self,
+        collect: &ast::Collect,
+        place: Place,
+        expected: Option<&Type>,
+    ) -> Option<Expr> {
+        self.with_each(&collect.each, place, VarKind::Collect, |checker, each| {
+            let when = match &collect.when {
+                Some((_, expr)) => Some(Box::new(checker.value(expr, place, Some(&Type::Bool))?)),
+                None => None,
+            };
+            if let Some(test) = &when {
+                checker.assume(test, true);
+            }
+            let key = match &collect.key {
+                Some((_, expr)) => {
+                    Some(Box::new(checker.value(expr, place, Some(&Type::String))?))
+                }
+                None => None,
+            };
+            let expected_item = match (expected, key.is_some()) {
+                (Some(Type::List(item)), false) | (Some(Type::Map(item)), true) => Some(&**item),
+                _ => None,
+            };
+            let item = Box::new(match &*collect.item {
+                ast::ArgValue::Expr(expr) => checker.value(expr, place, expected_item)?,
+                ast::ArgValue::Fields(fields) => {
+                    let item = checker.fields(fields, place, expected_item.map(required))?;
+                    checker.fits(fields.span, item, expected_item)?
+                }
+            });
+            let ty = if key.is_some() {
+                Type::map(item.ty.clone())
+            } else {
+                Type::list(item.ty.clone())
+            };
+            Some(Expr {
+                ty,
+                at: checker.pos(collect.marker),
+                kind: ExprKind::Collect {
+                    source: Box::new(each.source),
+                    first: each.first,
+                    element: each.element,
+                    when,
+                    key,
+                    item,
+                },
+            })
+        })
     }
 
     /// With no expected type a block of fields builds an anonymous record
@@ -1489,7 +1511,7 @@ impl Checker<'_> {
                     return None;
                 };
                 let visible = match (decl.kind, place) {
-                    (VarKind::Collect, _) => true,
+                    (VarKind::Collect | VarKind::Each, _) => true,
                     (VarKind::Param, _) => true,
                     (_, Place::Default | Place::ArgumentDefault | Place::FieldDefault) => false,
                     (_, Place::End) => true,

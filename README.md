@@ -86,6 +86,29 @@ With `--labels region=west --labels zone=north --region zone`, the result
 is `{"literal":"west","computed":"north","dotted":"unknown"}`.
 A missing entry needs a guard or a fallback when a value is required.
 
+## Check a repeated step
+
+`runcil check` accepts one name for the element or two for the index
+and element. For a map the first name holds the key. A guard can use
+either name, even when it comes before `each`.
+
+```rcl
+param notes: list[string?]
+
+exec ["echo", note] as batch:
+    when: note has value
+    each: index, note in notes
+    output: "$index: $(result.text)"
+
+output: batch.items
+```
+
+Inside the step, `result` belongs to the current iteration. Outside it,
+`batch.items` holds the successful outputs and `batch.iterations` holds
+all reached results, including skips. Without an output the step has no
+`items` field. Native execution of repeated steps is still in development.
+Use `collect` for a collection built from expressions.
+
 ## Share arguments between steps
 
 Use `defaults for` before the first step to set the same argument for
