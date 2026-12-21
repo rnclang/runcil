@@ -801,6 +801,16 @@ impl<'a> Gen<'a> {
         )
     }
 
+    /// Convert a checked boolean slot to an LLVM branch condition.
+    fn truth(&mut self, body: &mut Body, value: &str) -> Result<String, Error> {
+        let truth = self
+            .call(body, "rcl_v_truth", &[value])?
+            .ok_or_else(|| self.unknown("rcl_v_truth with a result"))?;
+        let is_true = body.name("c");
+        body.line(&format!("{is_true} = icmp ne i32 {truth}, 0"));
+        Ok(is_true)
+    }
+
     /// Writes the code that evaluates `expr` into the value at `dest`.
     fn eval(&mut self, body: &mut Body, expr: &Expr, dest: &str) -> Result<(), Error> {
         match &expr.kind {
@@ -897,16 +907,31 @@ impl<'a> Gen<'a> {
                     &["%ctx", &pos, &ty, &args, &count, dest],
                 )?;
             }
+            ExprKind::Conditional {
+                condition,
+                value,
+                fallback,
+            } => {
+                let slot = self.temp(body);
+                self.eval(body, condition, &slot)?;
+                let is_true = self.truth(body, &slot)?;
+                let yes = body.name("then");
+                let no = body.name("else");
+                let done = body.name("done");
+                body.line(&format!("br i1 {is_true}, label {yes}, label {no}"));
+                for (label, branch) in [(&yes, value), (&no, fallback)] {
+                    body.block(label);
+                    self.eval(body, branch, dest)?;
+                    body.line(&format!("br label {done}"));
+                }
+                body.block(&done);
+            }
             ExprKind::Binary { op, left, right } => match op {
                 BinaryOp::And | BinaryOp::Or => {
                     self.eval(body, left, dest)?;
-                    let truth = self
-                        .call(body, "rcl_v_truth", &[dest])?
-                        .ok_or_else(|| self.unknown("rcl_v_truth with a result"))?;
-                    let is_true = body.name("c");
+                    let is_true = self.truth(body, dest)?;
                     let right_block = body.name("right");
                     let done = body.name("done");
-                    body.line(&format!("{is_true} = icmp ne i32 {truth}, 0"));
                     let (then, other) = if *op == BinaryOp::And {
                         (&right_block, &done)
                     } else {

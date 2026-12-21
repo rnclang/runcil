@@ -308,7 +308,30 @@ impl Checker<'_> {
                     },
                 )
             }
-            ast::Expr::Test { op, .. } | ast::Expr::Conditional { keyword: op, .. } => {
+            ast::Expr::Conditional {
+                value,
+                condition,
+                fallback,
+                keyword,
+                ..
+            } => {
+                let condition = self.value(condition, place, Some(&Type::Bool));
+                let branches = [value.as_ref(), fallback.as_ref()];
+                let [value, fallback]: [Expr; 2] = self
+                    .common_values(branches.into_iter(), place, expected)?
+                    .try_into()
+                    .ok()?;
+                Some(Expr {
+                    at: self.pos(*keyword),
+                    ty: value.ty.clone(),
+                    kind: ExprKind::Conditional {
+                        condition: Box::new(condition?),
+                        value: Box::new(value),
+                        fallback: Box::new(fallback),
+                    },
+                })
+            }
+            ast::Expr::Test { op, .. } => {
                 self.error(
                     Code::NotSupported,
                     *op,
@@ -604,7 +627,7 @@ impl Checker<'_> {
         })
     }
 
-    /// List elements and match arms follow the same rules for a common type.
+    /// Lists, match arms and conditional branches share the common type rules.
     fn common_values<'a>(
         &mut self,
         items: impl ExactSizeIterator<Item = &'a ast::Expr>,
@@ -732,6 +755,16 @@ impl Checker<'_> {
                     indices.clear();
                 }
                 *field_indices = indices;
+            }
+            (
+                ExprKind::Conditional {
+                    value, fallback, ..
+                },
+                _,
+            ) => {
+                if !self.align_element(value, common) || !self.align_element(fallback, common) {
+                    return false;
+                }
             }
             (ExprKind::Match { arms, .. }, _) => {
                 if !arms

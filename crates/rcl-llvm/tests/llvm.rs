@@ -530,6 +530,18 @@ fn a_tool_that_fails_gives_its_message() {
 }
 
 #[test]
+fn a_conditional_emits_separate_paths_for_the_two_calls() {
+    let source = "param a: int\nparam b: int\noutput: 1 / b if a > 0 else b - a\n";
+    let ir = generate(&plan(source), &pack()).unwrap();
+    let guard = ir.find("call void @rcl_gt(").unwrap();
+    let left = ir.find("call i32 @rcl_int_div(").unwrap();
+    let right = ir.find("call i32 @rcl_int_sub(").unwrap();
+    assert!(ir[guard..left].contains("br i1 "));
+    assert!(ir[left..right].contains("br label "));
+    assemble(&llvm_as(), "conditional", &ir).expect("conditional module");
+}
+
+#[test]
 fn parse_and_multiply_use_the_packs_fallible_operations() {
     let p = plan("param raw: string\noutput: parse[int](text: raw) * 2\n");
     let ir = generate(&p, &pack()).unwrap();

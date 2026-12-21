@@ -21,6 +21,11 @@ pub fn is_constant(expr: &Expr) -> bool {
         | ExprKind::Render { .. }
         | ExprKind::Collect { .. }
         | ExprKind::Block { .. } => false,
+        ExprKind::Conditional {
+            condition,
+            value,
+            fallback,
+        } => is_constant(condition) && is_constant(value) && is_constant(fallback),
         ExprKind::Match { subject, arms, .. } => {
             is_constant(subject) && arms.iter().all(|a| is_constant(&a.value))
         }
@@ -81,6 +86,14 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         | ExprKind::Collect { .. }
         | ExprKind::Block { .. } => {
             unreachable!("a name or render is not constant")
+        }
+        ExprKind::Conditional {
+            condition,
+            value,
+            fallback,
+        } => {
+            let yes = evaluate(condition)?.as_bool().expect("a checked condition");
+            evaluate(if yes { value } else { fallback })?
         }
         ExprKind::Match {
             subject,
