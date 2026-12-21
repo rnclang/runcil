@@ -3609,6 +3609,10 @@ fn document_decoders_fold_typed_selections_and_keep_the_parameter_order() {
         "output: ('[2,3]' |> json.decode[list[int]]) == [2,3]",
         "output: (yaml.decode[map[int]](\"n: 2\")[\"n\"] ?? 0) == 2",
         "output: json.decode[int?](\"null\") is null",
+        "output: json.decode('1') is int",
+        "output: json.decode[any]('1') is int",
+        "output: yaml.decode(\"1.20\") is float",
+        "output: yaml.decode[any](\"1.20\") is float",
         "output: true or json.decode[bool](\"invalid\")",
     ] {
         let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
@@ -3621,9 +3625,55 @@ fn document_decoders_fold_typed_selections_and_keep_the_parameter_order() {
 }
 
 #[test]
+fn document_decoders_supply_any_before_inference_and_preserve_the_call() {
+    for call in [
+        "json.decode(raw)",
+        "json.decode(text: raw)",
+        "yaml.decode(at: \"/key\", text: raw)",
+        "raw |> json.decode",
+        "raw |> yaml.decode()",
+        "raw |> yaml.decode(at: \"/key\")",
+    ] {
+        for expr in [call.to_string(), call.replace(".decode", ".decode[any]")] {
+            let source = format!("param raw: string\noutput: {expr}\n");
+            let plan = check_all(&source).unwrap_or_else(|e| panic!("{expr} {e:?}"));
+            round_trip(&source, &plan);
+            let output = plan.scenario.output.as_ref().unwrap();
+            assert_eq!(output.ty, Type::Any, "{source}");
+            let ExprKind::Call {
+                args,
+                argument_indices,
+                ..
+            } = &output.kind
+            else {
+                panic!("expected a decode call for {expr}")
+            };
+            assert_eq!(args.len(), 2);
+            if expr.contains("(at:") && expr.contains("text:") {
+                assert_eq!(argument_indices, &[1, 0]);
+            } else {
+                assert!(argument_indices.is_empty(), "{expr}");
+            }
+            if !expr.contains("at:") {
+                assert!(matches!(&args[1].kind, ExprKind::String { value } if value.is_empty()));
+            }
+        }
+    }
+}
+
+#[test]
 fn document_decoders_validate_type_arguments_binding_format_and_document_errors() {
     for (expr, code, word) in [
-        ("json.decode('1')", "RCL2305", "json"),
+        ("json.decode()", "RCL2203", "json"),
+        ("json.decode(1)", "RCL2301", "1"),
+        ("json.decode('1', text: '1')", "RCL2204", "text"),
+        ("json.decode('1', at: '/~2')", "RCL4005", "json"),
+        ("1 |> yaml.decode", "RCL2302", "yaml"),
+        ("json.decode('{')", "RCL6101", "json"),
+        (r#"yaml.decode("a: 1\na: 2")"#, "RCL6102", "yaml"),
+        ("parse('1')", "RCL2305", "parse"),
+        ("bind('1')", "RCL2305", "bind"),
+        ("convert('1')", "RCL2305", "convert"),
         ("yaml.decode[int, bool]('1')", "RCL2305", "bool"),
         ("json.decode[int](\"1\", \"\")", "RCL2201", "\"\""),
         ("yaml.decode[int](at: \"\")", "RCL2203", "yaml"),

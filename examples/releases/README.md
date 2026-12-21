@@ -66,14 +66,16 @@ or JSON null at that path gives `RCL6103`.
 
 ## An optional name
 
-[lookup.rcl](lookup.rcl) accepts any value at the leaf. The fallback
+[lookup.rcl](lookup.rcl) accepts any value at the leaf. The short form
+`json.decode(raw)` means `json.decode[any](raw)`. Both spellings work
+with a pointer and in a pipeline. The fallback
 covers a missing name, an empty list or a null value. Without a fallback,
 this top-level output can be missing and `runcil check` reports `RCL2303`.
 
 ```rcl
 param raw: string = '{"releases":[{"name":"api","port":8080}]}'
 
-output: json.decode[any](raw).releases[0].name ?? null
+output: json.decode(raw).releases[0].name ?? null
 ```
 
 ```sh
@@ -152,14 +154,14 @@ output empty on failure.
 
 ## Keep a YAML version string
 
-[version.rcl](version.rcl) reads `version: 1.20`. Decoding to `any`
+[version.rcl](version.rcl) reads `version: 1.20`. Omitting the type
 gives a number. Ask for `string` to preserve the trailing zero.
 
 ```rcl
 param config: string = "version: 1.20"
 
 output:
-    number: yaml.decode[any](config, at: "/version")
+    number: yaml.decode(config, at: "/version")
     spelling: yaml.decode[string](config, at: "/version")
 ```
 

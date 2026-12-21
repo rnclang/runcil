@@ -1870,6 +1870,72 @@ for result in normal large empty zero negative; do
     compare "collections-$result-merged" "collections-$result-objects"
 done
 
+# Each decoder can fail separately. Check the positions of both spellings.
+cat >abbreviated.rcl <<'EOF'
+param left: string = '{"releases":[{"name":"api","port":8080}]}'
+param right: string = '{"releases":[{"name":"api","port":8080}]}'
+param path: string = ""
+param other: string = ""
+param config: string = "version: 1.20"
+
+output:
+    short: json.decode(left, at: path).releases[0].name ?? null
+    explicit: json.decode[any](right, at: other).releases[0].name ?? null
+    number: config |> yaml.decode(at: "/version")
+    same: yaml.decode[any](text: config, at: "/version")
+    text: yaml.decode[string](config, at: "/version")
+    direct: "true" |> json.decode
+    called: "true" |> json.decode[any]()
+EOF
+offline "$runcil" fmt --check abbreviated.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "abbreviated-$mode" abbreviated.rcl
+    capture "abbreviated-normal-$mode" "./abbreviated-$mode"
+    test "$(cat "abbreviated-normal-$mode.status")" = 0
+    test "$(cat "abbreviated-normal-$mode.out")" = '{"short":"api","explicit":"api","number":1.2,"same":1.2,"text":"1.20","direct":true,"called":true}'
+    capture "abbreviated-empty-$mode" "./abbreviated-$mode" --left '{"releases":[]}' --right '{"releases":[]}'
+    test "$(cat "abbreviated-empty-$mode.status")" = 0
+    test "$(cat "abbreviated-empty-$mode.out")" = '{"short":null,"explicit":null,"number":1.2,"same":1.2,"text":"1.20","direct":true,"called":true}'
+    capture "abbreviated-nested-$mode" "./abbreviated-$mode" --left '{"x":{"releases":[{"name":"web"}]}}' --right '{"x":{"releases":[{"name":"web"}]}}' --path /x --other /x
+    test "$(cat "abbreviated-nested-$mode.status")" = 0
+    test "$(cat "abbreviated-nested-$mode.out")" = '{"short":"web","explicit":"web","number":1.2,"same":1.2,"text":"1.20","direct":true,"called":true}'
+    capture "abbreviated-left-invalid-$mode" "./abbreviated-$mode" --left '{'
+    test "$(cat "abbreviated-left-invalid-$mode.status")" = 1
+    test ! -s "abbreviated-left-invalid-$mode.out"
+    grep -F 'RCL6101 MalformedDocument at abbreviated.rcl:8:12' "abbreviated-left-invalid-$mode.err" >/dev/null
+    capture "abbreviated-left-missing-$mode" "./abbreviated-$mode" --path /missing
+    test "$(cat "abbreviated-left-missing-$mode.status")" = 1
+    test ! -s "abbreviated-left-missing-$mode.out"
+    grep -F 'RCL6104 PathNotFound at abbreviated.rcl:8:12' "abbreviated-left-missing-$mode.err" >/dev/null
+    capture "abbreviated-left-wrong-$mode" "./abbreviated-$mode" --left '{"releases":1}'
+    test "$(cat "abbreviated-left-wrong-$mode.status")" = 1
+    test ! -s "abbreviated-left-wrong-$mode.out"
+    grep -F 'RCL4009 DynamicTypeMismatch at abbreviated.rcl:8:48' "abbreviated-left-wrong-$mode.err" >/dev/null
+    capture "abbreviated-left-duplicate-$mode" "./abbreviated-$mode" --left '{"a":1,"a":2}'
+    test "$(cat "abbreviated-left-duplicate-$mode.status")" = 1
+    test ! -s "abbreviated-left-duplicate-$mode.out"
+    grep -F 'RCL6102 DuplicateDocumentKey at abbreviated.rcl:8:12' "abbreviated-left-duplicate-$mode.err" >/dev/null
+    capture "abbreviated-right-invalid-$mode" "./abbreviated-$mode" --right '{'
+    test "$(cat "abbreviated-right-invalid-$mode.status")" = 1
+    test ! -s "abbreviated-right-invalid-$mode.out"
+    grep -F 'RCL6101 MalformedDocument at abbreviated.rcl:9:15' "abbreviated-right-invalid-$mode.err" >/dev/null
+    capture "abbreviated-right-missing-$mode" "./abbreviated-$mode" --other /missing
+    test "$(cat "abbreviated-right-missing-$mode.status")" = 1
+    test ! -s "abbreviated-right-missing-$mode.out"
+    grep -F 'RCL6104 PathNotFound at abbreviated.rcl:9:15' "abbreviated-right-missing-$mode.err" >/dev/null
+    capture "abbreviated-right-wrong-$mode" "./abbreviated-$mode" --right '{"releases":1}'
+    test "$(cat "abbreviated-right-wrong-$mode.status")" = 1
+    test ! -s "abbreviated-right-wrong-$mode.out"
+    grep -F 'RCL4009 DynamicTypeMismatch at abbreviated.rcl:9:58' "abbreviated-right-wrong-$mode.err" >/dev/null
+    capture "abbreviated-right-duplicate-$mode" "./abbreviated-$mode" --right '{"a":1,"a":2}'
+    test "$(cat "abbreviated-right-duplicate-$mode.status")" = 1
+    test ! -s "abbreviated-right-duplicate-$mode.out"
+    grep -F 'RCL6102 DuplicateDocumentKey at abbreviated.rcl:9:15' "abbreviated-right-duplicate-$mode.err" >/dev/null
+done
+for result in normal empty nested left-invalid left-missing left-wrong left-duplicate right-invalid right-missing right-wrong right-duplicate; do
+    compare "abbreviated-$result-merged" "abbreviated-$result-objects"
+done
+
 # Exercise the release examples directly. A file can fail at argument
 # binding (2). The same text from a command fails during execution (1).
 offline "$runcil" fmt --check releases
@@ -1927,7 +1993,7 @@ release_example validated malformed 2 RCL6101 --args-file release-input.json
 release_example command malformed 1 RCL6101 --raw '{'
 release_example lookup malformed 1 'RCL6101 MalformedDocument at lookup.rcl:3:9' --raw '{'
 release_example lookup empty 0 null --raw '{"releases":[]}'
-release_example lookup wrong 1 'RCL4009 DynamicTypeMismatch at lookup.rcl:3:39' --raw '{"releases":1}'
+release_example lookup wrong 1 'RCL4009 DynamicTypeMismatch at lookup.rcl:3:34' --raw '{"releases":1}'
 release_example release default 0 '{"name":"api","port":8080}' --raw '{"releases":[{"name":"api"}]}'
 release_example release extra 1 RCL6103 --raw '{"releases":[{"name":"api","tag":"x"}]}'
 release_example release null 1 RCL6103 --raw '{"releases":[{"name":"api","port":null}]}'

@@ -339,6 +339,12 @@ the same rules to each element or value.
 argument file or a command. The examples show how to require a string,
 keep a missing key out of a report or return JSON null for an empty list.
 
+Use `json.decode(raw)` or `yaml.decode(raw)` for a value of type `any`.
+For example, `output: json.decode(raw).releases[0].name ?? null` returns
+the first name if available. The explicit form `json.decode[any](raw)`
+means the same thing. Assigning the result to a typed output never
+changes how the decoder reads the document.
+
 Use `json.decode[T]` or `yaml.decode[T]` to read a document as a specific
 type. Save this example as `release.rcl` and run `runcil run release.rcl`.
 It prints `{"name":"web","port":8080}`.
