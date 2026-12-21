@@ -15,6 +15,31 @@ use rcl_fold::{self as consts, Value};
 /// Checked at declaration time, copied after an invocation's own arguments.
 pub(super) type ArgumentDefaults = BTreeMap<String, Vec<Arg>>;
 
+const EXEC_READ: &str = "exec.read";
+
+/// S12 needs the built-in contract. An exact operation name takes precedence.
+fn read_only_exec(contracts: &[Contract]) -> Option<&Contracted> {
+    let exec = contracts.iter().find_map(|c| c.operation("exec"))?;
+    (exec.contract == "core" && exec.arg("readOnly")?.ty == "bool").then_some(exec)
+}
+
+/// Complete an invocation head from the supplied contracts and the short
+/// forms they support. The caller handles any explicit target prefix.
+pub fn complete_operation<'a>(contracts: &'a [Contract], prefix: &str) -> Vec<&'a str> {
+    let mut names: Vec<_> = contracts
+        .iter()
+        .flat_map(|c| &c.operations)
+        .map(|op| op.name.as_str())
+        .filter(|name| name.starts_with(prefix))
+        .collect();
+    if EXEC_READ.starts_with(prefix) && read_only_exec(contracts).is_some() {
+        names.push(EXEC_READ);
+    }
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 impl<'a> Checker<'a> {
     /// Check every named contract, even if this file has no invocations.
     pub(super) fn argument_defaults(&mut self, declarations: &[ast::Decl]) -> ArgumentDefaults {
@@ -27,7 +52,7 @@ impl<'a> Checker<'a> {
             let operations: Vec<_> = block
                 .operations
                 .iter()
-                .filter_map(|head| self.resolve(head))
+                .filter_map(|head| self.resolve(head, false).map(|(op, _)| op))
                 .collect();
             for entry in &block.entries {
                 let Property::Arg { name, value } = entry else {
@@ -76,7 +101,11 @@ impl<'a> Checker<'a> {
     }
 
     /// The operation that the head of an invocation names, or `RCL2004`.
-    fn resolve(&mut self, head: &[ast::Ident]) -> Option<&'a Contracted> {
+    fn resolve(
+        &mut self,
+        head: &[ast::Ident],
+        invocation: bool,
+    ) -> Option<(&'a Contracted, Option<Span>)> {
         let contracts: &'a [Contract] = self.contracts;
         let name = head
             .iter()
@@ -84,14 +113,25 @@ impl<'a> Checker<'a> {
             .collect::<Vec<_>>()
             .join(".");
         if let Some(op) = contracts.iter().find_map(|c| c.operation(&name)) {
-            return Some(op);
+            return Some((op, None));
+        }
+        if invocation
+            && name == EXEC_READ
+            && let [_, suffix] = head
+            && let Some(exec) = read_only_exec(contracts)
+        {
+            return Some((exec, Some(suffix.span)));
         }
         // The first part with which the head is no longer the beginning of
         // the name of an operation.
-        let names: Vec<&str> = contracts
-            .iter()
-            .flat_map(|c| c.operations.iter().map(|o| o.name.as_str()))
-            .collect();
+        let names = if invocation {
+            complete_operation(contracts, "")
+        } else {
+            contracts
+                .iter()
+                .flat_map(|c| c.operations.iter().map(|o| o.name.as_str()))
+                .collect()
+        };
         let mut at = head[0].span;
         let mut prefix = String::new();
         for part in head {
@@ -137,7 +177,7 @@ impl<'a> Checker<'a> {
         defaults: &ArgumentDefaults,
     ) -> Option<Operation> {
         let operation = inv.operation_head();
-        let op = self.resolve(operation)?;
+        let (op, read) = self.resolve(operation, true)?;
         // Iteration introduces names used even in the primary argument.
         // Do not diagnose those names outside their future scope.
         if let Some(Property::Each(each)) =
@@ -218,6 +258,12 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+        }
+        if let Some(span) = read {
+            let argument = op.arg("readOnly")?;
+            bound.push(&argument.name);
+            let value = ArgValue::Expr(ast::Expr::Bool(true, span));
+            args.push(self.argument(argument, &value, place)?);
         }
         for prop in &inv.props {
             match prop {

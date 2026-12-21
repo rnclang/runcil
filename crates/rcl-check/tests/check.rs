@@ -2988,6 +2988,90 @@ fn unimplemented_handlers_and_hooks_are_never_skipped() {
 }
 
 #[test]
+fn exec_read_matches_an_explicit_assertion_before_defaults() {
+    for (short, long) in [
+        (
+            "exec.read \"git rev-parse HEAD\" as rev\noutput: rev.text\n",
+            "exec \"git rev-parse HEAD\" as rev: readOnly: true\noutput: rev.text\n",
+        ),
+        (
+            "target.exec.read [\"test\", \"-e\", \"path\"] as f: okCodes: [1], when: true\noutput: f.exitCode ?? 0\n",
+            "exec [\"test\", \"-e\", \"path\"] as f: readOnly: true, okCodes: [1], when: true\noutput: f.exitCode ?? 0\n",
+        ),
+        (
+            "exec.read: cmd: [\"true\"]\n",
+            "exec: readOnly: true, cmd: [\"true\"]\n",
+        ),
+    ] {
+        for defaults in ["", "defaults for exec: readOnly: false, workdir: \"/\"\n"] {
+            let a = check_all(&format!("{defaults}{short}")).unwrap();
+            let b = check_all(&format!("{defaults}{long}")).unwrap();
+            round_trip("exec.read", &a);
+            assert_eq!(without_positions(&a), without_positions(&b));
+        }
+    }
+}
+
+#[test]
+fn exec_read_reports_the_second_binding_and_preserves_exec_fields() {
+    for (source, code, line, col) in [
+        ("exec.read \"pwd\":\n    readOnly: true\n", "RCL2204", 2, 5),
+        ("exec.read \"pwd\": readOnly: false\n", "RCL2204", 1, 18),
+        ("exec.read \"pwd\" as p\noutput: p.ok\n", "RCL2002", 2, 11),
+        ("exec.read\n", "RCL2203", 1, 1),
+        ("message.read \"a\"\n", "RCL2004", 1, 9),
+        ("exec.read.extra \"a\"\n", "RCL2004", 1, 11),
+        ("defaults for exec.read: workdir: \"/\"\n", "RCL2004", 1, 19),
+    ] {
+        let d = &check_all(source).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{source} {d:?}");
+        assert_eq!(
+            (d.position.line, d.position.column),
+            (line, col),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn exec_read_completion_respects_qualified_operations_and_the_contract() {
+    let mut available = contracts();
+    assert_eq!(
+        rcl_check::complete_operation(&available, "exec."),
+        ["exec.read"]
+    );
+    assert_eq!(
+        rcl_check::complete_operation(&available, "exec.r"),
+        ["exec.read"]
+    );
+    let mut other = available
+        .iter()
+        .find_map(|c| c.operation("message"))
+        .unwrap()
+        .clone();
+    other.name = "exec.read".into();
+    available[0].operations.push(other);
+    assert_eq!(
+        rcl_check::complete_operation(&available, "exec."),
+        ["exec.read"]
+    );
+    let parsed = rcl_syntax::parse("main.rcl", b"exec.read \"hello\"\n");
+    let plan = rcl_check::check(&parsed, &available, &Profile::all(&available)).unwrap();
+    let Step::Operation(op) = &plan.scenario.steps[0] else {
+        panic!()
+    };
+    assert_eq!(op.contract, "core/exec.read");
+    assert_eq!(op.args[0].name, "text");
+    assert_eq!(op.args.len(), 1);
+    for contract in &mut available {
+        contract
+            .operations
+            .retain(|op| !op.name.starts_with("exec"));
+    }
+    assert!(rcl_check::complete_operation(&available, "exec").is_empty());
+}
+
+#[test]
 fn an_explicit_current_target_resolves_to_the_same_operation() {
     for source in [
         "exec \"uptime\"\n",

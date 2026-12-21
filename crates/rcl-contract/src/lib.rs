@@ -4,7 +4,7 @@
 //! types and functions, with the types of the language only
 //! (`rnclang/spec/contracts/README.md`). A profile says what a target
 //! provides (`rnclang/spec/profiles/README.md`). Both are data: the checker
-//! takes them as inputs and knows no operation and no target by its name.
+//! takes them as inputs and expands short forms against these contracts.
 //!
 //! The files of the pinned specification are compiled in: [`spec`] gives
 //! the contracts and [`profiles`] the profiles. Types stay text in the type
