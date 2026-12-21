@@ -7,6 +7,28 @@
       "result": "void"
     },
     {
+      "name": "rcl_any_field",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_any_index",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
       "name": "rcl_block_build",
       "params": [
         "ptr",
@@ -191,7 +213,391 @@
       "result": "i32"
     },
     {
+      "name": "rcl_fn_at",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_base64_decode",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_base64_encode",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_bind",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_ceil",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_chunk",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_concat",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_contains",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_convert",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_drop",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_emptyMap",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_endsWith",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_escape_html",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_escape_url",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_escape_xml",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_expose",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_first",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_flatten",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_floor",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_hex_decode",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_hex_encode",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_join",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_json",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_json_decode",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_keys",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_last",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
       "name": "rcl_fn_len",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_lines",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_lower",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_max",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_merge",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_min",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_omit",
       "params": [
         "ptr",
         "i32",
@@ -215,7 +621,343 @@
       "result": "i32"
     },
     {
+      "name": "rcl_fn_pick",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_quote_rcl",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_quote_sh",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_regex_escape",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_regex_find",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_regex_findAll",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_regex_matches",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_regex_replace",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_regex_split",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_replace",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_reverse",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_round",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_sha256",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_sort",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_sortBy",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_split",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_startsWith",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_take",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
       "name": "rcl_fn_trim",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_unique",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_upper",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_values",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_version_eq",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_version_ge",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_version_gt",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_version_le",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_version_lt",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_yaml",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "i64",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_fn_yaml_decode",
       "params": [
         "ptr",
         "i32",
