@@ -651,7 +651,7 @@ impl<'a> Gen<'a> {
             .iter()
             .find(|o| o.param == param.var)
             .ok_or_else(|| Error(format!("the parameter {} has no option", var.name)))?;
-        let ty = var.ty.source_name();
+        let ty = plan.public_type(&var.ty).map_err(|why| Error(why.into()))?;
         let mut row = vec![
             ("name", Word::Ptr(self.strings.get(&var.name))),
             ("name_len", Word::Int(len(&var.name))),

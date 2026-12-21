@@ -23,6 +23,8 @@ pub(super) struct Catalog {
     pub hidden: HashSet<String>,
     pub(super) resources: crate::resource::Resources,
     pub(super) local: Exports,
+    /// A render call supplies only its declared result during this pass.
+    resolving_inputs: bool,
     imports: HashMap<String, Exports>,
 }
 
@@ -36,7 +38,7 @@ pub(super) struct Signature {
 
 struct Parameter {
     name: String,
-    ty: Type,
+    ty: Option<Type>,
     required: bool,
 }
 
@@ -159,6 +161,23 @@ impl<'a> Checker<'a> {
             .hidden
             .extend(params.iter().map(|p| p.name.name.clone()));
 
+        catalog.resolving_inputs = true;
+        // Every template result is known before any default is checked.
+        // Resolve omitted parameter types before checking calls, including
+        // calls in earlier templates and imports of this module.
+        for t in &sources {
+            if t.parts
+                .iter()
+                .any(|part| matches!(part, TemplatePart::Param(p) if p.ty.is_none()))
+            {
+                self.infer_signature(parsed, t);
+            }
+        }
+
+        Rc::get_mut(&mut self.catalog)
+            .expect("signature pass is over")
+            .resolving_inputs = false;
+
         let mut templates = Vec::new();
         let mut reads = Vec::new();
         for (index, t) in sources.iter().enumerate() {
@@ -241,7 +260,7 @@ impl<'a> Checker<'a> {
             if let TemplatePart::Param(p) = part {
                 params.push(Parameter {
                     name: p.name.name.clone(),
-                    ty: self.type_name(&p.ty).unwrap_or(Type::String),
+                    ty: p.ty.as_ref().and_then(|ty| self.type_name(ty)),
                     required: p.default.is_none(),
                 });
             }
@@ -271,17 +290,49 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn template(
+    fn infer_signature(&mut self, parsed: &'a Parsed, t: &ast::Template) {
+        let mut checker = self.isolated(parsed);
+        let sig = &self.catalog.local[&t.name.name];
+        let (params, slots, schedule) = checker.template_inputs(t, sig);
+        for i in schedule.ready {
+            let param = params[i];
+            if param.ty.is_none()
+                && let (Some(var), Some(default)) = (slots[i], &param.default)
+                && let Some(value) = checker.infer_default(&param.name, default)
+            {
+                checker.set_type(var, value.ty);
+            }
+        }
+        // The full check below reports diagnostics in the template's
+        // own scope, including references to local values and sections.
+        let types: Vec<_> = slots
+            .into_iter()
+            .map(|slot| slot.and_then(|id| checker.var_types[id as usize].take()))
+            .collect();
+        self.records.append(&mut checker.records);
+        drop(checker);
+        let catalog = Rc::get_mut(&mut self.catalog).expect("no reader during declaration");
+        let local = Rc::get_mut(&mut catalog.local).expect("no exports during declaration");
+        let signature = local.get_mut(&t.name.name).expect("declared template");
+        for (param, ty) in signature.params.iter_mut().zip(types) {
+            param.ty = ty;
+        }
+    }
+
+    fn template_inputs<'t>(
         &mut self,
-        t: &ast::Template,
+        t: &'t ast::Template,
         sig: &Signature,
-        external: Option<&'a rcl_syntax::TemplateFile>,
-    ) -> Option<(Vec<Entry>, Expr)> {
+    ) -> (
+        Vec<&'t ast::Param>,
+        Vec<Option<rcl_plan::VarId>>,
+        crate::order::Order,
+    ) {
         let params: Vec<_> = t
             .parts
             .iter()
             .filter_map(|part| match part {
-                TemplatePart::Param(p) => Some(p),
+                TemplatePart::Param(p) => Some(p.as_ref()),
                 _ => None,
             })
             .collect();
@@ -290,11 +341,32 @@ impl<'a> Checker<'a> {
         for (i, p) in params.iter().enumerate() {
             let slot = self.declare(&p.name, VarKind::Param, 0, false);
             if let Some(var) = slot {
-                self.set_type(var, sig.params[i].ty.clone());
+                if let Some(ty) = &sig.params[i].ty {
+                    self.set_type(var, ty.clone());
+                }
                 indices.insert(p.name.name.as_str(), i);
             }
             slots.push(slot);
         }
+        let reads: Vec<_> = params
+            .iter()
+            .map(|p| {
+                p.default
+                    .as_ref()
+                    .map(|e| expr::dependencies(self, e, &indices))
+                    .unwrap_or_default()
+            })
+            .collect();
+        (params, slots, order(&reads))
+    }
+
+    fn template(
+        &mut self,
+        t: &ast::Template,
+        sig: &Signature,
+        external: Option<&'a rcl_syntax::TemplateFile>,
+    ) -> Option<(Vec<Entry>, Expr)> {
+        let (params, slots, schedule) = self.template_inputs(t, sig);
         // Values in separate blocks can depend on one another in either
         // direction. Declare all names before checking a default.
         let mut locals = Vec::new();
@@ -319,16 +391,6 @@ impl<'a> Checker<'a> {
             }
         }
 
-        let reads: Vec<_> = params
-            .iter()
-            .map(|p| {
-                p.default
-                    .as_ref()
-                    .map(|e| expr::dependencies(self, e, &indices))
-                    .unwrap_or_default()
-            })
-            .collect();
-        let schedule = order(&reads);
         for i in schedule.cycles {
             let name = &params[i].name;
             self.error(
@@ -339,9 +401,15 @@ impl<'a> Checker<'a> {
         }
         let mut bindings = Vec::new();
         for i in schedule.ready {
-            if let (Some(var), Some(default)) = (slots[i], &params[i].default)
-                && let Some(value) = self.value(default, Place::Default, Some(&sig.params[i].ty))
-            {
+            let (Some(var), Some(default)) = (slots[i], &params[i].default) else {
+                continue;
+            };
+            let value = if params[i].ty.is_none() {
+                self.infer_default(&params[i].name, default)
+            } else {
+                self.value(default, Place::Default, sig.params[i].ty.as_ref())
+            };
+            if let Some(value) = value {
                 self.constant(&value);
                 bindings.push(Entry { var, value });
             }

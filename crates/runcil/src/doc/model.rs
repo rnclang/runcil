@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use rcl_check::Checked;
-use rcl_plan::{Plan, Type};
+use rcl_plan::Plan;
 use rcl_project::Project;
 use rcl_syntax::{
     Parsed,
@@ -119,11 +119,11 @@ impl Selection {
             .iter()
             .map(|opt| {
                 let var = plan.var(opt.param);
-                Parameter {
+                Ok(Parameter {
                     id: parameter_id(&id, &var.name),
                     name: var.name.clone(),
                     option: Some(format!("--{}", opt.option)),
-                    ty: var.ty.source_name(),
+                    ty: plan.public_type(&var.ty)?,
                     required: opt.default_text.is_none(),
                     positional: Some(opt.primary),
                     default: opt.default_text.as_ref().map(|text| {
@@ -134,28 +134,34 @@ impl Selection {
                         }
                     }),
                     doc: opt.doc.clone(),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, &'static str>>()?;
 
-        self.signatures(source, None);
-        let imports = project
-            .imports()
-            .map(|(alias, file)| Import {
+        let signatures: HashMap<_, _> = plan
+            .templates
+            .iter()
+            .map(|t| ((t.id.file.as_ref(), t.id.name.as_str()), t))
+            .collect();
+        self.signatures(plan, source, None, &signatures)?;
+        let mut imports = Vec::new();
+        for (alias, file) in project.imports() {
+            let refs = match checked.template_refs.get(alias) {
+                Some(names) => self.signatures(plan, file, Some(names), &signatures)?,
+                None => Vec::new(),
+            };
+            imports.push(Import {
                 alias: alias.to_owned(),
                 path: file.source.name().to_owned(),
-                refs: checked
-                    .template_refs
-                    .get(alias)
-                    .map_or_else(Vec::new, |names| self.signatures(file, Some(names))),
-            })
-            .collect();
+                refs,
+            });
+        }
 
         let output = plan
             .scenario
             .output
             .as_ref()
-            .map(|value| public_type(plan, &value.ty).map(|ty| Output { ty }))
+            .map(|value| plan.public_type(&value.ty).map(|ty| Output { ty }))
             .transpose()?;
         let scenario = !params.is_empty() || !source.file.items.is_empty() || output.is_some();
         let usage = scenario.then(|| usage(path, plan));
@@ -174,7 +180,13 @@ impl Selection {
         Ok(())
     }
 
-    fn signatures(&mut self, parsed: &Parsed, names: Option<&HashSet<String>>) -> Vec<String> {
+    fn signatures(
+        &mut self,
+        plan: &Plan,
+        parsed: &Parsed,
+        names: Option<&HashSet<String>>,
+        signatures: &HashMap<(&str, &str), &rcl_plan::Template>,
+    ) -> Result<Vec<String>, &'static str> {
         let mut refs = Vec::new();
         let path = parsed.source.name();
         for decl in &parsed.file.declarations {
@@ -183,52 +195,63 @@ impl Selection {
             if names.is_some_and(|set| !set.contains(name)) {
                 continue;
             }
-            let template = self
-                .templates
-                .entry((path.to_owned(), t.header.start))
-                .or_insert_with(|| {
-                    let id = format!("{}--template--{}", file_id(path), encode(name));
-                    // After a successful check these are the declared public
-                    // types, free of any module indices used inside the plan.
-                    let params = t
-                        .parts
-                        .iter()
-                        .filter_map(|part| {
-                            let TemplatePart::Param(p) = part else {
-                                return None;
-                            };
-                            Some(Parameter {
-                                id: parameter_id(&id, &p.name.name),
-                                name: p.name.name.clone(),
-                                option: None,
-                                ty: p.ty.to_string(),
-                                required: p.default.is_none(),
-                                positional: None,
-                                default: p
-                                    .default
-                                    .as_ref()
-                                    .map(|_| DefaultValue::DefaultRedacted(true)),
-                                doc: parsed.documentation(p.span),
-                            })
-                        })
-                        .collect();
-                    Template {
-                        id,
-                        path: path.to_owned(),
-                        name: name.clone(),
-                        doc: parsed.documentation(t.header),
-                        params,
-                        output: Output {
-                            ty: t
-                                .result
-                                .as_ref()
-                                .map_or_else(|| "string".to_owned(), ToString::to_string),
+            let key = (path.to_owned(), t.header.start);
+            if let Some(template) = self.templates.get(&key) {
+                refs.push(template.id.clone());
+                continue;
+            }
+            let id = format!("{}--template--{}", file_id(path), encode(name));
+            // Keep the author's spelling for written types. Inferred
+            // types come from parameter slots in declaration order.
+            let checked = signatures
+                .get(&(path, name.as_str()))
+                .ok_or("missing checked template")?;
+            let params = t
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    TemplatePart::Param(p) => Some(p),
+                    _ => None,
+                })
+                .zip(&checked.variables)
+                .map(|(p, var)| {
+                    Ok(Parameter {
+                        id: parameter_id(&id, &p.name.name),
+                        name: p.name.name.clone(),
+                        option: None,
+                        ty: match &p.ty {
+                            Some(ty) => ty.to_string(),
+                            None => plan.public_type(&var.ty)?,
                         },
-                    }
-                });
-            refs.push(template.id.clone());
+                        required: p.default.is_none(),
+                        positional: None,
+                        default: p
+                            .default
+                            .as_ref()
+                            .map(|_| DefaultValue::DefaultRedacted(true)),
+                        doc: parsed.documentation(p.span),
+                    })
+                })
+                .collect::<Result<_, &'static str>>()?;
+            refs.push(id.clone());
+            self.templates.insert(
+                key,
+                Template {
+                    id,
+                    path: path.to_owned(),
+                    name: name.clone(),
+                    doc: parsed.documentation(t.header),
+                    params,
+                    output: Output {
+                        ty: t
+                            .result
+                            .as_ref()
+                            .map_or_else(|| "string".to_owned(), ToString::to_string),
+                    },
+                },
+            );
         }
-        refs
+        Ok(refs)
     }
 
     pub fn finish(self) -> Document {
@@ -283,58 +306,4 @@ fn usage(path: &str, plan: &Plan) -> String {
         }
     }
     out
-}
-
-/// Reusing an anonymous value twice at each level can double the type
-/// text for every line of source. Bound both nesting and the cumulative
-/// size of a single expanded output type before allocating the page.
-fn public_type(plan: &Plan, ty: &Type) -> Result<String, &'static str> {
-    fn append(plan: &Plan, ty: &Type, depth: usize, out: &mut String) -> Result<(), &'static str> {
-        if depth > rcl_syntax::parser::MAX_DEPTH {
-            return Err("output type is too deeply nested to document. Use a named record");
-        }
-        match ty {
-            Type::List(t) | Type::Map(t) => {
-                out.push_str(if matches!(ty, Type::List(_)) {
-                    "list["
-                } else {
-                    "map["
-                });
-                append(plan, t, depth + 1, out)?;
-                out.push(']');
-            }
-            Type::Nullable(t) => {
-                append(plan, t, depth + 1, out)?;
-                out.push('?');
-            }
-            Type::Record(name)
-                if name.starts_with("record.")
-                    || name.contains('/')
-                    || name.starts_with("module.") =>
-            {
-                let record = plan.record(name).ok_or("missing output record layout")?;
-                out.push('{');
-                for (i, field) in record.fields.iter().enumerate() {
-                    if i != 0 {
-                        out.push_str(", ");
-                    }
-                    out.push_str(&field.name);
-                    if field.optional {
-                        out.push('?');
-                    }
-                    out.push_str(": ");
-                    append(plan, &field.ty, depth + 1, out)?;
-                }
-                out.push('}');
-            }
-            _ => out.push_str(&ty.source_name()),
-        }
-        if out.len() > (1 << 20) {
-            return Err("expanded output type exceeds 1 MiB. Use a named record");
-        }
-        Ok(())
-    }
-    let mut text = String::new();
-    append(plan, ty, 0, &mut text)?;
-    Ok(text)
 }

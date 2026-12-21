@@ -462,7 +462,11 @@ impl Printer<'_> {
         } else {
             ("param ", 0)
         };
-        let mut line = format!("{primary}{prefix}{}: {}", param.name.name, param.ty);
+        let mut line = format!("{primary}{prefix}{}", param.name.name);
+        if let Some(ty) = &param.ty {
+            line.push_str(": ");
+            line.push_str(&ty.to_string());
+        }
         if let Some(default) = &param.default {
             line.push_str(" = ");
             line.push_str(&self.expr(default));

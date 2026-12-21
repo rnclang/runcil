@@ -151,6 +151,19 @@ impl Checker<'_> {
         place: Place,
     ) -> Option<Expr> {
         self.calls.push(sig.id.clone());
+        // A signature pass can encounter a later inferred parameter.
+        // The declared result suffices here. The full check binds every
+        // argument once all signatures are available.
+        if self.catalog.resolving_inputs {
+            return Some(Expr {
+                at: self.pos(at),
+                ty: sig.result.clone(),
+                kind: ExprKind::Render {
+                    target: sig.id.clone(),
+                    args: Vec::new(),
+                },
+            });
+        }
         // Check every argument before diagnosing the call itself. Lists
         // without elements acquire their type after binding.
         let mut values = Vec::new();
@@ -214,7 +227,7 @@ impl Checker<'_> {
         }
         let mut bound = Vec::new();
         for ((arg, value), index) in args.iter().zip(values).zip(slots) {
-            let expected = Some(&sig.params[index].ty);
+            let expected = sig.params[index].ty.as_ref();
             let value = match value {
                 Some(value) => self.fits(arg.value.span(), value, expected)?,
                 None => self.value(arg.value, place, expected)?,

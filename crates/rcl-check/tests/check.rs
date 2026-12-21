@@ -3350,6 +3350,114 @@ fn match_step_reports_unsupported_before_it_can_be_skipped() {
 }
 
 #[test]
+fn inferred_parameter_plans_match_written_types_and_keep_lazy_dependencies() {
+    for source in [
+        r#"## Listen here.
+param next: int = params["po" + "rt"] + 1
+param path: string = "/opt/$app"
+param app: string = lower("WEB")
+param port: int = parse[int](raw)
+param raw: string = "invalid"
+output: [args.port ?? 0, params.port, next]
+"#,
+        r#"params:
+    primary hosts: list[string] = ["web", "db"]
+    primary: bool = true
+    embed: int = 2
+param name: string = args.alias ?? "web"
+param alias: string = "db"
+output: params
+"#,
+        r#"template path:
+    param version: int = n + 1
+    param n: int = 1
+    param prefix: string = render(dir, mode: 0)
+    text: "$prefix/$version"
+template dir:
+    param mode: int = 0
+    text: "v$mode"
+output: render(path, n: 9)
+"#,
+    ] {
+        let written = check_all(source).unwrap();
+        let short = [": string =", ": int =", ": bool =", ": list[string] ="]
+            .iter()
+            .fold(source.to_owned(), |s, annotation| {
+                s.replace(annotation, " =")
+            });
+        let inferred = check_all(&short).unwrap();
+        round_trip("inferred parameters", &inferred);
+        assert_eq!(without_positions(&inferred), without_positions(&written));
+    }
+}
+
+#[test]
+fn inferred_parameter_types_resolve_before_binding_arguments() {
+    for source in [
+        "param a = args.b ?? 2\nparam b: int = a\noutput: args\n",
+        "param a: int = args.b ?? 2\nparam b = a\noutput: b\n",
+        "param a = (args)[\"b\"] ?? 2\nparam b = 3\noutput: args\n",
+        "param a = args.b ?? 2\nparam b = params.c\nparam c = 1\noutput: args\n",
+        "param proxy: string? = null\nparam alias = proxy\noutput: string? = alias\n",
+        "param hosts = [null, \"db\"]\noutput: list[string?] = hosts\n",
+        "param ports = [[], [80]]\noutput: list[list[int]] = ports\n",
+    ] {
+        let p = check_all(source).unwrap();
+        round_trip(source, &p);
+    }
+    let mut source = String::new();
+    for i in 0..1024 {
+        source.push_str(&format!("param p{i} = p{}\n", i + 1));
+    }
+    source.push_str("param p1024 = 1\noutput: p0\n");
+    let p = check_all(&source).unwrap();
+    assert_eq!(p.var(0).ty, Type::Int);
+}
+
+#[test]
+fn inferred_parameters_diagnose_unknown_types_and_real_default_cycles() {
+    for (source, code, line, column) in [
+        (
+            "template t:\n    param x = render(u, \"bad\")\n    text: \"$x\"\ntemplate u:\n    param n = 1\n    text: \"$n\"\n",
+            "RCL2301",
+            2,
+            25,
+        ),
+        ("param x = null\n", "RCL2307", 1, 11),
+        ("param x = []\n", "RCL2307", 1, 11),
+        ("param x = emptyMap()\n", "RCL2307", 1, 11),
+        ("param x = len([])\n", "RCL2307", 1, 15),
+        ("param x = [null]\n", "RCL2307", 1, 12),
+        ("param x = args.x ?? 1\n", "RCL2307", 1, 7),
+        ("param x = args.y ?? 1\nparam y = x\n", "RCL2307", 1, 7),
+        ("param x = x\n", "RCL2008", 1, 7),
+        ("param x = params\n", "RCL2008", 1, 7),
+        ("param a = (params)[\"b\"]\nparam b = a\n", "RCL2008", 1, 7),
+        ("param x = y\nparam y: int = x\n", "RCL2008", 1, 7),
+        (
+            "template t:\n    param x = y\n    param y = x\n    text: \"\"\n",
+            "RCL2008",
+            2,
+            11,
+        ),
+        ("param x = y\nvalues: y: 1\n", "RCL2009", 1, 11),
+        ("param x = 1\noutput: string = x\n", "RCL2301", 2, 18),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), code, "{source} {errors:?}");
+        assert_eq!(
+            (d.position.line, d.position.column),
+            (line, column),
+            "{source} {errors:?}"
+        );
+        if code == "RCL2307" {
+            assert!(d.message.contains("annotation"), "{source} {errors:?}");
+        }
+    }
+}
+
+#[test]
 fn parameter_defaults_follow_dependencies_while_slots_stay_in_source_order() {
     let source = r#"## The directory of the app.
 param path: string = "$root/$(params.app)"

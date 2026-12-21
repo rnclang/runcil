@@ -13,15 +13,23 @@ use rcl_syntax::ast::{self, BinOp, Piece};
 
 use crate::{Checker, Decl, PREDECLARED, Place};
 
+/// A field of a predeclared record names one parameter. Keep its key
+/// until the caller knows whether this is a parameter dependency.
+pub(super) enum Read<'e> {
+    Name(&'e str),
+    Field(&'e str, &'e str),
+    Index(&'e str, &'e ast::Expr),
+}
+
 /// The names that an expression reads at its roots, with repetitions.
-pub(crate) fn names(checker: &mut Checker, expr: &ast::Expr, out: &mut Vec<String>) {
+pub(super) fn names<'e>(checker: &mut Checker, expr: &'e ast::Expr, out: &mut Vec<Read<'e>>) {
     value_names(checker, expr, None, out);
 }
 
-fn string_names(checker: &mut Checker, s: &ast::Str, out: &mut Vec<String>) {
+fn string_names<'e>(checker: &mut Checker, s: &'e ast::Str, out: &mut Vec<Read<'e>>) {
     for piece in &s.pieces {
         match piece {
-            Piece::Name(id) => out.push(id.name.clone()),
+            Piece::Name(id) => out.push(Read::Name(&id.name)),
             Piece::Insert { expr, .. } | Piece::Fragments { expr, .. } => names(checker, expr, out),
             Piece::Text { .. } | Piece::Escape { .. } => {}
         }
@@ -45,11 +53,11 @@ fn shape(checker: &mut Checker, ty: &ast::TypeRef) -> Option<Type> {
 
 /// A map reads its keys as expressions. Record labels create no dependency.
 /// Propagate the element type through nested blocks and collect items.
-fn field_names(
+fn field_names<'e>(
     checker: &mut Checker,
-    fields: &ast::Fields,
+    fields: &'e ast::Fields,
     ty: Option<&Type>,
-    out: &mut Vec<String>,
+    out: &mut Vec<Read<'e>>,
 ) {
     if let Some(fwd) = &fields.forward {
         names(checker, &fwd.source, out);
@@ -63,7 +71,7 @@ fn field_names(
     for field in &fields.fields {
         if element.is_some() {
             match &field.key {
-                ast::Key::Name(id) => out.push(id.name.clone()),
+                ast::Key::Name(id) => out.push(Read::Name(&id.name)),
                 ast::Key::Str(s) => string_names(checker, s, out),
                 ast::Key::Expr(e) => names(checker, e, out),
             }
@@ -95,14 +103,14 @@ fn parameter_record(mut expr: &ast::Expr) -> Option<&ast::Ident> {
     }
 }
 
-fn value_names(
+fn value_names<'e>(
     checker: &mut Checker,
-    expr: &ast::Expr,
+    expr: &'e ast::Expr,
     expected: Option<&Type>,
-    out: &mut Vec<String>,
+    out: &mut Vec<Read<'e>>,
 ) {
     match expr {
-        ast::Expr::Name(id) => out.push(id.name.clone()),
+        ast::Expr::Name(id) => out.push(Read::Name(&id.name)),
         ast::Expr::Pipeline { input, stages, .. } => {
             names(checker, input, out);
             for stage in stages {
@@ -111,9 +119,16 @@ fn value_names(
                 }
             }
         }
-        ast::Expr::Field { base, .. } => names(checker, base, out),
+        ast::Expr::Field { base, name, .. } => match parameter_record(base) {
+            Some(root) => out.push(Read::Field(&root.name, &name.name)),
+            None => names(checker, base, out),
+        },
         ast::Expr::Index { base, index, .. } => {
-            names(checker, base, out);
+            if let Some(root) = parameter_record(base) {
+                out.push(Read::Index(&root.name, index));
+            } else {
+                names(checker, base, out);
+            }
             names(checker, index, out);
         }
         ast::Expr::Call(call) => {
@@ -163,7 +178,7 @@ fn value_names(
             }
             out.extend(
                 body.into_iter()
-                    .filter(|name| !local.contains(&name.as_str())),
+                    .filter(|read| !matches!(read, Read::Name(name) if local.contains(name))),
             );
         }
         ast::Expr::Paren { inner, .. } => value_names(checker, inner, expected, out),
@@ -202,7 +217,10 @@ pub(super) fn dependencies(
     names(checker, expr, &mut references);
     references
         .iter()
-        .filter_map(|name| indices.get(name.as_str()).copied())
+        .filter_map(|read| match read {
+            Read::Name(name) => indices.get(name).copied(),
+            Read::Field(..) | Read::Index(..) => None,
+        })
         .collect()
 }
 
@@ -1495,9 +1513,6 @@ impl Checker<'_> {
                 }
             },
             "args" | "params" => {
-                if place == Place::Default && id.name == "params" {
-                    self.default_reads.push(None);
-                }
                 let (record, id) = self.record_var(&id.name);
                 var(Type::Record(record), id)
             }
@@ -1536,9 +1551,6 @@ impl Checker<'_> {
                     }
                     return None;
                 };
-                if place == Place::Default && decl.kind == VarKind::Param {
-                    self.default_reads.push(Some(decl.var));
-                }
                 var(ty, decl.var)
             }
         }
@@ -1546,7 +1558,7 @@ impl Checker<'_> {
 
     /// The variable of a predeclared record, `args` or `params`, and the
     /// name of its record type.
-    fn record_var(&mut self, name: &str) -> (String, u32) {
+    pub(super) fn record_var(&mut self, name: &str) -> (String, u32) {
         // The value names args and params do not reserve lowercase type names.
         let layout = match name {
             "args" if self.record_names.contains_key(name) => "Args",
@@ -1634,9 +1646,6 @@ impl Checker<'_> {
                 let field = self.lookup_field(&supplied.ty, &name.name)?;
                 return Some(self.read_field(supplied, field, whole.span()));
             }
-            if place == Place::Default && root.name == "params" {
-                self.default_reads.push(Some(param));
-            }
             let ty = self.var_types[param as usize].clone()?;
             return Some(Expr {
                 ty,
@@ -1663,7 +1672,7 @@ impl Checker<'_> {
         self.record_read(whole.span(), base, base_value, name, place)
     }
 
-    fn record_key(&mut self, index: &ast::Expr, place: Place) -> Option<ast::Ident> {
+    pub(super) fn record_key(&mut self, index: &ast::Expr, place: Place) -> Option<ast::Ident> {
         let span = ungroup(index).span();
         let key = self.value(index, place, Some(&Type::String))?;
         if !rcl_fold::is_constant(&key) {

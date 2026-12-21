@@ -573,7 +573,9 @@ impl<'a> Parser<'a> {
         let header = start.to(colon);
         Ok(self
             .block(colon.end, |p| {
-                if p.is_word(p.peek(), "embed") && p.nth(1).kind != Kind::Colon {
+                if p.is_word(p.peek(), "embed")
+                    && !matches!(p.nth(1).kind, Kind::Colon | Kind::Assign)
+                {
                     return p.embed().map(|value| ParamEntry::Embed(header, value));
                 }
                 let param = p.param(Some(header), has_primary)?;
@@ -587,8 +589,8 @@ impl<'a> Parser<'a> {
     fn param(&mut self, group: Option<Span>, has_primary: &mut bool) -> R<Param> {
         let start = self.peek().span;
         let primary = (self.is_word(self.peek(), "primary")
-            && (group.is_none() || self.nth(1).kind != Kind::Colon))
-            .then(|| self.bump().span);
+            && (group.is_none() || !matches!(self.nth(1).kind, Kind::Colon | Kind::Assign)))
+        .then(|| self.bump().span);
         if group.is_none() {
             if !self.is_word(self.peek(), "param") {
                 return Err(self.unexpected(self.peek(), "\"param\" after primary"));
@@ -608,10 +610,21 @@ impl<'a> Parser<'a> {
         }
         let name = self.expect_ident("the name of the parameter")?;
         self.declared(&name);
-        self.expect(Kind::Colon, "\":\" after the name of the parameter")?;
-        let ty = self.type_name()?;
+        let ty = if self.peek().kind == Kind::Assign {
+            None
+        } else {
+            self.expect(
+                Kind::Colon,
+                "a type annotation such as \": int\" or a default after the parameter name",
+            )?;
+            Some(self.type_name()?)
+        };
         let default = self.init()?;
-        let end = default.as_ref().map_or(ty.span, Expr::span);
+        let end = default
+            .as_ref()
+            .map(Expr::span)
+            .or_else(|| ty.as_ref().map(|t| t.span))
+            .unwrap_or(name.span);
         self.expect(Kind::Newline, "the end of the line")?;
         Ok(Param {
             group,

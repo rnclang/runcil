@@ -89,8 +89,8 @@ pub struct Param {
     pub primary: Option<Span>,
     /// The name of the parameter.
     pub name: Ident,
-    /// The declared type.
-    pub ty: TypeRef,
+    /// The written type, absent when the default supplies it.
+    pub ty: Option<TypeRef>,
     /// The default, after `=`.
     pub default: Option<Expr>,
     /// From the first word of the declaration or entry to the type or default.

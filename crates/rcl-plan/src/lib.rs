@@ -46,6 +46,7 @@
 
 mod constant;
 mod function;
+mod public_type;
 mod resource;
 mod ty;
 
