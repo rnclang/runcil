@@ -14,7 +14,7 @@ use rcl_diag::{Code, Diagnostic, Position, Source, Span};
 
 use crate::ast::{
     ArgValue, BinOp, Binding, Caption, Decl, Expr, Field, Fields, File, Ident, Invoke, Item, Key,
-    Output, Param, Piece, Property, Str, TypeRef, Values,
+    Output, Param, ParamEntry, Piece, Property, Str, TypeRef, Values,
 };
 use crate::lexer::{Lexed, lex, lex_template};
 use crate::token::{Comment, Kind, StrLit, StrPart, Token};
@@ -463,12 +463,18 @@ impl<'a> Parser<'a> {
                         {
                             self.import().map(|i| declarations.push(Decl::Import(i)))
                         }
-                        "param" | "primary" if phase == 0 => self
-                            .param(None, &mut has_primary)
-                            .map(|p| declarations.push(Decl::Params(vec![p]))),
+                        "param" | "primary" if phase == 0 => {
+                            self.param(None, &mut has_primary).map(|p| {
+                                declarations
+                                    .push(Decl::Params(vec![ParamEntry::Named(Box::new(p))]))
+                            })
+                        }
                         "params" if phase == 0 => self
                             .params(&mut has_primary)
                             .map(|entries| declarations.push(Decl::Params(entries))),
+                        "type" if phase == 0 => {
+                            self.record().map(|r| declarations.push(Decl::Record(r)))
+                        }
                         "defaults" if phase == 0 => self
                             .defaults()
                             .map(|defaults| declarations.push(Decl::Defaults(defaults))),
@@ -541,13 +547,19 @@ impl<'a> Parser<'a> {
     }
 
     /// A block of entries that share the same header.
-    fn params(&mut self, has_primary: &mut bool) -> R<Vec<Param>> {
+    fn params(&mut self, has_primary: &mut bool) -> R<Vec<ParamEntry>> {
         let start = self.bump().span;
         let colon = self.expect(Kind::Colon, "\":\" after params")?.span;
         self.expect(Kind::Newline, "the end of the line after params:")?;
         let header = start.to(colon);
         Ok(self
-            .block(colon.end, |p| p.param(Some(header), has_primary))
+            .block(colon.end, |p| {
+                if p.is_word(p.peek(), "embed") && p.nth(1).kind != Kind::Colon {
+                    return p.embed().map(|value| ParamEntry::Embed(header, value));
+                }
+                let param = p.param(Some(header), has_primary)?;
+                Ok(ParamEntry::Named(Box::new(param)))
+            })
             .unwrap_or_default())
     }
 
@@ -579,12 +591,7 @@ impl<'a> Parser<'a> {
         self.declared(&name);
         self.expect(Kind::Colon, "\":\" after the name of the parameter")?;
         let ty = self.type_name()?;
-        let default = if self.peek().kind == Kind::Assign {
-            self.bump();
-            Some(self.expr()?)
-        } else {
-            None
-        };
+        let default = self.init()?;
         let end = default.as_ref().map_or(ty.span, Expr::span);
         self.expect(Kind::Newline, "the end of the line")?;
         Ok(Param {
@@ -595,6 +602,15 @@ impl<'a> Parser<'a> {
             default,
             span: start.to(end),
         })
+    }
+
+    /// A default expression for a parameter or a record field.
+    fn init(&mut self) -> R<Option<Expr>> {
+        if self.peek().kind != Kind::Assign {
+            return Ok(None);
+        }
+        self.bump();
+        self.expr().map(Some)
     }
 
     /// Parse each nested type under the same depth limit as expressions.

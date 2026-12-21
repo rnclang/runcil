@@ -110,7 +110,23 @@ impl<'a> Checker<'a> {
                     import.span,
                     "checking imports needs the project loader",
                 ),
-                Decl::Resources(_) | Decl::Params(_) | Decl::Test(_) | Decl::Defaults(_) => {}
+                Decl::Record(record) => self.error(
+                    Code::NotSupported,
+                    record.name.span,
+                    "record declarations are not supported yet",
+                ),
+                Decl::Params(entries) => {
+                    for entry in entries {
+                        if let rcl_syntax::ast::ParamEntry::Embed(_, embed) = entry {
+                            self.error(
+                                Code::NotSupported,
+                                embed.span,
+                                "embedded parameters are not supported yet",
+                            );
+                        }
+                    }
+                }
+                Decl::Resources(_) | Decl::Test(_) | Decl::Defaults(_) => {}
             }
         }
         self.catalog = Rc::new(catalog);

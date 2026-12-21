@@ -821,6 +821,84 @@ fn match_step_nesting_is_bounded() {
 }
 
 #[test]
+fn record_and_parameter_entries_keep_their_declaration_spans() {
+    use rcl_syntax::ast::{Decl, Member, ParamEntry};
+
+    let source = include_bytes!("../../../fuzz/seeds/record.rcl");
+    let parsed = parse("record.rcl", source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let [
+        Decl::Record(pair),
+        Decl::Record(service),
+        Decl::Params(params),
+    ] = parsed.file.declarations.as_slice()
+    else {
+        panic!()
+    };
+    assert_eq!(text(&parsed, pair.header), "type Pair[A, B]:");
+    assert_eq!(pair.formals[1].name, "B");
+    let Member::Field(f) = &pair.members[1] else {
+        panic!()
+    };
+    assert_eq!(text(&parsed, f.optional.unwrap()), "?");
+    assert!(f.ty.nullable);
+    let Member::Embed(e) = &service.members[0] else {
+        panic!()
+    };
+    assert_eq!(text(&parsed, e.span), "embed base.Endpoint[string]");
+    let Member::Field(f) = &service.members[1] else {
+        panic!()
+    };
+    assert_eq!(f.name.name, "embed");
+    assert_eq!(text(&parsed, f.default.as_ref().unwrap().span()), "\"api\"");
+    let ParamEntry::Embed(header, e) = &params[0] else {
+        panic!()
+    };
+    assert_eq!(text(&parsed, *header), "params:");
+    assert_eq!(e.ty.name, "Service");
+    assert_eq!(
+        parsed
+            .file
+            .params()
+            .map(|p| p.name.name.as_str())
+            .collect::<Vec<_>>(),
+        ["name", "embed"]
+    );
+}
+
+#[test]
+fn malformed_declarations_recover_at_the_next_field() {
+    for source in [
+        "type T[]:\n    x: int\n",
+        "type T[A B]:\n    x: int\n",
+        "type T:\n    embed\n",
+        "params:\n    embed\n",
+        "type T:\n    x: int =\n",
+    ] {
+        assert!(
+            !parse("invalid.rcl", source.as_bytes())
+                .diagnostics
+                .is_empty(),
+            "{source}"
+        );
+    }
+    let source = "type T:\n    a?: int = 1\n    b?: string = \"x\"\n";
+    assert_eq!(
+        errors(&parse("invalid.rcl", source.as_bytes())),
+        [("RCL1203".to_owned(), 2, 5), ("RCL1203".to_owned(), 3, 5)]
+    );
+    let source = format!(
+        "type T:\n    embed {}int{}\n",
+        "list[".repeat(MAX_DEPTH + 1),
+        "]".repeat(MAX_DEPTH + 1)
+    );
+    assert_eq!(
+        errors(&parse("deep.rcl", source.as_bytes()))[0].0,
+        "RCL1102"
+    );
+}
+
+#[test]
 fn defaults_are_declarations_with_qualified_heads_and_dotted_entries() {
     use rcl_syntax::ast::Decl;
     let source = "defaults for util.install, deploy: config.port: 22, config.host: \"web\"\n";
