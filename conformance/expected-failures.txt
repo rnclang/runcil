@@ -13,8 +13,6 @@ check/errors.yaml	a secret as data
 check/errors.yaml	a session as data
 check/errors.yaml	a test of a call does not narrow
 check/errors.yaml	an empty list in a function
-check/errors.yaml	an unknown field in brackets
-check/errors.yaml	an unknown field of a record that can be null
 check/errors.yaml	bind of a list
 check/errors.yaml	bind to a number
 check/errors.yaml	constant argument above the maximum

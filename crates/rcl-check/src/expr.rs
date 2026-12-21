@@ -99,11 +99,7 @@ fn value_names(
                 }
             }
         }
-        ast::Expr::Field { base, name, .. } => match parameter_record(base) {
-            // Keep a qualified read distinct from reading all of params.
-            Some(root) if root.name == "params" => out.push(format!("params.{}", name.name)),
-            _ => names(checker, base, out),
-        },
+        ast::Expr::Field { base, .. } => names(checker, base, out),
         ast::Expr::Index { base, index, .. } => {
             names(checker, base, out);
             names(checker, index, out);
@@ -379,7 +375,7 @@ impl Checker<'_> {
                 base,
                 index,
                 brackets,
-            } => self.index(base, index, *brackets, place),
+            } => self.index(expr, base, index, *brackets, place),
             ast::Expr::Field { base, dot, name } => self.field(expr, base, *dot, name, place),
             ast::Expr::List { items, span } | ast::Expr::Elements { items, span } => {
                 self.list(items, *span, place, expected.map(required))
@@ -666,12 +662,23 @@ impl Checker<'_> {
 
     fn index(
         &mut self,
+        whole: &ast::Expr,
         base: &ast::Expr,
         index: &ast::Expr,
         brackets: Span,
         place: Place,
     ) -> Option<Expr> {
+        if parameter_record(base).is_some()
+            || matches!(base, ast::Expr::Name(id) if id.name == "resources")
+        {
+            let key = self.record_key(index, place)?;
+            return self.field(whole, base, brackets, &key, place);
+        }
         let mut collection = self.optional(base, place, None)?;
+        if matches!(required(&collection.ty), Type::Record(_)) {
+            let key = self.record_key(index, place)?;
+            return self.record_read(whole.span(), base, collection, &key, place);
+        }
         if *required(&collection.ty) == Type::Any {
             widen(&mut collection, &Type::Any);
             let key = self.optional(index, place, None)?;
@@ -682,14 +689,6 @@ impl Checker<'_> {
         let (op, ty, key) = match &collection.ty {
             Type::List(item) => (BinaryOp::ListIndex, (**item).clone(), Type::Int),
             Type::Map(item) => (BinaryOp::MapIndex, (**item).clone(), Type::String),
-            Type::Record(_) => {
-                self.error(
-                    Code::NotSupported,
-                    brackets,
-                    "record indexes are not supported yet",
-                );
-                return None;
-            }
             other => {
                 self.error(
                     Code::InvalidOperands,
@@ -1386,6 +1385,9 @@ impl Checker<'_> {
                 }
             },
             "args" | "params" => {
+                if place == Place::Default && id.name == "params" {
+                    self.default_reads.push(None);
+                }
                 let (record, id) = self.record_var(&id.name);
                 var(Type::Record(record), id)
             }
@@ -1424,6 +1426,9 @@ impl Checker<'_> {
                     }
                     return None;
                 };
+                if place == Place::Default && decl.kind == VarKind::Param {
+                    self.default_reads.push(Some(decl.var));
+                }
                 var(ty, decl.var)
             }
         }
@@ -1519,6 +1524,9 @@ impl Checker<'_> {
                 let field = self.lookup_field(&supplied.ty, &name.name)?;
                 return Some(self.read_field(supplied, field, whole.span()));
             }
+            if place == Place::Default && root.name == "params" {
+                self.default_reads.push(Some(param));
+            }
             let ty = self.var_types[param as usize].clone()?;
             return Some(Expr {
                 ty,
@@ -1539,32 +1547,58 @@ impl Checker<'_> {
             };
             return self.dynamic_read(base_value, key, dot, name.span, place);
         }
-        let base_value = self.require_present(base_value, ungroup(base).span(), place)?;
-        if matches!(base_value.ty, Type::Nullable(_)) {
-            self.error(Code::NullValueRead, base.span(), "the value can be null");
+        self.record_read(whole.span(), base, base_value, name, place)
+    }
+
+    fn record_key(&mut self, index: &ast::Expr, place: Place) -> Option<ast::Ident> {
+        let span = ungroup(index).span();
+        let key = self.value(index, place, Some(&Type::String))?;
+        if !rcl_fold::is_constant(&key) {
+            self.error(Code::NotConstant, span, "a record index must be constant");
             return None;
         }
-        let selected = self.lookup_field(&base_value.ty, &name.name);
-        if let Some(selected) = selected {
-            return Some(self.read_field(base_value, selected, whole.span()));
+        let name = self.constant(&key)?.as_str()?.to_owned();
+        Some(ast::Ident { name, span })
+    }
+
+    fn record_read(
+        &mut self,
+        whole: Span,
+        base: &ast::Expr,
+        value: Expr,
+        name: &ast::Ident,
+        place: Place,
+    ) -> Option<Expr> {
+        // Resolve names before reading a possibly absent or null record.
+        // Direct fields take precedence over S9 output shorthand.
+        let ty = required(&value.ty);
+        let mut output = None;
+        let selected = self.lookup_field(ty, &name.name).or_else(|| {
+            if let ExprKind::Var { var } = value.kind
+                && self.vars[var as usize].kind == VarKind::Result
+            {
+                let field = self.lookup_field(ty, "output")?;
+                let member = self.lookup_field(&field.1.ty, &name.name)?;
+                output = Some(field);
+                return Some(member);
+            }
+            None
+        });
+        let Some(selected) = selected else {
+            self.error(
+                Code::UnknownField,
+                name.span,
+                format!("{} has no field {}", show(&value.ty), name.name),
+            );
+            return None;
+        };
+        let value = self.require_present(value, ungroup(base).span(), place)?;
+        let mut value = self.fits(base.span(), value, None)?;
+        if let Some(output) = output {
+            let inner = self.read_field(value, output, whole);
+            value = self.require_present(inner, whole, place)?;
         }
-        // S9 only applies to results. Look up both fields before testing
-        // presence so unknown names still point to the missing member.
-        if let ExprKind::Var { var } = base_value.kind
-            && self.vars[var as usize].kind == VarKind::Result
-            && let Some(output) = self.lookup_field(&base_value.ty, "output")
-            && let Some(member) = self.lookup_field(&output.1.ty, &name.name)
-        {
-            let value = self.read_field(base_value, output, whole.span());
-            let value = self.require_present(value, whole.span(), place)?;
-            return Some(self.read_field(value, member, whole.span()));
-        }
-        self.error(
-            Code::UnknownField,
-            name.span,
-            format!("{} has no field {}", show(&base_value.ty), name.name),
-        );
-        None
+        Some(self.read_field(value, selected, whole))
     }
 
     fn lookup_field(&self, ty: &Type, name: &str) -> Option<(usize, Field)> {
