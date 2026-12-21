@@ -711,6 +711,21 @@ fn nullable_values_use_the_null_constructor_and_no_conversion() {
 }
 
 #[test]
+fn collection_access_uses_one_native_call_for_each_operation() {
+    let source = "param n: int\nparam xs: list[int]\nparam m: map[int?]\noutput: [xs[n] in xs, \"k\" not in m]\n";
+    let ir = generate(&plan(source), &pack()).unwrap();
+    for call in [
+        "i32 @rcl_list_index(",
+        "void @rcl_in_list(",
+        "void @rcl_in_map(",
+        "void @rcl_not(",
+    ] {
+        assert_eq!(ir.matches(&format!("call {call}")).count(), 1, "{call}");
+    }
+    assemble(&llvm_as(), "collection-access", &ir).expect("collection access module");
+}
+
+#[test]
 fn integer_and_ordered_operators_select_their_pack_functions() {
     let source = "param a: int\nparam b: int\n\noutput:\n    n: [a - b, a / b, a % b, -a]\n    c: [a < b, a <= b, a > b, a >= b]\n";
     let ir = generate(&plan(source), &pack()).unwrap();

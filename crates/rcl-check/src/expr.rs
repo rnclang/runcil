@@ -246,14 +246,11 @@ impl Checker<'_> {
             ast::Expr::Name(id) => self.name(id, place),
             ast::Expr::Call(call) => self.call_expr(call, place),
             ast::Expr::Pipeline { input, stages, .. } => self.pipeline(input, stages, place),
-            ast::Expr::Index { .. } => {
-                self.error(
-                    Code::NotSupported,
-                    expr.span(),
-                    "checking indexes is still in development",
-                );
-                None
-            }
+            ast::Expr::Index {
+                base,
+                index,
+                brackets,
+            } => self.index(base, index, *brackets, place),
             ast::Expr::Field { base, name } => self.field(expr, base, name, place),
             ast::Expr::List { items, span } | ast::Expr::Elements { items, span } => {
                 self.list(items, *span, place, expected.map(required))
@@ -435,7 +432,20 @@ impl Checker<'_> {
                 };
                 build(Type::Bool, op, l, r)
             }
-            BinOp::In | BinOp::NotIn | BinOp::Coalesce => {
+            BinOp::In | BinOp::NotIn => {
+                let member = self.membership(op_span, left, right, place)?;
+                if op == BinOp::In {
+                    return Some(member);
+                }
+                Some(Expr {
+                    at,
+                    ty: Type::Bool,
+                    kind: ExprKind::Not {
+                        operand: Box::new(member),
+                    },
+                })
+            }
+            BinOp::Coalesce => {
                 self.error(
                     Code::NotSupported,
                     op_span,
@@ -444,6 +454,117 @@ impl Checker<'_> {
                 None
             }
         }
+    }
+
+    fn index(
+        &mut self,
+        base: &ast::Expr,
+        index: &ast::Expr,
+        brackets: Span,
+        place: Place,
+    ) -> Option<Expr> {
+        let collection = self.value(base, place, None)?;
+        let ty = match &collection.ty {
+            Type::List(item) => (**item).clone(),
+            Type::Map(_) => {
+                self.value(index, place, Some(&Type::String))?;
+                self.error(
+                    Code::NotSupported,
+                    brackets,
+                    "map reads need presence checking",
+                );
+                return None;
+            }
+            Type::Record(_) => {
+                self.error(
+                    Code::NotSupported,
+                    brackets,
+                    "record indexes are not supported yet",
+                );
+                return None;
+            }
+            other => {
+                self.error(
+                    Code::InvalidOperands,
+                    brackets,
+                    format!("a value of type {other} cannot be indexed"),
+                );
+                return None;
+            }
+        };
+        let offset = self.value(index, place, Some(&Type::Int))?;
+        Some(Expr {
+            at: self.pos(brackets),
+            ty,
+            kind: ExprKind::Binary {
+                op: BinaryOp::ListIndex,
+                left: Box::new(collection),
+                right: Box::new(offset),
+            },
+        })
+    }
+
+    fn membership(
+        &mut self,
+        op_span: Span,
+        left: &ast::Expr,
+        right: &ast::Expr,
+        place: Place,
+    ) -> Option<Expr> {
+        // [] on the left needs the collection's element type. In the
+        // opposite direction a literal list gets the needle's type.
+        let (needle, collection) = if is_empty_list(left) && !is_empty_list(right) {
+            let collection = self.value(right, place, None)?;
+            let expected = match &collection.ty {
+                Type::List(item) => Some(item.as_ref()),
+                _ => None,
+            };
+            (self.expr(left, place, expected)?, collection)
+        } else {
+            let needle = self.expr(left, place, None)?;
+            let mut literal = right;
+            while let ast::Expr::Paren { inner, .. } = literal {
+                literal = inner;
+            }
+            let want = (matches!(literal, ast::Expr::List { .. }) && needle.ty != Type::Null)
+                .then(|| Type::list(needle.ty.clone()));
+            let collection = self.expr(right, place, want.as_ref())?;
+            let collection = self.fits(right.span(), collection, None)?;
+            (needle, collection)
+        };
+        let (op, want) = match &collection.ty {
+            Type::List(item) => (BinaryOp::InList, item.as_ref()),
+            Type::Map(_) => (BinaryOp::InMap, &Type::String),
+            _ => {
+                self.error(
+                    Code::InvalidOperands,
+                    op_span,
+                    "membership requires a list or a map",
+                );
+                return None;
+            }
+        };
+        if !needle.ty.widens_to(want) && needle.ty != Type::Null && required(&needle.ty) != want {
+            self.error(
+                Code::InvalidOperands,
+                op_span,
+                format!(
+                    "a value of type {} cannot be tested for membership in {}",
+                    needle.ty, collection.ty
+                ),
+            );
+            return None;
+        }
+        let needle = self.fits(left.span(), needle, Some(want))?;
+        Some(Expr {
+            at: self.pos(op_span),
+            ty: Type::Bool,
+            kind: ExprKind::Binary {
+                op,
+                left: Box::new(needle),
+                right: Box::new(collection),
+            },
+        })
     }
 
     fn list(

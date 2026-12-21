@@ -89,8 +89,6 @@ check/errors.yaml	forward of a field with another type
 check/errors.yaml	forward of a missing field to a required one
 check/errors.yaml	forward of a record that can be null
 check/errors.yaml	forward only a field that the target does not have
-check/errors.yaml	index of a wrong type
-check/errors.yaml	index on a number
 check/errors.yaml	inferred type breaks the constraint
 check/errors.yaml	int and float operands
 check/errors.yaml	is missing does not narrow if it is true
