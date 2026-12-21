@@ -202,6 +202,9 @@ jobs:
             fi
           done
 
+      - name: Check installer options and cleanup without downloading
+        run: bash tests/check-installer.sh
+
       - name: Cache
         uses: Swatinem/rust-cache@v2
         with:
