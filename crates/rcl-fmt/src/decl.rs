@@ -53,7 +53,10 @@ impl Printer<'_> {
         let mut previous = None;
         for decl in declarations {
             let kind = std::mem::discriminant(decl);
-            if previous.is_some_and(|p| p != kind) && !self.out.ends_with("\n\n") {
+            if previous.is_some_and(|p| p != kind)
+                && self.can_separate()
+                && !self.out.ends_with("\n\n")
+            {
                 self.out.push('\n');
             }
             previous = Some(kind);

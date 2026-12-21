@@ -32,8 +32,13 @@ pub fn format(name: &str, bytes: &[u8]) -> Result<String, Vec<Diagnostic>> {
         return Err(parsed.diagnostics);
     }
     let mut literal_ends = Vec::new();
+    let mut kept_ends = Vec::new();
     for token in &parsed.tokens {
         if let rcl_syntax::Kind::Block(literal) = &token.kind {
+            let marker = literal.block.marker;
+            if parsed.source.text()[marker.start as usize..marker.end as usize].ends_with('+') {
+                kept_ends.push(token.span.end);
+            }
             literal_ends.extend(
                 literal
                     .block
@@ -49,6 +54,7 @@ pub fn format(name: &str, bytes: &[u8]) -> Result<String, Vec<Diagnostic>> {
         source: &parsed.source,
         comments: &parsed.comments,
         literal_ends: &literal_ends,
+        kept_ends: &kept_ends,
         next: 0,
         embedded: std::collections::BTreeSet::new(),
         prev_end: None,
@@ -64,6 +70,8 @@ struct Printer<'a> {
     comments: &'a [Comment],
     /// In source order, the ends of lines whose trailing spaces are data.
     literal_ends: &'a [u32],
+    /// Inserting a blank here would extend the text of a block ending in '+'.
+    kept_ends: &'a [u32],
     /// The first comment that is not printed yet.
     next: usize,
     /// Offsets of comments printed as part of lists and calls.
@@ -128,6 +136,12 @@ impl Printer<'_> {
     }
 
     // ---- Lines and comments ---------------------------------------------
+
+    /// A separator must not change the value of the previous literal.
+    fn can_separate(&self) -> bool {
+        self.prev_end
+            .is_none_or(|end| self.kept_ends.binary_search(&end).is_err())
+    }
 
     /// Prints an empty line if the source has one between the last printed
     /// source and `start`. No empty line starts the file.
@@ -350,6 +364,7 @@ impl Printer<'_> {
             // Whether a step is a block depends on its final spelling. Add
             // the separator before any leading comments and the caption.
             let start = self.out.len();
+            let separate = previous_block && self.can_separate();
             let block = match item {
                 Item::Values(values) => {
                     self.values(values, indent);
@@ -365,7 +380,7 @@ impl Printer<'_> {
                     true
                 }
             };
-            if previous_block
+            if separate
                 && block
                 && !self.out[..start].ends_with("\n\n")
                 && !self.out[start..].starts_with('\n')

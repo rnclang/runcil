@@ -33,6 +33,24 @@ fn formatted_cases_of_slice_1() {
 }
 
 #[test]
+fn a_separator_must_not_add_text_to_a_block_that_keeps_newlines() {
+    for mark in ["|+", ">+", "f|+", "f>+"] {
+        for lines in ["", "        keep\n", "        keep\n\n"] {
+            for source in [
+                format!(
+                    "exec \"a\":\n    note: {mark}    # keep\n{lines}exec \"b\":\n    note: |\n        text\n"
+                ),
+                format!(
+                    "defaults for exec:\n    data: {mark}    # keep\n{lines}param user: string\n"
+                ),
+            ] {
+                assert_eq!(format_ok(&source), source);
+            }
+        }
+    }
+}
+
+#[test]
 fn step_spacing_follows_the_canonical_layout_including_captions() {
     let input = r#"group "a" as first:
     concurrency: 2
