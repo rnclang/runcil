@@ -310,23 +310,7 @@ impl<'a> Checker<'a> {
             item_vars.push(vars);
         }
 
-        let mut params = Vec::new();
-        for (param, var) in file.params().zip(param_vars) {
-            let ty = self.type_name(&param.ty);
-            if let (Some(var), Some(ty)) = (var, &ty) {
-                self.set_type(var, ty.clone());
-            }
-            let default = param
-                .default
-                .as_ref()
-                .and_then(|d| self.value(d, Place::Default, ty.as_ref()));
-            if let Some(default) = &default {
-                self.constant(default);
-            }
-            if let Some(var) = var {
-                params.push(Param { var, default });
-            }
-        }
+        let params = self.parameters(file, &param_vars);
 
         let defaults = self.argument_defaults(&file.declarations);
         let mut steps = Vec::new();
@@ -365,6 +349,66 @@ impl<'a> Checker<'a> {
             steps,
             output,
         }
+    }
+
+    /// Parameter slots and CLI metadata keep their source order. The
+    /// runtime evaluates only omitted defaults, in dependency order.
+    fn parameters(&mut self, file: &ast::File, vars: &[Option<VarId>]) -> Vec<Param> {
+        let sources: Vec<_> = file.params().collect();
+        let indices: HashMap<_, _> = sources
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.name.name.as_str(), i))
+            .collect();
+        let mut reads = Vec::new();
+        let mut types = Vec::new();
+        for (i, source) in sources.iter().enumerate() {
+            let ty = self.type_name(&source.ty);
+            if let (Some(var), Some(ty)) = (vars[i], &ty) {
+                self.set_type(var, ty.clone());
+            }
+            types.push(ty);
+            let mut names = Vec::new();
+            if let Some(default) = &source.default {
+                expr::names(default, &mut names);
+            }
+            // Reading params as a whole includes this very slot. No
+            // supplied argument depends on a default, even its own.
+            let dependencies = names
+                .iter()
+                .filter_map(|name| match name.as_str() {
+                    "params" => Some(i),
+                    "args" => None,
+                    name => indices
+                        .get(name.strip_prefix("params.").unwrap_or(name))
+                        .copied(),
+                })
+                .collect();
+            reads.push(dependencies);
+        }
+        let schedule = order::order(&reads);
+        for i in schedule.cycles {
+            let name = &sources[i].name;
+            self.error(
+                Code::DependencyCycle,
+                name.span,
+                format!("the default of {} depends on itself", name.name),
+            );
+        }
+        let mut params = Vec::new();
+        for i in schedule.ready {
+            let default = sources[i]
+                .default
+                .as_ref()
+                .and_then(|d| self.value(d, Place::Default, types[i].as_ref()));
+            if let Some(default) = &default {
+                self.constant(default);
+            }
+            if let Some(var) = vars[i] {
+                params.push(Param { var, default });
+            }
+        }
+        params
     }
 
     /// Resolve a source type and report the first excess type argument at its source.
