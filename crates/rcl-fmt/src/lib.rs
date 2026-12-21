@@ -206,6 +206,12 @@ impl Printer<'_> {
             .any(|c| !self.embedded.contains(&c.span.start))
         {
             let text = &self.text[start as usize..end as usize];
+            // Use lexer spans even on the source-preserving path. A hash
+            // inside a string or the content of a block is never a comment.
+            let mut trailing = self.comments[self.next..after]
+                .iter()
+                .filter(|c| !c.own_line)
+                .peekable();
             let mut offset = start;
             // A key expanded from a dotted path can start after other
             // tokens. Its children are indented relative to the physical
@@ -217,9 +223,15 @@ impl Printer<'_> {
             let source_indent = prefix.bytes().take_while(|b| *b == b' ').count();
             for (i, raw) in text.split_inclusive('\n').enumerate() {
                 let part = raw.trim_end_matches(['\r', '\n']);
+                let line_start = offset;
                 let line_end = offset + part.len() as u32;
                 offset += raw.len() as u32;
-                let part = if self.literal_ends.binary_search(&line_end).is_ok() {
+                let spaced;
+                let part = if let Some(c) = trailing.next_if(|c| c.span.start < line_end) {
+                    let (code, comment) = part.split_at((c.span.start - line_start) as usize);
+                    spaced = format!("{}    {}", code.trim_end(), comment.trim_end());
+                    &spaced
+                } else if self.literal_ends.binary_search(&line_end).is_ok() {
                     part
                 } else {
                     part.trim_end()
@@ -260,7 +272,7 @@ impl Printer<'_> {
             && matches!(self.text[end as usize..c.span.start as usize].trim(), "" | ":")
         {
             let text = self.src(c.span).trim_end().to_owned();
-            self.out.push(' ');
+            self.out.push_str("    ");
             self.out.push_str(&text);
             self.prev_end = Some(c.span.end);
             self.next += 1;

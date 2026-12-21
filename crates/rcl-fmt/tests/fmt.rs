@@ -59,7 +59,7 @@ fn comments_are_kept() {
         (
             "a comment inside an inline argument is printed once",
             "ul:b:[#\n#e\n]\n\n##\nU#&\n",
-            "ul:\n    b: [    #\n        #e\n    ]\n\n##\nU #&\n",
+            "ul:\n    b: [    #\n        #e\n    ]\n\n##\nU    #&\n",
         ),
         (
             "a comment inside a binding stays in its list",
@@ -74,17 +74,17 @@ fn comments_are_kept() {
         (
             "a trailing comment follows the last property after expansion",
             "ul: b:1,c:2,d:3,f:4 # end\n",
-            "ul:\n    b: 1\n    c: 2\n    d: 3\n    f: 4 # end\n",
+            "ul:\n    b: 1\n    c: 2\n    d: 3\n    f: 4    # end\n",
         ),
         (
             "a comment immediately after a colon belongs to the head",
             "values : # head\n    a: 2\n",
-            "values: # head\n    a: 2\n",
+            "values:    # head\n    a: 2\n",
         ),
         (
             "a comment at the end of a line",
             "exec  \"a\"   # why\n",
-            "exec \"a\" # why\n",
+            "exec \"a\"    # why\n",
         ),
         (
             "a comment line after a block stays in it",
@@ -99,12 +99,12 @@ fn comments_are_kept() {
         (
             "a comment at the end of a property line keeps the block",
             "exec \"a\":\n    when: b # why\n",
-            "exec \"a\":\n    when: b # why\n",
+            "exec \"a\":\n    when: b    # why\n",
         ),
         (
             "a comment at the end of a head line keeps the block",
             "exec \"a\": # why\n    when: b\n",
-            "exec \"a\": # why\n    when: b\n",
+            "exec \"a\":    # why\n    when: b\n",
         ),
         (
             "a trailing comment follows the list element and its comma",
@@ -151,6 +151,14 @@ fn comments_are_kept() {
 }
 
 #[test]
+fn comment_separators_do_not_change_literal_text() {
+    let source = "param name: string = \" # tag\"# default  \n\nmessage name # note\n";
+    let want = "param name: string = \" # tag\"    # default\n\nmessage name    # note\n";
+    assert_eq!(format_ok(source), want);
+    assert_eq!(format_ok(want), want);
+}
+
+#[test]
 fn a_file_with_an_error_is_not_formatted() {
     let errors = format("main.rcl", b"exec \"a\" \"b\"\n").expect_err("an error");
     assert_eq!(errors[0].code.to_string(), "RCL1101");
@@ -181,7 +189,7 @@ fn keys_are_printed_as_written() {
 #[test]
 fn record_fields_and_embedded_types_keep_comments_and_empty_lines() {
     let source = "type Pair [ A,B, ] : # header\n  embed mod.Base [ A ] # base\n  # optional\n  embed ? : B ?\n\n  values : int=1+2\nparams:\n  embed Pair [ string,bool ]\n  primary: string\n";
-    let want = "type Pair[A, B]: # header\n    embed mod.Base[A] # base\n    # optional\n    embed?: B?\n\n    values: int = 1 + 2\n\nparams:\n    embed Pair[string, bool]\n    primary: string\n";
+    let want = "type Pair[A, B]:    # header\n    embed mod.Base[A]    # base\n    # optional\n    embed?: B?\n\n    values: int = 1 + 2\n\nparams:\n    embed Pair[string, bool]\n    primary: string\n";
     assert_eq!(format_ok(source), want);
     assert_eq!(format_ok(want), want);
 }
@@ -189,7 +197,7 @@ fn record_fields_and_embedded_types_keep_comments_and_empty_lines() {
 #[test]
 fn formatted_parameters_keep_blocks_comments_and_nested_types() {
     let source = "params : # group\n  ## Names\n  primary   host:list [ string , ] # names\n  tags: map[ list[int?], ]?\nparams:\n  primary:string\nparam count:int=3\noutput:list[string]=host\n";
-    let want = "params: # group\n    ## Names\n    primary host: list[string] # names\n    tags: map[list[int?]]?\nparams:\n    primary: string\nparam count: int = 3\noutput: list[string] = host\n";
+    let want = "params:    # group\n    ## Names\n    primary host: list[string]    # names\n    tags: map[list[int?]]?\nparams:\n    primary: string\nparam count: int = 3\noutput: list[string] = host\n";
     let once = format_ok(source);
     assert_eq!(once, want);
     assert_eq!(format_ok(&once), once);
@@ -219,14 +227,14 @@ test 'example' :
   input: name:"Ada"
   expect:"Hello, Ada!" # expected
 "#;
-    let want = r#"import "./lib.rcl" # module
+    let want = r#"import "./lib.rcl"    # module
 import 'std/apt' as pkg
 
 ## A file
 resources:
     notice: text "./notice"
 
-template greeting returns string: # text
+template greeting returns string:    # text
     param name: string = "world"
     section lines:
         each: key, value in ["a", "b"]
@@ -239,7 +247,7 @@ test 'example':
     template: lib.greeting
     input:
         name: "Ada"
-    expect: "Hello, Ada!" # expected
+    expect: "Hello, Ada!"    # expected
 "#;
     assert_eq!(format_ok(source), want);
     assert_eq!(format_ok(want), want);
@@ -425,7 +433,7 @@ fn match_values_keep_arm_comments_and_block_indentation() {
     for (source, want) in [
         (
             "output: match x\n    true: # choose one\n        key: \"A\"\n    else: \"B\"\n",
-            "output: match x\n    true: # choose one\n        key: \"A\"\n    else: \"B\"\n",
+            "output: match x\n    true:    # choose one\n        key: \"A\"\n    else: \"B\"\n",
         ),
         (
             "output: match x\n  - 1,  0: match y\n    \"a\": true\n    else: false\n",
@@ -451,11 +459,11 @@ fn match_cases_use_the_final_width_and_preserve_comments() {
         ),
         (
             "match x:\n    1: # first\n        message \"one\"\n",
-            "match x:\n    1: # first\n        message \"one\"\n",
+            "match x:\n    1:    # first\n        message \"one\"\n",
         ),
         (
             "match x:\n    1: message \"one\" # first\n",
-            "match x:\n    1:\n        message \"one\" # first\n",
+            "match x:\n    1:\n        message \"one\"    # first\n",
         ),
         (
             "match x:\n    1:\n        message \"one\"\n        # still in the case\n    else:\n        message \"other\"\n",
@@ -508,7 +516,7 @@ fn dotted_keys_keep_comments_quoted_names_and_grouped_prefixes() {
         ),
         (
             "deploy:\n   long.section.key: # keep\n       - \"ok\"\n",
-            "deploy:\n    long:\n        section:\n            key: # keep\n                - \"ok\"\n",
+            "deploy:\n    long:\n        section:\n            key:    # keep\n                - \"ok\"\n",
         ),
         (
             "values:\n    servers:\n        - name: \"web\"\n          info:\n              port: 80\n              # port note\n",
