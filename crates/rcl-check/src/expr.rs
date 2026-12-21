@@ -586,15 +586,7 @@ impl Checker<'_> {
                 } else {
                     self.operands(left, right, place)?
                 };
-                let comparable = !matches!(plain(&l.ty), Type::Record(_) | Type::Map(_));
-                let null_test = matches!(
-                    (&l.ty, &r.ty),
-                    (Type::Null, Type::Nullable(_)) | (Type::Nullable(_), Type::Null)
-                );
-                let dynamic = (required(&l.ty) == &Type::Any || required(&r.ty) == &Type::Any)
-                    && l.ty.widens_to(&Type::Any)
-                    && r.ty.widens_to(&Type::Any);
-                if !dynamic && !null_test && (plain(&l.ty) != plain(&r.ty) || !comparable) {
+                if !l.ty.can_equal(&r.ty, |name| self.records.get(name)) {
                     self.error(
                         Code::InvalidOperands,
                         op_span,

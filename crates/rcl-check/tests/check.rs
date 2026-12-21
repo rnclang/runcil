@@ -1221,6 +1221,59 @@ fn integer_literals_leave_octal_variables_and_subexpressions_alone() {
 }
 
 #[test]
+fn equality_uses_field_types_and_optionality_inside_collections() {
+    let source = "type A:\n    id: int\n    label?: string?\ntype B:\n    label?: string?\n    id: int = 0\nparam a: A\nparam b: B\nparam items: map[list[A]]\nparam other: map[list[B]]\noutput: [a == b, items != other]\n";
+    round_trip(source, &check_all(source).unwrap());
+    for invalid in [
+        source.replace("id: int = 0", "id: float = 0"),
+        source.replace("id: int = 0", "number: int = 0"),
+        source.replace("id: int = 0", "id?: int"),
+        source.replace("other: map[list[B]]", "other: map[list[B?]]"),
+        source.replace("other: map[list[B]]", "other: map[map[B]]"),
+    ] {
+        let d = check_all(&invalid).unwrap_err();
+        assert_eq!(d[0].code.to_string(), "RCL2306", "{invalid} {d:?}");
+    }
+    for source in [
+        "output: emptyMap[int]() == emptyMap[int]()",
+        "param a: map[int]?\nparam b: map[int]\noutput: a != b",
+        "param a: map[int]?\noutput: a == null",
+    ] {
+        round_trip(source, &check_all(source).unwrap());
+    }
+}
+
+#[test]
+fn equality_rejects_duplicate_field_names_on_either_side() {
+    let source = "type A:\n    x: int\n    y: int\ntype B:\n    x: int\n    y: int\nparam a: A\nparam b: B\n";
+    for comparison in ["a == b", "b == a", "a != b", "b != a"] {
+        let mut plan = check_all(&format!("{source}output: {comparison}")).unwrap();
+        plan.validate().unwrap();
+        let a = plan.types.iter_mut().find(|r| r.name == "A").unwrap();
+        a.fields[1].name = "x".to_owned();
+        assert!(plan.validate().is_err(), "{comparison}");
+        let record = |name: &str| plan.types.iter().find(|r| r.name == name);
+        let left = Type::Record("A".into());
+        let right = Type::Record("B".into());
+        assert!(!left.can_equal(&right, record));
+        assert!(!right.can_equal(&left, record));
+    }
+}
+
+#[test]
+fn equality_plans_reject_incompatible_inputs_and_non_boolean_results() {
+    let mut plan = check_all("param a: map[int]\noutput: a != a").unwrap();
+    let mut bad = plan.clone();
+    bad.scenario.output.as_mut().unwrap().ty = Type::Int;
+    assert!(bad.validate().is_err());
+    let ExprKind::Binary { right, .. } = &mut plan.scenario.output.as_mut().unwrap().kind else {
+        panic!("comparison")
+    };
+    **right = check_all("output: 'x'").unwrap().scenario.output.unwrap();
+    assert!(plan.validate().is_err());
+}
+
+#[test]
 fn operand_diagnostics_select_types_then_presence_then_nullability() {
     let inputs = "type R:\n    n?: int\n    text?: string\nparam r: R\nparam m: map[int]\nparam n: int?\nparam xs: list[int]?\n";
     for (expr, code, word) in [

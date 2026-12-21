@@ -86,6 +86,66 @@ impl Type {
         }
     }
 
+    /// Whether equality is defined for two data types (section 8.8).
+    /// Only the outer operand may differ in nullability. Compare records
+    /// structurally, ignoring declaration names, order and field defaults.
+    pub fn can_equal<'a>(
+        &'a self,
+        other: &'a Type,
+        record: impl Fn(&str) -> Option<&'a crate::RecordType>,
+    ) -> bool {
+        use Type::{Any, List, Map, Null, Nullable, Record};
+        let base = |t: &'a Type| match t {
+            Nullable(inner) => inner.as_ref(),
+            t => t,
+        };
+        let (left, right) = (base(self), base(other));
+        if *left == Any || *right == Any {
+            return self.widens_to(&Any) && other.widens_to(&Any);
+        }
+        if matches!((self, other), (Null, Nullable(_)) | (Nullable(_), Null)) {
+            return true;
+        }
+
+        // Repeated fields can share entire subtrees. Visit each pair of
+        // layouts once and keep deeply nested definitions off the stack.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pending = vec![(left, right)];
+        while let Some((a, b)) = pending.pop() {
+            match (a, b) {
+                (List(a), List(b)) | (Map(a), Map(b)) | (Nullable(a), Nullable(b)) => {
+                    pending.push((a, b));
+                }
+                (Record(a), Record(b)) if a != b => {
+                    if !seen.insert((a, b)) {
+                        continue;
+                    }
+                    let (Some(a), Some(b)) = (record(a), record(b)) else {
+                        return false;
+                    };
+                    if a.fields.len() != b.fields.len() {
+                        return false;
+                    }
+                    // Pair fields one to one, even for an unvalidated layout.
+                    let mut fields: std::collections::BTreeMap<_, _> =
+                        b.fields.iter().map(|f| (&f.name, f)).collect();
+                    for field in &a.fields {
+                        let Some(other) = fields.remove(&field.name) else {
+                            return false;
+                        };
+                        if field.optional != other.optional {
+                            return false;
+                        }
+                        pending.push((&field.ty, &other.ty));
+                    }
+                }
+                _ if a == b => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// Whether this type satisfies the scalar constraint.
     pub fn scalar(&self) -> bool {
         matches!(
