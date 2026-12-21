@@ -158,7 +158,7 @@ fn show(ty: &Type) -> String {
 
 /// Whether a value of the type can be inserted into a string.
 pub(crate) fn insertable(ty: &Type) -> bool {
-    matches!(ty, Type::String | Type::Int | Type::Bool | Type::Duration)
+    ty.scalar()
 }
 
 impl Checker<'_> {
@@ -1316,7 +1316,7 @@ impl Checker<'_> {
                 // the caller supplied nothing. Read the unbound record.
                 let supplied = self.name(root, place)?;
                 let field = self.lookup_field(&supplied.ty, &name.name)?;
-                return self.read_field(supplied, field, whole.span(), name.span);
+                return Some(self.read_field(supplied, field, whole.span()));
             }
             let ty = self.var_types[param as usize].clone()?;
             return Some(Expr {
@@ -1333,7 +1333,7 @@ impl Checker<'_> {
         }
         let selected = self.lookup_field(&base_value.ty, &name.name);
         if let Some(selected) = selected {
-            return self.read_field(base_value, selected, whole.span(), name.span);
+            return Some(self.read_field(base_value, selected, whole.span()));
         }
         // S9 only applies to results. Look up both fields before testing
         // presence so unknown names still point to the missing member.
@@ -1342,9 +1342,9 @@ impl Checker<'_> {
             && let Some(output) = self.lookup_field(&base_value.ty, "output")
             && let Some(member) = self.lookup_field(&output.1.ty, &name.name)
         {
-            let value = self.read_field(base_value, output, whole.span(), name.span)?;
+            let value = self.read_field(base_value, output, whole.span());
             let value = self.require_present(value, whole.span(), place)?;
-            return self.read_field(value, member, whole.span(), name.span);
+            return Some(self.read_field(value, member, whole.span()));
         }
         self.error(
             Code::UnknownField,
@@ -1364,25 +1364,8 @@ impl Checker<'_> {
             .map(|(index, field)| (index, field.clone()))
     }
 
-    fn read_field(
-        &mut self,
-        base: Expr,
-        (index, field): (usize, Field),
-        whole: Span,
-        member: Span,
-    ) -> Option<Expr> {
-        if has_duration(&field.ty) {
-            self.error(
-                Code::NotSupported,
-                member,
-                format!(
-                    "the field {} has a type of a later part of the language",
-                    field.name
-                ),
-            );
-            return None;
-        }
-        Some(Expr {
+    fn read_field(&self, base: Expr, (index, field): (usize, Field), whole: Span) -> Expr {
+        Expr {
             ty: field.ty,
             at: self.pos(whole),
             kind: ExprKind::Field {
@@ -1390,7 +1373,7 @@ impl Checker<'_> {
                 name: field.name,
                 index: u32::try_from(index).expect("fewer than 2^32 fields"),
             },
-        })
+        }
     }
 
     /// Whether the optional fields of a result are present in `place`
@@ -1501,12 +1484,4 @@ fn plain(ty: &Type) -> Type {
 
 fn is_nullable_of(ty: &Type, of: &Type) -> bool {
     matches!(ty, Type::Nullable(inner) if **inner == *of)
-}
-
-fn has_duration(ty: &Type) -> bool {
-    match ty {
-        Type::Duration => true,
-        Type::List(t) | Type::Map(t) | Type::Nullable(t) => has_duration(t),
-        _ => false,
-    }
 }

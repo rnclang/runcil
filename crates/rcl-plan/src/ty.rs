@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// The type of a variable, an expression or a field of a record.
 ///
 /// In JSON a type is a string in the type grammar of the language:
-/// `string`, `bytes`, `int`, `bool`, `duration`, `list[T]`, `map[T]` and `T?` for
+/// the primitive types, `list[T]`, `map[T]` and `T?` for
 /// the nullable form of `T`. The inferred type `null` is reserved for
 /// expressions. A record type is the name of an entry of
 /// [`Plan::types`](crate::Plan::types), such as `core/exec.result`.
@@ -27,8 +27,11 @@ pub enum Type {
     Int,
     /// `bool`: `true` or `false`.
     Bool,
-    /// `duration`. Slice 1 has no value of this type: it is the type of the
-    /// common result field `duration`, which a scenario cannot read yet.
+    /// `float`: a finite IEEE 754 binary64 value.
+    Float,
+    /// `datetime`: an instant with nanosecond precision.
+    Datetime,
+    /// `duration`: a signed number of nanoseconds.
     Duration,
     /// `list[T]`: a list of values of the type `T`.
     List(Box<Type>),
@@ -74,9 +77,20 @@ impl Type {
         }
     }
 
+    /// Whether this type satisfies the scalar constraint.
+    pub fn scalar(&self) -> bool {
+        matches!(
+            self,
+            Type::String | Type::Int | Type::Float | Type::Bool | Type::Duration | Type::Datetime
+        )
+    }
+
     /// Whether values of the type admit order comparisons.
     pub fn ordered(&self) -> bool {
-        matches!(self, Type::Int | Type::String | Type::Duration)
+        matches!(
+            self,
+            Type::Int | Type::Float | Type::String | Type::Duration | Type::Datetime
+        )
     }
 
     /// The name of the record type, if this is one.
@@ -97,6 +111,8 @@ impl fmt::Display for Type {
             Type::Int => f.write_str("int"),
             Type::Bool => f.write_str("bool"),
             Type::Duration => f.write_str("duration"),
+            Type::Float => f.write_str("float"),
+            Type::Datetime => f.write_str("datetime"),
             Type::Null => f.write_str("null"),
             Type::List(item) => write!(f, "list[{item}]"),
             Type::Map(value) => write!(f, "map[{value}]"),
@@ -147,6 +163,8 @@ impl FromStr for Type {
             "int" => Type::Int,
             "bool" => Type::Bool,
             "duration" => Type::Duration,
+            "float" => Type::Float,
+            "datetime" => Type::Datetime,
             "null" => Type::Null,
             _ if record_name(s) => Type::Record(s.to_owned()),
             _ => return Err(bad()),
@@ -169,7 +187,16 @@ fn record_name(s: &str) -> bool {
         && word.chars().all(plain)
         && !matches!(
             word,
-            "string" | "bytes" | "int" | "bool" | "duration" | "null" | "list" | "map"
+            "string"
+                | "bytes"
+                | "int"
+                | "bool"
+                | "duration"
+                | "float"
+                | "datetime"
+                | "null"
+                | "list"
+                | "map"
         )
         && arg.is_none_or(|a| a.parse::<Type>().is_ok())
 }

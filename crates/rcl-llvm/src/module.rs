@@ -568,6 +568,8 @@ impl<'a> Gen<'a> {
             Type::Int => ("int", Word::Null),
             Type::Bool => ("bool", Word::Null),
             Type::Duration => ("duration", Word::Null),
+            Type::Datetime => ("datetime", Word::Null),
+            Type::Float => ("float", Word::Null),
             Type::Null => return Err(Error("null cannot be a declared type".into())),
             Type::List(item) => ("list", self.emitted_type(item)?),
             Type::Map(value) => ("map", self.emitted_type(value)?),

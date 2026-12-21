@@ -1309,12 +1309,7 @@ impl<'a> Validator<'a> {
             }
             ExprKind::Render { target, args } => self.render(expr, target, args, scope),
             ExprKind::Parse { text } => {
-                if text.ty != Type::String
-                    || !matches!(
-                        expr.ty,
-                        Type::String | Type::Int | Type::Bool | Type::Duration
-                    )
-                {
+                if text.ty != Type::String || !expr.ty.scalar() {
                     fail!(
                         "{} has an invalid parse from {} to {}",
                         expr.at,
@@ -1411,12 +1406,7 @@ impl<'a> Validator<'a> {
                 }
                 for (i, part) in parts.iter().enumerate() {
                     let is_fragment = fragments.iter().any(|f| f.index as usize == i);
-                    if !is_fragment
-                        && !matches!(
-                            part.ty,
-                            Type::String | Type::Int | Type::Bool | Type::Duration
-                        )
-                    {
+                    if !is_fragment && !part.ty.scalar() {
                         fail!("{} has a non-scalar block part", part.at);
                     }
                     self.expr_in(part, scope)?;
@@ -1535,9 +1525,14 @@ impl<'a> Validator<'a> {
 
     fn ty(&self, ty: &Type) -> Result<(), Error> {
         match ty {
-            Type::String | Type::Bytes | Type::Int | Type::Bool | Type::Duration | Type::Null => {
-                Ok(())
-            }
+            Type::String
+            | Type::Bytes
+            | Type::Int
+            | Type::Bool
+            | Type::Duration
+            | Type::Float
+            | Type::Datetime
+            | Type::Null => Ok(()),
             Type::List(inner) | Type::Map(inner) | Type::Nullable(inner) => self.ty(inner),
             Type::Record(name) if self.records.contains_key(&**name) => Ok(()),
             Type::Record(name) => fail!("the record type {name:?} is not declared"),

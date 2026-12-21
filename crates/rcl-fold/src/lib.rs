@@ -18,6 +18,10 @@ pub fn literal(value: &Value) -> Option<rcl_plan::Constant> {
         Constant::Int(i)
     } else if let Some(s) = value.as_str() {
         Constant::String(s.to_owned())
+    } else if let Some(f) = value.as_float() {
+        Constant::Float(f.to_bits())
+    } else if let Some((secs, nanos)) = value.as_datetime() {
+        Constant::Datetime(value::format_datetime(secs, nanos))
     } else if let Some(n) = value.as_duration() {
         Constant::Duration(n)
     } else if let Some(items) = value.as_list() {
@@ -154,6 +158,8 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
                 Type::Bool => value::Type::Bool,
                 Type::String => value::Type::String,
                 Type::Duration => value::Type::Duration,
+                Type::Datetime => value::Type::Datetime,
+                Type::Float => value::Type::Float,
                 _ => unreachable!("parse requires a scalar type"),
             };
             func::conversion::parse(
