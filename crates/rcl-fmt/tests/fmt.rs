@@ -413,6 +413,28 @@ fn repeated_roots_keep_distinct_bindings_instead_of_dotted_paths() {
 }
 
 #[test]
+fn match_values_keep_arm_comments_and_block_indentation() {
+    for (source, want) in [
+        (
+            "output: match x\n    true: # choose one\n        key: \"A\"\n    else: \"B\"\n",
+            "output: match x\n    true: # choose one\n        key: \"A\"\n    else: \"B\"\n",
+        ),
+        (
+            "output: match x\n  - 1,  0: match y\n    \"a\": true\n    else: false\n",
+            "output: match x\n    -1, 0: match y\n        \"a\": true\n        else: false\n",
+        ),
+        (
+            "output: match x\n    1:\n        - 1\n        - 2\n    else: []\n",
+            "output: match x\n    1:\n        - 1\n        - 2\n    else: []\n",
+        ),
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once, want);
+        assert_eq!(format_ok(&once), once);
+    }
+}
+
+#[test]
 fn match_cases_use_the_final_width_and_preserve_comments() {
     for (source, want) in [
         (

@@ -62,6 +62,12 @@ fn value_names(expr: &ast::Expr, expected: Option<&ast::TypeRef>, out: &mut Vec<
         }
         ast::Expr::Fields(fields) => field_names(fields, expected, out),
         ast::Expr::Construct { ty, fields } => field_names(fields, Some(ty), out),
+        ast::Expr::Match(value) => {
+            names(&value.subject, out);
+            for arm in &value.arms {
+                value_names(&arm.value, expected, out);
+            }
+        }
         ast::Expr::Collect(collect) => {
             names(&collect.each.items, out);
             let local: Vec<&str> = collect.each.names.iter().map(|n| n.name.as_str()).collect();
@@ -237,6 +243,14 @@ impl Checker<'_> {
                 let mut value = self.map(fields, &declared, place)?;
                 value.at = self.pos(ty.span);
                 Some(value)
+            }
+            ast::Expr::Match(value) => {
+                self.error(
+                    Code::NotSupported,
+                    value.span,
+                    "match values are not supported yet",
+                );
+                None
             }
             ast::Expr::Collect(collect) => self.collect(collect, place, expected),
             ast::Expr::Paren { inner, .. } => {

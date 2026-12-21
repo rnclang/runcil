@@ -1,11 +1,31 @@
 //! Patterns, case ordering and the two forms of a match step body.
 
 use super::{Parser, R};
-use crate::ast::{Case, CaseHead, Expr, Item, MatchStep, Pattern};
+use crate::ast::{Arm, Case, CaseHead, Expr, Item, MatchStep, MatchValue, Pattern};
 use crate::token::Kind;
 use rcl_diag::Span;
 
 impl Parser<'_> {
+    pub(super) fn match_value(&mut self) -> R<Expr> {
+        let start = self.bump().span.start;
+        let subject = self.expr()?;
+        self.expect(Kind::Newline, "a line break before the first match arm")?;
+        self.enter()?;
+        let arms = self.cases(subject.span().end, |p, head| {
+            let value = p.value_expr(true)?;
+            if !value.ends_line() {
+                p.expect(Kind::Newline, "the end of the match arm")?;
+            }
+            Ok(Arm { head, value })
+        });
+        self.depth -= 1;
+        Ok(Expr::Match(Box::new(MatchValue {
+            subject,
+            arms,
+            span: Span::new(start, self.last_end),
+        })))
+    }
+
     pub(super) fn match_step(&mut self) -> R<MatchStep> {
         let start = self.bump().span;
         let subject = self.expr()?;

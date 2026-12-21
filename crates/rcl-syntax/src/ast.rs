@@ -117,6 +117,26 @@ pub struct MatchStep {
     pub span: Span,
 }
 
+/// A complete value chosen by matching a subject against literal patterns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchValue {
+    /// The expression after `match`.
+    pub subject: Expr,
+    /// In source order, including a final `else` when present.
+    pub arms: Vec<Arm>,
+    /// From `match` through the final value.
+    pub span: Span,
+}
+
+/// One alternative of a match value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arm {
+    /// The patterns or `else`.
+    pub head: CaseHead,
+    /// The value supplied if the arm matches.
+    pub value: Expr,
+}
+
 /// The body of a case in a `match` step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Case {
@@ -399,6 +419,8 @@ pub enum Expr {
     Call(Box<Call>),
     /// A collection built by iteration.
     Collect(Box<Collect>),
+    /// A block that chooses a value by its subject.
+    Match(Box<MatchValue>),
     /// A block of fields in a value position (language.md, section 11.2).
     Fields(Box<Fields>),
     /// A type followed by a block of fields (language.md, section 4.4).
@@ -470,7 +492,7 @@ impl Expr {
     pub(crate) fn ends_line(&self) -> bool {
         matches!(
             self,
-            Self::Collect(_) | Self::Construct { .. } | Self::Elements { .. }
+            Self::Collect(_) | Self::Match(_) | Self::Construct { .. } | Self::Elements { .. }
         ) || matches!(self, Self::Fields(f) if !f.line)
     }
 
@@ -483,6 +505,7 @@ impl Expr {
             Expr::Name(id) => id.span,
             Expr::Call(call) => call.span,
             Expr::Collect(collect) => collect.span,
+            Expr::Match(value) => value.span,
             Expr::Fields(fields) => fields.span,
             Expr::Construct { ty, fields } => ty.span.to(fields.span),
             Expr::Index { base, brackets, .. } => base.span().to(*brackets),

@@ -694,6 +694,55 @@ fn field_values_are_bounded_and_do_not_consume_the_next_statement() {
 }
 
 #[test]
+fn match_values_allow_nested_blocks_and_contextual_field_names() {
+    let source = r#"values:
+    tree:
+        match: "name"
+    selected: match tree.match
+        "a", 'b':
+            - 1
+            - 2
+        else: match count
+            -1, 0:
+                code: 404
+            else: []
+output: selected
+"#;
+    let parsed = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&parsed), []);
+    let Item::Values(vars) = &parsed.file.items[0] else {
+        panic!("values")
+    };
+    let Expr::Match(value) = &vars.bindings[1].value else {
+        panic!("match")
+    };
+    assert_eq!(text(&parsed, value.subject.span()), "tree.match");
+    assert_eq!(value.arms.len(), 2);
+    assert_eq!(value.arms[0].head.patterns.len(), 2);
+    assert!(matches!(value.arms[0].value, Expr::Elements { .. }));
+    let Expr::Match(inner) = &value.arms[1].value else {
+        panic!("nested match")
+    };
+    assert!(matches!(inner.arms[0].value, Expr::Fields(_)));
+    assert!(inner.arms[1].head.patterns.is_empty());
+    assert!(text(&parsed, value.span).ends_with("else: []"));
+    assert!(parsed.file.output.is_some());
+}
+
+#[test]
+fn match_values_respect_the_expression_depth_limit() {
+    let mut source = "output: ".to_owned();
+    for level in 1..=MAX_DEPTH + 1 {
+        source.push_str("match system\n");
+        source.push_str(&" ".repeat(level));
+        source.push_str("1: ");
+    }
+    source.push_str("true\n");
+    let parsed = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&parsed)[0].0, "RCL1102");
+}
+
+#[test]
 fn match_cases_keep_patterns_aliases_and_the_written_form() {
     let source = r#"match family as site:
     - 1, true, 'red': exec "probe" as probe: when: ready
