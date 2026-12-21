@@ -6,8 +6,9 @@
 //! `darwin-arm64` of rnclang/runtime at 7be08f4fa556. `RCL_UPDATE=1`
 //! writes the golden files again.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use rcl_contract::Profile;
 use rcl_llvm::{BITCODE, IR, LinkMode, Pack, Stop, Tools, build, generate, link_args};
@@ -71,25 +72,32 @@ fn llvm_as() -> PathBuf {
 
 /// Assembles `ir` and gives the error of `llvm-as`, if any.
 fn assemble(llvm_as: &Path, name: &str, ir: &str) -> Result<(), String> {
-    let out = std::env::temp_dir().join(format!(
-        "rcl-llvm-{}-{}.ll",
-        std::process::id(),
-        name.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
-    ));
-    std::fs::write(&out, ir).expect("a temporary file");
-    let result = Command::new(llvm_as)
-        .arg(&out)
-        .arg("-o")
-        .arg(out.with_extension("bc"))
-        .output()
+    // Case names repeat across suites in the same process. Each assembler
+    // owns its input and output pipes, even when two cases have the same name.
+    let mut child = Command::new(llvm_as)
+        .args(["-", "-o", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("llvm-as runs");
-    let _ = std::fs::remove_file(&out);
-    let _ = std::fs::remove_file(out.with_extension("bc"));
-    if result.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&result.stderr).into_owned())
+    let written = child
+        .stdin
+        .take()
+        .expect("piped input")
+        .write_all(ir.as_bytes());
+    let result = child.wait_with_output().expect("llvm-as finishes");
+    if !result.status.success() {
+        return Err(format!(
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        ));
     }
+    written.map_err(|e| format!("{name}: {e}"))?;
+    if result.stdout.is_empty() {
+        return Err(format!("{name}: llvm-as produced no bitcode"));
+    }
+    Ok(())
 }
 
 const GOLDEN: [(&str, &str); 12] = [
@@ -142,6 +150,34 @@ const GOLDEN: [(&str, &str); 12] = [
         "exec \"nproc\" as cpus:\n    output: result\n\nmessage \"Status \" + cpus.output.status\n\noutput: cpus.output.outcome + cpus.stdout\n",
     ),
 ];
+
+#[test]
+fn concurrent_assemblies_keep_same_named_modules_separate() {
+    // The golden modules and the conformance suite both include "message".
+    // Mix good and bad IR so reading a peer's input cannot pass unnoticed.
+    let tool = &llvm_as();
+    let ready = &std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for i in 0..4 {
+            scope.spawn(move || {
+                let valid = i % 2 == 0;
+                let ir = if valid {
+                    "define void @f() { ret void }"
+                } else {
+                    "invalid instruction"
+                };
+                ready.wait();
+                let result = assemble(tool, "message", ir);
+                if valid {
+                    assert!(result.is_ok(), "{result:?}");
+                } else {
+                    let err = result.unwrap_err();
+                    assert!(err.contains("invalid instruction"), "{err}");
+                }
+            });
+        }
+    });
+}
 
 #[test]
 fn golden_modules() {
