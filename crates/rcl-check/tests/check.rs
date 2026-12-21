@@ -58,6 +58,105 @@ output: Node.host
 }
 
 #[test]
+fn common_records_merge_presence_and_nested_types_in_left_order() {
+    for output in [
+        "left if choose else right",
+        "[left, right][0]",
+        "match choose\n    true: left\n    else: right",
+        "optional ?? right",
+        "default(left, right)",
+        "concat([left], [right])[0]",
+    ] {
+        let source = format!(
+            r#"type Left:
+    name: string
+    count?: int
+    note: string? = null
+type Right:
+    note?: string?
+    count: int?
+    name: string?
+param left: Left
+param right: Right
+param optional: Left?
+param choose: bool
+output: {output}
+"#
+        );
+        let plan = check_all(&source).unwrap_or_else(|errors| panic!("{output}: {errors:?}"));
+        round_trip(output, &plan);
+        let ty = &plan.scenario.output.as_ref().unwrap().ty;
+        let record = plan.record(ty.record().unwrap()).unwrap();
+        let fields = record
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.ty.clone(), f.optional))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            fields,
+            [
+                ("name", Type::nullable(Type::String), false),
+                ("count", Type::nullable(Type::Int), true),
+                ("note", Type::nullable(Type::String), true),
+            ],
+            "{output}"
+        );
+        assert!(record.fields.iter().all(|f| f.default.is_none()));
+    }
+}
+
+#[test]
+fn common_records_prefer_a_compatible_input_and_report_the_first_conflict() {
+    let source = "type One:\n    id: int\ntype Two:\n    tag?: bool\n    id: int?\nparam a: One\nparam b: Two\n";
+    for output in ["[a, b]", "[b, a, b]"] {
+        let plan = check_all(&format!("{source}output: {output}\n")).unwrap();
+        round_trip(output, &plan);
+        assert_eq!(
+            plan.scenario.output.unwrap().ty,
+            Type::list(Type::Record("Two".into()))
+        );
+    }
+    let errors = check_all(&format!(
+        "{source}param bad: map[int]\noutput: [a, b, bad]\n"
+    ))
+    .unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2301");
+    assert_eq!(errors[0].position.column, 16);
+    for fields in ["id: string", "id: int\n    tag: bool", "other: int"] {
+        let source = format!(
+            "type A:\n    id: int\ntype B:\n    {fields}\nparam a: A\nparam b: B\noutput: [a, b]\n"
+        );
+        let errors = check_all(&source).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), "RCL2301", "{fields}");
+        assert_eq!(errors[0].position.column, 13);
+    }
+}
+
+#[test]
+fn common_records_share_repeated_child_layouts() {
+    let mut source =
+        String::from("type A0:\n    a?: int\n    b: int\ntype B0:\n    b?: int\n    a: int\n");
+    for i in 1..=24 {
+        for side in ['A', 'B'] {
+            let child = format!("{side}{}", i - 1);
+            source.push_str(&format!(
+                "type {side}{i}:\n    x: {child}\n    y: {child}\n"
+            ));
+        }
+    }
+    source.push_str("param a: map[list[A24?]]\nparam b: map[list[B24]]\noutput: [a, b]\n");
+    let plan = check_all(&source).unwrap();
+    round_trip("common layout graph", &plan);
+    assert_eq!(
+        plan.types
+            .iter()
+            .filter(|r| r.name.starts_with("record.common."))
+            .count(),
+        25
+    );
+}
+
+#[test]
 fn structural_assignments_match_fields_by_name_at_every_depth() {
     let source = r#"type Data:
     name: string

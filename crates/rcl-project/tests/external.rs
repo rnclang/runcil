@@ -54,6 +54,45 @@ output: render(a, "Ada") + render(b, "Bob")
 }
 
 #[test]
+fn shared_body_keeps_distinct_inferred_record_layouts() {
+    let source = r#"type IntLeft:
+    x: int
+    y?: int
+type IntRight:
+    y: int
+    x?: int
+type StringLeft:
+    x: string
+    y?: string
+type StringRight:
+    y: string
+    x?: string
+
+template numbers:
+    param left: IntLeft
+    param right: IntRight
+    source: "./shared.rclt"
+
+template words:
+    param left: StringLeft
+    param right: StringRight
+    source: "./shared.rclt"
+"#;
+    let plan = check(source, &[("shared.rclt", "$(json([left, right]))")])
+        .unwrap()
+        .plan;
+    plan.validate().unwrap();
+    let inferred: Vec<_> = plan
+        .types
+        .iter()
+        .filter(|record| record.name.starts_with("record.common."))
+        .collect();
+    assert_eq!(inferred.len(), 2);
+    assert_ne!(inferred[0].name, inferred[1].name);
+    assert_ne!(inferred[0].fields[0].ty, inferred[1].fields[0].ty);
+}
+
+#[test]
 fn a_source_template_must_return_string() {
     let source = "template a returns int:\n    source: \"./body.rclt\"\n";
     let errors = check(source, &[("body.rclt", "1")]).unwrap_err();

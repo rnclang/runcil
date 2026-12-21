@@ -798,6 +798,38 @@ fn record_declarations_emit_one_layout_per_parameter_type() {
 }
 
 #[test]
+fn inferred_null_only_fields_survive_record_reordering() {
+    let source = "values:\n    a: id: 1, empty: null\n    b: empty: null, id: 2\noutput: [a, b]\n";
+    let ir = generate(&plan(source), &pack()).unwrap();
+    assert_eq!(ir.matches("call void @rcl_narrow(").count(), 1);
+    assemble(&llvm_as(), "null-field", &ir).expect("a shared record with an inferred null");
+
+    // Null has no source spelling as a declared parameter type.
+    let mut invalid = plan("param a: string\noutput: 1\n");
+    let id = invalid.scenario.params[0].var;
+    invalid.variables[id as usize].ty = rcl_plan::Type::Null;
+    assert!(generate(&invalid, &pack()).is_err());
+}
+
+#[test]
+fn inferred_null_only_fields_work_in_sort_and_flow_narrowing() {
+    let sources = [
+        (
+            "sort",
+            "values:\n    one:\n        id: 1\n        a: 1\n        b: null\n        empty: null\n    two:\n        id: 2\n        a: null\n        b: 2\n        empty: null\n    items: [one, two]\noutput: sortBy(items, \"id\")\n",
+        ),
+        (
+            "flow",
+            "param c: bool\nvalues:\n    one:\n        a: 1\n        b: null\n        empty: null\n    two:\n        a: null\n        b: 2\n        empty: null\n    joined: one if c else two\n    maybe: joined if c else null\noutput: maybe if maybe has value else null\n",
+        ),
+    ];
+    for (name, source) in sources {
+        let ir = generate(&plan(source), &pack()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assemble(&llvm_as(), name, &ir).expect("valid module with inferred null field");
+    }
+}
+
+#[test]
 fn a_presence_test_evaluates_its_operand_once() {
     let source = "param title: string? = null\nparam m: map[int]\noutput: [m[\"k\"] has value, args.title is present]\n";
     let ir = generate(&plan(source), &pack()).unwrap();

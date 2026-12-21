@@ -519,10 +519,19 @@ impl<'a> Gen<'a> {
     /// Emit children first so each distinct type gets a single address.
     /// The spelling shown in help does not participate in binding.
     fn type_ref(&mut self, ty: &Type) -> Result<Word, Error> {
+        self.descriptor(ty, false)
+    }
+
+    /// The layout of a checked assignment can contain inferred null-only
+    /// fields. A declared type for a binding or type test cannot.
+    fn descriptor(&mut self, ty: &Type, inferred: bool) -> Result<Word, Error> {
         let plan = self.plan;
         let mut pending = vec![(ty, false)];
         let mut visiting = BTreeSet::new();
         while let Some((current, ready)) = pending.pop() {
+            if *current == Type::Null && !inferred {
+                return Err(Error("null cannot be a declared type".into()));
+            }
             if self.types.contains_key(current) {
                 continue;
             }
@@ -572,7 +581,9 @@ impl<'a> Gen<'a> {
             Type::Duration => ("duration", Word::Null),
             Type::Datetime => ("datetime", Word::Null),
             Type::Float => ("float", Word::Null),
-            Type::Null => return Err(Error("null cannot be a declared type".into())),
+            // The assignment already established the only possible value.
+            // The any descriptor preserves the null and has no children.
+            Type::Null => ("any", Word::Null),
             Type::List(item) => ("list", self.emitted_type(item)?),
             Type::Map(value) => ("map", self.emitted_type(value)?),
             Type::Nullable(ty) => ("nullable", self.emitted_type(ty)?),
@@ -912,7 +923,7 @@ impl<'a> Gen<'a> {
                 if needs_view {
                     let input = self.temp(body);
                     self.eval(body, value, &input)?;
-                    let target = self.type_ref(&expr.ty)?.typed().1;
+                    let target = self.descriptor(&expr.ty, true)?.typed().1;
                     self.call(body, "rcl_narrow", &[&input, &target, dest])?;
                 } else {
                     self.eval(body, value, dest)?;
@@ -1053,7 +1064,7 @@ impl<'a> Gen<'a> {
                 let (args, count) =
                     self.values_in_order(body, &args, argument_indices, args.len())?;
                 let ty = match rcl_plan::call_type(function, &expr.ty) {
-                    Some(target) => self.type_ref(target)?.typed().1,
+                    Some(target) => self.descriptor(target, function == "sortBy")?.typed().1,
                     None => "null".to_owned(),
                 };
                 let symbol = function.replace('.', "_");

@@ -1,6 +1,7 @@
 //! Expressions: names, types, presence and the plan nodes.
 
 mod call;
+mod common;
 mod construction;
 pub(super) use construction::default_expr;
 mod presence;
@@ -900,7 +901,7 @@ impl Checker<'_> {
                 only_literals &= value.is_none() || *part == Type::Null;
                 common = match &common {
                     None => Some(part.clone()),
-                    Some(ty) => match common_type(ty, part) {
+                    Some(ty) => match self.common_type(ty, part, item.span()) {
                         Some(ty) => Some(ty),
                         None => {
                             self.error(
@@ -1757,39 +1758,10 @@ fn widen(value: &mut Expr, target: &Type) {
     }
 }
 
-/// Compute the common type of two inferred parts. Record compatibility
-/// and any permutation of their fields are checked by align_element.
-fn common_type(a: &Type, b: &Type) -> Option<Type> {
-    if b.widens_to(a) {
-        return Some(a.clone());
-    }
-    if a.widens_to(b) {
-        return Some(b.clone());
-    }
-    Some(match (a, b) {
-        (Type::Null, ty) | (ty, Type::Null) => Type::nullable(ty.clone()),
-        (Type::Nullable(_), _) | (_, Type::Nullable(_)) => {
-            Type::nullable(common_type(&plain(a), &plain(b))?)
-        }
-        (Type::List(a), Type::List(b)) => Type::list(common_type(a, b)?),
-        (Type::Map(a), Type::Map(b)) => Type::map(common_type(a, b)?),
-        (Type::Record(_), Type::Record(_)) => a.clone(),
-        _ => return None,
-    })
-}
-
 fn required(ty: &Type) -> &Type {
     match ty {
         Type::Nullable(inner) => inner,
         _ => ty,
-    }
-}
-
-/// The type without its nullable form.
-fn plain(ty: &Type) -> Type {
-    match ty {
-        Type::Nullable(inner) => (**inner).clone(),
-        ty => ty.clone(),
     }
 }
 
