@@ -1,0 +1,7 @@
+type Release:
+    name: string
+    port: int = 8080
+
+param raw: string = '{"releases":[{"name":"api","port":8080}]}'
+
+output: raw |> json.decode[Release](at: "/releases/0")

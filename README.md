@@ -335,6 +335,10 @@ the same rules to each element or value.
 
 ## Decode a document
 
+[Read the first release name](examples/releases/README.md) from an
+argument file or a command. The examples show how to require a string,
+keep a missing key out of a report or return JSON null for an empty list.
+
 Use `json.decode[T]` or `yaml.decode[T]` to read a document as a specific
 type. Save this example as `release.rcl` and run `runcil run release.rcl`.
 It prints `{"name":"web","port":8080}`.
@@ -360,18 +364,10 @@ field can take its default. An explicit `null` must fit the field type.
 Unknown fields and incompatible values give `RCL6103` with the path to
 the offending value.
 
-A lookup on `any` can be missing. To return JSON null in that case,
-give the output a fallback. Without it, `runcil check` reports `RCL2303`.
-
-```rcl
-param raw: string = '{"releases":[{"name":"api"}]}'
-
-output: json.decode[any](raw).releases[0].name ?? null
-```
-
-This prints `"api"` by default and `null` for an empty list. A fallback
-also handles an explicit null. Malformed JSON and a number in place of
-the list still fail.
+A lookup on `any` can be missing. The entire output needs a value
+(`RCL2303`). Use [a fallback](examples/releases/lookup.rcl) to return
+JSON null or [an inferred record](examples/releases/report.rcl) to omit
+the missing field.
 
 ## Check a value before using it
 

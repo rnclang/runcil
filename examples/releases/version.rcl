@@ -1,0 +1,5 @@
+param config: string = "version: 1.20"
+
+output:
+    number: yaml.decode[any](config, at: "/version")
+    spelling: yaml.decode[string](config, at: "/version")

@@ -6,6 +6,8 @@ set -euo pipefail
 root=$(cd "${1:?pass the prepared directory}" && pwd)
 work=$(mktemp -d "$root/check.XXXXXXXX")
 cp examples/hello.rcl fuzz/seeds/collect-item.rcl fuzz/seeds/servers.rcl "$work/"
+mkdir "$work/releases"
+cp examples/releases/*.rcl examples/releases/releases.json "$work/releases/"
 cd "$work"
 mkdir path
 ln -s "$(type -P echo)" path/echo
@@ -1175,8 +1177,8 @@ type Release:
     tags: list[string] = []
     port?: int?
 
-param raw: string = '{"a/b":[{"m~n":{"name":"api"}}]}'
-param pointer: string = "/a~1b/0/m~0n"
+param raw: string = '{"releases":[{"name":"api","port":8080}]}'
+param pointer: string = "/releases/0"
 param config: string = "name: 1.20\nport: null"
 
 output:
@@ -1192,7 +1194,10 @@ for mode in merged objects; do
     offline "$runcil" build --link "$mode" -o "decoded-$mode" decoded.rcl
     capture "decoded-default-$mode" "./decoded-$mode"
     test "$(cat "decoded-default-$mode.status")" = 0
-    test "$(cat "decoded-default-$mode.out")" = '{"selected":{"name":"api","tags":[]},"whole":{"name":"1.20","tags":[],"port":null},"names":[{"name":"web","tags":["live"]}],"lookup":4,"ports":{"api":80},"dynamic":true}'
+    test "$(cat "decoded-default-$mode.out")" = '{"selected":{"name":"api","tags":[],"port":8080},"whole":{"name":"1.20","tags":[],"port":null},"names":[{"name":"web","tags":["live"]}],"lookup":4,"ports":{"api":80},"dynamic":true}'
+    capture "decoded-escaped-$mode" "./decoded-$mode" --raw '{"a/b":[{"m~n":{"name":"api"}}]}' --pointer /a~1b/0/m~0n
+    test "$(cat "decoded-escaped-$mode.status")" = 0
+    test "$(cat "decoded-escaped-$mode.out")" = '{"selected":{"name":"api","tags":[]},"whole":{"name":"1.20","tags":[],"port":null},"names":[{"name":"web","tags":["live"]}],"lookup":4,"ports":{"api":80},"dynamic":true}'
     capture "decoded-nested-$mode" "./decoded-$mode" --raw '{"x":{"name":"db","port":5432}}' --pointer /x
     test "$(cat "decoded-nested-$mode.status")" = 0
     test "$(cat "decoded-nested-$mode.out")" = '{"selected":{"name":"db","tags":[],"port":5432},"whole":{"name":"1.20","tags":[],"port":null},"names":[{"name":"web","tags":["live"]}],"lookup":4,"ports":{"api":80},"dynamic":true}'
@@ -1204,7 +1209,7 @@ for mode in merged objects; do
     test "$(cat "decoded-absent-$mode.status")" = 1
     test ! -s "decoded-absent-$mode.out"
     grep -F 'RCL6104 PathNotFound at decoded.rcl:11:22' "decoded-absent-$mode.err" >/dev/null
-    capture "decoded-type-$mode" "./decoded-$mode" --pointer /a~1b
+    capture "decoded-type-$mode" "./decoded-$mode" --pointer /releases
     test "$(cat "decoded-type-$mode.status")" = 1
     test ! -s "decoded-type-$mode.out"
     grep -F 'RCL6103 InvalidExternalData at decoded.rcl:11:22' "decoded-type-$mode.err" >/dev/null
@@ -1221,7 +1226,7 @@ for mode in merged objects; do
     test ! -s "decoded-yaml-$mode.out"
     grep -F 'RCL6101 MalformedDocument at decoded.rcl:12:12' "decoded-yaml-$mode.err" >/dev/null
 done
-for result in default nested invalid absent type syntax duplicate yaml; do
+for result in default escaped nested invalid absent type syntax duplicate yaml; do
     compare "decoded-$result-merged" "decoded-$result-objects"
 done
 
@@ -1864,42 +1869,69 @@ for result in normal large empty zero negative; do
     compare "collections-$result-merged" "collections-$result-objects"
 done
 
-# Run the fallback suggested for a possibly missing dynamic output.
-cat >maybe-output.rcl <<'EOF'
-param raw: string = '{"releases":[{"name":"api"}]}'
+# Exercise the release examples directly. A file can fail at argument
+# binding (2). The same text from a command fails during execution (1).
+offline "$runcil" fmt --check releases
+offline "$runcil" check releases
+for src in releases/*.rcl; do
+    for mode in merged objects; do
+        offline "$runcil" build --link "$mode" -o "${src%.rcl}-$mode" "$src"
+    done
+done
+release_example() {
+    local program=$1 case_name=$2 status=$3 expected=$4 label mode
+    shift 4
+    label="release-$program-$case_name"
+    for mode in merged objects; do
+        # Argument errors print argv[0]. Give both builds the same name.
+        ln -sf "$program-$mode" "releases/$program"
+        capture "$label-$mode" "./releases/$program" "$@"
+        test "$(cat "$label-$mode.status")" = "$status"
+        if test "$status" = 0; then
+            test "$(cat "$label-$mode.out")" = "$expected"
+        else
+            test ! -s "$label-$mode.out"
+            grep -F "$expected" "$label-$mode.err" >/dev/null
+        fi
+    done
+    compare "$label-merged" "$label-objects"
+}
+release_example arguments original 0 '"api"' --args-file releases/releases.json
+release_example validated original 0 '"api"' --args-file releases/releases.json
+release_example command original 0 '"api"'
+release_example lookup original 0 '"api"'
+release_example report original 0 '{"name":"api","port":8080}'
+release_example release original 0 '{"name":"api","port":8080}'
+release_example version original 0 '{"number":1.2,"spelling":"1.20"}'
 
-output: json.decode[any](raw).releases[0].name ?? null
-EOF
-offline "$runcil" fmt --check maybe-output.rcl
-for mode in merged objects; do
-    offline "$runcil" build --link "$mode" -o "maybe-output-$mode" maybe-output.rcl
-    capture "maybe-output-default-$mode" "./maybe-output-$mode"
-    test "$(cat "maybe-output-default-$mode.status")" = 0
-    test "$(cat "maybe-output-default-$mode.out")" = '"api"'
-    capture "maybe-output-empty-$mode" "./maybe-output-$mode" --raw '{"releases":[]}'
-    test "$(cat "maybe-output-empty-$mode.status")" = 0
-    test "$(cat "maybe-output-empty-$mode.out")" = 'null'
-    capture "maybe-output-absent-$mode" "./maybe-output-$mode" --raw '{"releases":[{}]}'
-    test "$(cat "maybe-output-absent-$mode.status")" = 0
-    test "$(cat "maybe-output-absent-$mode.out")" = 'null'
-    capture "maybe-output-null-$mode" "./maybe-output-$mode" --raw '{"releases":[{"name":null}]}'
-    test "$(cat "maybe-output-null-$mode.status")" = 0
-    test "$(cat "maybe-output-null-$mode.out")" = 'null'
-    capture "maybe-output-number-$mode" "./maybe-output-$mode" --raw '{"releases":[{"name":99}]}'
-    test "$(cat "maybe-output-number-$mode.status")" = 0
-    test "$(cat "maybe-output-number-$mode.out")" = '99'
-    capture "maybe-output-wrong-$mode" "./maybe-output-$mode" --raw '{"releases":1}'
-    test "$(cat "maybe-output-wrong-$mode.status")" = 1
-    test ! -s "maybe-output-wrong-$mode.out"
-    grep -F 'RCL4009 DynamicTypeMismatch at maybe-output.rcl:3:39' "maybe-output-wrong-$mode.err" >/dev/null
-    capture "maybe-output-malformed-$mode" "./maybe-output-$mode" --raw '{'
-    test "$(cat "maybe-output-malformed-$mode.status")" = 1
-    test ! -s "maybe-output-malformed-$mode.out"
-    grep -F 'RCL6101 MalformedDocument at maybe-output.rcl:3:9' "maybe-output-malformed-$mode.err" >/dev/null
-done
-for result in default empty absent null number wrong malformed; do
-    compare "maybe-output-$result-merged" "maybe-output-$result-objects"
-done
+# Each row gives the document, the dynamic result, the required string's
+# error and the fields kept in an inferred record.
+release_row() {
+    local sample=$1 raw=$2 dynamic=$3 required=$4 report=$5
+    printf '%s\n' "$raw" >release-input.json
+    release_example arguments "$sample" 0 "$dynamic" --args-file release-input.json
+    release_example validated "$sample" 2 RCL6103 --args-file release-input.json
+    release_example command "$sample" 1 "$required" --raw "$raw"
+    release_example lookup "$sample" 0 "$dynamic" --raw "$raw"
+    release_example report "$sample" 0 "$report" --raw "$raw"
+}
+release_row absent '{"releases":[{"port":8080}]}' null RCL6104 '{"port":8080}'
+release_row null '{"releases":[{"name":null,"port":8080}]}' null RCL6103 '{"name":null,"port":8080}'
+release_row number '{"releases":[{"name":42,"port":8080}]}' 42 RCL6103 '{"name":42,"port":8080}'
+
+printf '%s\n' '{' >release-input.json
+release_example arguments malformed 2 RCL6101 --args-file release-input.json
+release_example validated malformed 2 RCL6101 --args-file release-input.json
+release_example command malformed 1 RCL6101 --raw '{'
+release_example lookup malformed 1 'RCL6101 MalformedDocument at lookup.rcl:3:9' --raw '{'
+release_example lookup empty 0 null --raw '{"releases":[]}'
+release_example lookup wrong 1 'RCL4009 DynamicTypeMismatch at lookup.rcl:3:39' --raw '{"releases":1}'
+release_example release default 0 '{"name":"api","port":8080}' --raw '{"releases":[{"name":"api"}]}'
+release_example release extra 1 RCL6103 --raw '{"releases":[{"name":"api","tag":"x"}]}'
+release_example release null 1 RCL6103 --raw '{"releases":[{"name":"api","port":null}]}'
+printf '%s\n' '{"releases":[{"name":"web"},{}]}' >release-input.json
+release_example validated second 2 RCL6103 --args-file release-input.json
+release_example command second 0 '"web"' --raw "$(cat release-input.json)"
 
 # Check every member of dynamic data and use the tested record layout in the branch.
 cat >guarded.rcl <<'EOF'

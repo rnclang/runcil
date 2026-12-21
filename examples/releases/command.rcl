@@ -1,0 +1,5 @@
+param raw: string = '{"releases":[{"name":"api","port":8080}]}'
+
+exec ["echo", raw] as response: readOnly: true
+
+output: json.decode[string](response.text, at: "/releases/0/name")
