@@ -507,6 +507,11 @@ pub enum ExprKind {
         /// The checked string argument.
         text: Box<Expr>,
     },
+    /// `-operand`, with checked signed negation.
+    Neg {
+        /// The integer to negate.
+        operand: Box<Expr>,
+    },
     /// `not operand`.
     Not {
         /// The operand, of the type `bool`.
@@ -609,6 +614,20 @@ pub enum BinaryOp {
     Eq,
     /// `a != b`, as `Eq`.
     Ne,
+    /// `a < b` for operands of one ordered type.
+    Lt,
+    /// `a <= b` for operands of one ordered type.
+    Le,
+    /// `a > b` for operands of one ordered type.
+    Gt,
+    /// `a >= b` for operands of one ordered type.
+    Ge,
+    /// `a - b`, for two `int`.
+    Sub,
+    /// `a / b`, for two `int`, rounded toward zero.
+    Div,
+    /// `a % b`, for two `int`, with the sign of the dividend.
+    Rem,
     /// `a + b`, for two `int`.
     Add,
     /// `a * b`, for two `int`.
@@ -1229,10 +1248,28 @@ impl<'a> Validator<'a> {
                 }
                 self.expr_in(text, scope)
             }
+            ExprKind::Neg { operand } => {
+                if expr.ty != Type::Int || operand.ty != Type::Int {
+                    fail!(
+                        "{} has a non-integer operand or result of negation",
+                        expr.at
+                    );
+                }
+                self.expr_in(operand, scope)
+            }
             ExprKind::Not { operand } => self.expr_in(operand, scope),
             ExprKind::Binary { op, left, right } => {
-                if matches!(op, BinaryOp::Add | BinaryOp::Mul)
-                    && (left.ty != Type::Int || right.ty != Type::Int || expr.ty != Type::Int)
+                if matches!(
+                    op,
+                    BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                ) && (!left.ty.ordered() || left.ty != right.ty || expr.ty != Type::Bool)
+                {
+                    fail!("{} has incompatible types for {op:?}", expr.at);
+                }
+                if matches!(
+                    op,
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
+                ) && (left.ty != Type::Int || right.ty != Type::Int || expr.ty != Type::Int)
                 {
                     fail!("{} has a non-integer operand or result of {op:?}", expr.at);
                 }

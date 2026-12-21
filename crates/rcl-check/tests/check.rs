@@ -46,12 +46,7 @@ fn pipeline_reports_an_unsupported_stage_at_the_pipe() {
 
 #[test]
 fn new_operators_have_diagnostics_at_the_operator() {
-    for (expr, col) in [
-        ("-1", 9),
-        ("1 / 2", 11),
-        ("1 is int", 11),
-        ("1 if true else 0", 11),
-    ] {
+    for (expr, col) in [("1 is int", 11), ("1 if true else 0", 11)] {
         let errors = check_all(&format!("output: {expr}\n")).unwrap_err();
         let d = &errors[0];
         assert_eq!(d.code.to_string(), "RCL2104", "{expr}");
@@ -204,6 +199,84 @@ fn collect_item_fields_report_key_and_value_errors_at_the_source() {
             (diags[0].position.line, diags[0].position.column),
             (line, column)
         );
+    }
+}
+
+#[test]
+fn signed_arithmetic_and_ordering_fold_like_the_runtime() {
+    for (expr, want) in [
+        ("-7 / 3", -2),
+        ("-7 % 3", -1),
+        ("7 % -3", 1),
+        ("-(1 + 2) * 2 - 4", -10),
+        ("-0o10", -8),
+        ("-9223372036854775808", i64::MIN),
+        ("-9223372036854775808 % -1", 0),
+    ] {
+        let p = check_all(&format!("output: {expr}\n")).unwrap();
+        round_trip(expr, &p);
+        let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_int(), Some(want), "{expr}");
+    }
+    for (expr, want) in [
+        ("1 < 2", true),
+        ("2 <= 2", true),
+        ("3 > 5", false),
+        ("2 >= 3", false),
+        (r#""a" < "ж""#, true),
+        ("true or 1 / 0 < 2", true),
+    ] {
+        let p = check_all(&format!("output: {expr}\n")).unwrap();
+        let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_bool(), Some(want), "{expr}");
+    }
+}
+
+#[test]
+fn arithmetic_diagnostics_select_the_operation_or_literal() {
+    for (expr, code, offset) in [
+        ("1 / 0", "RCL4002", 2),
+        ("10 % 0", "RCL4002", 3),
+        ("-9223372036854775808 / -1", "RCL4001", 21),
+        ("-(-9223372036854775808)", "RCL4001", 0),
+        ("-9223372036854775808 - 1", "RCL4001", 21),
+        ("-9223372036854775809", "RCL2308", 1),
+        ("9223372036854775808", "RCL2308", 0),
+        ("true < false", "RCL2306", 5),
+        ("null < 1", "RCL2304", 0),
+        ("1 >= null", "RCL2304", 5),
+        ("null / false", "RCL2306", 5),
+        ("-false", "RCL2306", 0),
+        ("-null", "RCL2304", 1),
+        (r#"1 - "a""#, "RCL2306", 2),
+    ] {
+        let errors = check_all(&format!("output: {expr}\n")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{expr}");
+        assert_eq!(errors[0].code.to_string(), code, "{expr}");
+        assert_eq!(errors[0].position.column, 9 + offset, "{expr}");
+    }
+}
+
+#[test]
+fn plans_reject_unsafe_operator_types() {
+    for expr in [
+        "1 < 2", "2 <= 2", "3 > 1", "4 >= 3", "2 / 1", "3 % 4", "1 - 2", "-2",
+    ] {
+        let good = check_all(&format!("output: {expr}\n")).unwrap();
+        let mut bad = good.clone();
+        bad.scenario.output.as_mut().unwrap().ty = Type::String;
+        assert!(bad.validate().is_err(), "{expr}");
+        let mut bad = good;
+        let operand = match &mut bad.scenario.output.as_mut().unwrap().kind {
+            ExprKind::Neg { operand } | ExprKind::Binary { right: operand, .. } => operand,
+            other => panic!("{other:?}"),
+        };
+        operand.ty = Type::Bool;
+        assert!(bad.validate().is_err(), "{expr}");
     }
 }
 

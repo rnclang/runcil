@@ -292,9 +292,33 @@ impl Checker<'_> {
                     _ => Some(value),
                 }
             }
-            ast::Expr::Negative { op, .. }
-            | ast::Expr::Test { op, .. }
-            | ast::Expr::Conditional { keyword: op, .. } => {
+            ast::Expr::Negative { op, operand } => {
+                // A direct minus is part of the one exceptional magnitude
+                // whose positive counterpart cannot be represented.
+                if let ast::Expr::Int(span) = operand.as_ref() {
+                    let text = &self.source.text()[span.start as usize..span.end as usize];
+                    if text == "9223372036854775808" {
+                        return node(Type::Int, ExprKind::Int { value: i64::MIN });
+                    }
+                }
+                let arg = self.expr(operand, place, None)?;
+                if !matches!(required(&arg.ty), Type::Int | Type::Null) {
+                    self.error(
+                        Code::InvalidOperands,
+                        *op,
+                        format!("- is not defined for {}", show(&arg.ty)),
+                    );
+                    return None;
+                }
+                let arg = self.fits(operand.span(), arg, Some(&Type::Int))?;
+                node(
+                    Type::Int,
+                    ExprKind::Neg {
+                        operand: Box::new(arg),
+                    },
+                )
+            }
+            ast::Expr::Test { op, .. } | ast::Expr::Conditional { keyword: op, .. } => {
                 self.error(
                     Code::NotSupported,
                     *op,
@@ -351,33 +375,34 @@ impl Checker<'_> {
                 };
                 build(Type::Bool, op, l?, r?)
             }
-            BinOp::Add | BinOp::Mul => {
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Rem
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge => {
                 let l = self.expr(left, place, None);
                 let r = self.expr(right, place, None);
                 let (l, r) = (l?, r?);
-                if l.ty == Type::Null {
-                    return self.fits(left.span(), l, None);
-                }
-                if r.ty == Type::Null {
-                    return self.fits(right.span(), r, None);
-                }
-                let operation = match (op, plain(&l.ty), plain(&r.ty)) {
-                    (BinOp::Add, Type::Int, Type::Int) => BinaryOp::Add,
-                    (BinOp::Mul, Type::Int, Type::Int) => BinaryOp::Mul,
-                    (BinOp::Add, Type::String, Type::String) => BinaryOp::Concat,
-                    (_, a, b) => {
-                        let symbol = if op == BinOp::Mul { "*" } else { "+" };
-                        self.error(
-                            Code::InvalidOperands,
-                            op_span,
-                            format!("{symbol} is not defined for {a} and {b}"),
-                        );
-                        return None;
-                    }
+                let Some((operation, ty)) = arithmetic(op, &l.ty, &r.ty) else {
+                    self.error(
+                        Code::InvalidOperands,
+                        op_span,
+                        format!(
+                            "{} is not defined for {} and {}",
+                            op.text(),
+                            show(&l.ty),
+                            show(&r.ty)
+                        ),
+                    );
+                    return None;
                 };
                 let l = self.fits(left.span(), l, None)?;
                 let r = self.fits(right.span(), r, None)?;
-                build(l.ty.clone(), operation, l, r)
+                build(ty, operation, l, r)
             }
             BinOp::Eq | BinOp::NotEq => {
                 // An operand whose own type is unknown, such as [], gets the
@@ -417,16 +442,7 @@ impl Checker<'_> {
                 };
                 build(Type::Bool, op, l, r)
             }
-            BinOp::Lt
-            | BinOp::Le
-            | BinOp::Gt
-            | BinOp::Ge
-            | BinOp::In
-            | BinOp::NotIn
-            | BinOp::Coalesce
-            | BinOp::Sub
-            | BinOp::Div
-            | BinOp::Rem => {
+            BinOp::In | BinOp::NotIn | BinOp::Coalesce => {
                 self.error(
                     Code::NotSupported,
                     op_span,
@@ -1215,6 +1231,32 @@ pub(super) fn is_empty_list(expr: &ast::Expr) -> bool {
         ast::Expr::Paren { inner, .. } => is_empty_list(inner),
         _ => false,
     }
+}
+
+/// Choose a signature before diagnosing nullability. A literal null can
+/// stand for either operand while selecting a signature (section 8.5).
+fn arithmetic(op: BinOp, a: &Type, b: &Type) -> Option<(BinaryOp, Type)> {
+    let a = required(a);
+    let b = required(b);
+    let ty = match (a, b) {
+        (Type::Null, Type::Null) => &Type::Int,
+        (Type::Null, ty) | (ty, Type::Null) => ty,
+        _ if a == b => a,
+        _ => return None,
+    };
+    Some(match op {
+        BinOp::Add if *ty == Type::Int => (BinaryOp::Add, Type::Int),
+        BinOp::Sub if *ty == Type::Int => (BinaryOp::Sub, Type::Int),
+        BinOp::Mul if *ty == Type::Int => (BinaryOp::Mul, Type::Int),
+        BinOp::Div if *ty == Type::Int => (BinaryOp::Div, Type::Int),
+        BinOp::Rem if *ty == Type::Int => (BinaryOp::Rem, Type::Int),
+        BinOp::Add if *ty == Type::String => (BinaryOp::Concat, Type::String),
+        BinOp::Lt if ty.ordered() => (BinaryOp::Lt, Type::Bool),
+        BinOp::Le if ty.ordered() => (BinaryOp::Le, Type::Bool),
+        BinOp::Gt if ty.ordered() => (BinaryOp::Gt, Type::Bool),
+        BinOp::Ge if ty.ordered() => (BinaryOp::Ge, Type::Bool),
+        _ => return None,
+    })
 }
 
 /// A wider static type does not change the stored value. Keep the

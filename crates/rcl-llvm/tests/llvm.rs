@@ -709,3 +709,16 @@ fn nullable_values_use_the_null_constructor_and_no_conversion() {
     assert_eq!(ir.matches("call i32 @rcl_int_add(").count(), 1);
     assemble(&llvm_as(), "nullable", &ir).expect("a module with nulls");
 }
+
+#[test]
+fn integer_and_ordered_operators_select_their_pack_functions() {
+    let source = "param a: int\nparam b: int\n\noutput:\n    n: [a - b, a / b, a % b, -a]\n    c: [a < b, a <= b, a > b, a >= b]\n";
+    let ir = generate(&plan(source), &pack()).unwrap();
+    for op in ["sub", "div", "rem", "neg"] {
+        assert_eq!(ir.matches(&format!("call i32 @rcl_int_{op}(")).count(), 1);
+    }
+    for op in ["lt", "le", "gt", "ge"] {
+        assert_eq!(ir.matches(&format!("call void @rcl_{op}(")).count(), 1);
+    }
+    assemble(&llvm_as(), "arithmetic", &ir).expect("arithmetic module");
+}

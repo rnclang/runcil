@@ -25,7 +25,9 @@ pub fn is_constant(expr: &Expr) -> bool {
             is_constant(subject) && arms.iter().all(|a| is_constant(&a.value))
         }
         ExprKind::Call { args, .. } => args.iter().all(is_constant),
-        ExprKind::Parse { text: operand } | ExprKind::Not { operand } => is_constant(operand),
+        ExprKind::Parse { text: operand }
+        | ExprKind::Not { operand }
+        | ExprKind::Neg { operand } => is_constant(operand),
         ExprKind::Binary { left, right, .. } => is_constant(left) && is_constant(right),
         ExprKind::List { items } | ExprKind::Text { parts: items } => items.iter().all(is_constant),
         ExprKind::Map { entries } => entries
@@ -121,6 +123,9 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
             )
             .map_err(report)?
         }
+        ExprKind::Neg { operand } => {
+            ops::int_neg(Pos::NONE, &evaluate(operand)?).map_err(report)?
+        }
         ExprKind::Not { operand } => ops::not(&evaluate(operand)?),
         ExprKind::Binary { op, left, right } => {
             let a = evaluate(left)?;
@@ -130,6 +135,13 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
                 BinaryOp::And | BinaryOp::Or => evaluate(right)?,
                 BinaryOp::Eq => ops::eq(&a, &evaluate(right)?),
                 BinaryOp::Ne => ops::ne(&a, &evaluate(right)?),
+                BinaryOp::Lt => ops::lt(&a, &evaluate(right)?),
+                BinaryOp::Le => ops::le(&a, &evaluate(right)?),
+                BinaryOp::Gt => ops::gt(&a, &evaluate(right)?),
+                BinaryOp::Ge => ops::ge(&a, &evaluate(right)?),
+                BinaryOp::Sub => ops::int_sub(Pos::NONE, &a, &evaluate(right)?).map_err(report)?,
+                BinaryOp::Div => ops::int_div(Pos::NONE, &a, &evaluate(right)?).map_err(report)?,
+                BinaryOp::Rem => ops::int_rem(Pos::NONE, &a, &evaluate(right)?).map_err(report)?,
                 BinaryOp::Add => ops::int_add(Pos::NONE, &a, &evaluate(right)?).map_err(report)?,
                 BinaryOp::Mul => ops::int_mul(Pos::NONE, &a, &evaluate(right)?).map_err(report)?,
                 BinaryOp::Concat => ops::str_concat(&a, &evaluate(right)?),
