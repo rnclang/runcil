@@ -1401,7 +1401,8 @@
         "env",
         "workdir",
         "readOnly",
-        "okCodes"
+        "okCodes",
+        "stdin"
       ],
       "name": "core/exec",
       "result": [

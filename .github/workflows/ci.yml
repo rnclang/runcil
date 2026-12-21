@@ -174,7 +174,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 289db15f623bc65f9f44eadf4a71a32c1fad3d41
+      RUNTIME_REVISION: 4ea77d1b1d44812aa1ebe53e40b36a927438b11d
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}
