@@ -96,7 +96,54 @@
       "result": "ptr"
     },
     {
+      "name": "rcl_ge",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_gt",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_in_list",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_in_map",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
       "name": "rcl_int_add",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_int_div",
       "params": [
         "ptr",
         "i32",
@@ -118,6 +165,63 @@
       "result": "i32"
     },
     {
+      "name": "rcl_int_neg",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_int_rem",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_int_sub",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_is_missing",
+      "params": [
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_is_null",
+      "params": [
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_le",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
       "name": "rcl_list_concat",
       "params": [
         "ptr",
@@ -127,10 +231,39 @@
       "result": "void"
     },
     {
+      "name": "rcl_list_index",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
       "name": "rcl_list_new",
       "params": [
         "ptr",
         "i64",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_lt",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_map_index",
+      "params": [
+        "ptr",
+        "ptr",
         "ptr"
       ],
       "result": "void"
