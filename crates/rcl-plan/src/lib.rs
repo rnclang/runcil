@@ -440,6 +440,13 @@ pub struct Expr {
 pub enum ExprKind {
     /// An explicit null, distinct from an absent binding.
     Null,
+    /// A reference known to be present or non-null in its branch.
+    Narrow {
+        /// Whether the guard established presence, independent of nullability.
+        present: bool,
+        /// The unchanged reference with its declared type.
+        value: Box<Expr>,
+    },
     /// A lossless change of static type, such as an int used as an int?.
     Widen {
         /// The unchanged value at its original type.
@@ -1187,6 +1194,23 @@ impl<'a> Validator<'a> {
                     fail!("{} gives a null literal the type {}", expr.at, expr.ty);
                 }
                 Ok(())
+            }
+            ExprKind::Narrow { value, present } => {
+                let non_null = matches!(&value.ty, Type::Nullable(ty) if **ty == expr.ty);
+                if !(non_null || (*present && value.ty == expr.ty))
+                    || !matches!(
+                        &value.kind,
+                        ExprKind::Var { .. }
+                            | ExprKind::Field { .. }
+                            | ExprKind::Binary {
+                                op: BinaryOp::ListIndex | BinaryOp::MapIndex,
+                                ..
+                            }
+                    )
+                {
+                    fail!("{} cannot narrow {} to {}", expr.at, value.ty, expr.ty);
+                }
+                self.expr_in(value, scope)
             }
             ExprKind::Widen { value } => {
                 if !value.ty.widens_to(&expr.ty) {

@@ -1,7 +1,6 @@
 # One known failure per line. Separate the stage/file.yaml and the exact case name with a tab.
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
 check/accepted.yaml	all type arguments
-check/accepted.yaml	and narrows its right side
 check/accepted.yaml	construction with a default
 check/accepted.yaml	default reads another parameter
 check/accepted.yaml	empty list with an expected type

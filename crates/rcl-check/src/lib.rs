@@ -18,6 +18,7 @@
 mod command;
 mod consts;
 mod expr;
+mod flow;
 mod invoke;
 mod order;
 mod project;
@@ -150,6 +151,8 @@ struct Checker<'a> {
     /// to the scenario's variables, even when the file is the same.
     isolated: bool,
     calls: Vec<rcl_plan::TemplateId>,
+    /// Facts valid only in the enclosing guarded branches.
+    facts: Vec<flow::Fact>,
 }
 
 /// The names that every scenario predeclares (language.md, section 28.8).
@@ -175,6 +178,7 @@ impl<'a> Checker<'a> {
             catalog: Rc::default(),
             isolated: false,
             calls: Vec::new(),
+            facts: Vec::new(),
         }
     }
 

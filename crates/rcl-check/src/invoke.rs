@@ -123,6 +123,19 @@ impl<'a> Checker<'a> {
         alias: Option<VarId>,
         defaults: &ArgumentDefaults,
     ) -> Option<Operation> {
+        let mark = self.facts.len();
+        let operation = self.check_invoke(inv, item, alias, defaults);
+        self.facts.truncate(mark);
+        operation
+    }
+
+    fn check_invoke(
+        &mut self,
+        inv: &ast::Invoke,
+        item: usize,
+        alias: Option<VarId>,
+        defaults: &ArgumentDefaults,
+    ) -> Option<Operation> {
         let operation = inv.operation_head();
         let op = self.resolve(operation)?;
         // Iteration introduces names used even in the primary argument.
@@ -162,7 +175,18 @@ impl<'a> Checker<'a> {
         }
 
         let place = Place::Item(item);
-        let mut guard = None;
+        // A trailing when also protects the primary argument and caption.
+        let guard = if let Some(Property::When { value, .. }) = inv
+            .props
+            .iter()
+            .find(|p| matches!(p, Property::When { .. }))
+        {
+            let test = self.value(value, place, Some(&Type::Bool))?;
+            self.assume(&test, true);
+            Some(test)
+        } else {
+            None
+        };
         let mut description = None;
         let mut output_prop = None;
         let mut args = Vec::new();
@@ -197,10 +221,7 @@ impl<'a> Checker<'a> {
         }
         for prop in &inv.props {
             match prop {
-                Property::When { value, .. } => {
-                    guard = self.value(value, place, Some(&Type::Bool));
-                    failed |= guard.is_none();
-                }
+                Property::When { .. } => {}
                 Property::Description { value, .. } => {
                     description = self.value(value, place, Some(&Type::String));
                     failed |= description.is_none();

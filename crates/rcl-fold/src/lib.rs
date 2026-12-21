@@ -13,7 +13,7 @@ pub fn is_constant(expr: &Expr) -> bool {
         ExprKind::Null | ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => {
             true
         }
-        ExprKind::Widen { value } => is_constant(value),
+        ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => is_constant(value),
         ExprKind::Resource { .. }
         | ExprKind::Record { .. }
         | ExprKind::Var { .. }
@@ -75,7 +75,7 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
     let report = |e| diagnostic(expr, e);
     Ok(match &expr.kind {
         ExprKind::Null => Value::NULL,
-        ExprKind::Widen { value } => evaluate(value)?,
+        ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => evaluate(value)?,
         ExprKind::String { value } => Value::str(value),
         ExprKind::Int { value } => Value::int(*value),
         ExprKind::Bool { value } => Value::bool(*value),

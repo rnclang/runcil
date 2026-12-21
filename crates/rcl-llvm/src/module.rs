@@ -840,7 +840,9 @@ impl<'a> Gen<'a> {
             ExprKind::Null => {
                 self.call(body, "rcl_v_null", &[dest])?;
             }
-            ExprKind::Widen { value } => self.eval(body, value, dest)?,
+            ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => {
+                self.eval(body, value, dest)?
+            }
             ExprKind::Int { value } => {
                 self.call(body, "rcl_v_int", &[&value.to_string(), dest])?;
             }
