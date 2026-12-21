@@ -30,10 +30,24 @@ pub fn format(name: &str, bytes: &[u8]) -> Result<String, Vec<Diagnostic>> {
     if !parsed.diagnostics.is_empty() {
         return Err(parsed.diagnostics);
     }
+    let mut literal_ends = Vec::new();
+    for token in &parsed.tokens {
+        if let rcl_syntax::Kind::Block(literal) = &token.kind {
+            literal_ends.extend(
+                literal
+                    .block
+                    .lines
+                    .iter()
+                    .filter(|s| s.start < s.end)
+                    .map(|s| s.end),
+            );
+        }
+    }
     let mut printer = Printer {
         text: parsed.source.text(),
         source: &parsed.source,
         comments: &parsed.comments,
+        literal_ends: &literal_ends,
         next: 0,
         embedded: std::collections::BTreeSet::new(),
         prev_end: None,
@@ -47,6 +61,8 @@ struct Printer<'a> {
     text: &'a str,
     source: &'a rcl_diag::Source,
     comments: &'a [Comment],
+    /// In source order, the ends of lines whose trailing spaces are data.
+    literal_ends: &'a [u32],
     /// The first comment that is not printed yet.
     next: usize,
     /// Offsets of comments printed as part of lists and calls.
@@ -160,15 +176,49 @@ impl Printer<'_> {
     fn unit_with(&mut self, indent: usize, start: u32, end: u32, line: &str, suffix: &str) {
         self.comments_before(start, indent);
         self.blank_before(start);
-        let after = self.next + self.comments[self.next..].partition_point(|c| c.span.start < end);
+        let mut after =
+            self.next + self.comments[self.next..].partition_point(|c| c.span.start < end);
+        // A multiline expression can contain a list item or a record whose
+        // last comment lies beyond the final token. Keep that comment with
+        // its block, just like a comment between two expressions.
+        let mut end = end;
+        if line.contains('\n') {
+            let column = self.column(start);
+            let mut through = end;
+            for (i, c) in self.comments.iter().enumerate().skip(after) {
+                if !self.after_block(c, through, column) {
+                    break;
+                }
+                through = c.span.end;
+                if c.own_line {
+                    end = through;
+                    after = i + 1;
+                }
+            }
+        }
         if self.comments[self.next..after]
             .iter()
             .any(|c| !self.embedded.contains(&c.span.start))
         {
-            let text = self.src(Span::new(start, end)).replace("\r\n", "\n");
-            let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-            let source_indent = self.column(start) as usize - 1;
-            for (i, part) in lines.iter().enumerate() {
+            let text = &self.text[start as usize..end as usize];
+            let mut offset = start;
+            // A key expanded from a dotted path can start after other
+            // tokens. Its children are indented relative to the physical
+            // line, even when their column precedes the final key.
+            let prefix = self.text[..start as usize]
+                .rsplit('\n')
+                .next()
+                .unwrap_or("");
+            let source_indent = prefix.bytes().take_while(|b| *b == b' ').count();
+            for (i, raw) in text.split_inclusive('\n').enumerate() {
+                let part = raw.trim_end_matches(['\r', '\n']);
+                let line_end = offset + part.len() as u32;
+                offset += raw.len() as u32;
+                let part = if self.literal_ends.binary_search(&line_end).is_ok() {
+                    part
+                } else {
+                    part.trim_end()
+                };
                 if i > 0 {
                     self.out.push('\n');
                 }
