@@ -769,6 +769,25 @@ fn fallback_checks_one_input_and_branches_before_conversion() {
 }
 
 #[test]
+fn parameter_help_spells_the_fields_of_an_inferred_record() {
+    let source = r#"type Local:
+    host: string
+    port?: int
+type Remote:
+    port: int
+    host?: string
+
+param localServer: Local
+param remoteServer: Remote
+param allServers = [localServer, remoteServer]
+
+output: allServers
+"#;
+    let ir = generate(&plan(source), &pack()).unwrap();
+    assert!(ir.contains("list[{host?: string, port?: int}]"));
+}
+
+#[test]
 fn record_declarations_emit_one_layout_per_parameter_type() {
     let source = "type T:\n    key: int\n    extra?: string?\n\nparam a: T\nparam b: map[list[T]]\noutput: a.key\n";
     let p = plan(source);

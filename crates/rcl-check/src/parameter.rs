@@ -1,17 +1,23 @@
 //! Parameter sources shared by declarations, dependency checking and CLI help.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rcl_diag::{Code, Span};
-use rcl_plan::{Constant, Type};
+use rcl_plan::{Constant, Expr, Param, Type, VarId};
 use rcl_syntax::ast::{self, Decl, ParamEntry};
 
-use crate::Checker;
+use crate::{
+    Checker, Place,
+    expr::{self, Read},
+    order::order,
+};
 
 pub(super) struct Source<'a> {
     /// An embedded name is declared at the type after the embed keyword.
     pub name: ast::Ident,
     pub ty: Option<Type>,
+    /// An invalid written type must never trigger inference.
+    pub infer: bool,
     pub primary: bool,
     /// Help is taken from the original field, even for nested embeds.
     pub doc_at: Span,
@@ -95,7 +101,8 @@ impl<'a> Checker<'a> {
                     ParamEntry::Named(param) => {
                         sources.push(Source {
                             name: param.name.clone(),
-                            ty: self.type_name(&param.ty),
+                            ty: param.ty.as_ref().and_then(|ty| self.type_name(ty)),
+                            infer: param.ty.is_none(),
                             primary: param.primary.is_some(),
                             doc_at: param.name.span,
                             default: param.default.as_ref(),
@@ -137,6 +144,7 @@ impl<'a> Checker<'a> {
                             span,
                         },
                         ty: Some(field.ty.clone()),
+                        infer: false,
                         primary: false,
                         doc_at: origin.name.span,
                         default: origin.default.as_ref(),
@@ -146,5 +154,157 @@ impl<'a> Checker<'a> {
             }
         }
         sources
+    }
+}
+
+impl Checker<'_> {
+    /// Keep CLI slots in declaration order. Binding a value needs its
+    /// dependencies' values. Inferring a type also needs the types of
+    /// supplied arguments, even though their defaults may never run.
+    pub(super) fn parameters(&mut self, sources: &[Source], vars: &[Option<VarId>]) -> Vec<Param> {
+        let mut indices = HashMap::new();
+        for (i, source) in sources.iter().enumerate() {
+            if let Some(var) = vars[i] {
+                indices.insert(source.name.name.as_str(), i);
+                if let Some(ty) = &source.ty {
+                    self.set_type(var, ty.clone());
+                }
+            }
+        }
+        let mut values = vec![Vec::new(); sources.len()];
+        let mut types = vec![Vec::new(); sources.len()];
+        for (i, source) in sources.iter().enumerate() {
+            let Some(default) = source.default.filter(|_| source.inherited.is_none()) else {
+                continue;
+            };
+            let mut reads = Vec::new();
+            expr::names(self, default, &mut reads);
+            for read in reads {
+                let (input, dependency) = match read {
+                    // Both records contain the parameter being declared.
+                    Read::Name("params") => (false, Some(i)),
+                    Read::Name("args") => (true, Some(i)),
+                    Read::Name(name) => (false, indices.get(name).copied()),
+                    Read::Field(root, field) => (root == "args", indices.get(field).copied()),
+                    Read::Index(root, key) => {
+                        // Fold with the same rules as a field read. The
+                        // ordinary check below reports an invalid key once.
+                        let field = self.probe(|c| c.record_key(key, Place::Default));
+                        (
+                            root == "args",
+                            field.and_then(|id| indices.get(id.name.as_str()).copied()),
+                        )
+                    }
+                };
+                let Some(j) = dependency else { continue };
+                if !input {
+                    values[i].push(j);
+                }
+                if source.infer && sources[j].infer {
+                    types[i].push(j);
+                }
+            }
+        }
+        let binding = order(&values);
+        let mut ready = vec![false; sources.len()];
+        for &i in &binding.ready {
+            ready[i] = true;
+        }
+        for i in binding.cycles {
+            let name = &sources[i].name;
+            self.error(
+                Code::DependencyCycle,
+                name.span,
+                format!("the default of {} depends on itself", name.name),
+            );
+        }
+        // A value cycle already has a diagnostic, even if it also
+        // prevents inference. A type cycle alone needs an annotation.
+        let mut inferred = vec![None; sources.len()];
+        if sources.iter().any(|source| source.infer) {
+            for (i, deps) in types.iter_mut().enumerate() {
+                if !ready[i] {
+                    deps.clear();
+                }
+            }
+            let schedule = order(&types);
+            for i in schedule.cycles {
+                let name = &sources[i].name;
+                self.error(
+                    Code::CannotInferType,
+                    name.span,
+                    format!(
+                        "the type of {} depends on itself. Add a type annotation after {}",
+                        name.name, name.name
+                    ),
+                );
+            }
+            for i in schedule.ready {
+                let source = &sources[i];
+                if source.infer
+                    && ready[i]
+                    && let (Some(var), Some(default)) = (vars[i], source.default)
+                    && let Some(value) = self.infer_default(&source.name, default)
+                {
+                    self.set_type(var, value.ty.clone());
+                    inferred[i] = Some(value);
+                }
+            }
+            // An early args.field read needed only that field. Publish
+            // the complete layout now that every type is available.
+            if self.args_var.is_some() {
+                self.record_var("args");
+            }
+        }
+        let mut params = Vec::new();
+        for i in binding.ready {
+            let source = &sources[i];
+            let default = if source.infer {
+                inferred[i].take()
+            } else if let (Some(value), Some(ty)) = (&source.inherited, &source.ty) {
+                Some(expr::default_expr(value, ty, &self.pos(source.name.span)))
+            } else {
+                source
+                    .default
+                    .and_then(|d| self.value(d, Place::Default, source.ty.as_ref()))
+            };
+            if let Some(default) = &default {
+                self.constant(default);
+            }
+            if let Some(var) = vars[i] {
+                params.push(Param { var, default });
+            }
+        }
+        params
+    }
+
+    /// Keep nullable types. A bare null, including one nested in a
+    /// collection of nulls, has no type a parameter can declare.
+    pub(super) fn infer_default(&mut self, name: &ast::Ident, default: &ast::Expr) -> Option<Expr> {
+        let before = self.diags.len();
+        let value = self.expr(default, Place::Default, None);
+        if let Some(value) = value {
+            let mut ty = &value.ty;
+            let mut at = default;
+            while let Type::List(item) | Type::Map(item) | Type::Nullable(item) = ty {
+                ty = item;
+                if let ast::Expr::List { items, .. } = at
+                    && let Some(first) = items.first()
+                {
+                    at = first;
+                }
+            }
+            if *ty != Type::Null {
+                return Some(value);
+            }
+            self.error(Code::CannotInferType, at.span(), "null needs a type");
+        }
+        for d in &mut self.diags[before..] {
+            if d.code == Code::CannotInferType {
+                d.message
+                    .push_str(&format!(". Add a type annotation after {}", name.name));
+            }
+        }
+        None
     }
 }

@@ -68,7 +68,7 @@ fn tree_of_a_scenario() {
         panic!("{params:?}")
     };
     assert_eq!(param.name.name, "host");
-    assert_eq!(param.ty.name, "string");
+    assert_eq!(param.ty.as_ref().unwrap().name, "string");
     assert_eq!(
         text(&parsed, param.span),
         r#"param host: string = "localhost""#
@@ -620,6 +620,26 @@ fn nesting_has_a_limit() {
 }
 
 #[test]
+fn parameter_defaults_keep_the_missing_annotation_and_the_written_spans() {
+    let source = "param b = 1\nparams:\n    primary c = b + 1\n    primary = true\n    embed = 2\n";
+    let p = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&p), []);
+    let params: Vec<_> = p.file.params().collect();
+    assert_eq!(params.len(), 4);
+    assert!(params.iter().all(|p| p.ty.is_none() && p.default.is_some()));
+    assert_eq!(text(&p, params[1].span), "primary c = b + 1");
+    assert_eq!(
+        text(&p, params[1].default.as_ref().unwrap().span()),
+        "b + 1"
+    );
+    assert_eq!(params[2].name.name, "primary");
+    assert!(params[2].primary.is_none());
+    assert_eq!(params[3].name.name, "embed");
+    let missing = parse("main.rcl", b"param port\n");
+    assert!(missing.diagnostics[0].message.contains(": int"));
+}
+
+#[test]
 fn parameter_groups_and_type_arguments_keep_their_source() {
     let source = "params:\n    primary servers: lib.Host[map[string?], int,]?\n    primary: string\noutput: lib.Result[string] = servers\n";
     let p = parse("main.rcl", source.as_bytes());
@@ -630,9 +650,10 @@ fn parameter_groups_and_type_arguments_keep_their_source() {
     assert_eq!(text(&p, first.group.unwrap()), "params:");
     assert_eq!(first.group, params[1].group);
     assert!(params[1].primary.is_none());
-    assert_eq!(first.ty.to_string(), "lib.Host[map[string?], int]?");
-    assert_eq!(text(&p, first.ty.name_span), "lib.Host");
-    assert_eq!(text(&p, first.ty.args[0].span), "map[string?]");
+    let ty = first.ty.as_ref().unwrap();
+    assert_eq!(ty.to_string(), "lib.Host[map[string?], int]?");
+    assert_eq!(text(&p, ty.name_span), "lib.Host");
+    assert_eq!(text(&p, ty.args[0].span), "map[string?]");
     assert_eq!(
         p.file.output.unwrap().ty.unwrap().to_string(),
         "lib.Result[string]"

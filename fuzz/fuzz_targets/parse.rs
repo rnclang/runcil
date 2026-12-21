@@ -32,7 +32,9 @@ fuzz_target!(|data: &[u8]| {
             Decl::Params(params) => {
                 for entry in params {
                     match entry {
-                        ParamEntry::Named(p) => assert!(inside(p.span) && inside(p.ty.span)),
+                        ParamEntry::Named(p) => {
+                            assert!(inside(p.span) && p.ty.as_ref().is_none_or(|ty| inside(ty.span)))
+                        }
                         ParamEntry::Embed(header, e) => {
                             assert!(inside(*header) && inside(e.span) && inside(e.ty.span))
                         }

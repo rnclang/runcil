@@ -2706,6 +2706,55 @@ for result in present absent negative too-high; do
 done
 
 # Resolve defaults after dependencies and keep caller inputs separate.
+cat >inferred.rcl <<'EOF'
+## Hosts in deployment order.
+primary param hosts = ["web"]
+## Listen on this port.
+param port = parse[int](raw)
+param next = port + 1
+param raw = "80"
+
+template banner:
+    param app = "web"
+    param n = 80
+
+    text: "$app:$n"
+
+output:
+    supplied: args.port is present
+    bound: params.port
+    next: next
+    hosts: hosts
+    service: render(banner, n: port)
+EOF
+printf '%s\n' '{"port":9000,"raw":"bad","hosts":["first","last"]}' >inferred-0.json
+offline "$runcil" fmt --check inferred.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "inferred-$mode" inferred.rcl
+    ln -sf "inferred-$mode" inferred-run
+    capture "inferred-help-$mode" ./inferred-run --help
+    test "$(cat "inferred-help-$mode.status")" = 0
+    grep -F -- '--port <int>  (default: parse[int](raw))' "inferred-help-$mode.out" >/dev/null
+    grep -F -- '--hosts <list[string]>  (positional,' "inferred-help-$mode.out" >/dev/null
+    grep -F 'Listen on this port.' "inferred-help-$mode.out" >/dev/null
+    capture "inferred-0-$mode" ./inferred-run --args-file inferred-0.json
+    test "$(cat "inferred-0-$mode.status")" = 0
+    test "$(cat "inferred-0-$mode.out")" = '{"supplied":true,"bound":9000,"next":9001,"hosts":["first","last"],"service":"web:9000"}'
+    capture "inferred-defaults-$mode" ./inferred-run
+    test "$(cat "inferred-defaults-$mode.status")" = 0
+    test "$(cat "inferred-defaults-$mode.out")" = '{"supplied":false,"bound":80,"next":81,"hosts":["web"],"service":"web:80"}'
+    capture "inferred-override-$mode" ./inferred-run --port 88 --raw bad a b
+    test "$(cat "inferred-override-$mode.status")" = 0
+    test "$(cat "inferred-override-$mode.out")" = '{"supplied":true,"bound":88,"next":89,"hosts":["a","b"],"service":"web:88"}'
+    capture "inferred-invalid-$mode" ./inferred-run --port text
+    test "$(cat "inferred-invalid-$mode.status")" = 2
+    test ! -s "inferred-invalid-$mode.out"
+    grep -F -- '--port: "text" is not a value of the type int' "inferred-invalid-$mode.err" >/dev/null
+done
+for result in help 0 defaults override invalid; do
+    compare "inferred-$result-merged" "inferred-$result-objects"
+done
+
 cat >computed.rcl <<'EOF'
 param port: int = params.base + 1
 param next: int = port + 1

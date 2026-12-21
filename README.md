@@ -57,6 +57,25 @@ Indentation and trailing comments count. The formatter keeps explicit
 dotted keys, captions, descriptions and aliases in place. The
 [layout example](fuzz/seeds/layout.rcl) uses both styles in one file.
 
+## Infer parameter types from defaults
+
+A default can supply the type. Save this as `ports.rcl`.
+
+```rcl
+param port = 8080
+param next = port + 1
+
+output: [port, next]
+```
+
+`runcil run ports.rcl --port 9000` prints `[9000,9001]`. Both options
+accept integers. Pass `--next` to skip its calculation. The same rule
+applies inside `params`, to a primary parameter and to template inputs.
+
+Write a type for a required parameter (`param host: string`), a wider
+type (`param ratio: float = 1`) or a default that needs context
+(`param hosts: list[string] = []` or `param proxy: string? = null`).
+
 ## Pass lists and maps to a scenario
 
 Use `primary` for the parameter that takes positional arguments. For

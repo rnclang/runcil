@@ -37,8 +37,8 @@ use std::sync::Arc;
 use rcl_contract::{Contract, Profile};
 use rcl_diag::{Code, Diagnostic, Source, Span};
 use rcl_plan::{
-    CliOption, Entry, Level, Param, Plan, Pos, Presence, RecordType, Scenario, Step, Type, Values,
-    VarId, VarKind, Variable,
+    CliOption, Entry, Level, Plan, Pos, Presence, RecordType, Scenario, Step, Type, Values, VarId,
+    VarKind, Variable,
 };
 use rcl_syntax::Parsed;
 use rcl_syntax::ast::{self, Item};
@@ -175,9 +175,6 @@ struct Checker<'a> {
     params: Vec<VarId>,
     /// Which parameters have a default.
     defaults: Vec<bool>,
-    /// Dependencies of the default currently being checked. None denotes
-    /// a read of the entire params record, including this parameter.
-    default_reads: Vec<Option<VarId>>,
     /// The predeclared records, once an expression reads them as a whole.
     args_var: Option<VarId>,
     params_var: Option<VarId>,
@@ -218,7 +215,6 @@ impl<'a> Checker<'a> {
             names: HashMap::new(),
             params: Vec::new(),
             defaults: Vec::new(),
-            default_reads: Vec::new(),
             args_var: None,
             params_var: None,
             binding: None,
@@ -394,68 +390,6 @@ impl<'a> Checker<'a> {
             steps,
             output,
         }
-    }
-
-    /// Parameter slots and CLI metadata keep their source order. The
-    /// runtime evaluates only omitted defaults, in dependency order.
-    fn parameters(&mut self, sources: &[parameter::Source], vars: &[Option<VarId>]) -> Vec<Param> {
-        // Every parameter has a declared type, even if its default reads
-        // a parameter declared later. Record the resolved reads during
-        // checking so params[constant] and params.name agree.
-        let mut indices = HashMap::new();
-        for (i, source) in sources.iter().enumerate() {
-            if let Some(var) = vars[i] {
-                indices.insert(var, i);
-                if let Some(ty) = &source.ty {
-                    self.set_type(var, ty.clone());
-                }
-            }
-        }
-        let mut defaults = Vec::new();
-        let mut reads = Vec::new();
-        for (i, source) in sources.iter().enumerate() {
-            let before = self.diags.len();
-            let default = if let (Some(value), Some(ty)) = (&source.inherited, &source.ty) {
-                Some(expr::default_expr(value, ty, &self.pos(source.name.span)))
-            } else {
-                source
-                    .default
-                    .and_then(|d| self.value(d, Place::Default, source.ty.as_ref()))
-            };
-            reads.push(
-                self.default_reads
-                    .drain(..)
-                    .filter_map(|read| match read {
-                        Some(var) => indices.get(&var).copied(),
-                        None => Some(i),
-                    })
-                    .collect(),
-            );
-            // Report the cycle alone for an unschedulable default.
-            defaults.push((default, self.diags.split_off(before)));
-        }
-        let schedule = order::order(&reads);
-        for i in schedule.cycles {
-            let name = &sources[i].name;
-            self.error(
-                Code::DependencyCycle,
-                name.span,
-                format!("the default of {} depends on itself", name.name),
-            );
-        }
-        let mut params = Vec::new();
-        for i in schedule.ready {
-            let (default, errors) = &mut defaults[i];
-            self.diags.append(errors);
-            let default = default.take();
-            if let Some(default) = &default {
-                self.constant(default);
-            }
-            if let Some(var) = vars[i] {
-                params.push(Param { var, default });
-            }
-        }
-        params
     }
 
     /// Resolve a source type and report the first excess type argument at its source.

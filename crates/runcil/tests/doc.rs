@@ -97,6 +97,44 @@ fn worked_examples_match_the_checked_reference_files() {
 }
 
 #[test]
+fn inferred_scenario_and_template_inputs_publish_their_checked_types() {
+    let p = Project::new("inferred");
+    p.put(
+        "main.rcl",
+        r#"import "./lib.rcl" as lib
+param port = 8080
+param next = port + 1
+template local:
+    param hosts = ["web"]
+    text: "$(join(hosts, ","))"
+output: render(lib.service, port: next) + render(local)
+"#,
+    );
+    p.put(
+        "lib.rcl",
+        "template service:\n    param port = 80\n    text: \"$port\"\n",
+    );
+    let text = p.text(&["--format=json", "--show-defaults", "main.rcl"]);
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    let params = &doc["entries"][0]["params"];
+    assert_eq!(params[0]["type"], "int");
+    assert_eq!(params[0]["defaultSource"], "8080");
+    assert_eq!(params[1]["type"], "int");
+    assert_eq!(params[1]["defaultRedacted"], true);
+    for t in doc["templates"].as_array().unwrap() {
+        let expected = if t["name"] == "service" {
+            "int"
+        } else {
+            "list[string]"
+        };
+        assert_eq!(t["params"][0]["type"], expected);
+        assert_eq!(t["params"][0]["defaultRedacted"], true);
+    }
+    assert_eq!(doc["templates"].as_array().unwrap().len(), 2);
+    assert!(!text.contains("port + 1"));
+}
+
+#[test]
 fn only_used_direct_signatures_are_public_even_with_two_aliases() {
     let p = Project::new("refs");
     p.put(
@@ -236,15 +274,16 @@ type Remote:
 
 param localServer: Local
 param remoteServer: Remote
+param allServers = [localServer, remoteServer]
 
-output: [localServer, remoteServer]
+output: allServers
 "#,
     );
     let doc: Value = serde_json::from_str(&p.text(&["--format=json"])).unwrap();
-    assert_eq!(
-        doc["entries"][0]["output"]["type"],
-        "list[{host?: string, port?: int}]"
-    );
+    let expected = "list[{host?: string, port?: int}]";
+    assert_eq!(doc["entries"][0]["output"]["type"], expected);
+    assert_eq!(doc["entries"][0]["params"][2]["type"], expected);
+    assert!(!doc.to_string().contains("record.common."));
 }
 
 #[test]
