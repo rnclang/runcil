@@ -673,6 +673,47 @@ capture collect-template-run "$runcil" run collect-template.rcl
 test "$(cat collect-template-run.status)" = 0
 test "$(cat collect-template-run.out)" = '"server a\nserver b\n"'
 
+# Check dynamic formats at the function and preserve a missing first match.
+cat >patterns.rcl <<'EOF'
+param text: string = "api-42 db-7"
+param pattern: string = "[0-9]+"
+param left: string = "1.02"
+param right: string = "1.2.0"
+
+output:
+    has: text |> regex.matches(pattern)
+    first: regex.find(text, pattern) ?? []
+    matches: regex.findAll(text, pattern)
+    replaced: regex.replace(replacement: "#", pattern: pattern, text: text)
+    parts: regex.split(text, pattern)
+    literal: regex.matches(text, regex.escape("api-42"))
+    version: [version.lt(left, right), version.le(left, right), version.eq(left, right), version.ge(left, right), version.gt(left, right)]
+EOF
+offline "$runcil" fmt --check patterns.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "patterns-$mode" patterns.rcl
+    capture "patterns-normal-$mode" "./patterns-$mode"
+    test "$(cat "patterns-normal-$mode.status")" = 0
+    test "$(cat "patterns-normal-$mode.out")" = '{"has":true,"first":["42"],"matches":[["42"],["7"]],"replaced":"api-# db-#","parts":["api-"," db-",""],"literal":true,"version":[false,true,true,true,false]}'
+    capture "patterns-missing-$mode" "./patterns-$mode" --pattern z --left 1.0
+    test "$(cat "patterns-missing-$mode.status")" = 0
+    test "$(cat "patterns-missing-$mode.out")" = '{"has":false,"first":[],"matches":[],"replaced":"api-42 db-7","parts":["api-42 db-7"],"literal":true,"version":[true,true,false,false,false]}'
+    capture "patterns-invalid-$mode" "./patterns-$mode" --pattern '('
+    test "$(cat "patterns-invalid-$mode.status")" = 1
+    test ! -s "patterns-invalid-$mode.out"
+    grep -F 'RCL4011 InvalidComputedPattern at patterns.rcl:7:18' "patterns-invalid-$mode.err" >/dev/null
+    capture "patterns-version-$mode" "./patterns-$mode" --right nope
+    test "$(cat "patterns-version-$mode.status")" = 1
+    test ! -s "patterns-version-$mode.out"
+    grep -F 'RCL4005 InvalidArgument at patterns.rcl:13:15' "patterns-version-$mode.err" >/dev/null
+    capture "patterns-large-$mode" "./patterns-$mode" --left 9999999999999999999999999.1
+    test "$(cat "patterns-large-$mode.status")" = 0
+    test "$(cat "patterns-large-$mode.out")" = '{"has":true,"first":["42"],"matches":[["42"],["7"]],"replaced":"api-# db-#","parts":["api-"," db-",""],"literal":true,"version":[false,false,false,true,true]}'
+done
+for result in normal missing invalid version large; do
+    compare "patterns-$result-merged" "patterns-$result-objects"
+done
+
 # Evaluate eager arguments in source order and bind them by contract name.
 cat >standard.rcl <<'EOF'
 param text: string = "Cat,dog"
