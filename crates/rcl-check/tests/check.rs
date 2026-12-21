@@ -1197,6 +1197,23 @@ fn equality_uses_field_types_and_optionality_inside_collections() {
 }
 
 #[test]
+fn equality_rejects_duplicate_field_names_on_either_side() {
+    let source = "type A:\n    x: int\n    y: int\ntype B:\n    x: int\n    y: int\nparam a: A\nparam b: B\n";
+    for comparison in ["a == b", "b == a", "a != b", "b != a"] {
+        let mut plan = check_all(&format!("{source}output: {comparison}")).unwrap();
+        plan.validate().unwrap();
+        let a = plan.types.iter_mut().find(|r| r.name == "A").unwrap();
+        a.fields[1].name = "x".to_owned();
+        assert!(plan.validate().is_err(), "{comparison}");
+        let record = |name: &str| plan.types.iter().find(|r| r.name == name);
+        let left = Type::Record("A".into());
+        let right = Type::Record("B".into());
+        assert!(!left.can_equal(&right, record));
+        assert!(!right.can_equal(&left, record));
+    }
+}
+
+#[test]
 fn equality_plans_reject_incompatible_inputs_and_non_boolean_results() {
     let mut plan = check_all("param a: map[int]\noutput: a != a").unwrap();
     let mut bad = plan.clone();

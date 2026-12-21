@@ -1039,6 +1039,16 @@ impl<'a> Validator<'a> {
             if records.insert(&*record.name, record).is_some() {
                 fail!("the record type {:?} is declared twice", record.name);
             }
+            let mut fields = BTreeSet::new();
+            for field in &record.fields {
+                if !fields.insert(&field.name) {
+                    fail!(
+                        "the record type {:?} declares field {:?} twice",
+                        record.name,
+                        field.name
+                    );
+                }
+            }
             if i > 0 && plan.types[i - 1].name > record.name {
                 fail!(
                     "the record type {:?} is out of the order of names",

@@ -126,10 +126,11 @@ impl Type {
                     if a.fields.len() != b.fields.len() {
                         return false;
                     }
-                    let fields: std::collections::BTreeMap<_, _> =
+                    // Pair fields one to one, even for an unvalidated layout.
+                    let mut fields: std::collections::BTreeMap<_, _> =
                         b.fields.iter().map(|f| (&f.name, f)).collect();
                     for field in &a.fields {
-                        let Some(other) = fields.get(&field.name) else {
+                        let Some(other) = fields.remove(&field.name) else {
                             return false;
                         };
                         if field.optional != other.optional {
