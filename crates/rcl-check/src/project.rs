@@ -129,7 +129,7 @@ pub fn check_project(
             .iter()
             .map(|(alias, &target)| (alias.clone(), Rc::clone(&exports[target])))
             .collect();
-        let (bindings, tests) = checker.declarations(
+        let (bindings, tests, parameters) = checker.declarations(
             parsed,
             imports,
             i,
@@ -143,11 +143,11 @@ pub fn check_project(
             // The imported scenario itself is absent from the entry plan.
             imported_types.extend(checker.records.values().cloned());
         }
-        let scenario = checker.scenario(&parsed.file);
+        let scenario = checker.scenario(&parsed.file, &parameters);
         diags.append(&mut checker.diags);
         if i == 0 && diags.is_empty() {
             selected = Some(Checked {
-                plan: checker.plan(scenario, parsed),
+                plan: checker.plan(scenario, parsed, &parameters),
                 tests,
             });
         }

@@ -8,7 +8,6 @@ check/accepted.yaml	navigation in any
 check/accepted.yaml	optional output field
 check/errors.yaml	a constant argument in a pipeline
 check/errors.yaml	a constant pointer that is none
-check/errors.yaml	a parameter that an embedded type declares
 check/errors.yaml	a pattern in a constant call
 check/errors.yaml	a pattern that is not evaluated
 check/errors.yaml	a required field that the source does not give
@@ -28,7 +27,6 @@ check/errors.yaml	constant argument below the minimum
 check/errors.yaml	constant argument that is no version
 check/errors.yaml	constant pattern that is not valid
 check/errors.yaml	convert from a list to a string
-check/errors.yaml	embedded parameters with an optional field
 check/errors.yaml	emptyMap without a type
 check/errors.yaml	forward of a field with another type
 check/errors.yaml	forward of a missing field to a required one

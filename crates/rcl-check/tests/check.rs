@@ -439,16 +439,84 @@ fn scalar_types_share_runtime_conversions_for_constants() {
 }
 
 #[test]
-fn unchecked_types_and_embedded_parameters_are_not_ignored() {
-    for (source, at) in [
-        ("type T[A]:\n    a: A\n", (1, 6)),
-        ("params:\n    embed T\n", (2, 5)),
+fn parameter_embeds_check_type_presence_and_conflicts_at_the_declaration() {
+    for (source, code, at) in [
+        ("type T[A]:\n    a: A\n", "RCL2104", (1, 6)),
+        ("params:\n    embed T\n", "RCL2005", (2, 11)),
+        ("params:\n    embed int\n", "RCL2301", (2, 11)),
+        (
+            "type T:\n    x: int = n\ntype Other:\n    n: int\nparams:\n    embed Other\n",
+            "RCL2208",
+            (2, 14),
+        ),
+        (
+            "type T:\n    a?: int\nparams:\n    embed T\n",
+            "RCL2301",
+            (4, 11),
+        ),
+        (
+            "type T:\n    a: int\nparams:\n    a: bool\n    embed T\n",
+            "RCL2006",
+            (5, 11),
+        ),
+        (
+            "type T:\n    verbose: int\nparams:\n    embed T\n",
+            "RCL2210",
+            (4, 11),
+        ),
+        (
+            "type T:\n    webPort: int\nparams:\n    embed T\n    web_port: int\n",
+            "RCL2210",
+            (5, 5),
+        ),
     ] {
         let errors = check_all(source).unwrap_err();
         let d = &errors[0];
-        assert_eq!(d.code.to_string(), "RCL2104");
-        assert_eq!((d.position.line, d.position.column), at);
+        assert_eq!(d.code.to_string(), code, "{source} {errors:?}");
+        assert_eq!((d.position.line, d.position.column), at, "{source}");
     }
+}
+
+#[test]
+fn parameter_embeds_keep_field_docs_defaults_and_order_across_multiple_records() {
+    let source = r#"params:
+    prefix: string = params.host
+    embed Service
+    owner: string
+
+type Service:
+    embed Base
+    tags: list[string] = ["web"]
+
+type Base:
+    host: string
+    ## Public port.
+    httpPort: int = 400 + 43
+
+output: [prefix, host, owner, tags[0]]
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("embedded parameters", &plan);
+    let names: Vec<_> = plan
+        .command_line
+        .iter()
+        .map(|p| p.option.as_str())
+        .collect();
+    assert_eq!(names, ["prefix", "host", "http-port", "tags", "owner"]);
+    let port = &plan.command_line[2];
+    assert_eq!(port.doc.as_deref(), Some("Public port."));
+    assert_eq!(port.default_text.as_deref(), Some("400 + 43"));
+    assert!(!port.primary);
+    let param = plan
+        .scenario
+        .params
+        .iter()
+        .find(|p| p.var == port.param)
+        .unwrap();
+    assert!(matches!(
+        param.default.as_ref().unwrap().kind,
+        ExprKind::Int { value: 443 }
+    ));
 }
 
 #[test]

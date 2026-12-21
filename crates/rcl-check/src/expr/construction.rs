@@ -95,7 +95,7 @@ impl Checker<'_> {
 
 /// Materialize the already checked default with its declared type. No
 /// references from the caller can enter a constant declared in another scope.
-fn default_expr(value: &Constant, ty: &Type, at: &Pos) -> Expr {
+pub(crate) fn default_expr(value: &Constant, ty: &Type, at: &Pos) -> Expr {
     let string = |s: &str| Expr {
         ty: Type::String,
         at: at.clone(),

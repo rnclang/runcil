@@ -2,6 +2,7 @@
 
 mod call;
 mod construction;
+pub(super) use construction::default_expr;
 mod presence;
 mod selection;
 
