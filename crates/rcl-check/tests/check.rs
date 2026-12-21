@@ -1994,6 +1994,64 @@ fn integer_literals_leave_octal_variables_and_subexpressions_alone() {
 }
 
 #[test]
+fn equality_converts_only_record_operands_paired_with_any() {
+    for (expr, first) in [
+        ("raw == item", false),
+        ("other != raw", true),
+        ("raw != groups", false),
+        ("[item] == raw", true),
+    ] {
+        let source = format!(
+            r#"type Item:
+    name: string
+    count?: int?
+param item: Item
+param other: Item?
+param raw: any
+param groups: map[list[Item?]]
+param slots: map[int]?
+output: {expr}
+"#
+        );
+        let mut plan = check_all(&source).unwrap_or_else(|e| panic!("{expr}: {e:?}"));
+        round_trip(expr, &plan);
+        let ExprKind::Binary { left, right, .. } = &mut plan.scenario.output.as_mut().unwrap().kind
+        else {
+            panic!()
+        };
+        let value = if first { left } else { right };
+        assert_eq!(value.ty, Type::Any);
+        let ExprKind::Widen { value: inner } = &value.kind else {
+            panic!()
+        };
+        assert!(inner.ty.contains_record());
+        *value = inner.clone();
+        assert!(plan.validate().is_err(), "{expr}");
+    }
+}
+
+#[test]
+fn equality_uses_the_peer_type_for_unknown_map_and_list_operands() {
+    for comparison in [
+        "slots == emptyMap()",
+        "(emptyMap()) != slots",
+        "[emptyMap()] == [slots]",
+        "[slots] != [emptyMap()]",
+        "[[]] == [[1]]",
+        "[[1]] == [[]]",
+    ] {
+        let source = format!("param slots: map[int]?\noutput: {comparison}\n");
+        let plan = check_all(&source).unwrap_or_else(|e| panic!("{comparison}: {e:?}"));
+        round_trip(comparison, &plan);
+    }
+    for source in ["emptyMap() == emptyMap()", "[] != emptyMap()"] {
+        let errors = check_all(&format!("output: {source}\n")).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), "RCL2307");
+        assert_eq!(errors[0].position.column, 9);
+    }
+}
+
+#[test]
 fn equality_uses_field_types_and_optionality_inside_collections() {
     let source = "type A:\n    id: int\n    label?: string?\ntype B:\n    label?: string?\n    id: int = 0\nparam a: A\nparam b: B\nparam items: map[list[A]]\nparam other: map[list[B]]\noutput: [a == b, items != other]\n";
     round_trip(source, &check_all(source).unwrap());

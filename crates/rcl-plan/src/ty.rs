@@ -187,6 +187,8 @@ impl Type {
     /// Whether equality is defined for two data types (section 8.8).
     /// Only the outer operand may differ in nullability. Compare records
     /// structurally, ignoring declaration names, order and field defaults.
+    /// When one operand is `any`, a record on the other side must first
+    /// be assigned to `any` so both operands use the dynamic representation.
     pub fn can_equal<'a>(
         &'a self,
         other: &'a Type,

@@ -2092,6 +2092,58 @@ for result in all missing null extra tags wrong; do
 done
 
 # Instantiate nested generic records and keep the written types in CLI help.
+cat >equality.rcl <<'EOF'
+type Item:
+    name: string
+    count?: int?
+
+param item: Item
+param other: Item?
+param raw: any
+param groups: map[list[Item?]]
+param slots: map[int]?
+
+output:
+    same: item == raw
+    different: raw != item
+    optional: raw == other
+    list: [item] == raw
+    map: raw == groups
+    empty: emptyMap() == slots
+    nested: [slots] != [emptyMap()]
+EOF
+printf '%s\n' '{"item":{"name":"api"},"other":{"name":"api","count":null},"raw":{"name":"api"},"groups":{"prod":[{"name":"api"},null]},"slots":{}}' >equality-0.json
+printf '%s\n' '{"item":{"name":"api"},"other":{"name":"api","count":null},"raw":{"name":"api","count":null},"groups":{"prod":[{"name":"api"},null]},"slots":null}' >equality-1.json
+printf '%s\n' '{"item":{"name":"api"},"other":null,"raw":null,"groups":{"prod":[{"name":"api"},null]},"slots":{"id":5}}' >equality-2.json
+printf '%s\n' '{"item":{"name":"api"},"other":{"name":"api","count":null},"raw":[{"name":"api"}],"groups":{"prod":[{"name":"api"},null]},"slots":{}}' >equality-3.json
+printf '%s\n' '{"item":{"name":"api"},"other":{"name":"api","count":null},"raw":{"prod":[{"name":"api"},null]},"groups":{"prod":[{"name":"api"},null]},"slots":null}' >equality-4.json
+printf '%s\n' '{"item":{"name":"api"},"other":{"name":"api","count":null},"raw":{"name":"api","count":0},"groups":{"prod":[{"name":"api"},null]},"slots":{"id":5}}' >equality-5.json
+offline "$runcil" fmt --check equality.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "equality-$mode" equality.rcl
+    capture "equality-0-$mode" "./equality-$mode" --args-file equality-0.json
+    test "$(cat "equality-0-$mode.status")" = 0
+    test "$(cat "equality-0-$mode.out")" = '{"same":true,"different":false,"optional":false,"list":false,"map":false,"empty":true,"nested":false}'
+    capture "equality-1-$mode" "./equality-$mode" --args-file equality-1.json
+    test "$(cat "equality-1-$mode.status")" = 0
+    test "$(cat "equality-1-$mode.out")" = '{"same":false,"different":true,"optional":true,"list":false,"map":false,"empty":false,"nested":true}'
+    capture "equality-2-$mode" "./equality-$mode" --args-file equality-2.json
+    test "$(cat "equality-2-$mode.status")" = 0
+    test "$(cat "equality-2-$mode.out")" = '{"same":false,"different":true,"optional":true,"list":false,"map":false,"empty":false,"nested":true}'
+    capture "equality-3-$mode" "./equality-$mode" --args-file equality-3.json
+    test "$(cat "equality-3-$mode.status")" = 0
+    test "$(cat "equality-3-$mode.out")" = '{"same":false,"different":true,"optional":false,"list":true,"map":false,"empty":true,"nested":false}'
+    capture "equality-4-$mode" "./equality-$mode" --args-file equality-4.json
+    test "$(cat "equality-4-$mode.status")" = 0
+    test "$(cat "equality-4-$mode.out")" = '{"same":false,"different":true,"optional":false,"list":false,"map":true,"empty":false,"nested":true}'
+    capture "equality-5-$mode" "./equality-$mode" --args-file equality-5.json
+    test "$(cat "equality-5-$mode.status")" = 0
+    test "$(cat "equality-5-$mode.out")" = '{"same":false,"different":true,"optional":false,"list":false,"map":false,"empty":false,"nested":true}'
+done
+for result in 0 1 2 3 4 5; do
+    compare "equality-$result-merged" "equality-$result-objects"
+done
+
 cat >unified.rcl <<'EOF'
 type Left:
     name: string

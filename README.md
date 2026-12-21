@@ -227,6 +227,12 @@ Assigning a record to `any` gives a map of its present fields. This rule
 also applies to nested records. A place that requires a specific map
 type needs a map value.
 
+You can compare a record with a value of type `any`. For example,
+`input == json.decode(raw)` compares the present fields of `input`
+with the decoded object. An absent field differs from a field set to
+`null`. For `ports == emptyMap()`, the map `ports` supplies the type
+of the empty map.
+
 ## Copy fields into a record
 
 Use `forward` to copy matching fields from a record. Give the receiver
