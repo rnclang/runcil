@@ -13,11 +13,11 @@ use rcl_syntax::ast::{self, BinOp, Piece};
 use crate::{Checker, Decl, PREDECLARED, Place};
 
 /// The names that an expression reads at its roots, with repetitions.
-pub(crate) fn names(checker: &Checker, expr: &ast::Expr, out: &mut Vec<String>) {
+pub(crate) fn names(checker: &mut Checker, expr: &ast::Expr, out: &mut Vec<String>) {
     value_names(checker, expr, None, out);
 }
 
-fn string_names(checker: &Checker, s: &ast::Str, out: &mut Vec<String>) {
+fn string_names(checker: &mut Checker, s: &ast::Str, out: &mut Vec<String>) {
     for piece in &s.pieces {
         match piece {
             Piece::Name(id) => out.push(id.name.clone()),
@@ -27,25 +27,29 @@ fn string_names(checker: &Checker, s: &ast::Str, out: &mut Vec<String>) {
     }
 }
 
-/// Only the shape of an explicit construction matters for finding
-/// dependencies. Leave type diagnostics to the ordinary check.
-fn shape(checker: &Checker, ty: &ast::TypeRef) -> Type {
-    match (ty.name.as_str(), ty.args.first()) {
-        // Optional fields and defaults do not change the meaning of keys.
-        ("partial", Some(item)) => shape(checker, item),
-        ("list", Some(item)) => Type::list(shape(checker, item)),
-        ("map", Some(item)) => Type::map(shape(checker, item)),
-        (name, _) => checker
-            .record_names
-            .get(name)
-            .cloned()
-            .map_or(Type::Any, Type::Record),
-    }
+/// Resolve generic field types before collecting dependencies. A type
+/// parameter can stand for a map, whose bare keys are reads. The ordinary
+/// expression check reports any errors at the construction site.
+fn shape(checker: &mut Checker, ty: &ast::TypeRef) -> Option<Type> {
+    let before = checker.diags.len();
+    // A cached failure carries one cause to its parents. Discard the
+    // probe's cache with its diagnostics so the actual check still sees
+    // every independent error in the original declaration.
+    let saved = std::mem::take(&mut checker.failed_instances);
+    let result = checker.type_name(ty);
+    checker.failed_instances = saved;
+    checker.diags.truncate(before);
+    result
 }
 
 /// A map reads its keys as expressions. Record labels create no dependency.
 /// Propagate the element type through nested blocks and collect items.
-fn field_names(checker: &Checker, fields: &ast::Fields, ty: Option<&Type>, out: &mut Vec<String>) {
+fn field_names(
+    checker: &mut Checker,
+    fields: &ast::Fields,
+    ty: Option<&Type>,
+    out: &mut Vec<String>,
+) {
     if let Some(fwd) = &fields.forward {
         names(checker, &fwd.source, out);
     }
@@ -54,9 +58,7 @@ fn field_names(checker: &Checker, fields: &ast::Fields, ty: Option<&Type>, out: 
         Some(Type::Map(element)) => Some(element.as_ref()),
         _ => None,
     };
-    let record = shape
-        .and_then(Type::record)
-        .and_then(|name| checker.records.get(name));
+    let record = shape.and_then(Type::record);
     for field in &fields.fields {
         if element.is_some() {
             match &field.key {
@@ -65,16 +67,20 @@ fn field_names(checker: &Checker, fields: &ast::Fields, ty: Option<&Type>, out: 
                 ast::Key::Expr(e) => names(checker, e, out),
             }
         }
-        let expected = element.or_else(|| {
-            let record = record?;
+        let expected = element.cloned().or_else(|| {
+            let record = checker.records.get(record?)?;
             let key = match &field.key {
                 ast::Key::Name(id) => &id.name,
                 ast::Key::Str(s) => &s.literal()?,
                 ast::Key::Expr(_) => return None,
             };
-            record.fields.iter().find(|f| f.name == *key).map(|f| &f.ty)
+            record
+                .fields
+                .iter()
+                .find(|f| f.name == *key)
+                .map(|f| f.ty.clone())
         });
-        value_names(checker, &field.value, expected, out);
+        value_names(checker, &field.value, expected.as_ref(), out);
     }
 }
 
@@ -89,7 +95,7 @@ fn parameter_record(mut expr: &ast::Expr) -> Option<&ast::Ident> {
 }
 
 fn value_names(
-    checker: &Checker,
+    checker: &mut Checker,
     expr: &ast::Expr,
     expected: Option<&Type>,
     out: &mut Vec<String>,
@@ -127,7 +133,8 @@ fn value_names(
         }
         ast::Expr::Fields(fields) => field_names(checker, fields, expected, out),
         ast::Expr::Construct { ty, fields } => {
-            field_names(checker, fields, Some(&shape(checker, ty)), out)
+            let ty = shape(checker, ty);
+            field_names(checker, fields, ty.as_ref(), out)
         }
         ast::Expr::Match(value) => {
             names(checker, &value.subject, out);
@@ -186,7 +193,7 @@ fn value_names(
 
 /// Indices of the declarations in the same group that an expression reads.
 pub(super) fn dependencies(
-    checker: &Checker,
+    checker: &mut Checker,
     expr: &ast::Expr,
     indices: &std::collections::HashMap<&str, usize>,
 ) -> Vec<usize> {
@@ -200,7 +207,7 @@ pub(super) fn dependencies(
 
 /// The text of the type for a message.
 fn show(ty: &Type) -> String {
-    ty.to_string()
+    ty.source_name()
 }
 
 /// Whether a value of the type can be inserted into a string.

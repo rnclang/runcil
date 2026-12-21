@@ -47,7 +47,7 @@ impl<'a> Checker<'a> {
                     Member::Field(f) => &f.ty,
                     Member::Embed(e) => &e.ty,
                 };
-                dependencies(ty, &indices, &mut deps);
+                dependencies(ty, &source.formals, &indices, &mut deps);
             }
             reads.push(deps);
         }
@@ -85,17 +85,33 @@ impl<'a> Checker<'a> {
         default
     }
 
+    // An unresolved formal can become a record. A map or a nullable type
+    // cannot, even if its own type argument still contains a formal.
+    fn record_target(&mut self, id: &ast::TypeRef, code: Code, message: &str) -> Option<String> {
+        let start = self.diags.len();
+        match self.type_name(id) {
+            Some(Type::Record(name)) => return Some(name),
+            None if self.diags.len() != start => return None,
+            None if !id.nullable
+                && (self.type_arguments.contains_key(id.name.as_str())
+                    || self.generics.contains_key(&id.name)
+                    || id.name == "partial") =>
+            {
+                return None;
+            }
+            _ => self.error(code, id.span, message),
+        }
+        None
+    }
+
     /// Remove defaults and required presence at exactly one level.
     /// The fields still refer to the original nested layouts.
-    pub(super) fn partial_record(&mut self, ty: Type, at: Span) -> Option<Type> {
-        let Type::Record(base) = ty else {
-            self.error(
-                Code::InvalidTypeArguments,
-                at,
-                "partial needs a record type",
-            );
-            return None;
-        };
+    pub(super) fn partial_record(&mut self, id: &ast::TypeRef) -> Option<Type> {
+        let base = self.record_target(
+            id,
+            Code::InvalidTypeArguments,
+            "partial needs a record type",
+        )?;
         if base.starts_with("partial[") {
             return Some(Type::Record(base));
         }
@@ -147,14 +163,103 @@ impl<'a> Checker<'a> {
                 }
             }
             if self.diags.len() == start {
-                self.error(
-                    Code::NotSupported,
-                    source.name.span,
-                    "generic record types are not supported yet",
-                );
+                self.generics.insert(source.name.name.clone(), source);
+                self.type_arguments = source
+                    .formals
+                    .iter()
+                    .map(|p| (p.name.as_str(), None))
+                    .collect();
+                // Check names, arities and concrete fields even for an unused
+                // generic. Only an instance has a layout in the plan.
+                self.resolve_fields(source, None);
+                self.type_arguments.clear();
             }
             return;
         }
+        let name = self.record_names[&source.name.name].clone();
+        self.resolve_fields(source, Some(name));
+    }
+
+    /// Build a concrete layout once. Resolve every argument in the caller's
+    /// scope before switching to the formals of the type being instantiated.
+    pub(super) fn instance(
+        &mut self,
+        source: &'a ast::Record,
+        args: Vec<Type>,
+        at: Span,
+    ) -> Option<Type> {
+        let base = source.name.name.as_str();
+        let mut name = self.record_names[base].clone();
+        name.push('(');
+        for (i, arg) in args.iter().enumerate() {
+            if i != 0 {
+                name.push(',');
+            }
+            name.push_str(&arg.to_string());
+            // Repeated substitution can double the expanded name at each
+            // level, even when the number of declarations grows linearly.
+            if name.len() > 64 * 1024 {
+                self.error(
+                    Code::LimitExceeded,
+                    at,
+                    "the expanded record type is too large",
+                );
+                return None;
+            }
+        }
+        name.push(')');
+        if self.records.contains_key(&name) {
+            return Some(Type::Record(name));
+        }
+        if let Some(reason) = self.failed_instances.get(&name) {
+            // Propagate the original error to enclosing layouts, just as
+            // on the first expansion. A failed embed needs no extra error.
+            self.diags.push(reason.clone());
+            return None;
+        }
+        if self.expanding.contains(&base) {
+            self.error(
+                Code::DependencyCycle,
+                source.name.span,
+                format!("the record type {base} depends on itself"),
+            );
+            return None;
+        }
+        if self.expanding.len() >= rcl_syntax::parser::MAX_DEPTH {
+            self.error(
+                Code::TooDeep,
+                at,
+                "generic record types are nested too deeply",
+            );
+            return None;
+        }
+        let bindings = source
+            .formals
+            .iter()
+            .zip(args)
+            .map(|(p, ty)| (p.name.as_str(), Some(ty)))
+            .collect();
+        let previous = std::mem::replace(&mut self.type_arguments, bindings);
+        self.expanding.push(base);
+        let before = self.diags.len();
+        // Argument spans belong to the caller. The body of a generic,
+        // including the literal text of its defaults, belongs to its module.
+        let caller = std::mem::replace(&mut self.source, self.module_source);
+        let file = std::mem::replace(&mut self.file, self.module_source.name().into());
+        self.resolve_fields(source, Some(name.clone()));
+        self.file = file;
+        self.source = caller;
+        self.expanding.pop();
+        self.type_arguments = previous;
+        if let Some(d) = self.diags.get(before) {
+            self.failed_instances.insert(name, d.clone());
+            return None;
+        }
+        Some(Type::Record(name))
+    }
+
+    fn resolve_fields(&mut self, source: &'a ast::Record, layout: Option<String>) {
+        let before = self.diags.len();
         let mut fields = Vec::new();
         // Keep the original declarations alongside the flattened fields for
         // parameter documentation, including through nested embeds.
@@ -163,14 +268,37 @@ impl<'a> Checker<'a> {
         for member in &source.members {
             match member {
                 Member::Field(f) => {
+                    let unique = self.unique_field(&mut seen, &f.name.name, f.name.span);
+                    let mark = self.diags.len();
                     let Some(ty) = self.type_name(&f.ty) else {
+                        if layout.is_none()
+                            && self.diags.len() == mark
+                            && let Some(expr) = &f.default
+                        {
+                            // A default can depend on the instance's expected
+                            // type (e.g. an empty list). Names always have to
+                            // resolve in the declaration's own scope.
+                            let saved = std::mem::take(&mut self.failed_instances);
+                            self.optional(expr, Place::FieldDefault, None);
+                            self.failed_instances = saved;
+                            let errors = self.diags.split_off(mark);
+                            self.diags.extend(errors.into_iter().filter(|d| {
+                                matches!(
+                                    d.code,
+                                    Code::UnknownName
+                                        | Code::UnknownFunction
+                                        | Code::UnknownType
+                                        | Code::NotConstant
+                                )
+                            }));
+                        }
                         continue;
                     };
                     let default = f
                         .default
                         .as_ref()
                         .and_then(|expr| self.field_default(expr, &ty));
-                    if self.unique_field(&mut seen, &f.name.name, f.name.span) {
+                    if unique {
                         sources.push(f.as_ref());
                         fields.push(Field {
                             name: f.name.name.clone(),
@@ -181,15 +309,11 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Member::Embed(embed) => {
-                    let Some(ty) = self.type_name(&embed.ty) else {
-                        continue;
-                    };
-                    let Type::Record(name) = ty else {
-                        self.error(
-                            Code::TypeMismatch,
-                            embed.ty.span,
-                            "embed needs a record type",
-                        );
+                    let Some(name) = self.record_target(
+                        &embed.ty,
+                        Code::TypeMismatch,
+                        "embed needs a record type",
+                    ) else {
                         continue;
                     };
                     let Some(declared) = self.records.get(&name) else {
@@ -205,7 +329,10 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let name = self.record_names[&source.name.name].clone();
+        let Some(name) = layout else { return };
+        if self.diags.len() != before {
+            return;
+        }
         self.record_origins.insert(name.clone(), sources);
         self.records
             .insert(name.clone(), RecordType { name, fields });
@@ -224,12 +351,19 @@ impl<'a> Checker<'a> {
     }
 }
 
-fn dependencies(ty: &ast::TypeRef, indices: &HashMap<&str, usize>, deps: &mut Vec<usize>) {
-    if let Some(i) = indices.get(ty.name.as_str()) {
+fn dependencies(
+    ty: &ast::TypeRef,
+    formals: &[ast::Ident],
+    indices: &HashMap<&str, usize>,
+    deps: &mut Vec<usize>,
+) {
+    if let Some(i) = indices.get(ty.name.as_str())
+        && !formals.iter().any(|name| name.name == ty.name)
+    {
         deps.push(*i);
     }
     for arg in &ty.args {
-        dependencies(arg, indices, deps);
+        dependencies(arg, formals, indices, deps);
     }
 }
 

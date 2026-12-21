@@ -81,6 +81,31 @@ fn file_diagnostics_have_file_positions() {
 }
 
 #[test]
+fn generic_records_keep_module_spans_inside_external_templates() {
+    let source = r#"# Keep the default beyond the end of the external template.
+type Box[T]:
+    value: T = 1
+template boxLabel:
+    source: "./label.rclt"
+output: render(boxLabel)
+"#;
+    let body = r#"$(json.decode[Box[int]]("{}").value)"#;
+    let plan = check(source, &[("label.rclt", body)]).unwrap().plan;
+    plan.validate().unwrap();
+    assert_eq!(plan.templates[0].body.at.file.as_ref(), "label.rclt");
+    let invalid = body.replace("[int]", "[bool]");
+    let errors = check(source, &[("label.rclt", &invalid)]).unwrap_err();
+    let d = &errors[0];
+    assert_eq!(d.position.file.as_ref(), "main.rcl");
+    assert_eq!(d.code.to_string(), "RCL2301");
+    assert_eq!((d.position.line, d.position.column), (3, 16));
+    let unknown = format!("{body}\n$missingName");
+    let errors = check(source, &[("label.rclt", &unknown)]).unwrap_err();
+    assert_eq!(errors[0].position.file.as_ref(), "label.rclt");
+    assert_eq!(errors[0].code.to_string(), "RCL2001");
+}
+
+#[test]
 fn an_external_file_is_protected_as_a_build_input() {
     let source = "template a:\n    source: \"./body.rclt\"\noutput: render(a)\n";
     let plan = check(source, &[("body.rclt", "Ready")]).unwrap().plan;

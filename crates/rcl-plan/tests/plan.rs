@@ -856,6 +856,10 @@ fn types_read_back() {
             "list[partial[Server]]",
             Type::list(Type::Record("partial[Server]".into())),
         ),
+        (
+            "Pair(Page(int),list[Pair(bool,string?)])",
+            Type::Record("Pair(Page(int),list[Pair(bool,string?)])".into()),
+        ),
         ("duration", Type::Duration),
         (
             "list[core/exec.result(list[string])]",
@@ -887,6 +891,11 @@ fn types_read_back() {
         "r(int",
         "r(x[)",
         "r()",
+        "r(,int)",
+        "r(int,)",
+        "r(int,,string)",
+        "r(inner(int,string)",
+        "r(list[int,string])",
     ] {
         assert!(text.parse::<Type>().is_err(), "{text:?} is no type");
     }

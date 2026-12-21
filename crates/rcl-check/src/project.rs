@@ -153,7 +153,7 @@ pub fn check_project(
         }
     }
     if !diags.is_empty() {
-        rcl_diag::sort(&mut diags);
+        crate::finish_diagnostics(&mut diags);
         return Err(diags);
     }
     let mut checked =

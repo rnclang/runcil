@@ -86,12 +86,18 @@ pub fn check_with_tests(
     let scenario = checker.scenario(&parsed.file, &parameters);
     let mut diags = std::mem::take(&mut checker.diags);
     if !diags.is_empty() {
-        rcl_diag::sort(&mut diags);
+        finish_diagnostics(&mut diags);
         return Err(diags);
     }
     let mut plan = checker.plan(scenario, parsed, &parameters);
     plan.templates = templates;
     Ok(Checked { plan, tests })
+}
+
+/// Several paths to a failed instance can report the same declaration.
+fn finish_diagnostics(diags: &mut Vec<Diagnostic>) {
+    rcl_diag::sort(diags);
+    diags.dedup();
 }
 
 /// A name that the scenario declares.
@@ -132,6 +138,8 @@ struct Binding {
 }
 
 struct Checker<'a> {
+    /// Type declarations remain here while a template reads its external body.
+    module_source: &'a Source,
     source: &'a Source,
     file: Arc<str>,
     contracts: &'a [Contract],
@@ -146,6 +154,14 @@ struct Checker<'a> {
     record_names: HashMap<String, String>,
     /// Original declarations for flattened fields, including derived records.
     record_origins: HashMap<String, Vec<&'a ast::RecordField>>,
+    /// Generic declarations available for instantiation in this file.
+    generics: HashMap<String, &'a ast::Record>,
+    /// One diagnostic per failed instance lets each dependent fail in turn.
+    failed_instances: HashMap<String, Diagnostic>,
+    /// A formal has no concrete type while checking the declaration itself.
+    type_arguments: HashMap<&'a str, Option<Type>>,
+    /// Expanding one declaration can require instances of others.
+    expanding: Vec<&'a str>,
     names: HashMap<String, Decl>,
     /// The parameters in the order of their declarations.
     params: Vec<VarId>,
@@ -173,6 +189,7 @@ const PREDECLARED: [&str; 4] = ["args", "params", "resources", "result"];
 impl<'a> Checker<'a> {
     fn new(parsed: &'a Parsed, contracts: &'a [Contract], profile: &'a Profile) -> Checker<'a> {
         Checker {
+            module_source: &parsed.source,
             source: &parsed.source,
             file: parsed.source.name().into(),
             contracts,
@@ -183,6 +200,10 @@ impl<'a> Checker<'a> {
             records: BTreeMap::new(),
             record_names: HashMap::new(),
             record_origins: HashMap::new(),
+            generics: HashMap::new(),
+            failed_instances: HashMap::new(),
+            type_arguments: HashMap::new(),
+            expanding: Vec::new(),
             names: HashMap::new(),
             params: Vec::new(),
             defaults: Vec::new(),
@@ -440,6 +461,7 @@ impl<'a> Checker<'a> {
                 | "map"
                 | "partial"
         ) && !self.record_names.contains_key(&id.name)
+            && !self.type_arguments.contains_key(id.name.as_str())
         {
             self.error(
                 Code::UnknownType,
@@ -448,12 +470,28 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        let expected = usize::from(matches!(id.name.as_str(), "list" | "map" | "partial"));
+        let generic = self.generics.get(&id.name).copied();
+        let expected = match generic {
+            Some(record) => record.formals.len(),
+            None => usize::from(matches!(id.name.as_str(), "list" | "map" | "partial")),
+        };
         if let Some(arg) = id.args.get(expected) {
             self.error(
                 Code::InvalidTypeArguments,
                 arg.span,
                 format!("too many type arguments for {}", id.name),
+            );
+            return None;
+        }
+        if id.args.len() < expected {
+            self.error(
+                Code::InvalidTypeArguments,
+                id.name_span,
+                if expected == 1 {
+                    format!("the type {} needs a type argument", id.name)
+                } else {
+                    format!("the type {} needs {expected} type arguments", id.name)
+                },
             );
             return None;
         }
@@ -466,25 +504,31 @@ impl<'a> Checker<'a> {
             "datetime" => Type::Datetime,
             "any" => Type::Any,
             "float" => Type::Float,
-            "list" | "map" | "partial" => {
-                let Some(arg) = id.args.first() else {
-                    self.error(
-                        Code::InvalidTypeArguments,
+            "list" => Type::list(self.type_name(&id.args[0])?),
+            "map" => Type::map(self.type_name(&id.args[0])?),
+            "partial" => self.partial_record(&id.args[0])?,
+            name => {
+                if let Some(argument) = self.type_arguments.get(name) {
+                    argument.clone()?
+                } else if let Some(record) = generic {
+                    // Check all arguments even if one still contains a formal.
+                    let args: Vec<_> = id.args.iter().map(|arg| self.type_name(arg)).collect();
+                    self.instance(
+                        record,
+                        args.into_iter().collect::<Option<Vec<_>>>()?,
                         id.name_span,
-                        format!("the type {} needs a type argument", id.name),
-                    );
-                    return None;
-                };
-                let element = self.type_name(arg)?;
-                match id.name.as_str() {
-                    "partial" => self.partial_record(element, arg.span)?,
-                    "list" => Type::list(element),
-                    _ => Type::map(element),
+                    )?
+                } else {
+                    Type::Record(self.record_names.get(name)?.clone())
                 }
             }
-            name => Type::Record(self.record_names.get(name)?.clone()),
         };
-        Some(if id.nullable { Type::nullable(ty) } else { ty })
+        // Substituting int? for T in T? still gives int?.
+        Some(if id.nullable && !matches!(ty, Type::Nullable(_)) {
+            Type::nullable(ty)
+        } else {
+            ty
+        })
     }
 
     /// A `values` block: its entries in the order of their dependencies.

@@ -179,6 +179,226 @@ fn partial_records_check_the_type_argument_and_preserve_field_types() {
 }
 
 #[test]
+fn generic_records_share_concrete_layouts_and_preserve_field_order() {
+    let source = r#"type Pair[A, B]:
+    left: A
+    right: B
+type Page[T]:
+    items: list[T]
+    next?: string?
+type Server:
+    host: string
+    port: int = 80
+type Labeled[T]:
+    embed T
+    label: string = "primary"
+
+param page: Page[Labeled[Server]]
+param resultPair: Pair[Page[int], Pair[bool, string?]]
+
+values:
+    copy: Pair[Page[int], Pair[bool, string?]]
+        left:
+            items: [7]
+        right:
+            left: true
+            right: null
+    patch: partial[Labeled[Server]]
+        host: "db"
+
+output:
+    servers: page
+    provided: resultPair
+    copy: copy
+    patch: patch
+    first: page.items[0].host
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("nested generic records", &plan);
+    let p = &plan.scenario;
+    let [Step::Values(values)] = p.steps.as_slice() else {
+        panic!()
+    };
+    let pair = &plan.var(p.params[1].var).ty;
+    assert_eq!(pair, &plan.var(values.entries[0].var).ty);
+    assert_eq!(pair.source_name(), "Pair[Page[int], Pair[bool, string?]]");
+    let pair = plan.record(pair.record().unwrap()).unwrap();
+    assert_eq!(pair.fields[0].name, "left");
+    let page = plan.record(pair.fields[0].ty.record().unwrap()).unwrap();
+    assert_eq!(page.fields[0].ty, Type::list(Type::Int));
+    assert!(page.fields[1].optional);
+    let pair = plan.record(pair.fields[1].ty.record().unwrap()).unwrap();
+    assert_eq!(pair.fields[0].ty, Type::Bool);
+    assert_eq!(pair.fields[1].ty, Type::nullable(Type::String));
+}
+
+#[test]
+fn generic_records_resolve_substituted_keys_and_template_arguments() {
+    let source = r#"type Data[T]:
+    values: T
+type Config[T]:
+    data: Data[map[T]]
+    limit: T?
+
+template show:
+    param cfg: Config[int?]
+    text: "$(cfg.data.values['team'] ?? 0)"
+
+values:
+    cfg: Config[int?]
+        limit: null
+        data:
+            values:
+                key: 9
+    key: "team"
+
+output: render(show, cfg: cfg)
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("map keys in an instance", &p);
+    let [Step::Values(values)] = p.scenario.steps.as_slice() else {
+        panic!()
+    };
+    assert_eq!(p.var(values.entries[0].var).name, "key");
+}
+
+#[test]
+fn generic_records_retain_documentation_and_defaults_in_parameter_embeds() {
+    let source = r#"type Base:
+    ## Server name.
+    host: string
+type Options[T, N]:
+    embed T
+    ## Public port.
+    port: N = 443
+
+params:
+    embed Options[Base, int]
+
+output: host
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("parameters from a generic embed", &plan);
+    assert_eq!(plan.command_line[0].doc.as_deref(), Some("Server name."));
+    assert_eq!(plan.command_line[1].doc.as_deref(), Some("Public port."));
+    assert_eq!(plan.command_line[1].default_text.as_deref(), Some("443"));
+    let hidden = source.replace("output: host", "template label:\n    text: host");
+    let d = &check_all(&hidden).unwrap_err()[0];
+    assert_eq!(d.code, rcl_diag::Code::NotVisible, "{d:?}");
+}
+
+#[test]
+fn generic_records_report_a_shared_failed_instance_once() {
+    let mut source = String::from("type Bad[T]:\n    value: T = 1\n");
+    let mut previous = "Bad".to_string();
+    for i in 0..24 {
+        source.push_str(&format!(
+            "type L{i}[T]:\n    left: {previous}[T]\n    right: {previous}[T]\n"
+        ));
+        previous = format!("L{i}");
+    }
+    source.push_str(&format!(
+        "type Parent[T]:\n    embed {previous}[T]\nparam bad: Parent[bool]\nparam also: Bad[bool]\n"
+    ));
+    let d = check_all(&source).unwrap_err();
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].code.to_string(), "RCL2301");
+    assert_eq!((d[0].position.line, d[0].position.column), (2, 16));
+}
+
+#[test]
+fn generic_records_keep_origins_for_a_template_layout_used_by_partial() {
+    let source = r#"type Box[T]:
+    value: T
+template first:
+    values:
+        b: Box[int]
+            value: 1
+    text: "$(b.value)"
+values:
+    patch: partial[Box[int]]
+        value: 2
+output: patch.value ?? 0
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("partial after template", &plan);
+    assert!(plan.record("partial[Box(int)]").unwrap().fields[0].optional);
+}
+
+#[test]
+fn generic_records_report_all_errors_after_a_dependency_probe() {
+    let source =
+        "type Bad[T]:\n    a: T = 1\n    b: T = 2\nvalues:\n    x: Bad[bool]\n        a: true\n";
+    let errors = check_all(source).unwrap_err();
+    let lines: Vec<_> = errors
+        .iter()
+        .filter(|d| d.code == rcl_diag::Code::TypeMismatch)
+        .map(|d| d.position.line)
+        .collect();
+    assert_eq!(lines, [2, 3]);
+}
+
+#[test]
+fn generic_records_bound_repeated_expansion() {
+    let mut source = String::from("type Pair[A, B]:\n    a: A\n    b: B\n");
+    for i in 0..18 {
+        source.push_str(&format!(
+            "type L{i}[T]:\n    child: L{}[Pair[T, T]]\n",
+            i + 1
+        ));
+    }
+    source.push_str("type L18[T]:\n    item: T\nparam root: L0[int]\n");
+    let d = &check_all(&source).unwrap_err()[0];
+    assert_eq!(d.code.to_string(), "RCL4012", "{d:?}");
+}
+
+#[test]
+fn generic_records_check_declarations_arity_and_cycles() {
+    check_all("type Box[T]:\n    value: T\n").unwrap();
+    for (source, code, at) in [
+        ("type Box[T]:\n    x: Unknown\n", "RCL2005", (2, 8)),
+        ("type Box[T]:\n    x: T = unknown\n", "RCL2001", (2, 12)),
+        (
+            "type Box[T]:\n    x: partial[list[T]]\n",
+            "RCL2305",
+            (2, 16),
+        ),
+        ("type Box[T]:\n    embed map[T]\n", "RCL2301", (2, 11)),
+        ("type Box[T]:\n    x: T[int]\n", "RCL2305", (2, 10)),
+        ("type Box[T]:\n    x: T\n    x: T\n", "RCL2006", (3, 5)),
+        ("type Box[T, T]:\n    x: T\n", "RCL2006", (1, 13)),
+        ("type Box[string]:\n    x: string\n", "RCL2007", (1, 10)),
+        ("type Box[Box]:\n    x: Box\n", "RCL2007", (1, 10)),
+        ("type Box[T]:\n    x: list[Box[int]]\n", "RCL2008", (1, 6)),
+        ("type Box[T]:\n    x: T\nparam b: Box\n", "RCL2305", (3, 10)),
+        (
+            "type Pair[A, B]:\n    x: A\nparam b: Pair[int]\n",
+            "RCL2305",
+            (3, 10),
+        ),
+        (
+            "type Box[T]:\n    x: T\nparam b: Box[int, string]\n",
+            "RCL2305",
+            (3, 19),
+        ),
+        (
+            "type Box[T]:\n    embed T\nparam b: Box[int]\n",
+            "RCL2301",
+            (2, 11),
+        ),
+        (
+            "type Box[T]:\n    x: T = 1\nparam b: Box[bool]\n",
+            "RCL2301",
+            (2, 12),
+        ),
+    ] {
+        let d = &check_all(source).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{source} {d:?}");
+        assert_eq!((d.position.line, d.position.column), at, "{source} {d:?}");
+    }
+}
+
+#[test]
 fn record_declarations_check_names_and_cycles_before_use() {
     for (source, code, at) in [
         ("type Args:\n    id: int\n", "RCL2006", (1, 6)),
@@ -644,7 +864,11 @@ fn scalar_types_share_runtime_conversions_for_constants() {
 #[test]
 fn parameter_embeds_check_type_presence_and_conflicts_at_the_declaration() {
     for (source, code, at) in [
-        ("type T[A]:\n    a: A\n", "RCL2104", (1, 6)),
+        (
+            "type T[A]:\n    a: A\nparams:\n    embed T\n",
+            "RCL2305",
+            (4, 11),
+        ),
         ("params:\n    embed T\n", "RCL2005", (2, 11)),
         ("params:\n    embed int\n", "RCL2301", (2, 11)),
         (

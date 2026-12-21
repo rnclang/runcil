@@ -152,6 +152,31 @@ params:
 Checking record declarations and embedded parameters is tracked in
 [#19](https://github.com/rnclang/runcil/issues/19).
 
+## Reuse a record with different types
+
+A generic record names the part that varies. Here `Page[Server]`
+requires a list of servers. Use `Page[string]` for a page of names.
+
+```rcl
+type Page[T]:
+    items: list[T]
+    next?: string?
+
+type Server:
+    host: string
+    port: int = 80
+
+param page: Page[Server]
+
+output: page.items
+```
+
+With `{"page":{"items":[{"host":"web"}]}}` in an argument file, this
+prints `[{"host":"web","port":80}]`. The compiler resolves each use to
+a concrete record. You can nest uses and give several arguments, as in
+`Pair[Page[int], Page[Server]]` for a declaration `type Pair[A, B]`.
+Give one type for each parameter.
+
 ## Read a partial configuration
 
 Use `partial[T]` for a patch that supplies any subset of a record's

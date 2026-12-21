@@ -2059,6 +2059,73 @@ for result in all missing null extra tags wrong; do
     compare "guarded-$result-merged" "guarded-$result-objects"
 done
 
+# Instantiate nested generic records and keep the written types in CLI help.
+cat >generic.rcl <<'EOF'
+type Pair[A, B]:
+    left: A
+    right: B
+type Page[T]:
+    items: list[T]
+    next?: string?
+type Server:
+    host: string
+    port: int = 80
+type Labeled[T]:
+    embed T
+    label: string = "primary"
+
+param page: Page[Labeled[Server]]
+param resultPair: Pair[Page[int], Pair[bool, string?]]
+
+values:
+    copy: Pair[Page[int], Pair[bool, string?]]
+        left.items: [7]
+        right: left: true, right: null
+    patch: partial[Labeled[Server]]
+        host: "db"
+
+output:
+    servers: page
+    provided: resultPair
+    copy: copy
+    patch: patch
+    first: page.items[0].host
+EOF
+printf '%s\n' '{"page":{"items":[{"host":"db"},{"host":"web","port":443,"label":"other"}],"next":null},"resultPair":{"left":{"items":[1,2]},"right":{"left":false,"right":"ok"}}}' >generic-0.json
+printf '%s\n' '{"page":{"items":[{"host":"s"}]},"resultPair":{"left":{"items":[1,2]},"right":{"left":false,"right":"ok"}}}' >generic-1.json
+printf '%s\n' '{"page":{"items":[{}]},"resultPair":{"left":{"items":[1,2]},"right":{"left":false,"right":"ok"}}}' >generic-2.json
+printf '%s\n' '{"page":{"items":[{"host":"db"},{"host":"web","port":443,"label":"other"}],"next":null},"resultPair":{"left":{"items":["bad"]},"right":{"left":false,"right":null}}}' >generic-3.json
+printf '%s\n' '{"page":{"items":[{"host":"db"},{"host":"web","port":443,"label":"other"}],"next":null},"resultPair":{"left":{"items":[3]},"right":{"left":false}}}' >generic-4.json
+offline "$runcil" fmt --check generic.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "generic-$mode" generic.rcl
+    ln -sf "generic-$mode" generic-run
+    capture "generic-help-$mode" ./generic-run --help
+    test "$(cat "generic-help-$mode.status")" = 0
+    grep -F -- '--result-pair <Pair[Page[int], Pair[bool, string?]]>' "generic-help-$mode.out" >/dev/null
+    capture "generic-all-$mode" ./generic-run --args-file generic-0.json
+    test "$(cat "generic-all-$mode.status")" = 0
+    test "$(cat "generic-all-$mode.out")" = '{"servers":{"items":[{"host":"db","port":80,"label":"primary"},{"host":"web","port":443,"label":"other"}],"next":null},"provided":{"left":{"items":[1,2]},"right":{"left":false,"right":"ok"}},"copy":{"left":{"items":[7]},"right":{"left":true,"right":null}},"patch":{"host":"db"},"first":"db"}'
+    capture "generic-defaults-$mode" ./generic-run --args-file generic-1.json
+    test "$(cat "generic-defaults-$mode.status")" = 0
+    test "$(cat "generic-defaults-$mode.out")" = '{"servers":{"items":[{"host":"s","port":80,"label":"primary"}]},"provided":{"left":{"items":[1,2]},"right":{"left":false,"right":"ok"}},"copy":{"left":{"items":[7]},"right":{"left":true,"right":null}},"patch":{"host":"db"},"first":"s"}'
+    capture "generic-missing-$mode" ./generic-run --args-file generic-2.json
+    test "$(cat "generic-missing-$mode.status")" = 2
+    test ! -s "generic-missing-$mode.out"
+    grep -F 'RCL6103 /page/items/0/host:' "generic-missing-$mode.err" >/dev/null
+    capture "generic-number-$mode" ./generic-run --args-file generic-3.json
+    test "$(cat "generic-number-$mode.status")" = 2
+    test ! -s "generic-number-$mode.out"
+    grep -F 'RCL6103 /resultPair/left/items/0:' "generic-number-$mode.err" >/dev/null
+    capture "generic-right-$mode" ./generic-run --args-file generic-4.json
+    test "$(cat "generic-right-$mode.status")" = 2
+    test ! -s "generic-right-$mode.out"
+    grep -F 'RCL6103 /resultPair/right/right:' "generic-right-$mode.err" >/dev/null
+done
+for result in help all defaults missing number right; do
+    compare "generic-$result-merged" "generic-$result-objects"
+done
+
 # Partial records keep explicit null and the full schema of nested records.
 cat >partial.rcl <<'EOF'
 type Node:
