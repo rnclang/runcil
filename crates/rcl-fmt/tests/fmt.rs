@@ -439,6 +439,14 @@ fn typed_blocks_keep_the_type_on_the_first_line() {
 }
 
 #[test]
+fn hooks_and_handlers_preserve_comments_and_their_own_scope() {
+    let before = "param x: int\nhandler h:\n  # local\n  values: n: 1\n  message n\na:\n  on: x\n  on failure: # failed\n    b:\n      always:\n        c\n  always:\n    d\n";
+    let after = "param x: int\n\nhandler h:\n    # local\n    values: n: 1\n    message n\na:\n    on: x\n    on failure:    # failed\n        b:\n            always:\n                c\n    always:\n        d\n";
+    assert_eq!(format_ok(before), after);
+    assert_eq!(format_ok(after), after);
+}
+
+#[test]
 fn step_properties_keep_evaluation_order_and_ordinary_argument_names() {
     for (source, want) in [
         (

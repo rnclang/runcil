@@ -84,6 +84,9 @@ impl Printer<'_> {
                         self.block_end(self.column(span.start), INDENT);
                     }
                 }
+                Decl::Handler(handler) => {
+                    self.suite(&format!("handler {}", handler.name.name), &handler.body, 0)
+                }
                 Decl::Record(record) => self.record(record),
                 Decl::Resources(resources) => {
                     let head = resources.header;

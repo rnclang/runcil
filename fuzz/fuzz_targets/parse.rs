@@ -5,7 +5,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rcl_syntax::ast::{Decl, Item, Member, ParamEntry, TemplatePart};
+use rcl_syntax::ast::{Decl, Item, Member, ParamEntry, Property, TemplatePart};
 use rcl_syntax::parse;
 
 fuzz_target!(|data: &[u8]| {
@@ -17,6 +17,7 @@ fuzz_target!(|data: &[u8]| {
     let parsed = parse("fuzz.rcl", data);
     let len = parsed.source.text().len() as u32;
     let inside = |span: rcl_diag::Span| span.start <= span.end && span.end <= len;
+    let mut items: Vec<_> = parsed.file.items.iter().collect();
     for decl in &parsed.file.declarations {
         if let Some(header) = decl.header() {
             assert!(inside(header));
@@ -66,6 +67,10 @@ fuzz_target!(|data: &[u8]| {
                 }
                 assert!(inside(t.body.value.span()));
             }
+            Decl::Handler(h) => {
+                assert!(inside(h.name.span) && inside(h.body.span));
+                items.extend(&h.body.items);
+            }
             Decl::Test(t) => {
                 assert!(inside(t.name.span) && inside(t.key));
                 assert!(t.target.iter().all(|id| inside(id.span)));
@@ -73,7 +78,6 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
-    let mut items: Vec<_> = parsed.file.items.iter().collect();
     while let Some(item) = items.pop() {
         match item {
             Item::Match(step) => {
@@ -94,6 +98,10 @@ fuzz_target!(|data: &[u8]| {
                 assert!(inside(invoke.span));
                 for prop in &invoke.props {
                     assert!(inside(prop.span()));
+                    if let Property::Hook { body, .. } = prop {
+                        assert!(inside(body.header));
+                        items.extend(&body.items);
+                    }
                 }
             }
         }
