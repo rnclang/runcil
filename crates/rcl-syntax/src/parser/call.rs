@@ -1,9 +1,9 @@
 //! Distinguish qualified calls with type arguments from fields and indexes.
 
 use super::{Parser, R};
-use crate::ast::{Call, CallArg, Expr, Ident};
+use crate::ast::{Call, CallArg, Expr, Ident, Stage};
 use crate::token::Kind;
-use rcl_diag::Code;
+use rcl_diag::{Code, Span};
 
 impl Parser<'_> {
     /// Look past a qualified name and a possible list of type arguments.
@@ -33,6 +33,37 @@ impl Parser<'_> {
         if !self.follows_function_name() {
             return Ok(Expr::Name(head));
         }
+        self.call(head, false)
+            .map(|call| Expr::Call(Box::new(call)))
+    }
+
+    pub(super) fn pipeline(&mut self) -> R<Expr> {
+        let input = self.conditional()?;
+        if self.peek().kind != Kind::PipeGt {
+            return Ok(input);
+        }
+        let mut stages = Vec::new();
+        while self.peek().kind == Kind::PipeGt {
+            self.enter()?;
+            let end = self.last_end;
+            let pipe = self.bump().span;
+            let new_line = self.text(Span::new(end, pipe.start)).contains('\n');
+            let name = self.expect_ident("a function name after |>")?;
+            let call = self.call(name, true)?;
+            stages.push(Stage {
+                pipe,
+                new_line,
+                call,
+            });
+        }
+        Ok(Expr::Pipeline {
+            span: Span::new(input.span().start, self.last_end),
+            input: Box::new(input),
+            stages,
+        })
+    }
+
+    fn call(&mut self, head: Ident, bare_allowed: bool) -> R<Call> {
         let start = head.span;
         let mut path = vec![head];
         while self.peek().kind == Kind::Dot {
@@ -40,6 +71,15 @@ impl Parser<'_> {
             path.push(self.expect_ident("a function name")?);
         }
         let types = self.type_args()?;
+        if bare_allowed && self.peek().kind != Kind::LParen {
+            return Ok(Call {
+                path,
+                types,
+                args: Vec::new(),
+                parens: None,
+                span: Span::new(start.start, self.last_end),
+            });
+        }
         let open = self.expect(Kind::LParen, "\"(\" before arguments")?.span;
         let mut args = Vec::new();
         let mut named = false;
@@ -71,12 +111,12 @@ impl Parser<'_> {
             self.bump();
         }
         let close = self.expect(Kind::RParen, "\",\" or \")\"")?.span;
-        Ok(Expr::Call(Box::new(Call {
+        Ok(Call {
             path,
             types,
             args,
-            parens: open.to(close),
+            parens: Some(open.to(close)),
             span: start.to(close),
-        })))
+        })
     }
 }

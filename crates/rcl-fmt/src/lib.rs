@@ -14,8 +14,8 @@ use std::collections::BTreeSet;
 use rcl_diag::{Diagnostic, Span};
 use rcl_syntax::Comment;
 use rcl_syntax::ast::{
-    ArgValue, Binding, Expr, Field, Fields, File, Invoke, Item, Key, Output, Param, Predicate,
-    Property, Values,
+    ArgValue, Binding, Call, Expr, Field, Fields, File, Invoke, Item, Key, Output, Param,
+    Predicate, Property, Values,
 };
 
 /// The widest line that a short form may make, in characters.
@@ -773,6 +773,62 @@ impl Printer<'_> {
         out
     }
 
+    fn call(&mut self, call: &Call) -> String {
+        let mut head = call.name();
+        if !call.types.is_empty() {
+            let types: Vec<_> = call.types.iter().map(ToString::to_string).collect();
+            head.push_str(&format!("[{}]", types.join(", ")));
+        }
+        let Some(parens) = call.parens else {
+            return head;
+        };
+        let args = call
+            .args
+            .iter()
+            .map(|arg| {
+                let span = arg.value.span();
+                let value = self.expr(&arg.value);
+                match &arg.name {
+                    Some(name) => (name.span.to(span), format!("{}: {value}", name.name)),
+                    None => (span, value),
+                }
+            })
+            .collect();
+        head.push_str(&self.bracketed(parens, '(', ')', args));
+        head
+    }
+
+    /// Keep a comment after a stage on its own stage and indent a comment
+    /// between stages to the same column as the next operator.
+    fn stage_break(&mut self, out: &mut String, start: u32, end: u32) {
+        let next = self.comments.partition_point(|c| c.span.start < start);
+        let mut previous = start;
+        for c in &self.comments[next..] {
+            if c.span.start >= end {
+                break;
+            }
+            if c.own_line {
+                if self
+                    .src(Span::new(previous, c.span.start))
+                    .matches('\n')
+                    .count()
+                    >= 2
+                {
+                    out.push('\n');
+                }
+                out.push('\n');
+            }
+            out.push_str("    ");
+            out.push_str(self.src(c.span).trim_end());
+            self.embedded.insert(c.span.start);
+            previous = c.span.end;
+        }
+        if self.src(Span::new(previous, end)).matches('\n').count() >= 2 {
+            out.push('\n');
+        }
+        out.push_str("\n    ");
+    }
+
     fn expr(&mut self, expr: &Expr) -> String {
         self.expr_at(expr, 0)
     }
@@ -807,26 +863,28 @@ impl Printer<'_> {
             }
             Expr::Name(id) => id.name.clone(),
             Expr::Index { base, index, .. } => format!("{}[{}]", self.expr(base), self.expr(index)),
-            Expr::Call(call) => {
-                let mut head = call.name();
-                if !call.types.is_empty() {
-                    let types: Vec<_> = call.types.iter().map(ToString::to_string).collect();
-                    head.push_str(&format!("[{}]", types.join(", ")));
+            Expr::Call(call) => self.call(call),
+            Expr::Pipeline { input, stages, .. } => {
+                let mut out = self.expr(input);
+                let mut end = input.span().end;
+                let mut continued = false;
+                for stage in stages {
+                    if stage.new_line {
+                        continued = true;
+                        self.stage_break(&mut out, end, stage.pipe.start);
+                    } else {
+                        out.push(' ');
+                    }
+                    out.push_str("|> ");
+                    let call = self.call(&stage.call);
+                    if continued {
+                        out.push_str(&call.replace('\n', "\n    "));
+                    } else {
+                        out.push_str(&call);
+                    }
+                    end = stage.call.span.end;
                 }
-                let args = call
-                    .args
-                    .iter()
-                    .map(|arg| {
-                        let span = arg.value.span();
-                        let value = self.expr(&arg.value);
-                        match &arg.name {
-                            Some(name) => (name.span.to(span), format!("{}: {value}", name.name)),
-                            None => (span, value),
-                        }
-                    })
-                    .collect();
-                head.push_str(&self.bracketed(call.parens, '(', ')', args));
-                head
+                out
             }
             Expr::Field { base, name } => format!("{}.{}", self.expr(base), name.name),
             Expr::Fields(fields) | Expr::Construct { fields, .. } => {

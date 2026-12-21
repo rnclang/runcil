@@ -254,6 +254,18 @@ test 'example':
 }
 
 #[test]
+fn pipeline_continuations_keep_stages_and_comments() {
+    let input = "output: data # data\n  |> trim # first\n\n  # then\n    |>json.decode[ list [string]] |> reverse()\n  |>take(\n  2)\n";
+    let want = "output: data    # data\n    |> trim    # first\n\n    # then\n    |> json.decode[list[string]] |> reverse()\n    |> take(\n        2,\n    )\n";
+    assert_eq!(format_ok(input), want);
+    assert_eq!(format_ok(want), want);
+    let more = "output: x\n    |> trim |> take(\n        2,\n    )\n";
+    assert_eq!(format_ok(more), more);
+    let nested = "output: (raw |> decode[Item])[0].value\n";
+    assert_eq!(format_ok(nested), nested);
+}
+
+#[test]
 fn operators_keep_unary_signs_and_parentheses() {
     for (input, want) in [
         ("-(a+b)- - c%2/ 4", "-(a + b) - -c % 2 / 4"),

@@ -288,6 +288,37 @@ fn errors_and_recovery() {
 }
 
 #[test]
+fn a_pipeline_keeps_explicit_arguments_and_the_optional_parentheses() {
+    let source = "output: a if b else c |> trim\n    |> json.decode[list[int]]\n    |> reverse() |> take(n: 2)\n";
+    let p = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&p), []);
+    let Expr::Pipeline {
+        input,
+        stages,
+        span,
+    } = &p.file.output.as_ref().unwrap().value
+    else {
+        panic!()
+    };
+    assert!(matches!(**input, Expr::Conditional { .. }));
+    assert_eq!(stages.len(), 4);
+    assert!(!stages[0].new_line);
+    assert!(stages[1].new_line);
+    assert_eq!(text(&p, stages[1].pipe), "|>");
+    assert_eq!(stages[1].call.name(), "json.decode");
+    assert_eq!(stages[1].call.types[0].to_string(), "list[int]");
+    assert!(stages[1].call.parens.is_none());
+    assert_eq!(text(&p, stages[2].call.parens.unwrap()), "()");
+    assert_eq!(stages[3].call.args[0].name.as_ref().unwrap().name, "n");
+    assert_eq!(text(&p, *span), source[8..].trim_end());
+    let source = format!("output: a{}\n", " |> f".repeat(MAX_DEPTH));
+    assert_eq!(
+        errors(&parse("main.rcl", source.as_bytes()))[0].0,
+        "RCL1102"
+    );
+}
+
+#[test]
 fn operator_precedence_and_associativity_follow_the_grammar() {
     use rcl_syntax::ast::BinOp;
 
@@ -640,7 +671,7 @@ fn calls_indexes_and_products_keep_their_source() {
     assert_eq!(call.name(), "json.decode");
     assert_eq!(text(&p, call.path[1].span), "decode");
     assert_eq!(text(&p, call.types[0].span), "list[int]");
-    assert_eq!(text(&p, call.parens), "(body, at: \"/list\",)");
+    assert_eq!(text(&p, call.parens.unwrap()), "(body, at: \"/list\",)");
     assert!(call.args[0].name.is_none());
     assert_eq!(call.args[1].name.as_ref().unwrap().name, "at");
     assert_eq!(text(&p, call.args[1].value.span()), "\"/list\"");

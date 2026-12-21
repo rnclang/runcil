@@ -43,6 +43,14 @@ fn field_names(fields: &ast::Fields, ty: Option<&ast::TypeRef>, out: &mut Vec<St
 fn value_names(expr: &ast::Expr, expected: Option<&ast::TypeRef>, out: &mut Vec<String>) {
     match expr {
         ast::Expr::Name(id) => out.push(id.name.clone()),
+        ast::Expr::Pipeline { input, stages, .. } => {
+            names(input, out);
+            for stage in stages {
+                for arg in &stage.call.args {
+                    names(&arg.value, out);
+                }
+            }
+        }
         ast::Expr::Field { base, .. } => names(base, out),
         ast::Expr::Index { base, index, .. } => {
             names(base, out);
@@ -230,6 +238,14 @@ impl Checker<'_> {
             ast::Expr::Str(s) => self.string(s, place),
             ast::Expr::Name(id) => self.name(id, place),
             ast::Expr::Call(call) => self.call_expr(call, place),
+            ast::Expr::Pipeline { stages, .. } => {
+                self.error(
+                    Code::NotSupported,
+                    stages.first()?.pipe,
+                    "pipelines are not supported yet",
+                );
+                None
+            }
             ast::Expr::Index { .. } => {
                 self.error(
                     Code::NotSupported,
