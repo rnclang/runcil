@@ -312,12 +312,13 @@ impl<'a> Gen<'a> {
             ]);
         }
         let (fields, count) = self.array(&format!("fields.{id}"), "rcl_field", &rows)?;
-        let name = self.strings.get(&ty.name);
+        let label = Type::Record(ty.name.clone()).source_name();
+        let name = self.strings.get(&label);
         let (layout, value) = self.row(
             "rcl_record",
             &[
                 ("name", Word::Ptr(name)),
-                ("name_len", Word::Int(len(&ty.name))),
+                ("name_len", Word::Int(len(&label))),
                 ("fields", fields),
                 ("count", Word::Int(count)),
             ],
@@ -633,7 +634,7 @@ impl<'a> Gen<'a> {
             .iter()
             .find(|o| o.param == param.var)
             .ok_or_else(|| Error(format!("the parameter {} has no option", var.name)))?;
-        let ty = var.ty.to_string();
+        let ty = var.ty.source_name();
         let mut row = vec![
             ("name", Word::Ptr(self.strings.get(&var.name))),
             ("name_len", Word::Int(len(&var.name))),

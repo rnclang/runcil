@@ -47,6 +47,7 @@ impl<'a> Checker<'a> {
         checker.isolated = true;
         checker.record_names.clone_from(&self.record_names);
         checker.record_origins.clone_from(&self.record_origins);
+        checker.generics.clone_from(&self.generics);
         for name in self.record_origins.keys() {
             if let Some(record) = self.records.get(name) {
                 checker.records.insert(name.clone(), record.clone());
@@ -148,10 +149,14 @@ impl<'a> Checker<'a> {
                 Decl::Resources(_) | Decl::Test(_) | Decl::Defaults(_) => {}
             }
         }
-        Rc::get_mut(&mut self.catalog)
-            .expect("declarations have no readers yet")
-            .local = Rc::new(local);
         let params = self.parameter_sources(file);
+        let catalog = Rc::get_mut(&mut self.catalog).expect("declarations have no readers yet");
+        catalog.local = Rc::new(local);
+        // An embed of a type parameter gains its field names only when the
+        // parameter block supplies the concrete argument.
+        catalog
+            .hidden
+            .extend(params.iter().map(|p| p.name.name.clone()));
 
         let mut templates = Vec::new();
         let mut reads = Vec::new();

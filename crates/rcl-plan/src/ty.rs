@@ -260,6 +260,17 @@ impl Type {
         )
     }
 
+    /// Spell concrete generic arguments as they appear in source and
+    /// command help. The plan uses parentheses for record identities.
+    pub fn source_name(&self) -> String {
+        let name = self.to_string();
+        if name.contains('(') && !name.contains('/') {
+            name.replace('(', "[").replace(')', "]").replace(',', ", ")
+        } else {
+            name
+        }
+    }
+
     /// The name of the record type, if this is one.
     pub fn record(&self) -> Option<&str> {
         match self {
@@ -346,8 +357,7 @@ impl FromStr for Type {
     }
 }
 
-/// Whether `s` is the name of a record type: a word, then optionally a type
-/// in parentheses.
+/// A record name can carry one or more concrete types in parentheses.
 fn record_name(s: &str) -> bool {
     let (word, arg) = match s.split_once('(') {
         Some((word, rest)) => match rest.strip_suffix(')') {
@@ -373,7 +383,28 @@ fn record_name(s: &str) -> bool {
                 | "list"
                 | "map"
         )
-        && arg.is_none_or(|a| a.parse::<Type>().is_ok())
+        && arg.is_none_or(record_arguments)
+}
+
+/// A comma separates arguments only outside a nested record instance.
+fn record_arguments(args: &str) -> bool {
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (i, ch) in args.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => return false,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                if args[start..i].parse::<Type>().is_err() {
+                    return false;
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    depth == 0 && args[start..].parse::<Type>().is_ok()
 }
 
 impl Serialize for Type {
