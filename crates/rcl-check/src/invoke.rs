@@ -718,7 +718,10 @@ impl<'a> Checker<'a> {
     /// The outer result has no contract fields or single output. Every
     /// reached iteration contributes to iterations, only successes to items.
     fn aggregate_type(&mut self, iteration: &Type, output: Option<&Type>) -> Option<Type> {
-        let name = format!("result.each({iteration})");
+        let name = match output {
+            Some(output) => format!("result.each({iteration},{output})"),
+            None => format!("result.each({iteration})"),
+        };
         if !self.records.contains_key(&name) {
             let mut fields = self.common_fields()?;
             if let Some(ty) = output {

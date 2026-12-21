@@ -3195,6 +3195,30 @@ output: item
 }
 
 #[test]
+fn operation_each_separates_aggregate_output_types() {
+    let source = r#"message item as text: each: item in ["ok"], output: item
+message item as number: each: item in ["ok"], output: 1
+message item as bare: each: item in ["ok"]
+output:
+    text: text.items
+    number: number.items
+    count: bare.attempts
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("distinct aggregate output types", &plan);
+    let names = plan
+        .scenario
+        .steps
+        .iter()
+        .map(|step| match step {
+            Step::Operation(op) => plan.var(op.name.unwrap()).ty.record().unwrap(),
+            _ => panic!(),
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names.len(), 3);
+}
+
+#[test]
 fn operation_each_respects_scope_and_collection_types() {
     for (source, code) in [
         ("message x: each: x in 3\n", "RCL2301"),
