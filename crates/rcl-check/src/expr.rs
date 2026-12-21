@@ -597,16 +597,23 @@ impl Checker<'_> {
             BinOp::Eq | BinOp::NotEq => {
                 // An operand whose own type is unknown, such as [], gets the
                 // type of the other operand.
-                let (l, r) = if is_empty_list(left) && !is_empty_list(right) {
+                let (mut l, mut r) = if needs_element_type(left) && !needs_element_type(right) {
                     let r = self.optional(right, place, None)?;
                     (self.optional(left, place, Some(required(&r.ty)))?, r)
-                } else if is_empty_list(right) {
+                } else if needs_element_type(right) {
                     let l = self.optional(left, place, None)?;
                     let r = self.optional(right, place, Some(required(&l.ty)))?;
                     (l, r)
                 } else {
                     self.operands(left, right, place)?
                 };
+                // Equality under any compares maps of present fields. Keep
+                // ordinary record equality structural and check it below.
+                if l.ty == Type::Any && r.ty.contains_record() {
+                    widen(&mut r, &Type::Any);
+                } else if r.ty == Type::Any && l.ty.contains_record() {
+                    widen(&mut l, &Type::Any);
+                }
                 if !l.ty.can_equal(&r.ty, |name| self.records.get(name)) {
                     self.error(
                         Code::InvalidOperands,

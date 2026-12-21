@@ -2092,6 +2092,58 @@ for result in all missing null extra tags wrong; do
 done
 
 # Instantiate nested generic records and keep the written types in CLI help.
+cat >dyncompare.rcl <<'EOF'
+type Item:
+    name: string
+    count?: int?
+
+param item: Item
+param other: Item?
+param raw: any
+param groups: map[list[Item?]]
+param slots: map[int]?
+
+output:
+    same: item == raw
+    different: raw != item
+    optional: raw == other
+    list: [item] == raw
+    map: raw == groups
+    empty: emptyMap() == slots
+    nested: [slots] != [emptyMap()]
+EOF
+printf '%s\n' '{"item":{"name":"api"},"other":{"name":"api","count":null},"raw":{"name":"api"},"groups":{"prod":[{"name":"api"},null]},"slots":{}}' >dyncompare-0.json
+printf '%s\n' '{"item":{"name":"api"},"other":{"name":"api","count":null},"raw":{"name":"api","count":null},"groups":{"prod":[{"name":"api"},null]},"slots":null}' >dyncompare-1.json
+printf '%s\n' '{"item":{"name":"api"},"other":null,"raw":null,"groups":{"prod":[{"name":"api"},null]},"slots":{"id":5}}' >dyncompare-2.json
+printf '%s\n' '{"item":{"name":"api"},"other":{"name":"api","count":null},"raw":[{"name":"api"}],"groups":{"prod":[{"name":"api"},null]},"slots":{}}' >dyncompare-3.json
+printf '%s\n' '{"item":{"name":"api"},"other":{"name":"api","count":null},"raw":{"prod":[{"name":"api"},null]},"groups":{"prod":[{"name":"api"},null]},"slots":null}' >dyncompare-4.json
+printf '%s\n' '{"item":{"name":"api"},"other":{"name":"api","count":null},"raw":{"name":"api","count":0},"groups":{"prod":[{"name":"api"},null]},"slots":{"id":5}}' >dyncompare-5.json
+offline "$runcil" fmt --check dyncompare.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "dyncompare-$mode" dyncompare.rcl
+    capture "dyncompare-0-$mode" "./dyncompare-$mode" --args-file dyncompare-0.json
+    test "$(cat "dyncompare-0-$mode.status")" = 0
+    test "$(cat "dyncompare-0-$mode.out")" = '{"same":true,"different":false,"optional":false,"list":false,"map":false,"empty":true,"nested":false}'
+    capture "dyncompare-1-$mode" "./dyncompare-$mode" --args-file dyncompare-1.json
+    test "$(cat "dyncompare-1-$mode.status")" = 0
+    test "$(cat "dyncompare-1-$mode.out")" = '{"same":false,"different":true,"optional":true,"list":false,"map":false,"empty":false,"nested":true}'
+    capture "dyncompare-2-$mode" "./dyncompare-$mode" --args-file dyncompare-2.json
+    test "$(cat "dyncompare-2-$mode.status")" = 0
+    test "$(cat "dyncompare-2-$mode.out")" = '{"same":false,"different":true,"optional":true,"list":false,"map":false,"empty":false,"nested":true}'
+    capture "dyncompare-3-$mode" "./dyncompare-$mode" --args-file dyncompare-3.json
+    test "$(cat "dyncompare-3-$mode.status")" = 0
+    test "$(cat "dyncompare-3-$mode.out")" = '{"same":false,"different":true,"optional":false,"list":true,"map":false,"empty":true,"nested":false}'
+    capture "dyncompare-4-$mode" "./dyncompare-$mode" --args-file dyncompare-4.json
+    test "$(cat "dyncompare-4-$mode.status")" = 0
+    test "$(cat "dyncompare-4-$mode.out")" = '{"same":false,"different":true,"optional":false,"list":false,"map":true,"empty":false,"nested":true}'
+    capture "dyncompare-5-$mode" "./dyncompare-$mode" --args-file dyncompare-5.json
+    test "$(cat "dyncompare-5-$mode.status")" = 0
+    test "$(cat "dyncompare-5-$mode.out")" = '{"same":false,"different":true,"optional":false,"list":false,"map":false,"empty":false,"nested":true}'
+done
+for result in 0 1 2 3 4 5; do
+    compare "dyncompare-$result-merged" "dyncompare-$result-objects"
+done
+
 cat >unified.rcl <<'EOF'
 type Left:
     name: string
