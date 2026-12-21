@@ -10,6 +10,8 @@ use super::{Argument, eager};
 use crate::{Checker, Place};
 
 impl Checker<'_> {
+    /// Resolve S11 to the same explicit target as `decode[any]`.
+    /// The expected type of the enclosing expression never changes it.
     pub(super) fn decode_call(
         &mut self,
         call: &ast::Call,
@@ -29,14 +31,6 @@ impl Checker<'_> {
             return None;
         };
         self.prepare_inputs(&mut args, place, |_| Some(&Type::String))?;
-        let Some(target) = call.types.first() else {
-            self.error(
-                Code::InvalidTypeArguments,
-                at,
-                format!("{name} needs a result type"),
-            );
-            return None;
-        };
         if let Some(extra) = call.types.get(1) {
             self.error(
                 Code::InvalidTypeArguments,
@@ -48,7 +42,10 @@ impl Checker<'_> {
         let mut slots = Self::bind_inputs(call, sig, &args)
             .map_err(|(code, at, msg)| self.error(code, at, msg))
             .ok()?;
-        let ty = self.type_name(target)?;
+        let ty = match call.types.first() {
+            Some(target) => self.type_name(target)?,
+            None => Type::Any,
+        };
         let mut inputs = Vec::with_capacity(2);
         for (i, arg) in args.into_iter().enumerate() {
             inputs.push(self.checked_input(
