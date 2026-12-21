@@ -1,6 +1,7 @@
 //! Expressions: names, types, presence and the plan nodes.
 
 mod call;
+mod construction;
 mod presence;
 mod selection;
 
@@ -341,6 +342,9 @@ impl Checker<'_> {
             ast::Expr::Fields(fields) => self.fields(fields, place, expected.map(required)),
             ast::Expr::Construct { ty, fields } => {
                 let declared = self.type_name(ty)?;
+                if let Type::Record(name) = &declared {
+                    return self.construct_record(name, fields, place, ty.span);
+                }
                 if !matches!(declared, Type::Map(_)) {
                     self.error(
                         Code::TypeMismatch,
@@ -748,11 +752,14 @@ impl Checker<'_> {
                 }
                 // Only a declared type constrains the following expressions.
                 // An inferred int can still become int? when a later item is null.
-                let value = match expected {
-                    Some(ty) if !matches!(ty, Type::Record(_)) && condition.is_some() => self
+                let hint = expected.filter(|ty| {
+                    !matches!(ty, Type::Record(_)) || matches!(ungroup(item), ast::Expr::Fields(_))
+                });
+                let value = match hint {
+                    Some(ty) if condition.is_some() => self
                         .optional(item, place, Some(ty))
                         .and_then(|v| self.fits(item.span(), v, Some(ty))),
-                    Some(ty) if !matches!(ty, Type::Record(_)) => self.value(item, place, Some(ty)),
+                    Some(ty) => self.value(item, place, Some(ty)),
                     _ if is_empty_list(item) => self.value(item, place, common.as_ref()),
                     _ if condition.is_some() => self.optional(item, place, None),
                     _ => self.expr(item, place, None),
@@ -1031,6 +1038,13 @@ impl Checker<'_> {
         place: Place,
         expected: Option<&Type>,
     ) -> Option<Expr> {
+        if let Some(Type::Record(name)) = expected {
+            let at = block
+                .fields
+                .first()
+                .map_or(block.span, |field| field.key.span());
+            return self.construct_record(name, block, place, at);
+        }
         if let Some(ty) = expected {
             return self.map(block, ty, place);
         }

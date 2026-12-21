@@ -184,6 +184,97 @@ fn record_field_defaults_diagnose_even_unused_types() {
 }
 
 #[test]
+fn typed_record_places_values_before_defaults_and_rejects_missing_required_slots() {
+    let source = r#"type Base:
+    label?: string?
+    port: int = 400 + 43
+
+type Server:
+    embed Base
+    id: int
+    notes?: string
+
+output: Server =
+    id: 8
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("sparse record", &plan);
+    for indices in [vec![2], vec![2, 2], vec![2, 4], vec![], vec![0, 1]] {
+        let mut bad = plan.clone();
+        let ExprKind::Record {
+            fields,
+            field_indices,
+        } = &mut bad.scenario.output.as_mut().unwrap().kind
+        else {
+            panic!("record")
+        };
+        assert_eq!(field_indices, &[2, 1]);
+        assert!(matches!(fields[0].kind, ExprKind::Int { value: 8 }));
+        assert!(matches!(fields[1].kind, ExprKind::Int { value: 443 }));
+        *field_indices = indices.clone();
+        assert!(bad.validate().is_err(), "{indices:?}");
+    }
+    let mut bad = plan;
+    let ExprKind::Record {
+        fields,
+        field_indices,
+    } = &mut bad.scenario.output.as_mut().unwrap().kind
+    else {
+        panic!("record")
+    };
+    fields.pop();
+    field_indices.pop();
+    assert!(
+        bad.validate()
+            .unwrap_err()
+            .to_string()
+            .contains("required record field port")
+    );
+}
+
+#[test]
+fn typed_record_checks_keys_first_and_uses_expected_types_in_nested_lists() {
+    let source = r#"type Node:
+    id: int
+    ratio: float = 1
+    ready: bool = true
+    start: datetime = parse[datetime]("2024-01-02T03:04:05Z")
+    labels: list[string?] = ["web", null]
+    tag: string? = null
+    data: any = [1, null, false, 1s]
+    note?: string
+
+type Cluster:
+    nodes: list[Node]
+
+output: Cluster =
+    nodes:
+        - id: 1
+        - ratio: 2
+          id: 2
+"#;
+    round_trip("nested construction", &check_all(source).unwrap());
+    for (fields, code, line, col) in [
+        ("other: nn", "RCL2002", 6, 9),
+        ("id: nn\n        id: 2", "RCL2204", 7, 9),
+        ("label: 1", "RCL2203", 5, 8),
+        ("id: false", "RCL2301", 6, 13),
+    ] {
+        let source = format!(
+            "type Node:\n    id: int\n    label?: int\nvalues:\n    n: Node\n        {fields}\n"
+        );
+        let errors = check_all(&source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), code, "{source} {d:?}");
+        assert_eq!(
+            (d.position.line, d.position.column),
+            (line, col),
+            "{source} {d:?}"
+        );
+    }
+}
+
+#[test]
 fn dynamic_data_accepts_heterogeneous_collections_and_static_field_names() {
     let source = r#"type Data:
     mixed: any = [1, null, false, 1.5, "ok", 1s]

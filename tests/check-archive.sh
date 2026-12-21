@@ -1129,6 +1129,56 @@ for result in mixed null text; do
     compare "dynamic-$result-merged" "dynamic-$result-objects"
 done
 
+# Leave holes for absent fields, apply defaults and evaluate in source order.
+cat >typed.rcl <<'EOF'
+type Endpoint:
+    label?: string?
+    port: int = 400 + 43
+    timeout: duration = 1s
+    id: int
+    notes?: string
+
+type Cluster:
+    primary: Endpoint
+    backups: list[Endpoint]
+
+param first: string = "80"
+param second: string = "7"
+
+values:
+    front: Endpoint
+        id: parse[int](second)
+        port: parse[int](first)
+output: Cluster =
+    backups:
+        - id: 8
+          label: null
+        - id: 9
+          notes: "standby"
+    primary: front
+EOF
+offline "$runcil" fmt --check typed.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "typed-$mode" typed.rcl
+    capture "typed-basic-$mode" "./typed-$mode"
+    test "$(cat "typed-basic-$mode.status")" = 0
+    test "$(cat "typed-basic-$mode.out")" = '{"primary":{"port":80,"timeout":"1s","id":7},"backups":[{"label":null,"port":443,"timeout":"1s","id":8},{"port":443,"timeout":"1s","id":9,"notes":"standby"}]}'
+    capture "typed-substitute-$mode" "./typed-$mode" --first 5000 --second 33
+    test "$(cat "typed-substitute-$mode.status")" = 0
+    test "$(cat "typed-substitute-$mode.out")" = '{"primary":{"port":5000,"timeout":"1s","id":33},"backups":[{"label":null,"port":443,"timeout":"1s","id":8},{"port":443,"timeout":"1s","id":9,"notes":"standby"}]}'
+    capture "typed-order-$mode" "./typed-$mode" --first bad --second bad
+    test "$(cat "typed-order-$mode.status")" = 1
+    test ! -s "typed-order-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at typed.rcl:17:13' "typed-order-$mode.err" >/dev/null
+    capture "typed-port-$mode" "./typed-$mode" --first bad
+    test "$(cat "typed-port-$mode.status")" = 1
+    test ! -s "typed-port-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at typed.rcl:18:15' "typed-port-$mode.err" >/dev/null
+done
+for result in basic substitute order port; do
+    compare "typed-$result-merged" "typed-$result-objects"
+done
+
 # Test keys independently of their values. An index error belongs to the bracket.
 cat >access.rcl <<'EOF'
 param index: int

@@ -462,12 +462,13 @@ pub enum ExprKind {
         /// Entry of [Plan::resources] with the size and digest.
         path: String,
     },
-    /// A record with one present value per field.
+    /// A record with its supplied fields and any applied defaults.
     Record {
         /// Values in source order, which is also the order of evaluation.
         fields: Vec<Expr>,
         /// The field index in the record type for each value. Omit this
-        /// permutation when the source already uses the type's field order.
+        /// array for consecutive indices starting at zero. Unused slots
+        /// belong to omitted optional fields and remain Missing.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         field_indices: Vec<u32>,
     },
@@ -1341,7 +1342,7 @@ impl<'a> Validator<'a> {
                 let Some(record) = expr.ty.record().and_then(|r| self.records.get(r)) else {
                     fail!("{} needs a record type", expr.at);
                 };
-                if fields.len() != record.fields.len() {
+                if fields.len() > record.fields.len() {
                     fail!("{} has the wrong number of record fields", expr.at);
                 }
                 if !field_indices.is_empty() && field_indices.len() != fields.len() {
@@ -1353,13 +1354,18 @@ impl<'a> Validator<'a> {
                     let Some(field) = record.fields.get(index) else {
                         fail!("{} has an unknown record field index", expr.at);
                     };
-                    if !field_indices.is_empty() && !seen.insert(index) {
+                    if !seen.insert(index) {
                         fail!("{} repeats a record field index", expr.at);
                     }
                     if value.ty != field.ty {
                         fail!("{} has the wrong type for field {}", expr.at, field.name);
                     }
                     self.expr_in(value, scope)?;
+                }
+                for (i, field) in record.fields.iter().enumerate() {
+                    if !field.optional && !seen.contains(&i) {
+                        fail!("{} omits required record field {}", expr.at, field.name);
+                    }
                 }
                 Ok(())
             }

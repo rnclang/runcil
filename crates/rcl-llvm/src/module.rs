@@ -1024,7 +1024,8 @@ impl<'a> Gen<'a> {
                 self.record_count += 1;
                 self.record_layout(record, &id)?;
                 let fields: Vec<_> = fields.iter().collect();
-                let (ptr, _) = self.values_in_order(body, &fields, field_indices)?;
+                let (ptr, _) =
+                    self.values_in_order(body, &fields, field_indices, record.fields.len())?;
                 self.call(body, "rcl_rec_new", &[&format!("@record.{id}"), &ptr, dest])?;
             }
             ExprKind::Call { function, args } => {
@@ -1311,27 +1312,28 @@ impl<'a> Gen<'a> {
     /// Evaluates `exprs` into adjacent temporary slots. It gives the
     /// pointer to the first, or null for none, and the number.
     fn values(&mut self, body: &mut Body, exprs: &[&Expr]) -> Result<(String, String), Error> {
-        self.values_in_order(body, exprs, &[])
+        self.values_in_order(body, exprs, &[], exprs.len())
     }
 
-    /// The plan validates the permutation before code generation. Evaluate
-    /// in source order and write directly into the common record layout.
+    /// The plan validates the field indices before code generation. Evaluate
+    /// in source order, leaving omitted fields in their initial Missing state.
     fn values_in_order(
         &mut self,
         body: &mut Body,
         exprs: &[&Expr],
         indices: &[u32],
+        width: usize,
     ) -> Result<(String, String), Error> {
-        if exprs.is_empty() {
+        if width == 0 {
             return Ok(("null".to_owned(), "0".to_owned()));
         }
-        let first = body.reserve(exprs.len());
-        let pointers: Vec<String> = (0..exprs.len()).map(|i| body.slot(first + i)).collect();
+        let first = body.reserve(width);
+        let pointers: Vec<String> = (0..width).map(|i| body.slot(first + i)).collect();
         for (i, e) in exprs.iter().enumerate() {
             let index = indices.get(i).map_or(i, |&n| n as usize);
             self.eval(body, e, &pointers[index])?;
         }
-        Ok((pointers[0].clone(), exprs.len().to_string()))
+        Ok((pointers[0].clone(), width.to_string()))
     }
 }
 
