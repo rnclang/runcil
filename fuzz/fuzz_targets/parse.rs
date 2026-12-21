@@ -33,6 +33,12 @@ fuzz_target!(|data: &[u8]| {
                     assert!(inside(param.span) && inside(param.ty.span));
                 }
             }
+            Decl::Defaults(defaults) => {
+                for operation in &defaults.operations {
+                    assert!(operation.iter().all(|id| inside(id.span)));
+                }
+                assert!(defaults.entries.iter().all(|entry| inside(entry.span())));
+            }
             Decl::Template(t) => {
                 for part in &t.parts {
                     match part {
