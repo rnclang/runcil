@@ -149,6 +149,9 @@ struct Checker<'a> {
     params: Vec<VarId>,
     /// Which parameters have a default.
     defaults: Vec<bool>,
+    /// Dependencies of the default currently being checked. None denotes
+    /// a read of the entire params record, including this parameter.
+    default_reads: Vec<Option<VarId>>,
     /// The predeclared records, once an expression reads them as a whole.
     args_var: Option<VarId>,
     params_var: Option<VarId>,
@@ -180,6 +183,7 @@ impl<'a> Checker<'a> {
             names: HashMap::new(),
             params: Vec::new(),
             defaults: Vec::new(),
+            default_reads: Vec::new(),
             args_var: None,
             params_var: None,
             binding: None,
@@ -358,35 +362,40 @@ impl<'a> Checker<'a> {
     /// Parameter slots and CLI metadata keep their source order. The
     /// runtime evaluates only omitted defaults, in dependency order.
     fn parameters(&mut self, sources: &[parameter::Source], vars: &[Option<VarId>]) -> Vec<Param> {
-        let indices: HashMap<_, _> = sources
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (p.name.name.as_str(), i))
-            .collect();
+        // Every parameter has a declared type, even if its default reads
+        // a parameter declared later. Record the resolved reads during
+        // checking so params[constant] and params.name agree.
+        let mut indices = HashMap::new();
+        for (i, source) in sources.iter().enumerate() {
+            if let Some(var) = vars[i] {
+                indices.insert(var, i);
+                if let Some(ty) = &source.ty {
+                    self.set_type(var, ty.clone());
+                }
+            }
+        }
+        let mut defaults = Vec::new();
         let mut reads = Vec::new();
         for (i, source) in sources.iter().enumerate() {
-            if let (Some(var), Some(ty)) = (vars[i], &source.ty) {
-                self.set_type(var, ty.clone());
-            }
-            let mut names = Vec::new();
-            if source.inherited.is_none()
-                && let Some(default) = source.default
-            {
-                expr::names(self, default, &mut names);
-            }
-            // Reading params as a whole includes this very slot. No
-            // supplied argument depends on a default, even its own.
-            let dependencies = names
-                .iter()
-                .filter_map(|name| match name.as_str() {
-                    "params" => Some(i),
-                    "args" => None,
-                    name => indices
-                        .get(name.strip_prefix("params.").unwrap_or(name))
-                        .copied(),
-                })
-                .collect();
-            reads.push(dependencies);
+            let before = self.diags.len();
+            let default = if let (Some(value), Some(ty)) = (&source.inherited, &source.ty) {
+                Some(expr::default_expr(value, ty, &self.pos(source.name.span)))
+            } else {
+                source
+                    .default
+                    .and_then(|d| self.value(d, Place::Default, source.ty.as_ref()))
+            };
+            reads.push(
+                self.default_reads
+                    .drain(..)
+                    .filter_map(|read| match read {
+                        Some(var) => indices.get(&var).copied(),
+                        None => Some(i),
+                    })
+                    .collect(),
+            );
+            // Report the cycle alone for an unschedulable default.
+            defaults.push((default, self.diags.split_off(before)));
         }
         let schedule = order::order(&reads);
         for i in schedule.cycles {
@@ -399,14 +408,9 @@ impl<'a> Checker<'a> {
         }
         let mut params = Vec::new();
         for i in schedule.ready {
-            let source = &sources[i];
-            let default = if let (Some(value), Some(ty)) = (&source.inherited, &source.ty) {
-                Some(expr::default_expr(value, ty, &self.pos(source.name.span)))
-            } else {
-                source
-                    .default
-                    .and_then(|d| self.value(d, Place::Default, source.ty.as_ref()))
-            };
+            let (default, errors) = &mut defaults[i];
+            self.diags.append(errors);
+            let default = default.take();
             if let Some(default) = &default {
                 self.constant(default);
             }

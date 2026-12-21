@@ -1304,6 +1304,53 @@ commands:
 }
 
 #[test]
+fn record_indexes_check_names_before_reading_absent_or_nullable_values() {
+    let params = "type T:\n    x: int\nparam opt: T?\nparam table: map[T]\nparam key: string\n";
+    for (expr, code, word) in [
+        ("opt.bad", "RCL2002", "bad"),
+        ("opt['bad']", "RCL2002", "'bad'"),
+        ("opt['x']", "RCL2304", "opt"),
+        ("opt[1]", "RCL2301", "1"),
+        ("opt[key]", "RCL2208", "key"),
+        ("table[key].bad", "RCL2002", "bad"),
+        ("table[key]['x']", "RCL2303", "table"),
+        ("params['no' + 'ne']", "RCL2002", "'no'"),
+        ("params[('x' + 1)]", "RCL2306", "+"),
+    ] {
+        let line = format!("output: {expr}");
+        let d = &check_all(&format!("{params}{line}")).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{line} {d:?}");
+        assert_eq!(
+            d.position.column as usize,
+            1 + line.find(word).unwrap(),
+            "{line} {d:?}"
+        );
+    }
+}
+
+#[test]
+fn record_indexes_share_guards_and_order_defaults_by_the_resolved_field() {
+    for source in [
+        "param a: int = params['b']\nparam b: int = 3\noutput: a",
+        "param a: int = params['na' + 'me']\nparam name: int = args['a'] ?? 0\noutput: a",
+        "type T:\n    x?: int\nparam t: T\noutput: t.x if t['x'] is present else 0",
+        "type T:\n    x?: int\nparam t: T\noutput: t['x'] if t.x is present else 0",
+        "param a: int = 1\noutput: args['a'] if args.a is present else 0",
+    ] {
+        let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
+        round_trip(source, &plan);
+    }
+    for source in [
+        "param x: int = (params)['x']",
+        "param x: int = params['y']\nparam y: int = x",
+        "param x: bool = params is present",
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), "RCL2008", "{source} {errors:?}");
+    }
+}
+
+#[test]
 fn shorthand_output_uses_the_same_field_checks_as_an_explicit_read() {
     let source = r#"exec ["echo", "v1"] as site:
     output:
@@ -1318,6 +1365,8 @@ output:
 "#;
     let plan = check_all(source).unwrap();
     round_trip("result fields", &plan);
+    let bracket = source.replace("site.version", "site['version']");
+    round_trip(&bracket, &check_all(&bracket).unwrap());
     let explicit = source.replace("site.version", "site.output.version");
     assert_eq!(
         without_positions(&plan),

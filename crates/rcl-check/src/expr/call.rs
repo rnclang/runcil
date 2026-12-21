@@ -111,6 +111,14 @@ impl Checker<'_> {
             }
             return self.render(call, place);
         } else if fixed.is_none() && !matches!(name.as_str(), "parse" | "len" | "default") {
+            // Even while a call is unsupported, its inputs may read a
+            // parameter and close a default cycle (for example JSON of
+            // the entire params record).
+            for arg in &call.args {
+                if !super::is_empty_list(&arg.value) {
+                    self.optional(&arg.value, place, None);
+                }
+            }
             self.error(
                 Code::NotSupported,
                 at,

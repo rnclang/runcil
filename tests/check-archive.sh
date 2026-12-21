@@ -845,6 +845,43 @@ for result in omitted null empty text invalid; do
     compare "fallback-$result-merged" "fallback-$result-objects"
 done
 
+# Constant record indexes use the same fields and guards as dot reads.
+cat >slots.rcl <<'EOF'
+type Service:
+    name: string
+    note?: string?
+
+param selected: int = params['po' + 'rt']
+param port: int = args["fallback"] ?? 80
+param fallback: int = selected
+param service: Service
+output:
+    address: service["na" + "me"]
+    alias: service["note"] if service.note has value else "-"
+    forwarded: [selected, params["port"], fallback]
+    omitted: args["port"] is missing
+    empty: service.note is null
+EOF
+printf '%s\n' '{"service":{"name":"web"}}' > web.json
+printf '%s\n' '{"fallback":443,"service":{"name":"edge","note":"v2"}}' > edge.json
+printf '%s\n' '{"port":8080,"service":{"name":"db","note":null}}' > db.json
+offline "$runcil" fmt --check slots.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "slots-$mode" slots.rcl
+    capture "slots-web-$mode" "./slots-$mode" --args-file web.json
+    test "$(cat "slots-web-$mode.status")" = 0
+    test "$(cat "slots-web-$mode.out")" = '{"address":"web","alias":"-","forwarded":[80,80,80],"omitted":true,"empty":false}'
+    capture "slots-edge-$mode" "./slots-$mode" --args-file edge.json
+    test "$(cat "slots-edge-$mode.status")" = 0
+    test "$(cat "slots-edge-$mode.out")" = '{"address":"edge","alias":"v2","forwarded":[443,443,443],"omitted":true,"empty":false}'
+    capture "slots-db-$mode" "./slots-$mode" --args-file db.json
+    test "$(cat "slots-db-$mode.status")" = 0
+    test "$(cat "slots-db-$mode.out")" = '{"address":"db","alias":"-","forwarded":[8080,8080,8080],"omitted":false,"empty":true}'
+done
+for result in web edge db; do
+    compare "slots-$result-merged" "slots-$result-objects"
+done
+
 # An optional record field preserves missing values and explicit null separately.
 cat >sparse.rcl <<'EOF'
 type Endpoint:
