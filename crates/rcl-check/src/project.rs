@@ -146,10 +146,7 @@ pub fn check_project(
         let scenario = checker.scenario(&parsed.file, &parameters);
         diags.append(&mut checker.diags);
         if i == 0 && diags.is_empty() {
-            selected = Some(Checked {
-                plan: checker.plan(scenario, parsed, &parameters),
-                tests,
-            });
+            selected = Some(checker.finish(scenario, tests, parsed, &parameters));
         }
     }
     if !diags.is_empty() {

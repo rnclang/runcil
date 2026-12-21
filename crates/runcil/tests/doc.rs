@@ -1,0 +1,382 @@
+//! End-to-end documentation with no kit, pack or populated cache.
+
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new(name: &str) -> Self {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("reference-{name}-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn put(&self, name: &str, body: &str) {
+        let path = self.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_runcil"));
+        cmd.current_dir(&self.0)
+            .arg("doc")
+            .args(args)
+            .env_remove("RUNCIL_TOOLCHAIN")
+            .env("RUNCIL_CACHE", self.0.join("absent-cache"))
+            .env("RUNCIL_OFFLINE", "1");
+        cmd
+    }
+
+    fn run(&self, args: &[&str], status: i32) -> Output {
+        let out = self.command(args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(status),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.stderr.is_empty(), status == 0, "{args:?} {out:?}");
+        if status != 0 {
+            assert!(out.stdout.is_empty(), "{args:?} {out:?}");
+        }
+        assert!(!self.0.join("absent-cache").exists());
+        out
+    }
+
+    fn text(&self, args: &[&str]) -> String {
+        String::from_utf8(self.run(args, 0).stdout).unwrap()
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(&self.0)
+            .unwrap()
+            .map(|p| p.unwrap().file_name().to_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn design() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/doc")
+}
+
+#[test]
+fn worked_examples_match_the_checked_reference_files() {
+    for (dir, entry) in [("single", "release.rcl"), ("project", "main.rcl")] {
+        let p = Project::new(dir);
+        for file in [entry, "lib.rcl"] {
+            let path = design().join(dir).join(file);
+            if path.exists() {
+                p.put(file, &fs::read_to_string(path).unwrap());
+            }
+        }
+        for format in ["md", "json"] {
+            let reference =
+                fs::read_to_string(design().join(dir).join(format!("reference.{format}"))).unwrap();
+            let got = p.text(&["--show-defaults", "--format", format, "-o", "-", entry]);
+            assert_eq!(got, reference);
+            if format == "md" {
+                assert_eq!(p.text(&["--show-defaults", entry]), reference);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_used_direct_signatures_are_public_even_with_two_aliases() {
+    let p = Project::new("refs");
+    p.put(
+        "main.rcl",
+        r#"import "./lib.rcl" as one
+import "./lib.rcl" as two
+
+## Greeting.
+template greet:
+    text: "$(render(one.second)) $(render(two.first))"
+
+test "fails if run":
+    template: one.other
+    expect: "wrong"
+
+output: render(one.first) + render(greet)
+"#,
+    );
+    p.put(
+        "lib.rcl",
+        r#"import "./lower.rcl"
+
+template first:
+    text: "first"
+
+template second:
+    text: "$(render(lower.deep))"
+
+## Unused signature.
+template other:
+    text: "private"
+"#,
+    );
+    p.put("lower.rcl", "template deep:\n    text: \"transitive\"\n");
+    let text = p.text(&["--format=json", "main.rcl"]);
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    let imports = &doc["entries"][0]["imports"];
+    let first = "d-lib_2Ercl--template--first";
+    let second = "d-lib_2Ercl--template--second";
+    assert_eq!(imports[0]["refs"], serde_json::json!([first, second]));
+    assert_eq!(imports[1]["refs"], serde_json::json!([first]));
+    for forbidden in [
+        "lower.rcl",
+        "deep",
+        "other",
+        "Unused signature",
+        "private",
+        "wrong",
+        "transitive",
+    ] {
+        assert!(!text.contains(forbidden), "{forbidden}: {text}");
+    }
+    assert_eq!(doc["templates"].as_array().unwrap().len(), 3);
+    let all = p.text(&["--format=json"]);
+    assert_eq!(
+        all,
+        p.text(&["--format=json", "main.rcl", ".", "lib.rcl", "main.rcl"])
+    );
+    assert!(all.contains("Unused signature."));
+    assert!(!all.contains("private"));
+}
+
+#[test]
+fn public_shapes_and_embedded_parameters_do_not_expose_source_data() {
+    let p = Project::new("private");
+    p.put("seed.txt", "private payload");
+    p.put(
+        "main.rcl",
+        r#"resources:
+    secretText: text "./seed.txt"
+
+type Options:
+    ## Port in use.
+    webPort: int = 8080
+
+params:
+    embed Options
+    ## A switch.
+    secure: bool = true
+
+param address: string = "$webPort"
+param count: int = 10 + 5
+
+exec ["touch", "ran"]
+
+output:
+    content: resources.secretText
+    settings:
+        port: webPort
+        tls: secure
+"#,
+    );
+    let raw = p.text(&["--format=json"]);
+    assert!(!raw.contains("8080"));
+    let shown = p.text(&["--format=json", "--show-defaults"]);
+    let doc: Value = serde_json::from_str(&shown).unwrap();
+    let entry = &doc["entries"][0];
+    assert_eq!(
+        entry["output"]["type"],
+        "{content: string, settings: {port: int, tls: bool}}"
+    );
+    let params = &entry["params"];
+    assert_eq!(params[0]["option"], "--web-port");
+    assert_eq!(params[0]["doc"], "Port in use.");
+    assert_eq!(params[0]["defaultSource"], "8080");
+    assert_eq!(params[1]["defaultSource"], "true");
+    assert_eq!(params[2]["defaultRedacted"], true);
+    assert_eq!(params[3]["defaultRedacted"], true);
+    for text in [raw, shown, p.text(&["--show-defaults"])] {
+        for secret in [
+            "seed.txt",
+            "secretText",
+            "private payload",
+            "$webPort",
+            "10 + 5",
+            "record.0.",
+            "touch",
+            p.0.to_str().unwrap(),
+        ] {
+            assert!(!text.contains(secret), "{secret}: {text}");
+        }
+    }
+    assert!(!p.0.join("ran").exists());
+}
+
+#[test]
+fn author_markdown_stays_plain_text_and_ids_encode_utf8() {
+    let p = Project::new("prose");
+    let name = "Ω-_<img>.rcl";
+    p.put(
+        name,
+        r####"## <script>bad</script>
+## [click](https://example.invalid)
+##
+### Heading | ![img](//example.invalid)
+
+## </a> **bold** | ``` www.example.invalid
+param text: string = "a`b|c"
+output: text
+"####,
+    );
+    let md = p.text(&["--show-defaults"]);
+    assert!(
+        md.contains("id=\"d-_CE_A9_2D_5F_3Cimg_3E_2Ercl--param--text\""),
+        "{md}"
+    );
+    for control in [
+        "<script>", "<img>", "[click](", "https://", "![img]", "**bold**", "```", "www.",
+    ] {
+        assert!(!md.contains(control), "{control}: {md}");
+    }
+    assert!(md.contains("&#124;") && md.contains("<br><br>"));
+    let row = md.lines().find(|line| line.starts_with("| <a")).unwrap();
+    assert_eq!(row.matches('|').count(), 7, "{row}");
+    let json: Value = serde_json::from_str(&p.text(&["--format=json"])).unwrap();
+    assert!(
+        json["entries"][0]["doc"]
+            .as_str()
+            .unwrap()
+            .contains("\n\n# Heading |")
+    );
+}
+
+#[test]
+fn output_is_exclusive_and_input_errors_never_publish() {
+    let p = Project::new("publish");
+    p.put("main.rcl", "output: true\n");
+    p.put("kept", "unchanged");
+    p.put("bad.rcl", "import \"./absent.rcl\"\n");
+    p.put("broken.rcl", "param :\n");
+    fs::create_dir(p.0.join("dir")).unwrap();
+    symlink("kept", p.0.join("link")).unwrap();
+    symlink("absent", p.0.join("dangling")).unwrap();
+    let before = p.names();
+    for path in [
+        "main.rcl",
+        "kept",
+        "dir",
+        "link",
+        "dangling",
+        "absent/result",
+        "dir/",
+    ] {
+        p.run(&["main.rcl", "-o", path], 2);
+    }
+    for bad in ["bad.rcl", "broken.rcl"] {
+        p.run(&["main.rcl", bad, "-o", "never"], 3);
+        p.run(&["main.rcl", bad], 3);
+    }
+    assert_eq!(p.names(), before);
+    assert_eq!(fs::read_to_string(p.0.join("kept")).unwrap(), "unchanged");
+    assert_eq!(fs::read_link(p.0.join("link")).unwrap(), Path::new("kept"));
+    let want = p.text(&["main.rcl"]);
+    let published = p.text(&["main.rcl", "-o", "page.md"]);
+    assert_eq!(published, "");
+    assert_eq!(fs::read_to_string(p.0.join("page.md")).unwrap(), want);
+    p.run(&["main.rcl", "-o", "page.md"], 2);
+    assert_eq!(p.names().len(), before.len() + 1);
+}
+
+#[test]
+fn one_of_two_writers_can_publish_a_new_document() {
+    use std::process::Stdio;
+    let p = Project::new("writers");
+    p.put("main.rcl", "output: true\n");
+    let mut children = Vec::new();
+    for format in ["md", "json"] {
+        children.push(
+            p.command(&["--format", format, "main.rcl", "-o", "result"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+    }
+    let mut statuses = Vec::new();
+    for child in children {
+        let out = child.wait_with_output().unwrap();
+        assert!(out.stdout.is_empty());
+        statuses.push(out.status.code().unwrap());
+    }
+    statuses.sort();
+    assert_eq!(statuses, [0, 2]);
+    assert_eq!(p.names(), ["main.rcl", "result"]);
+    let body = fs::read_to_string(p.0.join("result")).unwrap();
+    assert!(
+        [
+            p.text(&["main.rcl"]),
+            p.text(&["--format=json", "main.rcl"])
+        ]
+        .contains(&body)
+    );
+}
+
+#[test]
+fn selection_uses_one_root_and_respects_limits_and_directory_links() {
+    let p = Project::new("roots");
+    p.put("a.rcl", "output: 1\n");
+    p.put("sub/b.rcl", "output: 2\n");
+    symlink("sub", p.0.join("shortcut")).unwrap();
+    symlink("a.rcl", p.0.join("linked.rcl")).unwrap();
+    for args in [
+        &["--format=xml"][..],
+        &["--format"],
+        &["--format", "md", "--format=json"],
+        &["--show-defaults=yes"],
+        &["--other"],
+        &["-o"],
+        &["-o", "--show-defaults"],
+        &["shortcut"],
+        &["absent.rcl"],
+        &["--max-file-size=2", "a.rcl"],
+        &["--max-project-size", "1B", "a.rcl"],
+        &["a.rcl", "sub/b.rcl"],
+    ] {
+        p.run(args, 2);
+    }
+    let text = p.text(&["--project-root", ".", "--format=json"]);
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    let entries = doc["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{text}");
+    assert_eq!(entries[0]["path"], "a.rcl");
+    assert_eq!(entries[1]["path"], "sub/b.rcl");
+    assert_eq!(
+        text,
+        p.text(&["sub/b.rcl", "--format", "json", "a.rcl", "--project-root=."])
+    );
+}
+
+#[test]
+fn shared_anonymous_records_cannot_expand_without_bound() {
+    use std::fmt::Write as _;
+    let p = Project::new("expansion");
+    let mut source = String::from("values:\n    x0: host: \"localhost\"\n");
+    for i in 1..=24 {
+        writeln!(source, "    x{i}: left: x{0}, right: x{0}", i - 1).unwrap();
+    }
+    source.push_str("output: x24\n");
+    p.put("main.rcl", &source);
+    let out = p.run(&["--format=json", "-o", "page.json"], 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Use a named record"));
+    assert_eq!(p.names(), ["main.rcl"]);
+}

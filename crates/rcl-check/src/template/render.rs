@@ -54,6 +54,12 @@ impl Checker<'_> {
         };
         let catalog = Rc::clone(&self.catalog);
         let sig = self.lookup(&catalog, &path)?;
+        if let [alias, name] = path.as_slice() {
+            self.template_refs
+                .entry(alias.name.clone())
+                .or_default()
+                .insert(name.name.clone());
+        }
         let args = rest
             .iter()
             .map(|arg| Input {

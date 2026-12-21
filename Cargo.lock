@@ -362,6 +362,8 @@ dependencies = [
  "rcl-project",
  "rcl-syntax",
  "rcl-toolchain",
+ "serde",
+ "serde_json",
  "similar",
 ]
 

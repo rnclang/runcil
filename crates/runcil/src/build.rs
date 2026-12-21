@@ -350,7 +350,7 @@ fn write(path: &Path, bytes: &[u8], executable: bool) -> Result<(), Failure> {
         })
 }
 
-fn unique_name() -> String {
+pub(crate) fn unique_name() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());

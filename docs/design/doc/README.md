@@ -1,8 +1,9 @@
 # A reference page from `##` comments
 
-Design for [#91](https://github.com/rnclang/runcil/issues/91). This is a
-proposal. The examples below show the intended output. The current CLI
-does not yet accept `doc`.
+Design for [#91](https://github.com/rnclang/runcil/issues/91). The
+[documentation contract](https://github.com/rnclang/rnclang/blob/master/spec/tool.md#doc)
+defines the command. The Markdown and JSON examples below are checked
+against the CLI. The HTML pages illustrate the proposed offline view.
 
 **Start with Markdown and versioned JSON.** Markdown belongs alongside
 the source and works in a repository viewer. Editors need stable
@@ -89,26 +90,24 @@ Use the following clarifications for the remaining cases.
   indentation breaks attachment. Ignore orphaned blocks and trailing
   comments. A physical blank after the first block has the file rule above.
 - Remove exactly two markers and one optional space. Normalize line
-  endings to LF. Preserve the rest, including a third `#`, paragraphs
+  endings to LF and remove trailing whitespace to agree with the formatter.
+  Preserve the rest, including a third `#`, paragraphs
   separated by a bare `##`, and literal code fences. An empty description
   is absent. Plain text keeps all three views consistent. Limited Markdown
   would require a shared grammar, sanitizer and plain-text fallback.
 - The lexer already stores `Comment.doc`, `own_line`, `span` and the
   next token index. The syntax tree retains declarations and source spans.
-  Today `rcl-check::doc_comment` walks preceding lines for scenario
-  parameters, strips all leading hashes and does not check indentation.
-  Move attachment into a shared syntax pass. Cover those differences
-  in help tests before changing the current behavior.
+  `rcl-syntax` attaches the same text for help and documentation.
+  Help tests cover indentation, the third hash and whitespace.
 - `rcl-check` builds `Plan.command_line` with the option spelling,
   primary flag, documentation and default source. The parameter variable
   supplies its type. `rcl-llvm` emits this metadata for the runtime help
   table. The two examples' help shows the parameter comments, defaults
   and positional status. It omits the file description.
-- `rcl-project` keeps parsed modules private. Its check returns a plan
-  and selected tests. Add a read-only projection of checked declarations,
-  resolved references and attached text at that boundary. Share option
-  spelling and eligibility with help through common fixtures. Keep file
-  prose and hyperlinks out of native programs.
+- `rcl-project` exposes the entry syntax and direct import edges for a
+  checked project. The checker records which public templates the entry
+  uses. The command reads the same option spelling and eligibility as
+  help. File prose and hyperlinks stay out of native programs.
 
 ## Stability and disclosure
 

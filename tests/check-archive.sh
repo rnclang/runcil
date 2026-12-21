@@ -22,6 +22,11 @@ grep -Eq '^pack +[^ ]+ +release ' parts
 offline "$runcil" toolchain verify
 offline "$runcil" fmt --check hello.rcl
 offline "$runcil" check hello.rcl
+offline "$runcil" doc hello.rcl >hello.md
+grep -Fx '## hello.rcl' hello.md
+grep -F '| hidden |' hello.md
+offline "$runcil" doc --format=json --show-defaults -o reference.json hello.rcl
+grep -F '"defaultSource": "\"world\""' reference.json
 
 # Keep exit status separate from both streams. Only the time of a step
 # and the run duration may differ between runs.

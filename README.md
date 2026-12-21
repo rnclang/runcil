@@ -560,6 +560,50 @@ Use `--project-root DIR`, `--max-file-size 256MiB` or
 `run` to override the root or the default limits. Sizes are positive
 integers with an optional unit of B, KiB, MiB, GiB or TiB.
 
+## Generate a scenario reference
+
+Use whole lines that start with `##` to describe a file or declaration.
+Leave a blank line after the file description. For a parameter or
+template, put the comment immediately above it at the same indentation.
+
+```rcl
+## Report the release directory.
+
+## Directory that holds releases.
+param dir: string = "/srv/releases"
+
+output: dir
+```
+
+Save the example as `release.rcl`. Write Markdown to standard output,
+create a new file, or pass JSON to a tool that reads the public interface.
+
+```sh
+runcil doc release.rcl
+runcil doc -o reference.md release.rcl
+runcil doc --format json --show-defaults release.rcl
+```
+
+The command checks every selected file and its imports first. It needs no
+kit, pack or scenario arguments. It never runs the scenario or its tests.
+A reference lists the parameters, output type, direct imports and public
+template signatures. A template used through two aliases appears once.
+See the [example with an imported template](docs/design/doc/project/reference.md)
+and its [version 1 JSON](docs/design/doc/project/reference.json).
+
+Review your comments before sharing a page. Defaults appear as hidden.
+`--show-defaults` publishes single-line scalar literals on scenario
+parameters. Computed defaults, template defaults and resource contents
+stay private.
+
+With no paths, `doc` selects the current directory. Directories select
+regular `.rcl` files recursively. Use `--project-root DIR` if entries in
+different directories need one common root. The size options of `check`
+apply. An existing output path is an error. Use `-o -` for standard
+output. Input and output errors exit with 2. Source errors exit with 3.
+Name a repeated record if describing its fields would expand one output
+type beyond 1 MiB or 128 levels. The command stops before publishing it.
+
 ## Render a template file
 
 Use `source` to keep a template body in a separate `.rclt` file.
@@ -672,6 +716,9 @@ after the `--` separator.
 The `test` stage runs `runcil test` in a fresh directory for each project.
 It checks the exit status, empty stdout, all reported failures and the
 first diagnostic for an invalid project.
+The `doc` stage checks the complete JSON object in two checkout directories
+and reverses the order of successful selections. It checks that generation
+leaves the inputs unchanged and needs no toolchain.
 A missing command counts as a failure even when a case expects status 2.
 
 [Known failures](conformance/expected-failures.txt) identify individual
@@ -681,8 +728,8 @@ fail the suite. Remove a line when its case passes. No case of
 
 ## Design notes
 
-The [proposal for `runcil doc`](docs/design/doc/README.md) compares Markdown,
-JSON and offline HTML for two working scenarios. The command is planned.
+The [design for `runcil doc`](docs/design/doc/README.md) compares Markdown,
+JSON and the proposed offline HTML view for two working scenarios.
 
 ## Project
 

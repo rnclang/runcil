@@ -1,0 +1,146 @@
+//! Markdown tables with generated anchors. Author text is plain text.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+use super::model::{DefaultValue, Document, Output, Parameter};
+
+pub(super) fn render(document: &Document) -> String {
+    let names: HashMap<_, _> = document
+        .templates
+        .iter()
+        .map(|t| (&t.id, &t.name))
+        .collect();
+    let mut out = String::from("# Runcil reference\n");
+    for entry in &document.entries {
+        heading(&mut out, &entry.id, &entry.path, entry.doc.as_deref());
+        if let Some(usage) = &entry.usage {
+            // The positional placeholder is ours. Only the path comes from the author.
+            let line = if entry.path.contains(['<', '>', '|', '\n', '\r']) {
+                escaped_code(usage)
+            } else {
+                span(usage)
+            };
+            let _ = writeln!(out, "\n{line}");
+        }
+        signature(&mut out, &entry.params, entry.output.as_ref());
+        for import in &entry.imports {
+            let _ = write!(
+                out,
+                "\nImports {} as {}.",
+                code(&import.path),
+                code(&import.alias)
+            );
+            let mut first = true;
+            for id in &import.refs {
+                if let Some(name) = names.get(id) {
+                    out.push_str(if first { " See " } else { ", " });
+                    first = false;
+                    let label = code(&format!("{}.{name}", import.alias));
+                    let _ = write!(out, "[{label}](#{id})");
+                }
+            }
+            if !first {
+                out.push('.');
+            }
+            out.push('\n');
+        }
+    }
+    for t in &document.templates {
+        heading(
+            &mut out,
+            &t.id,
+            &format!("{} / {}", t.path, t.name),
+            t.doc.as_deref(),
+        );
+        signature(&mut out, &t.params, Some(&t.output));
+    }
+    out
+}
+
+fn heading(out: &mut String, id: &str, title: &str, doc: Option<&str>) {
+    let _ = writeln!(out, "\n<a id=\"{id}\"></a>\n## {}", prose(title));
+    if let Some(text) = doc {
+        let _ = writeln!(out, "\n{}", prose(text));
+    }
+}
+
+fn signature(out: &mut String, params: &[Parameter], output: Option<&Output>) {
+    if !params.is_empty() {
+        out.push_str("\n| Name | Option | Type | Passing | Default | Description |\n| --- | --- | --- | --- | --- | --- |\n");
+    }
+    for p in params {
+        let passing = if p.required { "required" } else { "optional" };
+        let positional = if p.positional == Some(true) {
+            ", positional"
+        } else {
+            ""
+        };
+        let default = match &p.default {
+            Some(DefaultValue::DefaultSource(text)) => code(text),
+            Some(DefaultValue::DefaultRedacted(_)) => "hidden".to_owned(),
+            None => "—".to_owned(),
+        };
+        let _ = writeln!(
+            out,
+            "| <a id=\"{}\"></a>{} | {} | {} | {passing}{positional} | {default} | {} |",
+            p.id,
+            code(&p.name),
+            p.option.as_deref().map_or_else(|| "—".to_owned(), code),
+            code(&p.ty),
+            p.doc.as_deref().map_or_else(|| "—".to_owned(), prose)
+        );
+    }
+    if let Some(result) = output {
+        let _ = writeln!(out, "\nReturns {}.", code(&result.ty));
+    }
+}
+
+/// Encode syntax characters as references, including URL and table
+/// punctuation. Only the renderer can add a physical line break or a link.
+fn prose(text: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in text.char_indices() {
+        match c {
+            '\n' => out.push_str("<br>"),
+            ' ' if i == 0 || text.as_bytes()[i - 1] == b' ' => out.push_str("&#32;"),
+            '.' if text.as_bytes()[..i]
+                .last_chunk::<3>()
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"www"))
+                || text[..i].bytes().last().is_some_and(|b| b.is_ascii_digit()) =>
+            {
+                out.push_str("&#46;")
+            }
+            ',' | '.' | '/' | ' ' => out.push(c),
+            _ if c.is_ascii_punctuation() || c.is_control() => {
+                let _ = write!(out, "&#{};", u32::from(c));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn code(text: &str) -> String {
+    // A code span in a table is still subject to the table parser. For
+    // literal pipes or multiline file names use escaped text in a code tag.
+    if text.contains(['<', '>', '|', '\n', '\r']) {
+        return escaped_code(text);
+    }
+    span(text)
+}
+
+fn escaped_code(text: &str) -> String {
+    format!("<code>{}</code>", prose(text))
+}
+
+fn span(text: &str) -> String {
+    let ticks = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(ticks + 1);
+    let pad = if text.starts_with(['`', ' ']) || text.ends_with(['`', ' ']) {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}

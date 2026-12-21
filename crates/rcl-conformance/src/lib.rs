@@ -9,7 +9,7 @@ use std::path::Path;
 mod tests;
 pub mod yaml;
 
-pub use tests::{FailedTest, TestCase, test_cases};
+pub use tests::{DocCase, FailedTest, TestCase, doc_cases, test_cases};
 
 use rcl_contract::{Contract, Profile};
 use yaml::Node;

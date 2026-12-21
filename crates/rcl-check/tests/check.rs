@@ -263,6 +263,27 @@ output: render(show, cfg: cfg)
 }
 
 #[test]
+fn parameter_docs_follow_indentation_and_keep_the_authors_text() {
+    let source = "## File.\n\n## Group.\nparams:\n    first: string\n    ### Port\n    ##\n    ##  Set this.  \n    primary port: int\n    ## Trailing only.\n    # No help here.\n    other: int\n    ## Wrong indentation.\nparam last: int\n";
+    for input in [source.to_owned(), source.replace('\n', "\r\n")] {
+        let plan = check_all(&input).unwrap();
+        let docs: Vec<_> = plan
+            .command_line
+            .iter()
+            .map(|opt| opt.doc.as_deref())
+            .collect();
+        assert_eq!(docs, [None, Some("# Port\n\n Set this."), None, None]);
+    }
+    for prefix in ["##   \n", "## Away.\n\n", "param a: int ## After code\n"] {
+        let plan = check_all(&format!("{prefix}param b: int\n")).unwrap();
+        assert!(
+            plan.command_line.last().unwrap().doc.is_none(),
+            "{prefix:?}"
+        );
+    }
+}
+
+#[test]
 fn generic_records_retain_documentation_and_defaults_in_parameter_embeds() {
     let source = r#"type Base:
     ## Server name.
