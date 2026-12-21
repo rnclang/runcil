@@ -38,10 +38,69 @@ fn a_source_template_needs_the_project_loader() {
 }
 
 #[test]
-fn pipeline_reports_an_unsupported_stage_at_the_pipe() {
-    let errors = check_all("output: \" x \" |> trim\n").unwrap_err();
-    assert_eq!(errors[0].code.to_string(), "RCL2104");
-    assert_eq!(errors[0].position.column, 15);
+fn pipeline_stages_use_the_same_plan_as_nested_calls() {
+    for (stages, calls) in [
+        ("raw |> trim |> len()", "len(trim(raw))"),
+        ("raw |> trim() |> parse[int]", "parse[int](trim(raw))"),
+        ("[] |> len[int]", "len[int]([])"),
+        ("[1, 2] |> len", "len([1, 2])"),
+        ("(raw |> trim) |> trim", "trim(trim(raw))"),
+        (
+            "\"  9 \" |> trim |> parse[int]()",
+            "parse[int](trim(\"  9 \"))",
+        ),
+    ] {
+        let plan = |expr: &str| check_all(&format!("param raw: string\noutput: {expr}\n")).unwrap();
+        let p = plan(stages);
+        round_trip(stages, &p);
+        assert_eq!(
+            without_positions(&p),
+            without_positions(&plan(calls)),
+            "{stages}"
+        );
+    }
+}
+
+#[test]
+fn pipeline_diagnostics_follow_the_call_order_and_retain_positions() {
+    for (expr, code, word) in [
+        ("1 |> trim", "RCL2302", "trim"),
+        ("\"a\" |> len |> trim", "RCL2302", "trim"),
+        ("1 |> len", "RCL2302", "len"),
+        ("[] |> trim", "RCL2302", "trim"),
+        ("null |> trim", "RCL2302", "trim"),
+        ("1 |> parse", "RCL2305", "parse"),
+        ("1 |> parse[int]", "RCL2302", "parse"),
+        ("\"a\" |> trim[int]", "RCL2305", "int"),
+        ("\"a\" |> trim(2)", "RCL2201", "2"),
+        ("\"a\" |> trim(extra: 2)", "RCL2202", "extra"),
+        ("\"a\" |> trim(text: 2)", "RCL2204", "text"),
+        ("\"a\" |> trim(missingName)", "RCL2001", "missingName"),
+        ("\"a\" |> missingFunction", "RCL2003", "missingFunction"),
+        ("\"a\" |> render(card)", "RCL2302", "render"),
+        ("trim(1) |> trim", "RCL2301", "1"),
+    ] {
+        let source = format!("output: {expr}\n");
+        let errors = check_all(&source).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source} {errors:?}");
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), code, "{source}");
+        assert_eq!(
+            d.position.column as usize,
+            source.find(word).unwrap() + 1,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn pipeline_depth_is_bounded_by_the_parser() {
+    let source = format!("param raw: string\noutput: raw{}\n", " |> trim".repeat(120));
+    let p = check_all(&source).unwrap();
+    assert_eq!(p.scenario.output.as_ref().unwrap().ty, Type::String);
+    let source = format!("param raw: string\noutput: raw{}\n", " |> trim".repeat(140));
+    let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+    assert_eq!(parsed.diagnostics[0].code.to_string(), "RCL1102");
 }
 
 #[test]
