@@ -9,6 +9,10 @@ pub enum Decl {
     Import(Import),
     /// A single parameter or the entries of a parameters block.
     Params(Vec<ParamEntry>),
+    /// A required session supplied by the caller.
+    Session(Box<Session>),
+    /// The header and configured sessions of a sessions block.
+    Sessions(Span, Vec<Session>),
     /// A named record type and its members.
     Record(Record),
     /// Arguments and policies shared by matching invocations.
@@ -29,6 +33,8 @@ impl Decl {
         match self {
             Self::Import(i) => Some(i.span),
             Self::Params(_) => None,
+            Self::Session(s) => Some(s.header),
+            Self::Sessions(header, _) => Some(*header),
             Self::Record(record) => Some(record.header),
             Self::Defaults(d) => Some(d.header),
             Self::Resources(r) => Some(r.header),
@@ -55,6 +61,19 @@ pub enum ParamEntry {
     Named(Box<Param>),
     /// The header of the block and the embedded type.
     Embed(Span, Embed),
+}
+
+/// A session requirement or an entry of a sessions block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    /// From the keyword or name through the type.
+    pub header: Span,
+    /// The local session name.
+    pub name: Ident,
+    /// The type or interface of the session.
+    pub ty: TypeRef,
+    /// Settings of a configured session, when given.
+    pub settings: Option<super::Fields>,
 }
 
 /// A record type declaration.

@@ -255,6 +255,27 @@ fn formatted_parameters_keep_blocks_comments_and_nested_types() {
 }
 
 #[test]
+fn session_settings_keep_comments_and_fit_on_one_line_when_short() {
+    let source = r#"session target: host
+
+sessions:
+    here: local
+    admin: sudo: via: target
+    db: ssh
+        host: "db"
+        port: 22
+    # Retain this session's settings.
+    service: sudo    # service user
+        via: db
+        user: "worker"    # local account
+"#;
+    let want = include_str!("../../../fuzz/seeds/sessions.rcl");
+    let once = format_ok(source);
+    assert_eq!(once, want);
+    assert_eq!(format_ok(&once), once);
+}
+
+#[test]
 fn declarations_keep_literals_and_comments_when_formatted_twice() {
     let source = r#"import "./lib.rcl" as lib  # module
 import 'std/apt' as pkg

@@ -688,6 +688,10 @@ impl Printer<'_> {
             }
         }
         self.unit(indent, name_span.start, name_span.end, &format!("{name}:"));
+        self.field_body(head_col, fields, indent);
+    }
+
+    fn field_body(&mut self, head_col: u32, fields: &Fields, indent: usize) {
         let repeated = repeated_fields(fields);
         for field in &fields.fields {
             // Print nested blocks with their own closing comments. Moving a

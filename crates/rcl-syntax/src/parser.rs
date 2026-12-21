@@ -472,6 +472,12 @@ impl<'a> Parser<'a> {
                                     .push(Decl::Params(vec![ParamEntry::Named(Box::new(p))]))
                             })
                         }
+                        "session" if phase == 0 => self
+                            .required_session()
+                            .map(|s| declarations.push(Decl::Session(Box::new(s)))),
+                        "sessions" if phase == 0 => self.sessions().map(|(head, entries)| {
+                            declarations.push(Decl::Sessions(head, entries))
+                        }),
                         "params" if phase == 0 => self
                             .params(&mut has_primary)
                             .map(|entries| declarations.push(Decl::Params(entries))),

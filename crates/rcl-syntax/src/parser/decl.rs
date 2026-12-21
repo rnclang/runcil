@@ -1,6 +1,7 @@
 //! Parse module inputs, templates and tests before the first step.
 
 use super::{Parser, R, RESERVED, VAR_WORDS};
+use crate::ast::Session;
 use crate::ast::{
     ArgValue, Asset, Collect, Defaults, Each, Embed, Expr, Ident, Import, Member, NamedValue,
     Property, Record, RecordField, Resources, Section, SectionPart, Str, Template, TemplatePart,
@@ -24,6 +25,51 @@ fn alias_for(path: &str) -> Option<&str> {
 impl Parser<'_> {
     pub(super) fn issue(&mut self, code: Code, span: Span, message: impl Into<String>) {
         self.report(code, self.source.position(span.start), message);
+    }
+
+    pub(super) fn required_session(&mut self) -> R<Session> {
+        let start = self.bump().span;
+        self.session_entry(Some(start))
+    }
+
+    pub(super) fn sessions(&mut self) -> R<(Span, Vec<Session>)> {
+        let start = self.bump().span;
+        let header = start.to(self.expect(Kind::Colon, "a colon after sessions")?.span);
+        self.expect(Kind::Newline, "a line break before the first session")?;
+        let entries = self
+            .block(header.end, |p| p.session_entry(None))
+            .unwrap_or_default();
+        Ok((header, entries))
+    }
+
+    fn session_entry(&mut self, keyword: Option<Span>) -> R<Session> {
+        let name = self.expect_ident("a session name")?;
+        self.declared(&name);
+        self.expect(Kind::Colon, "a colon before the session type")?;
+        let ty = self.type_name()?;
+        let header = keyword.unwrap_or(name.span).to(ty.span);
+        let settings = if keyword.is_none() && self.peek().kind == Kind::Colon {
+            self.bump();
+            let fields = self.field_block()?;
+            if fields.line {
+                self.expect(Kind::Newline, "the end of the session settings")?;
+            }
+            Some(fields)
+        } else if keyword.is_none()
+            && self.peek().kind == Kind::Newline
+            && self.nth(1).kind == Kind::Indent
+        {
+            Some(self.field_block()?)
+        } else {
+            self.expect(Kind::Newline, "the end of the session declaration")?;
+            None
+        };
+        Ok(Session {
+            name,
+            ty,
+            header,
+            settings,
+        })
     }
 
     pub(super) fn record(&mut self) -> R<Record> {
