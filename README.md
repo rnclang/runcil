@@ -414,6 +414,22 @@ the two ports are 80 and 443. A missing field uses the receiving
 default. An explicit `null` keeps its value if the field is nullable.
 The source can be a nested record such as `config.server`.
 
+## Project and filter a list
+
+A list comprehension can stand inside a call, another expression or a
+parameter default. Use `when` to skip an item before the projection runs.
+
+```rcl
+param ports = ["443", "bad", "80"]
+
+output: [parse[int](s) for s in ports when s != "bad"]
+```
+
+The result is `[443,80]`. The filter keeps `"bad"` out of `parse`.
+Without `when`, every item contributes one value. A list keeps its input
+order. A map supplies its values in key order. Use a `collect` block for
+a key, an index or a block of fields.
+
 ## Transform a collection
 
 `collect` makes a list from another list or map. Use `when` to filter elements

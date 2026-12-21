@@ -119,13 +119,10 @@ fn block_property(prop: &Property) -> bool {
 
 fn is_block(expr: &Expr) -> bool {
     matches!(expr, Expr::Str(s) if s.block.is_some())
+        || matches!(expr, Expr::Collect(c) if !c.comprehension)
         || matches!(
             expr,
-            Expr::Collect(_)
-                | Expr::Match(_)
-                | Expr::Fields(_)
-                | Expr::Construct { .. }
-                | Expr::Elements { .. }
+            Expr::Match(_) | Expr::Fields(_) | Expr::Construct { .. } | Expr::Elements { .. }
         )
 }
 
@@ -814,6 +811,17 @@ impl Printer<'_> {
         close: char,
         parts: Vec<(Span, String)>,
     ) -> String {
+        self.bracketed_parts(span, open, close, parts, true)
+    }
+
+    fn bracketed_parts(
+        &mut self,
+        span: Span,
+        open: char,
+        close: char,
+        parts: Vec<(Span, String)>,
+        commas: bool,
+    ) -> String {
         let start = span.start + 1;
         let end = span.end - 1;
         let first = parts.first().map_or(end, |p| p.0.start);
@@ -821,7 +829,10 @@ impl Printer<'_> {
         let has_comments = self.comments.get(next).is_some_and(|c| c.span.start < end);
         if !has_comments && !self.src(Span::new(start, first)).contains('\n') {
             let items: Vec<_> = parts.into_iter().map(|(_, text)| text).collect();
-            return format!("{open}{}{close}", items.join(", "));
+            return format!(
+                "{open}{}{close}",
+                items.join(if commas { ", " } else { " " })
+            );
         }
         let mut out = open.to_string();
         let mut prev = start;
@@ -866,7 +877,9 @@ impl Printer<'_> {
             }
             out.push_str("    ");
             out.push_str(&text.replace('\n', "\n    "));
-            out.push(',');
+            if commas {
+                out.push(',');
+            }
             prev = item.end;
         }
         out.push(close);
@@ -999,6 +1012,26 @@ impl Printer<'_> {
                 out
             }
             Expr::Match(value) => self.match_value(value, indent),
+            Expr::Collect(c) if c.comprehension => {
+                let ArgValue::Expr(item) = c.item.as_ref() else {
+                    unreachable!("only expressions occur in a comprehension")
+                };
+                let each = &c.each;
+                let mut parts = vec![
+                    (item.span(), self.expr(item)),
+                    (
+                        Span::new(each.key.start, each.items.span().end),
+                        format!("for {} in {}", each.names[0].name, self.expr(&each.items)),
+                    ),
+                ];
+                if let Some((keyword, test)) = &c.when {
+                    parts.push((
+                        Span::new(keyword.start, test.span().end),
+                        format!("when {}", self.expr(test)),
+                    ));
+                }
+                self.bracketed_parts(c.span, '[', ']', parts, false)
+            }
             Expr::Collect(collect) => {
                 let each = &collect.each;
                 let names = each

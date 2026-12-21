@@ -1,0 +1,12 @@
+param rows: list[list[int]]
+param xs: list[string?]
+output:
+    rows: [[n * 2 for n in row] for row in rows]
+    labels: join(
+        [
+            upper(x)
+            for x in xs    # all names
+            when x has value
+        ],
+        ", ",
+    )

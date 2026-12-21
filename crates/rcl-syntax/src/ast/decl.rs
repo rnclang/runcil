@@ -227,7 +227,7 @@ pub enum SectionPart {
     Separator(Span, Expr),
 }
 
-/// `each: item in items` or `each: key, value in items`.
+/// `each: item in items`, `each: key, value in items` or `for item in items`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Each {
     /// The keyword.

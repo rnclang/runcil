@@ -3350,6 +3350,88 @@ fn match_step_reports_unsupported_before_it_can_be_skipped() {
 }
 
 #[test]
+fn comprehensions_and_collect_produce_the_same_lazy_plan() {
+    for (input, expression, each, filter, item) in [
+        (
+            "param xs: list[int]\n",
+            "[n * 2 for n in xs]",
+            "n in xs",
+            "",
+            "n * 2",
+        ),
+        (
+            "param xs: list[string?]\n",
+            "[upper(s) for s in xs when s has value]",
+            "s in xs",
+            "s has value",
+            "upper(s)",
+        ),
+        (
+            "param xs: list[string]\n",
+            "[parse[int](s) for s in xs when s != \"bad\"]",
+            "s in xs",
+            "s != \"bad\"",
+            "parse[int](s)",
+        ),
+        (
+            "param xs: map[int]\n",
+            "[v for v in xs when v > 1]",
+            "v in xs",
+            "v > 1",
+            "v",
+        ),
+    ] {
+        let when = if filter.is_empty() {
+            String::new()
+        } else {
+            format!("    when: {filter}\n")
+        };
+        let block = format!("{input}output: collect\n    each: {each}\n{when}    item: {item}\n");
+        let short = format!("{input}output: {expression}\n");
+        let expected = check_all(&block).unwrap();
+        let actual = check_all(&short).unwrap();
+        assert_eq!(
+            without_positions(&actual),
+            without_positions(&expected),
+            "{expression}"
+        );
+        round_trip(expression, &actual);
+    }
+}
+
+#[test]
+fn comprehensions_scope_source_and_projection_independently() {
+    for s in [
+        "param names = [upper(s) for s in hosts]\nparam hosts = [\"web\"]\noutput: names\n",
+        "param hosts = [\"web\"]\noutput: join([upper(s) for s in hosts], \",\")\n",
+        "param rows: list[list[int]]\noutput: [[n * 2 for n in row] for row in rows]\n",
+        "param for = [1]\nparam when = true\noutput: [n for n in for when when]\n",
+        "param xs: list[int]\noutput: [n for n in xs][0] ?? 0\n",
+        "output: list[list[int]] = [[] for n in [1, 2]]\n",
+        "param rows: list[int?]\noutput: [n + 1 for n in rows when n has value]\n",
+        "param items: list[string]\nvalues:\n    names: [prefix + s for s in items]\n    prefix: \"dev-\"\noutput: names\n",
+    ] {
+        let p = check_all(s).unwrap_or_else(|e| panic!("{s} {e:?}"));
+        round_trip(s, &p);
+    }
+    for (source, code) in [
+        ("output: [s for s in 1]\n", "RCL2301"),
+        ("output: [s for s in []]\n", "RCL2307"),
+        ("output: [s for s in s]\n", "RCL2001"),
+        ("output: [s for s in [1] when s]\n", "RCL2301"),
+        ("output: [[n for n in [0]] for n in [1]]\n", "RCL2007"),
+        (
+            "param xs: list[int?]\noutput: [x + 1 for x in xs]\n",
+            "RCL2304",
+        ),
+        ("values: xs: [s for s in [1]]\noutput: s\n", "RCL2001"),
+    ] {
+        let d = check_all(source).unwrap_err();
+        assert_eq!(d[0].code.to_string(), code, "{source} {d:?}");
+    }
+}
+
+#[test]
 fn inferred_parameter_plans_match_written_types_and_keep_lazy_dependencies() {
     for source in [
         r#"## Listen here.

@@ -477,6 +477,25 @@ fn formatting_a_parenthesized_key_does_not_accumulate_indentation() {
 }
 
 #[test]
+fn comprehension_round_trips_keep_layout_and_comment_owners() {
+    for s in [
+        "output: [x if x > 0 else 0 for x in xs when x != 1]\n",
+        "output: [for, when]\n",
+        "output: [for for for in when when for]\n",
+        "output: [[s.name for s in row] for row in rows]\n",
+        "message join([s.name for s in servers when s.enabled], \", \")\n",
+        "output: [\n    n + 1    # project\n    for n in xs    # source\n    # filter\n    when n > 0\n]\n",
+        "output: [\n    [\n        n\n        for n in row\n    ]\n    for row in rows\n]\n",
+    ] {
+        let formatted = format_ok(s);
+        assert_eq!(formatted, s);
+        assert_eq!(format_ok(&formatted), s);
+    }
+    let s = "output: [n+1 for n in xs when n>0]\n";
+    assert_eq!(format_ok(s), "output: [n + 1 for n in xs when n > 0]\n");
+}
+
+#[test]
 fn collect_is_formatted_and_idempotent() {
     let source = "output: collect\n  each:i,x in items\n  when:x!=0\n  key:str(i)\n  item:x\n";
     let want = "output: collect\n    each: i, x in items\n    when: x != 0\n    key: str(i)\n    item: x\n";
