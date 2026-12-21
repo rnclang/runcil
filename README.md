@@ -113,6 +113,26 @@ output:
 The program prints
 `{"version":"v1","explicit":"v1","ok":true,"label":"custom"}`.
 
+## Allow a value to be null
+
+A nullable parameter accepts a value or an explicit `null`. Omitting the
+argument uses its default. In this example, `args` contains only the supplied
+fields. A list can hold both strings and nulls.
+
+```rcl
+param label: string? = null
+
+output:
+    input: args
+    labels: ["build", label, null]
+    empty: label == null
+```
+
+With no arguments the program prints
+`{"input":{},"labels":["build",null,null],"empty":true}`.
+Passing `{"label":null}` through `--args-file` keeps `"label":null` in
+`input`.
+
 ## Format a record declaration
 
 `runcil fmt` preserves type parameters, defaults and embedded types.

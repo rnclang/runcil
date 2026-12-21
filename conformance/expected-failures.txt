@@ -7,7 +7,6 @@ check/accepted.yaml	default reads another parameter
 check/accepted.yaml	empty list with an expected type
 check/accepted.yaml	integer literals become floats
 check/accepted.yaml	navigation in any
-check/accepted.yaml	null gives a nullable element
 check/accepted.yaml	optional output field
 check/accepted.yaml	output that can be missing
 check/accepted.yaml	present and not null
@@ -113,9 +112,6 @@ check/errors.yaml	narrowing does not reach another key
 check/errors.yaml	narrowing does not survive the place
 check/errors.yaml	nested literal does not adapt
 check/errors.yaml	not in front of a number
-check/errors.yaml	null as a default
-check/errors.yaml	null as an argument
-check/errors.yaml	null as an operand
 check/errors.yaml	null in a block list
 check/errors.yaml	null with a value that cannot be null
 check/errors.yaml	octal literal is no float
@@ -168,7 +164,6 @@ check/short-forms.yaml	field of the output read through the result
 check/short-forms.yaml	field that the output does not have
 check/short-forms.yaml	one name for package
 check/short-forms.yaml	result field wins over a field of the output
-check/short-forms.yaml	value that can be null
 check/templates.yaml	condition of a section that reads the element
 check/templates.yaml	data that can be missing
 check/templates.yaml	data that does not fit the declared type

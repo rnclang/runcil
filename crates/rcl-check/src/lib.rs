@@ -336,7 +336,10 @@ impl<'a> Checker<'a> {
                 Some(name) => Some(self.type_name(name)?),
                 None => None,
             };
-            let value = self.value(&out.value, Place::End, ty.as_ref())?;
+            let value = match &ty {
+                Some(ty) => self.value(&out.value, Place::End, Some(ty))?,
+                None => self.expr(&out.value, Place::End, None)?,
+            };
             self.constant(&value);
             Some(value)
         });
@@ -425,7 +428,7 @@ impl<'a> Checker<'a> {
         let mut failed = schedule.ready.len() != n;
         for i in schedule.ready {
             let binding = bindings[i];
-            match (vars[i], self.value(&binding.value, Place::Item(item), None)) {
+            match (vars[i], self.expr(&binding.value, Place::Item(item), None)) {
                 (Some(var), Some(value)) => {
                     self.constant(&value);
                     self.set_type(var, value.ty.clone());

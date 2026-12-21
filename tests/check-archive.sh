@@ -500,6 +500,42 @@ for result in choices skip convert unmatched failed; do
     compare "$result-merged" "$result-objects"
 done
 
+# An explicit null stays in args. A missing input only gains a default in params.
+cat >nullable.rcl <<'EOF'
+param name: string? = null
+param count: int = 0
+param ports: list[int?] = [80, null]
+
+output:
+    input: args
+    name: name
+    empty: name == null
+    ready: null != name
+    first: [null, count]
+    last: [count, null]
+    ports: ports
+    selected: match count
+        0: null
+        else: count
+EOF
+printf '%s\n' '{"name":null,"count":1,"ports":[null,443]}' >null-input.json
+offline "$runcil" fmt --check nullable.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "nullable-$mode" nullable.rcl
+    capture "nullable-absent-$mode" "./nullable-$mode"
+    test "$(cat "nullable-absent-$mode.status")" = 0
+    test "$(cat "nullable-absent-$mode.out")" = '{"input":{},"name":null,"empty":true,"ready":false,"first":[null,0],"last":[0,null],"ports":[80,null],"selected":null}'
+    capture "nullable-value-$mode" "./nullable-$mode" --name test --count 10
+    test "$(cat "nullable-value-$mode.status")" = 0
+    test "$(cat "nullable-value-$mode.out")" = '{"input":{"name":"test","count":10},"name":"test","empty":false,"ready":true,"first":[null,10],"last":[10,null],"ports":[80,null],"selected":10}'
+    capture "nullable-explicit-$mode" "./nullable-$mode" --args-file null-input.json
+    test "$(cat "nullable-explicit-$mode.status")" = 0
+    test "$(cat "nullable-explicit-$mode.out")" = '{"input":{"name":null,"count":1,"ports":[null,443]},"name":null,"empty":true,"ready":false,"first":[null,1],"last":[1,null],"ports":[null,443],"selected":1}'
+done
+for result in nullable-absent nullable-value nullable-explicit; do
+    compare "$result-merged" "$result-objects"
+done
+
 # Template values use collect in the same child-frame ABI as scenario values.
 cat >collect-template.rcl <<'EOF'
 template servers:
