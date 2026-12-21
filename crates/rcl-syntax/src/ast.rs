@@ -547,7 +547,9 @@ pub struct Stage {
 /// A list or map built by visiting another collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collect {
-    /// The word `collect`.
+    /// A bracketed list comprehension uses the same iteration as a block.
+    pub comprehension: bool,
+    /// The word `collect` or the opening bracket.
     pub marker: Span,
     /// The source and names of each element.
     pub each: Each,
@@ -697,8 +699,9 @@ impl Expr {
     pub(crate) fn ends_line(&self) -> bool {
         matches!(
             self,
-            Self::Collect(_) | Self::Match(_) | Self::Construct { .. } | Self::Elements { .. }
-        ) || matches!(self, Self::Fields(f) if !f.line)
+            Self::Match(_) | Self::Construct { .. } | Self::Elements { .. }
+        ) || matches!(self, Self::Collect(c) if !c.comprehension)
+            || matches!(self, Self::Fields(f) if !f.line)
     }
 
     /// The expression in the source.

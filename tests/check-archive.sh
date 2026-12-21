@@ -2706,6 +2706,48 @@ for result in present absent negative too-high; do
 done
 
 # Resolve defaults after dependencies and keep caller inputs separate.
+cat >projection.rcl <<'EOF'
+param ports = ["443", "bad", "80"]
+param accepted = [parse[int](s) for s in ports when s != "bad"]
+param hosts: list[string?] = ["db", null, "web"]
+param rows: list[list[int]] = [[1, 2], [3]]
+param labels: map[string] = emptyMap()
+
+output:
+    values: accepted
+    hosts: join([upper(h) for h in hosts when h has value], ",")
+    grid: [[n * 2 for n in row] for row in rows]
+    tags: [v for v in labels]
+    none: [n for n in accepted when false]
+EOF
+printf '%s\n' '{}' >projection-0.json
+printf '%s\n' '{"ports":[],"hosts":[],"rows":[],"labels":{"z":"last","a":"first"}}' >projection-1.json
+printf '%s\n' '{"ports":["bad","0","12","bad"],"hosts":[null,"app"],"rows":[[],[5,4]]}' >projection-2.json
+printf '%s\n' '{"ports":["oops"],"accepted":[100]}' >projection-3.json
+offline "$runcil" fmt --check projection.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "projection-$mode" projection.rcl
+    capture "projection-0-$mode" "./projection-$mode" --args-file projection-0.json
+    test "$(cat "projection-0-$mode.status")" = 0
+    test "$(cat "projection-0-$mode.out")" = '{"values":[443,80],"hosts":"DB,WEB","grid":[[2,4],[6]],"tags":[],"none":[]}'
+    capture "projection-1-$mode" "./projection-$mode" --args-file projection-1.json
+    test "$(cat "projection-1-$mode.status")" = 0
+    test "$(cat "projection-1-$mode.out")" = '{"values":[],"hosts":"","grid":[],"tags":["first","last"],"none":[]}'
+    capture "projection-2-$mode" "./projection-$mode" --args-file projection-2.json
+    test "$(cat "projection-2-$mode.status")" = 0
+    test "$(cat "projection-2-$mode.out")" = '{"values":[0,12],"hosts":"APP","grid":[[],[10,8]],"tags":[],"none":[]}'
+    capture "projection-3-$mode" "./projection-$mode" --args-file projection-3.json
+    test "$(cat "projection-3-$mode.status")" = 0
+    test "$(cat "projection-3-$mode.out")" = '{"values":[100],"hosts":"DB,WEB","grid":[[2,4],[6]],"tags":[],"none":[]}'
+    capture "projection-failure-$mode" "./projection-$mode" --ports oops
+    test "$(cat "projection-failure-$mode.status")" = 1
+    test ! -s "projection-failure-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at projection.rcl:2:19' "projection-failure-$mode.err" >/dev/null
+done
+for result in 0 1 2 3 failure; do
+    compare "projection-$result-merged" "projection-$result-objects"
+done
+
 cat >inferred.rcl <<'EOF'
 ## Hosts in deployment order.
 primary param hosts = ["web"]

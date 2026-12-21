@@ -111,7 +111,7 @@ records! {
     CallArg { name, value }
     Call { path, types, args, parens, span }
     Stage { pipe, call; layout new_line }
-    Collect { marker, each, when, key, item, span }
+    Collect { marker, each, when, key, item, span; keep comprehension }
     Str { pieces, block, span; keep raw }
     Block { marker, comment, lines }
 }

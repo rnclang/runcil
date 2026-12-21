@@ -902,6 +902,39 @@ fn calls_and_indexes_stop_at_the_nesting_limit() {
 }
 
 #[test]
+fn comprehension_owns_the_brackets_binder_and_filter_spans() {
+    let source = "output: [s.name for s in servers when s.enabled]\n";
+    let p = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&p), []);
+    let Expr::Collect(c) = &p.file.output.as_ref().unwrap().value else {
+        panic!("missing comprehension");
+    };
+    assert!(c.comprehension);
+    assert_eq!(text(&p, c.span), "[s.name for s in servers when s.enabled]");
+    assert_eq!(text(&p, c.marker), "[");
+    assert_eq!(text(&p, c.each.key), "for");
+    assert_eq!(text(&p, c.each.names[0].span), "s");
+    assert_eq!(text(&p, c.each.items.span()), "servers");
+    let (at, filter) = c.when.as_ref().unwrap();
+    assert_eq!(text(&p, *at), "when");
+    assert_eq!(text(&p, filter.span()), "s.enabled");
+    let ArgValue::Expr(item) = c.item.as_ref() else {
+        panic!()
+    };
+    assert_eq!(text(&p, item.span()), "s.name");
+    assert!(c.key.is_none());
+    for bad in [
+        "[n for n, m in xs]",
+        "[n, y for y in xs]",
+        "[n for n of xs]",
+        "[n for n in xs when]",
+    ] {
+        let p = parse("main.rcl", format!("output: {bad}\n").as_bytes());
+        assert_eq!(errors(&p)[0].0, "RCL1101", "{bad}");
+    }
+}
+
+#[test]
 fn collect_parts_and_local_names_are_parsed() {
     let source = "output: collect\n    each: i, x in items\n    when: x != 0\n    key: str(i)\n    item: x\n";
     let parsed = parse("main.rcl", source.as_bytes());

@@ -1452,7 +1452,11 @@ impl<'a> Parser<'a> {
                 let open = self.bump().span;
                 let mut items = Vec::new();
                 while self.peek().kind != Kind::RBracket {
-                    items.push(self.expr()?);
+                    let item = self.expr()?;
+                    if items.is_empty() && self.is_word(self.peek(), "for") {
+                        return self.comprehension(open, item);
+                    }
+                    items.push(item);
                     if self.peek().kind != Kind::Comma {
                         break;
                     }

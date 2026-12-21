@@ -345,8 +345,12 @@ impl Parser<'_> {
     }
 
     pub(super) fn each(&mut self, key: Span) -> R<Each> {
+        self.iteration(key, true)
+    }
+
+    fn iteration(&mut self, key: Span, pair: bool) -> R<Each> {
         let mut names = vec![self.expect_ident("the name of an element")?];
-        if self.peek().kind == Kind::Comma {
+        if pair && self.peek().kind == Kind::Comma {
             self.bump();
             names.push(self.expect_ident("the name after the comma")?);
         }
@@ -359,6 +363,30 @@ impl Parser<'_> {
         self.bump();
         let items = self.expr()?;
         Ok(Each { key, names, items })
+    }
+
+    /// Only a complete first expression followed by the word for can
+    /// start a comprehension. The ordinary list still owns any comma.
+    pub(super) fn comprehension(&mut self, open: Span, item: Expr) -> R<Expr> {
+        let key = self.bump().span;
+        let each = self.iteration(key, false)?;
+        let when = if self.is_word(self.peek(), "when") {
+            Some((self.bump().span, self.expr()?))
+        } else {
+            None
+        };
+        let close = self
+            .expect(Kind::RBracket, "\"]\" after the comprehension")?
+            .span;
+        Ok(Expr::Collect(Box::new(Collect {
+            comprehension: true,
+            marker: open,
+            each,
+            when,
+            key: None,
+            item: Box::new(ArgValue::Expr(item)),
+            span: open.to(close),
+        })))
     }
 
     pub(super) fn collect_value(&mut self) -> R<Expr> {
@@ -424,6 +452,7 @@ impl Parser<'_> {
             return Err(super::Stop);
         }
         Ok(Expr::Collect(Box::new(Collect {
+            comprehension: false,
             marker,
             each: each.expect("checked"),
             when,
