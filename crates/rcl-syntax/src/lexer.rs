@@ -249,6 +249,29 @@ impl Lexer<'_> {
         }
         let column = p - start;
         let top = *self.indents.last().unwrap_or(&0);
+        // Comments and blank lines add no tokens. The top indentation
+        // belongs to the original statement, including a compact list key.
+        if self.byte(p) == Some(b'|') && self.byte(p + 1) == Some(b'>') {
+            if column > top
+                && matches!(self.tokens.as_slice(), [.., previous, newline]
+                if newline.kind == Kind::Newline && !matches!(previous.kind, Kind::Block(_) | Kind::Error))
+            {
+                self.tokens.pop();
+                self.pos = p;
+                self.logical_line();
+            } else {
+                self.report(
+                    Code::UnexpectedToken,
+                    p,
+                    "a pipeline stage must continue an expression on a more indented line",
+                );
+                self.push(Kind::Error, p, p + 2);
+                self.push(Kind::Newline, p + 2, p + 2);
+                self.pos = self.eol(p);
+            }
+            self.line_break();
+            return;
+        }
         if column > top {
             self.indents.push(column);
             self.push(Kind::Indent, p, p);

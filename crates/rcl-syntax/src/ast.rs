@@ -370,9 +370,9 @@ pub struct Call {
     pub types: Vec<TypeRef>,
     /// Value arguments, including any positional arguments first.
     pub args: Vec<CallArg>,
-    /// From the opening to the closing parenthesis.
-    pub parens: Span,
-    /// From the name to the closing parenthesis.
+    /// Both parentheses and their contents. Absent only for a bare pipeline stage.
+    pub parens: Option<Span>,
+    /// From the function name through the final type or argument.
     pub span: Span,
 }
 
@@ -385,6 +385,17 @@ impl Call {
             .collect::<Vec<_>>()
             .join(".")
     }
+}
+
+/// A named stage of a pipeline. Its input is the preceding value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stage {
+    /// The pipeline operator.
+    pub pipe: Span,
+    /// Whether this operator starts a continuation line.
+    pub new_line: bool,
+    /// The function and its explicit arguments.
+    pub call: Call,
 }
 
 /// A list or map built by visiting another collection.
@@ -480,6 +491,15 @@ pub enum Expr {
         /// The operand.
         operand: Box<Expr>,
     },
+    /// A value followed by one or more pipeline stages.
+    Pipeline {
+        /// The expression before the first stage.
+        input: Box<Expr>,
+        /// Stages in execution order.
+        stages: Vec<Stage>,
+        /// From the input through the last stage.
+        span: Span,
+    },
     /// A unary minus.
     Negative {
         /// The minus sign.
@@ -551,7 +571,7 @@ impl Expr {
                 *span
             }
             Expr::Not { op, operand } | Expr::Negative { op, operand } => op.to(operand.span()),
-            Expr::Test { span, .. } => *span,
+            Expr::Test { span, .. } | Expr::Pipeline { span, .. } => *span,
             Expr::Conditional {
                 value, fallback, ..
             } => value.span().to(fallback.span()),

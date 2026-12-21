@@ -183,7 +183,6 @@ check/templates.yaml	separator that is no string
 check/templates.yaml	value and section of a template with one name
 check/templates.yaml	value piped into render
 check/templates.yaml	values and sections that use each other
-syntax/accepted.yaml	generic call and index
 syntax/accepted.yaml	handler and hooks hold values
 syntax/accepted.yaml	membership inside repetition
 syntax/accepted.yaml	sensitive as an ordinary argument
@@ -193,7 +192,6 @@ syntax/accepted.yaml	structural words as arguments
 syntax/errors.yaml	description of a group
 syntax/errors.yaml	group without steps
 syntax/errors.yaml	limit without repetition
-syntax/errors.yaml	pipeline into something that is not a function
 syntax/errors.yaml	sensitive given twice
 syntax/errors.yaml	sensitive on a group
 syntax/errors.yaml	sensitive with a block
@@ -210,9 +208,5 @@ syntax/execution.yaml	output and outputs
 syntax/execution.yaml	repetition and notification on the line of the head
 syntax/format.yaml	groups are blocks
 syntax/format.yaml	handler after a parameter
-syntax/format.yaml	pipeline in a compact mapping
-syntax/format.yaml	pipeline of a primary argument
-syntax/format.yaml	pipeline on one line
-syntax/format.yaml	pipeline on several lines
 syntax/format.yaml	prefix target is removed
 syntax/format.yaml	steps that are blocks

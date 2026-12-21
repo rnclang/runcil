@@ -38,6 +38,13 @@ fn a_source_template_needs_the_project_loader() {
 }
 
 #[test]
+fn pipeline_reports_an_unsupported_stage_at_the_pipe() {
+    let errors = check_all("output: \" x \" |> trim\n").unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2104");
+    assert_eq!(errors[0].position.column, 15);
+}
+
+#[test]
 fn new_operators_have_diagnostics_at_the_operator() {
     for (expr, col) in [
         ("-1", 9),

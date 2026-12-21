@@ -1187,9 +1187,9 @@ impl<'a> Parser<'a> {
 
     /// An expression, with the nesting budget restored after any error.
     fn expr(&mut self) -> R<Expr> {
+        let depth = self.depth;
         self.enter()?;
-        let depth = self.depth - 1;
-        let result = self.conditional();
+        let result = self.pipeline();
         self.depth = depth;
         result
     }

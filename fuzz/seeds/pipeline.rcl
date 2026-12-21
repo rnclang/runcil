@@ -1,0 +1,9 @@
+param body: string
+
+values:
+    ports: body
+        |> trim
+        # The input is a list of ports.
+        |> json.decode[list[int]]
+
+output: ports |> reverse |> take(2)

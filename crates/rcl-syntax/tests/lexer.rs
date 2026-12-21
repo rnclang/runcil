@@ -63,6 +63,26 @@ fn kinds(source: &str) -> Vec<String> {
 }
 
 #[test]
+fn pipeline_lines_belong_to_the_original_statement() {
+    let source = "values:\n  a: text\n     |> trim\n\n    # step\n   |> lines\n  b: 1\n";
+    assert_eq!(
+        kinds(source).join(" "),
+        "id:values : NL IN id:a : id:text |> id:trim |> id:lines NL id:b : int:1 NL OUT EOF"
+    );
+    for (source, at) in [
+        ("  |> f\n", (1, 3)),
+        ("values:\n  a: x\n  |> f\n", (3, 3)),
+        ("message x\n|> f\n", (2, 1)),
+        ("values:\n  a:\n    - b: c\n      |> f\n", (4, 7)),
+    ] {
+        let tokens = lex("main.rcl", source.as_bytes());
+        let d = &tokens.diagnostics[0];
+        assert_eq!(d.code.to_string(), "RCL1101");
+        assert_eq!((d.position.line, d.position.column), at);
+    }
+}
+
+#[test]
 fn tokens() {
     let rows: [(&str, &str); 14] = [
         ("", "EOF"),
