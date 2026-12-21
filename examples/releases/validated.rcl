@@ -1,0 +1,7 @@
+type Release:
+    name: string
+    port: int = 8080
+
+param releases: list[Release]
+
+output: releases[0].name

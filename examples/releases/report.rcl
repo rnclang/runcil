@@ -1,0 +1,7 @@
+param raw: string = '{"releases":[{"name":"api","port":8080}]}'
+
+values: document: json.decode[any](raw)
+
+output:
+    name: document.releases[0].name
+    port: document.releases[0].port

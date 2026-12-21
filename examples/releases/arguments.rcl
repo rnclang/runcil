@@ -1,0 +1,3 @@
+param releases: any
+
+output: releases[0].name ?? null
