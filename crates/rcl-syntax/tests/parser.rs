@@ -135,6 +135,45 @@ fn tree_of_a_scenario() {
 }
 
 #[test]
+fn required_and_configured_sessions_keep_their_types_and_settings() {
+    use rcl_syntax::ast::Decl;
+
+    let source = "session remote: net.host\nsessions:\n    here: local\n    admin: sudo: via: remote\n    db: ssh\n        host: \"db\"\n        port: 22\n";
+    let p = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&p), []);
+    let [Decl::Session(required), Decl::Sessions(head, entries)] = &p.file.declarations[..] else {
+        panic!("session declarations")
+    };
+    assert_eq!(text(&p, required.header), "session remote: net.host");
+    assert_eq!(required.ty.to_string(), "net.host");
+    assert!(required.settings.is_none());
+    assert_eq!(text(&p, *head), "sessions:");
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].name.name, "here");
+    assert!(entries[0].settings.is_none());
+    assert_eq!(text(&p, entries[1].header), "admin: sudo");
+    let one = entries[1].settings.as_ref().unwrap();
+    assert!(one.line);
+    assert_eq!(one.fields.len(), 1);
+    let two = entries[2].settings.as_ref().unwrap();
+    assert!(!two.line);
+    assert_eq!(two.fields.len(), 2);
+}
+
+#[test]
+fn session_errors_point_at_the_missing_type_or_unexpected_settings() {
+    for (source, at) in [
+        ("sessions:\n    here:\n", (2, 10)),
+        ("session remote:\n", (1, 16)),
+        ("primary session target: host\n", (1, 9)),
+        ("session target: host: via: here\n", (1, 21)),
+    ] {
+        let p = parse("main.rcl", source.as_bytes());
+        assert_eq!(errors(&p)[0], ("RCL1101".into(), at.0, at.1), "{source}");
+    }
+}
+
+#[test]
 fn keys_are_names_strings_or_expressions_in_parentheses() {
     // Each row: a source, and the text of each key of `env` with its kind.
     let rows: [(&str, &[(&str, &str)]); 4] = [

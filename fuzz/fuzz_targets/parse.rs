@@ -39,6 +39,15 @@ fuzz_target!(|data: &[u8]| {
                     }
                 }
             }
+            Decl::Session(s) => {
+                assert!(inside(s.name.span) && inside(s.ty.span) && s.settings.is_none());
+            }
+            Decl::Sessions(_, entries) => {
+                for s in entries {
+                    assert!(inside(s.header) && inside(s.name.span) && inside(s.ty.span));
+                    assert!(s.settings.as_ref().is_none_or(|f| inside(f.span)));
+                }
+            }
             Decl::Record(record) => {
                 assert!(inside(record.header) && inside(record.name.span));
                 assert!(record.formals.iter().all(|id| inside(id.span)));

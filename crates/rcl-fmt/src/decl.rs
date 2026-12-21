@@ -90,6 +90,32 @@ impl Printer<'_> {
                 Decl::Handler(handler) => {
                     self.suite(&format!("handler {}", handler.name.name), &handler.body, 0)
                 }
+                Decl::Session(s) => {
+                    let head = format!("session {}: {}", s.name.name, s.ty);
+                    self.unit(0, s.header.start, s.header.end, &head);
+                }
+                Decl::Sessions(head, entries) => {
+                    self.unit(0, head.start, head.end, "sessions:");
+                    for s in entries {
+                        let head = format!("{}: {}", s.name.name, s.ty);
+                        let span = s.header;
+                        if let Some(fields) = &s.settings
+                            && self.compact_fields(span, fields)
+                        {
+                            let parts = self.field_lines(fields, INDENT * 2);
+                            let line = format!("{head}: {}", parts.join(", "));
+                            if Self::fits(INDENT, &line) {
+                                self.unit(INDENT, span.start, fields.span.end, &line);
+                                continue;
+                            }
+                        }
+                        self.unit(INDENT, span.start, span.end, &head);
+                        if let Some(fields) = &s.settings {
+                            self.field_body(self.column(span.start), fields, INDENT);
+                        }
+                    }
+                    self.block_end(self.column(head.start), INDENT);
+                }
                 Decl::Record(record) => self.record(record),
                 Decl::Resources(resources) => {
                     let head = resources.header;

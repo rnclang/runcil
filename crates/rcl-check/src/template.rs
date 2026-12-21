@@ -120,6 +120,16 @@ impl<'a> Checker<'a> {
                     handler.body.header,
                     "handlers are not supported yet",
                 ),
+                Decl::Session(s) => self.error(
+                    Code::NotSupported,
+                    s.header,
+                    "required sessions are not supported yet",
+                ),
+                Decl::Sessions(head, _) => self.error(
+                    Code::NotSupported,
+                    *head,
+                    "configured sessions are not supported yet",
+                ),
                 Decl::Record(record) => self.error(
                     Code::NotSupported,
                     record.name.span,
