@@ -173,6 +173,14 @@ fn collect_item_fields_report_key_and_value_errors_at_the_source() {
 }
 
 #[test]
+fn match_step_reports_unsupported_before_it_can_be_skipped() {
+    let source = "match true:\n    true: message \"one\"\nmessage \"two\"\n";
+    let errors = check_all(source).unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2104");
+    assert_eq!((errors[0].position.line, errors[0].position.column), (1, 1));
+}
+
+#[test]
 fn defaults_match_explicit_arguments_and_replace_the_whole_map() {
     fn without_positions(plan: &Plan) -> String {
         plan.to_json()

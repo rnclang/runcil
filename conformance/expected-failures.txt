@@ -190,7 +190,6 @@ check/templates.yaml	values and sections that use each other
 syntax/accepted.yaml	fields named like declarations
 syntax/accepted.yaml	generic call and index
 syntax/accepted.yaml	handler and hooks hold values
-syntax/accepted.yaml	match step with several patterns
 syntax/accepted.yaml	membership inside repetition
 syntax/accepted.yaml	patterns of several types
 syntax/accepted.yaml	presence tests and type tests
@@ -198,35 +197,25 @@ syntax/accepted.yaml	sensitive as an ordinary argument
 syntax/accepted.yaml	sensitive results
 syntax/accepted.yaml	session without settings
 syntax/accepted.yaml	structural words as arguments
-syntax/canonical.yaml	match
 syntax/canonical.yaml	match as a value
-syntax/errors.yaml	case after else
 syntax/errors.yaml	case after else in a value
-syntax/errors.yaml	case without steps
 syntax/errors.yaml	chained comparison
-syntax/errors.yaml	comma without a pattern
 syntax/errors.yaml	description of a group
-syntax/errors.yaml	else as the first case of a match
 syntax/errors.yaml	group without steps
 syntax/errors.yaml	is not
 syntax/errors.yaml	limit without repetition
 syntax/errors.yaml	match as an operand
-syntax/errors.yaml	match step without a colon
-syntax/errors.yaml	match step without a subject
 syntax/errors.yaml	match that looks like a call
 syntax/errors.yaml	match value with a colon
 syntax/errors.yaml	match value with else only
 syntax/errors.yaml	match value without a subject
-syntax/errors.yaml	name as a pattern
 syntax/errors.yaml	optional field with a default
-syntax/errors.yaml	pattern with an interpolation
 syntax/errors.yaml	pipeline into something that is not a function
 syntax/errors.yaml	sensitive given twice
 syntax/errors.yaml	sensitive on a group
 syntax/errors.yaml	sensitive with a block
 syntax/errors.yaml	sensitive with a text block
 syntax/errors.yaml	session without a type
-syntax/errors.yaml	string with a minus sign as a pattern
 syntax/errors.yaml	type named match
 syntax/errors.yaml	unknown property of a group
 syntax/execution.yaml	dotted policy of a group
@@ -239,8 +228,6 @@ syntax/execution.yaml	output and outputs
 syntax/execution.yaml	repetition and notification on the line of the head
 syntax/format.yaml	binary operators
 syntax/format.yaml	canonical text stays as it is
-syntax/format.yaml	case with a comment keeps its block
-syntax/format.yaml	case with one invocation goes on its line
 syntax/format.yaml	comments
 syntax/format.yaml	declarations of different kinds
 syntax/format.yaml	groups are blocks
@@ -253,12 +240,3 @@ syntax/format.yaml	pipeline on several lines
 syntax/format.yaml	prefix target is removed
 syntax/format.yaml	spaces
 syntax/format.yaml	steps that are blocks
-syntax/short-forms.yaml	caption at the end of a case
-syntax/short-forms.yaml	caption in a case
-syntax/short-forms.yaml	case with an invocation that has a block keeps its block
-syntax/short-forms.yaml	case with one invocation goes on its line
-syntax/short-forms.yaml	case with two steps keeps its block
-syntax/short-forms.yaml	cases on one line
-syntax/short-forms.yaml	else on one line
-syntax/short-forms.yaml	line indented after a case on one line
-syntax/short-forms.yaml	values on the line of a case

@@ -7,6 +7,7 @@
 //! with a comment elsewhere inside an expression retains its source text.
 
 mod decl;
+mod selection;
 
 use std::collections::BTreeSet;
 
@@ -316,17 +317,22 @@ impl Printer<'_> {
 
     fn file(&mut self, file: &File) {
         self.declarations(&file.declarations);
-        for item in &file.items {
+        self.statements(&file.items, file.output.as_ref(), 0);
+        self.comments_before(self.text.len() as u32 + 1, 0);
+    }
+
+    fn statements(&mut self, items: &[Item], output: Option<&Output>, indent: usize) {
+        for item in items {
             match item {
-                Item::Values(values) => self.values(values, 0),
-                Item::Invoke(invoke) => self.invoke(invoke, 0),
+                Item::Values(values) => self.values(values, indent),
+                Item::Invoke(invoke) => self.invoke(invoke, indent),
+                Item::Match(step) => self.match_step(step, indent),
             }
         }
-        if let Some(output) = &file.output {
-            let line = self.output(output, 0);
-            self.unit(0, output.span.start, output.span.end, &line);
+        if let Some(output) = output {
+            let line = self.output(output, indent);
+            self.unit(indent, output.span.start, output.span.end, &line);
         }
-        self.comments_before(self.text.len() as u32 + 1, 0);
     }
 
     fn param(&mut self, param: &Param, base: usize) {

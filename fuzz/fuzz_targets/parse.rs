@@ -58,8 +58,22 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
-    for item in &parsed.file.items {
+    let mut items: Vec<_> = parsed.file.items.iter().collect();
+    while let Some(item) = items.pop() {
         match item {
+            Item::Match(step) => {
+                assert!(inside(step.span) && inside(step.header) && inside(step.subject.span()));
+                assert!(step.alias.as_ref().is_none_or(|a| inside(a.span)));
+                for case in &step.cases {
+                    assert!(inside(case.span) && inside(case.head.span));
+                    for pattern in &case.head.patterns {
+                        assert!(inside(pattern.literal.span()));
+                        assert!(pattern.minus.is_none_or(inside));
+                    }
+                    assert!(case.output.as_ref().is_none_or(|o| inside(o.span)));
+                    items.extend(&case.items);
+                }
+            }
             Item::Values(values) => assert!(inside(values.span)),
             Item::Invoke(invoke) => {
                 assert!(inside(invoke.span));

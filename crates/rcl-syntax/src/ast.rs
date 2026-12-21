@@ -15,7 +15,7 @@ pub use decl::*;
 pub struct File {
     /// Imports and declarations, in source order.
     pub declarations: Vec<Decl>,
-    /// The `values` blocks and the invocations, in the order of the source.
+    /// The `values` blocks and steps in source order.
     pub items: Vec<Item>,
     /// The output of the scenario, after all steps.
     pub output: Option<Output>,
@@ -98,6 +98,56 @@ pub enum Item {
     Values(Values),
     /// An invocation of an operation, with its caption.
     Invoke(Invoke),
+    /// A step that chooses one case by its subject.
+    Match(Box<MatchStep>),
+}
+
+/// A `match` step, including an optional name for its result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchStep {
+    /// The expression after `match`.
+    pub subject: Expr,
+    /// The name after `as`.
+    pub alias: Option<Ident>,
+    /// From `match` through the colon.
+    pub header: Span,
+    /// In source order, including a final `else` when present.
+    pub cases: Vec<Case>,
+    /// The entire step.
+    pub span: Span,
+}
+
+/// The body of a case in a `match` step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Case {
+    /// The patterns or `else`.
+    pub head: CaseHead,
+    /// The steps and local values of this case.
+    pub items: Vec<Item>,
+    /// The optional final output of this case.
+    pub output: Option<Output>,
+    /// Whether a single invocation stands on the line of the patterns (S10).
+    pub line: bool,
+    /// From the first pattern or `else` through the last body token.
+    pub span: Span,
+}
+
+/// The header common to a step case and a value arm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseHead {
+    /// The alternatives in source order. Empty only for `else`.
+    pub patterns: Vec<Pattern>,
+    /// From the first pattern or `else` through the colon.
+    pub span: Span,
+}
+
+/// A literal pattern with an optional sign on a number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pattern {
+    /// A minus sign, if present.
+    pub minus: Option<Span>,
+    /// A number, a static string, or a Boolean literal.
+    pub literal: Expr,
 }
 
 /// `values:` and its bindings.

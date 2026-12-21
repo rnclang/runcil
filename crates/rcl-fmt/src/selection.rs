@@ -1,0 +1,70 @@
+//! Canonical case headers and one-line invocations (format.md, section 9.8).
+
+use super::{INDENT, Printer};
+use rcl_syntax::ast::{Case, CaseHead, Item, MatchStep};
+
+impl Printer<'_> {
+    pub(super) fn match_step(&mut self, step: &MatchStep, indent: usize) {
+        let mut line = format!("match {}", self.expr_at(&step.subject, indent));
+        if let Some(alias) = &step.alias {
+            line.push_str(" as ");
+            line.push_str(&alias.name);
+        }
+        line.push(':');
+        self.unit(indent, step.header.start, step.header.end, &line);
+        for case in &step.cases {
+            self.case(case, indent + INDENT);
+        }
+        self.block_end(self.column(step.header.start), indent + INDENT);
+    }
+
+    fn case_head(&mut self, head: &CaseHead) -> String {
+        if head.patterns.is_empty() {
+            return "else:".to_owned();
+        }
+        let mut line = String::new();
+        for pattern in &head.patterns {
+            if !line.is_empty() {
+                line.push_str(", ");
+            }
+            if pattern.minus.is_some() {
+                line.push('-');
+            }
+            line.push_str(&self.expr(&pattern.literal));
+        }
+        line.push(':');
+        line
+    }
+
+    fn case(&mut self, case: &Case, indent: usize) {
+        let head = self.case_head(&case.head);
+        let col = self.column(case.span.start);
+        if !case.head.patterns.is_empty()
+            && case.output.is_none()
+            && let [Item::Invoke(inv)] = case.items.as_slice()
+            && inv.caption.is_none()
+            && !self.has_comment(case.span.start, case.span.end, false, col)
+        {
+            // Use the ordinary invocation printer to account for captions
+            // derived from descriptions, multiline arguments and widths.
+            let mut probe = Printer {
+                text: self.text,
+                source: self.source,
+                comments: &[],
+                next: 0,
+                embedded: Default::default(),
+                prev_end: None,
+                out: String::new(),
+            };
+            probe.invoke(inv, 0);
+            let line = format!("{head} {}", probe.out.trim_end_matches('\n'));
+            if Self::fits(indent, &line) {
+                self.unit(indent, case.span.start, case.span.end, &line);
+                return;
+            }
+        }
+        self.unit(indent, case.head.span.start, case.head.span.end, &head);
+        self.statements(&case.items, case.output.as_ref(), indent + INDENT);
+        self.block_end(col, indent + INDENT);
+    }
+}

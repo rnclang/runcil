@@ -8,6 +8,7 @@
 mod call;
 mod decl;
 mod dotted;
+mod selection;
 
 use rcl_diag::{Code, Diagnostic, Position, Source, Span};
 
@@ -319,10 +320,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Reads the lines of a block after `:` and `NL`. `colon` is the end of
-    /// the colon that opens it. A block without lines is `RCL1002` after the
-    /// colon. `None` if the block has no lines.
-    fn block<T>(&mut self, colon: u32, mut line: impl FnMut(&mut Self) -> R<T>) -> Option<Vec<T>> {
+    /// Accept the indentation after a block header and a newline.
+    fn open_block(&mut self, colon: u32) -> Option<()> {
         match self.peek().kind {
             Kind::Indent => {
                 self.bump();
@@ -338,6 +337,14 @@ impl<'a> Parser<'a> {
                 return None;
             }
         }
+        Some(())
+    }
+
+    /// Reads the lines of a block after `:` and `NL`. `colon` is the end of
+    /// the colon that opens it. A block without lines is `RCL1002` after the
+    /// colon. `None` if the block has no lines.
+    fn block<T>(&mut self, colon: u32, mut line: impl FnMut(&mut Self) -> R<T>) -> Option<Vec<T>> {
+        self.open_block(colon)?;
         let mut items = Vec::new();
         loop {
             match self.peek().kind {
@@ -375,28 +382,40 @@ impl<'a> Parser<'a> {
 
     /// `File = Decl* Item* Output? EOF`.
     fn file(&mut self) -> File {
-        let mut file = File {
-            declarations: Vec::new(),
-            items: Vec::new(),
-            output: None,
+        let (declarations, items, output) = self.statements(true);
+        File {
+            declarations,
+            items,
+            output,
             span: Span::new(0, self.source.text().len() as u32),
-        };
-        // 0: parameters may follow; 1: steps; 2: after the output.
-        let mut phase = 0;
+        }
+    }
+
+    fn starts_invocation(&self, token: &Token) -> bool {
+        token.kind == Kind::Ident
+            && !VAR_WORDS.contains(&self.text(token.span))
+            && !ROOT_WORDS.contains(&self.text(token.span))
+    }
+
+    /// The top level and case bodies share the rules for captions and
+    /// the final output. Only a file can start with declarations.
+    fn statements(&mut self, top_level: bool) -> (Vec<Decl>, Vec<Item>, Option<Output>) {
+        let mut declarations = Vec::new();
+        let mut items = Vec::new();
+        let mut output = None;
+        // 0: declarations may follow; 1: steps; 2: after the output.
+        let mut phase = if top_level { 0 } else { 1 };
         let mut has_primary = false;
         let mut caption: Option<(Caption, &'a Token)> = None;
         loop {
             let token = self.peek();
             // A caption belongs to the invocation that follows it.
-            let starts_invoke = token.kind == Kind::Ident
-                && phase < 2
-                && !VAR_WORDS.contains(&self.text(token.span))
-                && !ROOT_WORDS.contains(&self.text(token.span));
+            let starts_invoke = phase < 2 && self.starts_invocation(token);
             if let Some((cap, quote)) = caption.take() {
                 let silent = matches!(token.kind, Kind::Indent | Kind::Error);
                 if starts_invoke && self.only_comments_between(quote, token) {
-                    match self.invoke(Some(cap)) {
-                        Ok(invoke) => file.items.push(Item::Invoke(invoke)),
+                    match self.invoke(Some(cap), false) {
+                        Ok(invoke) => items.push(Item::Invoke(invoke)),
                         Err(Stop) => self.recover(),
                     }
                     continue;
@@ -417,6 +436,10 @@ impl<'a> Parser<'a> {
             };
             match &token.kind {
                 Kind::Eof => break,
+                Kind::Dedent if !top_level => {
+                    self.bump();
+                    break;
+                }
                 Kind::Newline | Kind::Dedent => {
                     self.bump();
                 }
@@ -434,44 +457,47 @@ impl<'a> Parser<'a> {
                     let result = match word {
                         "import"
                             if phase == 0
-                                && file
-                                    .declarations
+                                && declarations
                                     .last()
                                     .is_none_or(|d| matches!(d, Decl::Import(_))) =>
                         {
-                            self.import()
-                                .map(|i| file.declarations.push(Decl::Import(i)))
+                            self.import().map(|i| declarations.push(Decl::Import(i)))
                         }
                         "param" | "primary" if phase == 0 => self
                             .param(None, &mut has_primary)
-                            .map(|p| file.declarations.push(Decl::Params(vec![p]))),
+                            .map(|p| declarations.push(Decl::Params(vec![p]))),
                         "params" if phase == 0 => self
                             .params(&mut has_primary)
-                            .map(|entries| file.declarations.push(Decl::Params(entries))),
+                            .map(|entries| declarations.push(Decl::Params(entries))),
                         "defaults" if phase == 0 => self
                             .defaults()
-                            .map(|defaults| file.declarations.push(Decl::Defaults(defaults))),
+                            .map(|defaults| declarations.push(Decl::Defaults(defaults))),
                         "resources" if phase == 0 => self
                             .resources()
-                            .map(|r| file.declarations.push(Decl::Resources(r))),
-                        "template" if phase == 0 => self.template().map(|t| {
-                            file.declarations
-                                .extend(t.map(|t| Decl::Template(Box::new(t))))
-                        }),
+                            .map(|r| declarations.push(Decl::Resources(r))),
+                        "template" if phase == 0 => self
+                            .template()
+                            .map(|t| declarations.extend(t.map(|t| Decl::Template(Box::new(t))))),
                         "test" if phase == 0 => self
                             .test_decl()
-                            .map(|t| file.declarations.extend(t.map(|t| Decl::Test(Box::new(t))))),
+                            .map(|t| declarations.extend(t.map(|t| Decl::Test(Box::new(t))))),
+                        "match" if phase < 2 => {
+                            phase = 1;
+                            self.match_step()
+                                .map(|m| items.push(Item::Match(Box::new(m))))
+                        }
                         "values" if phase < 2 => {
                             phase = 1;
-                            self.values().map(|v| file.items.push(Item::Values(v)))
+                            self.values().map(|v| items.push(Item::Values(v)))
                         }
                         "output" if phase < 2 => {
                             phase = 2;
-                            self.output().map(|o| file.output = Some(o))
+                            self.output().map(|o| output = Some(o))
                         }
                         _ if starts_invoke => {
                             phase = 1;
-                            self.invoke(None).map(|i| file.items.push(Item::Invoke(i)))
+                            self.invoke(None, false)
+                                .map(|i| items.push(Item::Invoke(i)))
                         }
                         _ => Err(self.unexpected(token, statement)),
                     };
@@ -485,7 +511,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        file
+        (declarations, items, output)
     }
 
     /// Whether the lines between the caption at `quote` and `next` are all
@@ -732,8 +758,18 @@ impl<'a> Parser<'a> {
 
     // ---- Invocations ----------------------------------------------------
 
+    fn step_alias(&mut self) -> R<Option<Ident>> {
+        if !self.is_word(self.peek(), "as") {
+            return Ok(None);
+        }
+        self.bump();
+        let name = self.expect_ident("a name after as")?;
+        self.declared(&name);
+        Ok(Some(name))
+    }
+
     /// `Invoke = Head Expr? Alias? Tail`.
-    fn invoke(&mut self, caption: Option<Caption>) -> R<Invoke> {
+    fn invoke(&mut self, caption: Option<Caption>, line_only: bool) -> R<Invoke> {
         let first = self.bump();
         let mut head = vec![self.ident(first)];
         while self.peek().kind == Kind::Dot {
@@ -751,13 +787,7 @@ impl<'a> Parser<'a> {
             }
             primary = Some(self.expr()?);
         }
-        let mut alias = None;
-        if self.is_word(self.peek(), "as") {
-            self.bump();
-            let name = self.expect_ident("a name after as")?;
-            self.declared(&name);
-            alias = Some(name);
-        }
+        let alias = self.step_alias()?;
         let mut invoke = Invoke {
             caption,
             span: head[0].span.to(Span::new(self.last_end, self.last_end)),
@@ -775,6 +805,9 @@ impl<'a> Parser<'a> {
             Kind::Colon => {
                 let colon = self.bump().span.end;
                 let result = if self.peek().kind == Kind::Newline {
+                    if line_only {
+                        return Err(self.unexpected(self.peek(), "a property on the case line"));
+                    }
                     self.bump();
                     invoke.props = self.block(colon, Self::part).unwrap_or_default();
                     Ok(())

@@ -401,6 +401,23 @@ resources. The plan records paths, sizes and SHA-256 digests. The built
 program includes the contents it uses and can run without the files.
 Keep secrets out of static files.
 
+## Format a match step
+
+`runcil fmt` puts a single invocation next to its patterns if the whole
+line fits in 100 columns. A caption, a comment or a second step keeps
+the body indented. The `else` branch always keeps its block.
+
+```rcl
+match family:
+    "debian", "ubuntu": message "apt"
+    "fedora": message "dnf"
+    else:
+        message "unknown"
+```
+
+The parser and formatter support this form. Checking and running
+`match` steps are still in development.
+
 ## Check language conformance
 
 Build a host kit and a runtime pack as described in [Packs and kits](AGENTS.md#packs-and-kits).

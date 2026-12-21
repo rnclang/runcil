@@ -413,6 +413,43 @@ fn repeated_roots_keep_distinct_bindings_instead_of_dotted_paths() {
 }
 
 #[test]
+fn match_cases_use_the_final_width_and_preserve_comments() {
+    for (source, want) in [
+        (
+            "match x:\n  1, - 2:\n    exec \"cmd\":\n      when: ready\n",
+            "match x:\n    1, -2: exec \"cmd\": when: ready\n",
+        ),
+        (
+            "match x:\n    1: # first\n        message \"one\"\n",
+            "match x:\n    1: # first\n        message \"one\"\n",
+        ),
+        (
+            "match x:\n    1: message \"one\" # first\n",
+            "match x:\n    1:\n        message \"one\" # first\n",
+        ),
+        (
+            "match x:\n    1:\n        message \"one\"\n        # still in the case\n    else:\n        message \"other\"\n",
+            "match x:\n    1:\n        message \"one\"\n        # still in the case\n    else:\n        message \"other\"\n",
+        ),
+        (
+            "match x:\n    1:\n        match y:\n            true:\n                message \"two\"\n",
+            "match x:\n    1:\n        match y:\n            true: message \"two\"\n",
+        ),
+    ] {
+        assert_eq!(format_ok(source), want);
+        assert_eq!(format_ok(want), want);
+    }
+    for width in [100, 101] {
+        let content = "é".repeat(width - "    1: message \"\"".len());
+        let line = format!("match x:\n    1: message \"{content}\"\n");
+        let block = format!("match x:\n    1:\n        message \"{content}\"\n");
+        let want = if width == 100 { &line } else { &block };
+        assert_eq!(&format_ok(&line), want);
+        assert_eq!(&format_ok(&block), want);
+    }
+}
+
+#[test]
 fn defaults_keep_their_scope_comments_and_block_values() {
     for source in [
         "defaults for exec:\n    workdir: |-\n",

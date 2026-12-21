@@ -694,6 +694,84 @@ fn field_values_are_bounded_and_do_not_consume_the_next_statement() {
 }
 
 #[test]
+fn match_cases_keep_patterns_aliases_and_the_written_form() {
+    let source = r#"match family as site:
+    - 1, true, 'red': exec "probe" as probe: when: ready
+    0:
+        values: name: "Ada"
+        message name
+    else:
+        match version:
+            1.5:
+                output: true
+"#;
+    let parsed = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&parsed), []);
+    let [Item::Match(step)] = parsed.file.items.as_slice() else {
+        panic!("match")
+    };
+    assert_eq!(text(&parsed, step.header), "match family as site:");
+    assert_eq!(step.alias.as_ref().unwrap().name, "site");
+    assert_eq!(step.cases.len(), 3);
+    let first = &step.cases[0];
+    assert!(first.line);
+    assert_eq!(first.head.patterns.len(), 3);
+    assert_eq!(text(&parsed, first.head.patterns[0].minus.unwrap()), "-");
+    assert_eq!(text(&parsed, first.head.span), "- 1, true, 'red':");
+    let [Item::Invoke(inv)] = first.items.as_slice() else {
+        panic!("invoke")
+    };
+    assert_eq!(inv.alias.as_ref().unwrap().name, "probe");
+    assert!(inv.line);
+    assert!(!step.cases[1].line);
+    assert!(matches!(
+        step.cases[1].items.as_slice(),
+        [Item::Values(_), Item::Invoke(_)]
+    ));
+    assert!(step.cases[2].head.patterns.is_empty());
+    let [Item::Match(inner)] = step.cases[2].items.as_slice() else {
+        panic!("nested match")
+    };
+    assert!(inner.cases[0].output.is_some());
+    assert_eq!(text(&parsed, step.span), source.trim_end());
+}
+
+#[test]
+fn match_rejects_an_inline_block_or_caption() {
+    for tail in [
+        "values: x: 1",
+        "group \"group\":",
+        "match x:",
+        "\"caption\"",
+        "else:",
+    ] {
+        let source = format!("match a:\n    1: {tail}\n");
+        let p = parse("main.rcl", source.as_bytes());
+        assert_eq!(errors(&p)[0], ("RCL1101".into(), 2, 8), "{source}");
+    }
+    let source = "match a:\n    1: exec \"cmd\":\n        when: true\n";
+    assert_eq!(
+        errors(&parse("main.rcl", source.as_bytes()))[0].0,
+        "RCL1101"
+    );
+}
+
+#[test]
+fn match_step_nesting_is_bounded() {
+    fn nested(depth: usize) -> Parsed {
+        let mut source = String::new();
+        for level in 0..depth {
+            let pad = "  ".repeat(level);
+            source.push_str(&format!("{pad}match a:\n{pad} 1:\n"));
+        }
+        source.push_str(&format!("{}message \"ok\"\n", "  ".repeat(depth)));
+        parse("main.rcl", source.as_bytes())
+    }
+    assert_eq!(errors(&nested(64)), []);
+    assert_eq!(errors(&nested(MAX_DEPTH + 1))[0].0, "RCL1102");
+}
+
+#[test]
 fn defaults_are_declarations_with_qualified_heads_and_dotted_entries() {
     use rcl_syntax::ast::Decl;
     let source = "defaults for util.install, deploy: config.port: 22, config.host: \"web\"\n";
