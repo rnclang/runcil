@@ -25,6 +25,22 @@ pub fn fixed_signature(name: &str) -> Option<(Vec<Type>, Type)> {
     })
 }
 
+/// Type descriptor passed to the runtime for an eager call, if required.
+pub fn call_type<'a>(name: &str, result: &'a Type) -> Option<&'a Type> {
+    match name {
+        "json.decode" | "yaml.decode" => Some(result),
+        _ => None,
+    }
+}
+
+/// A null literal has no name that can be used as a decoding schema.
+fn schema(mut ty: &Type) -> bool {
+    while let Type::List(inner) | Type::Map(inner) | Type::Nullable(inner) = ty {
+        ty = inner;
+    }
+    *ty != Type::Null
+}
+
 /// Check an eager call against the supported signatures before invoking
 /// its native or constant implementation. Arguments are in source order.
 pub fn valid_call(name: &str, args: &[Expr], indices: &[u32], result: &Type) -> bool {
@@ -43,6 +59,10 @@ pub fn valid_call(name: &str, args: &[Expr], indices: &[u32], result: &Type) -> 
     }
     if generic_function(name) {
         return valid_generic(name, &inputs, result);
+    }
+    if matches!(name, "json.decode" | "yaml.decode") {
+        return schema(result)
+            && matches!(inputs.as_slice(), [Some(Type::String), Some(Type::String)]);
     }
     if name == "sha256" {
         return *result == Type::String

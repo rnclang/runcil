@@ -3304,6 +3304,99 @@ fn scalar_calls_and_integer_multiplication() {
 }
 
 #[test]
+fn document_decoders_fold_typed_selections_and_keep_the_parameter_order() {
+    for source in [
+        "output: json.decode[int](at: \"/a~1b/0/m~0n\", text: '{\"a/b\":[{\"m~n\":7}]}') == 7",
+        "output: yaml.decode[string](\"version: 1.20\", at: \"/version\") == \"1.20\"",
+        "output: ('[2,3]' |> json.decode[list[int]]) == [2,3]",
+        "output: (yaml.decode[map[int]](\"n: 2\")[\"n\"] ?? 0) == 2",
+        "output: json.decode[int?](\"null\") is null",
+        "output: true or json.decode[bool](\"invalid\")",
+    ] {
+        let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
+        round_trip(source, &plan);
+        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_bool(), Some(true), "{source}");
+    }
+}
+
+#[test]
+fn document_decoders_validate_type_arguments_binding_format_and_document_errors() {
+    for (expr, code, word) in [
+        ("json.decode('1')", "RCL2305", "json"),
+        ("yaml.decode[int, bool]('1')", "RCL2305", "bool"),
+        ("json.decode[int](\"1\", \"\")", "RCL2201", "\"\""),
+        ("yaml.decode[int](at: \"\")", "RCL2203", "yaml"),
+        ("json.decode[int](other: \"1\")", "RCL2202", "other"),
+        (
+            "json.decode[int](at: \"/~3\", text: \"{}\")",
+            "RCL4005",
+            "json",
+        ),
+        (
+            "true or json.decode[bool](\"1\", at: \"bad\")",
+            "RCL4005",
+            "json",
+        ),
+        ("1 |> json.decode[int]()", "RCL2302", "json"),
+        ("json.decode[int](at: 3, text: \"1\")", "RCL2301", "3"),
+        ("json.decode(\"1\", at: unknown)", "RCL2001", "unknown"),
+        ("json.decode[int]('true')", "RCL6103", "json"),
+        (
+            "json.decode[int]('{\"x\":1}', at: \"/y\")",
+            "RCL6104",
+            "json",
+        ),
+        ("json.decode[int]('{')", "RCL6101", "json"),
+        ("json.decode[any]('{\"x\":1,\"x\":2}')", "RCL6102", "json"),
+        ("yaml.decode[int](\"1\\n---\\n2\")", "RCL6105", "yaml"),
+    ] {
+        let line = format!("output: {expr}");
+        let d = &check_all(&line).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{line} {d:?}");
+        assert_eq!(
+            d.position.column as usize,
+            1 + line.find(word).unwrap(),
+            "{line} {d:?}"
+        );
+    }
+}
+
+#[test]
+fn document_decoders_require_a_schema_and_two_strings_in_the_plan() {
+    let source = "param data: string\noutput: json.decode[int](data)\n";
+    let mut plan = check_all(source).unwrap();
+    round_trip(source, &plan);
+    let output = plan.scenario.output.as_mut().unwrap();
+    let rcl_plan::ExprKind::Call {
+        args,
+        argument_indices,
+        ..
+    } = &mut output.kind
+    else {
+        panic!("expected a decode call");
+    };
+    assert!(argument_indices.is_empty());
+    assert_eq!(args.len(), 2);
+    assert!(matches!(&args[1].kind, rcl_plan::ExprKind::String { value } if value.is_empty()));
+    for result in [
+        rcl_plan::Type::Null,
+        rcl_plan::Type::list(rcl_plan::Type::Null),
+    ] {
+        assert!(!rcl_plan::valid_call(
+            "json.decode",
+            args,
+            argument_indices,
+            &result
+        ));
+    }
+    args.pop();
+    assert!(plan.validate().is_err());
+}
+
+#[test]
 fn invalid_calls_report_one_error_in_the_order_of_the_contract() {
     for (expr, code, mark) in [
         ("other(1)", "RCL2003", "other"),

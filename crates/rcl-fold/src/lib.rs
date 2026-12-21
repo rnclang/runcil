@@ -20,6 +20,8 @@ pub fn check_format(format: &str, value: &Value) -> Result<(), (Code, String)> {
         return Err((Code::InvalidArgument, "expected a string".to_owned()));
     };
     match format {
+        "json-pointer" if func::document::valid_pointer(text) => Ok(()),
+        "json-pointer" => Err((Code::InvalidArgument, "invalid JSON Pointer".to_owned())),
         "regex" => Pattern::new(text).map(|_| ()).map_err(|error| match error {
             PatternError::Invalid(reason) => (Code::InvalidPattern, reason),
             PatternError::TooLarge(reason) => (Code::LimitExceeded, reason),
@@ -90,7 +92,13 @@ pub fn is_constant(expr: &Expr) -> bool {
         ExprKind::Match { subject, arms, .. } => {
             is_constant(subject) && arms.iter().all(|a| is_constant(&a.value))
         }
-        ExprKind::Call { args, .. } => args.iter().all(is_constant),
+        ExprKind::Call { function, args, .. } => {
+            // Records need the program's layout and its field defaults.
+            // Only fold targets that the standalone evaluator can represent.
+            rcl_plan::call_type(function, &expr.ty)
+                .is_none_or(|ty| value::Type::parse(&ty.to_string()).is_some())
+                && args.iter().all(is_constant)
+        }
         ExprKind::Parse { text: operand }
         | ExprKind::Test { operand, .. }
         | ExprKind::Not { operand }
@@ -198,7 +206,9 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
                 values[index] = evaluate(arg)?;
             }
             let call = func::checked::lookup(function).expect("a checked standard function");
-            call(Pos::NONE, &values, None).map_err(report)?
+            let target = rcl_plan::call_type(function, &expr.ty)
+                .and_then(|ty| value::Type::parse(&ty.to_string()));
+            call(Pos::NONE, &values, target.as_ref()).map_err(report)?
         }
         ExprKind::Parse { text } => {
             let input = evaluate(text)?;
