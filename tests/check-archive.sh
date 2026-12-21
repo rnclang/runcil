@@ -284,8 +284,33 @@ output: map[map[int]] =
         "https": 443
 
 EOF
+cat >typed-map.rcl <<'EOF'
+param env: string
+values:
+    ports: map[map[int]]
+        alias:
+            prefix: 80
+            "https-$env": 443
+            (service.name): admin
+    alias: "web"
+    prefix: "http"
+    service: name: "admin"
+    admin: 8443
+output: ports
+EOF
+cat >same-key.rcl <<'EOF'
+param first: string
+param second: string
+
+values:
+    labels: map[string]
+        first: "1"
+        second: "2"
+
+output: labels
+EOF
 for mode in merged objects; do
-    for source in inventory ports; do
+    for source in inventory ports typed-map same-key; do
         offline "$runcil" build --link "$mode" -o "$source-$mode" "$source.rcl"
     done
     capture "inventory-$mode" "./inventory-$mode" --env prod
@@ -294,9 +319,17 @@ for mode in merged objects; do
     capture "ports-$mode" "./ports-$mode" --key web
     test "$(cat "ports-$mode.status")" = 0
     test "$(cat "ports-$mode.out")" = '{"web":{"http":80,"https":443}}'
+    capture "typed-map-$mode" "./typed-map-$mode" --env prod
+    test "$(cat "typed-map-$mode.status")" = 0
+    test "$(cat "typed-map-$mode.out")" = '{"web":{"admin":8443,"http":80,"https-prod":443}}'
+    capture "same-key-$mode" "./same-key-$mode" --first a --second a
+    test "$(cat "same-key-$mode.status")" = 1
+    test ! -s "same-key-$mode.out"
+    grep -Fq 'RCL4007 DuplicateKey at same-key.rcl:7:9' "same-key-$mode.log"
 done
-compare inventory-merged inventory-objects
-compare ports-merged ports-objects
+for source in inventory ports typed-map same-key; do
+    compare "$source-merged" "$source-objects"
+done
 
 # Template values use collect in the same child-frame ABI as scenario values.
 cat >collect-template.rcl <<'EOF'

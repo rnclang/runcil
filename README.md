@@ -118,14 +118,27 @@ output:
 ```
 
 With `--env prod`, this prints `{"endpoint":"web-prod:8080","secure":false}`.
-For a map, specify the output type. Keys are then string expressions, so
-quote literal keys and leave variable names unquoted.
+For a map, give the output a type or put the type before an indented
+block of fields in `values`. Keys are string expressions. Quote literal
+keys and leave variable names unquoted.
 
 ```rcl
 param service: string
 output: map[int] =
     service: 8080
     "metrics": 9090
+```
+
+To reuse the map, give it a name. Here `--service web` sets the key
+`web`. Passing `--service metrics` produces `RCL4007` at the second key.
+
+```rcl
+param service: string
+values:
+    ports: map[int]
+        service: 8080
+        "metrics": 9090
+output: ports
 ```
 
 ## Convert an argument

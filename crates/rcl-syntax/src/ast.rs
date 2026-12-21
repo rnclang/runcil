@@ -349,6 +349,13 @@ pub enum Expr {
     Collect(Box<Collect>),
     /// A block of fields in a value position (language.md, section 11.2).
     Fields(Box<Fields>),
+    /// A type followed by a block of fields (language.md, section 4.4).
+    Construct {
+        /// The type written before the block.
+        ty: Box<TypeRef>,
+        /// The indented fields in source order.
+        fields: Box<Fields>,
+    },
     /// A subscript on any expression.
     Index {
         /// The indexed value.
@@ -402,7 +409,8 @@ pub enum Expr {
 impl Expr {
     /// Whether parsing the value already consumed the end of its last line.
     pub(crate) fn ends_line(&self) -> bool {
-        matches!(self, Self::Collect(_)) || matches!(self, Self::Fields(f) if !f.line)
+        matches!(self, Self::Collect(_) | Self::Construct { .. })
+            || matches!(self, Self::Fields(f) if !f.line)
     }
 
     /// The expression in the source.
@@ -415,6 +423,7 @@ impl Expr {
             Expr::Call(call) => call.span,
             Expr::Collect(collect) => collect.span,
             Expr::Fields(fields) => fields.span,
+            Expr::Construct { ty, fields } => ty.span.to(fields.span),
             Expr::Index { base, brackets, .. } => base.span().to(*brackets),
             Expr::Field { base, name } => base.span().to(name.span),
             Expr::List { span, .. } | Expr::Paren { span, .. } => *span,

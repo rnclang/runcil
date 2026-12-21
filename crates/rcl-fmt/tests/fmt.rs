@@ -361,3 +361,25 @@ fn nested_fields_use_the_printed_indent_and_keep_comments() {
     assert_eq!(format_ok(map), clean);
     assert_eq!(format_ok(clean), clean);
 }
+
+#[test]
+fn typed_blocks_keep_the_type_on_the_first_line() {
+    for (source, want) in [
+        (
+            "values:\n  a:map[ int ]\n   x:1\n   \"b\":2\n",
+            "values:\n    a: map[int]\n        x: 1\n        \"b\": 2\n",
+        ),
+        (
+            "output:map[map[int]]\n  name:\n    \"a\":1\n    \"b\":2\n",
+            "output: map[map[int]]\n    name: \"a\": 1, \"b\": 2\n",
+        ),
+        (
+            "output: map[int]\n    # Keep me\n    name: 1\n",
+            "output: map[int]\n    # Keep me\n    name: 1\n",
+        ),
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once, want);
+        assert_eq!(format_ok(&once), once);
+    }
+}
