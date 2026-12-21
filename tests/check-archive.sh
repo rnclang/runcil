@@ -1922,6 +1922,67 @@ for result in all missing null extra tags wrong; do
     compare "guarded-$result-merged" "guarded-$result-objects"
 done
 
+# Explicit fields win over forwarding. Only missing values use a receiving default.
+cat >forwarded.rcl <<'EOF'
+type Source:
+    a: int
+    b?: int
+    c: int = 3
+type Target:
+    a: int
+    b: int = 5
+    c: int = 6
+type Server:
+    port: int? = 80
+type Config:
+    base: Server
+    absent?: int?
+    clear?: int?
+
+param s: Source
+param config: Config
+
+values:
+    t: Target
+        forward s except [c]
+    u: Target
+        forward s only [a, b]
+        a: 9
+    first: Server
+        port: config.absent
+        forward config.base
+    second: Server
+        forward config.base
+        port: config.clear
+    third: Server
+        forward resolved
+
+    resolved: config.base
+
+output:
+    selection: [t, u]
+    precedence: [first, second, third]
+EOF
+printf '%s\n' '{"s":{"a":1},"config":{"base":{"port":443},"clear":null}}' >forwarded-basic.json
+printf '%s\n' '{"s":{"a":4,"b":0,"c":1},"config":{"base":{"port":null},"absent":90}}' >forwarded-null.json
+printf '%s\n' '{"s":{"a":6,"b":12},"config":{"base":{},"absent":null,"clear":25}}' >forwarded-supplied.json
+offline "$runcil" fmt --check forwarded.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "forwarded-$mode" forwarded.rcl
+    capture "forwarded-basic-$mode" "./forwarded-$mode" --args-file forwarded-basic.json
+    test "$(cat "forwarded-basic-$mode.status")" = 0
+    test "$(cat "forwarded-basic-$mode.out")" = '{"selection":[{"a":1,"b":5,"c":6},{"a":9,"b":5,"c":6}],"precedence":[{"port":80},{"port":null},{"port":443}]}'
+    capture "forwarded-null-$mode" "./forwarded-$mode" --args-file forwarded-null.json
+    test "$(cat "forwarded-null-$mode.status")" = 0
+    test "$(cat "forwarded-null-$mode.out")" = '{"selection":[{"a":4,"b":0,"c":6},{"a":9,"b":0,"c":6}],"precedence":[{"port":90},{"port":80},{"port":null}]}'
+    capture "forwarded-supplied-$mode" "./forwarded-$mode" --args-file forwarded-supplied.json
+    test "$(cat "forwarded-supplied-$mode.status")" = 0
+    test "$(cat "forwarded-supplied-$mode.out")" = '{"selection":[{"a":6,"b":12,"c":6},{"a":9,"b":12,"c":6}],"precedence":[{"port":null},{"port":25},{"port":80}]}'
+done
+for result in basic null supplied; do
+    compare "forwarded-$result-merged" "forwarded-$result-objects"
+done
+
 # Test keys independently of their values. An index error belongs to the bracket.
 cat >access.rcl <<'EOF'
 param index: int

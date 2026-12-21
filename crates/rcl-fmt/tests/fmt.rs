@@ -693,6 +693,32 @@ fn shared_dotted_prefixes_keep_the_last_fields_comment_on_reformatting() {
 }
 
 #[test]
+fn forward_keeps_its_place_and_distinguishes_a_field_with_the_same_name() {
+    for (source, expected) in [
+        (
+            "values:\n  x: T\n    port:1\n    forward config.server only [ host,port, ]\n    forward: 2\n",
+            "values:\n    x: T\n        port: 1\n        forward config.server only [host, port]\n        forward: 2\n",
+        ),
+        (
+            "values:\n    x: T\n        forward source except [ tag ]\n",
+            "values:\n    x: T\n        forward source except [tag]\n",
+        ),
+        (
+            "values:\n    x: T\n        # resolved settings\n        forward config.server # low priority\n        port: 443\n",
+            "values:\n    x: T\n        # resolved settings\n        forward config.server    # low priority\n        port: 443\n",
+        ),
+        (
+            "values:\n    x: T\n        forward config.server only [\n          tag,port,\n        ]\n",
+            "values:\n    x: T\n        forward config.server only [\n            tag,\n            port,\n        ]\n",
+        ),
+    ] {
+        let formatted = format_ok(source);
+        assert_eq!(formatted, expected);
+        assert_eq!(format_ok(&formatted), formatted);
+    }
+}
+
+#[test]
 fn dotted_keys_keep_comments_quoted_names_and_grouped_prefixes() {
     for (source, want) in [
         (

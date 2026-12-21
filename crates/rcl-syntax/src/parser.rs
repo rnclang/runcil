@@ -926,14 +926,15 @@ impl<'a> Parser<'a> {
 
     /// Fields after a colon or the equals sign of a typed output. A block
     /// ends at its dedent. Inline fields leave the newline to their caller.
-    fn field_block(&mut self) -> R<Fields> {
+    fn field_block(&mut self, typed: bool) -> R<Fields> {
         self.enter()?;
-        let fields = self.field_block_inner();
+        let fields = self.field_block_inner(typed);
         self.depth -= 1;
         fields
     }
 
-    fn field_block_inner(&mut self) -> R<Fields> {
+    fn field_block_inner(&mut self, typed: bool) -> R<Fields> {
+        let mut forward = None;
         let start = self.last_end;
         let line = self.peek().kind != Kind::Newline;
         let mut fields = if line {
@@ -946,24 +947,90 @@ impl<'a> Parser<'a> {
         } else {
             self.bump();
             self.block(start, |p| {
+                if typed && p.is_word(p.peek(), "forward") && p.nth(1).kind == Kind::Ident {
+                    let at = p.peek().span;
+                    if forward.is_some() {
+                        p.issue(Code::Repeated, at, "a construction permits one forward");
+                    }
+                    let depth = p.depth;
+                    let result = p.forward();
+                    p.depth = depth;
+                    forward.get_or_insert(Box::new(result?));
+                    return Ok(None);
+                }
                 let field = p.field(true)?;
                 if !field.value.ends_line() {
                     p.expect(Kind::Newline, "the end of the line")?;
                 }
-                Ok(field)
+                Ok(Some(field))
             })
             .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .collect()
         };
-        let span = match (fields.first(), fields.last()) {
-            (Some(a), Some(b)) => a.span.to(b.span),
+        let span = match (fields.first(), fields.last(), forward.as_deref()) {
+            (Some(a), Some(b), Some(f)) => {
+                Span::new(a.span.start.min(f.span.start), b.span.end.max(f.span.end))
+            }
+            (Some(a), Some(b), None) => a.span.to(b.span),
+            (_, _, Some(f)) => f.span,
             _ => Span::new(start, start),
         };
         self.group_keys(&mut fields);
         Ok(Fields {
+            forward,
             fields,
             line,
             span,
             dotted: false,
+        })
+    }
+
+    /// A qualified record source and the optional filter of a construction.
+    fn forward(&mut self) -> R<crate::ast::Forward> {
+        let start = self.bump().span;
+        let mut source = Expr::Name(self.expect_ident("a record name")?);
+        while self.peek().kind == Kind::Dot {
+            self.enter()?;
+            let dot = self.bump().span;
+            let name = self.expect_ident("a field name")?;
+            source = Expr::Field {
+                base: Box::new(source),
+                dot,
+                name,
+            };
+        }
+        let mut names = Vec::new();
+        let except = self.is_word(self.peek(), "except");
+        let brackets = if except || self.is_word(self.peek(), "only") {
+            self.bump();
+            let open = self.expect(Kind::LBracket, "a list of field names")?.span;
+            loop {
+                names.push(self.expect_ident("a field name")?);
+                if self.peek().kind != Kind::Comma {
+                    break;
+                }
+                self.bump();
+                if self.peek().kind == Kind::RBracket {
+                    break;
+                }
+            }
+            let close = self
+                .expect(Kind::RBracket, "the end of the field names")?
+                .span;
+            Some(open.to(close))
+        } else {
+            None
+        };
+        let span = Span::new(start.start, self.last_end);
+        self.expect(Kind::Newline, "the end of the line")?;
+        Ok(crate::ast::Forward {
+            source,
+            brackets,
+            names,
+            except,
+            span,
         })
     }
 
@@ -1118,7 +1185,7 @@ impl<'a> Parser<'a> {
             return self.elements();
         }
         if allow_block && (self.peek().kind == Kind::Newline || self.starts_field()) {
-            return Ok(Expr::Fields(Box::new(self.field_block()?)));
+            return Ok(Expr::Fields(Box::new(self.field_block(false)?)));
         }
         if allow_block && matches!(self.peek().kind, Kind::Block(_)) {
             let token = self.bump();
@@ -1140,7 +1207,7 @@ impl<'a> Parser<'a> {
         {
             return Ok(Expr::Construct {
                 ty: Box::new(ty),
-                fields: Box::new(self.field_block()?),
+                fields: Box::new(self.field_block(true)?),
             });
         }
         self.expr()

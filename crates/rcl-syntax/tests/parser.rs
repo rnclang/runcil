@@ -1387,6 +1387,60 @@ fn dotted_arguments_group_adjacent_prefixes_at_each_level() {
 }
 
 #[test]
+fn forward_keeps_dotted_sources_filters_and_the_directive_span() {
+    for filter in ["", " only [host, port,]", " except [host, port]"] {
+        let directive = format!("forward config.server{filter}");
+        let source = format!("values:\n    x: Target\n        {directive}\n        forward: 3\n");
+        let p = parse("f.rcl", source.as_bytes());
+        assert_eq!(errors(&p), []);
+        let Item::Values(block) = &p.file.items[0] else {
+            panic!()
+        };
+        let Expr::Construct { fields, .. } = &block.bindings[0].value else {
+            panic!()
+        };
+        assert_eq!(fields.fields.len(), 1);
+        let fwd = fields.forward.as_ref().unwrap();
+        assert_eq!(text(&p, fwd.span), directive);
+        assert_eq!(text(&p, fwd.source.span()), "config.server");
+        assert_eq!(fwd.names.len(), if filter.is_empty() { 0 } else { 2 });
+        assert_eq!(fwd.except, filter.contains("except"));
+        assert_eq!(
+            text(&p, fields.span),
+            format!("{directive}\n        forward: 3")
+        );
+    }
+    for line in [
+        "forward x only []",
+        "forward x[0]",
+        "forward x()",
+        "forward x except y",
+        "forward a.b.",
+    ] {
+        let source = format!("values:\n    x: T\n        {line}\n");
+        assert_eq!(
+            errors(&parse("f.rcl", source.as_bytes()))[0].0,
+            "RCL1101",
+            "{line}"
+        );
+    }
+    let source = "values:\n    x: T\n        forward a\n        forward b\n";
+    assert_eq!(
+        errors(&parse("f.rcl", source.as_bytes())),
+        [("RCL1201".into(), 4, 9)]
+    );
+    let deep = format!(
+        "values:\n    x: T\n        forward {}item\n",
+        "a.".repeat(MAX_DEPTH + 1)
+    );
+    assert!(
+        errors(&parse("f.rcl", deep.as_bytes()))
+            .iter()
+            .any(|e| e.0 == "RCL1102")
+    );
+}
+
+#[test]
 fn typed_blocks_need_an_indent_and_preserve_index_expressions() {
     let source = "values:\n    a: map[int]\n        x: 1\n    b: map[int]\noutput: map[int] = a\n";
     let parsed = parse("maps.rcl", source.as_bytes());

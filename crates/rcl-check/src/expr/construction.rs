@@ -48,6 +48,17 @@ impl Checker<'_> {
             }
             slots.push(i);
         }
+        let mut forwarded = Vec::new();
+        if let Some(fwd) = &block.forward {
+            let span = fwd.source.span();
+            for (i, value) in self.select_fields(fwd, &indices, place)? {
+                // An explicit binding wins even if its value is missing.
+                if seen.insert(i) {
+                    let field = self.bind_field(value, span, &declared[i], place, &self.pos(at))?;
+                    forwarded.push((i, field));
+                }
+            }
+        }
         let mut defaults = Vec::new();
         for (i, field) in declared.iter().enumerate() {
             if seen.contains(&i) {
@@ -68,7 +79,13 @@ impl Checker<'_> {
         let at = self.pos(at);
         let mut fields = Vec::new();
         for (field, &i) in block.fields.iter().zip(&slots) {
-            fields.push(self.construct_field(&field.value, &declared[i], place, &at)?);
+            let value = self.optional(&field.value, place, Some(&declared[i].ty))?;
+            let span = super::ungroup(&field.value).span();
+            fields.push(self.bind_field(value, span, &declared[i], place, &at)?);
+        }
+        for (i, value) in forwarded {
+            fields.push(value);
+            slots.push(i);
         }
         for (i, value) in defaults {
             fields.push(default_expr(value, &declared[i].ty, &at));
@@ -92,16 +109,66 @@ impl Checker<'_> {
         })
     }
 
-    fn construct_field(
+    /// Select shallow reads from an immutable record. The source grammar
+    /// allows only a name and a chain of fields, so no call is repeated.
+    fn select_fields(
         &mut self,
-        source: &ast::Expr,
+        fwd: &ast::Forward,
+        indices: &HashMap<&str, usize>,
+        place: Place,
+    ) -> Option<Vec<(usize, Expr)>> {
+        let span = fwd.source.span();
+        let base = self.value(&fwd.source, place, None)?;
+        let Some(record) = base.ty.record().and_then(|name| self.records.get(name)) else {
+            self.error(
+                Code::InvalidForward,
+                span,
+                "forward needs a record of known type",
+            );
+            return None;
+        };
+        let mut names = HashSet::new();
+        for name in &fwd.names {
+            if !record.fields.iter().any(|field| field.name == name.name) {
+                self.error(
+                    Code::InvalidForward,
+                    name.span,
+                    format!("the source has no field {:?}", name.name),
+                );
+                return None;
+            }
+            if !fwd.except && !indices.contains_key(name.name.as_str()) {
+                self.error(
+                    Code::UnknownArgument,
+                    name.span,
+                    format!("the receiver has no field {:?}", name.name),
+                );
+                return None;
+            }
+            names.insert(name.name.as_str());
+        }
+        let mut values = Vec::new();
+        for (index, field) in record.fields.iter().enumerate() {
+            if !names.is_empty() && names.contains(field.name.as_str()) == fwd.except {
+                continue;
+            }
+            if let Some(&i) = indices.get(field.name.as_str()) {
+                let value = self.read_field(base.clone(), (index, field.clone()), span);
+                values.push((i, self.narrow(value)));
+            }
+        }
+        Some(values)
+    }
+
+    fn bind_field(
+        &mut self,
+        value: Expr,
+        span: Span,
         member: &Field,
         place: Place,
         at: &Pos,
     ) -> Option<Expr> {
         let ty = &member.ty;
-        let value = self.optional(source, place, Some(ty))?;
-        let span = super::ungroup(source).span();
         // Report the wrong type before a missing or null value.
         if value.ty != Type::Null && !required(&value.ty).widens_to(ty) {
             return self.fits(span, value, Some(ty));

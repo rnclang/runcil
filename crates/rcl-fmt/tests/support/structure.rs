@@ -105,7 +105,8 @@ records! {
     Caption { text, span }
     Each { key, names, items }
     Output { key, ty, value, span }
-    Fields { fields, span; layout line, dotted }
+    Fields { forward, fields, span; layout line, dotted }
+    Forward { source, names, brackets, span; keep except }
     Field { key, value, span }
     CallArg { name, value }
     Call { path, types, args, parens, span }

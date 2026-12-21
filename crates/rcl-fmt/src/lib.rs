@@ -721,11 +721,28 @@ impl Printer<'_> {
 
     fn field_lines(&mut self, fields: &Fields, indent: usize) -> Vec<String> {
         let repeated = repeated_fields(fields);
-        fields
+        let mut lines: Vec<_> = fields
             .fields
             .iter()
             .map(|field| self.field(field, indent, &repeated))
-            .collect()
+            .collect();
+        if let Some(fwd) = &fields.forward {
+            let at = fields
+                .fields
+                .partition_point(|field| field.span.start < fwd.span.start);
+            let mut line = format!("forward {}", self.expr(&fwd.source));
+            if let Some(span) = fwd.brackets {
+                line.push_str(if fwd.except { " except " } else { " only " });
+                let parts = fwd
+                    .names
+                    .iter()
+                    .map(|name| (name.span, name.name.clone()))
+                    .collect();
+                line.push_str(&self.bracketed(span, '[', ']', parts));
+            }
+            lines.insert(at, line);
+        }
+        lines
     }
 
     /// Preserve quoted keys and the parentheses of expression keys.

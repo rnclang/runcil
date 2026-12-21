@@ -432,13 +432,30 @@ impl ArgValue {
 /// A block of fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fields {
+    /// A shallow field selection in a typed construction.
+    pub forward: Option<Box<Forward>>,
     /// Whether this level of nesting was written with a dotted key.
     pub dotted: bool,
     /// The fields, in the order of the source.
     pub fields: Vec<Field>,
     /// Whether the fields stand on the line of the name of the argument.
     pub line: bool,
-    /// From the first key to the end of the last value.
+    /// From the first entry to the end of the last one.
+    pub span: Span,
+}
+
+/// A record source, optionally restricted to named fields (section 18.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forward {
+    /// A name followed by zero or more field reads.
+    pub source: Expr,
+    /// The fields named in the filter. An empty list means no filter.
+    pub names: Vec<Ident>,
+    /// The brackets of a filter, including its names and comments.
+    pub brackets: Option<Span>,
+    /// Whether the filter excludes the listed fields.
+    pub except: bool,
+    /// From `forward` to the last token of the directive.
     pub span: Span,
 }
 

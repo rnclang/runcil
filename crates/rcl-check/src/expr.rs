@@ -44,6 +44,9 @@ fn shape(checker: &Checker, ty: &ast::TypeRef) -> Type {
 /// A map reads its keys as expressions. Record labels create no dependency.
 /// Propagate the element type through nested blocks and collect items.
 fn field_names(checker: &Checker, fields: &ast::Fields, ty: Option<&Type>, out: &mut Vec<String>) {
+    if let Some(fwd) = &fields.forward {
+        names(checker, &fwd.source, out);
+    }
     let shape = ty.map(required);
     let element = match shape {
         Some(Type::Map(element)) => Some(element.as_ref()),
@@ -385,6 +388,14 @@ impl Checker<'_> {
                 let declared = self.type_name(ty)?;
                 if let Type::Record(name) = &declared {
                     return self.construct_record(name, fields, place, ty.span);
+                }
+                if fields.forward.is_some() {
+                    self.error(
+                        Code::TypeMismatch,
+                        ty.span,
+                        "forward requires a record type",
+                    );
+                    return None;
                 }
                 if !matches!(declared, Type::Map(_)) {
                     self.error(

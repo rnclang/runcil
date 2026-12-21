@@ -50,7 +50,7 @@ impl Parser<'_> {
         let header = keyword.unwrap_or(name.span).to(ty.span);
         let settings = if keyword.is_none() && self.peek().kind == Kind::Colon {
             self.bump();
-            let fields = self.field_block()?;
+            let fields = self.field_block(false)?;
             if fields.line {
                 self.expect(Kind::Newline, "the end of the session settings")?;
             }
@@ -59,7 +59,7 @@ impl Parser<'_> {
             && self.peek().kind == Kind::Newline
             && self.nth(1).kind == Kind::Indent
         {
-            Some(self.field_block()?)
+            Some(self.field_block(false)?)
         } else {
             self.expect(Kind::Newline, "the end of the session declaration")?;
             None
