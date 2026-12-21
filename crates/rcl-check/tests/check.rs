@@ -38,6 +38,21 @@ fn a_source_template_needs_the_project_loader() {
 }
 
 #[test]
+fn new_operators_have_diagnostics_at_the_operator() {
+    for (expr, col) in [
+        ("-1", 9),
+        ("1 / 2", 11),
+        ("1 is int", 11),
+        ("1 if true else 0", 11),
+    ] {
+        let errors = check_all(&format!("output: {expr}\n")).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), "RCL2104", "{expr}");
+        assert_eq!(d.position.column, col, "{expr}");
+    }
+}
+
+#[test]
 fn command_and_script_blocks_do_not_take_fragments() {
     for (operation, key) in [("exec", "cmd"), ("sh", "script")] {
         let source = format!("{operation}:\n    {key}: f|\n        $[parts]\n");

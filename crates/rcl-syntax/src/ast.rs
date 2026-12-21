@@ -480,6 +480,37 @@ pub enum Expr {
         /// The operand.
         operand: Box<Expr>,
     },
+    /// A unary minus.
+    Negative {
+        /// The minus sign.
+        op: Span,
+        /// The expression after the sign.
+        operand: Box<Expr>,
+    },
+    /// A presence, null or type test.
+    Test {
+        /// The expression under test.
+        operand: Box<Expr>,
+        /// The word `is` or `has`.
+        op: Span,
+        /// The test after the expression.
+        test: Box<Predicate>,
+        /// The whole expression, including the test.
+        span: Span,
+    },
+    /// `value if condition else fallback`.
+    Conditional {
+        /// The value chosen for a true condition.
+        value: Box<Expr>,
+        /// The word `if`.
+        keyword: Span,
+        /// The condition.
+        condition: Box<Expr>,
+        /// The word `else`.
+        alternative: Span,
+        /// The value chosen for a false condition.
+        fallback: Box<Expr>,
+    },
     /// `left op right`.
     Binary {
         /// The operator.
@@ -519,10 +550,29 @@ impl Expr {
             Expr::List { span, .. } | Expr::Elements { span, .. } | Expr::Paren { span, .. } => {
                 *span
             }
-            Expr::Not { op, operand } => op.to(operand.span()),
+            Expr::Not { op, operand } | Expr::Negative { op, operand } => op.to(operand.span()),
+            Expr::Test { span, .. } => *span,
+            Expr::Conditional {
+                value, fallback, ..
+            } => value.span().to(fallback.span()),
             Expr::Binary { left, right, .. } => left.span().to(right.span()),
         }
     }
+}
+
+/// The predicate of a test expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Predicate {
+    /// `is missing`
+    Missing,
+    /// `is present`
+    Present,
+    /// `is null`
+    Null,
+    /// `has value`
+    HasValue,
+    /// `is Type`
+    Is(TypeRef),
 }
 
 /// A binary operator.
@@ -540,6 +590,26 @@ pub enum BinOp {
     Add,
     /// `*`
     Mul,
+    /// `<`
+    Lt,
+    /// `<=`
+    Le,
+    /// `>`
+    Gt,
+    /// `>=`
+    Ge,
+    /// `in`
+    In,
+    /// `not in`
+    NotIn,
+    /// `??`
+    Coalesce,
+    /// `-`
+    Sub,
+    /// `/`
+    Div,
+    /// `%`
+    Rem,
 }
 
 impl BinOp {
@@ -552,6 +622,16 @@ impl BinOp {
             BinOp::NotEq => "!=",
             BinOp::Add => "+",
             BinOp::Mul => "*",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::In => "in",
+            BinOp::NotIn => "not in",
+            BinOp::Coalesce => "??",
+            BinOp::Sub => "-",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
         }
     }
 }

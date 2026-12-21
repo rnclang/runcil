@@ -288,6 +288,111 @@ fn errors_and_recovery() {
 }
 
 #[test]
+fn operator_precedence_and_associativity_follow_the_grammar() {
+    use rcl_syntax::ast::BinOp;
+
+    let source =
+        "output: -a.x * b - c / d % e if not x not in y or z ?? p ?? q else b if c else d\n";
+    let p = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&p), []);
+    let Expr::Conditional {
+        value,
+        condition,
+        fallback,
+        keyword,
+        alternative,
+    } = &p.file.output.as_ref().unwrap().value
+    else {
+        panic!()
+    };
+    assert_eq!(text(&p, *keyword), "if");
+    assert_eq!(text(&p, *alternative), "else");
+    assert!(matches!(**fallback, Expr::Conditional { .. }));
+    let Expr::Binary {
+        op: BinOp::Sub,
+        left,
+        right,
+        ..
+    } = value.as_ref()
+    else {
+        panic!()
+    };
+    assert!(matches!(**left, Expr::Binary { op: BinOp::Mul, .. }));
+    let Expr::Binary {
+        op: BinOp::Rem,
+        left,
+        ..
+    } = right.as_ref()
+    else {
+        panic!()
+    };
+    assert_eq!(text(&p, left.span()), "c / d");
+    let Expr::Binary {
+        op: BinOp::Coalesce,
+        left,
+        right,
+        ..
+    } = condition.as_ref()
+    else {
+        panic!()
+    };
+    assert!(matches!(
+        **right,
+        Expr::Binary {
+            op: BinOp::Coalesce,
+            ..
+        }
+    ));
+    let Expr::Binary {
+        op: BinOp::Or,
+        left,
+        ..
+    } = left.as_ref()
+    else {
+        panic!()
+    };
+    let Expr::Not { operand, .. } = left.as_ref() else {
+        panic!()
+    };
+    let Expr::Binary {
+        op: BinOp::NotIn,
+        op_span,
+        ..
+    } = operand.as_ref()
+    else {
+        panic!()
+    };
+    assert_eq!(text(&p, *op_span), "not in");
+}
+
+#[test]
+fn operator_errors_and_depth_are_bounded() {
+    for expr in [
+        "a has true",
+        "a is not null",
+        "a if b",
+        "a if b else",
+        "a < b == c",
+        "x in y is present",
+        "a ??",
+        "a not b",
+    ] {
+        let source = format!("output: {expr}\n");
+        assert_eq!(
+            errors(&parse("main.rcl", source.as_bytes()))[0].0,
+            "RCL1101",
+            "{expr}"
+        );
+    }
+    for prefix in ["-", "x ?? ", "x if c else "] {
+        let source = |n| format!("output: {}1\n", prefix.repeat(n));
+        assert!(errors(&parse("main.rcl", source(64).as_bytes())).is_empty());
+        let p = parse("main.rcl", source(MAX_DEPTH + 1).as_bytes());
+        assert_eq!(errors(&p)[0].0, "RCL1102", "{prefix}");
+    }
+}
+
+#[test]
 fn nesting_has_a_limit() {
     let parens = |n: usize| format!("a {}b{}\n", "(".repeat(n), ")".repeat(n));
     // values.md, section 18: at least 64 levels.
