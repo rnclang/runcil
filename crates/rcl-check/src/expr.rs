@@ -541,7 +541,10 @@ impl Checker<'_> {
                     (&l.ty, &r.ty),
                     (Type::Null, Type::Nullable(_)) | (Type::Nullable(_), Type::Null)
                 );
-                if !null_test && (plain(&l.ty) != plain(&r.ty) || !comparable) {
+                let dynamic = (required(&l.ty) == &Type::Any || required(&r.ty) == &Type::Any)
+                    && l.ty.widens_to(&Type::Any)
+                    && r.ty.widens_to(&Type::Any);
+                if !dynamic && !null_test && (plain(&l.ty) != plain(&r.ty) || !comparable) {
                     self.error(
                         Code::InvalidOperands,
                         op_span,
@@ -684,6 +687,7 @@ impl Checker<'_> {
         let at = self.pos(span);
         let element = match expected {
             Some(Type::List(e)) => Some((**e).clone()),
+            Some(Type::Any) => Some(Type::Any),
             Some(_) => None,
             None if items.is_empty() => {
                 self.error(

@@ -563,6 +563,7 @@ impl<'a> Gen<'a> {
         let mut record = Word::Null;
         let mut members = Word::Null;
         let (kind, inner) = match ty {
+            Type::Any => ("any", Word::Null),
             Type::String => ("string", Word::Null),
             Type::Bytes => ("bytes", Word::Null),
             Type::Int => ("int", Word::Null),

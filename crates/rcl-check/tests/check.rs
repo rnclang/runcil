@@ -184,6 +184,47 @@ fn record_field_defaults_diagnose_even_unused_types() {
 }
 
 #[test]
+fn dynamic_data_accepts_heterogeneous_collections_and_static_field_names() {
+    let source = r#"type Data:
+    mixed: any = [1, null, false, 1.5, "ok", 1s]
+    metadata: map[any]
+
+param data: Data
+param raw: any
+param nested: list[any] = [raw, [true, data.mixed], null, []]
+param tags: map[any]
+output: any =
+    raw: raw
+    nested: nested
+    z:
+        "n": null
+        flag: true
+    tags: tags
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("dynamic data", &p);
+    assert_eq!(p.record("Data").unwrap().fields[0].ty, Type::Any);
+    assert_eq!(p.scenario.output.as_ref().unwrap().ty, Type::Any);
+    assert!(Type::list(Type::nullable(Type::String)).widens_to(&Type::Any));
+    assert!(!Type::Any.widens_to(&Type::Int));
+    assert!(!Type::list(Type::Record("Data".into())).widens_to(&Type::Any));
+}
+
+#[test]
+fn dynamic_data_preserves_type_errors_and_static_key_rules() {
+    for (line, code) in [
+        ("output: any[int] = v", "RCL2305"),
+        ("output: bool = v", "RCL2301"),
+        ("output: any =\n    (key): 1", "RCL1204"),
+        ("output: any =\n    a: 1\n    a: 2", "RCL2204"),
+        ("output: parse[any](key)", "RCL2305"),
+    ] {
+        let errors = check_all(&format!("param v: any\nparam key: string\n{line}\n")).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), code, "{line} {errors:?}");
+    }
+}
+
+#[test]
 fn scalar_types_bind_parse_compare_and_format() {
     let source = r#"type Data:
     dates: list[datetime?]

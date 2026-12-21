@@ -424,6 +424,7 @@ impl<'a> Checker<'a> {
                 | "duration"
                 | "float"
                 | "datetime"
+                | "any"
                 | "list"
                 | "map"
         ) && !self.record_names.contains_key(&id.name)
@@ -451,6 +452,7 @@ impl<'a> Checker<'a> {
             "bool" => Type::Bool,
             "duration" => Type::Duration,
             "datetime" => Type::Datetime,
+            "any" => Type::Any,
             "float" => Type::Float,
             "list" | "map" => {
                 let Some(arg) = id.args.first() else {

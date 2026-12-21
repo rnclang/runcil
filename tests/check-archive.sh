@@ -1091,6 +1091,44 @@ for result in negative given fraction; do
     compare "promotion-$result-merged" "promotion-$result-objects"
 done
 
+# Bind dynamic values, keep explicit null and order keys in an any output.
+cat >dynamic.rcl <<'EOF'
+type Defaults:
+    data: any = [1, null, false, 1.25, "ok"]
+
+param data: any
+param nested: list[any]
+param options: map[any]
+param config: Defaults
+
+output: any =
+    data: data
+    list: nested
+    map: options
+    configured: config.data
+    empty: data == null
+    text: data == "ok"
+EOF
+printf '%s\n' '{"data":{"z":false,"a":[1,2.5]},"nested":[null,"x",{"b":true}],"options":{"b":12,"a":null},"config":{}}' >dynamic.json
+printf '%s\n' '{"data":null,"nested":[],"options":{},"config":{"data":null}}' >dynamic-null.json
+printf '%s\n' '{"data":"ok","nested":[1,"two"],"options":{"b":{"nested":true}},"config":{"data":42}}' >dynamic-text.json
+offline "$runcil" fmt --check dynamic.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "dynamic-$mode" dynamic.rcl
+    capture "dynamic-mixed-$mode" "./dynamic-$mode" --args-file dynamic.json
+    test "$(cat "dynamic-mixed-$mode.status")" = 0
+    test "$(cat "dynamic-mixed-$mode.out")" = '{"configured":[1,null,false,1.25,"ok"],"data":{"a":[1,2.5],"z":false},"empty":false,"list":[null,"x",{"b":true}],"map":{"a":null,"b":12},"text":false}'
+    capture "dynamic-null-$mode" "./dynamic-$mode" --args-file dynamic-null.json
+    test "$(cat "dynamic-null-$mode.status")" = 0
+    test "$(cat "dynamic-null-$mode.out")" = '{"configured":null,"data":null,"empty":true,"list":[],"map":{},"text":false}'
+    capture "dynamic-text-$mode" "./dynamic-$mode" --args-file dynamic-text.json
+    test "$(cat "dynamic-text-$mode.status")" = 0
+    test "$(cat "dynamic-text-$mode.out")" = '{"configured":42,"data":"ok","empty":false,"list":[1,"two"],"map":{"b":{"nested":true}},"text":true}'
+done
+for result in mixed null text; do
+    compare "dynamic-$result-merged" "dynamic-$result-objects"
+done
+
 # Test keys independently of their values. An index error belongs to the bracket.
 cat >access.rcl <<'EOF'
 param index: int
