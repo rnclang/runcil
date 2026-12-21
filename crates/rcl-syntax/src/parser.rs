@@ -803,7 +803,23 @@ impl<'a> Parser<'a> {
         Ok(Some(name))
     }
 
-    /// `Invoke = Head Expr? Alias? Tail`.
+    /// With no alias or argument yet, preserve an expression named `when`
+    /// wherever a call, index, subtraction or comparison can follow it.
+    fn starts_bare_guard(&self) -> bool {
+        let condition = |i| {
+            self.starts_expr(self.nth(i))
+                && !(self.is_word(self.nth(i), "not") && self.is_word(self.nth(i + 1), "in"))
+        };
+        self.is_word(self.peek(), "when")
+            && condition(1)
+            && !matches!(
+                self.nth(1).kind,
+                Kind::LParen | Kind::LBracket | Kind::Minus
+            )
+            && !(self.is_word(self.nth(1), "when") && condition(2))
+    }
+
+    /// `Invoke = Header Tail`, including the header of an inline case.
     fn invoke(&mut self, caption: Option<Caption>, line_only: bool) -> R<Invoke> {
         let first = self.bump();
         let mut head = vec![self.ident(first)];
@@ -812,7 +828,7 @@ impl<'a> Parser<'a> {
             head.push(self.expect_ident("the name of an operation after \".\"")?);
         }
         let mut primary = None;
-        if self.starts_expr(self.peek()) {
+        if self.starts_expr(self.peek()) && !self.starts_bare_guard() {
             let token = self.peek();
             if token.span.start == self.last_end {
                 return Err(self.unexpected(
@@ -823,13 +839,24 @@ impl<'a> Parser<'a> {
             primary = Some(self.expr()?);
         }
         let alias = self.step_alias()?;
+        let mut props = Vec::new();
+        if self.is_word(self.peek(), "when") {
+            let key = self.bump().span;
+            let value = self.expr()?;
+            props.push(Property::When { key, value });
+            if self.is_word(self.peek(), "when") {
+                self.issue(Code::Repeated, self.peek().span, "when is given twice");
+                return Err(Stop);
+            }
+        }
         let mut invoke = Invoke {
             caption,
             span: head[0].span.to(Span::new(self.last_end, self.last_end)),
             head,
             primary,
             alias,
-            props: Vec::new(),
+            header_guard: !props.is_empty(),
+            props,
             line: false,
         };
         let token = self.peek();
@@ -844,7 +871,9 @@ impl<'a> Parser<'a> {
                         return Err(self.unexpected(self.peek(), "a property on the case line"));
                     }
                     self.bump();
-                    invoke.props = self.block(colon, Self::part).unwrap_or_default();
+                    invoke
+                        .props
+                        .extend(self.block(colon, Self::part).unwrap_or_default());
                     Ok(())
                 } else {
                     invoke.line = true;

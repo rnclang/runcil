@@ -154,6 +154,7 @@ impl Normalize for Invoke {
             head,
             primary,
             alias,
+            header_guard: _,
             props,
             line,
             span,

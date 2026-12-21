@@ -3124,6 +3124,33 @@ fn path_conditions_reject_empty_and_nul_constant_paths() {
 }
 
 #[test]
+fn header_guards_match_guard_properties_for_plans_and_narrowing() {
+    for (short, long) in [
+        (
+            "message note when note has value",
+            "message note: when: note has value",
+        ),
+        (
+            "message x when x has value: each: x in [note]",
+            "message x: each: x in [note], when: x has value",
+        ),
+        (
+            "exec.read [\"echo\", note] as x when note has value:\n    workdir: \"/\"\noutput: x.text ?? \"-\"",
+            "exec.read [\"echo\", note] as x:\n    workdir: \"/\"\n    when: note has value\noutput: x.text ?? \"-\"",
+        ),
+        (
+            "exec as x when enabled: cmd: [\"echo\"]",
+            "exec as x: cmd: [\"echo\"], when: enabled",
+        ),
+    ] {
+        let prefix = "param note: string?\nparam enabled: bool\n";
+        let a = check_all(&format!("{prefix}{short}\n")).unwrap();
+        let b = check_all(&format!("{prefix}{long}\n")).unwrap();
+        assert_eq!(without_positions(&a), without_positions(&b));
+    }
+}
+
+#[test]
 fn an_explicit_current_target_resolves_to_the_same_operation() {
     for source in [
         "exec \"uptime\"\n",
