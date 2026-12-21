@@ -6,6 +6,7 @@ use rcl_plan::{BinaryOp, Expr, ExprKind, MatchPattern, PresenceTest, Type};
 use rcl_value::{EvalError, Pos, func, ops, value};
 
 pub use rcl_value::Value;
+pub use rcl_value::value::{parse_duration, parse_float};
 
 /// Preserve the type and value of a folded default through plan serialization.
 pub fn literal(value: &Value) -> Option<rcl_plan::Constant> {
@@ -40,9 +41,12 @@ pub fn literal(value: &Value) -> Option<rcl_plan::Constant> {
 /// Whether an expression reads no variable.
 pub fn is_constant(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Null | ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => {
-            true
-        }
+        ExprKind::Null
+        | ExprKind::String { .. }
+        | ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Duration { .. }
+        | ExprKind::Bool { .. } => true,
         ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => is_constant(value),
         ExprKind::Resource { .. }
         | ExprKind::Record { .. }
@@ -108,6 +112,19 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => evaluate(value)?,
         ExprKind::String { value } => Value::str(value),
         ExprKind::Int { value } => Value::int(*value),
+        ExprKind::Float { bits } => Value::float(f64::from_bits(*bits)).ok_or_else(|| {
+            Diagnostic::new(
+                Code::ConstantOutOfRange,
+                Position {
+                    file: expr.at.file.clone(),
+                    line: expr.at.line,
+                    column: expr.at.column,
+                    offset: 0,
+                },
+                "the literal is outside the range of float",
+            )
+        })?,
+        ExprKind::Duration { nanos } => Value::duration(*nanos),
         ExprKind::Bool { value } => Value::bool(*value),
         ExprKind::Resource { .. }
         | ExprKind::Record { .. }
@@ -170,7 +187,12 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
             .map_err(report)?
         }
         ExprKind::Neg { operand } => {
-            ops::int_neg(Pos::NONE, &evaluate(operand)?).map_err(report)?
+            let value = evaluate(operand)?;
+            match operand.ty {
+                Type::Float => ops::float_neg(&value),
+                Type::Duration => ops::duration_neg(Pos::NONE, &value).map_err(report)?,
+                _ => ops::int_neg(Pos::NONE, &value).map_err(report)?,
+            }
         }
         ExprKind::Test { operand, test } => {
             let item = evaluate(operand)?;
@@ -212,6 +234,48 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
                 BinaryOp::Rem => ops::int_rem(Pos::NONE, &a, &evaluate(right)?).map_err(report)?,
                 BinaryOp::Add => ops::int_add(Pos::NONE, &a, &evaluate(right)?).map_err(report)?,
                 BinaryOp::Mul => ops::int_mul(Pos::NONE, &a, &evaluate(right)?).map_err(report)?,
+                BinaryOp::FloatAdd => {
+                    ops::float_add(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::FloatSub => {
+                    ops::float_sub(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::FloatMul => {
+                    ops::float_mul(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::FloatDiv => {
+                    ops::float_div(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::DurationAdd => {
+                    ops::duration_add(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::DurationSub => {
+                    ops::duration_sub(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::DurationMul => {
+                    ops::duration_mul(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::ScaleDuration => {
+                    ops::duration_mul(Pos::NONE, &evaluate(right)?, &a).map_err(report)?
+                }
+                BinaryOp::DurationDiv => {
+                    ops::duration_div(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::DurationRatio => {
+                    ops::duration_ratio(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::DatetimeAdd => {
+                    ops::datetime_add(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::ShiftDatetime => {
+                    ops::datetime_add(Pos::NONE, &evaluate(right)?, &a).map_err(report)?
+                }
+                BinaryOp::DatetimeSub => {
+                    ops::datetime_sub(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
+                BinaryOp::DatetimeDiff => {
+                    ops::datetime_diff(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
+                }
                 BinaryOp::Concat => ops::str_concat(&a, &evaluate(right)?),
             }
         }

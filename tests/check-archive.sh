@@ -992,6 +992,67 @@ for result in defaults given float date cli; do
     compare "scalars-$result-merged" "scalars-$result-objects"
 done
 
+# Check float and time operations and the first failing operand in both modes.
+cat >times.rcl <<'EOF'
+param x: float = 1.25
+param y: float = 0.5
+param d: duration = 1s500ms
+param e: duration = 400ms
+param n: int = 2
+param at: datetime = parse[datetime]("2024-02-29T23:59:59Z")
+param factor: string = "3"
+param delay: string = "10ms"
+
+output:
+    floats: [x + y, x - y, x * y, x / y, -x]
+    durations: [d + e, d - e, d * n, n * d, d / n, -d]
+    ratio: d / e
+    shifts: [at + d, d + at, at - e]
+    diff: at - parse[datetime]("2024-02-29T23:59:00Z")
+    scaled: parse[int](factor) * parse[duration](delay)
+EOF
+offline "$runcil" fmt --check times.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "times-$mode" times.rcl
+    capture "times-basic-$mode" "./times-$mode"
+    test "$(cat "times-basic-$mode.status")" = 0
+    test "$(cat "times-basic-$mode.out")" = '{"floats":[1.75,0.75,0.625,2.5,-1.25],"durations":["1s900ms","1s100ms","3s","3s","750ms","-1s500ms"],"ratio":3,"shifts":["2024-03-01T00:00:00.5Z","2024-03-01T00:00:00.5Z","2024-02-29T23:59:58.6Z"],"diff":"59s","scaled":"30ms"}'
+    capture "times-negative-$mode" "./times-$mode" --x=-0.5 --y=2.0 --n=-3
+    test "$(cat "times-negative-$mode.status")" = 0
+    test "$(cat "times-negative-$mode.out")" = '{"floats":[1.5,-2.5,-1.0,-0.25,0.5],"durations":["1s900ms","1s100ms","-4s500ms","-4s500ms","-500ms","-1s500ms"],"ratio":3,"shifts":["2024-03-01T00:00:00.5Z","2024-03-01T00:00:00.5Z","2024-02-29T23:59:58.6Z"],"diff":"59s","scaled":"30ms"}'
+    capture "times-zero-$mode" "./times-$mode" --y 0
+    test "$(cat "times-zero-$mode.status")" = 1
+    test ! -s "times-zero-$mode.out"
+    grep -F 'RCL4002 DivisionByZero at times.rcl:11:37' "times-zero-$mode.err" >/dev/null
+    capture "times-duration-$mode" "./times-$mode" --d 9223372036854775807ns
+    test "$(cat "times-duration-$mode.status")" = 1
+    test ! -s "times-duration-$mode.out"
+    grep -F 'RCL4001 IntegerOverflow at times.rcl:12:19' "times-duration-$mode.err" >/dev/null
+    capture "times-scale-$mode" "./times-$mode" --n 0
+    test "$(cat "times-scale-$mode.status")" = 1
+    test ! -s "times-scale-$mode.out"
+    grep -F 'RCL4002 DivisionByZero at times.rcl:12:47' "times-scale-$mode.err" >/dev/null
+    capture "times-ratio-$mode" "./times-$mode" --e 0s
+    test "$(cat "times-ratio-$mode.status")" = 1
+    test ! -s "times-ratio-$mode.out"
+    grep -F 'RCL4002 DivisionByZero at times.rcl:13:14' "times-ratio-$mode.err" >/dev/null
+    capture "times-instant-$mode" "./times-$mode" --at 9999-12-31T23:59:59Z
+    test "$(cat "times-instant-$mode.status")" = 1
+    test ! -s "times-instant-$mode.out"
+    grep -F 'RCL4001 IntegerOverflow at times.rcl:14:17' "times-instant-$mode.err" >/dev/null
+    capture "times-overflow-$mode" "./times-$mode" --x 1.0e308 --y 2.0
+    test "$(cat "times-overflow-$mode.status")" = 1
+    test ! -s "times-overflow-$mode.out"
+    grep -F 'RCL4003 NotFinite at times.rcl:11:30' "times-overflow-$mode.err" >/dev/null
+    capture "times-order-$mode" "./times-$mode" --factor bad --delay bad
+    test "$(cat "times-order-$mode.status")" = 1
+    test ! -s "times-order-$mode.out"
+    grep -F 'RCL4006 ConversionFailed at times.rcl:16:13' "times-order-$mode.err" >/dev/null
+done
+for result in basic negative zero duration scale ratio instant overflow order; do
+    compare "times-$result-merged" "times-$result-objects"
+done
+
 # Test keys independently of their values. An index error belongs to the bracket.
 cat >access.rcl <<'EOF'
 param index: int

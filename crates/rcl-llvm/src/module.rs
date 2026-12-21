@@ -908,6 +908,16 @@ impl<'a> Gen<'a> {
             ExprKind::Int { value } => {
                 self.call(body, "rcl_v_int", &[&value.to_string(), dest])?;
             }
+            ExprKind::Float { bits } => {
+                self.call(
+                    body,
+                    "rcl_v_float",
+                    &[&bits.cast_signed().to_string(), dest],
+                )?;
+            }
+            ExprKind::Duration { nanos } => {
+                self.call(body, "rcl_v_duration", &[&nanos.to_string(), dest])?;
+            }
             ExprKind::Bool { value } => {
                 let b = if *value { "1" } else { "0" };
                 self.call(body, "rcl_v_bool", &[b, dest])?;
@@ -953,8 +963,17 @@ impl<'a> Gen<'a> {
             ExprKind::Neg { operand } => {
                 let t = self.temp(body);
                 self.eval(body, operand, &t)?;
-                let pos = self.pos(&expr.at).to_string();
-                self.call_checked(body, "rcl_int_neg", &["%ctx", &pos, &t, dest])?;
+                if operand.ty == Type::Float {
+                    self.call(body, "rcl_float_neg", &[&t, dest])?;
+                } else {
+                    let pos = self.pos(&expr.at).to_string();
+                    let function = if operand.ty == Type::Duration {
+                        "rcl_duration_neg"
+                    } else {
+                        "rcl_int_neg"
+                    };
+                    self.call_checked(body, function, &["%ctx", &pos, &t, dest])?;
+                }
             }
             ExprKind::Test { operand, test } => {
                 let input = self.temp(body);
@@ -1077,7 +1096,31 @@ impl<'a> Gen<'a> {
                     let b = body.slot(first + 1);
                     self.eval(body, left, &a)?;
                     self.eval(body, right, &b)?;
+                    // The runtime accepts a duration before its scale and an instant
+                    // before its shift. Swap the slots only after both expressions ran.
+                    let (a, b) = if matches!(op, BinaryOp::ScaleDuration | BinaryOp::ShiftDatetime)
+                    {
+                        (b, a)
+                    } else {
+                        (a, b)
+                    };
                     let (function, checked) = match op {
+                        BinaryOp::FloatAdd => ("rcl_float_add", true),
+                        BinaryOp::FloatSub => ("rcl_float_sub", true),
+                        BinaryOp::FloatMul => ("rcl_float_mul", true),
+                        BinaryOp::FloatDiv => ("rcl_float_div", true),
+                        BinaryOp::DurationAdd => ("rcl_duration_add", true),
+                        BinaryOp::DurationSub => ("rcl_duration_sub", true),
+                        BinaryOp::DurationMul | BinaryOp::ScaleDuration => {
+                            ("rcl_duration_mul", true)
+                        }
+                        BinaryOp::DurationDiv => ("rcl_duration_div", true),
+                        BinaryOp::DurationRatio => ("rcl_duration_ratio", true),
+                        BinaryOp::DatetimeAdd | BinaryOp::ShiftDatetime => {
+                            ("rcl_datetime_add", true)
+                        }
+                        BinaryOp::DatetimeSub => ("rcl_datetime_sub", true),
+                        BinaryOp::DatetimeDiff => ("rcl_datetime_diff", true),
                         BinaryOp::MapIndex => ("rcl_map_index", false),
                         BinaryOp::ListIndex => ("rcl_list_index", true),
                         BinaryOp::InList => ("rcl_in_list", false),

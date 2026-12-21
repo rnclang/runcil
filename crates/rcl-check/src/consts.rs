@@ -98,6 +98,8 @@ impl Checker<'_> {
             ExprKind::Resource { .. }
             | ExprKind::String { .. }
             | ExprKind::Int { .. }
+            | ExprKind::Float { .. }
+            | ExprKind::Duration { .. }
             | ExprKind::Null
             | ExprKind::Bool { .. }
             | ExprKind::Var { .. } => {}

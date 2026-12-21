@@ -273,13 +273,31 @@ impl Checker<'_> {
             }
             ast::Expr::Bool(value, _) => node(Type::Bool, ExprKind::Bool { value: *value }),
             ast::Expr::Null(_) => node(Type::Null, ExprKind::Null),
-            ast::Expr::Float(span) | ast::Expr::Duration(span) => {
-                self.error(
-                    Code::NotSupported,
-                    *span,
-                    "this literal belongs to a later part of the language",
-                );
-                None
+            ast::Expr::Float(span) => {
+                let text = &self.source.text()[span.start as usize..span.end as usize];
+                if let Some(f) = rcl_fold::parse_float(text) {
+                    node(Type::Float, ExprKind::Float { bits: f.to_bits() })
+                } else {
+                    self.error(
+                        Code::ConstantOutOfRange,
+                        *span,
+                        "the literal is outside the range of float",
+                    );
+                    None
+                }
+            }
+            ast::Expr::Duration(span) => {
+                let text = &self.source.text()[span.start as usize..span.end as usize];
+                if let Some(nanos) = rcl_fold::parse_duration(text) {
+                    node(Type::Duration, ExprKind::Duration { nanos })
+                } else {
+                    self.error(
+                        Code::ConstantOutOfRange,
+                        *span,
+                        "the duration must fit in whole nanoseconds",
+                    );
+                    None
+                }
             }
             ast::Expr::Str(s) => self.string(s, place),
             ast::Expr::Name(id) => self.name(id, place),
@@ -333,7 +351,10 @@ impl Checker<'_> {
                     }
                 }
                 let arg = self.expr(operand, place, None)?;
-                if !matches!(required(&arg.ty), Type::Int | Type::Null) {
+                if !matches!(
+                    required(&arg.ty),
+                    Type::Int | Type::Float | Type::Duration | Type::Null
+                ) {
                     self.error(
                         Code::InvalidOperands,
                         *op,
@@ -341,9 +362,9 @@ impl Checker<'_> {
                     );
                     return None;
                 }
-                let arg = self.fits(operand.span(), arg, Some(&Type::Int))?;
+                let arg = self.fits(operand.span(), arg, None)?;
                 node(
-                    Type::Int,
+                    arg.ty.clone(),
                     ExprKind::Neg {
                         operand: Box::new(arg),
                     },
@@ -1408,26 +1429,46 @@ pub(super) fn is_empty_list(expr: &ast::Expr) -> bool {
 /// Choose a signature before diagnosing nullability. A literal null can
 /// stand for either operand while selecting a signature (section 8.5).
 fn arithmetic(op: BinOp, a: &Type, b: &Type) -> Option<(BinaryOp, Type)> {
+    use BinaryOp::*;
     let a = required(a);
     let b = required(b);
-    let ty = match (a, b) {
-        (Type::Null, Type::Null) => &Type::Int,
-        (Type::Null, ty) | (ty, Type::Null) => ty,
-        _ if a == b => a,
-        _ => return None,
+    let candidates: &[BinaryOp] = match op {
+        BinOp::Add => &[
+            Add,
+            Concat,
+            FloatAdd,
+            DurationAdd,
+            DatetimeAdd,
+            ShiftDatetime,
+        ],
+        BinOp::Sub => &[Sub, FloatSub, DurationSub, DatetimeSub, DatetimeDiff],
+        BinOp::Mul => &[Mul, FloatMul, DurationMul, ScaleDuration],
+        BinOp::Div => &[Div, FloatDiv, DurationDiv, DurationRatio],
+        BinOp::Rem => &[Rem],
+        _ => {
+            let ty = match (a, b) {
+                (Type::Null, Type::Null) => &Type::Int,
+                (Type::Null, ty) | (ty, Type::Null) => ty,
+                _ if a == b => a,
+                _ => return None,
+            };
+            if !ty.ordered() {
+                return None;
+            }
+            let cmp = match op {
+                BinOp::Lt => Lt,
+                BinOp::Le => Le,
+                BinOp::Gt => Gt,
+                BinOp::Ge => Ge,
+                _ => return None,
+            };
+            return Some((cmp, Type::Bool));
+        }
     };
-    Some(match op {
-        BinOp::Add if *ty == Type::Int => (BinaryOp::Add, Type::Int),
-        BinOp::Sub if *ty == Type::Int => (BinaryOp::Sub, Type::Int),
-        BinOp::Mul if *ty == Type::Int => (BinaryOp::Mul, Type::Int),
-        BinOp::Div if *ty == Type::Int => (BinaryOp::Div, Type::Int),
-        BinOp::Rem if *ty == Type::Int => (BinaryOp::Rem, Type::Int),
-        BinOp::Add if *ty == Type::String => (BinaryOp::Concat, Type::String),
-        BinOp::Lt if ty.ordered() => (BinaryOp::Lt, Type::Bool),
-        BinOp::Le if ty.ordered() => (BinaryOp::Le, Type::Bool),
-        BinOp::Gt if ty.ordered() => (BinaryOp::Gt, Type::Bool),
-        BinOp::Ge if ty.ordered() => (BinaryOp::Ge, Type::Bool),
-        _ => return None,
+    candidates.iter().find_map(|op| {
+        let (left, right, result) = op.arithmetic()?;
+        ((*a == Type::Null || *a == left) && (*b == Type::Null || *b == right))
+            .then_some((*op, result))
     })
 }
 

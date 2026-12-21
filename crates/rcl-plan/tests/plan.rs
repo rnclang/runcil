@@ -840,9 +840,9 @@ fn texts_that_are_no_plans_are_refused() {
     }
     let text = message()
         .to_json()
-        .replace("\"kind\": \"string\"", "\"kind\": \"float\"");
+        .replace("\"kind\": \"string\"", "\"kind\": \"unknown_kind\"");
     let err = Plan::from_json(&text).expect_err("an unknown kind");
-    assert!(err.0.contains("unknown variant `float`"), "{err}");
+    assert!(err.0.contains("unknown variant `unknown_kind`"), "{err}");
 }
 
 #[test]
