@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "d-main_2Ercl",
+      "path": "main.rcl",
+      "doc": "Print the address of a service.",
+      "usage": "runcil run main.rcl [options] [--] <host-name>",
+      "params": [
+        {
+          "id": "d-main_2Ercl--param--hostName",
+          "name": "hostName",
+          "option": "--host-name",
+          "type": "string",
+          "required": true,
+          "positional": true,
+          "doc": "Host name without a port."
+        },
+        {
+          "id": "d-main_2Ercl--param--port",
+          "name": "port",
+          "option": "--port",
+          "type": "int",
+          "required": false,
+          "positional": false,
+          "defaultSource": "443",
+          "doc": "TCP port."
+        }
+      ],
+      "imports": [
+        {
+          "alias": "lib",
+          "path": "lib.rcl",
+          "refs": [
+            "d-lib_2Ercl--template--address"
+          ]
+        }
+      ],
+      "output": {
+        "type": "string"
+      }
+    }
+  ],
+  "templates": [
+    {
+      "id": "d-lib_2Ercl--template--address",
+      "path": "lib.rcl",
+      "name": "address",
+      "doc": "Format a host and port.",
+      "params": [
+        {
+          "id": "d-lib_2Ercl--template--address--param--host",
+          "name": "host",
+          "type": "string",
+          "required": true,
+          "doc": "Server name."
+        },
+        {
+          "id": "d-lib_2Ercl--template--address--param--port",
+          "name": "port",
+          "type": "int",
+          "required": true,
+          "doc": "Service port."
+        }
+      ],
+      "output": {
+        "type": "string"
+      }
+    }
+  ]
+}

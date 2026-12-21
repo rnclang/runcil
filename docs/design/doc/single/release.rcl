@@ -1,0 +1,6 @@
+## Report the release directory.
+
+## Directory that holds releases.
+param dir: string = "/srv/releases"
+
+output: dir
