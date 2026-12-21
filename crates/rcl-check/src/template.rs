@@ -110,6 +110,11 @@ impl<'a> Checker<'a> {
                     import.span,
                     "checking imports needs the project loader",
                 ),
+                Decl::Handler(handler) => self.error(
+                    Code::NotSupported,
+                    handler.body.header,
+                    "handlers are not supported yet",
+                ),
                 Decl::Record(record) => self.error(
                     Code::NotSupported,
                     record.name.span,

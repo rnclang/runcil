@@ -213,6 +213,7 @@ fn short_forms_give_the_same_nodes() {
                 Property::When { .. } => "when".to_owned(),
                 Property::Description { .. } => "description".to_owned(),
                 Property::Output(_) => "output".to_owned(),
+                Property::Hook { kind, .. } => kind.text().to_owned(),
                 Property::Each(_) => "each".to_owned(),
                 Property::Notify { .. } => "notify".to_owned(),
                 Property::Sensitive { .. } => "sensitive".to_owned(),
@@ -832,6 +833,74 @@ fn field_values_are_bounded_and_do_not_consume_the_next_statement() {
     }
     let parsed = parse("deep.rcl", deep.as_bytes());
     assert!(errors(&parsed).iter().any(|e| e.0 == "RCL1102"));
+}
+
+#[test]
+fn handlers_and_hooks_contain_suites_in_source_order() {
+    use rcl_syntax::ast::{Decl, Hook};
+    let source = b"handler h:\n    values: v: 1\n    message v\nexec \"a\":\n    on: 1\n    on failure:\n        message \"error\"\n    always:\n        message \"done\"\n";
+    let p = parse("steps.rcl", source);
+    assert_eq!(p.diagnostics, []);
+    let [Decl::Handler(handler)] = &p.file.declarations[..] else {
+        panic!()
+    };
+    assert_eq!(handler.name.name, "h");
+    assert!(matches!(
+        &handler.body.items[..],
+        [Item::Values(_), Item::Invoke(_)]
+    ));
+    let [Item::Invoke(inv)] = &p.file.items[..] else {
+        panic!()
+    };
+    let [
+        Property::Arg { name, .. },
+        Property::Hook {
+            kind: Hook::OnFailure,
+            body,
+        },
+        Property::Hook {
+            kind: Hook::Always, ..
+        },
+    ] = &inv.props[..]
+    else {
+        panic!()
+    };
+    assert_eq!(name.name, "on");
+    assert_eq!(text(&p, body.header), "on failure:");
+    assert_eq!(
+        text(&p, body.span),
+        "on failure:\n        message \"error\""
+    );
+}
+
+#[test]
+fn hooks_require_an_indented_suite_without_a_final_output() {
+    for (source, code) in [
+        ("handler h:\n", "RCL1002"),
+        ("handler h:\n    output: 1\n", "RCL1101"),
+        ("a:\n    on failure: b\n", "RCL1101"),
+        ("a:\n    always:\n        output: 1\n", "RCL1101"),
+        (
+            "a:\n    on failure:\n        b\n    on failure:\n        c\n",
+            "RCL1201",
+        ),
+    ] {
+        let p = parse("hook.rcl", source.as_bytes());
+        assert_eq!(p.diagnostics[0].code.to_string(), code, "{source}");
+    }
+}
+
+#[test]
+fn hooks_are_charged_against_the_nesting_limit() {
+    let mut source = String::new();
+    let mut margin = String::new();
+    for _ in 0..=MAX_DEPTH {
+        source.push_str(&format!("{margin}a:\n{margin}    always:\n"));
+        margin.push_str("        ");
+    }
+    source.push_str(&format!("{margin}b\n"));
+    let p = parse("nested.rcl", source.as_bytes());
+    assert_eq!(p.diagnostics[0].code.to_string(), "RCL1102");
 }
 
 #[test]

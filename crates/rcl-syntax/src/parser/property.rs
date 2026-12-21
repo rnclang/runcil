@@ -1,5 +1,5 @@
 use super::{Invoke, Kind, Parser, Property, R};
-use crate::ast::Expr;
+use crate::ast::{Expr, Handler, Hook, Suite};
 use rcl_diag::Code;
 
 impl Parser<'_> {
@@ -13,6 +13,7 @@ impl Parser<'_> {
         let mut seen: Vec<&str> = Vec::new();
         for prop in &invoke.props {
             let (word, key) = match prop {
+                Property::Hook { kind, body } => (kind.text(), body.header),
                 Property::When { key, .. } => ("when", *key),
                 Property::Description { key, .. } => ("description", *key),
                 Property::Each(each) => ("each", each.key),
@@ -54,6 +55,48 @@ impl Parser<'_> {
                 seen.push(word);
             }
         }
+    }
+
+    pub(super) fn handler(&mut self) -> R<Handler> {
+        let start = self.bump().span;
+        let name = self.expect_ident("a handler name")?;
+        self.declared(&name);
+        let body = self.suite(start)?;
+        Ok(Handler { name, body })
+    }
+
+    pub(super) fn hook(&mut self, kind: Hook) -> R<Property> {
+        let start = self.bump().span;
+        if kind == Hook::OnFailure {
+            self.bump(); // failure
+        }
+        let body = self.suite(start)?;
+        Ok(Property::Hook { kind, body })
+    }
+
+    pub(super) fn suite(&mut self, start: rcl_diag::Span) -> R<Suite> {
+        let header = start.to(self.expect(Kind::Colon, "\":\" before the steps")?.span);
+        self.expect(Kind::Newline, "a line break before the first step")?;
+        self.enter()?;
+        let items = if self.open_block(header.end).is_some() {
+            let (_, items, output) = self.statements(false);
+            if let Some(output) = output {
+                self.issue(
+                    Code::UnexpectedToken,
+                    output.key,
+                    "a suite cannot declare an output",
+                );
+            }
+            items
+        } else {
+            Vec::new()
+        };
+        self.depth -= 1;
+        Ok(Suite {
+            header,
+            items,
+            span: rcl_diag::Span::new(start.start, self.last_end),
+        })
     }
 
     /// The properties that share the same grammar on a head and in a block.

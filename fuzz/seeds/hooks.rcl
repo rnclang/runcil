@@ -1,0 +1,13 @@
+param name: string
+
+handler restart:
+    values: target: name
+    message "restart $target"
+
+exec "service test":
+    notify: restart
+    on failure:
+        values: detail: "service failed"
+        message detail
+    always:
+        message "done"

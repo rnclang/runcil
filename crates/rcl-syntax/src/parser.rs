@@ -489,6 +489,9 @@ impl<'a> Parser<'a> {
                         "test" if phase == 0 => self
                             .test_decl()
                             .map(|t| declarations.extend(t.map(|t| Decl::Test(Box::new(t))))),
+                        "handler" if phase == 0 => {
+                            self.handler().map(|h| declarations.push(Decl::Handler(h)))
+                        }
                         "match" if phase < 2 => {
                             phase = 1;
                             self.match_step()
@@ -868,6 +871,14 @@ impl<'a> Parser<'a> {
         }
         let prop = match self.text(token.span) {
             "when" | "description" => self.guard_or_description()?,
+            "always" => return self.hook(crate::ast::Hook::Always),
+            "on" if self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| self.is_word(t, "failure")) =>
+            {
+                return self.hook(crate::ast::Hook::OnFailure);
+            }
             "output" => Property::Output(self.output_value(true)?),
             "each" | "concurrency" | "maxFailures" | "sensitive" | "notify" => self.control()?,
             "policy" | "args" | "outputs" => return self.field_property(false),

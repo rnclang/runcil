@@ -204,7 +204,8 @@ impl<'a> Checker<'a> {
                     description = self.value(value, place, Some(&Type::String));
                     failed |= description.is_none();
                 }
-                Property::Each(_)
+                Property::Hook { .. }
+                | Property::Each(_)
                 | Property::Notify { .. }
                 | Property::Limit { .. }
                 | Property::Sensitive { .. }

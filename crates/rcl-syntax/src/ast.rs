@@ -228,9 +228,46 @@ pub struct Invoke {
     pub span: Span,
 }
 
+/// A nested sequence of items with no scenario output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suite {
+    /// The opening line through the colon.
+    pub header: Span,
+    /// Steps and local values, in source order.
+    pub items: Vec<Item>,
+    /// From the header through the last item.
+    pub span: Span,
+}
+
+/// When an attached suite should run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hook {
+    /// After a failure.
+    OnFailure,
+    /// Regardless of the outcome.
+    Always,
+}
+
+impl Hook {
+    /// The spelling of the hook.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::OnFailure => "on failure",
+            Self::Always => "always",
+        }
+    }
+}
+
 /// A property of an invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Property {
+    /// A block that runs on a specified outcome.
+    Hook {
+        /// The event that triggers the block.
+        kind: Hook,
+        /// The nested sequence.
+        body: Suite,
+    },
     /// One iteration for each item in a collection.
     Each(Each),
     /// A concurrency or failure limit on a repeated step.
@@ -297,6 +334,7 @@ impl Property {
             Property::When { key, value } | Property::Description { key, value } => {
                 key.to(value.span())
             }
+            Property::Hook { body, .. } => body.span,
             Property::Each(each) => each.key.to(each.items.span()),
             Property::Limit { name, value } => name.span.to(value.span()),
             Property::Notify { span, .. } => *span,

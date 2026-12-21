@@ -17,6 +17,8 @@ pub enum Decl {
     Resources(Resources),
     /// A reusable text or data template.
     Template(Box<Template>),
+    /// A named sequence notified by operations in this scope.
+    Handler(Handler),
     /// A named test of a template.
     Test(Box<Test>),
 }
@@ -32,8 +34,18 @@ impl Decl {
             Self::Resources(r) => Some(r.header),
             Self::Template(t) => Some(t.header),
             Self::Test(t) => Some(t.header),
+            Self::Handler(h) => Some(h.body.header),
         }
     }
+}
+
+/// A named sequence of steps and values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handler {
+    /// The name after `handler`.
+    pub name: Ident,
+    /// The body, including the header starting with `handler`.
+    pub body: super::Suite,
 }
 
 /// A parameter named here or an embedded record supplying several parameters.

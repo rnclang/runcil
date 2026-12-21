@@ -337,6 +337,13 @@ impl Printer<'_> {
         self.comments_before(self.text.len() as u32 + 1, 0);
     }
 
+    fn suite(&mut self, head: &str, body: &rcl_syntax::ast::Suite, indent: usize) {
+        let span = body.header;
+        self.unit(indent, span.start, span.end, &format!("{head}:"));
+        self.statements(&body.items, None, indent + INDENT);
+        self.block_end(self.column(span.start), indent + INDENT);
+    }
+
     fn statements(&mut self, items: &[Item], output: Option<&Output>, indent: usize) {
         for item in items {
             match item {
@@ -529,7 +536,7 @@ impl Printer<'_> {
             Property::Limit { name, value } => {
                 Some(self.after(&format!("{}:", name.name), value, indent))
             }
-            Property::Sensitive { .. } => None,
+            Property::Hook { .. } | Property::Sensitive { .. } => None,
             Property::Notify {
                 names, bracketed, ..
             } => {
@@ -569,6 +576,7 @@ impl Printer<'_> {
     fn part(&mut self, prop: &Property, indent: usize, repeated: &BTreeSet<&str>) {
         let span = prop.span();
         match prop {
+            Property::Hook { kind, body } => self.suite(kind.text(), body, indent),
             Property::Sensitive { value, .. } => {
                 let line = self.after("sensitive:", value, indent);
                 self.unit(indent, span.start, span.end, &line);

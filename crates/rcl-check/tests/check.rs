@@ -627,6 +627,26 @@ fn malformed_match_plans_are_rejected_before_codegen() {
 }
 
 #[test]
+fn unimplemented_handlers_and_hooks_are_never_skipped() {
+    for (source, at) in [
+        ("handler h:\n    message \"done\"\n", (1, 1)),
+        (
+            "exec \"x\":\n    always:\n        message \"done\"\n",
+            (2, 5),
+        ),
+        (
+            "exec \"x\":\n    on failure:\n        message \"error\"\n",
+            (2, 5),
+        ),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), "RCL2104");
+        assert_eq!((d.position.line, d.position.column), at);
+    }
+}
+
+#[test]
 fn unimplemented_properties_cannot_silently_change_a_program() {
     for (source, at) in [
         ("exec \"echo $x\": each: x in xs\n", (1, 17)),
