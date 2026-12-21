@@ -1795,6 +1795,43 @@ fn record_indexes_check_names_before_reading_absent_or_nullable_values() {
 }
 
 #[test]
+fn forwarding_uses_resolved_sources_and_respects_explicit_bindings() {
+    let source = r#"type Source:
+    id: int
+    name?: string?
+    size: string
+    extra: bool
+type Target:
+    name: string? = "unknown"
+    id: int
+    size: int
+
+param x: Source
+values:
+    copy: Target
+        forward config.item except [extra]
+        size: 2
+    config:
+        item: x
+output: copy
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("forward dependency and override", &p);
+    for (change, code) in [
+        ("forward x only [name]", "RCL2203"),
+        ("forward x only [extra]", "RCL2202"),
+        ("forward x only [missingName]", "RCL2205"),
+        ("forward x except [missingName]", "RCL2205"),
+        ("forward x.id", "RCL2205"),
+        ("forward copy", "RCL2008"),
+    ] {
+        let invalid = source.replace("forward config.item except [extra]", change);
+        let errors = check_all(&invalid).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), code, "{change} {errors:?}");
+    }
+}
+
+#[test]
 fn record_indexes_share_guards_and_order_defaults_by_the_resolved_field() {
     for source in [
         "param a: int = params['b']\nparam b: int = 3\noutput: a",

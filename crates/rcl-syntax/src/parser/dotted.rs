@@ -103,6 +103,7 @@ impl Parser<'_> {
         for name in path.into_iter().rev() {
             let span = name.span.to(value.span());
             value = Expr::Fields(Box::new(Fields {
+                forward: None,
                 line: !value.ends_line(),
                 dotted: true,
                 fields: vec![Field {

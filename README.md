@@ -152,6 +152,37 @@ params:
 Checking record declarations and embedded parameters is tracked in
 [#19](https://github.com/rnclang/runcil/issues/19).
 
+## Copy fields into a record
+
+Use `forward` to copy matching fields from a record. Give the receiver
+a field explicitly to override the source, before or after `forward`.
+
+```rcl
+type Input:
+    host: string
+    port?: int
+    region: string
+type Server:
+    host: string
+    port: int = 80
+
+param source: Input
+
+values:
+    web: Server
+        forward source only [host, port]
+    admin: Server
+        forward source except [region]
+        port: 443
+
+output: [web, admin]
+```
+
+With `{"source":{"host":"edge","region":"eu"}}` in the argument file,
+the two ports are 80 and 443. A missing field uses the receiving
+default. An explicit `null` keeps its value if the field is nullable.
+The source can be a nested record such as `config.server`.
+
 ## Transform a collection
 
 `collect` makes a list from another list or map. Use `when` to filter elements
