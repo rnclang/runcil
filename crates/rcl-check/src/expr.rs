@@ -752,6 +752,21 @@ impl Checker<'_> {
             let key = self.optional(index, place, None)?;
             return self.dynamic_read(collection, key, brackets, ungroup(index).span(), place);
         }
+        self.collection_read(base, collection, brackets, place, |checker, ty| {
+            checker.value(index, place, Some(ty))
+        })
+    }
+
+    /// Check the receiver before the index. A dot supplies a string literal
+    /// directly, so both forms of a map read produce the same reference.
+    fn collection_read(
+        &mut self,
+        base: &ast::Expr,
+        collection: Expr,
+        at: Span,
+        place: Place,
+        index: impl FnOnce(&mut Self, &Type) -> Option<Expr>,
+    ) -> Option<Expr> {
         let collection = self.require_present(collection, ungroup(base).span(), place)?;
         let collection = self.fits(base.span(), collection, None)?;
         let (op, ty, key) = match &collection.ty {
@@ -760,15 +775,15 @@ impl Checker<'_> {
             other => {
                 self.error(
                     Code::InvalidOperands,
-                    brackets,
+                    at,
                     format!("a value of type {other} cannot be indexed"),
                 );
                 return None;
             }
         };
-        let offset = self.value(index, place, Some(&key))?;
+        let offset = index(self, &key)?;
         Some(Expr {
-            at: self.pos(brackets),
+            at: self.pos(at),
             ty,
             kind: ExprKind::Binary {
                 op,
@@ -1609,8 +1624,7 @@ impl Checker<'_> {
         }
 
         let mut base_value = self.optional(base, place, None)?;
-        if *required(&base_value.ty) == Type::Any {
-            widen(&mut base_value, &Type::Any);
+        if matches!(required(&base_value.ty), Type::Any | Type::Map(_)) {
             let key = Expr {
                 ty: Type::String,
                 at: self.pos(name.span),
@@ -1618,6 +1632,10 @@ impl Checker<'_> {
                     value: name.name.clone(),
                 },
             };
+            if matches!(required(&base_value.ty), Type::Map(_)) {
+                return self.collection_read(base, base_value, dot, place, |_, _| Some(key));
+            }
+            widen(&mut base_value, &Type::Any);
             return self.dynamic_read(base_value, key, dot, name.span, place);
         }
         self.record_read(whole.span(), base, base_value, name, place)

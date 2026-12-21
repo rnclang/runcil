@@ -2092,6 +2092,48 @@ for result in all missing null extra tags wrong; do
     compare "guarded-$result-merged" "guarded-$result-objects"
 done
 
+# Share the key, type and presence checks of both literal read forms.
+cat >dotmaps.rcl <<'EOF'
+param labels: map[string?]
+param region: string
+param nested: map[map[string]]
+param data: map[any]
+
+output:
+    literal: labels.region
+    index: labels["region"]
+    computed: labels[region]
+    dotted: labels["app.name"]
+    name: (nested.app.name ?? "-") if nested["app"] is present else "-"
+    width: len(labels["region"]) if labels.region has value else 0
+    count: data.count + 1 if data["count"] is int else 0
+    absent: labels.region is missing
+    fallback: labels.region ?? "none"
+EOF
+printf '%s\n' '{"labels":{"region":"west","zone":"north","app.name":"api"},"region":"zone","nested":{"app":{"name":"nested"},"app.name":{"name":"other"}},"data":{"count":2}}' >dotmaps-0.json
+printf '%s\n' '{"labels":{},"region":"region","nested":{},"data":{}}' >dotmaps-1.json
+printf '%s\n' '{"labels":{"region":null},"region":"region","nested":{"app":{}},"data":{"count":"2"}}' >dotmaps-2.json
+printf '%s\n' '{"labels":{"region":""},"region":"zone","nested":{"app":{"name":""}},"data":{"count":0}}' >dotmaps-3.json
+offline "$runcil" fmt --check dotmaps.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "dotmaps-$mode" dotmaps.rcl
+    capture "dotmaps-0-$mode" "./dotmaps-$mode" --args-file dotmaps-0.json
+    test "$(cat "dotmaps-0-$mode.status")" = 0
+    test "$(cat "dotmaps-0-$mode.out")" = '{"literal":"west","index":"west","computed":"north","dotted":"api","name":"nested","width":4,"count":3,"absent":false,"fallback":"west"}'
+    capture "dotmaps-1-$mode" "./dotmaps-$mode" --args-file dotmaps-1.json
+    test "$(cat "dotmaps-1-$mode.status")" = 0
+    test "$(cat "dotmaps-1-$mode.out")" = '{"name":"-","width":0,"count":0,"absent":true,"fallback":"none"}'
+    capture "dotmaps-2-$mode" "./dotmaps-$mode" --args-file dotmaps-2.json
+    test "$(cat "dotmaps-2-$mode.status")" = 0
+    test "$(cat "dotmaps-2-$mode.out")" = '{"literal":null,"index":null,"computed":null,"name":"-","width":0,"count":0,"absent":false,"fallback":"none"}'
+    capture "dotmaps-3-$mode" "./dotmaps-$mode" --args-file dotmaps-3.json
+    test "$(cat "dotmaps-3-$mode.status")" = 0
+    test "$(cat "dotmaps-3-$mode.out")" = '{"literal":"","index":"","name":"","width":0,"count":1,"absent":false,"fallback":""}'
+done
+for result in 0 1 2 3; do
+    compare "dotmaps-$result-merged" "dotmaps-$result-objects"
+done
+
 # Deliver standard input byte for byte, including when a child exits early.
 cat >stdinput.rcl <<'EOF'
 param text: string
