@@ -153,6 +153,13 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         ExprKind::Binary { op, left, right } => {
             let a = evaluate(left)?;
             match op {
+                BinaryOp::Default | BinaryOp::Coalesce => {
+                    if a.is_missing() || (*op == BinaryOp::Coalesce && a.is_null()) {
+                        evaluate(right)?
+                    } else {
+                        a
+                    }
+                }
                 BinaryOp::And if a.as_bool() == Some(false) => a,
                 BinaryOp::Or if a.as_bool() == Some(true) => a,
                 BinaryOp::And | BinaryOp::Or => evaluate(right)?,

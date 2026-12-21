@@ -630,6 +630,119 @@ fn match_patterns_have_the_subject_type_and_distinct_decoded_values() {
 }
 
 #[test]
+fn fallback_values_infer_types_and_bind_arguments() {
+    for (expr, want) in [
+        ("v ?? 3", Type::Int),
+        ("v ?? null", Type::nullable(Type::Int)),
+        ("default(v, 3)", Type::nullable(Type::Int)),
+        ("default(fallback: 3, value: v)", Type::nullable(Type::Int)),
+        ("v |> default(3)", Type::nullable(Type::Int)),
+        ("default[int?](null, 1)", Type::nullable(Type::Int)),
+        ("null ?? 5", Type::Int),
+        ("[] ?? [1]", Type::list(Type::Int)),
+        ("default([1], [])", Type::list(Type::Int)),
+        ("[] |> default[list[int]]([])", Type::list(Type::Int)),
+    ] {
+        let p = check_all(&format!("param v: int? = null\noutput: {expr}\n")).unwrap();
+        round_trip(expr, &p);
+        assert_eq!(p.scenario.output.unwrap().ty, want, "{expr}");
+    }
+    for expr in ["[] ?? []", "default([], [])", "[] |> default([])"] {
+        let p = check_all(&format!("output: list[int] = {expr}\n")).unwrap();
+        round_trip(expr, &p);
+        assert_eq!(p.scenario.output.unwrap().ty, Type::list(Type::Int));
+    }
+}
+
+#[test]
+fn fallback_constants_never_evaluate_an_unused_branch() {
+    for expr in ["7 ?? 1 / 0", "default(7, parse[int](\"x\"))", "null ?? 7"] {
+        let p = check_all(&format!("output: {expr}\n")).unwrap();
+        let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_int(), Some(7));
+    }
+    let p = check_all("output: default(null, 1 / 0)\n").unwrap();
+    assert!(
+        rcl_fold::eval(p.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap()
+            .is_null()
+    );
+    for expr in [
+        "null ?? parse[int](\"x\")",
+        "parse[int](\"x\") ?? 7",
+        "default(parse[int](\"x\"), 7)",
+    ] {
+        let errors = check_all(&format!("output: {expr}\n")).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), "RCL4006", "{expr}");
+    }
+}
+
+#[test]
+fn fallback_presence_follows_the_second_operand() {
+    for expr in ["m[\"k\"] ?? 1", "default(m[\"k\"], 1)"] {
+        check_all(&format!("param m: map[int]\noutput: {expr}\n")).unwrap();
+    }
+    for expr in ["m[\"a\"] ?? m[\"b\"]", "default(m[\"a\"], m[\"b\"])"] {
+        let prefix = format!("param m: map[int]\nvalues: n: {expr}\n");
+        let p = check_all(&format!("{prefix}output: n is missing\n")).unwrap();
+        round_trip(expr, &p);
+        let errors = check_all(&format!("{prefix}output: n + 1\n")).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), "RCL2303");
+    }
+}
+
+#[test]
+fn fallback_diagnostics_check_even_unselected_values() {
+    for (expr, code, word) in [
+        ("default(1)", "RCL2203", "default"),
+        ("default(1, 2, 3)", "RCL2201", "3"),
+        ("default(1, other: 2)", "RCL2202", "other"),
+        ("1 |> default(value: 2, fallback: 3)", "RCL2204", "value"),
+        ("default[int, bool](1, 2)", "RCL2305", "bool"),
+        ("default(1, true)", "RCL2301", "true"),
+        ("1 ?? false", "RCL2301", "false"),
+        ("1 ?? absent", "RCL2001", "absent"),
+        ("[] ?? []", "RCL2307", "[]"),
+        ("7 |> default[string](\"a\")", "RCL2302", "default"),
+        ("args.s |> trim", "RCL2303", "args"),
+        ("trim(args.s)", "RCL2303", "args"),
+    ] {
+        let line = format!("output: {expr}");
+        let errors = check_all(&format!("param s: string = \"\"\n{line}\n")).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), code, "{line}");
+        assert_eq!(
+            d.position.column as usize,
+            1 + line.find(word).unwrap(),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn fallback_plans_validate_both_sides_and_the_result() {
+    for expr in ["v ?? 1", "default(v, 1)"] {
+        let good = check_all(&format!("param v: int? = null\noutput: {expr}\n")).unwrap();
+        for change in 0..3 {
+            let mut p = good.clone();
+            let out = p.scenario.output.as_mut().unwrap();
+            let ExprKind::Binary { left, right, .. } = &mut out.kind else {
+                panic!()
+            };
+            match change {
+                0 => left.ty = Type::Bool,
+                1 => right.ty = Type::String,
+                _ => out.ty = Type::String,
+            }
+            assert!(p.validate().is_err());
+        }
+    }
+}
+
+#[test]
 fn conditional_values_share_types_and_use_the_expected_branch_type() {
     for (expr, want) in [
         ("1 if enabled else null", Type::nullable(Type::Int)),

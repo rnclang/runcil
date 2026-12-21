@@ -714,6 +714,25 @@ fn resources_require_the_exact_contents_and_text_requires_utf8() {
 }
 
 #[test]
+fn fallback_checks_one_input_and_branches_before_conversion() {
+    for (expr, null_checks) in [
+        ("m[\"k\"] ?? parse[int](raw)", 1),
+        ("default(m[\"k\"], parse[int](raw))", 0),
+    ] {
+        let source = format!("param m: map[int?]\nparam raw: string\noutput: {expr}\n");
+        let ir = generate(&plan(&source), &pack()).unwrap();
+        for op in ["rcl_map_index", "rcl_is_missing"] {
+            assert_eq!(ir.matches(&format!("call void @{op}(")).count(), 1, "{op}");
+        }
+        assert_eq!(ir.matches("call void @rcl_is_null(").count(), null_checks);
+        let (_, after_read) = ir.split_once("call void @rcl_map_index(").unwrap();
+        let (_, on_right) = after_read.split_once("br i1").unwrap();
+        assert!(on_right.contains("call i32 @rcl_fn_parse("));
+        assemble(&llvm_as(), "fallback", &ir).expect("fallback module");
+    }
+}
+
+#[test]
 fn a_presence_test_evaluates_its_operand_once() {
     let source = "param title: string? = null\nparam m: map[int]\noutput: [m[\"k\"] has value, args.title is present]\n";
     let ir = generate(&plan(source), &pack()).unwrap();

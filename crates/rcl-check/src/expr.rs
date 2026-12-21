@@ -259,8 +259,10 @@ impl Checker<'_> {
             }
             ast::Expr::Str(s) => self.string(s, place),
             ast::Expr::Name(id) => self.name(id, place),
-            ast::Expr::Call(call) => self.call_expr(call, place),
-            ast::Expr::Pipeline { input, stages, .. } => self.pipeline(input, stages, place),
+            ast::Expr::Call(call) => self.call_expr(call, place, expected),
+            ast::Expr::Pipeline { input, stages, .. } => {
+                self.pipeline(input, stages, place, expected)
+            }
             ast::Expr::Index {
                 base,
                 index,
@@ -363,7 +365,7 @@ impl Checker<'_> {
                 op_span,
                 left,
                 right,
-            } => self.binary(*op, *op_span, left, right, place),
+            } => self.binary(*op, *op_span, left, right, place, expected),
         }
     }
 
@@ -374,6 +376,7 @@ impl Checker<'_> {
         left: &ast::Expr,
         right: &ast::Expr,
         place: Place,
+        expected: Option<&Type>,
     ) -> Option<Expr> {
         let at = self.pos(op_span);
         let build = |ty: Type, op: BinaryOp, left: Expr, right: Expr| {
@@ -478,14 +481,7 @@ impl Checker<'_> {
                     },
                 })
             }
-            BinOp::Coalesce => {
-                self.error(
-                    Code::NotSupported,
-                    op_span,
-                    format!("the operator {} is not supported yet", op.text()),
-                );
-                None
-            }
+            BinOp::Coalesce => self.coalesce(left, right, op_span, place, expected),
         }
     }
 

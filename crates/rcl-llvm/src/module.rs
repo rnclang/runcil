@@ -983,12 +983,20 @@ impl<'a> Gen<'a> {
                 body.block(&done);
             }
             ExprKind::Binary { op, left, right } => match op {
-                BinaryOp::And | BinaryOp::Or => {
+                BinaryOp::And | BinaryOp::Or | BinaryOp::Default | BinaryOp::Coalesce => {
                     self.eval(body, left, dest)?;
-                    let is_true = self.truth(body, dest)?;
+                    let is_true = match op {
+                        BinaryOp::Coalesce => self.absent(body, dest)?,
+                        BinaryOp::Default => {
+                            let missing = self.temp(body);
+                            self.call(body, "rcl_is_missing", &[dest, &missing])?;
+                            self.truth(body, &missing)?
+                        }
+                        _ => self.truth(body, dest)?,
+                    };
                     let right_block = body.name("right");
                     let done = body.name("done");
-                    let (then, other) = if *op == BinaryOp::And {
+                    let (then, other) = if *op != BinaryOp::Or {
                         (&right_block, &done)
                     } else {
                         (&done, &right_block)
@@ -1022,7 +1030,9 @@ impl<'a> Gen<'a> {
                         BinaryOp::Mul => ("rcl_int_mul", true),
                         BinaryOp::Div => ("rcl_int_div", true),
                         BinaryOp::Rem => ("rcl_int_rem", true),
-                        BinaryOp::And | BinaryOp::Or => unreachable!("short-circuiting operators"),
+                        BinaryOp::And | BinaryOp::Or | BinaryOp::Coalesce | BinaryOp::Default => {
+                            unreachable!("short-circuiting operators")
+                        }
                     };
                     if checked {
                         let pos = self.pos(&expr.at).to_string();
