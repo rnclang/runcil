@@ -2,7 +2,6 @@
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
 check/accepted.yaml	all type arguments
 check/accepted.yaml	construction with a default
-check/accepted.yaml	empty list with an expected type
 check/accepted.yaml	integer literals become floats
 check/accepted.yaml	navigation in any
 check/accepted.yaml	optional output field
@@ -17,8 +16,6 @@ check/errors.yaml	a test of a call does not narrow
 check/errors.yaml	an empty list in a function
 check/errors.yaml	an unknown field in brackets
 check/errors.yaml	an unknown field of a record that can be null
-check/errors.yaml	argument bound twice
-check/errors.yaml	argument error comes first
 check/errors.yaml	bind of a list
 check/errors.yaml	bind to a number
 check/errors.yaml	constant argument above the maximum
@@ -32,16 +29,12 @@ check/errors.yaml	forward of a missing field to a required one
 check/errors.yaml	forward of a record that can be null
 check/errors.yaml	forward only a field that the target does not have
 check/errors.yaml	inferred type breaks the constraint
-check/errors.yaml	missing argument
 check/errors.yaml	mixed numbers in a function
 check/errors.yaml	operand types before presence
 check/errors.yaml	possibly missing value for a function argument with a default
 check/errors.yaml	sortBy an unknown field
 check/errors.yaml	sortBy of a list of numbers
-check/errors.yaml	too many arguments
-check/errors.yaml	type before presence
 check/errors.yaml	type test that cannot be true
-check/errors.yaml	unknown argument name
 check/keys.yaml	secret as a key of a map
 check/policies.yaml	all policies of an operation and the policies of a group
 check/policies.yaml	backoff is no policy
@@ -53,7 +46,6 @@ check/policies.yaml	timeout of zero
 check/processes.yaml	a probe accepts the input and working directory of exec
 check/processes.yaml	a probe skipped by removes can have no ok field
 check/processes.yaml	a script cannot insert a value after a here-document operator
-check/processes.yaml	a script with a constant argument and binary input
 check/processes.yaml	a variable cannot be the whole script
 check/processes.yaml	creates makes the text optional
 check/short-forms.yaml	field of the output after an operation with a guard

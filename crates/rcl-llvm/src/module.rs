@@ -1028,13 +1028,19 @@ impl<'a> Gen<'a> {
                     self.values_in_order(body, &fields, field_indices, record.fields.len())?;
                 self.call(body, "rcl_rec_new", &[&format!("@record.{id}"), &ptr, dest])?;
             }
-            ExprKind::Call { function, args } => {
+            ExprKind::Call {
+                function,
+                args,
+                argument_indices,
+            } => {
                 let args: Vec<_> = args.iter().collect();
-                let (args, count) = self.values(body, &args)?;
+                let (args, count) =
+                    self.values_in_order(body, &args, argument_indices, args.len())?;
+                let symbol = function.replace('.', "_");
                 let pos = self.pos(&expr.at).to_string();
                 self.call_checked(
                     body,
-                    &format!("rcl_fn_{function}"),
+                    &format!("rcl_fn_{symbol}"),
                     &["%ctx", &pos, "null", &args, &count, dest],
                 )?;
             }
