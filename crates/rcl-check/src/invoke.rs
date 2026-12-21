@@ -263,7 +263,7 @@ impl<'a> Checker<'a> {
     /// the value. Two keys that are equal constants, or the same name, are
     /// `RCL2204` at the second. In a block of any other type a key is a
     /// name, and an insertion or parentheses are `RCL1204`.
-    fn map(&mut self, fields: &ast::Fields, ty: &Type, place: Place) -> Option<Expr> {
+    pub(super) fn map(&mut self, fields: &ast::Fields, ty: &Type, place: Place) -> Option<Expr> {
         let first = fields.fields.first().map_or(fields.span, |f| f.key.span());
         let Type::Map(element) = ty else {
             for field in &fields.fields {
@@ -330,23 +330,20 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// Reports `RCL1204` for a key of a block that is not a map, if it
-    /// inserts a value or is an expression in parentheses.
-    pub(super) fn name_key(&mut self, key: &Key) {
-        match key {
-            Key::Name(_) => {}
-            Key::Str(s) if !s.has_insertion() => {}
-            Key::Str(_) => self.error(
-                Code::NotStatic,
-                key.span(),
-                "only a key of a map can insert a value: write $$ for a dollar sign",
-            ),
-            Key::Expr(_) => self.error(
-                Code::NotStatic,
-                key.span(),
-                "only a key of a map can be an expression in parentheses",
-            ),
-        }
+    /// Read a static field name, reporting RCL1204 for a dynamic key.
+    pub(super) fn name_key(&mut self, key: &Key) -> Option<String> {
+        let message = match key {
+            Key::Name(id) => return Some(id.name.clone()),
+            Key::Str(s) => {
+                if let Some(name) = s.literal() {
+                    return Some(name);
+                }
+                "only a key of a map can insert a value: write $$ for a dollar sign"
+            }
+            Key::Expr(_) => "only a key of a map can be an expression in parentheses",
+        };
+        self.error(Code::NotStatic, key.span(), message);
+        None
     }
 
     /// Tests a constant value against `enum`, `minimum`, `maximum` and

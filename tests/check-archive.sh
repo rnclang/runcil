@@ -5,7 +5,7 @@ set -euo pipefail
 
 root=$(cd "${1:?pass the prepared directory}" && pwd)
 work=$(mktemp -d "$root/check.XXXXXXXX")
-cp examples/hello.rcl "$work/"
+cp examples/hello.rcl fuzz/seeds/collect-item.rcl "$work/"
 cd "$work"
 mkdir path
 ln -s "$(type -P echo)" path/echo
@@ -219,6 +219,7 @@ output: collect
     each: key, value in entries
     item: "$key$value"
 EOF
+printf '{"entries":{}}\n' >empty-map.json
 cat >collect-duplicate.rcl <<'EOF'
 output: collect
     each: x in ["a", "a"]
@@ -226,7 +227,7 @@ output: collect
     item: x
 EOF
 for mode in merged objects; do
-    for source in collect collect-map collect-duplicate; do
+    for source in collect collect-map collect-item collect-duplicate; do
         offline "$runcil" build --link "$mode" -o "$source-$mode" "$source.rcl"
     done
     capture "collect-$mode" "./collect-$mode"
@@ -235,12 +236,21 @@ for mode in merged objects; do
     capture "collect-map-$mode" "./collect-map-$mode" --entries b=1 --entries a=2
     test "$(cat "collect-map-$mode.status")" = 0
     test "$(cat "collect-map-$mode.out")" = '["a2","b1"]'
+    capture "records-$mode" "./collect-item-$mode" --entries b=2 --entries c=0 --entries a=1
+    test "$(cat "records-$mode.status")" = 0
+    test "$(cat "records-$mode.out")" = '{"a":{"index":0,"endpoint":"a:2"},"b":{"index":1,"endpoint":"b:3"}}'
+    capture "empty-list-$mode" "./collect-map-$mode" --args-file empty-map.json
+    test "$(cat "empty-list-$mode.status")" = 0
+    test "$(cat "empty-list-$mode.out")" = '[]'
+    capture "empty-map-$mode" "./collect-item-$mode" --args-file empty-map.json
+    test "$(cat "empty-map-$mode.status")" = 0
+    test "$(cat "empty-map-$mode.out")" = '{}'
     capture "collect-duplicate-$mode" "./collect-duplicate-$mode"
     test "$(cat "collect-duplicate-$mode.status")" = 1
     test ! -s "collect-duplicate-$mode.out"
     grep -Fq 'RCL4007 DuplicateKey at collect-duplicate.rcl:3:10' "collect-duplicate-$mode.log"
 done
-for source in collect collect-map collect-duplicate; do
+for source in collect collect-map records empty-list empty-map collect-duplicate; do
     compare "$source-merged" "$source-objects"
 done
 
@@ -269,6 +279,28 @@ test ! -s collect-template-test.out
 capture collect-template-run "$runcil" run collect-template.rcl
 test "$(cat collect-template-run.status)" = 0
 test "$(cat collect-template-run.out)" = '"server a\nserver b\n"'
+
+# The entry plan must carry the layout of a record made in a dependency.
+cat >rows.rcl <<'EOF'
+template servers:
+    values:
+        rows: collect
+            each: name in ["web", "db"]
+            item:
+                host: name
+        labels: collect
+            each: row in rows
+            item: row.host
+    text: f|
+        $[labels]
+EOF
+cat >import-rows.rcl <<'EOF'
+import "./rows.rcl"
+output: render(rows.servers)
+EOF
+capture import-rows "$runcil" run import-rows.rcl
+test "$(cat import-rows.status)" = 0
+test "$(cat import-rows.out)" = '"web\ndb\n"'
 
 # Select one physical file three ways. Keep the first spelling in reports.
 ln -s other.rcl suite/alias.rcl

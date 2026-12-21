@@ -491,6 +491,13 @@ jobs:
         with:
           tool: cargo-fuzz
 
+      - name: Seed the parser and formatter
+        run: |
+          for target in parse format; do
+            mkdir -p "fuzz/corpus/$target"
+            cp fuzz/seeds/*.rcl "fuzz/corpus/$target/"
+          done
+
       # The acceptance runs were ten minutes. A pull request runs one minute
       # of each target, so that a new panic shows early. The prebuilt
       # cargo-fuzz targets musl by default, which has no sanitizer runtime

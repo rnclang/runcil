@@ -17,6 +17,8 @@ use crate::{Checker, Place, expr, order::order};
 
 #[derive(Default)]
 pub(super) struct Catalog {
+    /// Index in the project, shared by all scopes of the file.
+    pub module: usize,
     /// Scenario names that a template cannot capture.
     pub hidden: HashSet<String>,
     pub(super) resources: crate::resource::Resources,
@@ -56,6 +58,7 @@ impl<'a> Checker<'a> {
     ) -> (Vec<Template>, Vec<TemplateTest>) {
         let file = &parsed.file;
         let mut catalog = Catalog {
+            module,
             resources: self.resources(file, module, resources),
             imports,
             ..Catalog::default()

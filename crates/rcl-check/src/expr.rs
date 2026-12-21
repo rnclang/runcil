@@ -3,7 +3,7 @@
 mod call;
 
 use rcl_diag::{Code, Span};
-use rcl_plan::{BinaryOp, Expr, ExprKind, Type, VarKind};
+use rcl_plan::{BinaryOp, Expr, ExprKind, Field, RecordType, Type, VarKind};
 use rcl_syntax::ast::{self, BinOp, Piece};
 
 use crate::{Checker, Decl, PREDECLARED, Place};
@@ -443,17 +443,11 @@ impl Checker<'_> {
                 (Some(Type::List(item)), false) | (Some(Type::Map(item)), true) => Some(&**item),
                 _ => None,
             };
-            let item = match &*collect.item {
-                ast::ArgValue::Expr(expr) => Box::new(self.value(expr, place, expected_item)?),
-                ast::ArgValue::Fields(_) => {
-                    self.error(
-                        Code::NotSupported,
-                        collect.marker,
-                        "field-block collect items are not supported yet",
-                    );
-                    return None;
-                }
-            };
+            let item = Box::new(match (&*collect.item, expected_item) {
+                (ast::ArgValue::Expr(expr), ty) => self.value(expr, place, ty)?,
+                (ast::ArgValue::Fields(fields), Some(ty)) => self.map(fields, ty, place)?,
+                (ast::ArgValue::Fields(fields), None) => self.record(fields, place)?,
+            });
             let ty = if key.is_some() {
                 Type::map(item.ty.clone())
             } else {
@@ -480,6 +474,53 @@ impl Checker<'_> {
             }
         }
         checked
+    }
+
+    /// With no expected type a block of fields builds an anonymous record
+    /// (language.md, section 11.2). Keep layout and evaluation in source order.
+    fn record(&mut self, block: &ast::Fields, place: Place) -> Option<Expr> {
+        let mut seen = std::collections::HashSet::new();
+        let mut fields = Vec::new();
+        let mut values = Vec::new();
+        for field in &block.fields {
+            let Some(name) = self.name_key(&field.key) else {
+                continue;
+            };
+            if !seen.insert(name.clone()) {
+                self.error(
+                    Code::DuplicateBinding,
+                    field.key.span(),
+                    format!("the key {name:?} occurs twice"),
+                );
+                continue;
+            }
+            if let Some(value) = self.expr(&field.value, place, None) {
+                fields.push(Field {
+                    name,
+                    ty: value.ty.clone(),
+                    optional: false,
+                });
+                values.push(value);
+            }
+        }
+        if values.len() != block.fields.len() {
+            return None;
+        }
+        // A module's templates and its scenario are checked separately.
+        // The block's position identifies it in both scopes.
+        let name = format!("record.{}.{}", self.catalog.module, block.span.start);
+        self.records.insert(
+            name.clone(),
+            RecordType {
+                name: name.clone(),
+                fields,
+            },
+        );
+        Some(Expr {
+            ty: Type::Record(name),
+            at: self.pos(block.span),
+            kind: ExprKind::Record { fields: values },
+        })
     }
 
     /// A string literal that is no command line.

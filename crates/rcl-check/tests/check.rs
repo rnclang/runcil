@@ -113,14 +113,63 @@ fn collect_checks_local_types_and_result_shape() {
 }
 
 #[test]
-fn record_valued_collect_item_reaches_the_checker() {
-    let source =
-        "param xs: list[int]\noutput: collect\n    each: x in xs\n    item:\n        value: x\n";
-    let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
-    assert!(parsed.diagnostics.is_empty());
-    let diags = check_all(source).unwrap_err();
-    assert_eq!(diags[0].code.to_string(), "RCL2104");
-    assert_eq!((diags[0].position.line, diags[0].position.column), (2, 9));
+fn collect_item_fields_keep_their_types_and_source_order() {
+    let source = r#"param xs: map[int]
+output: collect
+    each: k, v in xs
+    key: k
+    item:
+        value: v
+        "display-name": k
+        "cost$$": v + 1
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("record in a map", &plan);
+    let output = plan.scenario.output.as_ref().unwrap();
+    let ExprKind::Collect { item, .. } = &output.kind else {
+        panic!("a collect plan")
+    };
+    assert_eq!(output.ty, Type::map(item.ty.clone()));
+    let record = plan.record(item.ty.record().unwrap()).unwrap();
+    let fields = record
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), &f.ty))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            ("value", &Type::Int),
+            ("display-name", &Type::String),
+            ("cost$", &Type::Int)
+        ]
+    );
+
+    let map = "output: list[map[int]] = collect\n    each: k in [\"a\"]\n    item:\n        k: 1\n";
+    let plan = check_all(map).unwrap();
+    round_trip("a typed map item", &plan);
+    assert_eq!(
+        plan.scenario.output.unwrap().ty,
+        Type::list(Type::map(Type::Int))
+    );
+}
+
+#[test]
+fn collect_item_fields_report_key_and_value_errors_at_the_source() {
+    for (fields, code, line, column) in [
+        ("name: x\n        \"name\": x", "RCL2204", 5, 9),
+        ("\"$x\": x", "RCL1204", 4, 9),
+        ("(x): x", "RCL1204", 4, 9),
+        ("label: typo", "RCL2001", 4, 16),
+    ] {
+        let source = format!("output: collect\n    each: x in [1]\n    item:\n        {fields}\n");
+        let diags = check_all(&source).unwrap_err();
+        assert_eq!(diags[0].code.to_string(), code, "{source}: {diags:?}");
+        assert_eq!(
+            (diags[0].position.line, diags[0].position.column),
+            (line, column)
+        );
+    }
 }
 
 /// A plan reads back from its JSON form to the same plan and the same text.

@@ -120,7 +120,7 @@ pub fn check_project(
     // exported. Sharing a signature table keeps a diamond inexpensive.
     let mut exports: Vec<Exports> = vec![Rc::default(); modules.len()];
     let mut templates = Vec::new();
-    let mut resource_types = Vec::new();
+    let mut imported_types = Vec::new();
     let mut selected = None;
     for i in schedule.ready {
         let parsed = &modules[i].parsed;
@@ -138,12 +138,12 @@ pub fn check_project(
         );
         exports[i] = Rc::clone(&checker.catalog.local);
         templates.extend(bindings);
-        let scenario = checker.scenario(&parsed.file);
-        if i != 0
-            && let Some(record) = checker.resource_record()
-        {
-            resource_types.push(record);
+        if i != 0 {
+            // Imported templates can build records and read resources.
+            // The imported scenario itself is absent from the entry plan.
+            imported_types.extend(checker.records.values().cloned());
         }
+        let scenario = checker.scenario(&parsed.file);
         diags.append(&mut checker.diags);
         if i == 0 && diags.is_empty() {
             selected = Some(Checked {
@@ -184,7 +184,7 @@ pub fn check_project(
         .collect();
     checked.plan.resources.sort_by(|a, b| a.path.cmp(&b.path));
     checked.plan.resources.dedup_by(|a, b| a.path == b.path);
-    checked.plan.types.extend(resource_types);
+    checked.plan.types.extend(imported_types);
     checked.plan.types.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(checked)
 }

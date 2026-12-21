@@ -82,8 +82,24 @@ output: endpoints
 ```
 
 With two names in `each`, the first is a list index or map key. Lists keep
-their order; maps visit keys in ascending order. A repeated output map key
+their order and maps visit keys in ascending order. A repeated output map key
 reports `RCL4007` at `key`.
+
+Use a block of fields under `item` to build a record per element.
+
+```rcl
+param hosts: list[string]
+
+output: collect
+    each: i, host in hosts
+    item:
+        index: i
+        endpoint: "https://$host"
+```
+
+With `--hosts web --hosts db`, the first record is
+`{"index":0,"endpoint":"https://web"}`. The [collection example](fuzz/seeds/collect-item.rcl)
+uses record fields to construct a map.
 
 ## Convert an argument
 

@@ -71,10 +71,6 @@ impl Checker<'_> {
         result
     }
 
-    pub(super) fn resource_record(&self) -> Option<RecordType> {
-        self.records.get(&self.catalog.resources.name).cloned()
-    }
-
     /// Reading one field cannot retain the other files in a program.
     pub(super) fn resource(&mut self, span: Span, field: &Ident) -> Option<Expr> {
         let resources = &self.catalog.resources;

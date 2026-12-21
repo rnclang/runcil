@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use rcl_diag::{Code, Span};
 use rcl_plan::{Expr, ExprKind, TemplateArg, TemplateTest, VarId};
-use rcl_syntax::ast::{self, ArgValue, Key};
+use rcl_syntax::ast::{self, ArgValue};
 
 use super::{Catalog, Signature};
 use crate::{Checker, Place, expr};
@@ -113,14 +113,9 @@ impl Checker<'_> {
                 return None;
             };
             for field in &fields.fields {
-                self.name_key(&field.key);
-                let name = match &field.key {
-                    Key::Name(label) => label.clone(),
-                    Key::Str(text) => ast::Ident {
-                        name: text.literal()?,
-                        span: text.span,
-                    },
-                    Key::Expr(_) => return None,
+                let name = ast::Ident {
+                    name: self.name_key(&field.key)?,
+                    span: field.key.span(),
                 };
                 args.push(Input {
                     label: Some(name),
