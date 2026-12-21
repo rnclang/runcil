@@ -7,6 +7,7 @@
 
 mod call;
 mod decl;
+mod dotted;
 
 use rcl_diag::{Code, Diagnostic, Position, Source, Span};
 
@@ -780,6 +781,7 @@ impl<'a> Parser<'a> {
                 };
                 // The properties before an error are checked too: an error
                 // of a constraint can stand before the error of the grammar.
+                self.group_keys(&mut invoke.props);
                 self.check_props(&invoke);
                 result?;
                 invoke.span = invoke.span.to(Span::new(self.last_end, self.last_end));
@@ -848,8 +850,8 @@ impl<'a> Parser<'a> {
             _ => {
                 let token = self.bump();
                 let name = self.ident(token);
-                self.expect(Kind::Colon, "\":\" after the name of an argument")?;
-                let value = self.arg_value()?;
+                let value = self.key_value(true, true, "\":\" after the name of an argument")?;
+                let value = self.finish_argument(value)?;
                 return Ok(Property::Arg { name, value });
             }
         };
@@ -863,6 +865,10 @@ impl<'a> Parser<'a> {
     /// its newline or the end of its block of fields.
     fn arg_value(&mut self) -> R<ArgValue> {
         let value = self.value_expr(true)?;
+        self.finish_argument(value)
+    }
+
+    fn finish_argument(&mut self, value: Expr) -> R<ArgValue> {
         if !value.ends_line() {
             self.expect(Kind::Newline, "the end of the line")?;
         }
@@ -884,7 +890,7 @@ impl<'a> Parser<'a> {
     fn field_block_inner(&mut self) -> R<Fields> {
         let start = self.last_end;
         let line = self.peek().kind != Kind::Newline;
-        let fields = if line {
+        let mut fields = if line {
             let mut fields = vec![self.field(false)?];
             while self.peek().kind == Kind::Comma {
                 self.bump();
@@ -906,7 +912,13 @@ impl<'a> Parser<'a> {
             (Some(a), Some(b)) => a.span.to(b.span),
             _ => Span::new(start, start),
         };
-        Ok(Fields { fields, line, span })
+        self.group_keys(&mut fields);
+        Ok(Fields {
+            fields,
+            line,
+            span,
+            dotted: false,
+        })
     }
 
     /// `when: expr` or `description: expr`.
@@ -944,8 +956,11 @@ impl<'a> Parser<'a> {
             _ => {
                 let token = self.bump();
                 let name = self.ident(token);
-                self.expect(Kind::Colon, "\":\" after the name of an argument")?;
-                let value = ArgValue::Expr(self.expr()?);
+                let value =
+                    match self.key_value(true, false, "\":\" after the name of an argument")? {
+                        Expr::Fields(fields) => ArgValue::Fields(*fields),
+                        expr => ArgValue::Expr(expr),
+                    };
                 Ok(Property::Arg { name, value })
             }
         }
@@ -955,7 +970,16 @@ impl<'a> Parser<'a> {
     /// in parentheses is followed by a colon after its closing parenthesis.
     fn starts_field(&self) -> bool {
         match self.peek().kind {
-            Kind::Ident | Kind::Str(_) | Kind::Raw(_) => self.nth(1).kind == Kind::Colon,
+            Kind::Ident => {
+                // In an inline field block a dotted key is invalid at its
+                // first dot. A member access without a colon is an expression.
+                let mut n = 1;
+                while self.nth(n).kind == Kind::Dot && self.nth(n + 1).kind == Kind::Ident {
+                    n += 2;
+                }
+                self.nth(n).kind == Kind::Colon
+            }
+            Kind::Str(_) | Kind::Raw(_) => self.nth(1).kind == Kind::Colon,
             Kind::LParen => {
                 let mut depth = 0usize;
                 let mut n = 0;
@@ -996,8 +1020,11 @@ impl<'a> Parser<'a> {
             Kind::LParen => Key::Expr(self.atom()?),
             _ => return Err(self.unexpected(token, "a key")),
         };
-        self.expect(Kind::Colon, "\":\" after a key")?;
-        let value = self.value_expr(allow_block)?;
+        let value = self.key_value(
+            allow_block && matches!(key, Key::Name(_)),
+            allow_block,
+            "\":\" after a key",
+        )?;
         Ok(Field {
             span: key.span().to(value.span()),
             key,

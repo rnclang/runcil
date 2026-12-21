@@ -173,6 +173,45 @@ fn collect_item_fields_report_key_and_value_errors_at_the_source() {
 }
 
 #[test]
+fn dotted_maps_read_both_names_and_record_keys_remain_static() {
+    let source = r#"values:
+    groups: map[map[int]]
+        group.role: 3
+    group: "frontend"
+    role: "owner"
+    config:
+        config.role: group
+output: config.config.role
+"#;
+    round_trip("dotted", &check_all(source).unwrap());
+    for (source, code, at) in [
+        (
+            "output:\n    server.web.port: 80\n    server.web.port: 443\n",
+            "RCL2204",
+            (3, 16),
+        ),
+        (
+            "output:\n    \"server\": 1\n    server.port: 443\n",
+            "RCL2204",
+            (3, 5),
+        ),
+        (
+            "param key: string\noutput: map[map[int]]\n    key.inner: 1\n",
+            "RCL2001",
+            (3, 9),
+        ),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), code, "{source}");
+        assert_eq!(
+            (errors[0].position.line, errors[0].position.column),
+            at,
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn block_list_uses_common_record_order_and_validates_field_indices() {
     let source =
         "output:\n    - name: \"web\"\n      port: 80\n    - port: 443\n      name: \"db\"\n";

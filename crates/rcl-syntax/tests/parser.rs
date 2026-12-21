@@ -694,6 +694,58 @@ fn field_values_are_bounded_and_do_not_consume_the_next_statement() {
 }
 
 #[test]
+fn dotted_arguments_group_adjacent_prefixes_at_each_level() {
+    let source = "deploy: config.web.host: 1, config.web.port: 2, config.db: 3\n";
+    let parsed = parse("keys.rcl", source.as_bytes());
+    assert_eq!(errors(&parsed), []);
+    let Item::Invoke(invoke) = &parsed.file.items[0] else {
+        panic!("invoke")
+    };
+    let [
+        Property::Arg {
+            name,
+            value: ArgValue::Fields(fields),
+        },
+    ] = &invoke.props[..]
+    else {
+        panic!("argument")
+    };
+    assert_eq!(name.name, "config");
+    assert!(fields.dotted);
+    assert_eq!(fields.fields.len(), 2);
+    let web = &fields.fields[0];
+    assert_eq!(text(&parsed, web.span), "web.host: 1, config.web.port: 2");
+    let Expr::Fields(block) = &web.value else {
+        panic!("web")
+    };
+    assert_eq!(block.fields.len(), 2);
+    assert_eq!(text(&parsed, block.fields[1].key.span()), "port");
+
+    for (source, code, line, column) in [
+        (
+            "output:\n    a.b.c: 1\n    a.z: 2\n    a.b.d: 3\n",
+            "RCL1201",
+            4,
+            7,
+        ),
+        ("output:\n    a.b: 1\n    a: 2\n", "RCL1201", 3, 5),
+        ("deploy: x.a: 1, when: true, x.b: 2\n", "RCL1201", 1, 29),
+        ("output:\n    x: a.b: 1\n", "RCL1101", 2, 9),
+    ] {
+        let parsed = parse("keys.rcl", source.as_bytes());
+        assert_eq!(
+            errors(&parsed),
+            [(code.to_string(), line, column)],
+            "{source}"
+        );
+    }
+
+    let deep = format!("output:\n    {}z: 0\n", "x.".repeat(MAX_DEPTH + 1));
+    let parsed = parse("deep.rcl", deep.as_bytes());
+    assert!(errors(&parsed).iter().any(|e| e.0 == "RCL1102"));
+}
+
+#[test]
 fn typed_blocks_need_an_indent_and_preserve_index_expressions() {
     let source = "values:\n    a: map[int]\n        x: 1\n    b: map[int]\noutput: map[int] = a\n";
     let parsed = parse("maps.rcl", source.as_bytes());
