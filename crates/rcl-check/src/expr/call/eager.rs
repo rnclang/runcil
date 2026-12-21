@@ -49,9 +49,29 @@ impl Checker<'_> {
             .map_err(|(code, at, msg)| self.error(code, at, msg))
             .ok()?;
         let mut values = Vec::new();
+        let mut formats = Vec::new();
         for (i, (arg, &slot)) in args.into_iter().zip(&slots).enumerate() {
             let stage = (piped && i == 0).then_some(at);
+            if let Some(format) = &sig.arguments[slot].format {
+                formats.push((i, arg.span, format.as_str()));
+            }
             values.push(self.checked_input(arg, &inputs[slot], place, stage)?);
+        }
+        // A format is a contract restriction even for a call that a
+        // short-circuiting expression never evaluates. Folding will report
+        // errors in evaluating the argument only if that path is taken.
+        for (i, span, format) in formats {
+            if let Ok(Some(value)) = rcl_fold::eval(&values[i])
+                && let Err((code, message)) = rcl_fold::check_format(format, &value)
+            {
+                let position = if code == Code::InvalidPattern {
+                    span
+                } else {
+                    at
+                };
+                self.error(code, position, message);
+                return None;
+            }
         }
         Some(Expr {
             at: self.pos(at),
@@ -184,7 +204,7 @@ fn fixed_contract<'a>(function: &'a Function, inputs: &[Type], ty: &Type) -> Opt
     };
     (function.rule.is_none()
         && sig.parameters.is_empty()
-        && !sig.returns_missing
+        && sig.returns_missing == (function.name == "regex.find")
         && sig.returns == ty.to_string()
         && inputs.len() == sig.arguments.len()
         && sig.arguments.iter().zip(inputs).all(|(p, t)| {
@@ -195,7 +215,7 @@ fn fixed_contract<'a>(function: &'a Function, inputs: &[Type], ty: &Type) -> Opt
                 && p.default.is_none()
                 && p.minimum.is_none()
                 && p.maximum.is_none()
-                && p.format.is_none()
+                && matches!(p.format.as_deref(), None | Some("regex" | "version"))
         }))
     .then_some(sig)
 }

@@ -10,12 +10,14 @@ pub fn fixed_signature(name: &str) -> Option<(Vec<Type>, Type)> {
     use Type::{Bool, Bytes, Float, Int, String};
     Some(match name {
         "trim" | "lower" | "upper" | "quote.rcl" | "quote.sh" | "escape.html" | "escape.xml"
-        | "escape.url" => (vec![String], String),
+        | "escape.url" | "regex.escape" => (vec![String], String),
         "lines" => (vec![String], Type::list(String)),
-        "split" => (vec![String, String], Type::list(String)),
+        "split" | "regex.split" | "regex.find" => (vec![String, String], Type::list(String)),
+        "regex.findAll" => (vec![String, String], Type::list(Type::list(String))),
         "join" => (vec![Type::list(String), String], String),
-        "replace" => (vec![String, String, String], String),
-        "startsWith" | "endsWith" | "contains" => (vec![String, String], Bool),
+        "replace" | "regex.replace" => (vec![String, String, String], String),
+        "startsWith" | "endsWith" | "contains" | "regex.matches" | "version.lt" | "version.le"
+        | "version.eq" | "version.ge" | "version.gt" => (vec![String, String], Bool),
         "floor" | "ceil" | "round" => (vec![Float], Int),
         "base64.encode" | "hex.encode" => (vec![Bytes], String),
         "base64.decode" | "hex.decode" => (vec![String], Bytes),

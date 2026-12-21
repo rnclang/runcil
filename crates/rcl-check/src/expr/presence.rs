@@ -16,6 +16,7 @@ impl Checker<'_> {
         }
         match &expr.kind {
             ExprKind::Var { var } => self.vars[*var as usize].presence,
+            ExprKind::Call { function, .. } if function == "regex.find" => Presence::Optional,
             ExprKind::Field { base, index, .. } => {
                 if base
                     .ty

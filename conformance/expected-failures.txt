@@ -6,8 +6,6 @@ check/accepted.yaml	integer literals become floats
 check/accepted.yaml	navigation in any
 check/errors.yaml	a constant argument in a pipeline
 check/errors.yaml	a constant pointer that is none
-check/errors.yaml	a pattern in a constant call
-check/errors.yaml	a pattern that is not evaluated
 check/errors.yaml	a required field that the source does not give
 check/errors.yaml	a secret as data
 check/errors.yaml	a session as data
@@ -19,8 +17,6 @@ check/errors.yaml	bind of a list
 check/errors.yaml	bind to a number
 check/errors.yaml	constant argument above the maximum
 check/errors.yaml	constant argument below the minimum
-check/errors.yaml	constant argument that is no version
-check/errors.yaml	constant pattern that is not valid
 check/errors.yaml	convert from a list to a string
 check/errors.yaml	emptyMap without a type
 check/errors.yaml	forward of a field with another type

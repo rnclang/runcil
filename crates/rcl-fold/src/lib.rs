@@ -8,6 +8,33 @@ use rcl_value::{EvalError, Pos, func, ops, value};
 pub use rcl_value::Value;
 pub use rcl_value::value::{parse_duration, parse_float};
 
+/// Check a constant string format with the same parsers used by native calls.
+///
+/// # Errors
+///
+/// Invalid patterns use the check-time code. An implementation limit
+/// and an invalid version retain the evaluation code.
+pub fn check_format(format: &str, value: &Value) -> Result<(), (Code, String)> {
+    use func::regex::{Pattern, PatternError};
+    let Some(text) = value.as_str() else {
+        return Err((Code::InvalidArgument, "expected a string".to_owned()));
+    };
+    match format {
+        "regex" => Pattern::new(text).map(|_| ()).map_err(|error| match error {
+            PatternError::Invalid(reason) => (Code::InvalidPattern, reason),
+            PatternError::TooLarge(reason) => (Code::LimitExceeded, reason),
+        }),
+        // Comparing a version to itself validates all of its components.
+        "version" => func::version::eq(Pos::NONE, value, value)
+            .map(|_| ())
+            .map_err(|e| (Code::InvalidArgument, e.message)),
+        _ => Err((
+            Code::NotSupported,
+            format!("unknown argument format {format}"),
+        )),
+    }
+}
+
 /// Preserve the type and value of a folded default through plan serialization.
 pub fn literal(value: &Value) -> Option<rcl_plan::Constant> {
     use rcl_plan::Constant;

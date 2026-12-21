@@ -562,6 +562,44 @@ fn pipeline_stages_use_the_same_plan_as_nested_calls() {
 }
 
 #[test]
+fn format_checks_follow_argument_binding_and_preserve_missing_results() {
+    for (expr, code, word) in [
+        (
+            r#"regex.matches(pattern: "(", text: text)"#,
+            "RCL2310",
+            "\"(\"",
+        ),
+        (r#"false and regex.matches(text, '(')"#, "RCL2310", "'('"),
+        (r#"text |> regex.findAll('(')"#, "RCL2310", "'('"),
+        (r#"regex.find(text, 'x')"#, "RCL2303", "regex.find"),
+        (r#"version.lt(b: "1.a", a: text)"#, "RCL4005", "version.lt"),
+        (r#"text |> version.gt("2.")"#, "RCL4005", "version.gt"),
+        (r#"regex.matches(1, '(')"#, "RCL2301", "1"),
+    ] {
+        let line = format!("output: {expr}");
+        let d = &check_all(&format!("param text: string\n{line}\n")).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{line} {d:?}");
+        assert_eq!(
+            d.position.column as usize,
+            1 + line.find(word).unwrap(),
+            "{line} {d:?}"
+        );
+    }
+    for source in [
+        r#"output: regex.find("a", "b") is missing"#,
+        r#"output: version.eq("1.2", "1.02.0")"#,
+        r#"output: regex.matches("a.", regex.escape("a."))"#,
+    ] {
+        let plan = check_all(source).unwrap();
+        round_trip(source, &plan);
+        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_bool(), Some(true), "{source}");
+    }
+}
+
+#[test]
 fn eager_calls_bind_by_name_and_reject_invalid_parameter_layouts() {
     let source = r#"output: join(separator: "-", items: ["one", "two"])"#;
     let plan = check_all(source).unwrap();
