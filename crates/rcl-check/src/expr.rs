@@ -229,6 +229,47 @@ impl Checker<'_> {
         self.fits(expr.span(), value, expected)
     }
 
+    /// A bytes argument marked `utf8` also accepts a string. Apply the
+    /// conversion once to the complete argument, including a default.
+    pub(super) fn utf8_input(&mut self, expr: &ast::Expr, place: Place) -> Option<Expr> {
+        // A byte context can infer a generic result such as first([]).
+        // Probe in an isolated checker: string expressions must retain their
+        // own type so the complete argument is encoded only once below.
+        let mut hinted = self.clone();
+        let inferred = hinted.optional(expr, place, Some(&Type::Bytes));
+        let value = if inferred.as_ref().is_some_and(|v| v.ty == Type::Bytes)
+            && hinted.diags.len() == self.diags.len()
+        {
+            *self = hinted;
+            inferred?
+        } else {
+            self.optional(expr, place, None)?
+        };
+        let span = ungroup(expr).span();
+        let ty = match &value.ty {
+            Type::Nullable(t) => t.as_ref(),
+            t => t,
+        };
+        if !matches!(ty, Type::String | Type::Bytes | Type::Null) {
+            self.error(Code::TypeMismatch, span, "expected bytes or a string");
+            return None;
+        }
+        let value = self.require_present(value, span, place)?;
+        let value = self.fits(span, value, None)?;
+        if value.ty == Type::Bytes {
+            return Some(value);
+        }
+        Some(Expr {
+            at: value.at.clone(),
+            ty: Type::Bytes,
+            kind: ExprKind::Call {
+                function: "convert".into(),
+                args: vec![value],
+                argument_indices: Vec::new(),
+            },
+        })
+    }
+
     fn assignable(&self, source: &Type, target: &Type) -> bool {
         source.widens_to(target) || source.assignable_to(target, |name| self.records.get(name))
     }

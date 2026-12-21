@@ -1662,6 +1662,82 @@ fn impossible_type_test_points_at_the_operator() {
 }
 
 #[test]
+fn utf8_arguments_encode_text_once_and_keep_binary_inputs() {
+    let source = r#"param text: string
+param raw: bytes
+param flag: bool
+
+defaults for exec: stdin: text
+
+exec "cat"
+exec "cat": stdin: raw
+exec "cat": stdin: "ok" if flag else text
+exec "cat": stdin: base64.decode("AP8=")
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("UTF-8 input", &plan);
+    for (i, step) in plan.scenario.steps.iter().enumerate() {
+        let Step::Operation(op) = step else { panic!() };
+        let input = &op.args.iter().find(|a| a.name == "stdin").unwrap().value;
+        assert_eq!(input.ty, Type::Bytes);
+        let converted = matches!(&input.kind, ExprKind::Call {function, args, ..} if function == "convert" && args[0].ty == Type::String);
+        assert_eq!(converted, i == 0 || i == 2);
+    }
+}
+
+#[test]
+fn utf8_arguments_keep_bytes_context_for_generic_results() {
+    let source = r#"defaults for exec: stdin: first([]) ?? base64.decode("")
+exec "cat"
+exec "cat": stdin: first([]) ?? base64.decode("")
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("inferred stdin bytes", &plan);
+    for step in &plan.scenario.steps {
+        let Step::Operation(op) = step else { panic!() };
+        let input = &op.args.iter().find(|a| a.name == "stdin").unwrap().value;
+        assert_eq!(input.ty, Type::Bytes);
+    }
+}
+
+#[test]
+fn utf8_arguments_obey_the_contract_and_report_the_original_position() {
+    for (input, code) in [
+        ("42", "RCL2301"),
+        ("null", "RCL2304"),
+        ("text", "RCL2304"),
+        (r#"bindings["key"]"#, "RCL2303"),
+        ("(42)", "RCL2301"),
+        ("(null)", "RCL2304"),
+        ("(text)", "RCL2304"),
+    ] {
+        let source = format!(
+            "param text: string?\nparam bindings: map[string]\nexec \"cat\":\n    stdin: {input}\n"
+        );
+        let errors = check_all(&source).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), code, "{input} {errors:?}");
+        assert_eq!(
+            (errors[0].position.line, errors[0].position.column),
+            (4, if input.starts_with('(') { 13 } else { 12 })
+        );
+    }
+    let mut contracts = contracts();
+    let exec = contracts
+        .iter_mut()
+        .flat_map(|c| &mut c.operations)
+        .find(|o| o.name == "exec")
+        .unwrap();
+    exec.args
+        .iter_mut()
+        .find(|a| a.name == "stdin")
+        .unwrap()
+        .utf8 = false;
+    let parsed = rcl_syntax::parse("main.rcl", b"exec \"cat\": stdin: \"x\"\n");
+    let errors = rcl_check::check(&parsed, &contracts, &Profile::all(&contracts)).unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2301");
+}
+
+#[test]
 fn command_and_script_blocks_do_not_take_fragments() {
     for (operation, key) in [("exec", "cmd"), ("sh", "script")] {
         let source = format!("{operation}:\n    {key}: f|\n        $[parts]\n");

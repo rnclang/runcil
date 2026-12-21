@@ -90,6 +90,24 @@ only for the steps that use them. A default can read parameters.
 It stays in its own file. Policy defaults and group scopes are still
 in development.
 
+## Pass input to a program
+
+Give `exec` a string or bytes as `stdin`. Runcil encodes a string as
+UTF-8 and writes exactly those bytes. It closes the pipe after writing
+so the program sees the end of its input.
+
+```rcl
+param text: string
+
+exec "wc -c" as size: stdin: text, readOnly: true
+
+output: trim(size.text)
+```
+
+With `--text café`, the result is `"5"`. No newline is added.
+Use `stdin: base64.decode("AP8=")` to send two binary bytes.
+Omitting `stdin` gives the child an empty input.
+
 ## Read a step's output
 
 A result exposes the fields of its output. Here `site.version` reads
