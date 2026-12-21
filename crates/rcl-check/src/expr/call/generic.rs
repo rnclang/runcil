@@ -1,5 +1,6 @@
-//! Collection and ordering calls with one type parameter. Lists and maps
-//! supply the element type. A scalar min or max uses a common operand type.
+//! Calls with one inferred type parameter. A list or map supplies its
+//! element type, min and max take a common type, and document encoders
+//! preserve the value's own type, including nullability.
 
 use rcl_contract::{Function, Signature};
 use rcl_diag::{Code, Span};
@@ -10,7 +11,7 @@ use super::{Argument, ArgumentValue, eager::permutation};
 use crate::{Checker, Place, expr};
 
 impl Checker<'_> {
-    pub(super) fn collection_call(
+    pub(super) fn generic_call(
         &mut self,
         call: &ast::Call,
         function: &Function,
@@ -75,7 +76,7 @@ impl Checker<'_> {
                 break;
             }
         }
-        let Some((sig, slots)) = selected else {
+        let Some((sig, mut slots)) = selected else {
             self.error(
                 mismatch,
                 at,
@@ -133,17 +134,28 @@ impl Checker<'_> {
         }
         for (value, &slot) in inputs.iter().zip(&slots) {
             let arg = &sig.arguments[slot.min(sig.arguments.len() - 1)];
-            if let Some(minimum) = arg.minimum
+            if (arg.minimum.is_some() || arg.maximum.is_some())
                 && let Ok(Some(value)) = rcl_fold::eval(value)
-                && value.as_int().is_some_and(|n| n < minimum)
+                && let Some(n) = value.as_int()
+                && (arg.minimum.is_some_and(|min| n < min)
+                    || arg.maximum.is_some_and(|max| n > max))
             {
                 self.error(
                     Code::InvalidArgument,
                     at,
-                    format!("{} requires {} of at least {minimum}", name, arg.name),
+                    format!("{name} has an out-of-range {} of {n}", arg.name),
                 );
                 return None;
             }
+        }
+        // Defaults follow the explicit arguments in evaluation order.
+        if name == "json" && slots == [0] {
+            inputs.push(Expr {
+                at: self.pos(at),
+                ty: Type::Int,
+                kind: ExprKind::Int { value: 0 },
+            });
+            slots.push(1);
         }
         let argument_indices = permutation(slots);
         if !rcl_plan::valid_call(name, &inputs, &argument_indices, &ty) {
@@ -184,7 +196,7 @@ impl Checker<'_> {
             }
             if let ArgumentValue::Source(source) = arg.value
                 && expr::needs_element_type(source)
-                && accepts(form, arg, None)
+                && (form == "T" || accepts(form, arg, None))
             {
                 empty.get_or_insert(arg.span);
                 continue;
@@ -192,6 +204,12 @@ impl Checker<'_> {
             let decimal =
                 matches!(arg.value, ArgumentValue::Source(source) if self.decimal(source));
             let candidate = match &arg.value {
+                ArgumentValue::Checked(value)
+                    if form == "T"
+                        && sig.parameters[0].constraint.as_deref() == Some("serializable") =>
+                {
+                    Some(&value.ty)
+                }
                 ArgumentValue::Checked(value) => extract(form, expr::required(&value.ty)),
                 ArgumentValue::Source(_) if form == "T" && decimal => {
                     Some(if inferred == Some(Type::Float) {
@@ -255,6 +273,29 @@ impl Checker<'_> {
 }
 
 fn supported(name: &str, sig: &Signature) -> bool {
+    if matches!(name, "json" | "yaml") {
+        let [item, tail @ ..] = sig.arguments.as_slice() else {
+            return false;
+        };
+        return !sig.returns_missing
+            && sig.returns == "string"
+            && matches!(sig.parameters.as_slice(), [t] if !t.explicit && t.name == "T" && t.constraint.as_deref() == Some("serializable"))
+            && !sig
+                .arguments
+                .iter()
+                .any(|a| a.lazy || a.missing || a.variadic || a.format.is_some())
+            && item.ty == "T"
+            && !item.named
+            && item.default.is_none()
+            && matches!((name, tail), ("yaml", []) | ("json", [_]))
+            && tail.iter().all(|indent| {
+                indent.ty == "int"
+                    && indent.named
+                    && indent.default.as_deref() == Some("0")
+                    && indent.minimum == Some(0)
+                    && indent.maximum == Some(16)
+            });
+    }
     sig.returns_missing == matches!(name, "at" | "first" | "last")
         && sig.parameters.iter().all(|p| {
             p.name == "T"

@@ -1,8 +1,8 @@
 //! Standard functions. Keep the error order of language.md, section 8.6.
 
-mod collection;
 mod eager;
 mod fallback;
+mod generic;
 
 use rcl_contract::Function;
 use rcl_diag::{Code, Span};
@@ -112,12 +112,11 @@ impl Checker<'_> {
             }
             return self.render(call, place);
         } else if fixed.is_none()
-            && !rcl_plan::collection_function(&name)
+            && !rcl_plan::generic_function(&name)
             && !matches!(name.as_str(), "parse" | "len" | "sha256" | "default")
         {
             // Even while a call is unsupported, its inputs may read a
-            // parameter and close a default cycle (for example JSON of
-            // the entire params record).
+            // parameter and close a default cycle.
             for arg in &call.args {
                 if !super::is_empty_list(&arg.value) {
                     self.optional(&arg.value, place, None);
@@ -140,8 +139,8 @@ impl Checker<'_> {
         if name == "default" {
             return self.default_call(call, function?, args, place, piped, expected);
         }
-        if rcl_plan::collection_function(&name) {
-            return self.collection_call(call, function?, args, place, piped, expected);
+        if rcl_plan::generic_function(&name) {
+            return self.generic_call(call, function?, args, place, piped, expected);
         }
         if let Some(signature) = fixed {
             return self.fixed_call(call, function?, args, place, piped, signature);

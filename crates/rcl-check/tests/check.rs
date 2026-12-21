@@ -562,6 +562,75 @@ fn pipeline_stages_use_the_same_plan_as_nested_calls() {
 }
 
 #[test]
+fn document_encoders_keep_data_types_and_named_defaults() {
+    for source in [
+        "output: json[float](1) == '1.0'",
+        "output: json(1, indent: 0) == '1'",
+        "output: json([1,null]) == '[1,null]'",
+        "output: json(value: null) == 'null'",
+        "output: json(emptyMap[int]()) == '{}'",
+        "output: json(indent: 16, value: true) == 'true'",
+        "output: json[list[int]]([]) == '[]'",
+        "output: yaml(1) == \"1\\n\"",
+    ] {
+        let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
+        round_trip(source, &plan);
+        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_bool(), Some(true), "{source}");
+    }
+}
+
+#[test]
+fn document_encoders_report_option_errors_and_unknown_input_types() {
+    for (expr, code, word) in [
+        ("json([])", "RCL2307", "[]"),
+        ("json('x', 4)", "RCL2201", "4"),
+        ("json(1, indent: -1)", "RCL4005", "json"),
+        ("yaml(true, indent: 1)", "RCL2202", "indent"),
+        ("json(3, indent: null)", "RCL2304", "null"),
+        ("json[string](1)", "RCL2301", "1"),
+        ("json[int, string](3)", "RCL2305", "string"),
+        ("json(list: 's')", "RCL2202", "list"),
+    ] {
+        let line = format!("output: {expr}");
+        let d = &check_all(&line).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{line} {d:?}");
+        assert_eq!(
+            d.position.column as usize,
+            1 + line.find(word).unwrap(),
+            "{line} {d:?}"
+        );
+    }
+}
+
+#[test]
+fn document_encoder_plans_validate_default_and_explicit_slots() {
+    let source = "param x: string?\noutput: json(x)";
+    let mut plan = check_all(source).unwrap();
+    round_trip(source, &plan);
+    let ExprKind::Call { args, .. } = &mut plan.scenario.output.as_mut().unwrap().kind else {
+        panic!("call")
+    };
+    assert!(matches!(args[1].kind, ExprKind::Int { value: 0 }));
+    args.pop();
+    assert!(plan.validate().is_err());
+
+    let source = "output: json(indent: 3, value: 'x')";
+    let mut plan = check_all(source).unwrap();
+    let ExprKind::Call {
+        argument_indices, ..
+    } = &mut plan.scenario.output.as_mut().unwrap().kind
+    else {
+        panic!("call")
+    };
+    assert_eq!(argument_indices, &[1, 0]);
+    argument_indices.clear();
+    assert!(plan.validate().is_err());
+}
+
+#[test]
 fn ordered_overloads_fold_the_common_type_and_compare_equal_inputs() {
     for source in [
         "output: min(1) == 1",

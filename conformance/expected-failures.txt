@@ -1,7 +1,6 @@
 # One known failure per line. Separate the stage/file.yaml and the exact case name with a tab.
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
 check/accepted.yaml	all type arguments
-check/accepted.yaml	construction with a default
 check/accepted.yaml	navigation in any
 check/errors.yaml	a constant pointer that is none
 check/errors.yaml	a required field that the source does not give
@@ -9,13 +8,11 @@ check/errors.yaml	a secret as data
 check/errors.yaml	a session as data
 check/errors.yaml	bind of a list
 check/errors.yaml	bind to a number
-check/errors.yaml	constant argument above the maximum
 check/errors.yaml	convert from a list to a string
 check/errors.yaml	forward of a field with another type
 check/errors.yaml	forward of a missing field to a required one
 check/errors.yaml	forward of a record that can be null
 check/errors.yaml	forward only a field that the target does not have
-check/errors.yaml	possibly missing value for a function argument with a default
 check/errors.yaml	sortBy an unknown field
 check/errors.yaml	sortBy of a list of numbers
 check/errors.yaml	type test that cannot be true
