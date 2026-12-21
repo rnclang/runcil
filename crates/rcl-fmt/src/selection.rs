@@ -51,6 +51,7 @@ impl Printer<'_> {
                 text: self.text,
                 source: self.source,
                 comments: &[],
+                literal_ends: self.literal_ends,
                 next: 0,
                 embedded: Default::default(),
                 prev_end: None,
