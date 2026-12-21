@@ -562,6 +562,53 @@ fn pipeline_stages_use_the_same_plan_as_nested_calls() {
 }
 
 #[test]
+fn ordered_overloads_fold_the_common_type_and_compare_equal_inputs() {
+    for source in [
+        "output: min(1) == 1",
+        "output: max(1, 0.1) == 1.0",
+        "output: max[float]([1, 2]) == 2.0",
+        "output: min(2.5, (1), 0, -2) == -2.0",
+        "output: min(items: ['z','f']) == 'f'",
+        "output: max(99999999999999999999, 2.0) > 3.0",
+        "output: max(others: 4, first: 2) == 4",
+        "output: min([1s,500ms]) == 500ms",
+        "output: sha256(data: hex.decode('616263')) == sha256(text: 'abc')",
+    ] {
+        let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
+        round_trip(source, &plan);
+        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_bool(), Some(true), "{source}");
+    }
+}
+
+#[test]
+fn ordered_overloads_report_arity_common_type_bounds_and_signature() {
+    for (expr, code, word) in [
+        ("min()", "RCL2301", "min"),
+        ("max(1, 'a')", "RCL2301", "'a'"),
+        ("max(1.0, parse[int]('2'))", "RCL2301", "parse"),
+        ("min([])", "RCL2307", "[]"),
+        ("min([true])", "RCL2305", "min"),
+        ("max[int]([])", "RCL4005", "max"),
+        ("sha256(text: hex.decode('00'))", "RCL2301", "sha256"),
+        ("sha256(3)", "RCL2301", "sha256"),
+        ("true |> sha256", "RCL2302", "sha256"),
+        ("min([true], [false])", "RCL2305", "min"),
+    ] {
+        let line = format!("output: {expr}");
+        let d = &check_all(&line).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{line} {d:?}");
+        assert_eq!(
+            d.position.column as usize,
+            1 + line.find(word).unwrap(),
+            "{line} {d:?}"
+        );
+    }
+}
+
+#[test]
 fn collection_calls_infer_elements_and_apply_expected_types() {
     for source in [
         "output: concat([], [1], [2], [3]) == [1, 2, 3]",
