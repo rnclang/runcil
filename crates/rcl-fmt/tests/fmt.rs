@@ -383,3 +383,18 @@ fn typed_blocks_keep_the_type_on_the_first_line() {
         assert_eq!(format_ok(&once), once);
     }
 }
+
+#[test]
+fn block_lists_are_stable_in_arguments_collections_and_nested_values() {
+    for source in [
+        "exec:\n    cmd:\n        - \"echo\"\n        - \"a\"\n",
+        "output: collect\n    each: x in [1]\n    item:\n        - x\n        - x + 1\n",
+        "output:\n    -\n        - 1\n        - 2\n    - [3]\n",
+        "output:\n    - name: \"test\"\n      # comment\n      port: 80\n",
+        "output:\n    - name: |\n          text\n      label: 1\n",
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once, source);
+        assert_eq!(format_ok(&once), once);
+    }
+}

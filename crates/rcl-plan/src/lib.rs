@@ -411,8 +411,12 @@ pub enum ExprKind {
     },
     /// A record with one present value per field.
     Record {
-        /// Values in the declaration order of the record type.
+        /// Values in source order, which is also the order of evaluation.
         fields: Vec<Expr>,
+        /// The field index in the record type for each value. Omit this
+        /// permutation when the source already uses the type's field order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        field_indices: Vec<u32>,
     },
     /// A call to an eager standard function without explicit type arguments.
     Call {
@@ -1100,14 +1104,28 @@ impl<'a> Validator<'a> {
                 }
                 Ok(())
             }
-            ExprKind::Record { fields } => {
+            ExprKind::Record {
+                fields,
+                field_indices,
+            } => {
                 let Some(record) = expr.ty.record().and_then(|r| self.records.get(r)) else {
                     fail!("{} needs a record type", expr.at);
                 };
                 if fields.len() != record.fields.len() {
                     fail!("{} has the wrong number of record fields", expr.at);
                 }
-                for (value, field) in fields.iter().zip(&record.fields) {
+                if !field_indices.is_empty() && field_indices.len() != fields.len() {
+                    fail!("{} has the wrong number of record field indices", expr.at);
+                }
+                let mut seen = BTreeSet::new();
+                for (i, value) in fields.iter().enumerate() {
+                    let index = field_indices.get(i).map_or(i, |&index| index as usize);
+                    let Some(field) = record.fields.get(index) else {
+                        fail!("{} has an unknown record field index", expr.at);
+                    };
+                    if !field_indices.is_empty() && !seen.insert(index) {
+                        fail!("{} repeats a record field index", expr.at);
+                    }
                     if value.ty != field.ty {
                         fail!("{} has the wrong type for field {}", expr.at, field.name);
                     }

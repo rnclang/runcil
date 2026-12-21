@@ -372,6 +372,13 @@ pub enum Expr {
         /// The name of the field.
         name: Ident,
     },
+    /// A block with a dash before each list element.
+    Elements {
+        /// The elements in source order.
+        items: Vec<Expr>,
+        /// From the first dash through the last element.
+        span: Span,
+    },
     /// `[a, b]`.
     List {
         /// The elements.
@@ -409,8 +416,10 @@ pub enum Expr {
 impl Expr {
     /// Whether parsing the value already consumed the end of its last line.
     pub(crate) fn ends_line(&self) -> bool {
-        matches!(self, Self::Collect(_) | Self::Construct { .. })
-            || matches!(self, Self::Fields(f) if !f.line)
+        matches!(
+            self,
+            Self::Collect(_) | Self::Construct { .. } | Self::Elements { .. }
+        ) || matches!(self, Self::Fields(f) if !f.line)
     }
 
     /// The expression in the source.
@@ -426,7 +435,9 @@ impl Expr {
             Expr::Construct { ty, fields } => ty.span.to(fields.span),
             Expr::Index { base, brackets, .. } => base.span().to(*brackets),
             Expr::Field { base, name } => base.span().to(name.span),
-            Expr::List { span, .. } | Expr::Paren { span, .. } => *span,
+            Expr::List { span, .. } | Expr::Elements { span, .. } | Expr::Paren { span, .. } => {
+                *span
+            }
             Expr::Not { op, operand } => op.to(operand.span()),
             Expr::Binary { left, right, .. } => left.span().to(right.span()),
         }

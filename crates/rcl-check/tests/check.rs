@@ -173,6 +173,41 @@ fn collect_item_fields_report_key_and_value_errors_at_the_source() {
 }
 
 #[test]
+fn block_list_uses_common_record_order_and_validates_field_indices() {
+    let source =
+        "output:\n    - name: \"web\"\n      port: 80\n    - port: 443\n      name: \"db\"\n";
+    let plan = check_all(source).unwrap();
+    round_trip("list of records", &plan);
+    for indices in [vec![0], vec![1, 1], vec![1, 2], vec![], vec![0, 1]] {
+        let mut bad = plan.clone();
+        let ExprKind::List { items } = &mut bad.scenario.output.as_mut().unwrap().kind else {
+            panic!("list")
+        };
+        assert_eq!(items[0].ty, items[1].ty);
+        let ExprKind::Record { field_indices, .. } = &mut items[1].kind else {
+            panic!("record")
+        };
+        assert_eq!(field_indices, &[1, 0]);
+        *field_indices = indices.clone();
+        assert!(bad.validate().is_err(), "{indices:?}");
+    }
+    let maps = r#"values:
+    store: map[list[map[int]]]
+        "ports":
+            - key: 1
+              "static": 2
+            - "other": 3
+    key: "web"
+output: store
+"#;
+    round_trip("map with list of maps", &check_all(maps).unwrap());
+    let source = "output:\n    - name: 42\n    - name: \"db\"\n";
+    let errors = check_all(source).unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2301");
+    assert_eq!((errors[0].position.line, errors[0].position.column), (3, 7));
+}
+
+#[test]
 fn typed_map_keys_read_later_bindings_and_preserve_local_iteration_names() {
     for source in [
         r#"param env: string

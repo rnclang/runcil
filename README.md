@@ -101,6 +101,28 @@ With `--hosts web --hosts db`, the first record is
 `{"index":0,"endpoint":"https://web"}`. The [collection example](fuzz/seeds/collect-item.rcl)
 uses record fields to construct a map.
 
+## List servers
+
+Start each list element with `-`. In a record, align the remaining keys
+with the first one. Each record in the list can give the same fields in
+a different order.
+
+```rcl
+values:
+    servers:
+        - name: "web01"
+          port: 80
+        - port: 443
+          name: "web02"
+
+output: collect
+    each: server in servers
+    item: "$(server.name):$(server.port)"
+```
+
+This prints `["web01:80","web02:443"]`. The [server example](fuzz/seeds/servers.rcl)
+also uses nested records and a list of strings.
+
 ## Return structured data
 
 A block of fields in `values` or `output` builds a record. Use a dot to read

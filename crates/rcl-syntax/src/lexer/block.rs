@@ -16,7 +16,7 @@ enum Ending {
 
 impl Lexer<'_> {
     /// Recognize a marker only at the end of a line outside brackets.
-    pub(super) fn block(&mut self, first: usize) -> bool {
+    pub(super) fn block(&mut self) -> bool {
         let start = self.pos;
         let formatted = self.bytes[start] == b'f';
         let mark = start + usize::from(formatted);
@@ -40,12 +40,7 @@ impl Lexer<'_> {
             _ => return false,
         };
         let header_end = comment.map_or(p, |c| c.end as usize);
-        let mut key = *self.indents.last().unwrap_or(&0);
-        if let [dash, name, ..] = &self.tokens[first..]
-            && dash.kind == Kind::Minus
-        {
-            key += (name.span.start - dash.span.start) as usize;
-        }
+        let key = *self.indents.last().unwrap_or(&0);
         self.pos = header_end;
         self.line_break();
         let lines = self.content(key + 4, ending);

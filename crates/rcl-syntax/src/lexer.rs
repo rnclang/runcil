@@ -308,7 +308,7 @@ impl Lexer<'_> {
                 }
                 b'#' => self.comment(!physical_has_token),
                 _ => {
-                    if self.brackets.is_empty() && self.block(first) {
+                    if self.brackets.is_empty() && self.block() {
                         break;
                     }
                     physical_has_token = true;
@@ -316,7 +316,16 @@ impl Lexer<'_> {
                     let result = self.token(self.pos, &mut brackets, false);
                     self.brackets = brackets;
                     match result {
-                        Ok((token, next)) => {
+                        Ok((mut token, next)) => {
+                            if token.kind == Kind::Minus
+                                && self.tokens.len() == first
+                                && matches!(self.byte(next), None | Some(b' ' | b'\r' | b'\n'))
+                            {
+                                token.kind = Kind::Dash;
+                            }
+                            if token.kind == Kind::Colon && self.brackets.is_empty() {
+                                self.list_field(first);
+                            }
                             self.tokens.push(token);
                             self.pos = next;
                         }
@@ -362,6 +371,35 @@ impl Lexer<'_> {
             let end = self.tokens.last().map_or(0, |t| t.span.end as usize);
             self.push(Kind::Newline, end, end);
         }
+    }
+
+    /// Treat the first key in `- name: value` as the start of an indented
+    /// block (language.md, section 11.3). Wait for a colon outside brackets
+    /// so a call with named arguments is still an ordinary list element.
+    fn list_field(&mut self, first: usize) {
+        let [dash, key, ..] = &self.tokens[first..] else {
+            return;
+        };
+        if dash.kind != Kind::Dash || key.kind == Kind::Newline {
+            return;
+        }
+        let end = dash.span.end;
+        let start = key.span.start;
+        let column = self.indents.last().copied().unwrap_or(0) + (start - dash.span.start) as usize;
+        self.indents.push(column);
+        self.tokens.splice(
+            first + 1..first + 1,
+            [
+                Token {
+                    kind: Kind::Newline,
+                    span: Span::new(end, end),
+                },
+                Token {
+                    kind: Kind::Indent,
+                    span: Span::new(start, start),
+                },
+            ],
+        );
     }
 
     /// Reads a comment at `pos`, up to the end of its line.

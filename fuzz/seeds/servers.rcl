@@ -1,0 +1,22 @@
+param env: string
+values:
+    servers:
+        - name: "web-$env"
+          info:
+              port: 80
+              enabled: true
+        -
+            info:
+                enabled: false
+                port: 443
+            name: "db-$env"
+
+output:
+    servers: servers
+    urls: collect
+        each: server in servers
+        item: "$(server.name):$(server.info.port)"
+    notes:
+        - |-
+            hello
+        - "ok"

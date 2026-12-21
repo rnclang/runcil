@@ -53,8 +53,10 @@ pub enum Kind {
     NotEq,
     /// `+`
     Plus,
-    /// `-`
+    /// `-` as an operator.
     Minus,
+    /// `-` followed by a space or line break at the start of a list item.
+    Dash,
     /// `*`
     Star,
     /// `/`
@@ -112,7 +114,7 @@ impl Kind {
             Kind::Eq => "\"==\"",
             Kind::NotEq => "\"!=\"",
             Kind::Plus => "\"+\"",
-            Kind::Minus => "\"-\"",
+            Kind::Minus | Kind::Dash => "\"-\"",
             Kind::Star => "\"*\"",
             Kind::Slash => "\"/\"",
             Kind::Percent => "\"%\"",

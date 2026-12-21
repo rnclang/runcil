@@ -275,3 +275,20 @@ fn bytes_that_are_not_utf8() {
         .collect();
     assert_eq!(got, [("RCL1001".to_owned(), 2, 3)]);
 }
+
+#[test]
+fn block_list_marks_only_a_separated_leading_dash() {
+    let source = b"output:\n    - -1\n    - f(a: 2)\n    - (x): 3\n      y: 4\n    -5\n";
+    let lexed = lex("elements.rcl", source);
+    assert_eq!(lexed.diagnostics, []);
+    let kinds: Vec<_> = lexed.tokens.into_iter().map(|t| t.kind).collect();
+    use Kind::*;
+    assert_eq!(
+        kinds,
+        [
+            Ident, Colon, Newline, Indent, Dash, Minus, Int, Newline, Dash, Ident, LParen, Ident,
+            Colon, Int, RParen, Newline, Dash, Newline, Indent, LParen, Ident, RParen, Colon, Int,
+            Newline, Ident, Colon, Int, Newline, Dedent, Minus, Int, Newline, Dedent, Eof,
+        ]
+    );
+}

@@ -81,7 +81,7 @@ impl Printer<'_> {
         match &part.value {
             ArgValue::Fields(fields) => self.fields(&key.name, key.span, fields, indent),
             ArgValue::Expr(expr) => {
-                let line = format!("{}: {}", key.name, self.expr_at(expr, indent));
+                let line = self.after(&format!("{}:", key.name), expr, indent);
                 self.unit(indent, key.span.start, expr.span().end, &line);
             }
         }

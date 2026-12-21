@@ -39,7 +39,7 @@ impl Checker<'_> {
             ExprKind::Field { base, .. } => {
                 self.constant(base);
             }
-            ExprKind::Record { fields: items }
+            ExprKind::Record { fields: items, .. }
             | ExprKind::Call { args: items, .. }
             | ExprKind::List { items }
             | ExprKind::Text { parts: items }
