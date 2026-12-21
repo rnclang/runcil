@@ -363,6 +363,7 @@ impl<'a> Checker<'a> {
             (ArgValue::Expr(ast::Expr::Str(s)), _) if arg.literal == Some(Literal::Command) => {
                 self.command(s, place)?
             }
+            (ArgValue::Expr(expr), Type::Bytes) if arg.utf8 => self.utf8_input(expr, place)?,
             (_, Type::List(item)) if arg.single => self.list_or_item(value, place, &ty, item)?,
             (ArgValue::Fields(fields), _) => self.map(fields, &ty, place)?,
             (ArgValue::Expr(expr), _) => self.value(expr, place, Some(&ty))?,

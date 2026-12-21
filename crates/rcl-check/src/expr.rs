@@ -229,6 +229,38 @@ impl Checker<'_> {
         self.fits(expr.span(), value, expected)
     }
 
+    /// A bytes argument marked `utf8` also accepts a string. Apply the
+    /// conversion once to the complete argument, including a default.
+    pub(super) fn utf8_input(&mut self, expr: &ast::Expr, place: Place) -> Option<Expr> {
+        let value = self.optional(expr, place, None)?;
+        let ty = match &value.ty {
+            Type::Nullable(t) => t.as_ref(),
+            t => t,
+        };
+        if !matches!(ty, Type::String | Type::Bytes | Type::Null) {
+            self.error(
+                Code::TypeMismatch,
+                expr.span(),
+                "expected bytes or a string",
+            );
+            return None;
+        }
+        let value = self.require_present(value, expr.span(), place)?;
+        let value = self.fits(expr.span(), value, None)?;
+        if value.ty == Type::Bytes {
+            return Some(value);
+        }
+        Some(Expr {
+            at: value.at.clone(),
+            ty: Type::Bytes,
+            kind: ExprKind::Call {
+                function: "convert".into(),
+                args: vec![value],
+                argument_indices: Vec::new(),
+            },
+        })
+    }
+
     fn assignable(&self, source: &Type, target: &Type) -> bool {
         source.widens_to(target) || source.assignable_to(target, |name| self.records.get(name))
     }

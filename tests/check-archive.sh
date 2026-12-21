@@ -2092,6 +2092,54 @@ for result in all missing null extra tags wrong; do
 done
 
 # Instantiate nested generic records and keep the written types in CLI help.
+cat >stdinput.rcl <<'EOF'
+param text: string
+param ignored: string = ""
+
+defaults for exec: stdin: text, readOnly: true
+
+exec "cat" as copy
+exec "wc -c" as size
+exec "wc -c" as binary: stdin: base64.decode("AP8=")
+exec "cat" as empty: stdin: ""
+exec "true" as stopped: stdin: ignored
+
+output:
+    copied: copy.stdout
+    length: trim(size.text)
+    binary: trim(binary.text)
+    empty: empty.stdout
+    stopped: stopped.succeeded
+EOF
+printf '%s\n' '{"text":"café"}' >stdinput-0.json
+printf '%s\n' '{"text":"a\nb\n"}' >stdinput-1.json
+printf '%s\n' '{"text":"a\u0000b"}' >stdinput-2.json
+printf '%s\n' '{"text":""}' >stdinput-3.json
+printf '{"text":"","ignored":"%1048576s"}\n' '' >stdinput-long.json
+test "$(wc -c <stdinput-long.json)" -gt 1048576
+offline "$runcil" fmt --check stdinput.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "stdinput-$mode" stdinput.rcl
+    capture "stdinput-0-$mode" "./stdinput-$mode" --args-file stdinput-0.json
+    test "$(cat "stdinput-0-$mode.status")" = 0
+    test "$(cat "stdinput-0-$mode.out")" = '{"copied":"café","length":"5","binary":"2","empty":"","stopped":true}'
+    capture "stdinput-1-$mode" "./stdinput-$mode" --args-file stdinput-1.json
+    test "$(cat "stdinput-1-$mode.status")" = 0
+    test "$(cat "stdinput-1-$mode.out")" = '{"copied":"a\nb\n","length":"4","binary":"2","empty":"","stopped":true}'
+    capture "stdinput-2-$mode" "./stdinput-$mode" --args-file stdinput-2.json
+    test "$(cat "stdinput-2-$mode.status")" = 0
+    test "$(cat "stdinput-2-$mode.out")" = '{"copied":"a\u0000b","length":"3","binary":"2","empty":"","stopped":true}'
+    capture "stdinput-3-$mode" "./stdinput-$mode" --args-file stdinput-3.json
+    test "$(cat "stdinput-3-$mode.status")" = 0
+    test "$(cat "stdinput-3-$mode.out")" = '{"copied":"","length":"0","binary":"2","empty":"","stopped":true}'
+    capture "stdinput-ignored-$mode" "./stdinput-$mode" --args-file stdinput-long.json
+    test "$(cat "stdinput-ignored-$mode.status")" = 0
+    test "$(cat "stdinput-ignored-$mode.out")" = '{"copied":"","length":"0","binary":"2","empty":"","stopped":true}'
+done
+for result in 0 1 2 3 ignored; do
+    compare "stdinput-$result-merged" "stdinput-$result-objects"
+done
+
 cat >dyncompare.rcl <<'EOF'
 type Item:
     name: string
