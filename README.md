@@ -199,6 +199,34 @@ With `{"patch":{"note":null}}` in an argument file, this prints
 keeps its required fields and defaults. Use `partial` on that record
 too if its fields should be optional.
 
+## Assign a record by field name
+
+Use a smaller input record when a destination has extra optional fields.
+The field order can differ. This also works inside lists and maps.
+
+```rcl
+type Input:
+    name: string
+    port: int
+type Service:
+    port: int?
+    name: string
+    region?: string
+
+param input: Input
+
+output: Service = input
+```
+
+With `{"input":{"name":"api","port":80}}`, the program prints
+`{"port":80,"name":"api"}`. Assignment leaves `region` absent. Every
+input field must exist in the destination, and every required destination
+field must be required in the input. This includes fields with defaults.
+
+Assigning a record to `any` gives a map of its present fields. This rule
+also applies to nested records. A place that requires a specific map
+type needs a map value.
+
 ## Copy fields into a record
 
 Use `forward` to copy matching fields from a record. Give the receiver

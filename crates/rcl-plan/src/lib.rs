@@ -455,7 +455,8 @@ pub enum ExprKind {
         /// The unchanged reference with its declared type.
         value: Box<Expr>,
     },
-    /// A lossless change of static type, such as an int used as an int?.
+    /// Assignment to a wider type. Records can change layout or become
+    /// maps at `any` positions. No field default or scalar conversion applies.
     Widen {
         /// The unchanged value at its original type.
         value: Box<Expr>,
@@ -1318,7 +1319,10 @@ impl<'a> Validator<'a> {
                 self.expr_in(value, scope)
             }
             ExprKind::Widen { value } => {
-                if !value.ty.widens_to(&expr.ty) {
+                if !value
+                    .ty
+                    .assignable_to(&expr.ty, |name| self.records.get(name).copied())
+                {
                     fail!("{} cannot widen {} to {}", expr.at, value.ty, expr.ty);
                 }
                 self.expr_in(value, scope)

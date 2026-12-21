@@ -228,6 +228,10 @@ impl Checker<'_> {
         self.fits(expr.span(), value, expected)
     }
 
+    fn assignable(&self, source: &Type, target: &Type) -> bool {
+        source.widens_to(target) || source.assignable_to(target, |name| self.records.get(name))
+    }
+
     /// Reports `RCL2304` for a value that can be null and `RCL2301` for one
     /// that is not of the type `expected`.
     pub(super) fn fits(
@@ -237,13 +241,13 @@ impl Checker<'_> {
         expected: Option<&Type>,
     ) -> Option<Expr> {
         if let Some(want) = expected
-            && value.ty.widens_to(want)
+            && self.assignable(&value.ty, want)
         {
             widen(&mut value, want);
             return Some(value);
         }
         if value.ty == Type::Null
-            || matches!(&value.ty, Type::Nullable(inner) if expected.is_none_or(|e| **inner == *e))
+            || matches!(&value.ty, Type::Nullable(inner) if expected.is_none_or(|e| self.assignable(inner, e)))
         {
             self.error(Code::NullValueRead, span, "the value can be null");
             return None;
@@ -762,7 +766,7 @@ impl Checker<'_> {
                 return None;
             }
         };
-        if !needle.ty.widens_to(want) && needle.ty != Type::Null && required(&needle.ty) != want {
+        if needle.ty != Type::Null && !self.assignable(required(&needle.ty), want) {
             self.error(
                 Code::InvalidOperands,
                 op_span,
@@ -940,6 +944,9 @@ impl Checker<'_> {
     /// order. Field access uses the indices of that type, including in
     /// nested records. Lists can themselves contain record literals.
     fn align_element(&self, value: &mut Expr, common: &Type) -> bool {
+        if !self.assignable(&value.ty, common) {
+            return false;
+        }
         if value.ty.widens_to(common) {
             widen(value, common);
             return true;
@@ -964,9 +971,6 @@ impl Checker<'_> {
                 let Some(target) = self.records.get(target) else {
                     return false;
                 };
-                if source.fields.len() != target.fields.len() {
-                    return false;
-                }
                 let by_name: std::collections::HashMap<_, _> = target
                     .fields
                     .iter()
@@ -980,8 +984,7 @@ impl Checker<'_> {
                     let Some(&(index, field)) = by_name.get(original.name.as_str()) else {
                         return false;
                     };
-                    if original.optional != field.optional || !self.align_element(child, &field.ty)
-                    {
+                    if !self.align_element(child, &field.ty) {
                         return false;
                     }
                     indices.push(u32::try_from(index).expect("fewer than 2^32 fields"));
@@ -1014,7 +1017,10 @@ impl Checker<'_> {
                     return false;
                 }
             }
-            _ => return false,
+            _ => {
+                widen(value, common);
+                return true;
+            }
         }
         value.ty = common.clone();
         true
@@ -1736,8 +1742,8 @@ fn arithmetic(op: BinOp, a: &Type, b: &Type) -> Option<(BinaryOp, Type)> {
     })
 }
 
-/// A wider static type does not change the stored value. Keep the
-/// original expression intact so validation can still check its operands.
+/// Keep the source type so validation can check the assignment and the
+/// backend can distinguish a static change from a new record layout.
 fn widen(value: &mut Expr, target: &Type) {
     if value.ty != *target {
         let inner = Expr {

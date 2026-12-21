@@ -2092,6 +2092,74 @@ for result in all missing null extra tags wrong; do
 done
 
 # Instantiate nested generic records and keep the written types in CLI help.
+cat >assignments.rcl <<'EOF'
+type Data:
+    name: string
+    count: int
+    note?: string?
+type View:
+    count: int?
+    name: any
+    extra?: bool
+    note?: string?
+type Source:
+    rows: map[list[Data?]]
+type Target:
+    rows: map[list[View?]]
+    info?: string
+type Box:
+    data: any
+    view: View
+
+param row: Data
+param source: Source
+param view: View = row
+param target: Target = source
+param data: any = source
+param rows: list[any] = [row]
+
+values:
+    box: Box
+        data: row
+        view: row
+
+output:
+    view: view
+    count: view.count
+    name: view.name
+    target: target
+    nested: data.rows.prod[0].name
+    first: rows[0].count
+    box: box
+    copied: box.data.name
+    tag: box.data.note
+    reversed: reverse[View]([row])
+    original: row
+EOF
+printf '%s\n' '{"row":{"name":"main","count":7},"source":{"rows":{"prod":[{"name":"db","count":2,"note":null},null]}}}' >assignments-0.json
+printf '%s\n' '{"row":{"name":"web","count":0,"note":null},"source":{"rows":{"prod":[null]}}}' >assignments-1.json
+printf '%s\n' '{"row":{"name":"host","count":-1,"note":"keep"},"source":{"rows":{"prod":[]}}}' >assignments-2.json
+printf '%s\n' '{"row":{"name":"original","count":5},"source":{"rows":{}},"view":{"name":"custom","count":null,"extra":true}}' >assignments-3.json
+offline "$runcil" fmt --check assignments.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "assignments-$mode" assignments.rcl
+    capture "assignments-0-$mode" "./assignments-$mode" --args-file assignments-0.json
+    test "$(cat "assignments-0-$mode.status")" = 0
+    test "$(cat "assignments-0-$mode.out")" = '{"view":{"count":7,"name":"main"},"count":7,"name":"main","target":{"rows":{"prod":[{"count":2,"name":"db","note":null},null]}},"nested":"db","first":7,"box":{"data":{"count":7,"name":"main"},"view":{"count":7,"name":"main"}},"copied":"main","reversed":[{"count":7,"name":"main"}],"original":{"name":"main","count":7}}'
+    capture "assignments-1-$mode" "./assignments-$mode" --args-file assignments-1.json
+    test "$(cat "assignments-1-$mode.status")" = 0
+    test "$(cat "assignments-1-$mode.out")" = '{"view":{"count":0,"name":"web","note":null},"count":0,"name":"web","target":{"rows":{"prod":[null]}},"first":0,"box":{"data":{"count":0,"name":"web","note":null},"view":{"count":0,"name":"web","note":null}},"copied":"web","tag":null,"reversed":[{"count":0,"name":"web","note":null}],"original":{"name":"web","count":0,"note":null}}'
+    capture "assignments-2-$mode" "./assignments-$mode" --args-file assignments-2.json
+    test "$(cat "assignments-2-$mode.status")" = 0
+    test "$(cat "assignments-2-$mode.out")" = '{"view":{"count":-1,"name":"host","note":"keep"},"count":-1,"name":"host","target":{"rows":{"prod":[]}},"first":-1,"box":{"data":{"count":-1,"name":"host","note":"keep"},"view":{"count":-1,"name":"host","note":"keep"}},"copied":"host","tag":"keep","reversed":[{"count":-1,"name":"host","note":"keep"}],"original":{"name":"host","count":-1,"note":"keep"}}'
+    capture "assignments-3-$mode" "./assignments-$mode" --args-file assignments-3.json
+    test "$(cat "assignments-3-$mode.status")" = 0
+    test "$(cat "assignments-3-$mode.out")" = '{"view":{"count":null,"name":"custom","extra":true},"count":null,"name":"custom","target":{"rows":{}},"first":5,"box":{"data":{"count":5,"name":"original"},"view":{"count":5,"name":"original"}},"copied":"original","reversed":[{"count":5,"name":"original"}],"original":{"name":"original","count":5}}'
+done
+for result in 0 1 2 3; do
+    compare "assignments-$result-merged" "assignments-$result-objects"
+done
+
 cat >generic.rcl <<'EOF'
 type Pair[A, B]:
     left: A

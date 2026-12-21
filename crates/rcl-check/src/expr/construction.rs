@@ -170,7 +170,7 @@ impl Checker<'_> {
     ) -> Option<Expr> {
         let ty = &member.ty;
         // Report the wrong type before a missing or null value.
-        if value.ty != Type::Null && !required(&value.ty).widens_to(ty) {
+        if value.ty != Type::Null && !self.assignable(required(&value.ty), ty) {
             return self.fits(span, value, Some(ty));
         }
         let value = if !member.optional && member.default.is_none() {
