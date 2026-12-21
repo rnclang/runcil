@@ -10,7 +10,7 @@ mkdir "$work/releases"
 cp examples/releases/*.rcl examples/releases/releases.json "$work/releases/"
 cd "$work"
 mkdir path
-for utility in echo printf cat wc od true; do
+for utility in echo printf cat wc od true false; do
     ln -s "$(type -P "$utility")" "path/$utility"
 done
 offline() {
