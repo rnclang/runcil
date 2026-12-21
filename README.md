@@ -404,6 +404,11 @@ cases by file and name. New failures, unexpected passes and removed cases
 fail the suite. Remove a line when its case passes. No case of
 `slice1.yaml` can be listed.
 
+## Design notes
+
+The [proposal for `runcil doc`](docs/design/doc/README.md) compares Markdown,
+JSON and offline HTML for two working scenarios. The command is planned.
+
 ## Project
 
 `runcil` is written in Rust. It replaces

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Runcil reference</title>
+<style>body{max-width:65ch;margin:auto;padding:1rem;font:1rem/1.5 system-ui;overflow-wrap:anywhere}dt{font-weight:bold}dd{margin:0 0 1rem}a:focus-visible{outline:3px solid currentColor}</style>
+</head>
+<body>
+<h1>Runcil reference</h1>
+<nav aria-label="Contents"><ul>
+<li><a href="#d-main_2Ercl">main.rcl</a></li>
+<li><a href="#d-lib_2Ercl--template--address">lib.rcl / address</a></li>
+</ul></nav>
+<main>
+<section aria-labelledby="d-main_2Ercl">
+<h2 id="d-main_2Ercl">main.rcl</h2>
+<p>Print the address of a service.</p>
+<p><code>runcil run main.rcl [options] [--] &lt;host-name&gt;</code></p>
+<h3>Parameters</h3>
+<dl>
+<dt id="d-main_2Ercl--param--hostName"><code>hostName</code> (<code>--host-name</code>)</dt>
+<dd><code>string</code>, required, positional. Host name without a port.</dd>
+<dt id="d-main_2Ercl--param--port"><code>port</code> (<code>--port</code>)</dt>
+<dd><code>int</code>, optional, default <code>443</code>. TCP port.</dd>
+</dl>
+<p>Returns <code>string</code>.</p>
+<p>Imports <code>lib.rcl</code> as <code>lib</code>. See <a href="#d-lib_2Ercl--template--address"><code>lib.address</code></a>.</p>
+</section>
+<section aria-labelledby="d-lib_2Ercl--template--address">
+<h2 id="d-lib_2Ercl--template--address">lib.rcl / address</h2>
+<p>Format a host and port.</p>
+<h3>Parameters</h3>
+<dl>
+<dt id="d-lib_2Ercl--template--address--param--host"><code>host</code></dt>
+<dd><code>string</code>, required. Server name.</dd>
+<dt id="d-lib_2Ercl--template--address--param--port"><code>port</code></dt>
+<dd><code>int</code>, required. Service port.</dd>
+</dl>
+<p>Returns <code>string</code>.</p>
+</section>
+</main>
+</body>
+</html>

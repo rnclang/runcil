@@ -1,0 +1,11 @@
+## Print the address of a service.
+
+import "./lib.rcl"
+
+## Host name without a port.
+primary param hostName: string
+
+## TCP port.
+param port: int = 443
+
+output: render(lib.address, hostName, port)

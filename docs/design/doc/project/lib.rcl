@@ -1,0 +1,12 @@
+## Format a host and port.
+template address:
+    ## Server name.
+    param host: string
+    ## Service port.
+    param port: int
+    text: "$host:$port"
+
+test "HTTPS":
+    template: address
+    input: host: "web", port: 443
+    expect: "web:443"

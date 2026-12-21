@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "d-release_2Ercl",
+      "path": "release.rcl",
+      "doc": "Report the release directory.",
+      "usage": "runcil run release.rcl [options]",
+      "params": [
+        {
+          "id": "d-release_2Ercl--param--dir",
+          "name": "dir",
+          "option": "--dir",
+          "type": "string",
+          "required": false,
+          "positional": false,
+          "defaultSource": "\"/srv/releases\"",
+          "doc": "Directory that holds releases."
+        }
+      ],
+      "imports": [],
+      "output": {
+        "type": "string"
+      }
+    }
+  ],
+  "templates": []
+}
