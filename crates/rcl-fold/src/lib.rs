@@ -2,7 +2,7 @@
 //! the generated program. This crate has no frame and cannot read names.
 
 use rcl_diag::{Code, Diagnostic, Position};
-use rcl_plan::{BinaryOp, Expr, ExprKind, MatchPattern, Type};
+use rcl_plan::{BinaryOp, Expr, ExprKind, MatchPattern, PresenceTest, Type};
 use rcl_value::{EvalError, Pos, func, ops, value};
 
 pub use rcl_value::Value;
@@ -31,6 +31,7 @@ pub fn is_constant(expr: &Expr) -> bool {
         }
         ExprKind::Call { args, .. } => args.iter().all(is_constant),
         ExprKind::Parse { text: operand }
+        | ExprKind::Test { operand, .. }
         | ExprKind::Not { operand }
         | ExprKind::Neg { operand } => is_constant(operand),
         ExprKind::Binary { left, right, .. } => is_constant(left) && is_constant(right),
@@ -139,6 +140,15 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         ExprKind::Neg { operand } => {
             ops::int_neg(Pos::NONE, &evaluate(operand)?).map_err(report)?
         }
+        ExprKind::Test { operand, test } => {
+            let item = evaluate(operand)?;
+            Value::bool(match test {
+                PresenceTest::Missing => item.is_missing(),
+                PresenceTest::Present => !item.is_missing(),
+                PresenceTest::Null => item.is_null(),
+                PresenceTest::HasValue => !item.is_missing() && !item.is_null(),
+            })
+        }
         ExprKind::Not { operand } => ops::not(&evaluate(operand)?),
         ExprKind::Binary { op, left, right } => {
             let a = evaluate(left)?;
@@ -146,6 +156,7 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
                 BinaryOp::And if a.as_bool() == Some(false) => a,
                 BinaryOp::Or if a.as_bool() == Some(true) => a,
                 BinaryOp::And | BinaryOp::Or => evaluate(right)?,
+                BinaryOp::MapIndex => ops::map_index(&a, &evaluate(right)?),
                 BinaryOp::ListIndex => {
                     ops::list_index(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
                 }

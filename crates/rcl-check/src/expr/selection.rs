@@ -55,8 +55,12 @@ impl Checker<'_> {
             }
             cases.push(patterns);
         }
-        let values =
-            self.common_values(selection.arms.iter().map(|a| &a.value), place, expected)?;
+        let values = self.common_values(
+            selection.arms.iter().map(|a| &a.value),
+            place,
+            expected,
+            false,
+        )?;
         let ty = values.first()?.ty.clone();
         let arms = cases
             .into_iter()

@@ -1,6 +1,7 @@
 //! Expressions: names, types, presence and the plan nodes.
 
 mod call;
+mod presence;
 mod selection;
 
 use rcl_diag::{Code, Span};
@@ -196,10 +197,24 @@ impl Checker<'_> {
         }
     }
 
-    /// An expression. Its value can be null; the caller decides if that is
-    /// allowed. A value that can be missing is reported here, because every
-    /// place of this part requires a present value.
+    /// A present value. The caller decides whether null is allowed.
     pub(crate) fn expr(
+        &mut self,
+        expr: &ast::Expr,
+        place: Place,
+        expected: Option<&Type>,
+    ) -> Option<Expr> {
+        let value = self.optional(expr, place, expected)?;
+        let mut source = expr;
+        while let ast::Expr::Paren { inner, .. } = source {
+            source = inner;
+        }
+        self.require_present(value, source.span(), place)
+    }
+
+    /// Check an expression where a missing result is meaningful. Nested
+    /// operands still follow the rules of their own operators.
+    pub(crate) fn optional(
         &mut self,
         expr: &ast::Expr,
         place: Place,
@@ -273,7 +288,7 @@ impl Checker<'_> {
             ast::Expr::Match(value) => self.match_value(value, place, expected),
             ast::Expr::Collect(collect) => self.collect(collect, place, expected.map(required)),
             ast::Expr::Paren { inner, .. } => {
-                let value = self.expr(inner, place, expected)?;
+                let value = self.optional(inner, place, expected)?;
                 match expected {
                     // The innermost part that does not fit is reported.
                     Some(want) if value.ty != *want && !is_nullable_of(&value.ty, want) => {
@@ -318,7 +333,7 @@ impl Checker<'_> {
                 let condition = self.value(condition, place, Some(&Type::Bool));
                 let branches = [value.as_ref(), fallback.as_ref()];
                 let [value, fallback]: [Expr; 2] = self
-                    .common_values(branches.into_iter(), place, expected)?
+                    .common_values(branches.into_iter(), place, expected, true)?
                     .try_into()
                     .ok()?;
                 Some(Expr {
@@ -331,14 +346,9 @@ impl Checker<'_> {
                     },
                 })
             }
-            ast::Expr::Test { op, .. } => {
-                self.error(
-                    Code::NotSupported,
-                    *op,
-                    "this operator is not supported yet",
-                );
-                None
-            }
+            ast::Expr::Test {
+                operand, op, test, ..
+            } => self.presence_test(*op, test, operand, place),
             ast::Expr::Not { operand, .. } => {
                 let operand = self.value(operand, place, Some(&Type::Bool))?;
                 node(
@@ -487,17 +497,9 @@ impl Checker<'_> {
         place: Place,
     ) -> Option<Expr> {
         let collection = self.value(base, place, None)?;
-        let ty = match &collection.ty {
-            Type::List(item) => (**item).clone(),
-            Type::Map(_) => {
-                self.value(index, place, Some(&Type::String))?;
-                self.error(
-                    Code::NotSupported,
-                    brackets,
-                    "map reads need presence checking",
-                );
-                return None;
-            }
+        let (op, ty, key) = match &collection.ty {
+            Type::List(item) => (BinaryOp::ListIndex, (**item).clone(), Type::Int),
+            Type::Map(item) => (BinaryOp::MapIndex, (**item).clone(), Type::String),
             Type::Record(_) => {
                 self.error(
                     Code::NotSupported,
@@ -515,12 +517,12 @@ impl Checker<'_> {
                 return None;
             }
         };
-        let offset = self.value(index, place, Some(&Type::Int))?;
+        let offset = self.value(index, place, Some(&key))?;
         Some(Expr {
             at: self.pos(brackets),
             ty,
             kind: ExprKind::Binary {
-                op: BinaryOp::ListIndex,
+                op,
                 left: Box::new(collection),
                 right: Box::new(offset),
             },
@@ -611,7 +613,7 @@ impl Checker<'_> {
             }
             None => None,
         };
-        let out = self.common_values(items.iter(), place, element.as_ref())?;
+        let out = self.common_values(items.iter(), place, element.as_ref(), false)?;
         // A list for an expected type of another kind does not fit as a
         // whole. The caller reports it.
         let ty = Type::list(
@@ -633,6 +635,7 @@ impl Checker<'_> {
         items: impl ExactSizeIterator<Item = &'a ast::Expr>,
         place: Place,
         expected: Option<&Type>,
+        allow_missing: bool,
     ) -> Option<Vec<Expr>> {
         let mut out = Vec::with_capacity(items.len());
         let mut common = expected.cloned();
@@ -650,8 +653,12 @@ impl Checker<'_> {
             // Only a declared type constrains the following expressions.
             // An inferred int can still become int? when a later item is null.
             let value = match expected {
+                Some(ty) if !matches!(ty, Type::Record(_)) && allow_missing => self
+                    .optional(item, place, Some(ty))
+                    .and_then(|v| self.fits(item.span(), v, Some(ty))),
                 Some(ty) if !matches!(ty, Type::Record(_)) => self.value(item, place, Some(ty)),
                 _ if is_empty_list(item) => self.value(item, place, common.as_ref()),
+                _ if allow_missing => self.optional(item, place, None),
                 _ => self.expr(item, place, None),
             };
             let Some(value) = value else {
@@ -1056,7 +1063,10 @@ impl Checker<'_> {
     /// `int` or a `bool`, and in a command line also a `list[string]`.
     pub(crate) fn insertion(&mut self, piece: &Piece, place: Place, list: bool) -> Option<Expr> {
         let (value, span) = match piece {
-            Piece::Name(id) => (self.name(id, place), id.span),
+            Piece::Name(id) => {
+                let v = self.name(id, place)?;
+                (self.require_present(v, id.span, place), id.span)
+            }
             Piece::Insert { expr, .. } => (self.expr(expr, place, None), expr.span()),
             Piece::Fragments { span, .. } => {
                 self.error(
@@ -1264,12 +1274,11 @@ impl Checker<'_> {
                 return None;
             };
             if root.name == "args" && default {
-                self.error(
-                    Code::MissingValueRead,
-                    whole.span(),
-                    format!("args.{} is missing if the caller leaves it out", name.name),
-                );
-                return None;
+                // A direct parameter slot contains its default even when
+                // the caller supplied nothing. Read the unbound record.
+                let supplied = self.name(root, place)?;
+                let field = self.lookup_field(&supplied.ty, &name.name)?;
+                return self.read_field(supplied, field, whole.span(), name.span);
             }
             let ty = self.var_types[param as usize].clone()?;
             return Some(Expr {
@@ -1286,7 +1295,7 @@ impl Checker<'_> {
         }
         let selected = self.lookup_field(&base_value.ty, &name.name);
         if let Some(selected) = selected {
-            return self.read_field(base_value, selected, whole.span(), name.span, place);
+            return self.read_field(base_value, selected, whole.span(), name.span);
         }
         // S9 only applies to results. Look up both fields before testing
         // presence so unknown names still point to the missing member.
@@ -1295,8 +1304,9 @@ impl Checker<'_> {
             && let Some(output) = self.lookup_field(&base_value.ty, "output")
             && let Some(member) = self.lookup_field(&output.1.ty, &name.name)
         {
-            let value = self.read_field(base_value, output, whole.span(), name.span, place)?;
-            return self.read_field(value, member, whole.span(), name.span, place);
+            let value = self.read_field(base_value, output, whole.span(), name.span)?;
+            let value = self.require_present(value, whole.span(), place)?;
+            return self.read_field(value, member, whole.span(), name.span);
         }
         self.error(
             Code::UnknownField,
@@ -1322,7 +1332,6 @@ impl Checker<'_> {
         (index, field): (usize, Field),
         whole: Span,
         member: Span,
-        place: Place,
     ) -> Option<Expr> {
         if has_duration(&field.ty) {
             self.error(
@@ -1332,14 +1341,6 @@ impl Checker<'_> {
                     "the field {} has a type of a later part of the language",
                     field.name
                 ),
-            );
-            return None;
-        }
-        if field.optional && !self.present(&base, place) {
-            self.error(
-                Code::MissingValueRead,
-                whole,
-                format!("the field {} can be missing here", field.name),
             );
             return None;
         }

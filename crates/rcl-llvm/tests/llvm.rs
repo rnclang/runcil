@@ -714,6 +714,17 @@ fn resources_require_the_exact_contents_and_text_requires_utf8() {
 }
 
 #[test]
+fn a_presence_test_evaluates_its_operand_once() {
+    let source = "param title: string? = null\nparam m: map[int]\noutput: [m[\"k\"] has value, args.title is present]\n";
+    let ir = generate(&plan(source), &pack()).unwrap();
+    for op in ["rcl_map_index", "rcl_is_null", "rcl_frame_arg"] {
+        assert_eq!(ir.matches(&format!("call void @{op}(")).count(), 1, "{op}");
+    }
+    assert_eq!(ir.matches("call void @rcl_is_missing(").count(), 2);
+    assemble(&llvm_as(), "presence", &ir).expect("presence module");
+}
+
+#[test]
 fn nullable_values_use_the_null_constructor_and_no_conversion() {
     let source = "param n: int? = null\n\noutput: [n, null, 2 + 3]\n";
     let ir = generate(&plan(source), &pack()).unwrap();

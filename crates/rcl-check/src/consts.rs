@@ -27,6 +27,7 @@ impl Checker<'_> {
             ExprKind::Widen { value: operand }
             | ExprKind::Parse { text: operand }
             | ExprKind::Neg { operand }
+            | ExprKind::Test { operand, .. }
             | ExprKind::Not { operand } => {
                 self.constant(operand);
             }

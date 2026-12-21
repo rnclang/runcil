@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use rcl_plan::{
-    BinaryOp, Expr, ExprKind, MapEntry, MatchArm, MatchPattern, Plan, Pos, Step, Template,
-    TemplateId, Type, VarId, VarKind,
+    BinaryOp, Expr, ExprKind, MapEntry, MatchArm, MatchPattern, Plan, Pos, PresenceTest, Step,
+    Template, TemplateId, Type, VarId, VarKind,
 };
 
 use rcl_plan::{RecordType, ResourceStore};
@@ -682,6 +682,21 @@ impl<'a> Gen<'a> {
             .map(|slot| (self.local_scopes.len() as u64, slot))
     }
 
+    /// Read one slot before parameter defaults are applied.
+    fn caller_arg(&self, body: &mut Body, slot: u64, dest: &str) -> Result<(), Error> {
+        self.call(
+            body,
+            "rcl_frame_arg",
+            &[
+                "%frame",
+                &self.local_scopes.len().to_string(),
+                &slot.to_string(),
+                dest,
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Read the supplied arguments or the bound parameters. Missing
     /// values keep their field indexes and disappear only at output.
     fn parameter_record(&self, body: &mut Body, var: VarId, dest: &str) -> Result<(), Error> {
@@ -694,16 +709,7 @@ impl<'a> Gen<'a> {
                 fields.clone_from(&field);
             }
             if self.plan.var(var).kind == VarKind::Args {
-                self.call(
-                    body,
-                    "rcl_frame_arg",
-                    &[
-                        "%frame",
-                        &self.local_scopes.len().to_string(),
-                        &slot.to_string(),
-                        &field,
-                    ],
-                )?;
+                self.caller_arg(body, slot, &field)?;
             } else {
                 let p = self.variable(body, self.local_scopes.len() as u64, slot)?;
                 self.call(body, "rcl_v_copy", &[&p, &field])?;
@@ -811,6 +817,19 @@ impl<'a> Gen<'a> {
         Ok(is_true)
     }
 
+    /// Return an LLVM flag for a missing or null value. Evaluate the
+    /// source into a slot once, even when both tests are needed.
+    fn absent(&mut self, body: &mut Body, value: &str) -> Result<String, Error> {
+        let slot = self.temp(body);
+        self.call(body, "rcl_is_missing", &[value, &slot])?;
+        let missing = self.truth(body, &slot)?;
+        self.call(body, "rcl_is_null", &[value, &slot])?;
+        let null = self.truth(body, &slot)?;
+        let empty = body.name("absent");
+        body.line(&format!("{empty} = or i1 {missing}, {null}"));
+        Ok(empty)
+    }
+
     /// Writes the code that evaluates `expr` into the value at `dest`.
     fn eval(&mut self, body: &mut Body, expr: &Expr, dest: &str) -> Result<(), Error> {
         match &expr.kind {
@@ -841,6 +860,18 @@ impl<'a> Gen<'a> {
                 }
             }
             ExprKind::Field { base, name, index } => {
+                // A collect in an imported template can reuse an entry
+                // variable ID. Resolve local slots before looking up args.
+                if let ExprKind::Var { var } = &base.kind
+                    && self.slot_of(*var).is_none()
+                    && let Some(slots) = self.parameter_slots.get(var)
+                    && self.plan.var(*var).kind == VarKind::Args
+                {
+                    let slot = slots
+                        .get(*index as usize)
+                        .ok_or_else(|| Error(format!("no parameter slot for args.{name}")))?;
+                    return self.caller_arg(body, *slot, dest);
+                }
                 let index = self.field_index(base, name, *index)?.to_string();
                 // Read a frame slot in place. Compute any other base in
                 // a temporary slot, including a predeclared record.
@@ -860,6 +891,31 @@ impl<'a> Gen<'a> {
                 self.eval(body, operand, &t)?;
                 let pos = self.pos(&expr.at).to_string();
                 self.call_checked(body, "rcl_int_neg", &["%ctx", &pos, &t, dest])?;
+            }
+            ExprKind::Test { operand, test } => {
+                let input = self.temp(body);
+                self.eval(body, operand, &input)?;
+                match test {
+                    PresenceTest::Missing => {
+                        self.call(body, "rcl_is_missing", &[&input, dest])?;
+                    }
+                    PresenceTest::Null => {
+                        self.call(body, "rcl_is_null", &[&input, dest])?;
+                    }
+                    PresenceTest::Present => {
+                        let missing = self.temp(body);
+                        self.call(body, "rcl_is_missing", &[&input, &missing])?;
+                        self.call(body, "rcl_not", &[&missing, dest])?;
+                    }
+                    PresenceTest::HasValue => {
+                        let empty = self.absent(body, &input)?;
+                        let exists = body.name("exists");
+                        let flag = body.name("flag");
+                        body.line(&format!("{exists} = xor i1 {empty}, true"));
+                        body.line(&format!("{flag} = zext i1 {exists} to i32"));
+                        self.call(body, "rcl_v_bool", &[&flag, dest])?;
+                    }
+                }
             }
             ExprKind::Not { operand } => {
                 let t = self.temp(body);
@@ -950,6 +1006,7 @@ impl<'a> Gen<'a> {
                     self.eval(body, left, &a)?;
                     self.eval(body, right, &b)?;
                     let (function, checked) = match op {
+                        BinaryOp::MapIndex => ("rcl_map_index", false),
                         BinaryOp::ListIndex => ("rcl_list_index", true),
                         BinaryOp::InList => ("rcl_in_list", false),
                         BinaryOp::InMap => ("rcl_in_map", false),
