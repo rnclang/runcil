@@ -71,6 +71,11 @@ impl<'a> Checker<'a> {
                 Item::Values(block) => catalog
                     .hidden
                     .extend(block.bindings.iter().map(|b| b.name.name.clone())),
+                Item::Group(group) => {
+                    if let Some(alias) = &group.alias {
+                        catalog.hidden.insert(alias.name.clone());
+                    }
+                }
                 Item::Match(step) => {
                     if let Some(alias) = &step.alias {
                         catalog.hidden.insert(alias.name.clone());

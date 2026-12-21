@@ -274,6 +274,14 @@ impl<'a> Checker<'a> {
                     .iter()
                     .map(|b| self.declare(&b.name, VarKind::Value, i, false))
                     .collect(),
+                Item::Group(group) => {
+                    self.error(
+                        Code::NotSupported,
+                        group.header,
+                        "groups are not supported yet",
+                    );
+                    Vec::new()
+                }
                 Item::Match(step) => {
                     self.error(
                         Code::NotSupported,
@@ -322,7 +330,7 @@ impl<'a> Checker<'a> {
                         steps.push(Step::Values(step));
                     }
                 }
-                Item::Match(_) => {}
+                Item::Match(_) | Item::Group(_) => {}
                 Item::Invoke(inv) => {
                     if let Some(op) = self.invoke(inv, i, vars[0], &defaults) {
                         steps.push(Step::Operation(Box::new(op)));

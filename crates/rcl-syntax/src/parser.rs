@@ -8,6 +8,7 @@
 mod call;
 mod decl;
 mod dotted;
+mod group;
 mod operator;
 mod property;
 mod selection;
@@ -492,6 +493,10 @@ impl<'a> Parser<'a> {
                         "handler" if phase == 0 => {
                             self.handler().map(|h| declarations.push(Decl::Handler(h)))
                         }
+                        "group" if phase < 2 => {
+                            phase = 1;
+                            self.group().map(|g| items.push(Item::Group(Box::new(g))))
+                        }
                         "match" if phase < 2 => {
                             phase = 1;
                             self.match_step()
@@ -839,7 +844,7 @@ impl<'a> Parser<'a> {
                 // The properties before an error are checked too: an error
                 // of a constraint can stand before the error of the grammar.
                 self.group_keys(&mut invoke.props);
-                self.check_props(&invoke);
+                self.check_properties(invoke.props.iter(), Some(&invoke));
                 result?;
                 invoke.span = invoke.span.to(Span::new(self.last_end, self.last_end));
             }

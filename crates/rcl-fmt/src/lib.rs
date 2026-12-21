@@ -345,17 +345,64 @@ impl Printer<'_> {
     }
 
     fn statements(&mut self, items: &[Item], output: Option<&Output>, indent: usize) {
+        let mut previous_block = false;
         for item in items {
-            match item {
-                Item::Values(values) => self.values(values, indent),
+            // Whether a step is a block depends on its final spelling. Add
+            // the separator before any leading comments and the caption.
+            let start = self.out.len();
+            let block = match item {
+                Item::Values(values) => {
+                    self.values(values, indent);
+                    false
+                }
                 Item::Invoke(invoke) => self.invoke(invoke, indent),
-                Item::Match(step) => self.match_step(step, indent),
+                Item::Match(step) => {
+                    self.match_step(step, indent);
+                    true
+                }
+                Item::Group(group) => {
+                    self.group(group, indent);
+                    true
+                }
+            };
+            if previous_block
+                && block
+                && !self.out[..start].ends_with("\n\n")
+                && !self.out[start..].starts_with('\n')
+            {
+                self.out.insert(start, '\n');
             }
+            previous_block = block;
         }
         if let Some(output) = output {
             let line = self.output(output, indent);
             self.unit(indent, output.span.start, output.span.end, &line);
         }
+    }
+
+    fn group(&mut self, group: &rcl_syntax::ast::Group, indent: usize) {
+        use rcl_syntax::ast::GroupPart;
+        let mut head = format!("group {}", self.src(group.name.span));
+        if let Some(alias) = &group.alias {
+            head.push_str(" as ");
+            head.push_str(&alias.name);
+        }
+        head.push(':');
+        self.unit(indent, group.header.start, group.header.end, &head);
+        let inner = indent + INDENT;
+        let repeated = BTreeSet::new();
+        for part in &group.parts {
+            match part {
+                GroupPart::Property(p) => self.part(p, inner, &repeated),
+                GroupPart::Values(v) => self.values(v, inner),
+                GroupPart::Defaults(d) => self.defaults(d, inner),
+                GroupPart::Handler(h) => {
+                    self.suite(&format!("handler {}", h.name.name), &h.body, inner)
+                }
+                GroupPart::Steps(body) => self.suite("steps", body, inner),
+            }
+        }
+        self.block_end(self.column(group.header.start), inner);
     }
 
     fn param(&mut self, param: &Param, base: usize) {
@@ -423,7 +470,7 @@ impl Printer<'_> {
         }
     }
 
-    fn invoke(&mut self, invoke: &Invoke, indent: usize) {
+    fn invoke(&mut self, invoke: &Invoke, indent: usize) -> bool {
         let head_start = invoke.head[0].span.start;
         let head_end = match (&invoke.alias, &invoke.primary) {
             (Some(alias), _) => alias.span.end,
@@ -488,7 +535,7 @@ impl Printer<'_> {
 
         if props.is_empty() {
             self.unit(indent, head_start, invoke.span.end, &head);
-            return;
+            return false;
         }
         let repeated = repeated_arguments(&invoke.props);
         let on_line: Option<Vec<String>> = props
@@ -502,7 +549,7 @@ impl Printer<'_> {
             let line = format!("{head}: {}", parts.join(", "));
             if Self::fits(indent, &line) {
                 self.unit(indent, head_start, invoke.span.end, &line);
-                return;
+                return false;
             }
         }
         self.unit_with(indent, head_start, head_end, &head, ":");
@@ -518,6 +565,7 @@ impl Printer<'_> {
             }
         }
         self.block_end(head_col, indent + INDENT);
+        true
     }
 
     /// A property on the line of a head, if it can stand there.

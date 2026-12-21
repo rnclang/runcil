@@ -665,6 +665,13 @@ fn unimplemented_properties_cannot_silently_change_a_program() {
 }
 
 #[test]
+fn group_execution_cannot_be_silently_skipped() {
+    let errors = check_all("group \"deploy\":\n    steps:\n        message \"ok\"\n").unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2104");
+    assert_eq!((errors[0].position.line, errors[0].position.column), (1, 1));
+}
+
+#[test]
 fn match_step_reports_unsupported_before_it_can_be_skipped() {
     let source = "match true:\n    true: message \"one\"\nmessage \"two\"\n";
     let errors = check_all(source).unwrap_err();

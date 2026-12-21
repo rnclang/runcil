@@ -32,6 +32,24 @@ impl Entry for Field {
     }
 }
 
+impl Entry for crate::ast::GroupPart {
+    fn name(&self) -> Option<&Ident> {
+        match self {
+            Self::Property(prop) => prop.name(),
+            _ => None,
+        }
+    }
+
+    fn nested(&mut self) -> Option<&mut Fields> {
+        match self {
+            Self::Property(prop) => prop.nested(),
+            _ => None,
+        }
+    }
+
+    fn extend(&mut self, _: Span) {}
+}
+
 impl Entry for Property {
     fn name(&self) -> Option<&Ident> {
         match self {

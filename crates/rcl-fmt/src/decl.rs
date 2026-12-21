@@ -120,7 +120,7 @@ impl Printer<'_> {
         }
     }
 
-    fn defaults(&mut self, defaults: &Defaults, indent: usize) {
+    pub(super) fn defaults(&mut self, defaults: &Defaults, indent: usize) {
         let mut head = String::from("defaults");
         if !defaults.operations.is_empty() {
             head.push_str(" for ");

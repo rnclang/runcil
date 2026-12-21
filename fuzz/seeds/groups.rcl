@@ -1,0 +1,22 @@
+param env: string
+
+group "Deploy $env" as deployment:
+    concurrency: 2
+    policy: timeout: 1m, allowFail: false
+    defaults for exec: readOnly: true
+    values: service: "api"
+    handler reload:
+        message "reload"
+    steps:
+        group "Check":
+            steps:
+                exec "ready": notify: reload
+
+        group "Deploy":
+            steps:
+                message service
+    on failure:
+        message "failed"
+    always:
+        message "done"
+    outputs.name: service
