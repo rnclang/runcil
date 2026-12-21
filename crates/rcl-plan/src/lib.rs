@@ -980,7 +980,13 @@ impl<'a> Validator<'a> {
         self.expr(&template.body)
     }
 
-    fn render(&self, expr: &Expr, target: &TemplateId, args: &[TemplateArg]) -> Result<(), Error> {
+    fn render(
+        &self,
+        expr: &Expr,
+        target: &TemplateId,
+        args: &[TemplateArg],
+        scope: &[VarId],
+    ) -> Result<(), Error> {
         let Some(template) = self.templates.get(target) else {
             fail!("{} names an unknown template {}", expr.at, target.name);
         };
@@ -998,7 +1004,7 @@ impl<'a> Validator<'a> {
             {
                 fail!("{} has an invalid argument for {}", expr.at, param.name);
             }
-            self.expr(&arg.value)?;
+            self.expr_in(&arg.value, scope)?;
         }
         supplied.extend(template.bindings.iter().map(|b| b.var));
         for var in template.variables.iter().take(template.param_count()) {
@@ -1057,13 +1063,23 @@ impl<'a> Validator<'a> {
     }
 
     fn expr(&self, expr: &Expr) -> Result<(), Error> {
+        self.expr_in(expr, &[])
+    }
+
+    fn expr_in(&self, expr: &Expr, scope: &[VarId]) -> Result<(), Error> {
         self.ty(&expr.ty)?;
         self.pos(&expr.at)?;
         match &expr.kind {
             ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => Ok(()),
-            ExprKind::Var { var } => self.var(*var).map(|_| ()),
+            ExprKind::Var { var } => {
+                let value = self.var(*var)?;
+                if value.kind == VarKind::Collect && !scope.contains(var) {
+                    fail!("{} reads a collect variable outside its scope", expr.at);
+                }
+                Ok(())
+            }
             ExprKind::Field { base, name, index } => {
-                self.expr(base)?;
+                self.expr_in(base, scope)?;
                 let record = base.ty.record().and_then(|r| self.records.get(r));
                 let field = record.and_then(|r| r.fields.get(*index as usize));
                 if field.is_none_or(|f| f.name != *name) {
@@ -1094,7 +1110,7 @@ impl<'a> Validator<'a> {
                     if value.ty != field.ty {
                         fail!("{} has the wrong type for field {}", expr.at, field.name);
                     }
-                    self.expr(value)?;
+                    self.expr_in(value, scope)?;
                 }
                 Ok(())
             }
@@ -1113,9 +1129,9 @@ impl<'a> Validator<'a> {
                 if !valid {
                     fail!("{} has an invalid call to {function}", expr.at);
                 }
-                args.iter().try_for_each(|a| self.expr(a))
+                args.iter().try_for_each(|a| self.expr_in(a, scope))
             }
-            ExprKind::Render { target, args } => self.render(expr, target, args),
+            ExprKind::Render { target, args } => self.render(expr, target, args, scope),
             ExprKind::Parse { text } => {
                 if text.ty != Type::String
                     || !matches!(
@@ -1130,17 +1146,17 @@ impl<'a> Validator<'a> {
                         expr.ty
                     );
                 }
-                self.expr(text)
+                self.expr_in(text, scope)
             }
-            ExprKind::Not { operand } => self.expr(operand),
+            ExprKind::Not { operand } => self.expr_in(operand, scope),
             ExprKind::Binary { op, left, right } => {
                 if matches!(op, BinaryOp::Add | BinaryOp::Mul)
                     && (left.ty != Type::Int || right.ty != Type::Int || expr.ty != Type::Int)
                 {
                     fail!("{} has a non-integer operand or result of {op:?}", expr.at);
                 }
-                self.expr(left)?;
-                self.expr(right)
+                self.expr_in(left, scope)?;
+                self.expr_in(right, scope)
             }
             ExprKind::Block { parts, fragments } => {
                 if expr.ty != Type::String {
@@ -1171,12 +1187,12 @@ impl<'a> Validator<'a> {
                     {
                         fail!("{} has a non-scalar block part", part.at);
                     }
-                    self.expr(part)?;
+                    self.expr_in(part, scope)?;
                 }
                 Ok(())
             }
             ExprKind::List { items } | ExprKind::Text { parts: items } => {
-                items.iter().try_for_each(|item| self.expr(item))
+                items.iter().try_for_each(|item| self.expr_in(item, scope))
             }
             ExprKind::Collect {
                 source,
@@ -1212,14 +1228,19 @@ impl<'a> Validator<'a> {
                 {
                     fail!("{} has inconsistent collect types", expr.at);
                 }
-                self.expr(source)?;
+                self.expr_in(source, scope)?;
+                let mut child_scope = scope.to_vec();
+                if let Some(first) = first {
+                    child_scope.push(*first);
+                }
+                child_scope.push(*element);
                 if let Some(when) = when {
-                    self.expr(when)?;
+                    self.expr_in(when, &child_scope)?;
                 }
                 if let Some(key) = key {
-                    self.expr(key)?;
+                    self.expr_in(key, &child_scope)?;
                 }
-                self.expr(item)
+                self.expr_in(item, &child_scope)
             }
             ExprKind::Map { entries } => {
                 let mut keys = BTreeSet::new();
@@ -1236,12 +1257,14 @@ impl<'a> Validator<'a> {
                     {
                         fail!("{} has the key {value:?} twice", expr.at);
                     }
-                    self.expr(&entry.key)?;
-                    self.expr(&entry.value)?;
+                    self.expr_in(&entry.key, scope)?;
+                    self.expr_in(&entry.value, scope)?;
                 }
                 Ok(())
             }
-            ExprKind::Command { words } => words.iter().try_for_each(|w| self.expr(&w.value)),
+            ExprKind::Command { words } => {
+                words.iter().try_for_each(|w| self.expr_in(&w.value, scope))
+            }
         }
     }
 
