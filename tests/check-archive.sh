@@ -666,6 +666,57 @@ for result in signed zero invalid; do
     compare "pipeline-$result-merged" "pipeline-$result-objects"
 done
 
+# Presence is independent of nullability, even through a local binding.
+cat >presence.rcl <<'EOF'
+param title: string? = "default"
+param key: string
+
+values:
+    labels: map[string?]
+        "off": null
+        "empty": ""
+        "active": "up"
+    supplied: args.title
+    selected: labels[key]
+    branch: supplied if key == "missing" else selected
+
+exec ["echo", "skip"] as probe: when: false
+
+values: resultText: probe.text
+
+output:
+    missing: supplied is missing
+    present: supplied is present
+    nullTitle: supplied is null
+    given: supplied has value
+    bound: title
+    absentKey: selected is missing
+    nullKey: selected is null
+    setKey: selected has value
+    skipped: resultText is missing
+    branch: branch is missing
+EOF
+printf '%s\n' '{"title":null,"key":"off"}' >empty-title.json
+offline "$runcil" fmt --check presence.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "presence-$mode" presence.rcl
+    capture "presence-missing-$mode" "./presence-$mode" --key missing
+    test "$(cat "presence-missing-$mode.status")" = 0
+    test "$(cat "presence-missing-$mode.out")" = '{"missing":true,"present":false,"nullTitle":false,"given":false,"bound":"default","absentKey":true,"nullKey":false,"setKey":false,"skipped":true,"branch":true}'
+    capture "presence-empty-$mode" "./presence-$mode" --title '' --key empty
+    test "$(cat "presence-empty-$mode.status")" = 0
+    test "$(cat "presence-empty-$mode.out")" = '{"missing":false,"present":true,"nullTitle":false,"given":true,"bound":"","absentKey":false,"nullKey":false,"setKey":true,"skipped":true,"branch":false}'
+    capture "presence-value-$mode" "./presence-$mode" --title app --key active
+    test "$(cat "presence-value-$mode.status")" = 0
+    test "$(cat "presence-value-$mode.out")" = '{"missing":false,"present":true,"nullTitle":false,"given":true,"bound":"app","absentKey":false,"nullKey":false,"setKey":true,"skipped":true,"branch":false}'
+    capture "presence-null-$mode" "./presence-$mode" --args-file empty-title.json
+    test "$(cat "presence-null-$mode.status")" = 0
+    test "$(cat "presence-null-$mode.out")" = '{"missing":false,"present":true,"nullTitle":true,"given":false,"bound":null,"absentKey":false,"nullKey":true,"setKey":false,"skipped":true,"branch":false}'
+done
+for result in missing empty value null; do
+    compare "presence-$result-merged" "presence-$result-objects"
+done
+
 # The entry plan must carry the layout of a record made in a dependency.
 cat >rows.rcl <<'EOF'
 template servers:
@@ -687,6 +738,20 @@ EOF
 capture import-rows "$runcil" run import-rows.rcl
 test "$(cat import-rows.status)" = 0
 test "$(cat import-rows.out)" = '"web\ndb\n"'
+
+# Local row IDs in the dependency can also coincide with the entry's args.
+cat >rows-with-args.rcl <<'EOF'
+import "./rows.rcl"
+param a: string = ""
+param b: string = ""
+param c: string = ""
+output:
+    rows: render(rows.servers)
+    absent: args.a is missing
+EOF
+capture rows-with-args "$runcil" run rows-with-args.rcl
+test "$(cat rows-with-args.status)" = 0
+test "$(cat rows-with-args.out)" = '{"rows":"web\ndb\n","absent":true}'
 
 # Test keys independently of their values. An index error belongs to the bracket.
 cat >access.rcl <<'EOF'

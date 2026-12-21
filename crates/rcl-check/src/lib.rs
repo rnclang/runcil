@@ -436,10 +436,14 @@ impl<'a> Checker<'a> {
         let mut failed = schedule.ready.len() != n;
         for i in schedule.ready {
             let binding = bindings[i];
-            match (vars[i], self.expr(&binding.value, Place::Item(item), None)) {
+            match (
+                vars[i],
+                self.optional(&binding.value, Place::Item(item), None),
+            ) {
                 (Some(var), Some(value)) => {
                     self.constant(&value);
                     self.set_type(var, value.ty.clone());
+                    self.vars[var as usize].presence = self.presence(&value, Place::Item(item));
                     entries.push(Entry { var, value });
                 }
                 _ => failed = true,

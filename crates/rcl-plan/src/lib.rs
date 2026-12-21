@@ -512,6 +512,13 @@ pub enum ExprKind {
         /// The integer to negate.
         operand: Box<Expr>,
     },
+    /// Test the presence or nullness of a single value.
+    Test {
+        /// The test specified by the source.
+        test: PresenceTest,
+        /// The operand can be missing or null.
+        operand: Box<Expr>,
+    },
     /// `not operand`.
     Not {
         /// The operand, of the type `bool`.
@@ -610,6 +617,20 @@ pub struct BlockFragment {
     pub line_feed: bool,
 }
 
+/// A predicate that distinguishes a missing value from an explicit null.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceTest {
+    /// True only when the value is absent.
+    Missing,
+    /// True for every supplied value, including null.
+    Present,
+    /// True only for an explicit null.
+    Null,
+    /// True for a present value other than null.
+    HasValue,
+}
+
 /// An operator of [`ExprKind::Binary`]. It names one signature: `add` adds
 /// two integers and `concat` joins two strings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -633,6 +654,8 @@ pub enum BinaryOp {
     Ge,
     /// `xs[i]`, for a list and a zero-based integer index.
     ListIndex,
+    /// `m[key]`, for a map and a string key. The result can be missing.
+    MapIndex,
     /// `x in xs`, for an element and a list.
     InList,
     /// `key in m`, for a string key and a map.
@@ -1272,6 +1295,12 @@ impl<'a> Validator<'a> {
                 }
                 self.expr_in(operand, scope)
             }
+            ExprKind::Test { operand, .. } => {
+                if expr.ty != Type::Bool {
+                    fail!("{} has a non-boolean test result", expr.at);
+                }
+                self.expr_in(operand, scope)
+            }
             ExprKind::Not { operand } => {
                 if expr.ty != Type::Bool || operand.ty != Type::Bool {
                     fail!("{} has a non-boolean operand or result of not", expr.at);
@@ -1280,6 +1309,10 @@ impl<'a> Validator<'a> {
             }
             ExprKind::Binary { op, left, right } => {
                 let valid = match op {
+                    BinaryOp::MapIndex => {
+                        matches!(&left.ty, Type::Map(t) if **t == expr.ty)
+                            && right.ty == Type::String
+                    }
                     BinaryOp::ListIndex => {
                         matches!(&left.ty, Type::List(t) if **t == expr.ty) && right.ty == Type::Int
                     }

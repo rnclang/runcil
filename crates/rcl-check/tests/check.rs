@@ -1331,11 +1331,11 @@ fn errors_of_slice_1() {
             32,
         ),
         (
-            "optional field in a values block after a guarded step",
-            "param on: bool\nexec \"a\" as x: when: on\nvalues: t: x.text\n",
+            "reading an optional binding after a guarded step",
+            "param on: bool\nexec \"a\" as x: when: on\nvalues: t: x.text\nmessage t\n",
             "RCL2303",
-            3,
-            12,
+            4,
+            9,
         ),
         (
             "argument of args with a default",
@@ -1584,6 +1584,111 @@ fn accepted_syntax_cases_do_not_stop_the_checker() {
         if let Ok(plan) = check_all(&case.source) {
             round_trip(&case.name, &plan);
         }
+    }
+}
+
+#[test]
+fn values_preserve_presence_separately_from_nullability() {
+    use rcl_plan::Presence::{Optional, Present};
+
+    let source = r#"param enabled: bool
+param title: string? = null
+param labels: map[string?]
+
+values:
+    supplied: args.title
+    copied: (supplied)
+    bound: title
+    region: labels["region"]
+    selected: bound if enabled else copied
+    known: selected is present
+
+output: [known, region is missing, bound is null, copied has value]
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("presence", &p);
+    for (name, presence, ty) in [
+        ("supplied", Optional, Type::nullable(Type::String)),
+        ("copied", Optional, Type::nullable(Type::String)),
+        ("bound", Present, Type::nullable(Type::String)),
+        ("region", Optional, Type::nullable(Type::String)),
+        ("selected", Optional, Type::nullable(Type::String)),
+        ("known", Present, Type::Bool),
+    ] {
+        let v = p.variables.iter().find(|v| v.name == name).unwrap();
+        assert_eq!(v.presence, presence, "{name}");
+        assert_eq!(v.ty, ty, "{name}");
+    }
+}
+
+#[test]
+fn values_that_can_be_missing_still_need_a_test_before_required_uses() {
+    let source = "param m: map[int]\nvalues: v: m[\"absent\"]\n";
+    for (line, word) in [
+        ("output: v", "v"),
+        ("output: (v)", "v"),
+        ("output: m[\"k\"]", "m["),
+        ("output: v == 0", "v"),
+        ("output: [v]", "v"),
+        ("output: \"value $v\"", "v\""),
+        ("output: 1 if true else v", "1 if"),
+        ("output: collect\n    each: item in [0]\n    item: v", "v"),
+    ] {
+        let errors = check_all(&format!("{source}{line}\n")).unwrap_err();
+        let d = &errors[0];
+        let last = line.lines().last().unwrap();
+        assert_eq!(d.code.to_string(), "RCL2303", "{line}");
+        assert_eq!(
+            d.position.column as usize,
+            1 + last.find(word).unwrap(),
+            "{line}"
+        );
+    }
+    let errors = check_all("output: undeclared is missing\n").unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2001");
+}
+
+#[test]
+fn presence_tests_treat_false_zero_and_empty_values_as_supplied() {
+    for (expr, flags) in [
+        ("null", [false, true, true, false]),
+        ("false", [false, true, false, true]),
+        ("0", [false, true, false, true]),
+        ("\"\"", [false, true, false, true]),
+        ("[1]", [false, true, false, true]),
+    ] {
+        for (predicate, want) in ["is missing", "is present", "is null", "has value"]
+            .into_iter()
+            .zip(flags)
+        {
+            let source = format!("output: {expr} {predicate}\n");
+            let p = check_all(&source).unwrap();
+            let out = p.scenario.output.as_ref().unwrap();
+            let value = rcl_fold::eval(out).unwrap().unwrap();
+            assert_eq!(value.as_bool(), Some(want), "{source}");
+        }
+    }
+}
+
+#[test]
+fn invalid_map_reads_and_presence_tests_do_not_reach_the_pack() {
+    let good = check_all("param m: map[string]\noutput: m[\"k\"] has value\n").unwrap();
+    for change in 0..4 {
+        let mut p = good.clone();
+        let out = p.scenario.output.as_mut().unwrap();
+        let ExprKind::Test { operand, .. } = &mut out.kind else {
+            panic!()
+        };
+        let ExprKind::Binary { left, right, .. } = &mut operand.kind else {
+            panic!()
+        };
+        match change {
+            0 => out.ty = Type::String,
+            1 => operand.ty = Type::Int,
+            2 => left.ty = Type::list(Type::String),
+            _ => right.ty = Type::Int,
+        }
+        assert!(p.validate().is_err());
     }
 }
 
