@@ -145,10 +145,6 @@ variants! {
 
 impl Normalize for Invoke {
     fn normalize(&mut self, source: &mut Source<'_>) {
-        // S4 shortens only operation heads. A field named target still
-        // participates in expression equality.
-        let removed = self.head.len() - self.operation_head().len();
-        self.head.drain(..removed);
         let Self {
             caption,
             head,
@@ -159,27 +155,6 @@ impl Normalize for Invoke {
             line,
             span,
         } = self;
-        // S1 can move a literal description in front of the operation.
-        if caption.is_none()
-            && let Some(i) = props.iter().position(|p| {
-                matches!(
-                    p,
-                    Property::Description {
-                        value: Expr::Str(_),
-                        ..
-                    }
-                )
-            })
-            && let Property::Description {
-                value: Expr::Str(text),
-                key,
-            } = props.remove(i)
-        {
-            *caption = Some(Caption {
-                text: *text,
-                span: key,
-            });
-        }
         *line = false;
         caption.normalize(source);
         head.normalize(source);

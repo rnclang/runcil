@@ -40,6 +40,23 @@ verified local packs and a host kit. The [offline check](tests/check-archive.sh)
 puts only the commands used by the examples on their path. It checks both
 link modes, a second run from the cache and a program for another CPU.
 
+## Format a scenario
+
+Both commands below pass `runcil fmt --check`. The formatter keeps the
+layout you chose for each step, a `values` block and its nested fields.
+
+```rcl
+exec "git status": readOnly: true
+exec "git status":
+    readOnly: true
+```
+
+A compact form expands when an entry needs its own block, the line
+has more than three entries or it exceeds 100 columns after formatting.
+Indentation and trailing comments count. The formatter keeps explicit
+dotted keys, captions, descriptions and aliases in place. The
+[layout example](fuzz/seeds/layout.rcl) uses both styles in one file.
+
 ## Pass lists and maps to a scenario
 
 Use `primary` for the parameter that takes positional arguments. For

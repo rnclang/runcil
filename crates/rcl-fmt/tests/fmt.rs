@@ -73,7 +73,8 @@ match x:
 "#;
     let expected = input
         .replace("\n# A caption", "\n\n# A caption")
-        .replace("message \"c\":\n    when", "message \"c\": when")
+        .replace("\nmessage \"c\":", "\n\nmessage \"c\":")
+        .replace("\ngroup \"d\":", "\n\ngroup \"d\":")
         .replace("\nmatch x:", "\n\nmatch x:");
     assert_eq!(format_ok(input), expected);
     assert_eq!(format_ok(&expected), expected);
@@ -113,6 +114,50 @@ fn header_guards_keep_comments_and_wrap_only_the_tail() {
     assert_eq!(format_ok(&wrapped), wrapped);
     let property = "message \"ready\": when: enabled    # keep\n";
     assert_eq!(format_ok(property), property);
+}
+
+#[test]
+fn keep_layout_independently_for_each_block_and_optional_spelling() {
+    for source in [
+        "exec \"git status\": readOnly: true\n",
+        "exec \"git status\":\n    readOnly: true\n",
+        "target.exec \"git status\":\n    description: \"Check\"\n    readOnly: true\n",
+        "import \"std/apt\" as apt\n",
+        "defaults for exec:\n    readOnly: true\n",
+        "values:\n    env: home: path\n    app:\n        name: program\n",
+        "values: app: name, id: version\n",
+        "deploy \"app\": config.host: server, config.port: 22\n",
+        "deploy \"app\":\n    config.host: server    # Keep together.\n    config.port: 22\n",
+        "deploy \"app\":\n    config:\n        host: server\n        details: port: 22, secure: true\n",
+        "deploy \"app\":\n    config.host:\n        port: 22\n",
+        "output:\n    one.name: name\n    one.age: age\n    two:\n        name: name\n",
+        "match mode:\n    1: message \"first\"\n    2:\n        message \"second\"\n",
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once, source, "{source}");
+        assert_eq!(format_ok(&once), source);
+    }
+}
+
+#[test]
+fn keep_layout_counts_the_formatted_comment_and_each_dotted_key() {
+    for prefix in [
+        "exec \"x\": readOnly: true",
+        "values: x: 1",
+        "defaults for exec: readOnly: true",
+    ] {
+        let extra = "a".repeat(100 - prefix.len() - 6);
+        let line = format!("{prefix}    # {extra}\n");
+        assert_eq!(format_ok(&line), line);
+        let over = format!("{prefix} # {extra}x\n");
+        let wrapped = format!("{}    # {extra}x\n", prefix.replacen(": ", ":\n    ", 1));
+        assert_eq!(format_ok(&over), wrapped);
+        assert_eq!(format_ok(&wrapped), wrapped);
+    }
+    let long = "deploy: a.b: 1, a.c: 2, a.d: 3, a.e: 4\n";
+    let block = "deploy:\n    a.b: 1\n    a.c: 2\n    a.d: 3\n    a.e: 4\n";
+    assert_eq!(format_ok(long), block);
+    assert_eq!(format_ok(block), block);
 }
 
 #[test]
@@ -156,7 +201,7 @@ fn comments_are_kept() {
         (
             "a comment line after a block, not indented for it",
             "exec \"a\":\n    when: b\n# next\nexec \"c\"\n",
-            "exec \"a\": when: b\n# next\nexec \"c\"\n",
+            "exec \"a\":\n    when: b\n# next\nexec \"c\"\n",
         ),
         (
             "a comment at the end of a property line keeps the block",
@@ -184,9 +229,9 @@ fn comments_are_kept() {
             "exec [\n    \"a\",    # one\n    \"b\",\n]:\n    when: c\n",
         ),
         (
-            "a comment before a description that becomes a caption",
+            "a comment before a description stays with the property",
             "exec \"a\":\n    # why\n    description: \"A\"\n    when: b\n",
-            "\"A\"\nexec \"a\":\n    # why\n    when: b\n",
+            "exec \"a\":\n    # why\n    description: \"A\"\n    when: b\n",
         ),
         (
             "a description with only a comment stays a property",
@@ -240,7 +285,7 @@ fn keys_are_printed_as_written() {
         ),
         (
             "exec \"a\":\n    env:\n        (d.e): \"1\"\n    workdir: \"/\"\n",
-            "exec \"a\":\n    env: (d.e): \"1\"\n    workdir: \"/\"\n",
+            "exec \"a\":\n    env:\n        (d.e): \"1\"\n    workdir: \"/\"\n",
         ),
     ];
     for (source, want) in rows {
@@ -270,7 +315,7 @@ fn formatted_parameters_keep_blocks_comments_and_nested_types() {
 }
 
 #[test]
-fn session_settings_keep_comments_and_fit_on_one_line_when_short() {
+fn session_settings_keep_comments_and_their_written_layout() {
     let source = r#"session target: host
 
 sessions:
@@ -284,7 +329,9 @@ sessions:
         via: db
         user: "worker"    # local account
 "#;
-    let want = include_str!("../../../fuzz/seeds/sessions.rcl");
+    let want = source;
+    let seed = include_str!("../../../fuzz/seeds/sessions.rcl");
+    assert_eq!(format_ok(seed), seed);
     let once = format_ok(source);
     assert_eq!(once, want);
     assert_eq!(format_ok(&once), once);
@@ -310,7 +357,7 @@ test 'example' :
   input: name:"Ada"
   expect:"Hello, Ada!" # expected
 "#;
-    let want = r#"import "./lib.rcl"    # module
+    let want = r#"import "./lib.rcl" as lib    # module
 import 'std/apt' as pkg
 
 ## A file
@@ -328,8 +375,7 @@ template greeting returns string:    # text
 
 test 'example':
     template: lib.greeting
-    input:
-        name: "Ada"
+    input: name: "Ada"
     expect: "Hello, Ada!"    # expected
 "#;
     assert_eq!(format_ok(source), want);
@@ -459,7 +505,7 @@ fn collect_is_formatted_and_idempotent() {
 #[test]
 fn collect_record_item_is_formatted_and_idempotent() {
     let source = "output: collect\n  each: server in servers\n  item:\n    name:server.name\n    address:server.host\n";
-    let want = "output: collect\n    each: server in servers\n    item: name: server.name, address: server.host\n";
+    let want = "output: collect\n    each: server in servers\n    item:\n        name: server.name\n        address: server.host\n";
     assert_eq!(format_ok(source), want);
     assert_eq!(format_ok(want), want);
 
@@ -479,7 +525,7 @@ fn collect_record_item_is_formatted_and_idempotent() {
     assert_eq!(format_ok(&formatted), formatted);
 
     let quoted = "output: collect\n    each: server in servers\n    item:\n        \"max-connections\": 100\n";
-    assert!(format_ok(quoted).contains("item: \"max-connections\": 100"));
+    assert_eq!(format_ok(quoted), quoted);
 }
 
 #[test]
@@ -495,7 +541,7 @@ fn nested_fields_use_the_printed_indent_and_keep_comments() {
     let map =
         "output: map[map[int]] =\n    \"web\":\n        \"http\": 80\n        \"https\": 443\n";
     let clean = "output: map[map[int]] =\n    \"web\": \"http\": 80, \"https\": 443\n";
-    assert_eq!(format_ok(map), clean);
+    assert_eq!(format_ok(map), map);
     assert_eq!(format_ok(clean), clean);
 }
 
@@ -508,7 +554,7 @@ fn typed_blocks_keep_the_type_on_the_first_line() {
         ),
         (
             "output:map[map[int]]\n  name:\n    \"a\":1\n    \"b\":2\n",
-            "output: map[map[int]]\n    name: \"a\": 1, \"b\": 2\n",
+            "output: map[map[int]]\n    name:\n        \"a\": 1\n        \"b\": 2\n",
         ),
         (
             "output: map[int]\n    # Keep me\n    name: 1\n",
@@ -530,31 +576,21 @@ fn hooks_and_handlers_preserve_comments_and_their_own_scope() {
 }
 
 #[test]
-fn the_current_target_is_implicit_only_on_invocations() {
-    for (before, want) in [
-        ("target.exec \"uptime\"\n", "exec \"uptime\"\n"),
-        ("target.fs.read file\n", "fs.read file\n"),
-        ("target.target.exec name\n", "exec name\n"),
-        (
-            "\"Caption\"\ntarget.exec cmd: when: ready # now\n",
-            "\"Caption\"\nexec cmd: when: ready    # now\n",
-        ),
-        (
-            "target.exec target.cmd as check\n",
-            "exec target.cmd as check\n",
-        ),
-        (
-            "match x:\n    1: target.exec cmd\n",
-            "match x:\n    1: exec cmd\n",
-        ),
-        ("other.target.exec cmd\n", "other.target.exec cmd\n"),
-        ("target\n", "target\n"),
-        ("target.match x\n", "target.match x\n"),
-        ("target.output x\n", "target.output x\n"),
-        ("target.false x\n", "target.false x\n"),
+fn current_target_spelling_stays_in_heads_and_expressions() {
+    for source in [
+        "target.exec \"uptime\"\n",
+        "target.fs.read file\n",
+        "target.target.exec name\n",
+        "\"Caption\"\ntarget.exec cmd: when: ready    # now\n",
+        "target.exec target.cmd as check\n",
+        "match x:\n    1: target.exec cmd\n",
+        "other.target.exec cmd\n",
+        "target\n",
+        "target.match x\n",
+        "target.output x\n",
+        "target.false x\n",
     ] {
-        assert_eq!(format_ok(before), want, "{before}");
-        assert_eq!(format_ok(want), want, "{before}");
+        assert_eq!(format_ok(source), source);
     }
 }
 
@@ -563,7 +599,7 @@ fn step_properties_keep_evaluation_order_and_ordinary_argument_names() {
     for (source, want) in [
         (
             "exec \"test\":\n    each: key,value in labels\n    maxFailures: 1\n    notify: [a,b,]\n",
-            "exec \"test\": each: key, value in labels, maxFailures: 1, notify: [a, b]\n",
+            "exec \"test\":\n    each: key, value in labels\n    maxFailures: 1\n    notify: [a, b]\n",
         ),
         (
             "exec \"test\": policy.timeout: 1m, outputs.id: 2\n",
@@ -614,7 +650,7 @@ fn repeated_roots_keep_distinct_bindings_instead_of_dotted_paths() {
     }
     let source = "deploy:\n    rows: name: value\n    rows: table\n    config: region: loc\n";
     let printed = format_ok(source);
-    assert!(printed.contains("config.region: loc"), "{printed}");
+    assert!(printed.contains("config: region: loc"), "{printed}");
     assert!(printed.find("name: value").unwrap() < printed.find("rows: table").unwrap());
     assert_eq!(printed, format_ok(&printed));
 }
@@ -646,7 +682,7 @@ fn match_cases_use_the_final_width_and_preserve_comments() {
     for (source, want) in [
         (
             "match x:\n  1, - 2:\n    exec \"cmd\":\n      when: ready\n",
-            "match x:\n    1, -2: exec \"cmd\": when: ready\n",
+            "match x:\n    1, -2:\n        exec \"cmd\":\n            when: ready\n",
         ),
         (
             "match x:\n    1: # first\n        message \"one\"\n",
@@ -654,7 +690,7 @@ fn match_cases_use_the_final_width_and_preserve_comments() {
         ),
         (
             "match x:\n    1: message \"one\" # first\n",
-            "match x:\n    1:\n        message \"one\"    # first\n",
+            "match x:\n    1: message \"one\"    # first\n",
         ),
         (
             "match x:\n    1:\n        message \"one\"\n        # still in the case\n    else:\n        message \"other\"\n",
@@ -662,7 +698,7 @@ fn match_cases_use_the_final_width_and_preserve_comments() {
         ),
         (
             "match x:\n    1:\n        match y:\n            true:\n                message \"two\"\n",
-            "match x:\n    1:\n        match y:\n            true: message \"two\"\n",
+            "match x:\n    1:\n        match y:\n            true:\n                message \"two\"\n",
         ),
     ] {
         assert_eq!(format_ok(source), want);
@@ -674,7 +710,7 @@ fn match_cases_use_the_final_width_and_preserve_comments() {
         let block = format!("match x:\n    1:\n        message \"{content}\"\n");
         let want = if width == 100 { &line } else { &block };
         assert_eq!(&format_ok(&line), want);
-        assert_eq!(&format_ok(&block), want);
+        assert_eq!(format_ok(&block), block);
     }
 }
 
@@ -746,7 +782,7 @@ fn dotted_keys_keep_comments_quoted_names_and_grouped_prefixes() {
         ),
         (
             "deploy:\n   long.section.key: # keep\n       - \"ok\"\n",
-            "deploy:\n    long:\n        section:\n            key:    # keep\n                - \"ok\"\n",
+            "deploy:\n    long.section.key:    # keep\n        - \"ok\"\n",
         ),
         (
             "values:\n    servers:\n        - name: \"web\"\n          info:\n              port: 80\n              # port note\n",
@@ -762,11 +798,11 @@ fn dotted_keys_keep_comments_quoted_names_and_grouped_prefixes() {
         ),
         (
             "deploy:\n a.b:\n      rows: value\n       # nested\n",
-            "deploy:\n    a:\n        b:\n            rows: value\n            # nested\n",
+            "deploy:\n    a.b:\n        rows: value\n        # nested\n",
         ),
         (
             "deploy: x.a.b: 1, x.a.c: 2\n",
-            "deploy:\n    x.a: b: 1, c: 2\n",
+            "deploy: x.a.b: 1, x.a.c: 2\n",
         ),
         (
             "deploy:\n    x:\n        # comment\n        y: 1\n",
@@ -774,11 +810,11 @@ fn dotted_keys_keep_comments_quoted_names_and_grouped_prefixes() {
         ),
         (
             "deploy:\n    x.a: 1\n    # note\n    x.b: 2\n",
-            "deploy:\n    x:\n        a: 1\n        # note\n        b: 2\n",
+            "deploy:\n    x.a: 1\n    # note\n    x.b: 2\n",
         ),
         (
             "output:\n    a:\n        b:\n            c: 1\n    \"a.b\": 2\n",
-            "output:\n    a.b.c: 1\n    \"a.b\": 2\n",
+            "output:\n    a:\n        b:\n            c: 1\n    \"a.b\": 2\n",
         ),
         (
             "values:\n    a:\n        b: 1\n",

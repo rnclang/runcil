@@ -63,7 +63,7 @@ impl Printer<'_> {
             match decl {
                 Decl::Import(import) => {
                     let mut line = format!("import {}", self.src(import.path.span));
-                    if !import.default_alias {
+                    if import.alias.span != import.path.span {
                         line.push_str(" as ");
                         line.push_str(&import.alias.name);
                     }
@@ -104,7 +104,7 @@ impl Printer<'_> {
                         {
                             let parts = self.field_lines(fields, INDENT * 2);
                             let line = format!("{head}: {}", parts.join(", "));
-                            if Self::fits(INDENT, &line) {
+                            if self.fits(INDENT, &line, fields.span.end) {
                                 self.unit(INDENT, span.start, fields.span.end, &line);
                                 continue;
                             }
@@ -163,26 +163,21 @@ impl Printer<'_> {
         head.push(':');
         let header = defaults.header;
         let entries = &defaults.entries;
-        let repeated = super::repeated_arguments(entries);
         let end = entries.last().map_or(header.end, |e| e.span().end);
         let column = self.column(header.start);
-        if entries.len() <= 3
-            && !entries.iter().any(super::block_property)
-            && !self.has_comment(header.start, end, defaults.line, column)
-            && let Some(parts) = entries
-                .iter()
-                .map(|e| self.line_part(e, indent + INDENT, &repeated))
-                .collect::<Option<Vec<_>>>()
+        if defaults.line
+            && !self.has_comment(header.start, end, true, column)
+            && let Some(parts) = self.line_parts(entries, indent + INDENT)
         {
-            let line = format!("{head} {}", parts.join(", "));
-            if Self::fits(indent, &line) {
+            let line = format!("{head} {parts}");
+            if self.fits(indent, &line, end) {
                 self.unit(indent, header.start, end, &line);
                 return;
             }
         }
         self.unit(indent, header.start, header.end, &head);
         for entry in entries {
-            self.part(entry, indent + INDENT, &repeated);
+            self.part(entry, indent + INDENT);
         }
         self.block_end(column, indent + INDENT);
     }

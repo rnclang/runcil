@@ -5,7 +5,7 @@ set -euo pipefail
 
 root=$(cd "${1:?pass the prepared directory}" && pwd)
 work=$(mktemp -d "$root/check.XXXXXXXX")
-cp examples/hello.rcl fuzz/seeds/collect-item.rcl fuzz/seeds/servers.rcl "$work/"
+cp examples/hello.rcl fuzz/seeds/{collect-item,layout,servers}.rcl "$work/"
 mkdir "$work/releases"
 cp examples/releases/*.rcl examples/releases/releases.json "$work/releases/"
 cd "$work"
@@ -102,6 +102,20 @@ compare objects merged
 capture skipped ./merged --name=
 test "$(cat skipped.status)" = 0
 test "$(cat skipped.out)" = '"skipped"'
+
+# Compact and multiline invocations must both pass the same format check.
+cp layout.rcl layout.before
+offline "$runcil" fmt --check layout.rcl
+offline "$runcil" fmt layout.rcl
+offline "$runcil" fmt layout.rcl
+cmp layout.before layout.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "layout-$mode" layout.rcl
+    capture "layout-$mode" "./layout-$mode" --name Runcil
+    test "$(cat "layout-$mode.status")" = 0
+    test "$(cat "layout-$mode.out")" = '{"lines":{"first":"Hello, Runcil","second":"Hello, Runcil"}}'
+done
+compare layout-merged layout-objects
 
 # The ordinary program must render the nested template and ignore the
 # deliberate mismatch. An explicit argument skips the failing default.
