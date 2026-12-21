@@ -847,6 +847,39 @@ fn dotted_keys_keep_comments_quoted_names_and_grouped_prefixes() {
 }
 
 #[test]
+fn record_fields_preserve_comments_and_the_scalar_boundary() {
+    for (source, want) in [
+        ("output: {name,port:x}\n", "output: {name, port: x}\n"),
+        (
+            "output: {\n name, # service\n port:x,\n}\n",
+            "output: {\n    name,    # service\n    port: x,\n}\n",
+        ),
+        ("output: {name}\n", "output: {name}\n"),
+        (
+            "output:\n    # service\n    name # copy\n",
+            "output:\n    # service\n    name: name    # copy\n",
+        ),
+        (
+            "output:\n    entry:\n        # service\n        name # copy\n    spare: {name}\n",
+            "output:\n    entry:\n        # service\n        name: name    # copy\n    spare: {name}\n",
+        ),
+        (
+            "output:\n    -\n        name\n        port:x\n    - name\n",
+            "output:\n    -\n        name\n        port: x\n    - name\n",
+        ),
+        (
+            "output: {name,\n    port: x}\n",
+            "output: {name, port: x}\n",
+        ),
+        ("output: {}\n", "output: {}\n"),
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once, want, "{source}");
+        assert_eq!(format_ok(&once), once, "{source}");
+    }
+}
+
+#[test]
 fn block_lists_are_stable_in_arguments_collections_and_nested_values() {
     for source in [
         "exec:\n    cmd:\n        - \"echo\"\n        - \"a\"\n",

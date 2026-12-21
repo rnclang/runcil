@@ -1000,7 +1000,7 @@ impl<'a> Parser<'a> {
                     forward.get_or_insert(Box::new(result?));
                     return Ok(None);
                 }
-                let field = p.field(true)?;
+                let field = p.record_entry(true)?;
                 if !field.value.ends_line() {
                     p.expect(Kind::Newline, "the end of the line")?;
                 }
@@ -1165,6 +1165,47 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Only complete entries can omit the value. In particular a
+    /// bare expression after a colon or dash stays a scalar.
+    fn record_entry(&mut self, block: bool) -> R<Field> {
+        let token = self.peek();
+        let ends_entry = if block {
+            self.nth(1).kind == Kind::Newline
+        } else {
+            matches!(self.nth(1).kind, Kind::RBrace | Kind::Comma)
+        };
+        if ends_entry && token.kind == Kind::Ident && !VAR_WORDS.contains(&self.text(token.span)) {
+            self.bump();
+            let id = self.ident(token);
+            return Ok(Field {
+                span: id.span,
+                key: Key::Name(id.clone()),
+                value: Expr::Name(id),
+            });
+        }
+        self.field(block)
+    }
+
+    fn record_literal(&mut self) -> R<Expr> {
+        let open = self.bump().span;
+        let mut fields = Vec::new();
+        while self.peek().kind != Kind::RBrace {
+            fields.push(self.record_entry(false)?);
+            if self.peek().kind != Kind::Comma {
+                break;
+            }
+            self.bump();
+        }
+        let close = self.expect(Kind::RBrace, "\",\" or \"}\"")?.span;
+        Ok(Expr::Record(Box::new(Fields {
+            forward: None,
+            dotted: false,
+            fields,
+            line: true,
+            span: open.to(close),
+        })))
+    }
+
     /// `Field = Key ":" Expr`, without the end of the line, with
     /// `Key = ID | STR | RAW | "(" Expr ")"`. Whether a key may insert or
     /// be an expression depends on the expected type of the block, so the
@@ -1267,7 +1308,8 @@ impl<'a> Parser<'a> {
             | Kind::Str(_)
             | Kind::Raw(_)
             | Kind::LParen
-            | Kind::LBracket => true,
+            | Kind::LBracket
+            | Kind::LBrace => true,
             Kind::Ident => {
                 let word = self.text(token.span);
                 matches!(word, "true" | "false" | "null" | "not") || !VAR_WORDS.contains(&word)
@@ -1448,6 +1490,7 @@ impl<'a> Parser<'a> {
                     span: open.to(close),
                 })
             }
+            Kind::LBrace => self.record_literal(),
             Kind::LBracket => {
                 let open = self.bump().span;
                 let mut items = Vec::new();

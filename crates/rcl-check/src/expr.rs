@@ -133,6 +133,12 @@ fn value_names<'e>(
                 .for_each(|e| value_names(checker, e, item, out));
         }
         ast::Expr::Fields(fields) => field_names(checker, fields, expected, out),
+        ast::Expr::Record(fields) => field_names(
+            checker,
+            fields,
+            expected.filter(|t| !matches!(required(t), Type::Map(_))),
+            out,
+        ),
         ast::Expr::Construct { ty, fields } => {
             // A type argument can turn a field into a map, whose bare
             // keys are dependencies.
@@ -451,7 +457,17 @@ impl Checker<'_> {
             ast::Expr::List { items, span } | ast::Expr::Elements { items, span } => {
                 self.list(items, *span, place, expected.map(required))
             }
-            ast::Expr::Fields(fields) => self.fields(fields, place, expected.map(required)),
+            ast::Expr::Record(fields) if matches!(expected.map(required), Some(Type::Map(_))) => {
+                self.error(
+                    Code::TypeMismatch,
+                    fields.span,
+                    "a record literal cannot build a map",
+                );
+                None
+            }
+            ast::Expr::Fields(fields) | ast::Expr::Record(fields) => {
+                self.fields(fields, place, expected.map(required))
+            }
             ast::Expr::Construct { ty, fields } => {
                 let declared = self.type_name(ty)?;
                 if let Type::Record(name) = &declared {
@@ -946,7 +962,8 @@ impl Checker<'_> {
                 // Only a declared type constrains the following expressions.
                 // An inferred int can still become int? when a later item is null.
                 let hint = expected.filter(|ty| {
-                    !matches!(ty, Type::Record(_)) || matches!(ungroup(item), ast::Expr::Fields(_))
+                    !matches!(ty, Type::Record(_))
+                        || matches!(ungroup(item), ast::Expr::Fields(_) | ast::Expr::Record(_))
                 });
                 let value = match hint {
                     Some(ty) if condition.is_some() => self

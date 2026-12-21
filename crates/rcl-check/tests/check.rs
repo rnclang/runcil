@@ -3350,6 +3350,82 @@ fn match_step_reports_unsupported_before_it_can_be_skipped() {
 }
 
 #[test]
+fn record_literals_and_shorthand_match_explicit_fields() {
+    let source = "param name = \"web\"\nparam port = 80\n";
+    for (short, full) in [
+        (
+            "output: {name, port}\n",
+            "output: {name: name, port: port}\n",
+        ),
+        (
+            "output:\n    name\n    port\n",
+            "output:\n    name: name\n    port: port\n",
+        ),
+        (
+            // Keep the nested layout at the same source offset. Its
+            // generated name contains that offset in both plans.
+            "output: {name,       endpoint: {port}}\n",
+            "output: {name: name, endpoint: {port: port}}\n",
+        ),
+        (
+            "output: list[any] = [{port, name}]\n",
+            "output: list[any] = [{port: port, name: name}]\n",
+        ),
+        (
+            "output: {name, port}.name\n",
+            "output: {name: name, port: port}.name\n",
+        ),
+    ] {
+        let p = check_all(&format!("{source}{short}")).unwrap();
+        let q = check_all(&format!("{source}{full}")).unwrap();
+        round_trip(short, &p);
+        assert_eq!(without_positions(&p), without_positions(&q), "{short}");
+    }
+}
+
+#[test]
+fn record_literals_keep_computed_maps_and_scalar_values_distinct() {
+    for s in [
+        "param key = \"id\"\noutput: map[int] = key: 1\n",
+        "param key = \"id\"\noutput: map[int] =\n    (key + \"!\"): 1\n",
+        "output: {}\n",
+        "param name = \"abc\"\noutput: {name, n: {name}.name}\n",
+        "param name = \"abc\"\noutput: [{name}, {name: \"other\"}]\n",
+        "param name = \"abc\"\noutput: [name]\n",
+        "param name = \"abc\"\noutput: [ {name, i} for i in [1,2]]\n",
+        "param name = \"abc\"\noutput: \"$( {name}.name )\"\n",
+        "type Host:\n    name: string\n    tag?: int\nparam name = \"abc\"\noutput: Host = {name}\n",
+        "type Host:\n    name: string\nparam name = \"abc\"\noutput: Host\n    name\n",
+        "param name = \"abc\"\noutput: {label: args.name, name}\n",
+        "values:\n    s: {name}\n    name: \"abc\"\noutput: s.name\n",
+    ] {
+        let p = check_all(s).unwrap_or_else(|e| panic!("{s} {e:?}"));
+        round_trip(s, &p);
+    }
+    for (s, code) in [
+        (
+            "param key = \"key\"\noutput: map[string] = {key: key}\n",
+            "RCL2301",
+        ),
+        (
+            "param key = \"key\"\noutput: map[string] =\n    key\n",
+            "RCL2301",
+        ),
+        ("output: {unknown}\n", "RCL2001"),
+        ("output: {x: 1, x: 2}\n", "RCL2204"),
+        (
+            "param name = \"abc\"\noutput: {name, \"name\": name}\n",
+            "RCL2204",
+        ),
+        ("param name = \"abc\"\noutput: {(name): name}\n", "RCL1204"),
+        ("type Host:\n    port: int\noutput: Host = {}\n", "RCL2203"),
+    ] {
+        let errors = check_all(s).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), code, "{s} {errors:?}");
+    }
+}
+
+#[test]
 fn comprehensions_and_collect_produce_the_same_lazy_plan() {
     for (input, expression, each, filter, item) in [
         (

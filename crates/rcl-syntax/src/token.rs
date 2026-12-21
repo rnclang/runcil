@@ -45,6 +45,10 @@ pub enum Kind {
     LBracket,
     /// `]`
     RBracket,
+    /// `{`
+    LBrace,
+    /// `}`
+    RBrace,
     /// `=`
     Assign,
     /// `==`
@@ -110,6 +114,8 @@ impl Kind {
             Kind::RParen => "\")\"",
             Kind::LBracket => "\"[\"",
             Kind::RBracket => "\"]\"",
+            Kind::LBrace => "\"{\"",
+            Kind::RBrace => "\"}\"",
             Kind::Assign => "\"=\"",
             Kind::Eq => "\"==\"",
             Kind::NotEq => "\"!=\"",

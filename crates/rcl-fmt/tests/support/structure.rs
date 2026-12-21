@@ -237,7 +237,7 @@ impl Normalize for Expr {
             Self::Call(call) => call.normalize(source),
             Self::Collect(collect) => collect.normalize(source),
             Self::Match(m) => m.normalize(source),
-            Self::Fields(fields) => fields.normalize(source),
+            Self::Fields(fields) | Self::Record(fields) => fields.normalize(source),
             Self::Construct { ty, fields } => {
                 ty.normalize(source);
                 fields.normalize(source);

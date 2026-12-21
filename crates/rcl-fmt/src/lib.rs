@@ -56,6 +56,7 @@ pub fn format(name: &str, bytes: &[u8]) -> Result<String, Vec<Diagnostic>> {
         kept_ends: &kept_ends,
         next: 0,
         embedded: std::collections::BTreeSet::new(),
+        expanded: std::collections::BTreeMap::new(),
         prev_end: None,
         out: String::new(),
     };
@@ -76,6 +77,9 @@ struct Printer<'a> {
     next: usize,
     /// Offsets of comments printed as part of lists and calls.
     embedded: std::collections::BTreeSet<u32>,
+    /// Singleton field names to expand even inside a block whose
+    /// interior comments require preserving the original lines.
+    expanded: std::collections::BTreeMap<u32, u32>,
     /// The end of the source that was printed last.
     prev_end: Option<u32>,
     out: String,
@@ -269,6 +273,16 @@ impl Printer<'_> {
                 } else {
                     part.trim_end()
                 };
+                let expanded;
+                let part =
+                    if let Some((&from, &to)) = self.expanded.range(line_start..line_end).next() {
+                        let end = (to - line_start) as usize;
+                        let name = &part[(from - line_start) as usize..end];
+                        expanded = format!("{}: {name}{}", &part[..end], &part[end..]);
+                        &expanded
+                    } else {
+                        part
+                    };
                 if i > 0 {
                     self.out.push('\n');
                 }
@@ -711,7 +725,11 @@ impl Printer<'_> {
             {
                 self.fields(&id.name, id.span, inner, indent + INDENT);
             } else {
-                let line = self.field(field, indent + INDENT);
+                let line = self.field(
+                    field,
+                    indent + INDENT,
+                    fields.fields.len() != 1 || fields.forward.is_some(),
+                );
                 self.unit(indent + INDENT, field.span.start, field.span.end, &line);
             }
         }
@@ -722,7 +740,13 @@ impl Printer<'_> {
         let mut lines: Vec<_> = fields
             .fields
             .iter()
-            .map(|field| self.field(field, indent))
+            .map(|field| {
+                self.field(
+                    field,
+                    indent,
+                    fields.fields.len() != 1 || fields.forward.is_some(),
+                )
+            })
             .collect();
         if let Some(fwd) = &fields.forward {
             let at = fields
@@ -744,12 +768,18 @@ impl Printer<'_> {
     }
 
     /// Preserve quoted keys and the parentheses of expression keys.
-    fn field(&mut self, field: &Field, indent: usize) -> String {
+    fn field(&mut self, field: &Field, indent: usize, shorthand: bool) -> String {
         let key = match &field.key {
             Key::Name(id) => id.name.clone(),
             Key::Str(s) => self.src(s.span).to_owned(),
             Key::Expr(e) => self.expr(e),
         };
+        if field.shorthand() {
+            if shorthand {
+                return key;
+            }
+            self.expanded.insert(field.span.start, field.span.end);
+        }
         let span = field.key.span();
         if let Expr::Fields(fields) = &field.value
             && fields.dotted
@@ -1000,6 +1030,14 @@ impl Printer<'_> {
                 out
             }
             Expr::Field { base, name, .. } => format!("{}.{}", self.expr(base), name.name),
+            Expr::Record(fields) => {
+                let parts = fields
+                    .fields
+                    .iter()
+                    .map(|field| (field.span, self.field(field, indent, true)))
+                    .collect();
+                self.bracketed(fields.span, '{', '}', parts)
+            }
             Expr::Fields(fields) | Expr::Construct { fields, .. } => {
                 let mut out = match expr {
                     Expr::Construct { ty, .. } => ty.to_string(),
@@ -1086,6 +1124,15 @@ impl Printer<'_> {
                 for item in items {
                     out.push_str("\n    -");
                     if let Expr::Fields(fields) = item {
+                        // A bare name after the dash is a scalar. Keep
+                        // an initial shorthand entry on the next line.
+                        if fields.fields.len() > 1 && fields.fields[0].shorthand() {
+                            for line in self.field_lines(fields, indent + 2 * INDENT) {
+                                out.push_str("\n        ");
+                                out.push_str(&line.replace('\n', "\n        "));
+                            }
+                            continue;
+                        }
                         let lines = self.field_lines(fields, indent + INDENT + 2);
                         for (i, line) in lines.into_iter().enumerate() {
                             out.push_str(if i == 0 { " " } else { "\n      " });

@@ -2706,6 +2706,41 @@ for result in present absent negative too-high; do
 done
 
 # Resolve defaults after dependencies and keep caller inputs separate.
+cat >literals.rcl <<'EOF'
+param name = "web"
+param ports = [80, 443]
+param label: string? = null
+output:
+    scalar: name
+    one: {name}
+    details: {name, label, supplied: args.name}
+    listeners: [{name, port, tls: port == 443} for port in ports]
+    empty: {}
+EOF
+printf '%s\n' '{}' >literals-0.json
+printf '%s\n' '{"name":"edge","ports":[],"label":"stable"}' >literals-1.json
+printf '%s\n' '{"name":"api","ports":[8080]}' >literals-2.json
+printf '%s\n' '{"name":"db","ports":[443],"label":null}' >literals-3.json
+offline "$runcil" fmt --check literals.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "literals-$mode" literals.rcl
+    capture "literals-0-$mode" "./literals-$mode" --args-file literals-0.json
+    test "$(cat "literals-0-$mode.status")" = 0
+    test "$(cat "literals-0-$mode.out")" = '{"scalar":"web","one":{"name":"web"},"details":{"name":"web","label":null},"listeners":[{"name":"web","port":80,"tls":false},{"name":"web","port":443,"tls":true}],"empty":{}}'
+    capture "literals-1-$mode" "./literals-$mode" --args-file literals-1.json
+    test "$(cat "literals-1-$mode.status")" = 0
+    test "$(cat "literals-1-$mode.out")" = '{"scalar":"edge","one":{"name":"edge"},"details":{"name":"edge","label":"stable","supplied":"edge"},"listeners":[],"empty":{}}'
+    capture "literals-2-$mode" "./literals-$mode" --args-file literals-2.json
+    test "$(cat "literals-2-$mode.status")" = 0
+    test "$(cat "literals-2-$mode.out")" = '{"scalar":"api","one":{"name":"api"},"details":{"name":"api","label":null,"supplied":"api"},"listeners":[{"name":"api","port":8080,"tls":false}],"empty":{}}'
+    capture "literals-3-$mode" "./literals-$mode" --args-file literals-3.json
+    test "$(cat "literals-3-$mode.status")" = 0
+    test "$(cat "literals-3-$mode.out")" = '{"scalar":"db","one":{"name":"db"},"details":{"name":"db","label":null,"supplied":"db"},"listeners":[{"name":"db","port":443,"tls":true}],"empty":{}}'
+done
+for result in 0 1 2 3; do
+    compare "literals-$result-merged" "literals-$result-objects"
+done
+
 cat >projection.rcl <<'EOF'
 param ports = ["443", "bad", "80"]
 param accepted = [parse[int](s) for s in ports when s != "bad"]

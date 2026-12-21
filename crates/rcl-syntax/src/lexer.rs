@@ -107,7 +107,7 @@ enum Fail {
     },
 }
 
-/// An open bracket: `(` or `[`, and its offset.
+/// An open delimiter and its offset.
 type Open = (u8, usize);
 
 /// The most insertions `$(…)` that can stand inside each other. A deeper one
@@ -494,29 +494,24 @@ impl Lexer<'_> {
                     end,
                 ))
             }
-            b'(' | b'[' => {
+            b'(' | b'[' | b'{' => {
                 brackets.push((b, p));
-                tok(
-                    if b == b'(' {
-                        Kind::LParen
-                    } else {
-                        Kind::LBracket
-                    },
-                    1,
-                )
+                let kind = match b {
+                    b'(' => Kind::LParen,
+                    b'[' => Kind::LBracket,
+                    _ => Kind::LBrace,
+                };
+                tok(kind, 1)
             }
-            b')' | b']' => {
-                let partner = if b == b')' { b'(' } else { b'[' };
+            b')' | b']' | b'}' => {
+                let (partner, kind) = match b {
+                    b')' => (b'(', Kind::RParen),
+                    b']' => (b'[', Kind::RBracket),
+                    _ => (b'{', Kind::RBrace),
+                };
                 if brackets.last().map(|o| o.0) == Some(partner) {
                     brackets.pop();
-                    tok(
-                        if b == b')' {
-                            Kind::RParen
-                        } else {
-                            Kind::RBracket
-                        },
-                        1,
-                    )
+                    tok(kind, 1)
                 } else {
                     Err(Fail::At {
                         code: Code::UnbalancedBracket,

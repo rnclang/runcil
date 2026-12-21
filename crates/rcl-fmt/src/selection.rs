@@ -68,6 +68,7 @@ impl Printer<'_> {
                 kept_ends: self.kept_ends,
                 next: 0,
                 embedded: Default::default(),
+                expanded: Default::default(),
                 prev_end: None,
                 out: String::new(),
             };

@@ -490,7 +490,7 @@ impl<'a> Checker<'a> {
                     }
                     ast::Expr::Collect(c) if c.key.is_some() => Some(item),
                     ast::Expr::Collect(_) if !matches!(item, Type::List(_)) => Some(ty),
-                    ast::Expr::Fields(_) => Some(item),
+                    ast::Expr::Fields(_) | ast::Expr::Record(_) => Some(item),
                     _ => None,
                 };
                 self.expr(expr, place, hint)?
@@ -535,6 +535,15 @@ impl<'a> Checker<'a> {
         let mut entries = Vec::new();
         let mut failed = false;
         for field in &fields.fields {
+            if matches!(ty, Type::Map(_)) && field.shorthand() {
+                self.error(
+                    Code::TypeMismatch,
+                    field.key.span(),
+                    "a map entry requires an explicit value",
+                );
+                failed = true;
+                continue;
+            }
             // A block for any starts as a record. Its names are static, but
             // the stored value is a map, including in nested blocks.
             let key = if *ty == Type::Any {
