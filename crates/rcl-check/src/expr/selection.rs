@@ -59,7 +59,7 @@ impl Checker<'_> {
             selection.arms.iter().map(|a| &a.value),
             place,
             expected,
-            false,
+            None,
         )?;
         let ty = values.first()?.ty.clone();
         let arms = cases

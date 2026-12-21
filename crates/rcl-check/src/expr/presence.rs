@@ -11,6 +11,9 @@ impl Checker<'_> {
     /// Presence is determined by the expression, its bindings and the
     /// context in which a result field is read (language.md, section 5.7).
     pub(crate) fn presence(&self, expr: &Expr, place: Place) -> Presence {
+        if self.known_present(expr) {
+            return Presence::Present;
+        }
         match &expr.kind {
             ExprKind::Var { var } => self.vars[*var as usize].presence,
             ExprKind::Field { base, index, .. } => {
@@ -45,7 +48,10 @@ impl Checker<'_> {
                     self.presence(fallback, place)
                 }
             }
-            ExprKind::Widen { value } => self.presence(value, place),
+            ExprKind::Narrow { present: true, .. } => Presence::Present,
+            ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => {
+                self.presence(value, place)
+            }
             _ => Presence::Present,
         }
     }

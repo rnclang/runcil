@@ -24,7 +24,8 @@ impl Checker<'_> {
             };
         }
         match &expr.kind {
-            ExprKind::Widen { value: operand }
+            ExprKind::Narrow { value: operand, .. }
+            | ExprKind::Widen { value: operand }
             | ExprKind::Parse { text: operand }
             | ExprKind::Neg { operand }
             | ExprKind::Test { operand, .. }

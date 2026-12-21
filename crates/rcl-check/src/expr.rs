@@ -220,6 +220,16 @@ impl Checker<'_> {
         place: Place,
         expected: Option<&Type>,
     ) -> Option<Expr> {
+        let value = self.unrefined(expr, place, expected)?;
+        Some(self.narrow(value))
+    }
+
+    fn unrefined(
+        &mut self,
+        expr: &ast::Expr,
+        place: Place,
+        expected: Option<&Type>,
+    ) -> Option<Expr> {
         let at = self.pos(expr.span());
         let node = |ty: Type, kind: ExprKind| {
             Some(Expr {
@@ -332,17 +342,17 @@ impl Checker<'_> {
                 keyword,
                 ..
             } => {
-                let condition = self.value(condition, place, Some(&Type::Bool));
+                let condition = self.value(condition, place, Some(&Type::Bool))?;
                 let branches = [value.as_ref(), fallback.as_ref()];
                 let [value, fallback]: [Expr; 2] = self
-                    .common_values(branches.into_iter(), place, expected, true)?
+                    .common_values(branches.into_iter(), place, expected, Some(&condition))?
                     .try_into()
                     .ok()?;
                 Some(Expr {
                     at: self.pos(*keyword),
                     ty: value.ty.clone(),
                     kind: ExprKind::Conditional {
-                        condition: Box::new(condition?),
+                        condition: Box::new(condition),
                         value: Box::new(value),
                         fallback: Box::new(fallback),
                     },
@@ -393,7 +403,12 @@ impl Checker<'_> {
         match op {
             BinOp::And | BinOp::Or => {
                 let l = self.value(left, place, Some(&Type::Bool));
+                let mark = self.facts.len();
+                if let Some(test) = &l {
+                    self.assume(test, op == BinOp::And);
+                }
                 let r = self.value(right, place, Some(&Type::Bool));
+                self.facts.truncate(mark);
                 let op = if op == BinOp::And {
                     BinaryOp::And
                 } else {
@@ -609,7 +624,7 @@ impl Checker<'_> {
             }
             None => None,
         };
-        let out = self.common_values(items.iter(), place, element.as_ref(), false)?;
+        let out = self.common_values(items.iter(), place, element.as_ref(), None)?;
         // A list for an expected type of another kind does not fit as a
         // whole. The caller reports it.
         let ty = Type::list(
@@ -631,12 +646,12 @@ impl Checker<'_> {
         items: impl ExactSizeIterator<Item = &'a ast::Expr>,
         place: Place,
         expected: Option<&Type>,
-        allow_missing: bool,
+        condition: Option<&Expr>,
     ) -> Option<Vec<Expr>> {
         let mut out = Vec::with_capacity(items.len());
         let mut common = expected.cloned();
         let mut failed = false;
-        for item in items {
+        for (index, item) in items.enumerate() {
             // An empty list needs a sibling with a known element type.
             // A preceding null cannot supply it.
             if expected.is_none()
@@ -646,17 +661,22 @@ impl Checker<'_> {
                 out.push((item, None));
                 continue;
             }
+            let mark = self.facts.len();
+            if let Some(test) = condition {
+                self.assume(test, index == 0);
+            }
             // Only a declared type constrains the following expressions.
             // An inferred int can still become int? when a later item is null.
             let value = match expected {
-                Some(ty) if !matches!(ty, Type::Record(_)) && allow_missing => self
+                Some(ty) if !matches!(ty, Type::Record(_)) && condition.is_some() => self
                     .optional(item, place, Some(ty))
                     .and_then(|v| self.fits(item.span(), v, Some(ty))),
                 Some(ty) if !matches!(ty, Type::Record(_)) => self.value(item, place, Some(ty)),
                 _ if is_empty_list(item) => self.value(item, place, common.as_ref()),
-                _ if allow_missing => self.optional(item, place, None),
+                _ if condition.is_some() => self.optional(item, place, None),
                 _ => self.expr(item, place, None),
             };
+            self.facts.truncate(mark);
             let Some(value) = value else {
                 failed = true;
                 continue;
@@ -856,11 +876,15 @@ impl Checker<'_> {
             saved.push((name.name.clone(), previous));
             ids.push(var);
         }
+        let mark = self.facts.len();
         let checked = (|| {
             let when = match &collect.when {
                 Some((_, expr)) => Some(Box::new(self.value(expr, place, Some(&Type::Bool))?)),
                 None => None,
             };
+            if let Some(test) = &when {
+                self.assume(test, true);
+            }
             let key = match &collect.key {
                 Some((_, expr)) => Some(Box::new(self.value(expr, place, Some(&Type::String))?)),
                 None => None,
@@ -891,6 +915,7 @@ impl Checker<'_> {
                 },
             })
         })();
+        self.facts.truncate(mark);
         for (name, previous) in saved {
             if let Some(previous) = previous {
                 self.names.insert(name, previous);
@@ -1357,6 +1382,9 @@ impl Checker<'_> {
         let ExprKind::Var { var } = base.kind else {
             return false;
         };
+        if self.known_success(base) {
+            return true;
+        }
         let kind = self.vars[var as usize].kind;
         if kind == VarKind::ResultBinding {
             return matches!(place, Place::Output(_));

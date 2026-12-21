@@ -766,6 +766,56 @@ for result in missing empty value null; do
     compare "presence-$result-merged" "presence-$result-objects"
 done
 
+# Guard facts apply to conditional arms, operation arguments and the collect item.
+cat >guards.rcl <<'EOF'
+param title: string? = null
+param key: string = "web"
+
+values:
+    labels: map[string?]
+        "off": null
+        "web": "service"
+    source: args.title
+    active: labels["web"] has value and len(labels["web"]) > 0
+    selected: labels[key]
+    filtered: collect
+        each: item in [source if source is present else null, selected if selected is present else null]
+        when: item has value
+        item: trim(item)
+
+message source: when: source has value
+
+exec ["echo", "ready"] as probe: when: source has value
+
+output:
+    title: trim(source) if source has value else "-"
+    size: 0 if title == null else len(title)
+    chosen: selected if selected has value else "-"
+    active: active
+    filtered: filtered
+    seen: trim(probe.text) if probe.succeeded else "-"
+EOF
+printf '%s\n' '{"title":null,"key":"off"}' >null-guard.json
+offline "$runcil" fmt --check guards.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "guards-$mode" guards.rcl
+    capture "guards-absent-$mode" "./guards-$mode"
+    test "$(cat "guards-absent-$mode.status")" = 0
+    test "$(cat "guards-absent-$mode.out")" = '{"title":"-","size":0,"chosen":"service","active":true,"filtered":["service"],"seen":"-"}'
+    capture "guards-given-$mode" "./guards-$mode" --title ' ready '
+    test "$(cat "guards-given-$mode.status")" = 0
+    test "$(cat "guards-given-$mode.out")" = '{"title":"ready","size":7,"chosen":"service","active":true,"filtered":["ready","service"],"seen":"ready"}'
+    capture "guards-null-$mode" "./guards-$mode" --args-file null-guard.json
+    test "$(cat "guards-null-$mode.status")" = 0
+    test "$(cat "guards-null-$mode.out")" = '{"title":"-","size":0,"chosen":"-","active":true,"filtered":[],"seen":"-"}'
+    capture "guards-empty-$mode" "./guards-$mode" --title '' --key absent
+    test "$(cat "guards-empty-$mode.status")" = 0
+    test "$(cat "guards-empty-$mode.out")" = '{"title":"","size":0,"chosen":"-","active":true,"filtered":[""],"seen":"ready"}'
+done
+for result in absent given null empty; do
+    compare "guards-$result-merged" "guards-$result-objects"
+done
+
 # The entry plan must carry the layout of a record made in a dependency.
 cat >rows.rcl <<'EOF'
 template servers:

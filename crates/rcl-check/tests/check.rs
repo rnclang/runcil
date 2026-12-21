@@ -1762,6 +1762,106 @@ fn values_that_can_be_missing_still_need_a_test_before_required_uses() {
 }
 
 #[test]
+fn guards_narrow_the_correct_side_of_boolean_and_conditional_expressions() {
+    let params = "param a: string? = null\nparam m: map[string?]\nparam xs: list[string?]\n";
+    for expr in [
+        "a != null and len(a) > 0",
+        "null == a or len(a) > 0",
+        "not (a is null) and trim(a) == a",
+        "len(a) if not (a == null) else 0",
+        "0 if a == null else len(a)",
+        "args.a if args.a is present else null",
+        "trim(args.a) if args.a is present and not (args.a is null) else \"\"",
+        "\"\" if args.a is missing or args.a is null else trim(args.a)",
+        "args.a is null and args.a == null",
+        "args.a has value and (args.a has value and len(args.a) > 0)",
+        "m[\"k\"] has value and len(m[\"k\"]) > 0",
+        "xs[0] is null or len(xs[0]) > 0",
+        "trim(xs[1]) if xs[0 + 1] has value else \"\"",
+        "m[\"k\"] if m[\"k\"] is present else null",
+    ] {
+        let p = check_all(&format!("{params}output: {expr}\n"))
+            .unwrap_or_else(|e| panic!("{expr}: {e:?}"));
+        round_trip(expr, &p);
+    }
+}
+
+#[test]
+fn guards_do_not_escape_or_apply_to_other_paths() {
+    let params = "param a: string? = null\nparam key: string\nparam m: map[string?]\n";
+    for (expr, code) in [
+        ("len(args.a) if args.a is present else 0", "RCL2304"),
+        ("len(args.a) if not (args.a is null) else 0", "RCL2303"),
+        ("m[key] has value and len(m[key]) > 0", "RCL2303"),
+        ("m[\"a\"] has value and len(m[\"b\"]) > 0", "RCL2303"),
+        ("a is null and len(a) > 0", "RCL2304"),
+        ("a != null or len(a) > 0", "RCL2304"),
+        ("len(a) if a is null else 0", "RCL2304"),
+        ("len(a) if a != null else len(a)", "RCL2304"),
+        ("len(a) if a != null or true else 0", "RCL2304"),
+        ("len(a) if args.a has value else 0", "RCL2304"),
+        ("(a != null and len(a) > 0) or len(a) > 0", "RCL2304"),
+    ] {
+        let errors = check_all(&format!("{params}output: {expr}\n")).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), code, "{expr}");
+    }
+    let errors = check_all(&format!(
+        "{params}message a: when: a has value\nmessage a\n"
+    ))
+    .unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2304");
+    assert_eq!(errors[0].position.line, 5);
+}
+
+#[test]
+fn guards_apply_to_operations_and_collect_bodies() {
+    let source = r#"param a: string? = null
+param items: list[string?]
+exec ["echo", a] as probe:
+    output: a + result.text
+    when: a has value
+values:
+    indexed: collect
+        each: item in items
+        when: item has value
+        key: trim(item)
+        item: len(item)
+output: probe.text if probe.succeeded else "skipped"
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("guarded operation and collect", &p);
+    for condition in ["not probe.skipped", "probe.changed has value"] {
+        let errors = check_all(&source.replace("probe.succeeded", condition)).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), "RCL2303");
+    }
+}
+
+#[test]
+fn guards_keep_the_original_type_and_validate_the_narrowed_view() {
+    let good = check_all("param a: int? = null\noutput: a if a != null else 0\n").unwrap();
+    round_trip("narrowed parameter", &good);
+    for bad in 0..3 {
+        let mut p = good.clone();
+        let out = p.scenario.output.as_mut().unwrap();
+        let ExprKind::Conditional { value: branch, .. } = &mut out.kind else {
+            panic!()
+        };
+        let ExprKind::Narrow { value, present } = &mut branch.kind else {
+            panic!()
+        };
+        assert_eq!(value.ty, Type::nullable(Type::Int));
+        assert_eq!(branch.ty, Type::Int);
+        assert!(!*present);
+        match bad {
+            0 => value.ty = Type::nullable(Type::Bool),
+            1 => value.ty = Type::Int,
+            _ => value.kind = ExprKind::Null,
+        }
+        assert!(p.validate().is_err());
+    }
+}
+
+#[test]
 fn presence_tests_treat_false_zero_and_empty_values_as_supplied() {
     for (expr, flags) in [
         ("null", [false, true, true, false]),
