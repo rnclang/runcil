@@ -2,7 +2,6 @@
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
 check/accepted.yaml	all type arguments
 check/accepted.yaml	navigation in any
-check/errors.yaml	a constant pointer that is none
 check/errors.yaml	a required field that the source does not give
 check/errors.yaml	a secret as data
 check/errors.yaml	a session as data
@@ -29,11 +28,7 @@ check/processes.yaml	a probe skipped by removes can have no ok field
 check/processes.yaml	a script cannot insert a value after a here-document operator
 check/processes.yaml	a variable cannot be the whole script
 check/processes.yaml	creates makes the text optional
-check/short-forms.yaml	field of the output after an operation with a guard
-check/short-forms.yaml	field of the output read through the result
-check/short-forms.yaml	field that the output does not have
 check/short-forms.yaml	one name for package
-check/short-forms.yaml	result field wins over a field of the output
 check/templates.yaml	condition of a section that reads the element
 check/templates.yaml	data that can be missing
 check/templates.yaml	data that does not fit the declared type

@@ -291,6 +291,27 @@ the target type. A failed conversion reports `RCL4006`. Integer overflow
 reports `RCL4001`. The checker evaluates constant expressions, so
 `runcil check` reports both errors when all inputs are constant.
 
+## Decode a document
+
+Use `json.decode[T]` or `yaml.decode[T]` to read a document as a specific
+type. Save this example as `release.rcl` and run `runcil run release.rcl`.
+It prints `{"name":"web","port":8080}`.
+
+```rcl
+type Release:
+    name: string
+    port: int = 8080
+
+param data: string = '{"releases":[{"name":"web"}]}'
+
+output: data |> json.decode[Release](at: "/releases/0")
+```
+
+Omit `at` to read the whole document. The optional JSON Pointer selects a
+value before type checking. Escape `/` as `~1` and `~` as `~0` in a key.
+A malformed pointer gives `RCL4005`, a missing path gives `RCL6104`, and
+a value that does not fit the requested type gives `RCL6103`.
+
 ## Render a text template
 
 Save the following as `greeting.rcl`. Use `runcil fmt greeting.rcl` to

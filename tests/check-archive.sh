@@ -1108,6 +1108,63 @@ capture rows-with-args "$runcil" run rows-with-args.rcl
 test "$(cat rows-with-args.status)" = 0
 test "$(cat rows-with-args.out)" = '{"rows":"web\ndb\n","absent":true}'
 
+# Decode complete documents and selected values with typed schemas in both modes.
+cat >decoded.rcl <<'EOF'
+type Release:
+    name: string
+    tags: list[string] = []
+    port?: int?
+
+param raw: string = '{"a/b":[{"m~n":{"name":"api"}}]}'
+param pointer: string = "/a~1b/0/m~0n"
+param config: string = "name: 1.20\nport: null"
+
+output:
+    selected: raw |> json.decode[Release](at: pointer)
+    whole: yaml.decode[Release](config)
+    names: json.decode[list[Release]]('[{"name":"web","tags":["live"]}]')
+    lookup: json.decode[int](at: "/n", text: '{"n":4}')
+    ports: yaml.decode[map[int]]("api: 80")
+    dynamic: json.decode[any]('{"key":[true]}').key[0] ?? false
+EOF
+offline "$runcil" fmt --check decoded.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "decoded-$mode" decoded.rcl
+    capture "decoded-default-$mode" "./decoded-$mode"
+    test "$(cat "decoded-default-$mode.status")" = 0
+    test "$(cat "decoded-default-$mode.out")" = '{"selected":{"name":"api","tags":[]},"whole":{"name":"1.20","tags":[],"port":null},"names":[{"name":"web","tags":["live"]}],"lookup":4,"ports":{"api":80},"dynamic":true}'
+    capture "decoded-nested-$mode" "./decoded-$mode" --raw '{"x":{"name":"db","port":5432}}' --pointer /x
+    test "$(cat "decoded-nested-$mode.status")" = 0
+    test "$(cat "decoded-nested-$mode.out")" = '{"selected":{"name":"db","tags":[],"port":5432},"whole":{"name":"1.20","tags":[],"port":null},"names":[{"name":"web","tags":["live"]}],"lookup":4,"ports":{"api":80},"dynamic":true}'
+    capture "decoded-invalid-$mode" "./decoded-$mode" --pointer /~2
+    test "$(cat "decoded-invalid-$mode.status")" = 1
+    test ! -s "decoded-invalid-$mode.out"
+    grep -F 'RCL4005 InvalidArgument at decoded.rcl:11:22' "decoded-invalid-$mode.err" >/dev/null
+    capture "decoded-absent-$mode" "./decoded-$mode" --pointer /absent
+    test "$(cat "decoded-absent-$mode.status")" = 1
+    test ! -s "decoded-absent-$mode.out"
+    grep -F 'RCL6104 PathNotFound at decoded.rcl:11:22' "decoded-absent-$mode.err" >/dev/null
+    capture "decoded-type-$mode" "./decoded-$mode" --pointer /a~1b
+    test "$(cat "decoded-type-$mode.status")" = 1
+    test ! -s "decoded-type-$mode.out"
+    grep -F 'RCL6103 InvalidExternalData at decoded.rcl:11:22' "decoded-type-$mode.err" >/dev/null
+    capture "decoded-syntax-$mode" "./decoded-$mode" --raw '{'
+    test "$(cat "decoded-syntax-$mode.status")" = 1
+    test ! -s "decoded-syntax-$mode.out"
+    grep -F 'RCL6101 MalformedDocument at decoded.rcl:11:22' "decoded-syntax-$mode.err" >/dev/null
+    capture "decoded-duplicate-$mode" "./decoded-$mode" --raw '{"a":1,"a":2}'
+    test "$(cat "decoded-duplicate-$mode.status")" = 1
+    test ! -s "decoded-duplicate-$mode.out"
+    grep -F 'RCL6102 DuplicateDocumentKey at decoded.rcl:11:22' "decoded-duplicate-$mode.err" >/dev/null
+    capture "decoded-yaml-$mode" "./decoded-$mode" --config 'name: ['
+    test "$(cat "decoded-yaml-$mode.status")" = 1
+    test ! -s "decoded-yaml-$mode.out"
+    grep -F 'RCL6101 MalformedDocument at decoded.rcl:12:12' "decoded-yaml-$mode.err" >/dev/null
+done
+for result in default nested invalid absent type syntax duplicate yaml; do
+    compare "decoded-$result-merged" "decoded-$result-objects"
+done
+
 # Bind concrete record parameters in field order and diagnose invalid nested inputs.
 cat >record.rcl <<'EOF'
 type Service:

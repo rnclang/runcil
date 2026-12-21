@@ -1036,12 +1036,16 @@ impl<'a> Gen<'a> {
                 let args: Vec<_> = args.iter().collect();
                 let (args, count) =
                     self.values_in_order(body, &args, argument_indices, args.len())?;
+                let ty = match rcl_plan::call_type(function, &expr.ty) {
+                    Some(target) => self.type_ref(target)?.typed().1,
+                    None => "null".to_owned(),
+                };
                 let symbol = function.replace('.', "_");
                 let pos = self.pos(&expr.at).to_string();
                 self.call_checked(
                     body,
                     &format!("rcl_fn_{symbol}"),
-                    &["%ctx", &pos, "null", &args, &count, dest],
+                    &["%ctx", &pos, &ty, &args, &count, dest],
                 )?;
             }
             ExprKind::Parse { text } => {
