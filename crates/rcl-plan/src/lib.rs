@@ -1602,6 +1602,7 @@ impl<'a> Validator<'a> {
             | Type::Duration
             | Type::Float
             | Type::Datetime
+            | Type::Any
             | Type::Null => Ok(()),
             Type::List(inner) | Type::Map(inner) | Type::Nullable(inner) => self.ty(inner),
             Type::Record(name) if self.records.contains_key(&**name) => Ok(()),

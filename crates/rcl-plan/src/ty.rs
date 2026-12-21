@@ -19,6 +19,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// the other types. So the text of a type reads back to the same type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Type {
+    /// `any`: data with a dynamic type, including null.
+    Any,
     /// `string`: a sequence of Unicode scalar values.
     String,
     /// `bytes`: an arbitrary sequence of octets.
@@ -68,6 +70,13 @@ impl Type {
             return true;
         }
         match (self, target) {
+            // A record under any becomes a map, even in a nested list.
+            // That conversion needs an operation, never a no-op widening.
+            (Type::Record(_), Type::Any) => false,
+            (Type::List(inner) | Type::Map(inner) | Type::Nullable(inner), Type::Any) => {
+                inner.widens_to(target)
+            }
+            (_, Type::Any) => true,
             (Type::Null, Type::Nullable(_)) => true,
             (Type::Nullable(a), Type::Nullable(b))
             | (Type::List(a), Type::List(b))
@@ -106,6 +115,7 @@ impl fmt::Display for Type {
     /// Writes the type in the type grammar, such as `list[string]`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Type::Any => f.write_str("any"),
             Type::String => f.write_str("string"),
             Type::Bytes => f.write_str("bytes"),
             Type::Int => f.write_str("int"),
@@ -158,6 +168,7 @@ impl FromStr for Type {
             return Err(bad());
         }
         Ok(match s {
+            "any" => Type::Any,
             "string" => Type::String,
             "bytes" => Type::Bytes,
             "int" => Type::Int,
@@ -194,6 +205,7 @@ fn record_name(s: &str) -> bool {
                 | "duration"
                 | "float"
                 | "datetime"
+                | "any"
                 | "null"
                 | "list"
                 | "map"

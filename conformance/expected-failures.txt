@@ -6,116 +6,50 @@ check/accepted.yaml	empty list with an expected type
 check/accepted.yaml	integer literals become floats
 check/accepted.yaml	navigation in any
 check/accepted.yaml	optional output field
-check/errors.yaml	a block in the place of a list
-check/errors.yaml	a block list in the place of a string
-check/errors.yaml	a branch of a conditional is no literal
-check/errors.yaml	a comparison with a value does not narrow
 check/errors.yaml	a constant argument in a pipeline
-check/errors.yaml	a constant conversion that fails
-check/errors.yaml	a constant index outside a list
-check/errors.yaml	a constant part of an expression
 check/errors.yaml	a constant pointer that is none
-check/errors.yaml	a cycle of types in the middle
-check/errors.yaml	a cycle of values
-check/errors.yaml	a default of a field with another type
-check/errors.yaml	a field of a record that can be null
-check/errors.yaml	a list in a string
-check/errors.yaml	a list with two types
-check/errors.yaml	a list without an element type
-check/errors.yaml	a literal inside another expression stays an int
-check/errors.yaml	a name in the default of a field
-check/errors.yaml	a name of an iteration outside of it
-check/errors.yaml	a negative literal outside the range
-check/errors.yaml	a number as the key of a map
 check/errors.yaml	a parameter that an embedded type declares
-check/errors.yaml	a parameter that does not exist
 check/errors.yaml	a pattern in a constant call
-check/errors.yaml	a pattern of another type
 check/errors.yaml	a pattern that is not evaluated
 check/errors.yaml	a required field that the source does not give
 check/errors.yaml	a secret as data
 check/errors.yaml	a session as data
 check/errors.yaml	a test of a call does not narrow
-check/errors.yaml	a text in the place of a number in a map
-check/errors.yaml	a type argument of an unknown type
-check/errors.yaml	a type with arguments that takes none
-check/errors.yaml	a value before it is bound
-check/errors.yaml	a value that can be missing in a string
 check/errors.yaml	an empty list in a function
-check/errors.yaml	an empty list without a type in a record
-check/errors.yaml	an index of a list that is a string
 check/errors.yaml	an index of any that is a float
-check/errors.yaml	an integer literal outside the range
-check/errors.yaml	an iteration variable that hides a parameter
-check/errors.yaml	an octal literal stays an int
-check/errors.yaml	an overflow in a constant
 check/errors.yaml	an unknown field in brackets
 check/errors.yaml	an unknown field of a block comes first
 check/errors.yaml	an unknown field of a record that can be null
-check/errors.yaml	an unknown name in a list
-check/errors.yaml	an unknown name in the default of a field
-check/errors.yaml	an unknown type
-check/errors.yaml	and with a value of the type any
 check/errors.yaml	argument bound twice
 check/errors.yaml	argument error comes first
 check/errors.yaml	bind of a list
 check/errors.yaml	bind to a number
-check/errors.yaml	collect over a number
-check/errors.yaml	collect over a value of the type any
-check/errors.yaml	collect with a key that is no string
-check/errors.yaml	collect with an item of another type
-check/errors.yaml	collect with an item that can be missing
 check/errors.yaml	constant argument above the maximum
 check/errors.yaml	constant argument below the minimum
 check/errors.yaml	constant argument that is no version
 check/errors.yaml	constant pattern that is not valid
 check/errors.yaml	convert from a list to a string
-check/errors.yaml	embed of a map
 check/errors.yaml	embedded parameters with an optional field
 check/errors.yaml	emptyMap without a type
-check/errors.yaml	equality of a value that can be missing
-check/errors.yaml	equality of an int and a float
-check/errors.yaml	equality of an int and a string
 check/errors.yaml	forward of a field with another type
 check/errors.yaml	forward of a missing field to a required one
 check/errors.yaml	forward of a record that can be null
 check/errors.yaml	forward only a field that the target does not have
 check/errors.yaml	inferred type breaks the constraint
-check/errors.yaml	is missing does not narrow if it is true
-check/errors.yaml	match over a float
-check/errors.yaml	match over a value that can be null
-check/errors.yaml	membership in a list in brackets
-check/errors.yaml	membership in a list of another type
-check/errors.yaml	membership in a string
-check/errors.yaml	minus of a string
 check/errors.yaml	missing argument
 check/errors.yaml	mixed numbers in a function
-check/errors.yaml	narrowing does not reach a computed key
-check/errors.yaml	narrowing does not reach another key
-check/errors.yaml	narrowing does not survive the place
-check/errors.yaml	not in front of a number
-check/errors.yaml	null in a block list
-check/errors.yaml	null with a value that cannot be null
 check/errors.yaml	operand types before presence
-check/errors.yaml	or does not narrow the result
-check/errors.yaml	or narrows its right side if the left is false
-check/errors.yaml	order of null
-check/errors.yaml	order of truth values
 check/errors.yaml	possibly missing value for a function argument with a default
 check/errors.yaml	required field not given
 check/errors.yaml	required field not given, no type name
-check/errors.yaml	result without an operation
 check/errors.yaml	sortBy an unknown field
 check/errors.yaml	sortBy of a list of numbers
 check/errors.yaml	too many arguments
-check/errors.yaml	two errors in one call
-check/errors.yaml	two iteration variables with one name
 check/errors.yaml	type before presence
 check/errors.yaml	type test that cannot be true
 check/errors.yaml	unknown and missing field at one position
 check/errors.yaml	unknown argument name
 check/errors.yaml	unknown field in a construction
-check/keys.yaml	parentheses in a key of a block of the type any
 check/keys.yaml	parentheses in a key of a record
 check/keys.yaml	secret as a key of a map
 check/policies.yaml	all policies of an operation and the policies of a group

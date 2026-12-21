@@ -432,27 +432,41 @@ impl<'a> Checker<'a> {
     /// name, and an insertion or parentheses are `RCL1204`.
     pub(super) fn map(&mut self, fields: &ast::Fields, ty: &Type, place: Place) -> Option<Expr> {
         let first = fields.fields.first().map_or(fields.span, |f| f.key.span());
-        let Type::Map(element) = ty else {
-            for field in &fields.fields {
-                self.name_key(&field.key);
+        let element = match ty {
+            Type::Map(element) => element.as_ref(),
+            Type::Any => &Type::Any,
+            _ => {
+                for field in &fields.fields {
+                    self.name_key(&field.key);
+                }
+                self.error(
+                    Code::TypeMismatch,
+                    first,
+                    format!("a value of the type {ty} is expected, not a block of fields"),
+                );
+                return None;
             }
-            self.error(
-                Code::TypeMismatch,
-                first,
-                format!("a value of the type {ty} is expected, not a block of fields"),
-            );
-            return None;
         };
         let mut seen = BTreeSet::new();
         let mut entries = Vec::new();
         let mut failed = false;
         for field in &fields.fields {
-            let key = match &field.key {
-                Key::Name(id) => ast::Expr::Name(id.clone()),
-                Key::Str(s) => ast::Expr::Str(Box::new(s.clone())),
-                Key::Expr(e) => e.clone(),
+            // A block for any starts as a record. Its names are static, but
+            // the stored value is a map, including in nested blocks.
+            let key = if *ty == Type::Any {
+                self.name_key(&field.key).map(|value| Expr {
+                    ty: Type::String,
+                    at: self.pos(field.key.span()),
+                    kind: ExprKind::String { value },
+                })
+            } else {
+                let key = match &field.key {
+                    Key::Name(id) => ast::Expr::Name(id.clone()),
+                    Key::Str(s) => ast::Expr::Str(Box::new(s.clone())),
+                    Key::Expr(e) => e.clone(),
+                };
+                self.value(&key, place, Some(&Type::String))
             };
-            let key = self.value(&key, place, Some(&Type::String));
             if let Some(key) = &key {
                 // The error of a constant key is reported with the whole
                 // argument, by `argument`.
@@ -490,11 +504,12 @@ impl<'a> Checker<'a> {
         if failed {
             return None;
         }
-        Some(Expr {
-            ty: ty.clone(),
+        let map = Expr {
+            ty: Type::map(element.clone()),
             at: self.pos(first),
             kind: ExprKind::Map { entries },
-        })
+        };
+        self.fits(first, map, Some(ty))
     }
 
     /// Read a static field name, reporting RCL1204 for a dynamic key.

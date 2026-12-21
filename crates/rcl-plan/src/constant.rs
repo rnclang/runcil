@@ -35,13 +35,19 @@ pub enum Constant {
 impl Constant {
     pub(super) fn fits(&self, ty: &Type) -> bool {
         match (self, ty) {
-            (Self::Null, Type::Nullable(_))
+            (
+                Self::Null | Self::Bool(_) | Self::Int(_) | Self::String(_) | Self::Duration(_),
+                Type::Any,
+            )
+            | (Self::Null, Type::Nullable(_))
             | (Self::Bool(_), Type::Bool)
             | (Self::Int(_), Type::Int)
             | (Self::String(_), Type::String)
             | (Self::Duration(_), Type::Duration) => true,
-            (Self::Float(bits), Type::Float) => f64::from_bits(*bits).is_finite(),
-            (Self::Datetime(s), Type::Datetime) => utc_instant(s),
+            (Self::Float(bits), Type::Float | Type::Any) => f64::from_bits(*bits).is_finite(),
+            (Self::Datetime(s), Type::Datetime | Type::Any) => utc_instant(s),
+            (Self::List(items), Type::Any) => items.iter().all(|v| v.fits(ty)),
+            (Self::Map(items), Type::Any) => items.values().all(|v| v.fits(ty)),
             (_, Type::Nullable(inner)) => self.fits(inner),
             (Self::List(items), Type::List(inner)) => items.iter().all(|v| v.fits(inner)),
             (Self::Map(items), Type::Map(inner)) => items.values().all(|v| v.fits(inner)),
