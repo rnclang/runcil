@@ -583,6 +583,7 @@ create a new file, or pass JSON to a tool that reads the public interface.
 ```sh
 runcil doc release.rcl
 runcil doc -o reference.md release.rcl
+runcil doc --format html -o reference.html release.rcl
 runcil doc --format json --show-defaults release.rcl
 ```
 
@@ -592,6 +593,11 @@ A reference lists the parameters, output type, direct imports and public
 template signatures. A template used through two aliases appears once.
 See the [example with an imported template](docs/design/doc/project/reference.md)
 and its [version 1 JSON](docs/design/doc/project/reference.json).
+
+Choose `--format html` for a single offline page. The contents link to
+files and template signatures. The first link lets keyboard users skip
+the contents and go straight to the reference. The page uses local fonts
+and needs no scripts or network connections.
 
 Review your comments before sharing a page. Defaults appear as hidden.
 `--show-defaults` publishes single-line scalar literals on scenario
@@ -731,7 +737,7 @@ fail the suite. Remove a line when its case passes. No case of
 ## Design notes
 
 The [design for `runcil doc`](docs/design/doc/README.md) compares Markdown,
-JSON and the proposed offline HTML view for two working scenarios.
+JSON and offline HTML for two working scenarios.
 
 ## Project
 

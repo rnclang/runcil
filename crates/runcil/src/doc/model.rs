@@ -1,7 +1,7 @@
 //! Public facts only. Renderers never receive a plan, a source file,
 //! resource contents or the text of a redacted expression.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use rcl_check::Checked;
@@ -88,6 +88,16 @@ pub(super) enum DefaultValue {
 pub(super) struct Output {
     #[serde(rename = "type")]
     pub ty: String,
+}
+
+impl Document {
+    /// Resolve import links using only the public signatures.
+    pub fn template_names(&self) -> HashMap<&str, &str> {
+        self.templates
+            .iter()
+            .map(|t| (t.id.as_str(), t.name.as_str()))
+            .collect()
+    }
 }
 
 impl Selection {
