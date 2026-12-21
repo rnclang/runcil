@@ -84,7 +84,11 @@ impl Checker<'_> {
         default
     }
 
-    pub(super) fn declare_record(&mut self, source: &ast::Record) {
+    pub(super) fn declare_record<'s>(
+        &mut self,
+        source: &'s ast::Record,
+        origins: &mut HashMap<String, Vec<&'s ast::RecordField>>,
+    ) {
         if !source.formals.is_empty() {
             let mut seen = HashSet::new();
             let start = self.diags.len();
@@ -113,6 +117,9 @@ impl Checker<'_> {
             return;
         }
         let mut fields = Vec::new();
+        // Keep the original declarations alongside the flattened fields for
+        // parameter documentation, including through nested embeds.
+        let mut sources = Vec::new();
         let mut seen = HashSet::new();
         for member in &source.members {
             match member {
@@ -125,6 +132,7 @@ impl Checker<'_> {
                         .as_ref()
                         .and_then(|expr| self.field_default(expr, &ty));
                     if self.unique_field(&mut seen, &f.name.name, f.name.span) {
+                        sources.push(f.as_ref());
                         fields.push(Field {
                             name: f.name.name.clone(),
                             ty,
@@ -148,8 +156,10 @@ impl Checker<'_> {
                     let Some(declared) = self.records.get(&name) else {
                         continue;
                     };
-                    for field in declared.fields.clone() {
+                    for (field, &origin) in declared.fields.clone().into_iter().zip(&origins[&name])
+                    {
                         if self.unique_field(&mut seen, &field.name, embed.ty.span) {
+                            sources.push(origin);
                             fields.push(field);
                         }
                     }
@@ -157,6 +167,7 @@ impl Checker<'_> {
             }
         }
         let name = self.record_names[&source.name.name].clone();
+        origins.insert(name.clone(), sources);
         self.records
             .insert(name.clone(), RecordType { name, fields });
     }

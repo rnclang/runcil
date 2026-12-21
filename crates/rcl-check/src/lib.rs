@@ -21,6 +21,7 @@ mod expr;
 mod flow;
 mod invoke;
 mod order;
+mod parameter;
 mod project;
 mod record;
 mod resource;
@@ -80,14 +81,15 @@ pub fn check_with_tests(
     }
     let mut checker = Checker::new(parsed, contracts, profile);
     let external = HashMap::new();
-    let (templates, tests) = checker.declarations(parsed, HashMap::new(), 0, &[], &external);
-    let scenario = checker.scenario(&parsed.file);
+    let (templates, tests, parameters) =
+        checker.declarations(parsed, HashMap::new(), 0, &[], &external);
+    let scenario = checker.scenario(&parsed.file, &parameters);
     let mut diags = std::mem::take(&mut checker.diags);
     if !diags.is_empty() {
         rcl_diag::sort(&mut diags);
         return Err(diags);
     }
-    let mut plan = checker.plan(scenario, parsed);
+    let mut plan = checker.plan(scenario, parsed, &parameters);
     plan.templates = templates;
     Ok(Checked { plan, tests })
 }
@@ -246,12 +248,12 @@ impl<'a> Checker<'a> {
         Some(var)
     }
 
-    fn scenario(&mut self, file: &ast::File) -> Scenario {
+    fn scenario(&mut self, file: &ast::File, sources: &[parameter::Source]) -> Scenario {
         // Every name is declared first, so that a use before the
         // declaration is RCL2009 and not RCL2001.
         let mut param_vars = Vec::new();
         let mut options = HashSet::new();
-        for param in file.params() {
+        for param in sources {
             let var = self.declare(&param.name, VarKind::Param, 0, false);
             if let Some(var) = var {
                 let name = &param.name.name;
@@ -312,7 +314,7 @@ impl<'a> Checker<'a> {
             item_vars.push(vars);
         }
 
-        let params = self.parameters(file, &param_vars);
+        let params = self.parameters(sources, &param_vars);
 
         let defaults = self.argument_defaults(&file.declarations);
         let mut steps = Vec::new();
@@ -355,23 +357,21 @@ impl<'a> Checker<'a> {
 
     /// Parameter slots and CLI metadata keep their source order. The
     /// runtime evaluates only omitted defaults, in dependency order.
-    fn parameters(&mut self, file: &ast::File, vars: &[Option<VarId>]) -> Vec<Param> {
-        let sources: Vec<_> = file.params().collect();
+    fn parameters(&mut self, sources: &[parameter::Source], vars: &[Option<VarId>]) -> Vec<Param> {
         let indices: HashMap<_, _> = sources
             .iter()
             .enumerate()
             .map(|(i, p)| (p.name.name.as_str(), i))
             .collect();
         let mut reads = Vec::new();
-        let mut types = Vec::new();
         for (i, source) in sources.iter().enumerate() {
-            let ty = self.type_name(&source.ty);
-            if let (Some(var), Some(ty)) = (vars[i], &ty) {
+            if let (Some(var), Some(ty)) = (vars[i], &source.ty) {
                 self.set_type(var, ty.clone());
             }
-            types.push(ty);
             let mut names = Vec::new();
-            if let Some(default) = &source.default {
+            if source.inherited.is_none()
+                && let Some(default) = source.default
+            {
                 expr::names(self, default, &mut names);
             }
             // Reading params as a whole includes this very slot. No
@@ -399,10 +399,14 @@ impl<'a> Checker<'a> {
         }
         let mut params = Vec::new();
         for i in schedule.ready {
-            let default = sources[i]
-                .default
-                .as_ref()
-                .and_then(|d| self.value(d, Place::Default, types[i].as_ref()));
+            let source = &sources[i];
+            let default = if let (Some(value), Some(ty)) = (&source.inherited, &source.ty) {
+                Some(expr::default_expr(value, ty, &self.pos(source.name.span)))
+            } else {
+                source
+                    .default
+                    .and_then(|d| self.value(d, Place::Default, source.ty.as_ref()))
+            };
             if let Some(default) = &default {
                 self.constant(default);
             }
@@ -530,18 +534,18 @@ impl<'a> Checker<'a> {
     }
 
     /// The plan, after a check without a diagnostic.
-    fn plan(self, scenario: Scenario, parsed: &Parsed) -> Plan {
+    fn plan(self, scenario: Scenario, parsed: &Parsed, sources: &[parameter::Source]) -> Plan {
         let command_line = self
             .params
             .iter()
-            .zip(parsed.file.params())
+            .zip(sources)
             .map(|(&param, source)| {
                 let var = &self.vars[param as usize];
                 CliOption {
                     param,
                     option: option_name(&var.name),
-                    primary: source.primary.is_some(),
-                    doc: doc_comment(parsed, &var.at),
+                    primary: source.primary,
+                    doc: doc_comment(parsed, &self.pos(source.doc_at)),
                     default_text: source.default.as_ref().map(|expr| {
                         let span = expr.span();
                         self.source.text()[span.start as usize..span.end as usize].to_owned()

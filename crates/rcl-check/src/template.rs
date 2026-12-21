@@ -61,18 +61,20 @@ impl<'a> Checker<'a> {
         module: usize,
         resources: &[rcl_plan::Resource],
         external: &'a HashMap<String, rcl_syntax::TemplateFile>,
-    ) -> (Vec<Template>, Vec<TemplateTest>) {
+    ) -> (
+        Vec<Template>,
+        Vec<TemplateTest>,
+        Vec<crate::parameter::Source<'a>>,
+    ) {
         let file = &parsed.file;
         let records = self.record_headers(file, module);
         let mut catalog = Catalog {
             module,
+            hidden: crate::parameter::names(file, &records),
             resources: self.resources(file, module, resources),
             imports,
             ..Catalog::default()
         };
-        for p in file.params() {
-            catalog.hidden.insert(p.name.name.clone());
-        }
         for item in &file.items {
             match item {
                 Item::Values(block) => catalog
@@ -137,25 +139,16 @@ impl<'a> Checker<'a> {
                     *head,
                     "configured sessions are not supported yet",
                 ),
-                Decl::Record(_) => {}
-                Decl::Params(entries) => {
-                    for entry in entries {
-                        if let rcl_syntax::ast::ParamEntry::Embed(_, embed) = entry {
-                            self.error(
-                                Code::NotSupported,
-                                embed.span,
-                                "embedded parameters are not supported yet",
-                            );
-                        }
-                    }
-                }
+                Decl::Record(_) | Decl::Params(_) => {}
                 Decl::Resources(_) | Decl::Test(_) | Decl::Defaults(_) => {}
             }
         }
         self.catalog = Rc::new(catalog);
+        let mut origins = HashMap::new();
         for source in records {
-            self.declare_record(source);
+            self.declare_record(source, &mut origins);
         }
+        let params = self.parameter_sources(file, &origins);
 
         let mut templates = Vec::new();
         let mut reads = Vec::new();
@@ -221,7 +214,7 @@ impl<'a> Checker<'a> {
         }
         self.records.extend(checker.records);
         self.diags.extend(checker.diags);
-        (templates, tests)
+        (templates, tests, params)
     }
 
     fn signature(&mut self, t: &ast::Template) -> Signature {
