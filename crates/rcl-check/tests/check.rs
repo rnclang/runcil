@@ -58,6 +58,127 @@ output: Node.host
 }
 
 #[test]
+fn partial_records_only_clear_top_level_requirements_and_defaults() {
+    let source = r#"type Node:
+    id: int
+    address: Address
+    enabled: bool = true
+    label?: string?
+type Address:
+    city: string
+    port: int = 80
+type Patch:
+    embed partial[Node]
+    stamp: int
+type Change:
+    before: Node
+    after: partial[Node]
+
+param nodes: list[partial[Node]]
+param config: partial[Node]
+param patch: Patch
+
+values:
+    first: partial[Node]
+        label: null
+        id: 8
+
+output:
+    nodes: nodes
+    config: config
+    patch: patch
+    first: first
+    decoded: json.decode[partial[Node]]("{}")
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("partial record", &p);
+    let node = p.record("Node").unwrap();
+    let Type::Record(key) = &p.record("Change").unwrap().fields[1].ty else {
+        panic!()
+    };
+    assert_eq!(key, "partial[Node]");
+    let partial = p.record(key).unwrap();
+    assert_eq!(partial.fields.len(), node.fields.len());
+    for (field, original) in partial.fields.iter().zip(&node.fields) {
+        assert_eq!(field.name, original.name);
+        assert_eq!(field.ty, original.ty);
+        assert!(field.optional && field.default.is_none());
+    }
+    assert!(node.fields[2].default.is_some());
+    let city = &p.record("Address").unwrap().fields[0];
+    assert!(!city.optional);
+    let patch = p.record("Patch").unwrap();
+    assert_eq!(&patch.fields[..4], partial.fields.as_slice());
+    assert!(!patch.fields[4].optional);
+    let nested =
+        check_all(&source.replace("config: partial[Node]", "config: partial[partial[Node]]"))
+            .unwrap();
+    // The inferred output layout includes its byte offset in its identity.
+    assert_eq!(nested.types.len(), p.types.len());
+    assert_eq!(nested.record(key), Some(partial));
+    assert_eq!(
+        nested.var(nested.scenario.params[1].var).ty,
+        Type::Record(key.clone())
+    );
+    round_trip("partial of a partial", &nested);
+}
+
+#[test]
+fn partial_records_are_visible_in_template_signatures_and_dependencies() {
+    let source = r#"type Config:
+    labels: map[string]
+    port: int = 80
+
+template label:
+    param c: partial[Config]
+    text: "$(c.port ?? 443)"
+
+values:
+    config: partial[Config]
+        labels:
+            key: "db"
+    key: "env"
+
+output: render(label, c: config)
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("a template input of a partial type", &p);
+    let [Step::Values(values)] = p.scenario.steps.as_slice() else {
+        panic!()
+    };
+    assert_eq!(p.var(values.entries[0].var).name, "key");
+}
+
+#[test]
+fn partial_records_check_the_type_argument_and_preserve_field_types() {
+    for (line, code, column) in [
+        ("type T:\n    child: partial[T]", "RCL2008", 6),
+        ("param a: partial", "RCL2305", 10),
+        ("param a: partial[int]", "RCL2305", 18),
+        ("param a: partial[list[S]]", "RCL2305", 18),
+        ("param a: partial[S?]", "RCL2305", 18),
+        ("param a: partial[S, int]", "RCL2305", 21),
+        ("param a: partial[Unknown]", "RCL2005", 18),
+        ("params:\n    embed partial[S]", "RCL2301", 11),
+        ("output: partial[S] =\n    id: null", "RCL2304", 9),
+    ] {
+        let source = format!("type S:\n    id: int = 7\n{line}\n");
+        let d = &check_all(&source).unwrap_err()[0];
+        let at = if line.starts_with("params:") || line.starts_with("output:") {
+            4
+        } else {
+            3
+        };
+        assert_eq!(d.code.to_string(), code, "{source} {d:?}");
+        assert_eq!(
+            (d.position.line, d.position.column),
+            (at, column),
+            "{source} {d:?}"
+        );
+    }
+}
+
+#[test]
 fn record_declarations_check_names_and_cycles_before_use() {
     for (source, code, at) in [
         ("type Args:\n    id: int\n", "RCL2006", (1, 6)),

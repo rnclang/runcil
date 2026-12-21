@@ -323,6 +323,11 @@ impl FromStr for Type {
             if let Some(value) = rest.strip_prefix("map[") {
                 return Ok(Type::map(value.parse().map_err(|_| bad())?));
             }
+            if let Some(record) = rest.strip_prefix("partial[")
+                && matches!(record.parse::<Type>(), Ok(Type::Record(_)))
+            {
+                return Ok(Type::Record(s.to_owned()));
+            }
             return Err(bad());
         }
         Ok(match s {
@@ -351,7 +356,7 @@ fn record_name(s: &str) -> bool {
         },
         None => (s, None),
     };
-    let plain = |c: char| !c.is_whitespace() && !"[]()?".contains(c);
+    let plain = |c: char| !c.is_whitespace() && !"[]()?,".contains(c);
     !word.is_empty()
         && word.chars().all(plain)
         && !matches!(

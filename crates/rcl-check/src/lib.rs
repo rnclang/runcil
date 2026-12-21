@@ -144,6 +144,8 @@ struct Checker<'a> {
     records: BTreeMap<String, RecordType>,
     /// From a type name in this file to its identity in the shared plan.
     record_names: HashMap<String, String>,
+    /// Original declarations for flattened fields, including derived records.
+    record_origins: HashMap<String, Vec<&'a ast::RecordField>>,
     names: HashMap<String, Decl>,
     /// The parameters in the order of their declarations.
     params: Vec<VarId>,
@@ -180,6 +182,7 @@ impl<'a> Checker<'a> {
             var_types: Vec::new(),
             records: BTreeMap::new(),
             record_names: HashMap::new(),
+            record_origins: HashMap::new(),
             names: HashMap::new(),
             params: Vec::new(),
             defaults: Vec::new(),
@@ -435,6 +438,7 @@ impl<'a> Checker<'a> {
                 | "any"
                 | "list"
                 | "map"
+                | "partial"
         ) && !self.record_names.contains_key(&id.name)
         {
             self.error(
@@ -444,7 +448,7 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        let expected = usize::from(matches!(id.name.as_str(), "list" | "map"));
+        let expected = usize::from(matches!(id.name.as_str(), "list" | "map" | "partial"));
         if let Some(arg) = id.args.get(expected) {
             self.error(
                 Code::InvalidTypeArguments,
@@ -462,7 +466,7 @@ impl<'a> Checker<'a> {
             "datetime" => Type::Datetime,
             "any" => Type::Any,
             "float" => Type::Float,
-            "list" | "map" => {
+            "list" | "map" | "partial" => {
                 let Some(arg) = id.args.first() else {
                     self.error(
                         Code::InvalidTypeArguments,
@@ -472,10 +476,10 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 let element = self.type_name(arg)?;
-                if id.name == "list" {
-                    Type::list(element)
-                } else {
-                    Type::map(element)
+                match id.name.as_str() {
+                    "partial" => self.partial_record(element, arg.span)?,
+                    "list" => Type::list(element),
+                    _ => Type::map(element),
                 }
             }
             name => Type::Record(self.record_names.get(name)?.clone()),

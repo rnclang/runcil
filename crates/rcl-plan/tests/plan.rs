@@ -852,6 +852,10 @@ fn types_read_back() {
         ("int?", Type::nullable(Type::Int)),
         ("list[map[bool]]", Type::list(Type::map(Type::Bool))),
         ("list[string]?", Type::nullable(Type::list(Type::String))),
+        (
+            "list[partial[Server]]",
+            Type::list(Type::Record("partial[Server]".into())),
+        ),
         ("duration", Type::Duration),
         (
             "list[core/exec.result(list[string])]",
@@ -871,6 +875,11 @@ fn types_read_back() {
         "int??",
         "list[int",
         "set[int]",
+        "partial[]",
+        "partial[int]",
+        "partial[Server?]",
+        "partial[list[Server]]",
+        "partial[Server,Other]",
         "list[]",
         "map[int]x]",
         "a b",

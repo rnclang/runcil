@@ -1,6 +1,6 @@
 //! Parameter sources shared by declarations, dependency checking and CLI help.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use rcl_diag::{Code, Span};
 use rcl_plan::{Constant, Type};
@@ -57,12 +57,9 @@ pub(super) fn names(file: &ast::File, records: &[&ast::Record]) -> HashSet<Strin
     names
 }
 
-impl Checker<'_> {
-    pub(super) fn parameter_sources<'s>(
-        &mut self,
-        file: &'s ast::File,
-        origins: &HashMap<String, Vec<&'s ast::RecordField>>,
-    ) -> Vec<Source<'s>> {
+impl<'a> Checker<'a> {
+    /// Expand parameter embeds after resolving their record layouts.
+    pub(super) fn parameter_sources(&mut self, file: &'a ast::File) -> Vec<Source<'a>> {
         let mut sources = Vec::new();
         for decl in &file.declarations {
             let Decl::Params(entries) = decl else {
@@ -109,7 +106,7 @@ impl Checker<'_> {
                     );
                     continue;
                 }
-                for (field, origin) in record.fields.iter().zip(&origins[&name]) {
+                for (field, origin) in record.fields.iter().zip(&self.record_origins[&name]) {
                     sources.push(Source {
                         name: ast::Ident {
                             name: field.name.clone(),

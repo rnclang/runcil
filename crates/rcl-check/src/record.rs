@@ -8,7 +8,8 @@ use rcl_syntax::ast::{self, Decl, Member};
 
 use crate::{Checker, Place, order::order};
 
-impl Checker<'_> {
+impl<'a> Checker<'a> {
+    /// Register all type names before ordering their field dependencies.
     pub(super) fn record_headers<'s>(
         &mut self,
         file: &'s ast::File,
@@ -84,11 +85,49 @@ impl Checker<'_> {
         default
     }
 
-    pub(super) fn declare_record<'s>(
-        &mut self,
-        source: &'s ast::Record,
-        origins: &mut HashMap<String, Vec<&'s ast::RecordField>>,
-    ) {
+    /// Remove defaults and required presence at exactly one level.
+    /// The fields still refer to the original nested layouts.
+    pub(super) fn partial_record(&mut self, ty: Type, at: Span) -> Option<Type> {
+        let Type::Record(base) = ty else {
+            self.error(
+                Code::InvalidTypeArguments,
+                at,
+                "partial needs a record type",
+            );
+            return None;
+        };
+        if base.starts_with("partial[") {
+            return Some(Type::Record(base));
+        }
+        let name = format!("partial[{base}]");
+        if !self.records.contains_key(&name) {
+            let origins = self.record_origins.get(&base)?.clone();
+            let fields = self
+                .records
+                .get(&base)?
+                .fields
+                .iter()
+                .map(|field| Field {
+                    name: field.name.clone(),
+                    ty: field.ty.clone(),
+                    optional: true,
+                    default: None,
+                })
+                .collect();
+            self.record_origins.insert(name.clone(), origins);
+            self.records.insert(
+                name.clone(),
+                RecordType {
+                    name: name.clone(),
+                    fields,
+                },
+            );
+        }
+        Some(Type::Record(name))
+    }
+
+    /// Check direct fields and flatten embeds in declaration order.
+    pub(super) fn declare_record(&mut self, source: &'a ast::Record) {
         if !source.formals.is_empty() {
             let mut seen = HashSet::new();
             let start = self.diags.len();
@@ -156,8 +195,8 @@ impl Checker<'_> {
                     let Some(declared) = self.records.get(&name) else {
                         continue;
                     };
-                    for (field, &origin) in declared.fields.clone().into_iter().zip(&origins[&name])
-                    {
+                    let origins = self.record_origins[&name].clone();
+                    for (field, origin) in declared.fields.clone().into_iter().zip(origins) {
                         if self.unique_field(&mut seen, &field.name, embed.ty.span) {
                             sources.push(origin);
                             fields.push(field);
@@ -167,7 +206,7 @@ impl Checker<'_> {
             }
         }
         let name = self.record_names[&source.name.name].clone();
-        origins.insert(name.clone(), sources);
+        self.record_origins.insert(name.clone(), sources);
         self.records
             .insert(name.clone(), RecordType { name, fields });
     }
