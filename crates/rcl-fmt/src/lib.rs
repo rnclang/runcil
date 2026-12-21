@@ -771,6 +771,14 @@ impl Printer<'_> {
             };
             block = inner;
         }
+        // A shared dotted prefix can expand to several fields. Once they
+        // move to separate lines, a trailing comment belongs to the last
+        // field. Account for it before deciding to shorten the prefix.
+        if matches!(last, Some(Expr::Fields(_)))
+            && self.has_comment(head.start, fields.span.end, false, self.column(head.start))
+        {
+            return None;
+        }
         last.map(|value| (path, value))
     }
 
