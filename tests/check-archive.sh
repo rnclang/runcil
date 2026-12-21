@@ -202,6 +202,74 @@ test "$(cat fragments-build.status)" = 0
 ./fragments-program > fragments-program.out
 cmp fragments-run.out fragments-program.out
 
+# Collect evaluates its source once, uses the enclosing frame, and keeps
+# list and map traversal order in both link modes.
+cat >collect.rcl <<'EOF'
+values:
+    source: [1, 2, 3]
+    offset: 4
+output: collect
+    each: i, x in source
+    when: x != 2
+    item: x + offset
+EOF
+cat >collect-map.rcl <<'EOF'
+param entries: map[int]
+output: collect
+    each: key, value in entries
+    item: "$key$value"
+EOF
+cat >collect-duplicate.rcl <<'EOF'
+output: collect
+    each: x in ["a", "a"]
+    key: x
+    item: x
+EOF
+for mode in merged objects; do
+    for source in collect collect-map collect-duplicate; do
+        offline "$runcil" build --link "$mode" -o "$source-$mode" "$source.rcl"
+    done
+    capture "collect-$mode" "./collect-$mode"
+    test "$(cat "collect-$mode.status")" = 0
+    test "$(cat "collect-$mode.out")" = '[5,7]'
+    capture "collect-map-$mode" "./collect-map-$mode" --entries b=1 --entries a=2
+    test "$(cat "collect-map-$mode.status")" = 0
+    test "$(cat "collect-map-$mode.out")" = '["a2","b1"]'
+    capture "collect-duplicate-$mode" "./collect-duplicate-$mode"
+    test "$(cat "collect-duplicate-$mode.status")" = 1
+    test ! -s "collect-duplicate-$mode.out"
+    grep -Fq 'RCL4007 DuplicateKey at collect-duplicate.rcl:3:10' "collect-duplicate-$mode.log"
+done
+for source in collect collect-map collect-duplicate; do
+    compare "$source-merged" "$source-objects"
+done
+
+# Template values use collect in the same child-frame ABI as scenario values.
+cat >collect-template.rcl <<'EOF'
+template servers:
+    param names: list[string]
+    values:
+        lines: collect
+            each: name in names
+            item: "server $name"
+    text: f|
+        $[lines]
+
+test "servers":
+    template: servers
+    input:
+        names: ["a", "b"]
+    expect: "server a\nserver b\n"
+
+output: render(servers, ["a", "b"])
+EOF
+capture collect-template-test "$runcil" test collect-template.rcl
+test "$(cat collect-template-test.status)" = 0
+test ! -s collect-template-test.out
+capture collect-template-run "$runcil" run collect-template.rcl
+test "$(cat collect-template-run.status)" = 0
+test "$(cat collect-template-run.out)" = '"server a\nserver b\n"'
+
 # Select one physical file three ways. Keep the first spelling in reports.
 ln -s other.rcl suite/alias.rcl
 ln suite/other.rcl suite/hard.rcl

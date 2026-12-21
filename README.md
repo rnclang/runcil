@@ -61,6 +61,25 @@ from `--args-file`. Use the file for nested collections.
 The program's `--help` shows each parameter's type, documentation and
 default expression as written, including parentheses and named arguments.
 
+## Transform a collection
+
+`collect` makes a list from another list or map. Use `when` to filter elements
+and `key` to make a map instead.
+
+```rcl
+param hosts: list[string]
+values:
+    endpoints: collect
+        each: host in hosts
+        when: host != ""
+        item: "https://$host"
+output: endpoints
+```
+
+With two names in `each`, the first is a list index or map key. Lists keep
+their order; maps visit keys in ascending order. A repeated output map key
+reports `RCL4007` at `key`.
+
 ## Convert an argument
 
 Save the following as `count.rcl` and run `runcil run count.rcl --text 3`.

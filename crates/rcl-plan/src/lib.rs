@@ -169,6 +169,8 @@ pub enum VarKind {
     Param,
     /// An entry of a `values` block.
     Value,
+    /// An index, key, or element bound for one iteration of `collect`.
+    Collect,
     /// The result of an operation, with the name after `as`. Its value is
     /// published after the operation, also when it was skipped.
     Result,
@@ -478,6 +480,21 @@ pub enum ExprKind {
     List {
         /// The elements.
         items: Vec<Expr>,
+    },
+    /// A list or map built by visiting a collection in a child frame.
+    Collect {
+        /// The collection, evaluated once in the enclosing frame.
+        source: Box<Expr>,
+        /// The optional first variable, bound to the index or map key.
+        first: Option<VarId>,
+        /// The element variable.
+        element: VarId,
+        /// The optional guard, evaluated in the child frame.
+        when: Option<Box<Expr>>,
+        /// The optional output map key, evaluated after the guard.
+        key: Option<Box<Expr>>,
+        /// The output element, evaluated after the key.
+        item: Box<Expr>,
     },
     /// A block of fields that builds a map. For each entry, in the order
     /// of the source, the key is evaluated and then the value. The map
@@ -929,20 +946,21 @@ impl<'a> Validator<'a> {
         let mut locals = false;
         for (i, var) in template.variables.iter().enumerate() {
             if var.id as usize != i
-                || !matches!(var.kind, VarKind::Param | VarKind::Value)
+                || !matches!(var.kind, VarKind::Param | VarKind::Value | VarKind::Collect)
                 || (locals && var.kind == VarKind::Param)
             {
                 fail!("{} has an invalid template slot {i}", template.at);
             }
             self.ty(&var.ty)?;
             self.pos(&var.at)?;
-            locals |= var.kind == VarKind::Value;
+            locals |= var.kind != VarKind::Param;
         }
         let mut values = false;
         for entry in &template.bindings {
             let var = self.var(entry.var)?;
             if !initialized.insert(entry.var)
                 || entry.value.ty != var.ty
+                || !matches!(var.kind, VarKind::Param | VarKind::Value)
                 || (values && var.kind == VarKind::Param)
             {
                 fail!(
@@ -962,7 +980,13 @@ impl<'a> Validator<'a> {
         self.expr(&template.body)
     }
 
-    fn render(&self, expr: &Expr, target: &TemplateId, args: &[TemplateArg]) -> Result<(), Error> {
+    fn render(
+        &self,
+        expr: &Expr,
+        target: &TemplateId,
+        args: &[TemplateArg],
+        scope: &[VarId],
+    ) -> Result<(), Error> {
         let Some(template) = self.templates.get(target) else {
             fail!("{} names an unknown template {}", expr.at, target.name);
         };
@@ -980,7 +1004,7 @@ impl<'a> Validator<'a> {
             {
                 fail!("{} has an invalid argument for {}", expr.at, param.name);
             }
-            self.expr(&arg.value)?;
+            self.expr_in(&arg.value, scope)?;
         }
         supplied.extend(template.bindings.iter().map(|b| b.var));
         for var in template.variables.iter().take(template.param_count()) {
@@ -1039,13 +1063,23 @@ impl<'a> Validator<'a> {
     }
 
     fn expr(&self, expr: &Expr) -> Result<(), Error> {
+        self.expr_in(expr, &[])
+    }
+
+    fn expr_in(&self, expr: &Expr, scope: &[VarId]) -> Result<(), Error> {
         self.ty(&expr.ty)?;
         self.pos(&expr.at)?;
         match &expr.kind {
             ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => Ok(()),
-            ExprKind::Var { var } => self.var(*var).map(|_| ()),
+            ExprKind::Var { var } => {
+                let value = self.var(*var)?;
+                if value.kind == VarKind::Collect && !scope.contains(var) {
+                    fail!("{} reads a collect variable outside its scope", expr.at);
+                }
+                Ok(())
+            }
             ExprKind::Field { base, name, index } => {
-                self.expr(base)?;
+                self.expr_in(base, scope)?;
                 let record = base.ty.record().and_then(|r| self.records.get(r));
                 let field = record.and_then(|r| r.fields.get(*index as usize));
                 if field.is_none_or(|f| f.name != *name) {
@@ -1076,7 +1110,7 @@ impl<'a> Validator<'a> {
                     if value.ty != field.ty {
                         fail!("{} has the wrong type for field {}", expr.at, field.name);
                     }
-                    self.expr(value)?;
+                    self.expr_in(value, scope)?;
                 }
                 Ok(())
             }
@@ -1095,9 +1129,9 @@ impl<'a> Validator<'a> {
                 if !valid {
                     fail!("{} has an invalid call to {function}", expr.at);
                 }
-                args.iter().try_for_each(|a| self.expr(a))
+                args.iter().try_for_each(|a| self.expr_in(a, scope))
             }
-            ExprKind::Render { target, args } => self.render(expr, target, args),
+            ExprKind::Render { target, args } => self.render(expr, target, args, scope),
             ExprKind::Parse { text } => {
                 if text.ty != Type::String
                     || !matches!(
@@ -1112,17 +1146,17 @@ impl<'a> Validator<'a> {
                         expr.ty
                     );
                 }
-                self.expr(text)
+                self.expr_in(text, scope)
             }
-            ExprKind::Not { operand } => self.expr(operand),
+            ExprKind::Not { operand } => self.expr_in(operand, scope),
             ExprKind::Binary { op, left, right } => {
                 if matches!(op, BinaryOp::Add | BinaryOp::Mul)
                     && (left.ty != Type::Int || right.ty != Type::Int || expr.ty != Type::Int)
                 {
                     fail!("{} has a non-integer operand or result of {op:?}", expr.at);
                 }
-                self.expr(left)?;
-                self.expr(right)
+                self.expr_in(left, scope)?;
+                self.expr_in(right, scope)
             }
             ExprKind::Block { parts, fragments } => {
                 if expr.ty != Type::String {
@@ -1153,12 +1187,60 @@ impl<'a> Validator<'a> {
                     {
                         fail!("{} has a non-scalar block part", part.at);
                     }
-                    self.expr(part)?;
+                    self.expr_in(part, scope)?;
                 }
                 Ok(())
             }
             ExprKind::List { items } | ExprKind::Text { parts: items } => {
-                items.iter().try_for_each(|item| self.expr(item))
+                items.iter().try_for_each(|item| self.expr_in(item, scope))
+            }
+            ExprKind::Collect {
+                source,
+                first,
+                element,
+                when,
+                key,
+                item,
+            } => {
+                let (first_ty, element_ty) = match &source.ty {
+                    Type::List(item) => (Type::Int, &**item),
+                    Type::Map(item) => (Type::String, &**item),
+                    _ => fail!("{} has a collect source of type {}", source.at, source.ty),
+                };
+                self.var_of(*element, VarKind::Collect)?;
+                if self.var(*element)?.ty != *element_ty {
+                    fail!("{} has the wrong collect element type", expr.at);
+                }
+                if let Some(first) = first {
+                    self.var_of(*first, VarKind::Collect)?;
+                    if first == element || self.var(*first)?.ty != first_ty {
+                        fail!("{} has the wrong collect index or key type", expr.at);
+                    }
+                }
+                if when.as_ref().is_some_and(|e| e.ty != Type::Bool)
+                    || key.as_ref().is_some_and(|e| e.ty != Type::String)
+                    || expr.ty
+                        != if key.is_some() {
+                            Type::map(item.ty.clone())
+                        } else {
+                            Type::list(item.ty.clone())
+                        }
+                {
+                    fail!("{} has inconsistent collect types", expr.at);
+                }
+                self.expr_in(source, scope)?;
+                let mut child_scope = scope.to_vec();
+                if let Some(first) = first {
+                    child_scope.push(*first);
+                }
+                child_scope.push(*element);
+                if let Some(when) = when {
+                    self.expr_in(when, &child_scope)?;
+                }
+                if let Some(key) = key {
+                    self.expr_in(key, &child_scope)?;
+                }
+                self.expr_in(item, &child_scope)
             }
             ExprKind::Map { entries } => {
                 let mut keys = BTreeSet::new();
@@ -1175,12 +1257,14 @@ impl<'a> Validator<'a> {
                     {
                         fail!("{} has the key {value:?} twice", expr.at);
                     }
-                    self.expr(&entry.key)?;
-                    self.expr(&entry.value)?;
+                    self.expr_in(&entry.key, scope)?;
+                    self.expr_in(&entry.value, scope)?;
                 }
                 Ok(())
             }
-            ExprKind::Command { words } => words.iter().try_for_each(|w| self.expr(&w.value)),
+            ExprKind::Command { words } => {
+                words.iter().try_for_each(|w| self.expr_in(&w.value, scope))
+            }
         }
     }
 

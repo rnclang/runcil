@@ -92,7 +92,7 @@ fn assemble(llvm_as: &Path, name: &str, ir: &str) -> Result<(), String> {
     }
 }
 
-const GOLDEN: [(&str, &str); 10] = [
+const GOLDEN: [(&str, &str); 11] = [
     (
         "arguments",
         "param name: string\nparam port: int = 80\n\nvalues:\n    input: args\n    bound: params\n\nmessage input.name\n\noutput: bound\n",
@@ -128,6 +128,10 @@ const GOLDEN: [(&str, &str); 10] = [
     (
         "fragments",
         "template t:\n    param lines: list[string]\n    text: f|\n        first\n          $[lines]\n        last\n\noutput: render(t, [\"a\", \"b\"])\n",
+    ),
+    (
+        "collect",
+        "param xs: list[int]\nvalues:\n    offset: 2\n    mapped: collect\n        each: i, x in xs\n        when: x != 0\n        key: \"k$i\"\n        item: x + offset\noutput: mapped\n",
     ),
     (
         "output",

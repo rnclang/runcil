@@ -54,6 +54,22 @@ impl Checker<'_> {
                     self.constant(&entry.value);
                 }
             }
+            ExprKind::Collect {
+                source,
+                when,
+                key,
+                item,
+                ..
+            } => {
+                self.constant(source);
+                if let Some(when) = when {
+                    self.constant(when);
+                }
+                if let Some(key) = key {
+                    self.constant(key);
+                }
+                self.constant(item);
+            }
             ExprKind::Command { words } => {
                 for word in words {
                     self.constant(&word.value);

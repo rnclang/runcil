@@ -618,6 +618,89 @@ fn block_fragment_rows_are_validated() {
 }
 
 #[test]
+fn collect_shape_and_local_types_are_validated() {
+    let mut plan = message();
+    plan.variables
+        .push(variable(0, "x", VarKind::Collect, Type::Int, at(2, 11)));
+    let source = node(
+        Type::list(Type::Int),
+        at(2, 16),
+        ExprKind::List {
+            items: vec![int(at(2, 17), 1)],
+        },
+    );
+    let collect = |source: Expr, when: Option<Expr>, item: Expr, ty: Type| {
+        node(
+            ty,
+            at(2, 1),
+            ExprKind::Collect {
+                source: Box::new(source),
+                first: None,
+                element: 0,
+                when: when.map(Box::new),
+                key: None,
+                item: Box::new(item),
+            },
+        )
+    };
+    let item = var(Type::Int, at(3, 11), 0);
+    plan.scenario.output = Some(collect(
+        source.clone(),
+        None,
+        item.clone(),
+        Type::list(Type::Int),
+    ));
+    plan.validate().unwrap();
+    assert_eq!(Plan::from_json(&plan.to_json()).unwrap(), plan);
+
+    for bad in [
+        collect(int(at(2, 16), 1), None, item.clone(), Type::list(Type::Int)),
+        collect(
+            source.clone(),
+            Some(int(at(3, 11), 1)),
+            item.clone(),
+            Type::list(Type::Int),
+        ),
+        collect(source.clone(), None, item.clone(), Type::map(Type::Int)),
+    ] {
+        plan.scenario.output = Some(bad);
+        assert!(plan.validate().is_err());
+    }
+    plan.scenario.output = Some(collect(source, None, item, Type::list(Type::Int)));
+    plan.variables[0].ty = Type::String;
+    assert!(plan.validate().is_err());
+
+    plan.variables[0].ty = Type::Int;
+    plan.scenario.output = Some(var(Type::Int, at(4, 1), 0));
+    assert!(
+        plan.validate()
+            .unwrap_err()
+            .to_string()
+            .contains("outside its scope")
+    );
+
+    let unbound_source = node(
+        Type::list(Type::Int),
+        at(2, 16),
+        ExprKind::List {
+            items: vec![var(Type::Int, at(2, 17), 0)],
+        },
+    );
+    plan.scenario.output = Some(collect(
+        unbound_source,
+        None,
+        var(Type::Int, at(3, 11), 0),
+        Type::list(Type::Int),
+    ));
+    assert!(
+        plan.validate()
+            .unwrap_err()
+            .to_string()
+            .contains("outside its scope")
+    );
+}
+
+#[test]
 fn invalid_plans_are_refused() {
     type Change = fn(&mut Plan);
     let rows: [(&str, Change, &str); 14] = [

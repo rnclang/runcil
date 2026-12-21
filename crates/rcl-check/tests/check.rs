@@ -35,6 +35,83 @@ fn command_and_script_blocks_do_not_take_fragments() {
     }
 }
 
+#[test]
+fn collect_checks_local_types_and_result_shape() {
+    let list = "param xs: list[int]\noutput: collect\n    each: i, x in xs\n    when: x != 0\n    item: i\n";
+    let plan = check_all(list).unwrap();
+    round_trip("collect list", &plan);
+    let output = plan.scenario.output.as_ref().unwrap();
+    assert_eq!(output.ty, Type::list(Type::Int));
+    let ExprKind::Collect { first, element, .. } = &output.kind else {
+        panic!("a collect plan")
+    };
+    assert_eq!(plan.variables[first.unwrap() as usize].ty, Type::Int);
+    assert_eq!(plan.variables[*element as usize].ty, Type::Int);
+
+    let map =
+        "param xs: list[string]\noutput: collect\n    each: x in xs\n    key: x\n    item: x\n";
+    let plan = check_all(map).unwrap();
+    round_trip("collect map", &plan);
+    assert_eq!(
+        plan.scenario.output.as_ref().unwrap().ty,
+        Type::map(Type::String)
+    );
+
+    let map_source = "param values: map[int]\noutput: collect\n    each: name, value in values\n    item: name\n";
+    let plan = check_all(map_source).unwrap();
+    round_trip("collect map source", &plan);
+    assert_eq!(
+        plan.scenario.output.as_ref().unwrap().ty,
+        Type::list(Type::String)
+    );
+
+    let nested = "values:\n    offset: 1\n    rows: [[1, 2], [3]]\noutput: collect\n    each: row in rows\n    item: collect\n        each: x in row\n        item: x + offset\n";
+    let plan = check_all(nested).unwrap();
+    round_trip("nested collect", &plan);
+    assert_eq!(
+        plan.scenario.output.as_ref().unwrap().ty,
+        Type::list(Type::list(Type::Int))
+    );
+
+    let later = "values:\n    selected: collect\n        each: later in [1]\n        item: later\nexec [\"true\"] as later\noutput: later.skipped\n";
+    check_all(later).expect("a later result is outside the collect scope");
+
+    let leaked =
+        "values:\n    selected: collect\n        each: x in [1]\n        item: x\noutput: x\n";
+    let diags = check_all(leaked).unwrap_err();
+    assert_eq!(diags[0].code.to_string(), "RCL2001");
+
+    for (source, code) in [
+        (
+            "output: collect\n    each: x in 1\n    item: x\n",
+            "RCL2301",
+        ),
+        (
+            "output: collect\n    each: x in [1]\n    when: x\n    item: x\n",
+            "RCL2301",
+        ),
+        (
+            "output: collect\n    each: x in [1]\n    key: x\n    item: x\n",
+            "RCL2301",
+        ),
+        (
+            "output: list[string] = collect\n    each: x in [1]\n    item: x\n",
+            "RCL2301",
+        ),
+        (
+            "output: collect\n    each: x, x in [1]\n    item: x\n",
+            "RCL2006",
+        ),
+        (
+            "param x: int\noutput: collect\n    each: x in [1]\n    item: x\n",
+            "RCL2007",
+        ),
+    ] {
+        let diags = check_all(source).unwrap_err();
+        assert_eq!(diags[0].code.to_string(), code, "{source}: {diags:?}");
+    }
+}
+
 /// A plan reads back from its JSON form to the same plan and the same text.
 fn round_trip(name: &str, plan: &Plan) {
     let json = plan.to_json();
