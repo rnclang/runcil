@@ -758,6 +758,72 @@ fn collection_calls_report_bindings_constraints_and_bounds() {
 }
 
 #[test]
+fn sort_by_passes_the_record_schema_and_preserves_input_order() {
+    let source = "type Item:\n    name: string\n    size: int\n    flag: bool\n    rank?: int\n    weight: float?\nparam items: list[Item]\n";
+    for expr in [
+        "sortBy(items, \"size\")",
+        "items |> sortBy(\"name\")",
+        "sortBy[Item]([], \"name\")",
+        "sortBy(field: \"na\" + \"me\", items: items)",
+    ] {
+        let s = format!("{source}output: {expr}");
+        let plan = check_all(&s).unwrap_or_else(|e| panic!("{s} {e:?}"));
+        round_trip(&s, &plan);
+        let output = plan.scenario.output.as_ref().unwrap();
+        let ExprKind::Call {
+            function,
+            args,
+            argument_indices,
+        } = &output.kind
+        else {
+            panic!("expected a sortBy call");
+        };
+        let item = Type::Record("Item".into());
+        assert_eq!(rcl_plan::call_type(function, &output.ty), Some(&item));
+        assert_eq!(output.ty, Type::list(item));
+        assert!(!rcl_plan::valid_call(
+            function,
+            args,
+            argument_indices,
+            &Type::list(Type::Int)
+        ));
+        if expr.contains("field:") {
+            assert_eq!(argument_indices, &[1, 0]);
+            assert_eq!(args[0].ty, Type::String);
+        }
+    }
+}
+
+#[test]
+fn sort_by_rejects_an_invalid_element_or_constant_key_at_its_source() {
+    let source = "type Item:\n    name: string\n    size: int\n    flag: bool\n    rank?: int\n    weight: float?\nparam items: list[Item]\n";
+    for (expr, code, word) in [
+        (
+            "sortBy(field: \"no\" + \"pe\", items: items)",
+            "RCL2002",
+            "\"no\"",
+        ),
+        ("sortBy(items, \"flag\")", "RCL2301", "\"flag\""),
+        ("sortBy(items, \"rank\")", "RCL2301", "\"rank\""),
+        ("sortBy(items, \"weight\")", "RCL2301", "\"weight\""),
+        ("items |> sortBy(7)", "RCL2301", "7"),
+        ("sortBy([1], \"size\")", "RCL2305", "sortBy"),
+        ("sortBy[int]([1], \"size\")", "RCL2305", "int"),
+        ("sortBy[Item?]([], \"size\")", "RCL2305", "Item?"),
+    ] {
+        let line = format!("output: {expr}");
+        let d = &check_all(&format!("{source}{line}")).unwrap_err()[0];
+        assert_eq!(d.code.to_string(), code, "{line} {d:?}");
+        assert_eq!(d.position.line as usize, source.lines().count() + 1);
+        assert_eq!(
+            d.position.column as usize,
+            line.find(word).unwrap() + 1,
+            "{line} {d:?}"
+        );
+    }
+}
+
+#[test]
 fn collection_calls_validate_permutations_and_variadic_tail_types() {
     let source = "output: take(count: 2, items: [3, 4, 5])";
     let mut bad = check_all(source).unwrap();

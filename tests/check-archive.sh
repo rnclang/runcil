@@ -893,6 +893,66 @@ for result in omitted null empty text invalid; do
     compare "fallback-$result-merged" "fallback-$result-objects"
 done
 
+# Sort records stably and validate computed field names even for an empty list.
+cat >sorted.rcl <<'EOF'
+type Service:
+    name: string
+    size: int
+    rank?: int
+    active: bool = true
+
+param field: string = "size"
+param entries: list[Service]
+
+values:
+    items:
+        - name: "b"
+          size: 1
+        - name: "a"
+          size: 2
+        - name: "c"
+          size: 1
+
+output:
+    services: collect
+        each: row in entries |> sortBy(field)
+        item: row.name
+    local: collect
+        each: row in sortBy(field: "si" + "ze", items: items)
+        item: row.name
+    empty: sortBy[Service]([], "name")
+EOF
+printf '%s\n' '{"entries":[{"name":"db","size":2},{"name":"web","size":1},{"name":"api","size":1}]}' > services.json
+printf '%s\n' '{"entries":[]}' > no-services.json
+offline "$runcil" fmt --check sorted.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "sorted-$mode" sorted.rcl
+    capture "sorted-stable-$mode" "./sorted-$mode" --args-file services.json
+    test "$(cat "sorted-stable-$mode.status")" = 0
+    test "$(cat "sorted-stable-$mode.out")" = '{"services":["web","api","db"],"local":["b","c","a"],"empty":[]}'
+    capture "sorted-string-$mode" "./sorted-$mode" --args-file services.json --field name
+    test "$(cat "sorted-string-$mode.status")" = 0
+    test "$(cat "sorted-string-$mode.out")" = '{"services":["api","db","web"],"local":["b","c","a"],"empty":[]}'
+    capture "sorted-optional-$mode" "./sorted-$mode" --args-file services.json --field rank
+    test "$(cat "sorted-optional-$mode.status")" = 1
+    test ! -s "sorted-optional-$mode.out"
+    grep -F 'RCL4005 InvalidArgument at sorted.rcl:21:33' "sorted-optional-$mode.err" >/dev/null
+    capture "sorted-unknown-$mode" "./sorted-$mode" --args-file no-services.json --field missing
+    test "$(cat "sorted-unknown-$mode.status")" = 1
+    test ! -s "sorted-unknown-$mode.out"
+    grep -F 'RCL4005 InvalidArgument at sorted.rcl:21:33' "sorted-unknown-$mode.err" >/dev/null
+    capture "sorted-bool-$mode" "./sorted-$mode" --args-file no-services.json --field active
+    test "$(cat "sorted-bool-$mode.status")" = 1
+    test ! -s "sorted-bool-$mode.out"
+    grep -F 'RCL4005 InvalidArgument at sorted.rcl:21:33' "sorted-bool-$mode.err" >/dev/null
+    capture "sorted-empty-$mode" "./sorted-$mode" --args-file no-services.json
+    test "$(cat "sorted-empty-$mode.status")" = 0
+    test "$(cat "sorted-empty-$mode.out")" = '{"services":[],"local":["b","c","a"],"empty":[]}'
+done
+for result in stable string optional unknown bool empty; do
+    compare "sorted-$result-merged" "sorted-$result-objects"
+done
+
 # Constant record indexes use the same fields and guards as dot reads.
 cat >slots.rcl <<'EOF'
 type Service:

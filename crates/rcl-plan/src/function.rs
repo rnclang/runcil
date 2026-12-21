@@ -29,6 +29,10 @@ pub fn fixed_signature(name: &str) -> Option<(Vec<Type>, Type)> {
 pub fn call_type<'a>(name: &str, result: &'a Type) -> Option<&'a Type> {
     match name {
         "json.decode" | "yaml.decode" => Some(result),
+        "sortBy" => match result {
+            Type::List(item) => Some(item),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -103,6 +107,7 @@ pub fn generic_function(name: &str) -> bool {
             | "omit"
             | "emptyMap"
             | "sort"
+            | "sortBy"
             | "min"
             | "max"
             | "json"
@@ -126,6 +131,9 @@ fn valid_generic(name: &str, inputs: &[Option<&Type>], result: &Type) -> bool {
         }
         ("min" | "max", [Some(List(item))]) => item.ordered() && item.as_ref() == result,
         ("min" | "max", [_, ..]) => result.ordered() && inputs.iter().all(|t| *t == Some(result)),
+        ("sortBy", [Some(List(item)), Some(String)]) => {
+            item.record().is_some() && inputs[0] == Some(result)
+        }
         ("sort", [Some(List(item))]) => item.ordered() && inputs[0] == Some(result),
         ("chunk", [Some(List(_)), Some(Int)]) => {
             matches!(result, List(t) if inputs[0] == Some(t.as_ref()))
