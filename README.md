@@ -1199,8 +1199,8 @@ reference review. `cargo test -p rcl-conformance --test grammar_corpus`
 parses each input with `rcl-syntax` and compares acceptance, the code and
 position of the first error, and the tree: no node may cross a node of the
 reference reading. An accepted file must also format to a text that formats
-to itself and parses to the same tree. A disagreement names the input, the
-expected and the actual result. The pinned commit decides the corpus; a pin
+to itself and parses to the same tree, layout and spans aside. A disagreement
+names the pin, the input, the expected and the actual result. The pinned commit decides the corpus; a pin
 without the file has nothing to compare. [Known failures of the corpus](conformance/grammar-corpus-failures.txt)
 name each input by its root and its source as a JSON string, with the same
 rules as the other list.

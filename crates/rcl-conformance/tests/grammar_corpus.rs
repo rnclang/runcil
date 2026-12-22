@@ -5,7 +5,10 @@
 //! the same position, and build no node that crosses a node of the reference
 //! reading.
 
-use std::fs;
+#[path = "../../rcl-fmt/tests/support/structure.rs"]
+mod structure;
+
+use std::{env, fs};
 
 use rcl_diag::{Diagnostic, Span};
 use rcl_syntax::Kind;
@@ -111,6 +114,7 @@ fn is_constraint(diagnostic: &Diagnostic) -> bool {
 /// byte spans with the byte offsets where its tokens start.
 struct Actual {
     error: Option<Diagnostic>,
+    scanned: bool,
     nodes: Vec<Span>,
     tokens: Vec<u32>,
 }
@@ -122,19 +126,22 @@ fn actual(case: &Case) -> Actual {
         let parsed = rcl_syntax::parse("main.rcl", bytes);
         return Actual {
             error: first(&parsed.diagnostics),
+            scanned: rcl_syntax::lex("main.rcl", bytes).diagnostics.is_empty(),
             nodes: spans(&format!("{:?}", parsed.file)),
             tokens: starts(&parsed.tokens),
         };
     }
     // An Expr is the insertion of a template file, $(...). Its tokens are
     // those of the same text with a space for the dollar sign, without the
-    // brackets of the insertion.
+    // brackets of the insertion. The lexer of a template is not public, so
+    // any error stands for a rejection by the scanner.
     let template = rcl_syntax::parse_template("main.rclt", bytes);
     let mut tokens =
         starts(&rcl_syntax::lex("main.rcl", format!(" {}", &case.source[1..]).as_bytes()).tokens);
     tokens.retain(|&t| t > 1);
     tokens.pop();
     Actual {
+        scanned: template.diagnostics.is_empty(),
         error: first(&template.diagnostics),
         nodes: spans(&format!("{:?}", template.body)),
         tokens,
@@ -219,9 +226,15 @@ fn compare(case: &Case, actual: &Actual) -> Option<String> {
         .as_ref()
         .map(|d| format!("{} at {}:{}", d.code, d.position.line, d.position.column));
     match &case.expected {
-        Expected::Reject(None) => got
-            .is_none()
-            .then(|| "expected a rejection by the scanner, got acceptance".into()),
+        Expected::Reject(None) => actual.scanned.then(|| {
+            format!(
+                "expected a rejection by the scanner, got {}",
+                got.map_or_else(
+                    || "acceptance".into(),
+                    |got| format!("{got} after the lexer")
+                )
+            )
+        }),
         Expected::Reject(Some((code, line, column))) => {
             let want = format!("{code} at {line}:{column}");
             (got.as_ref() != Some(&want)).then(|| {
@@ -258,16 +271,10 @@ fn formatting(case: &Case) -> Option<String> {
     if format(&once).as_ref() != Ok(&once) {
         return Some(format!("formatting {once:?} again changes it"));
     }
-    let tree = |source: &str| {
-        let debug = format!(
-            "{:?}",
-            rcl_syntax::parse("main.rcl", source.as_bytes()).file
-        );
-        debug
-            .split("Span { start: ")
-            .map(|part| part.split_once(" }").map_or(part, |(_, rest)| rest))
-            .collect::<String>()
-    };
+    // The normalizer of the formatter tests: it drops the spans and the
+    // layout, and keeps the spelling of numbers.
+    let tree =
+        |source: &str| structure::structure(rcl_syntax::parse("main.rcl", source.as_bytes()));
     (tree(&case.source) != tree(&once)).then(|| format!("formatting gives another tree: {once:?}"))
 }
 
@@ -366,6 +373,16 @@ fn grammar_corpus_of_the_specification() {
     let cases = cases(&text).unwrap_or_else(|e| panic!("{e}"));
     assert!(!cases.is_empty(), "the corpus has no cases");
     let found = problems(&cases, &failures(FAILURES));
+    let pin = env::var("RUNCIL_SPEC_DIR").map_or_else(
+        |_| {
+            let commit = LOCK
+                .lines()
+                .find_map(|l| l.strip_prefix("commit "))
+                .unwrap_or("?");
+            format!("rnclang/rnclang@{commit} of spec.lock")
+        },
+        |dir| format!("RUNCIL_SPEC_DIR {dir}"),
+    );
     println!(
         "grammar corpus: {} cases, {} problems",
         cases.len(),
@@ -373,7 +390,7 @@ fn grammar_corpus_of_the_specification() {
     );
     assert!(
         found.is_empty(),
-        "{} unexpected results:\n{}",
+        "{} unexpected results against {pin}:\n{}",
         found.len(),
         found.join("\n")
     );
@@ -414,6 +431,16 @@ fn a_disagreement_with_the_corpus_fails() {
         found[3].contains("expected RCL1002 at 1:7, got RCL1002 at 1:8"),
         "{}",
         found[3]
+    );
+
+    // An error of the parser is no rejection by the scanner.
+    let mut parsed = cases[3].clone();
+    parsed.expected = Expected::Reject(None);
+    let found = problems(&[parsed], &[]);
+    assert!(
+        found[0]
+            .ends_with("expected a rejection by the scanner, got RCL1002 at 1:8 after the lexer"),
+        "{found:?}"
     );
 
     // A listed difference passes, and a listed case that agrees or is gone
