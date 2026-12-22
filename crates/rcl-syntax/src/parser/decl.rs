@@ -102,6 +102,7 @@ impl Parser<'_> {
         self.expect(Kind::Newline, "a line break before the first member")?;
         let members = self.block(header.end, Self::member).unwrap_or_default();
         Ok(Record {
+            directives: Vec::new(),
             name,
             formals,
             header,
@@ -190,6 +191,7 @@ impl Parser<'_> {
         };
         self.expect(Kind::Newline, "the end of the import")?;
         Ok(Import {
+            directives: Vec::new(),
             span: start.to(alias.span),
             default_alias: default == Some(&alias.name),
             alias,
@@ -232,6 +234,7 @@ impl Parser<'_> {
         };
         self.group_keys(&mut entries);
         Ok(Defaults {
+            directives: Vec::new(),
             header,
             operations,
             entries,
@@ -272,7 +275,11 @@ impl Parser<'_> {
                 Ok(Asset { name, kind, path })
             })
             .unwrap_or_default();
-        Ok(Resources { header, assets })
+        Ok(Resources {
+            directives: Vec::new(),
+            header,
+            assets,
+        })
     }
 
     fn named_value(&mut self) -> R<NamedValue> {
@@ -336,6 +343,7 @@ impl Parser<'_> {
             );
         }
         Ok(body.map(|body| Template {
+            directives: Vec::new(),
             header,
             name,
             result,
@@ -561,6 +569,7 @@ impl Parser<'_> {
             return Ok(None);
         };
         Ok(Some(Test {
+            directives: Vec::new(),
             header,
             name,
             key,

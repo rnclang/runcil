@@ -10,14 +10,18 @@ mod decl;
 mod dotted;
 mod group;
 mod operator;
+mod prefix;
 mod property;
 mod selection;
+
+pub(crate) use dotted::merge_keys;
+use prefix::{Chain, Owner};
 
 use rcl_diag::{Code, Diagnostic, Position, Source, Span};
 
 use crate::ast::{
-    ArgValue, BinOp, Binding, Caption, Decl, Expr, Field, Fields, File, Ident, Invoke, Item, Key,
-    Output, Param, ParamEntry, Piece, Property, Str, TypeRef, Values,
+    ArgValue, BinOp, Binding, Caption, Decl, Directive, Expr, Field, Fields, File, Ident, Invoke,
+    Item, Key, Output, Param, ParamEntry, Params, Piece, Prefix, Property, Str, TypeRef, Values,
 };
 use crate::lexer::{Lexed, lex, lex_template};
 use crate::token::{Comment, Kind, StrLit, StrPart, Token};
@@ -168,6 +172,8 @@ struct Parser<'a> {
     /// brackets. There a word such as `and` before a colon is the key of the
     /// next property, not an operator (language.md, section 39.3).
     line_keys: bool,
+    /// The directives of the whole file (language.md, section 40.1).
+    unit_directives: Vec<Directive>,
 }
 
 impl<'a> Parser<'a> {
@@ -181,6 +187,7 @@ impl<'a> Parser<'a> {
             depth: 0,
             last_end: 0,
             line_keys: false,
+            unit_directives: Vec::new(),
         }
     }
 
@@ -423,10 +430,11 @@ impl<'a> Parser<'a> {
 
     // ---- Statements -----------------------------------------------------
 
-    /// `File = Decl* Item* Output? EOF`.
+    /// `File = UnitDirective* Import* Decl* Item* Output? EOF`.
     fn file(&mut self) -> File {
         let (declarations, items, output) = self.statements(true);
         File {
+            directives: std::mem::take(&mut self.unit_directives),
             declarations,
             items,
             output,
@@ -448,15 +456,21 @@ impl<'a> Parser<'a> {
         let mut phase = if top_level { 0 } else { 1 };
         let mut has_primary = false;
         let mut caption: Option<(Caption, &'a Token)> = None;
+        // The directives and prefix properties before the next statement.
+        let mut pending: Option<Chain> = None;
         loop {
             let token = self.peek();
+            if pending.is_some() && matches!(token.kind, Kind::Eof | Kind::Dedent) {
+                pending = None;
+                self.unexpected(token, "the owner of the prefixes");
+            }
             // A caption belongs to the invocation that follows it.
             let starts_invoke = phase < 2 && self.starts_invocation(token);
             if let Some((cap, quote)) = caption.take() {
                 let silent = matches!(token.kind, Kind::Indent | Kind::Error);
                 if starts_invoke && self.only_comments_between(quote, token) {
-                    match self.invoke(Some(cap), false) {
-                        Ok(invoke) => items.push(Item::Invoke(invoke)),
+                    match self.invoke(Some(cap), false, Vec::new()) {
+                        Ok(invoke) => items.push(Item::Invoke(Box::new(invoke))),
                         Err(Stop) => self.recover(),
                     }
                     continue;
@@ -484,9 +498,43 @@ impl<'a> Parser<'a> {
                 Kind::Newline | Kind::Dedent => {
                     self.bump();
                 }
-                Kind::Indent => self.unexpected_indent(),
-                Kind::Error => self.recover(),
+                Kind::Indent => {
+                    pending = None;
+                    self.unexpected_indent();
+                }
+                Kind::Error => {
+                    pending = None;
+                    self.recover();
+                }
+                Kind::At if phase < 2 => {
+                    // A directive of the file stands before the first
+                    // import and declaration (language.md, section 40.1).
+                    if top_level
+                        && phase == 0
+                        && declarations.is_empty()
+                        && pending.is_none()
+                        && self.is_word(self.nth(1), "unit")
+                    {
+                        match self.directive(true) {
+                            Ok(directive) => self.unit_directives.push(directive),
+                            Err(Stop) => self.recover(),
+                        }
+                        continue;
+                    }
+                    match self.prefixes(true) {
+                        Ok(chain) => pending = Some(chain),
+                        Err(Stop) => {
+                            pending = None;
+                            self.recover();
+                        }
+                    }
+                }
                 Kind::Str(_) | Kind::Raw(_) if phase < 2 => {
+                    if pending.take().is_some() {
+                        self.unexpected(token, "the owner of the prefixes");
+                        self.recover();
+                        continue;
+                    }
                     phase = 1;
                     match self.caption() {
                         Ok(cap) => caption = Some((cap, token)),
@@ -495,6 +543,26 @@ impl<'a> Parser<'a> {
                 }
                 Kind::Ident => {
                     let word = self.text(token.span);
+                    let owner = match word {
+                        "import" | "param" | "primary" => Owner::Directives,
+                        "params" | "type" | "defaults" | "resources" | "template" | "test"
+                        | "handler" | "match" => Owner::Build,
+                        "group" => Owner::Group,
+                        "session" | "sessions" | "values" | "output" => Owner::Nothing,
+                        _ if starts_invoke => Owner::Invoke,
+                        _ => Owner::Nothing,
+                    };
+                    let chain = match self.owner(pending.take(), token, owner) {
+                        Ok(chain) => chain,
+                        Err(Stop) => {
+                            self.recover();
+                            continue;
+                        }
+                    };
+                    let Chain {
+                        directives,
+                        prefixes,
+                    } = chain;
                     let result = match word {
                         "import"
                             if phase == 0
@@ -502,12 +570,18 @@ impl<'a> Parser<'a> {
                                     .last()
                                     .is_none_or(|d| matches!(d, Decl::Import(_))) =>
                         {
-                            self.import().map(|i| declarations.push(Decl::Import(i)))
+                            self.import().map(|mut i| {
+                                i.directives = directives;
+                                declarations.push(Decl::Import(i));
+                            })
                         }
                         "param" | "primary" if phase == 0 => {
-                            self.param(None, &mut has_primary).map(|p| {
-                                declarations
-                                    .push(Decl::Params(vec![ParamEntry::Named(Box::new(p))]))
+                            self.param(None, &mut has_primary).map(|mut p| {
+                                p.directives = directives;
+                                declarations.push(Decl::Params(Params {
+                                    directives: Vec::new(),
+                                    entries: vec![ParamEntry::Named(Box::new(p))],
+                                }));
                             })
                         }
                         "session" if phase == 0 => self
@@ -516,35 +590,53 @@ impl<'a> Parser<'a> {
                         "sessions" if phase == 0 => self.sessions().map(|(head, entries)| {
                             declarations.push(Decl::Sessions(head, entries))
                         }),
-                        "params" if phase == 0 => self
-                            .params(&mut has_primary)
-                            .map(|entries| declarations.push(Decl::Params(entries))),
-                        "type" if phase == 0 => {
-                            self.record().map(|r| declarations.push(Decl::Record(r)))
-                        }
-                        "defaults" if phase == 0 => self
-                            .defaults()
-                            .map(|defaults| declarations.push(Decl::Defaults(defaults))),
-                        "resources" if phase == 0 => self
-                            .resources()
-                            .map(|r| declarations.push(Decl::Resources(r))),
-                        "template" if phase == 0 => self
-                            .template()
-                            .map(|t| declarations.extend(t.map(|t| Decl::Template(Box::new(t))))),
-                        "test" if phase == 0 => self
-                            .test_decl()
-                            .map(|t| declarations.extend(t.map(|t| Decl::Test(Box::new(t))))),
-                        "handler" if phase == 0 => {
-                            self.handler().map(|h| declarations.push(Decl::Handler(h)))
-                        }
+                        "params" if phase == 0 => self.params(&mut has_primary).map(|entries| {
+                            declarations.push(Decl::Params(Params {
+                                directives,
+                                entries,
+                            }));
+                        }),
+                        "type" if phase == 0 => self.record().map(|mut r| {
+                            r.directives = directives;
+                            declarations.push(Decl::Record(r));
+                        }),
+                        "defaults" if phase == 0 => self.defaults().map(|mut defaults| {
+                            defaults.directives = directives;
+                            declarations.push(Decl::Defaults(defaults));
+                        }),
+                        "resources" if phase == 0 => self.resources().map(|mut r| {
+                            r.directives = directives;
+                            declarations.push(Decl::Resources(r));
+                        }),
+                        "template" if phase == 0 => self.template().map(|t| {
+                            declarations.extend(t.map(|mut t| {
+                                t.directives = directives;
+                                Decl::Template(Box::new(t))
+                            }));
+                        }),
+                        "test" if phase == 0 => self.test_decl().map(|t| {
+                            declarations.extend(t.map(|mut t| {
+                                t.directives = directives;
+                                Decl::Test(Box::new(t))
+                            }));
+                        }),
+                        "handler" if phase == 0 => self.handler().map(|mut h| {
+                            h.directives = directives;
+                            declarations.push(Decl::Handler(h));
+                        }),
                         "group" if phase < 2 => {
                             phase = 1;
-                            self.group().map(|g| items.push(Item::Group(Box::new(g))))
+                            self.group(prefixes).map(|mut g| {
+                                g.directives = directives;
+                                items.push(Item::Group(Box::new(g)));
+                            })
                         }
                         "match" if phase < 2 => {
                             phase = 1;
-                            self.match_step()
-                                .map(|m| items.push(Item::Match(Box::new(m))))
+                            self.match_step().map(|mut m| {
+                                m.directives = directives;
+                                items.push(Item::Match(Box::new(m)));
+                            })
                         }
                         "values" if phase < 2 => {
                             phase = 1;
@@ -556,8 +648,10 @@ impl<'a> Parser<'a> {
                         }
                         _ if starts_invoke => {
                             phase = 1;
-                            self.invoke(None, false)
-                                .map(|i| items.push(Item::Invoke(i)))
+                            self.invoke(None, false, prefixes).map(|mut i| {
+                                i.directives = directives;
+                                items.push(Item::Invoke(Box::new(i)));
+                            })
                         }
                         _ => Err(self.unexpected(token, statement)),
                     };
@@ -568,6 +662,8 @@ impl<'a> Parser<'a> {
                 _ => {
                     self.unexpected(token, statement);
                     self.recover();
+                    // A dropped chain attaches to no later statement.
+                    pending = None;
                 }
             }
         }
@@ -608,12 +704,17 @@ impl<'a> Parser<'a> {
         let header = start.to(colon);
         Ok(self
             .block(colon.end, |p| {
+                let chain = p.prefixes(false)?;
                 if p.is_word(p.peek(), "embed")
                     && !matches!(p.nth(1).kind, Kind::Colon | Kind::Assign)
                 {
+                    if !chain.directives.is_empty() {
+                        return Err(p.unexpected(p.peek(), "a parameter after its directives"));
+                    }
                     return p.embed().map(|value| ParamEntry::Embed(header, value));
                 }
-                let param = p.param(Some(header), has_primary)?;
+                let mut param = p.param(Some(header), has_primary)?;
+                param.directives = chain.directives;
                 Ok(ParamEntry::Named(Box::new(param)))
             })
             .unwrap_or_default())
@@ -662,6 +763,7 @@ impl<'a> Parser<'a> {
             .unwrap_or(name.span);
         self.expect(Kind::Newline, "the end of the line")?;
         Ok(Param {
+            directives: Vec::new(),
             group,
             primary,
             name,
@@ -768,7 +870,9 @@ impl<'a> Parser<'a> {
             self.bump();
             let bindings = self
                 .block(colon, |p| {
-                    let binding = p.binding(true)?;
+                    let chain = p.prefixes(false)?;
+                    let mut binding = p.binding(true)?;
+                    binding.directives = chain.directives;
                     if !binding.value.ends_line() {
                         p.expect(Kind::Newline, "the end of the line")?;
                     }
@@ -803,6 +907,7 @@ impl<'a> Parser<'a> {
         self.expect(Kind::Colon, "\":\" after the name of a value")?;
         let value = self.value_expr(allow_block)?;
         Ok(Binding {
+            directives: Vec::new(),
             span: name.span.to(value.span()),
             name,
             value,
@@ -822,6 +927,11 @@ impl<'a> Parser<'a> {
     fn output_value(&mut self, typed: bool) -> R<Output> {
         let key = self.bump().span;
         self.expect(Kind::Colon, "\":\" after output")?;
+        self.output_after(key, typed)
+    }
+
+    /// The value of the output with the key `key`, after its colon.
+    fn output_after(&mut self, key: Span, typed: bool) -> R<Output> {
         // `output: null = 1` has no type: `null` is the value, and `=` the
         // first token that cannot continue.
         let ty = if typed && let Some(ty) = self.type_if(|p| p.peek().kind == Kind::Assign) {
@@ -871,14 +981,24 @@ impl<'a> Parser<'a> {
 
     /// `Invoke = Header Tail`, including the header of an inline case, which
     /// takes no block.
-    fn invoke(&mut self, caption: Option<Caption>, line_only: bool) -> R<Invoke> {
+    fn invoke(
+        &mut self,
+        caption: Option<Caption>,
+        line_only: bool,
+        prefixes: Vec<Prefix>,
+    ) -> R<Invoke> {
         let saved = std::mem::replace(&mut self.line_keys, true);
-        let result = self.invoke_inner(caption, line_only);
+        let result = self.invoke_inner(caption, line_only, prefixes);
         self.line_keys = saved;
         result
     }
 
-    fn invoke_inner(&mut self, caption: Option<Caption>, line_only: bool) -> R<Invoke> {
+    fn invoke_inner(
+        &mut self,
+        caption: Option<Caption>,
+        line_only: bool,
+        prefixes: Vec<Prefix>,
+    ) -> R<Invoke> {
         let first = self.bump();
         let mut head = vec![self.ident(first)];
         while self.peek().kind == Kind::Dot {
@@ -912,6 +1032,8 @@ impl<'a> Parser<'a> {
             }
         }
         let mut invoke = Invoke {
+            directives: Vec::new(),
+            prefixes,
             caption,
             span: head[0].span.to(Span::new(self.last_end, self.last_end)),
             head,
@@ -943,16 +1065,14 @@ impl<'a> Parser<'a> {
             invoke
                 .props
                 .extend(self.block(colon, Self::part).unwrap_or_default());
-            self.group_keys(&mut invoke.props);
-            self.check_properties(invoke.props.iter(), Some(&invoke));
+            self.invoke_properties(&mut invoke);
         } else {
             let before = invoke.props.len();
             let result = self.line_parts(&mut invoke.props);
             invoke.line = invoke.props.len() > before;
             // The properties before an error are checked too: an error
             // of a constraint can stand before the error of the grammar.
-            self.group_keys(&mut invoke.props);
-            self.check_properties(invoke.props.iter(), Some(&invoke));
+            self.invoke_properties(&mut invoke);
             result?;
         }
         invoke.span = invoke.span.to(Span::new(self.last_end, self.last_end));

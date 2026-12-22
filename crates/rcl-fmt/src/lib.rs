@@ -7,6 +7,7 @@
 //! with a comment elsewhere inside an expression retains its source text.
 
 mod decl;
+mod prefix;
 mod selection;
 
 use rcl_diag::{Diagnostic, Span};
@@ -389,6 +390,7 @@ impl Printer<'_> {
     // ---- Statements -----------------------------------------------------
 
     fn file(&mut self, file: &File) {
+        self.attached(&file.directives, &[], 0);
         self.declarations(&file.declarations);
         self.statements(&file.items, file.output.as_ref(), 0);
         self.comments_before(self.text.len() as u32 + 1, 0);
@@ -440,6 +442,7 @@ impl Printer<'_> {
 
     fn group(&mut self, group: &rcl_syntax::ast::Group, indent: usize) {
         use rcl_syntax::ast::GroupPart;
+        self.attached(&group.directives, &group.prefixes, indent);
         let mut head = format!("group {}", self.src(group.name.span));
         if let Some(alias) = &group.alias {
             head.push_str(" as ");
@@ -463,6 +466,8 @@ impl Printer<'_> {
     }
 
     fn param(&mut self, param: &Param, base: usize) {
+        let inner = if param.group.is_some() { INDENT } else { 0 };
+        self.attached(&param.directives, &[], base + inner);
         let primary = if param.primary.is_some() {
             "primary "
         } else {
@@ -506,6 +511,7 @@ impl Printer<'_> {
         }
         self.unit(indent, start, head_end, "values:");
         for (binding, line) in values.bindings.iter().zip(&bindings) {
+            self.attached(&binding.directives, &[], indent + INDENT);
             if let Expr::Fields(fields) = &binding.value {
                 let name = &binding.name;
                 self.fields(&name.name, name.span, fields, indent + INDENT);
@@ -563,9 +569,12 @@ impl Printer<'_> {
             let text = self.src(caption.span).to_owned();
             self.unit(indent, caption.span.start, caption.span.end, &text);
         }
+        // A prefix property with a block below its line makes the step a
+        // block (format.md, section 2).
+        let prefix_block = self.attached(&invoke.directives, &invoke.prefixes, indent);
         if properties.is_empty() {
             self.unit(indent, head_start, invoke.span.end, &head);
-            return false;
+            return prefix_block;
         }
         if invoke.line
             && !self.has_comment(head_start, invoke.span.end, true, head_col)
@@ -578,7 +587,7 @@ impl Printer<'_> {
             let line = format!("{head}{separator}{parts}");
             if self.fits(indent, &line, invoke.span.end) {
                 self.unit(indent, head_start, invoke.span.end, &line);
-                return false;
+                return prefix_block;
             }
         }
         self.unit_with(indent, head_start, head_end, &head, ":");

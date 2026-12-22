@@ -1509,7 +1509,7 @@ fn record_and_parameter_entries_keep_their_declaration_spans() {
     };
     assert_eq!(f.name.name, "embed");
     assert_eq!(text(&parsed, f.default.as_ref().unwrap().span()), "\"api\"");
-    let ParamEntry::Embed(header, e) = &params[0] else {
+    let ParamEntry::Embed(header, e) = &params.entries[0] else {
         panic!()
     };
     assert_eq!(text(&parsed, *header), "params:");

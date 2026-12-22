@@ -240,7 +240,8 @@ impl Selection {
                     id,
                     path: path.to_owned(),
                     name: name.clone(),
-                    doc: parsed.documentation(t.header),
+                    // The documentation stands before the directives.
+                    doc: parsed.documentation(t.directives.first().map_or(t.header, |d| d.span)),
                     params,
                     output: Output {
                         ty: t

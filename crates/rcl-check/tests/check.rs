@@ -3158,6 +3158,102 @@ fn header_guards_match_guard_properties_for_plans_and_narrowing() {
 }
 
 #[test]
+fn prefix_properties_give_the_plan_of_the_canonical_form() {
+    let prefix = "param enabled: bool\nparam names: list[string]\n";
+    for sources in [
+        // The prefix properties become the first properties of the block,
+        // in their order, and the header guard follows them (S13).
+        [
+            "@[workdir]: \"/src\"\n@[env.LANG]: \"C\"\nexec \"make\" as build when enabled",
+            "exec \"make\" as build:\n    workdir: \"/src\"\n    env:\n        LANG: \"C\"\n    when: enabled",
+            "@[workdir]: \"/src\"\nexec \"make\" as build when enabled, env.LANG: \"C\"",
+        ],
+        [
+            "@[output]: string = result.text\nexec.read \"hostname\" as host",
+            "exec.read \"hostname\" as host:\n    output: string = result.text",
+            "exec \"hostname\" as host:\n    readOnly: true\n    output: string = result.text",
+        ],
+        [
+            "@[each]: name in names\n@[when]: name != \"\"\nexec [\"echo\", name] as replies",
+            "exec [\"echo\", name] as replies:\n    each: name in names\n    when: name != \"\"",
+            "@[each]: name in names\nexec [\"echo\", name] as replies, when: name != \"\"",
+        ],
+        // An explicit prefix argument wins over an inherited default.
+        [
+            "defaults for exec:\n    workdir: \"/a\"\n\n@[workdir]: \"/b\"\nexec \"make\"",
+            "defaults for exec:\n    workdir: \"/a\"\n\nexec \"make\", workdir: \"/b\"",
+            "defaults for exec:\n    workdir: \"/a\"\n\nexec \"make\":\n    workdir: \"/b\"",
+        ],
+        // A directive is no property: it reaches no plan (chapter 40).
+        [
+            "@nolint(exec-prefer-native): \"Legacy\"\nexec \"make\"",
+            "@build: true\nexec \"make\"",
+            "exec \"make\"",
+        ],
+    ] {
+        let plans = sources.map(|source| {
+            let plan = check_all(&format!("{prefix}{source}\n"))
+                .unwrap_or_else(|e| panic!("{source}: {e:?}"));
+            without_positions(&plan)
+        });
+        for (source, plan) in sources.iter().zip(&plans) {
+            assert_eq!(plan, &plans[0], "{source}");
+        }
+    }
+}
+
+#[test]
+fn documentation_stays_with_a_parameter_across_its_directives() {
+    let source = "## The port.\n@nolint(hardcoded-port): \"Fixed\"\nparam port: int = 80\nparams:\n    ## The host.\n    @build: true\n    host: string = \"web\"\n\noutput: {port: port, host: host}\n";
+    let plan = check_all(source).unwrap();
+    let docs: Vec<Option<&str>> = plan
+        .command_line
+        .iter()
+        .map(|opt| opt.doc.as_deref())
+        .collect();
+    assert_eq!(docs, [Some("The port."), Some("The host.")]);
+}
+
+#[test]
+fn prefix_properties_keep_the_order_of_evaluation_and_their_positions() {
+    // `@[env.A]: a` before `exec "x", workdir: w` evaluates a before w.
+    let prefix = "param a: string\nparam w: string\n";
+    let ordered = check_all(&format!("{prefix}@[env.A]: a\nexec \"x\", workdir: w\n")).unwrap();
+    let canonical = check_all(&format!(
+        "{prefix}exec \"x\":\n    env.A: a\n    workdir: w\n"
+    ))
+    .unwrap();
+    assert_eq!(without_positions(&ordered), without_positions(&canonical));
+    let json = ordered.to_json();
+    assert!(json.contains("\"at\": \"main.rcl:3:11\""), "{json}");
+    for (source, code, line, column) in [
+        ("@[directory]: \"/src\"\nexec \"make\"", "RCL2202", 1, 3),
+        ("@[cmd]: [\"make\"]\nexec \"make\"", "RCL2204", 1, 3),
+        ("@[readOnly]: true\nexec.read \"pwd\"", "RCL2204", 1, 3),
+        (
+            "@[env.LANG]: \"C\"\nexec \"make\":\n    env.LANG: \"en\"",
+            "RCL2204",
+            3,
+            9,
+        ),
+        ("@[workdir]: 1\nexec \"make\"", "RCL2301", 1, 13),
+        ("@[when]: 1\nexec \"make\"", "RCL2301", 1, 10),
+    ] {
+        let errors = check_all(&format!("{source}\n")).expect_err(source);
+        let first = &errors[0];
+        assert_eq!(
+            (
+                first.code.to_string(),
+                first.position.line,
+                first.position.column
+            ),
+            (code.to_owned(), line, column),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn optional_property_commas_give_the_same_plan() {
     for sources in [
         [

@@ -10,9 +10,11 @@ use rcl_diag::Span;
 mod decl;
 pub use decl::*;
 
-/// A source file: `Decl* Item* Output? EOF`.
+/// A source file: `UnitDirective* Import* Decl* Item* Output? EOF`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct File {
+    /// The directives of the whole file, such as `@unit.build`.
+    pub directives: Vec<Directive>,
     /// Imports and declarations, in source order.
     pub declarations: Vec<Decl>,
     /// The `values` blocks and steps in source order.
@@ -29,7 +31,7 @@ impl File {
         self.declarations
             .iter()
             .flat_map(|decl| match decl {
-                Decl::Params(entries) => entries.as_slice(),
+                Decl::Params(params) => params.entries.as_slice(),
                 _ => &[],
             })
             .filter_map(|entry| match entry {
@@ -83,6 +85,8 @@ impl std::fmt::Display for TypeRef {
 /// A `param` declaration or an entry of a `params` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
+    /// The directives before the parameter.
+    pub directives: Vec<Directive>,
     /// The `params` header for an entry in a block.
     pub group: Option<Span>,
     /// The `primary` keyword, when present.
@@ -103,7 +107,7 @@ pub enum Item {
     /// A `values` block.
     Values(Values),
     /// An invocation of an operation, with its caption.
-    Invoke(Invoke),
+    Invoke(Box<Invoke>),
     /// A named group of steps.
     Group(Box<Group>),
     /// A step that chooses one case by its subject.
@@ -113,6 +117,10 @@ pub enum Item {
 /// A named group of steps, with its parts in source order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
+    /// The directives before the group.
+    pub directives: Vec<Directive>,
+    /// The prefix properties before the group, as written.
+    pub prefixes: Vec<Prefix>,
     /// The name may insert values.
     pub name: Str,
     /// The name of the result, when given.
@@ -144,6 +152,8 @@ pub enum GroupPart {
 /// A `match` step, including an optional name for its result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchStep {
+    /// The directives before the step.
+    pub directives: Vec<Directive>,
     /// The expression after `match`.
     pub subject: Expr,
     /// The name after `as`.
@@ -223,6 +233,8 @@ pub struct Values {
 /// `name: value` in a `values` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
+    /// The directives before the binding.
+    pub directives: Vec<Directive>,
     /// The name that the binding declares.
     pub name: Ident,
     /// The value.
@@ -241,9 +253,82 @@ pub struct Caption {
     pub span: Span,
 }
 
+/// A directive for the tools, such as `@build(os): "linux"` (language.md,
+/// chapter 40). It is no property of its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Directive {
+    /// The `@`.
+    pub at: Span,
+    /// Which directive it is.
+    pub kind: DirectiveKind,
+    /// The words of the name, such as `nolint`, or `unit` and `build`.
+    pub name: Vec<Ident>,
+    /// The arguments in parentheses, when written.
+    pub args: Option<Symbols>,
+    /// The payload after the colon: the condition of `@build`, or the
+    /// reason of `@nolint`, a string literal.
+    pub payload: Expr,
+    /// From the `@` to the end of the payload.
+    pub span: Span,
+}
+
+/// The directives of the language (language.md, section 40.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectiveKind {
+    /// `@build`: the owner is built only for the targets of its condition.
+    Build,
+    /// `@unit.build`: the same for the whole file.
+    UnitBuild,
+    /// `@nolint`: the named lint rules report nothing about the owner.
+    NoLint,
+}
+
+/// The arguments of a directive in parentheses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Symbols {
+    /// The symbols in source order.
+    pub symbols: Vec<Symbol>,
+    /// From `(` to `)`.
+    pub span: Span,
+}
+
+/// A static symbol such as `os` or `exec-prefer-native`: identifiers
+/// joined by hyphens with no space (language.md, section 33.14, rule 15).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Symbol {
+    /// The symbol as written.
+    pub name: String,
+    /// The symbol in the source.
+    pub span: Span,
+}
+
+/// A prefix property such as `@[policy.timeout]: 30s` (language.md,
+/// section 39.12): a property of the owner on a line before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prefix {
+    /// The `@`.
+    pub at: Span,
+    /// From `[` to `]`.
+    pub key: Span,
+    /// The property, as it would stand in the block of the owner.
+    pub property: Property,
+}
+
+impl Prefix {
+    /// From the `@` to the end of the value.
+    pub fn span(&self) -> Span {
+        self.at.to(self.property.span())
+    }
+}
+
 /// An invocation with its header, guard and properties.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invoke {
+    /// The directives before the invocation.
+    pub directives: Vec<Directive>,
+    /// The prefix properties before the invocation, as written. The
+    /// checker reads them through [`Invoke::properties`].
+    pub prefixes: Vec<Prefix>,
     /// The caption on the line before the head.
     pub caption: Option<Caption>,
     /// The parts of the head, such as `fs` and `read`.
@@ -254,7 +339,8 @@ pub struct Invoke {
     pub alias: Option<Ident>,
     /// Whether the first property is a guard written on the header.
     pub header_guard: bool,
-    /// The properties in source order, including a header guard if present.
+    /// The properties of the line or the block in source order, including a
+    /// header guard if present.
     pub props: Vec<Property>,
     /// Whether the properties stand on the line of the head (short form
     /// S2). The nodes are the same as in a block.
@@ -264,6 +350,37 @@ pub struct Invoke {
 }
 
 impl Invoke {
+    /// The properties of the invocation in canonical order (language.md,
+    /// section 39.12): the prefix properties, then the header guard and
+    /// the properties of the line or the block. Dotted keys with the same
+    /// first part that stand next to each other form one block.
+    pub fn properties(&self) -> Vec<Property> {
+        self.sequence(&mut Vec::new())
+    }
+
+    /// [`Invoke::properties`], and the dotted keys that another entry
+    /// separates from the earlier ones in `errors`. The header guard
+    /// separates no dotted keys.
+    pub(crate) fn sequence(&self, errors: &mut Vec<(Span, String)>) -> Vec<Property> {
+        let (guard, body) = match self.props.split_first() {
+            Some((guard, body)) if self.header_guard => (Some(guard), body),
+            _ => (None, self.props.as_slice()),
+        };
+        let mut props: Vec<Property> = self
+            .prefixes
+            .iter()
+            .map(|prefix| prefix.property.clone())
+            .chain(body.iter().cloned())
+            .collect();
+        crate::parser::merge_keys(&mut props, errors);
+        if let Some(guard) = guard {
+            let head = self.head[0].span.start;
+            let at = props.iter().take_while(|p| p.span().start < head).count();
+            props.insert(at, guard.clone());
+        }
+        props
+    }
+
     /// The operation head with an explicit current target removed (S4).
     /// Keep a qualifier when removing it would turn the name into syntax,
     /// such as a declaration or a match step. The original spans stay in

@@ -1,0 +1,28 @@
+@unit.build(os): ["linux", "darwin"]
+
+@build(os): "linux"
+@nolint(relative-import, hardcoded-path): "Vendored"
+import "./lib.rcl" as lib
+
+params:
+    @nolint(hardcoded-path): 'Fixed by the vendor'
+    prefix: string = "/opt"
+    names: list[string] = []
+
+@[env]:
+    LANG: "C"
+@[on failure]:
+    message "failed"
+@[policy.timeout]: 30s
+exec "make" as build when names != [], policy.attempts: 3
+
+@[each]: name in names
+@[concurrency]: 2
+@[output]: string = result.text
+exec.read ["echo", name] as replies
+
+@[when]: build.ok
+@[outputs]: count: 1
+group "Install":
+    steps:
+        exec "make install"

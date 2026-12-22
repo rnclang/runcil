@@ -382,7 +382,7 @@ impl<'a> Checker<'a> {
                 }
                 Item::Invoke(inv) => {
                     let guarded = inv
-                        .props
+                        .properties()
                         .iter()
                         .any(|p| matches!(p, ast::Property::When { .. }));
                     let alias = inv.alias.as_ref();

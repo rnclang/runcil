@@ -2316,6 +2316,36 @@ for result in 0 1; do
     compare "conditions-$result-merged" "conditions-$result-objects"
 done
 
+# Prefix properties belong to the step after them; directives reach no plan.
+cat >prefixes.rcl <<'EOF'
+param enabled: bool = true
+
+@build: true
+@nolint(exec-prefer-native): "Reads the environment of the command"
+@[env.NAME]: "Ada"
+@[output]: string = result.text
+exec.read ["/bin/sh", "-c", 'printf "%s" "$NAME"'] as greeting
+
+@[cmd]: ["echo", "fallback"]
+@[readOnly]: true
+exec as other when not enabled
+
+output: [greeting.output, other.status]
+EOF
+offline "$runcil" fmt --check prefixes.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "prefixes-$mode" prefixes.rcl
+    capture "prefixes-on-$mode" "./prefixes-$mode"
+    test "$(cat "prefixes-on-$mode.status")" = 0
+    test "$(cat "prefixes-on-$mode.out")" = '["Ada","skipped"]'
+    capture "prefixes-off-$mode" "./prefixes-$mode" --enabled=false
+    test "$(cat "prefixes-off-$mode.status")" = 0
+    test "$(cat "prefixes-off-$mode.out")" = '["Ada","success"]'
+done
+for result in on off; do
+    compare "prefixes-$result-merged" "prefixes-$result-objects"
+done
+
 cat >dyncompare.rcl <<'EOF'
 type Item:
     name: string

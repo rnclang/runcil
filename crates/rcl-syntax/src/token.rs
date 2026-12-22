@@ -83,6 +83,9 @@ pub enum Kind {
     Pipe,
     /// `|>`
     PipeGt,
+    /// `@` directly before a letter, `_` or `[`: the start of a directive
+    /// or a prefix property (language.md, section 33.14, rule 13).
+    At,
     /// `NL`: the end of a logical line.
     Newline,
     /// `IN`: the start of a block.
@@ -132,6 +135,7 @@ impl Kind {
             Kind::QuestionQuestion => "\"??\"",
             Kind::Pipe => "\"|\"",
             Kind::PipeGt => "\"|>\"",
+            Kind::At => "\"@\"",
             Kind::Newline => "the end of the line",
             Kind::Indent => "an indented line",
             Kind::Dedent => "the end of the block",
