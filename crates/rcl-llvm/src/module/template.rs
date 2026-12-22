@@ -43,14 +43,19 @@ impl Gen<'_> {
     /// The thunks for each template use local slots starting at zero.
     /// Their expressions can append templates to the same queue.
     pub(super) fn template_tables(&mut self, first: usize) -> Result<(), Error> {
-        let scenario = std::mem::take(&mut self.slots);
+        let frames = std::mem::take(&mut self.frames);
+        let vars = self.vars;
         let mut i = first;
         while let Some(&template) = self.pending.get(i) {
-            self.slots = template
-                .variables
-                .iter()
-                .map(|v| (v.kind != rcl_plan::VarKind::Collect).then_some(u64::from(v.id)))
-                .collect();
+            self.vars = &template.variables;
+            self.frames = vec![
+                template
+                    .variables
+                    .iter()
+                    .filter(|v| v.kind != rcl_plan::VarKind::Collect)
+                    .map(|v| (v.id, u64::from(v.id)))
+                    .collect(),
+            ];
             let mut rows = Vec::new();
             for entry in &template.bindings {
                 rows.push(vec![
@@ -76,7 +81,8 @@ impl Gen<'_> {
             );
             i += 1;
         }
-        self.slots = scenario;
+        self.frames = frames;
+        self.vars = vars;
         Ok(())
     }
 }

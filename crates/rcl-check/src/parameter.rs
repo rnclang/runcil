@@ -282,7 +282,10 @@ impl Checker<'_> {
                 self.marker(marker, ty);
             }
         }
-        let mut params = Vec::new();
+        // Check the defaults in the order of evaluation, then keep the
+        // parameters in the order of their declarations with the
+        // parameters that each default reads (language.md, section 13.14).
+        let mut checked = vec![None; sources.len()];
         for i in binding.ready {
             let source = &sources[i];
             let mut default = if source.infer {
@@ -298,8 +301,34 @@ impl Checker<'_> {
                 self.constant(default);
             }
             if let Some(var) = vars[i] {
-                params.push(Param { var, default });
+                checked[i] = Some((var, default));
             }
+        }
+        let mut index = vec![None; sources.len()];
+        let mut next = 0u32;
+        for (i, entry) in checked.iter().enumerate() {
+            if entry.is_some() {
+                index[i] = Some(next);
+                next += 1;
+            }
+        }
+        let mut params = Vec::new();
+        for (i, entry) in checked.into_iter().enumerate() {
+            let Some((var, default)) = entry else {
+                continue;
+            };
+            let mut reads: Vec<u32> = if default.is_some() {
+                values[i].iter().filter_map(|&j| index[j]).collect()
+            } else {
+                Vec::new()
+            };
+            reads.sort_unstable();
+            reads.dedup();
+            params.push(Param {
+                var,
+                default,
+                reads,
+            });
         }
         params
     }

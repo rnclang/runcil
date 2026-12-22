@@ -1,0 +1,20 @@
+## Greets each name with a module in a repeated group, and announces the
+## greetings with a handler after the group.
+import "./greet.rcl" as greet
+
+## The names to greet.
+param names: list[string] = ["Ada", "Grace"]
+
+handler announce:
+    message "Greeted $(len(names)) people"
+
+group "Greet everyone" as everyone:
+    each: name in names
+
+    steps:
+        greet name as greeted:
+            notify: announce
+
+    output: greeted.output ?? ""
+
+output: everyone.items

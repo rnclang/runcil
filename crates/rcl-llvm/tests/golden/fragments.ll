@@ -131,7 +131,10 @@ declare void @rcl_v_null(ptr)
 declare void @rcl_v_str(ptr, i64, ptr)
 declare i32 @rcl_v_truth(ptr)
 @rcl_op_exec = external constant <{ ptr, ptr }>
+@rcl_op_fail = external constant <{ ptr, ptr }>
 @rcl_op_message = external constant <{ ptr, ptr }>
+@rcl_op_probe = external constant <{ ptr, ptr }>
+@rcl_op_sleep = external constant <{ ptr, ptr }>
 
 @s.0 = private unnamed_addr constant [1 x i8] c"a"
 @s.1 = private unnamed_addr constant [1 x i8] c"b"
@@ -147,7 +150,7 @@ declare i32 @rcl_v_truth(ptr)
 @positions = private unnamed_addr constant [1 x { ptr, i64, i64, i64 }] [
   { ptr, i64, i64, i64 } { ptr @s.5, i64 8, i64 8, i64 9 }
 ]
-@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr } { ptr @positions, i64 1, ptr null, i64 0, i64 0, ptr null, i64 0, ptr @e.0 }
+@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64 } { ptr @positions, i64 1, ptr null, i64 0, i64 0, ptr null, i64 0, ptr @e.0, ptr null, i64 0 }
 
 define internal i32 @e.0(ptr %ctx, ptr %frame, ptr %out) {
 entry:

@@ -1,6 +1,7 @@
 //! The generator: a plan and a pack give the text of a module.
 
 mod resource;
+mod steps;
 mod suite;
 mod template;
 
@@ -10,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use rcl_plan::{
-    BinaryOp, Expr, ExprKind, MapEntry, MatchArm, MatchPattern, Plan, Pos, PresenceTest, Step,
-    Template, TemplateId, Type, VarId, VarKind,
+    BinaryOp, Expr, ExprKind, HandlerId, MapEntry, MatchArm, MatchPattern, ModuleId, Plan, Pos,
+    PresenceTest, Template, TemplateId, Type, VarId, VarKind, Variable,
 };
 
 use rcl_plan::{RecordType, ResourceStore};
@@ -40,24 +41,9 @@ pub fn generate_with_resources(
     store: &ResourceStore,
 ) -> Result<String, Error> {
     let mut g = generator(plan, pack, store)?;
-    g.slots_and_results()?;
-    g.parameter_types()?;
-
-    let mut steps = Vec::new();
-    for step in &plan.scenario.steps {
-        g.step(step, &mut steps)?;
-    }
-    let steps = g.array("steps", "rcl_step", &steps)?;
-    let mut params = Vec::new();
-    for param in &plan.scenario.params {
-        params.push(g.param(param)?);
-    }
-    let params = g.array("params", "rcl_param", &params)?;
-    let output = match &plan.scenario.output {
-        Some(e) => Word::Ptr(g.thunk(e)?),
-        None => Word::Null,
-    };
-
+    g.results()?;
+    let entry = g.scenario(&plan.scenario, &plan.variables, "", "params")?;
+    g.module_tables()?;
     g.template_tables(0)?;
     let positions = positions(&mut g)?;
     let program = g.row(
@@ -65,12 +51,14 @@ pub fn generate_with_resources(
         &[
             ("positions", positions.0),
             ("position_count", Word::Int(positions.1)),
-            ("params", params.0),
-            ("param_count", Word::Int(params.1)),
-            ("slots", Word::Int(g.slot_count)),
-            ("steps", steps.0),
-            ("step_count", Word::Int(steps.1)),
-            ("output", output),
+            ("params", entry.params.0),
+            ("param_count", Word::Int(entry.params.1)),
+            ("slots", Word::Int(entry.slots)),
+            ("steps", entry.steps.0),
+            ("step_count", Word::Int(entry.steps.1)),
+            ("output", entry.output),
+            ("handlers", entry.handlers.0),
+            ("handler_count", Word::Int(entry.handlers.1)),
         ],
     )?;
     let _ = writeln!(
@@ -108,9 +96,9 @@ fn generator<'a>(
         position_index: BTreeMap::new(),
         functions: Vec::new(),
         tables: String::new(),
-        slots: Vec::new(),
-        local_scopes: Vec::new(),
-        slot_count: 0,
+        vars: &plan.variables,
+        frames: Vec::new(),
+        scope: String::new(),
         results: BTreeMap::new(),
         parameter_slots: BTreeMap::new(),
         types: BTreeMap::new(),
@@ -119,6 +107,11 @@ fn generator<'a>(
         templates: plan.templates.iter().map(|t| (&t.id, t)).collect(),
         template_ids: BTreeMap::new(),
         pending: Vec::new(),
+        names: 0,
+        handlers: BTreeMap::new(),
+        modules: BTreeMap::new(),
+        module_seqs: BTreeMap::new(),
+        module_queue: Vec::new(),
     })
 }
 
@@ -177,15 +170,24 @@ struct Gen<'a> {
     position_index: BTreeMap<Pos, u64>,
     functions: Vec<String>,
     tables: String,
-    /// The slot of each variable in the frame of the scenario.
-    slots: Vec<Option<u64>>,
-    /// Collect locals in nested child frames, from outermost to innermost.
-    local_scopes: Vec<BTreeMap<VarId, u64>>,
-    slot_count: u64,
-    /// The operation of each record type of a result, by the name of the
-    /// type.
-    results: BTreeMap<&'a str, &'a pack::Operation>,
-    /// Slots in field order for each of the predeclared records.
+    /// The variables of the scenario, the module or the template whose
+    /// functions are written.
+    vars: &'a [Variable],
+    /// The frames that a function being written receives and reads, from
+    /// the outermost to the innermost: the frame of a scenario or a module,
+    /// then frames of sequences and of steps in turn, and the child frames
+    /// of `collect` (design/runtime.md, section 13.3). Each gives the slots
+    /// of the variables that it holds.
+    frames: Vec<BTreeMap<VarId, u64>>,
+    /// Tells the globals of the predeclared records of one scenario from
+    /// those of another: empty for the entry scenario.
+    scope: String,
+    /// The fields of every record type of a result in the order of the
+    /// pack, by the name of the type: those of an operation, `sequence` or
+    /// `repeated` (design/runtime.md, section 13.2).
+    results: BTreeMap<&'a str, &'a [String]>,
+    /// Slots in field order for each of the predeclared records of the
+    /// scenario or the module being written.
     parameter_slots: BTreeMap<VarId, Vec<u64>>,
     /// The global that describes each parameter type for binding.
     types: BTreeMap<Type, String>,
@@ -196,6 +198,18 @@ struct Gen<'a> {
     templates: BTreeMap<&'a TemplateId, &'a Template>,
     template_ids: BTreeMap<TemplateId, usize>,
     pending: Vec<&'a Template>,
+    /// The number of tables of steps, sequences and their parts so far,
+    /// which names the next one.
+    names: usize,
+    /// The sequence of each handler of the scenario or the module being
+    /// written, which a `notify` names.
+    handlers: BTreeMap<HandlerId, String>,
+    /// The `rcl_module` table of each pair of a module and a name.
+    modules: BTreeMap<steps::ModuleKey, String>,
+    /// The `rcl_seq` table of each module that a step invokes.
+    module_seqs: BTreeMap<ModuleId, String>,
+    /// The modules whose tables are named and not written yet.
+    module_queue: Vec<ModuleId>,
 }
 
 /// A row of a table: the values of the fields that the generator knows.
@@ -216,136 +230,6 @@ impl<'a> Gen<'a> {
         let pack: &'a Pack = self.pack;
         pack.operation(contract)
             .ok_or_else(|| self.unknown(&format!("the operation {contract}")))
-    }
-
-    /// Gives every variable that the frame holds a slot, and finds the
-    /// operation of every record type of a result.
-    fn slots_and_results(&mut self) -> Result<(), Error> {
-        let plan: &'a Plan = self.plan;
-        let mut alias = BTreeMap::new();
-        if let Some(handler) = plan.scenario.handlers.first() {
-            return Err(Error(format!(
-                "{}: native execution of handlers is not supported yet",
-                handler.at
-            )));
-        }
-        for step in &plan.scenario.steps {
-            let op = match step {
-                Step::Values(_) => continue,
-                Step::Operation(op) => op,
-                Step::Group(group) => {
-                    return Err(Error(format!(
-                        "{}: native execution of groups is not supported yet",
-                        group.at
-                    )));
-                }
-                Step::Match(step) => {
-                    return Err(Error(format!(
-                        "{}: native execution of match steps is not supported yet",
-                        step.at
-                    )));
-                }
-            };
-            if op.module.is_some() {
-                return Err(Error(format!(
-                    "{}: native execution of module invocations is not supported yet",
-                    op.at
-                )));
-            }
-            if op.each.is_some() {
-                return Err(Error(format!(
-                    "{}: native execution of repeated operations is not supported yet",
-                    op.at
-                )));
-            }
-            if !op.policies.is_empty() || !op.notify.is_empty() || op.hooks.is_some() {
-                return Err(Error(format!(
-                    "{}: native execution of policies, notify and hooks is not supported yet",
-                    op.at
-                )));
-            }
-            if let Some(target) = op.target.as_ref().filter(|t| *t != "local") {
-                // The runtime opens no session yet (rnclang/runtime#33). The
-                // session local is the machine of the program.
-                return Err(Error(format!(
-                    "{}: the runtime cannot run a step on the session {target} yet",
-                    op.at
-                )));
-            }
-            let abi = self.operation(&op.contract)?;
-            for arg in &op.args {
-                if !abi.args.contains(&arg.name) {
-                    return Err(self.unknown(&format!("the argument {} of {}", arg.name, abi.name)));
-                }
-            }
-            self.result_type(&op.result_type, abi)?;
-            if let Some(binding) = op.result {
-                // `result` has the type of the result without `output`. The
-                // engine keeps it in the slot of the step.
-                self.result_type(&plan.var(binding).ty, abi)?;
-                if let Some(name) = op.name {
-                    alias.insert(binding, name);
-                }
-            }
-        }
-        self.slots = vec![None; self.plan.variables.len()];
-        for var in &self.plan.variables {
-            let id = var.id as usize;
-            match var.kind {
-                VarKind::Param | VarKind::Value | VarKind::Result => {}
-                VarKind::ResultBinding => {
-                    if let Some(name) = alias.get(&var.id) {
-                        self.slots[id] = self.slots[*name as usize];
-                        continue;
-                    }
-                }
-                VarKind::Args | VarKind::Params | VarKind::Collect | VarKind::Each => continue,
-            }
-            self.slots[id] = Some(self.slot_count);
-            self.slot_count += 1;
-        }
-        Ok(())
-    }
-
-    /// Describe each predeclared record once. The plan lists parameters
-    /// in default evaluation order, while its record types name fields
-    /// in declaration order.
-    fn parameter_types(&mut self) -> Result<(), Error> {
-        let plan = self.plan;
-        let mut records = plan
-            .variables
-            .iter()
-            .filter(|v| matches!(v.kind, VarKind::Args | VarKind::Params))
-            .peekable();
-        if records.peek().is_none() {
-            return Ok(());
-        }
-        let params: BTreeMap<_, _> = plan
-            .scenario
-            .params
-            .iter()
-            .map(|p| {
-                let slot = self.slots[p.var as usize].expect("a parameter has a slot");
-                (plan.var(p.var).name.as_str(), slot)
-            })
-            .collect();
-        for var in records {
-            let ty = var
-                .ty
-                .record()
-                .and_then(|n| plan.record(n))
-                .ok_or_else(|| Error(format!("{} has no record type", var.name)))?;
-            let mut slots = Vec::new();
-            for field in &ty.fields {
-                let slot = params
-                    .get(field.name.as_str())
-                    .ok_or_else(|| Error(format!("{} has no parameter {}", ty.name, field.name)))?;
-                slots.push(*slot);
-            }
-            self.record_layout(ty, &var.id.to_string())?;
-            self.parameter_slots.insert(var.id, slots);
-        }
-        Ok(())
     }
 
     fn record_layout(&mut self, ty: &RecordType, id: &str) -> Result<(), Error> {
@@ -372,25 +256,6 @@ impl<'a> Gen<'a> {
             self.tables,
             "@record.{id} = private unnamed_addr constant {layout} {value}"
         );
-        Ok(())
-    }
-
-    /// Notes that a value of the record type `ty` is a result of `abi`. The
-    /// pack must know every field of the type.
-    fn result_type(&mut self, ty: &'a Type, abi: &'a pack::Operation) -> Result<(), Error> {
-        let Some(name) = ty.record() else {
-            return Ok(());
-        };
-        if let Some(record) = self.plan.record(name) {
-            for field in &record.fields {
-                if !abi.result.contains(&field.name) {
-                    return Err(
-                        self.unknown(&format!("the result field {} of {}", field.name, abi.name))
-                    );
-                }
-            }
-        }
-        self.results.insert(name, abi);
         Ok(())
     }
 
@@ -484,77 +349,6 @@ impl<'a> Gen<'a> {
             values.join(",\n")
         );
         Ok((Word::Ptr(name.to_owned()), len_of(rows)))
-    }
-
-    /// The rows of a step.
-    fn step(&mut self, step: &Step, rows: &mut Vec<Row>) -> Result<(), Error> {
-        let kind = |name: &str| {
-            self.pack
-                .abi
-                .kinds
-                .get(name)
-                .copied()
-                .ok_or_else(|| self.unknown(&format!("the kind {name} of a step")))
-        };
-        match step {
-            Step::Values(values) => {
-                let value = kind("value")?;
-                for entry in &values.entries {
-                    let var = self.plan.var(entry.var);
-                    let pos = self.pos(&var.at);
-                    let expr = self.thunk(&entry.value)?;
-                    let slot = self.slots[entry.var as usize].expect("a value has a slot");
-                    rows.push(vec![
-                        ("kind", Word::Int(value)),
-                        ("pos", Word::Int(pos)),
-                        ("slot", Word::Int(slot)),
-                        ("expr", Word::Ptr(expr)),
-                    ]);
-                }
-            }
-            Step::Operation(op) => {
-                let invocation = kind("invocation")?;
-                let abi = self.operation(&op.contract)?;
-                let pos = self.pos(&op.at);
-                let slot = op
-                    .name
-                    .or(op.result)
-                    .and_then(|v| self.slots[v as usize])
-                    .map_or(0, |s| s + 1);
-                let guard = self.optional(op.guard.as_ref())?;
-                let title = self.optional(op.title.as_ref())?;
-                let output = self.optional(op.output.as_ref())?;
-                let mut args = Vec::new();
-                for arg in &op.args {
-                    let name = self.strings.get(&arg.name);
-                    let pos = self.pos(&arg.at);
-                    let thunk = self.thunk(&arg.value)?;
-                    args.push(vec![
-                        ("name", Word::Ptr(name)),
-                        ("name_len", Word::Int(len(&arg.name))),
-                        ("pos", Word::Int(pos)),
-                        ("thunk", Word::Ptr(thunk)),
-                    ]);
-                }
-                let table = format!("args.{}", rows.len());
-                let (args, count) = self.array(&table, "rcl_arg", &args)?;
-                rows.push(vec![
-                    ("kind", Word::Int(invocation)),
-                    ("op", Word::Ptr(abi.symbol.clone())),
-                    ("pos", Word::Int(pos)),
-                    ("slot", Word::Int(slot)),
-                    ("guard", guard),
-                    ("description", title),
-                    ("args", args),
-                    ("arg_count", Word::Int(count)),
-                    ("expr", output),
-                ]);
-            }
-            Step::Group(_) | Step::Match(_) => {
-                return Err(Error("the generator has no rows for this step yet".into()));
-            }
-        }
-        Ok(())
     }
 
     fn optional(&mut self, expr: Option<&Expr>) -> Result<Word, Error> {
@@ -687,44 +481,6 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
-    /// The row of a parameter.
-    fn param(&mut self, param: &rcl_plan::Param) -> Result<Row, Error> {
-        let plan = self.plan;
-        let var = plan.var(param.var);
-        let option = plan
-            .command_line
-            .iter()
-            .find(|o| o.param == param.var)
-            .ok_or_else(|| Error(format!("the parameter {} has no option", var.name)))?;
-        let ty = plan.public_type(&var.ty).map_err(|why| Error(why.into()))?;
-        let mut row = vec![
-            ("name", Word::Ptr(self.strings.get(&var.name))),
-            ("name_len", Word::Int(len(&var.name))),
-            ("option", Word::Ptr(self.strings.get(&option.option))),
-            ("option_len", Word::Int(len(&option.option))),
-            ("type_ref", self.type_ref(&var.ty)?),
-            ("ty", Word::Ptr(self.strings.get(&ty))),
-            ("ty_len", Word::Int(len(&ty))),
-            ("primary", Word::Int(option.primary.into())),
-            (
-                "slot",
-                Word::Int(self.slots[param.var as usize].expect("a parameter has a slot")),
-            ),
-        ];
-        if let Some(doc) = &option.doc {
-            row.push(("doc", Word::Ptr(self.strings.get(doc))));
-            row.push(("doc_len", Word::Int(len(doc))));
-        }
-        if let Some(default) = &param.default {
-            if let Some(text) = &option.default_text {
-                row.push(("default_text", Word::Ptr(self.strings.get(text))));
-                row.push(("default_len", Word::Int(len(text))));
-            }
-            row.push(("default", Word::Ptr(self.thunk(default)?)));
-        }
-        Ok(row)
-    }
-
     /// `main`, which calls `rcl_abi_1` and `rcl_run`.
     fn main(&self) -> Result<String, Error> {
         let mut body = Body::new();
@@ -796,16 +552,24 @@ impl<'a> Gen<'a> {
         .ok_or_else(|| self.unknown("rcl_frame_get with a result"))
     }
 
+    /// The depth and the slot of a variable, counted outward from the
+    /// frame that the function receives.
     fn slot_of(&self, var: VarId) -> Option<(u64, u64)> {
-        for (index, scope) in self.local_scopes.iter().enumerate().rev() {
-            if let Some(&slot) = scope.get(&var) {
-                return Some(((self.local_scopes.len() - index - 1) as u64, slot));
-            }
-        }
-        self.slots
-            .get(var as usize)
-            .and_then(|slot| *slot)
-            .map(|slot| (self.local_scopes.len() as u64, slot))
+        self.frames
+            .iter()
+            .rev()
+            .enumerate()
+            .find_map(|(depth, frame)| {
+                frame
+                    .get(&var)
+                    .map(|&slot| (len_of(&self.frames[..depth]), slot))
+            })
+    }
+
+    /// The depth of the frame of the scenario or the module, which holds
+    /// the parameters.
+    fn scenario_depth(&self) -> u64 {
+        len_of(&self.frames).saturating_sub(1)
     }
 
     /// Read one slot before parameter defaults are applied.
@@ -815,7 +579,7 @@ impl<'a> Gen<'a> {
             "rcl_frame_arg",
             &[
                 "%frame",
-                &self.local_scopes.len().to_string(),
+                &self.scenario_depth().to_string(),
                 &slot.to_string(),
                 dest,
             ],
@@ -834,17 +598,17 @@ impl<'a> Gen<'a> {
             if index == 0 {
                 fields.clone_from(&field);
             }
-            if self.plan.var(var).kind == VarKind::Args {
+            if self.vars[var as usize].kind == VarKind::Args {
                 self.caller_arg(body, slot, &field)?;
             } else {
-                let p = self.variable(body, self.local_scopes.len() as u64, slot)?;
+                let p = self.variable(body, self.scenario_depth(), slot)?;
                 self.call(body, "rcl_v_copy", &[&p, &field])?;
             }
         }
         self.call(
             body,
             "rcl_rec_new",
-            &[&format!("@record.{var}"), &fields, dest],
+            &[&format!("@record.{}{var}", self.scope), &fields, dest],
         )?;
         Ok(())
     }
@@ -852,14 +616,18 @@ impl<'a> Gen<'a> {
     /// Operation results use the layout of the pack. Other records use
     /// the field index that the checker verified against the plan.
     fn field_index(&self, base: &Expr, field: &str, index: u32) -> Result<u64, Error> {
-        let Some(op) = base.ty.record().and_then(|name| self.results.get(name)) else {
+        let Some((name, fields)) = base
+            .ty
+            .record()
+            .and_then(|name| self.results.get(name).map(|f| (name, f)))
+        else {
             return Ok(index.into());
         };
-        op.result
+        fields
             .iter()
             .position(|f| f == field)
             .map(|i| u64::try_from(i).expect("a small index"))
-            .ok_or_else(|| self.unknown(&format!("the result field {field} of {}", op.name)))
+            .ok_or_else(|| self.unknown(&format!("the result field {field} of {name}")))
     }
 
     /// Evaluate the subject once. Every alternative of one arm shares a
@@ -1032,7 +800,7 @@ impl<'a> Gen<'a> {
                 if let ExprKind::Var { var } = &base.kind
                     && self.slot_of(*var).is_none()
                     && let Some(slots) = self.parameter_slots.get(var)
-                    && self.plan.var(*var).kind == VarKind::Args
+                    && self.vars[*var as usize].kind == VarKind::Args
                 {
                     let slot = slots
                         .get(*index as usize)
@@ -1286,14 +1054,14 @@ impl<'a> Gen<'a> {
                     scope.insert(*first, 0);
                 }
                 scope.insert(*element, 1);
-                self.local_scopes.push(scope);
+                self.frames.push(scope);
                 let callbacks = (|| {
                     let when = when.as_ref().map(|e| self.thunk(e)).transpose()?;
                     let key = key.as_ref().map(|e| self.thunk(e)).transpose()?;
                     let item = self.thunk(item)?;
                     Ok::<_, Error>((when, key, item))
                 })();
-                self.local_scopes.pop();
+                self.frames.pop();
                 let (when, key_cb, item_cb) = callbacks?;
                 let when = when.map_or("null".to_owned(), |s| format!("@{s}"));
                 let key_cb = key_cb.map_or("null".to_owned(), |s| format!("@{s}"));

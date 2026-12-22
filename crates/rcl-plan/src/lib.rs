@@ -126,8 +126,19 @@ pub struct Module {
 pub struct Invoked {
     /// The module.
     pub module: ModuleId,
-    /// The head of the invocation: the alias of the import, for the events.
+    /// The head of the invocation: the alias of the import, or the name of
+    /// the operation of a manifest, for the events.
     pub name: String,
+    /// Whether the module is an operation of a manifest (`language.md`,
+    /// section 13.16): one step in the events, with the tries and the
+    /// default deadline of an operation.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub operation: bool,
+    /// The default deadline of such an operation, the key `timeout` of its
+    /// manifest: a constant of the type `duration`. Without it, the
+    /// default is that of a contract without the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<Expr>,
 }
 
 /// A static resource, named by its path. Its bytes are not in the plan: a
@@ -261,7 +272,10 @@ pub enum Level {
 pub struct Scenario {
     /// The name of its file.
     pub file: Arc<str>,
-    /// The parameters, in the order in which their defaults are evaluated.
+    /// The parameters, in the order of their declarations. A default is
+    /// evaluated after the defaults of the parameters that it reads and
+    /// that are not bound, and otherwise in this order (`language.md`,
+    /// section 13.14).
     pub params: Vec<Param>,
     /// The sequence of steps. They run in this order.
     pub steps: Vec<Step>,
@@ -387,6 +401,11 @@ pub struct Param {
     /// The default. Without one, the parameter is required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Expr>,
+    /// The parameters whose values the default reads, as indexes into
+    /// [`Scenario::params`], in ascending order. A parameter without a
+    /// default reads none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<u32>,
 }
 
 /// A step of a sequence. In JSON a step is an object whose `kind` is
@@ -1517,11 +1536,22 @@ impl<'a> Validator<'a> {
             );
         }
         let mut defaults = BTreeSet::new();
-        for param in &scenario.params {
+        for (index, param) in scenario.params.iter().enumerate() {
             self.var_of(param.var, VarKind::Param)?;
             if let Some(default) = &param.default {
                 defaults.insert(param.var);
                 self.expr(default)?;
+            }
+            let ordered = param.reads.windows(2).all(|w| w[0] < w[1]);
+            let inside = param
+                .reads
+                .iter()
+                .all(|&r| (r as usize) < scenario.params.len() && r as usize != index);
+            if !ordered || !inside || (param.default.is_none() && !param.reads.is_empty()) {
+                fail!(
+                    "the parameter {} reads invalid parameters",
+                    self.var(param.var)?.name
+                );
             }
         }
         let mut handlers = BTreeSet::new();
@@ -1636,6 +1666,12 @@ impl<'a> Validator<'a> {
                         };
                         if invoked.name.is_empty() {
                             fail!("{} invokes a module without a name", op.at);
+                        }
+                        if let Some(timeout) = &invoked.timeout
+                            && (!invoked.operation
+                                || !matches!(timeout.kind, ExprKind::Duration { .. }))
+                        {
+                            fail!("{} has an invalid default deadline", op.at);
                         }
                         output = output.or(module.scenario.output.as_ref().map(|o| &o.ty));
                     }

@@ -174,7 +174,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 9d26c26452d77f77412664447b00f6960134fdd3
+      RUNTIME_REVISION: 03bba59655dd5f217feef011be942a3e0b8ed395
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}
@@ -467,6 +467,28 @@ jobs:
           test "$(find "$RUNCIL_CACHE/build" -name program | wc -l)" -eq 2
           ./greet-merged --name World > merged.out 2> /dev/null
           cmp run.out merged.out
+
+      - name: Programs run every kind of step
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          bash tests/check-steps.sh target/debug/runcil
+
+      # The acceptance of every kind of step with the real pack: a module, a
+      # repeated group and a handler give the events and the output of the
+      # files of the example, apart from times.
+      - name: The example runs a module in a repeated group and a handler
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          runcil="$PWD/target/debug/runcil"
+          cd examples/steps
+          if ! "$runcil" run --events json main.rcl > "$RUNNER_TEMP/steps.out" 2> "$RUNNER_TEMP/steps.err"; then
+            cat "$RUNNER_TEMP/steps.err"
+            exit 1
+          fi
+          jq -cR 'fromjson? | del(.time) | if .event == "end" then del(.duration) else . end | if .result then .result |= del(.duration) else . end' \
+            "$RUNNER_TEMP/steps.err" > "$RUNNER_TEMP/steps.jsonl"
+          diff -u events.jsonl "$RUNNER_TEMP/steps.jsonl"
+          diff -u output.json "$RUNNER_TEMP/steps.out"
 
       - name: A release build refuses RUNCIL_TOOLCHAIN
         if: runner.os == 'Linux'

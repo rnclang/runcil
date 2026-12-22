@@ -131,25 +131,28 @@ declare void @rcl_v_null(ptr)
 declare void @rcl_v_str(ptr, i64, ptr)
 declare i32 @rcl_v_truth(ptr)
 @rcl_op_exec = external constant <{ ptr, ptr }>
+@rcl_op_fail = external constant <{ ptr, ptr }>
 @rcl_op_message = external constant <{ ptr, ptr }>
+@rcl_op_probe = external constant <{ ptr, ptr }>
+@rcl_op_sleep = external constant <{ ptr, ptr }>
 
-@s.0 = private unnamed_addr constant [3 x i8] c"cmd"
-@s.1 = private unnamed_addr constant [4 x i8] c"echo"
-@s.2 = private unnamed_addr constant [4 x i8] c"a  b"
-@s.3 = private unnamed_addr constant [4 x i8] c"--v="
-@s.4 = private unnamed_addr constant [1 x i8] c"x"
-@s.5 = private unnamed_addr constant [6 x i8] c"string"
+@s.0 = private unnamed_addr constant [1 x i8] c"x"
+@s.1 = private unnamed_addr constant [6 x i8] c"string"
+@s.2 = private unnamed_addr constant [3 x i8] c"cmd"
+@s.3 = private unnamed_addr constant [4 x i8] c"echo"
+@s.4 = private unnamed_addr constant [4 x i8] c"a  b"
+@s.5 = private unnamed_addr constant [4 x i8] c"--v="
 @s.6 = private unnamed_addr constant [8 x i8] c"main.rcl"
 
-@args.0 = private unnamed_addr constant [1 x { ptr, i64, i64, ptr }] [
-  { ptr, i64, i64, ptr } { ptr @s.0, i64 3, i64 1, ptr @e.0 }
-]
-@steps = private unnamed_addr constant [1 x { i64, ptr, i64, i64, ptr, ptr, ptr, i64, ptr }] [
-  { i64, ptr, i64, i64, ptr, ptr, ptr, i64, ptr } { i64 1, ptr @rcl_op_exec, i64 0, i64 0, ptr null, ptr null, ptr @args.0, i64 1, ptr null }
-]
 @type.0 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 7, ptr null, ptr null, ptr null }
-@params = private unnamed_addr constant [1 x { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64 }] [
-  { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.4, i64 1, ptr @s.4, i64 1, ptr @type.0, ptr @s.5, i64 6, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
+@params = private unnamed_addr constant [1 x { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 }] [
+  { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.0, i64 1, ptr @s.0, i64 1, ptr @type.0, ptr @s.1, i64 6, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
+]
+@args.2 = private unnamed_addr constant [1 x { ptr, i64, i64, ptr }] [
+  { ptr, i64, i64, ptr } { ptr @s.2, i64 3, i64 1, ptr @e.0 }
+]
+@steps.4 = private unnamed_addr constant [1 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64 }] [
+  { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 0, i64 0, ptr @args.2, i64 1, ptr null, i64 0, i64 0, i64 0 }
 ]
 @positions = private unnamed_addr constant [4 x { ptr, i64, i64, i64 }] [
   { ptr, i64, i64, i64 } { ptr @s.6, i64 8, i64 2, i64 1 },
@@ -157,7 +160,7 @@ declare i32 @rcl_v_truth(ptr)
   { ptr, i64, i64, i64 } { ptr @s.6, i64 8, i64 2, i64 19 },
   { ptr, i64, i64, i64 } { ptr @s.6, i64 8, i64 2, i64 26 }
 ]
-@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr } { ptr @positions, i64 4, ptr @params, i64 1, i64 1, ptr @steps, i64 1, ptr null }
+@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64 } { ptr @positions, i64 4, ptr @params, i64 1, i64 1, ptr @steps.4, i64 1, ptr null, ptr null, i64 0 }
 
 define internal i32 @e.0(ptr %ctx, ptr %frame, ptr %out) {
 entry:
@@ -169,10 +172,10 @@ entry:
   %p.2 = getelementptr inbounds [2 x i64], ptr %t, i64 1
   %p.3 = getelementptr inbounds [2 x i64], ptr %t, i64 2
   %p.4 = getelementptr inbounds [2 x i64], ptr %t, i64 3
-  call void @rcl_v_str(ptr @s.1, i64 4, ptr %p.1)
-  call void @rcl_v_str(ptr @s.2, i64 4, ptr %p.2)
+  call void @rcl_v_str(ptr @s.3, i64 4, ptr %p.1)
+  call void @rcl_v_str(ptr @s.4, i64 4, ptr %p.2)
   %p.5 = getelementptr inbounds [2 x i64], ptr %t, i64 4
-  %v.6 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 0)
+  %v.6 = call ptr @rcl_frame_get(ptr %frame, i64 1, i64 0)
   call void @rcl_v_copy(ptr %v.6, ptr %p.5)
   %v.7 = call i32 @rcl_str_build(ptr %ctx, i32 2, ptr %p.5, i64 1, ptr %p.3)
   %ok.8 = icmp eq i32 %v.7, 0
@@ -183,8 +186,8 @@ fail.9:
 next.10:
   %p.11 = getelementptr inbounds [2 x i64], ptr %t, i64 5
   %p.12 = getelementptr inbounds [2 x i64], ptr %t, i64 6
-  call void @rcl_v_str(ptr @s.3, i64 4, ptr %p.11)
-  %v.13 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 0)
+  call void @rcl_v_str(ptr @s.5, i64 4, ptr %p.11)
+  %v.13 = call ptr @rcl_frame_get(ptr %frame, i64 1, i64 0)
   call void @rcl_v_copy(ptr %v.13, ptr %p.12)
   %v.14 = call i32 @rcl_str_build(ptr %ctx, i32 3, ptr %p.11, i64 2, ptr %p.4)
   %ok.15 = icmp eq i32 %v.14, 0

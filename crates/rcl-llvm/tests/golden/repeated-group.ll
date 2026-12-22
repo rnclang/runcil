@@ -1,0 +1,274 @@
+target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
+target triple = "arm64-apple-macosx11.0.0"
+
+; The functions and the operations of the runtime, interface 1. Written by
+; `cargo xtask pack` from rt.bc.
+declare void @rcl_abi_1()
+declare i32 @rcl_any_field(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_any_index(ptr, i32, ptr, ptr, ptr)
+declare void @rcl_block_build(ptr, i64, ptr, i64, ptr)
+declare i32 @rcl_collect(ptr, i32, ptr, ptr, ptr, ptr, ptr, ptr)
+declare i32 @rcl_datetime_add(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_datetime_diff(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_datetime_sub(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_duration_add(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_duration_div(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_duration_mul(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_duration_neg(ptr, i32, ptr, ptr)
+declare i32 @rcl_duration_ratio(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_duration_sub(ptr, i32, ptr, ptr, ptr)
+declare void @rcl_eq(ptr, ptr, ptr)
+declare i32 @rcl_float_add(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_float_div(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_float_mul(ptr, i32, ptr, ptr, ptr)
+declare void @rcl_float_neg(ptr, ptr)
+declare i32 @rcl_float_sub(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_fn_at(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_base64_decode(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_base64_encode(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_bind(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_ceil(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_chunk(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_concat(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_contains(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_convert(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_drop(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_emptyMap(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_endsWith(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_escape_html(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_escape_url(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_escape_xml(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_expose(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_first(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_flatten(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_floor(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_hex_decode(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_hex_encode(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_join(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_json(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_json_decode(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_keys(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_last(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_len(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_lines(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_lower(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_max(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_merge(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_min(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_omit(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_parse(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_pick(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_quote_rcl(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_quote_sh(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_regex_escape(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_regex_find(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_regex_findAll(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_regex_matches(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_regex_replace(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_regex_split(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_replace(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_reverse(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_round(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_sha256(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_sort(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_sortBy(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_split(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_startsWith(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_take(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_trim(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_unique(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_upper(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_values(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_version_eq(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_version_ge(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_version_gt(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_version_le(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_version_lt(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_yaml(ptr, i32, ptr, ptr, i64, ptr)
+declare i32 @rcl_fn_yaml_decode(ptr, i32, ptr, ptr, i64, ptr)
+declare void @rcl_frame_arg(ptr, i64, i64, ptr)
+declare ptr @rcl_frame_get(ptr, i64, i64)
+declare void @rcl_ge(ptr, ptr, ptr)
+declare void @rcl_gt(ptr, ptr, ptr)
+declare void @rcl_in_list(ptr, ptr, ptr)
+declare void @rcl_in_map(ptr, ptr, ptr)
+declare i32 @rcl_int_add(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_int_div(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_int_mul(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_int_neg(ptr, i32, ptr, ptr)
+declare i32 @rcl_int_rem(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_int_sub(ptr, i32, ptr, ptr, ptr)
+declare void @rcl_is_missing(ptr, ptr)
+declare void @rcl_is_null(ptr, ptr)
+declare void @rcl_is_type(ptr, ptr, ptr)
+declare void @rcl_le(ptr, ptr, ptr)
+declare void @rcl_list_concat(ptr, i64, ptr)
+declare i32 @rcl_list_index(ptr, i32, ptr, ptr, ptr)
+declare void @rcl_list_new(ptr, i64, ptr)
+declare void @rcl_lt(ptr, ptr, ptr)
+declare void @rcl_map_index(ptr, ptr, ptr)
+declare i32 @rcl_map_new(ptr, ptr, ptr, i64, ptr)
+declare i32 @rcl_match(ptr, i32, ptr, ptr, ptr, i64, ptr, ptr, i64, ptr, ptr)
+declare void @rcl_narrow(ptr, ptr, ptr)
+declare void @rcl_ne(ptr, ptr, ptr)
+declare void @rcl_not(ptr, ptr)
+declare void @rcl_rec_get(ptr, i64, ptr)
+declare void @rcl_rec_new(ptr, ptr, ptr)
+declare i32 @rcl_render(ptr, i32, ptr, ptr, ptr)
+declare i32 @rcl_run(i32, ptr, ptr)
+declare i32 @rcl_run_tests(ptr, i64, ptr, i64)
+declare i32 @rcl_str_build(ptr, i32, ptr, i64, ptr)
+declare void @rcl_str_concat(ptr, ptr, ptr)
+declare void @rcl_v_bool(i32, ptr)
+declare void @rcl_v_bytes(ptr, i64, ptr)
+declare void @rcl_v_copy(ptr, ptr)
+declare void @rcl_v_datetime(i64, i32, ptr)
+declare void @rcl_v_drop(ptr)
+declare void @rcl_v_duration(i64, ptr)
+declare void @rcl_v_float(i64, ptr)
+declare void @rcl_v_int(i64, ptr)
+declare void @rcl_v_null(ptr)
+declare void @rcl_v_str(ptr, i64, ptr)
+declare i32 @rcl_v_truth(ptr)
+@rcl_op_exec = external constant <{ ptr, ptr }>
+@rcl_op_fail = external constant <{ ptr, ptr }>
+@rcl_op_message = external constant <{ ptr, ptr }>
+@rcl_op_probe = external constant <{ ptr, ptr }>
+@rcl_op_sleep = external constant <{ ptr, ptr }>
+
+@s.0 = private unnamed_addr constant [5 x i8] c"sites"
+@s.1 = private unnamed_addr constant [8 x i8] c"map[int]"
+@s.2 = private unnamed_addr constant [5 x i8] c"Sites"
+@s.3 = private unnamed_addr constant [4 x i8] c"text"
+@s.4 = private unnamed_addr constant [4 x i8] c" on "
+@s.5 = private unnamed_addr constant [8 x i8] c"main.rcl"
+
+@type.0 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 3, ptr null, ptr null, ptr null }
+@type.1 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 10, ptr @type.0, ptr null, ptr null }
+@params = private unnamed_addr constant [1 x { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 }] [
+  { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.0, i64 5, ptr @s.0, i64 5, ptr @type.1, ptr @s.1, i64 8, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
+]
+@args.4 = private unnamed_addr constant [1 x { ptr, i64, i64, ptr }] [
+  { ptr, i64, i64, ptr } { ptr @s.3, i64 4, i64 5, ptr @e.3 }
+]
+@steps.6 = private unnamed_addr constant [1 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64 }] [
+  { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64 } { i64 1, ptr @rcl_op_message, i64 4, i64 0, ptr @args.4, i64 1, ptr null, i64 0, i64 0, i64 0 }
+]
+@seq.2 = private constant { i64, ptr, i64, ptr, i64, ptr } { i64 0, ptr @steps.6, i64 1, ptr null, i64 0, ptr @e.4 }
+@props.7 = private unnamed_addr constant [4 x { i64, i64, ptr, ptr }] [
+  { i64, i64, ptr, ptr } { i64 16, i64 1, ptr @e.0, ptr null },
+  { i64, i64, ptr, ptr } { i64 18, i64 2, ptr @e.1, ptr null },
+  { i64, i64, ptr, ptr } { i64 1, i64 3, ptr @e.2, ptr null },
+  { i64, i64, ptr, ptr } { i64 9, i64 6, ptr null, ptr @seq.2 }
+]
+@steps.8 = private unnamed_addr constant [1 x { i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64 }] [
+  { i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64 } { i64 2, i64 0, i64 0, i64 2, i64 0, i64 0, ptr @props.7, i64 4, i64 0, i64 0 }
+]
+@positions = private unnamed_addr constant [7 x { ptr, i64, i64, i64 }] [
+  { ptr, i64, i64, i64 } { ptr @s.5, i64 8, i64 3, i64 1 },
+  { ptr, i64, i64, i64 } { ptr @s.5, i64 8, i64 4, i64 25 },
+  { ptr, i64, i64, i64 } { ptr @s.5, i64 8, i64 5, i64 18 },
+  { ptr, i64, i64, i64 } { ptr @s.5, i64 8, i64 3, i64 7 },
+  { ptr, i64, i64, i64 } { ptr @s.5, i64 8, i64 8, i64 9 },
+  { ptr, i64, i64, i64 } { ptr @s.5, i64 8, i64 8, i64 17 },
+  { ptr, i64, i64, i64 } { ptr @s.5, i64 8, i64 7, i64 5 }
+]
+@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64 } { ptr @positions, i64 7, ptr @params, i64 1, i64 2, ptr @steps.8, i64 1, ptr @e.5, ptr null, i64 0 }
+
+define internal i32 @e.0(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  %v.1 = call ptr @rcl_frame_get(ptr %frame, i64 1, i64 0)
+  call void @rcl_v_copy(ptr %v.1, ptr %out)
+  br label %exit
+exit:
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.1(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  call void @rcl_v_int(i64 1, ptr %out)
+  br label %exit
+exit:
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.2(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  call void @rcl_v_str(ptr @s.2, i64 5, ptr %out)
+  br label %exit
+exit:
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.3(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  %t = alloca [3 x [2 x i64]], align 8
+  store [3 x [2 x i64]] zeroinitializer, ptr %t, align 8
+  %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  %p.2 = getelementptr inbounds [2 x i64], ptr %t, i64 1
+  %p.3 = getelementptr inbounds [2 x i64], ptr %t, i64 2
+  %v.4 = call ptr @rcl_frame_get(ptr %frame, i64 2, i64 0)
+  call void @rcl_v_copy(ptr %v.4, ptr %p.1)
+  call void @rcl_v_str(ptr @s.4, i64 4, ptr %p.2)
+  %v.5 = call ptr @rcl_frame_get(ptr %frame, i64 2, i64 1)
+  call void @rcl_v_copy(ptr %v.5, ptr %p.3)
+  %v.6 = call i32 @rcl_str_build(ptr %ctx, i32 5, ptr %p.1, i64 3, ptr %out)
+  %ok.7 = icmp eq i32 %v.6, 0
+  br i1 %ok.7, label %next.9, label %fail.8
+fail.8:
+  store i32 %v.6, ptr %status, align 4
+  br label %exit
+next.9:
+  br label %exit
+exit:
+  %d.0 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  call void @rcl_v_drop(ptr %d.0)
+  %d.1 = getelementptr inbounds [2 x i64], ptr %t, i64 1
+  call void @rcl_v_drop(ptr %d.1)
+  %d.2 = getelementptr inbounds [2 x i64], ptr %t, i64 2
+  call void @rcl_v_drop(ptr %d.2)
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.4(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  %v.1 = call ptr @rcl_frame_get(ptr %frame, i64 1, i64 1)
+  call void @rcl_v_copy(ptr %v.1, ptr %out)
+  br label %exit
+exit:
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.5(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  %v.1 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 1)
+  call void @rcl_rec_get(ptr %v.1, i64 10, ptr %out)
+  br label %exit
+exit:
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define i32 @main(i32 %argc, ptr %argv) {
+entry:
+  call void @rcl_abi_1()
+  %v.1 = call i32 @rcl_run(i32 %argc, ptr %argv, ptr @program)
+  ret i32 %v.1
+}

@@ -4033,7 +4033,7 @@ fn inferred_parameters_diagnose_unknown_types_and_real_default_cycles() {
 }
 
 #[test]
-fn parameter_defaults_follow_dependencies_while_slots_stay_in_source_order() {
+fn parameters_keep_source_order_and_name_what_their_defaults_read() {
     let source = r#"## The directory of the app.
 param path: string = "$root/$(params.app)"
 param count: int = (params).n + 1
@@ -4051,7 +4051,14 @@ output: params
         .iter()
         .map(|param| p.var(param.var).name.as_str())
         .collect();
-    assert_eq!(params, ["input", "app", "root", "path", "n", "count"]);
+    assert_eq!(params, ["path", "count", "input", "app", "root", "n"]);
+    let reads: Vec<_> = p
+        .scenario
+        .params
+        .iter()
+        .map(|param| param.reads.clone())
+        .collect();
+    assert_eq!(reads, [vec![3, 4], vec![5], vec![], vec![], vec![], vec![]]);
     let options: Vec<_> = p
         .command_line
         .iter()

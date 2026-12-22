@@ -2,9 +2,9 @@
   "abi": 1,
   "datalayout": "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32",
   "files": {
-    "abi.json": "b60f8ad8b929988110a4be1c3e3426f0b3fc6fbb22369d9445e4d312f8702de4",
-    "abi.ll": "6b05e5f477421dd9ed2cc74c053b988cbb8890110dd4217ddf869a8f32fbc3ce",
-    "libSystem.tbd": "4fd9aa041af53b4b72cb26052267fdd84e751e626b60fba29c004b15e67c8c19",
+    "abi.json": "a30dddd6fdf5a4f183a7373348c143b551324662a2684af9b2a7a0266f7a6ade",
+    "abi.ll": "98155e46eff65cc51740785f13c8d3d95348daccc3809b21698b59a0d1da5929",
+    "libSystem.tbd": "8d4ae143bc5dcd1c7d1298876c67ab0d095b3f5c8d65c0ae859e8423f0a916c5",
     "libcompiler_builtins.a": "ef80168cdf3e421eaee8588da926a441bcba36758c8d7c1257e91a14d800730e",
     "licenses/LICENSE": "469cff1137e29d019f3057647c5a51c4df2ec5e2cef3571bc9340582f067d025",
     "licenses/crates/arraydeque-0.5.1/LICENSE": "0aab2eeeaa27c8e946c235e5e605c6d52cb0a56d254c660bdcf618d6f7faf4af",
@@ -45,8 +45,8 @@
     "licenses/rust/licenses/NCSA.txt": "39cb0234065c92b9e6cee3830cbb52b1aa289aa8fe9ba2e66730fec5cf05c630",
     "licenses/rust/licenses/OFL-1.1.txt": "8eea8287e5876b539670cadb82e99f9a7afddec6f6730811be1daf25d2e9bcfd",
     "licenses/rust/licenses/Unicode-3.0.txt": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
-    "rt.a": "0b0330716ffe18546582de1d9b6d8d98021e2ab29e18a5b5d77fa7b310b3b8f4",
-    "rt.bc": "5a2c4cce5c6fc41c0a2bfc1b35e8f5615b9a462d0a9291cdb537af746f20e764"
+    "rt.a": "730321a6223f91fd1a73571011d20bb8bdb15426b8a18a8fe996795f15958f51",
+    "rt.bc": "55bf4578c5f172cd4f8b6f67b24e4b1cfd39ff91d62004121f9836eb2cdf4a3b"
   },
   "link": {
     "flavor": "darwin",
@@ -92,8 +92,15 @@
   "llvm": "23.1.5",
   "rust": "1.100.1",
   "spec": {
-    "commit": "76200089bfc736d73ba313afc442abe7f2a28e9a",
-    "contracts": {}
+    "commit": "6e482db64cb700fa4356b020ca5671a2c94eb2c7",
+    "contracts": {
+      "spec/contracts/README.md": "d8d0da140553e4ece770cb0329a63e58225cf8ca116756ef04556a3d25e4c478",
+      "spec/contracts/core.yaml": "ab493c3f69cafa8598512dc84306f083e086247ce3cc57262c3e3dc5959fc629",
+      "spec/contracts/functions.yaml": "5c3b1aec70ab53fa408154aa8da6887707d59fd8ae8115e072f1f84e6a96e9aa",
+      "spec/contracts/net.yaml": "29076582fc6c7dd679bf83f98b24252203e867a0ebcf615c894571ef4bb34130",
+      "spec/contracts/schema.json": "206de1c9ee69b472a69df55263dfae614a61bc9fcfede054b0fea34765e94aeb",
+      "spec/contracts/ssh.yaml": "f1626458154bb5b3e0f0a87e1120d32f66cc9cf9e81790e22cb541a332ffa088"
+    }
   },
   "target": "aarch64-apple-darwin",
   "triple": "arm64-apple-macosx11.0.0"

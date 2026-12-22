@@ -300,6 +300,8 @@ impl<'a> Checker<'a> {
                 let invoked = rcl_plan::Invoked {
                     module: *id,
                     name: operation[0].name.clone(),
+                    operation: false,
+                    timeout: None,
                 };
                 (contract, None, Some(invoked))
             }

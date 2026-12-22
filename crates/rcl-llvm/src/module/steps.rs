@@ -1,0 +1,823 @@
+//! The tables of a scenario: its parameters, its steps with their
+//! properties, its sequences and handlers, and the modules that it invokes
+//! (design/runtime.md, sections 13.2 to 13.4, of rnclang/rnclang).
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use rcl_plan::{
+    Each, Expr, ExprKind, Group, Handler, Hooks, Invoked, Limit, MatchStep, ModuleId, Operation,
+    Plan, Pos, Scenario, Sequence, Step, Type, VarId, VarKind, Variable,
+};
+
+use super::{Error, Gen, Row, Word, len, len_of};
+
+/// What tells two `rcl_module` tables apart: the module, the name of the
+/// head, whether it is an operation, and its default deadline in
+/// nanoseconds.
+pub(super) type ModuleKey = (ModuleId, String, bool, Option<i64>);
+
+/// The fields of the results of a step in the order of the pack, and what
+/// names them in a message: the operation or the layout.
+type Layout<'a> = (&'a [String], String);
+
+/// The steps, the handlers and the output of a sequence.
+type Parts = ((Word, u64), (Word, u64), Word);
+
+/// The tables of the entry scenario or of a module.
+pub(super) struct Tables {
+    /// The parameters.
+    pub params: (Word, u64),
+    /// The number of slots of the frame.
+    pub slots: u64,
+    /// The steps.
+    pub steps: (Word, u64),
+    /// The handlers.
+    pub handlers: (Word, u64),
+    /// The function of the output.
+    pub output: Word,
+}
+
+/// Every step of `steps` and of the sequences and handlers inside them.
+fn walk<'s>(steps: &'s [Step], handlers: &'s [Handler], out: &mut Vec<&'s Step>) {
+    for handler in handlers {
+        walk(&handler.steps.steps, &handler.steps.handlers, out);
+    }
+    for step in steps {
+        out.push(step);
+        for seq in step.sequences() {
+            walk(&seq.steps, &seq.handlers, out);
+        }
+    }
+}
+
+/// The number of slots of a frame.
+fn width(frame: &BTreeMap<VarId, u64>) -> u64 {
+    u64::try_from(frame.len()).expect("fewer than 2^64 slots")
+}
+
+/// Gives every name that the steps of a sequence bind a slot of its frame:
+/// the entries of `values` and the names after `as`.
+fn bind(steps: &[Step], frame: &mut BTreeMap<VarId, u64>) {
+    let mut add = |var: VarId| {
+        let slot = width(frame);
+        frame.entry(var).or_insert(slot);
+    };
+    for step in steps {
+        match step {
+            Step::Values(values) => values.entries.iter().for_each(|e| add(e.var)),
+            Step::Operation(op) => op.name.into_iter().for_each(&mut add),
+            Step::Group(group) => group.name.into_iter().for_each(&mut add),
+            Step::Match(step) => step.name.into_iter().for_each(&mut add),
+        }
+    }
+}
+
+impl<'a> Gen<'a> {
+    /// A new name for a table, such as `seq.4`.
+    fn name(&mut self, kind: &str) -> String {
+        self.names += 1;
+        format!("{kind}.{}", self.names)
+    }
+
+    /// The number of a kind of a step.
+    fn kind(&self, name: &str) -> Result<u64, Error> {
+        self.pack
+            .abi
+            .kinds
+            .get(name)
+            .copied()
+            .ok_or_else(|| self.unknown(&format!("the kind {name} of a step")))
+    }
+
+    /// The fields of a layout of `results` of the pack, and what names it
+    /// in a message.
+    fn layout(&self, name: &str) -> Result<Layout<'a>, Error> {
+        let pack: &'a crate::Pack = self.pack;
+        let fields = pack
+            .abi
+            .results
+            .get(name)
+            .map(Vec::as_slice)
+            .ok_or_else(|| self.unknown(&format!("the result layout {name}")))?;
+        Ok((fields, format!("the result layout {name}")))
+    }
+
+    /// Finds the layout of every record type of a result, and checks that
+    /// the pack knows every operation, argument and result field of the
+    /// plan.
+    pub(super) fn results(&mut self) -> Result<(), Error> {
+        let plan: &'a Plan = self.plan;
+        let scenarios = std::iter::once((&plan.scenario, plan.variables.as_slice())).chain(
+            plan.modules
+                .iter()
+                .map(|m| (&m.scenario, m.variables.as_slice())),
+        );
+        for (scenario, vars) in scenarios {
+            let mut steps = Vec::new();
+            walk(&scenario.steps, &scenario.handlers, &mut steps);
+            for step in steps {
+                let (single, ty, name, each, bindings) = match step {
+                    Step::Values(_) => continue,
+                    Step::Operation(op) => {
+                        if let Some(target) = op.target.as_ref().filter(|t| *t != "local") {
+                            // The runtime opens no session yet
+                            // (rnclang/runtime#33). The session local is the
+                            // machine of the program.
+                            return Err(Error(format!(
+                                "{}: the runtime cannot run a step on the session {target} yet",
+                                op.at
+                            )));
+                        }
+                        let single = if op.module.is_some() {
+                            self.layout("sequence")?
+                        } else {
+                            let abi = self.operation(&op.contract)?;
+                            for arg in &op.args {
+                                if !abi.args.contains(&arg.name) {
+                                    return Err(self.unknown(&format!(
+                                        "the argument {} of {}",
+                                        arg.name, abi.name
+                                    )));
+                                }
+                            }
+                            (abi.result.as_slice(), abi.name.clone())
+                        };
+                        let hooks = op.hooks.as_ref().and_then(|h| h.result);
+                        (
+                            single,
+                            &op.result_type,
+                            op.name,
+                            op.each.is_some(),
+                            [op.result, hooks],
+                        )
+                    }
+                    Step::Group(group) => (
+                        self.layout("sequence")?,
+                        &group.result_type,
+                        group.name,
+                        group.each.is_some(),
+                        [None, group.hooks.as_ref().and_then(|h| h.result)],
+                    ),
+                    Step::Match(step) => (
+                        self.layout("sequence")?,
+                        &step.result_type,
+                        step.name,
+                        false,
+                        [None, None],
+                    ),
+                };
+                self.register(ty, &single)?;
+                for var in bindings.into_iter().flatten() {
+                    self.register(&vars[var as usize].ty, &single)?;
+                }
+                if let Some(name) = name {
+                    let layout = if each {
+                        self.layout("repeated")?
+                    } else {
+                        single
+                    };
+                    self.register(&vars[name as usize].ty, &layout)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes that values of the record type `ty` have the fields `fields`
+    /// of the pack. The pack must know every field of the type.
+    fn register(&mut self, ty: &'a Type, layout: &Layout<'a>) -> Result<(), Error> {
+        let (fields, label) = layout;
+        let fields: &'a [String] = fields;
+        let Some(name) = ty.record() else {
+            return Ok(());
+        };
+        if let Some(record) = self.plan.record(name) {
+            for field in &record.fields {
+                if !fields.contains(&field.name) {
+                    return Err(
+                        self.unknown(&format!("the result field {} of {label}", field.name))
+                    );
+                }
+            }
+        }
+        if self
+            .results
+            .insert(name, fields)
+            .is_some_and(|f| f != fields)
+        {
+            return Err(Error(format!(
+                "the record type {name} is the result of two layouts of the pack"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Writes the tables of a scenario, the entry scenario if `scope` is
+    /// empty. Its parameters are the array `params_name`.
+    pub(super) fn scenario(
+        &mut self,
+        scenario: &'a Scenario,
+        vars: &'a [Variable],
+        scope: &str,
+        params_name: &str,
+    ) -> Result<Tables, Error> {
+        self.vars = vars;
+        self.scope = scope.to_owned();
+        self.handlers.clear();
+        self.parameter_slots.clear();
+        let mut frame = BTreeMap::new();
+        for param in &scenario.params {
+            let slot = width(&frame);
+            frame.insert(param.var, slot);
+        }
+        bind(&scenario.steps, &mut frame);
+        let slots = width(&frame);
+        self.frames = vec![frame];
+        self.parameter_types(scenario)?;
+        let mut rows = Vec::new();
+        for param in &scenario.params {
+            rows.push(self.param(param, scope.is_empty())?);
+        }
+        let params = self.array(params_name, "rcl_param", &rows)?;
+        let (steps, handlers, output) = self.parts(
+            &scenario.steps,
+            &scenario.handlers,
+            scenario.output.as_ref(),
+        )?;
+        self.frames.clear();
+        Ok(Tables {
+            params,
+            slots,
+            steps,
+            handlers,
+            output,
+        })
+    }
+
+    /// Writes the tables of every module that a step invokes, each once.
+    pub(super) fn module_tables(&mut self) -> Result<(), Error> {
+        let plan: &'a Plan = self.plan;
+        let mut i = 0;
+        while let Some(&id) = self.module_queue.get(i) {
+            let module = &plan.modules[id as usize];
+            let seq = self.module_seqs[&id].clone();
+            let tables = self.scenario(
+                &module.scenario,
+                &module.variables,
+                &format!("m{id}."),
+                &format!("params.m{id}"),
+            )?;
+            self.seq_table(
+                &seq,
+                tables.slots,
+                tables.steps,
+                tables.handlers,
+                tables.output,
+            )?;
+            i += 1;
+        }
+        Ok(())
+    }
+
+    /// Describes each predeclared record of the scenario once. Its fields
+    /// are the parameters by name.
+    fn parameter_types(&mut self, scenario: &Scenario) -> Result<(), Error> {
+        let vars = self.vars;
+        let records: Vec<&Variable> = vars
+            .iter()
+            .filter(|v| matches!(v.kind, VarKind::Args | VarKind::Params))
+            .collect();
+        if records.is_empty() {
+            return Ok(());
+        }
+        let params: BTreeMap<_, _> = scenario
+            .params
+            .iter()
+            .map(|p| (vars[p.var as usize].name.as_str(), self.frames[0][&p.var]))
+            .collect();
+        for var in records {
+            let ty = var
+                .ty
+                .record()
+                .and_then(|n| self.plan.record(n))
+                .ok_or_else(|| Error(format!("{} has no record type", var.name)))?;
+            let mut slots = Vec::new();
+            for field in &ty.fields {
+                let slot = params
+                    .get(field.name.as_str())
+                    .ok_or_else(|| Error(format!("{} has no parameter {}", ty.name, field.name)))?;
+                slots.push(*slot);
+            }
+            self.record_layout(ty, &format!("{}{}", self.scope, var.id))?;
+            self.parameter_slots.insert(var.id, slots);
+        }
+        Ok(())
+    }
+
+    /// The row of a parameter. Only the entry scenario has the parts of
+    /// the command line.
+    fn param(&mut self, param: &rcl_plan::Param, entry: bool) -> Result<Row, Error> {
+        let plan = self.plan;
+        let var = &self.vars[param.var as usize];
+        let mut row = vec![
+            ("name", Word::Ptr(self.strings.get(&var.name))),
+            ("name_len", Word::Int(len(&var.name))),
+            ("slot", Word::Int(self.frames[0][&param.var])),
+        ];
+        let mut primary = false;
+        if entry {
+            let option = plan
+                .command_line
+                .iter()
+                .find(|o| o.param == param.var)
+                .ok_or_else(|| Error(format!("the parameter {} has no option", var.name)))?;
+            primary = option.primary;
+            let ty = plan.public_type(&var.ty).map_err(|why| Error(why.into()))?;
+            row.extend([
+                ("option", Word::Ptr(self.strings.get(&option.option))),
+                ("option_len", Word::Int(len(&option.option))),
+                ("type_ref", self.type_ref(&var.ty)?),
+                ("ty", Word::Ptr(self.strings.get(&ty))),
+                ("ty_len", Word::Int(len(&ty))),
+            ]);
+            if let Some(doc) = &option.doc {
+                row.push(("doc", Word::Ptr(self.strings.get(doc))));
+                row.push(("doc_len", Word::Int(len(doc))));
+            }
+            if let (Some(_), Some(text)) = (&param.default, &option.default_text) {
+                row.push(("default_text", Word::Ptr(self.strings.get(text))));
+                row.push(("default_len", Word::Int(len(text))));
+            }
+        }
+        row.push(("primary", Word::Int(primary.into())));
+        if let Some(default) = &param.default {
+            row.push(("default", Word::Ptr(self.thunk(default)?)));
+        }
+        if !param.reads.is_empty() {
+            let name = self.name("reads");
+            let words: Vec<String> = param.reads.iter().map(|r| format!("i64 {r}")).collect();
+            let _ = writeln!(
+                self.tables,
+                "@{name} = private unnamed_addr constant [{} x i64] [{}]",
+                words.len(),
+                words.join(", ")
+            );
+            row.push(("reads", Word::Ptr(name)));
+            row.push(("read_count", Word::Int(len_of(&param.reads))));
+        }
+        Ok(row)
+    }
+
+    /// The steps, the handlers and the output of a sequence whose frame is
+    /// the innermost one.
+    fn parts(
+        &mut self,
+        steps: &'a [Step],
+        handlers: &'a [Handler],
+        output: Option<&'a Expr>,
+    ) -> Result<Parts, Error> {
+        // A step and a handler can notify every handler of the scope, also
+        // one that is declared after them.
+        let names: Vec<String> = handlers
+            .iter()
+            .map(|h| {
+                let name = self.name("seq");
+                self.handlers.insert(h.id, name.clone());
+                name
+            })
+            .collect();
+        let mut rows = Vec::new();
+        for (handler, name) in handlers.iter().zip(names) {
+            self.sequence_at(&handler.steps, &name)?;
+            rows.push(vec![
+                ("name", Word::Ptr(self.strings.get(&handler.name))),
+                ("name_len", Word::Int(len(&handler.name))),
+                ("pos", Word::Int(self.pos(&handler.at))),
+                ("seq", Word::Ptr(name)),
+            ]);
+        }
+        let table = self.name("handlers");
+        let handlers = self.array(&table, "rcl_handler", &rows)?;
+        let mut rows = Vec::new();
+        for step in steps {
+            self.step(step, &mut rows)?;
+        }
+        let table = self.name("steps");
+        let steps = self.array(&table, "rcl_step", &rows)?;
+        let output = self.optional(output)?;
+        Ok((steps, handlers, output))
+    }
+
+    /// Writes the `rcl_seq` of a sequence and gives its name.
+    fn sequence(&mut self, seq: &'a Sequence) -> Result<String, Error> {
+        let name = self.name("seq");
+        self.sequence_at(seq, &name)?;
+        Ok(name)
+    }
+
+    /// Writes the `rcl_seq` of a sequence as `name`, in a frame inside the
+    /// innermost one.
+    fn sequence_at(&mut self, seq: &'a Sequence, name: &str) -> Result<(), Error> {
+        let mut frame = BTreeMap::new();
+        bind(&seq.steps, &mut frame);
+        let slots = width(&frame);
+        self.frames.push(frame);
+        let parts = self.parts(&seq.steps, &seq.handlers, seq.output.as_ref());
+        self.frames.pop();
+        let (steps, handlers, output) = parts?;
+        self.seq_table(name, slots, steps, handlers, output)
+    }
+
+    /// The constant `rcl_seq`. Its address names the sequence, so it has
+    /// no `unnamed_addr`, and no two sequences are merged.
+    fn seq_table(
+        &mut self,
+        name: &str,
+        slots: u64,
+        steps: (Word, u64),
+        handlers: (Word, u64),
+        output: Word,
+    ) -> Result<(), Error> {
+        let (ty, value) = self.row(
+            "rcl_seq",
+            &[
+                ("slots", Word::Int(slots)),
+                ("steps", steps.0),
+                ("step_count", Word::Int(steps.1)),
+                ("handlers", handlers.0),
+                ("handler_count", Word::Int(handlers.1)),
+                ("output", output),
+            ],
+        )?;
+        let _ = writeln!(self.tables, "@{name} = private constant {ty} {value}");
+        Ok(())
+    }
+
+    /// The rows of a step of the innermost sequence.
+    fn step(&mut self, step: &'a Step, rows: &mut Vec<Row>) -> Result<(), Error> {
+        match step {
+            Step::Values(values) => {
+                let kind = self.kind("value")?;
+                for entry in &values.entries {
+                    let at = self.vars[entry.var as usize].at.clone();
+                    let pos = self.pos(&at);
+                    let expr = self.thunk(&entry.value)?;
+                    let slot = self.frames.last().expect("a sequence has a frame")[&entry.var];
+                    rows.push(vec![
+                        ("kind", Word::Int(kind)),
+                        ("pos", Word::Int(pos)),
+                        ("slot", Word::Int(slot)),
+                        ("expr", Word::Ptr(expr)),
+                    ]);
+                }
+            }
+            Step::Operation(op) => rows.push(self.invocation(op)?),
+            Step::Group(group) => rows.push(self.group(group)?),
+            Step::Match(step) => rows.push(self.match_step(step)?),
+        }
+        Ok(())
+    }
+
+    /// `slot` of a step: the slot of the name after `as` plus 1, or 0.
+    fn step_slot(&self, name: Option<VarId>) -> u64 {
+        name.and_then(|v| self.frames.last().and_then(|f| f.get(&v)))
+            .map_or(0, |slot| slot + 1)
+    }
+
+    /// Makes the frame of a step the innermost one: the names of `each`,
+    /// and `result` for every variable of `results`.
+    fn enter_step(&mut self, each: Option<&Each>, results: &[Option<VarId>]) -> Result<(), Error> {
+        let slot = |name: &str| {
+            self.pack
+                .abi
+                .step_frame
+                .get(name)
+                .copied()
+                .ok_or_else(|| self.unknown(&format!("the slot {name} of the frame of a step")))
+        };
+        let mut frame = BTreeMap::new();
+        if let Some(each) = each {
+            if let Some(first) = each.first {
+                frame.insert(first, slot("first")?);
+            }
+            frame.insert(each.element, slot("element")?);
+        }
+        for var in results.iter().flatten() {
+            frame.insert(*var, slot("result")?);
+        }
+        self.frames.push(frame);
+        Ok(())
+    }
+
+    /// A row of `rcl_prop`.
+    fn prop(&mut self, key: &str, at: &Pos, thunk: Word, seq: Word) -> Result<Row, Error> {
+        let number = self
+            .pack
+            .abi
+            .properties
+            .get(key)
+            .copied()
+            .ok_or_else(|| self.unknown(&format!("the property {key}")))?;
+        let mut row = vec![("key", Word::Int(number)), ("pos", Word::Int(self.pos(at)))];
+        if thunk != Word::Null {
+            row.push(("thunk", thunk));
+        }
+        if seq != Word::Null {
+            row.push(("seq", seq));
+        }
+        Ok(row)
+    }
+
+    /// A property with the function of `expr`.
+    fn value_prop(&mut self, key: &str, expr: &Expr) -> Result<Row, Error> {
+        let thunk = Word::Ptr(self.thunk(expr)?);
+        self.prop(key, &expr.at, thunk, Word::Null)
+    }
+
+    /// A property with a sequence.
+    fn seq_prop(&mut self, key: &str, seq: &'a Sequence) -> Result<Row, Error> {
+        let name = self.sequence(seq)?;
+        self.prop(key, &seq.at, Word::Null, Word::Ptr(name))
+    }
+
+    /// `each`, `concurrency` and `maxFailures`.
+    fn repetition(
+        &mut self,
+        each: Option<&Each>,
+        concurrency: Option<&Limit>,
+        max_failures: Option<&Limit>,
+        props: &mut Vec<Row>,
+    ) -> Result<(), Error> {
+        if let Some(each) = each {
+            props.push(self.value_prop("each", &each.source)?);
+        }
+        for (key, limit) in [("concurrency", concurrency), ("maxFailures", max_failures)] {
+            if let Some(limit) = limit {
+                let thunk = Word::Ptr(self.thunk(&limit.value)?);
+                props.push(self.prop(key, &limit.at, thunk, Word::Null)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// The guard, the title and the policies, in the order in which the
+    /// engine evaluates them.
+    fn head(
+        &mut self,
+        guard: Option<&Expr>,
+        title: Option<&Expr>,
+        policies: &[rcl_plan::Policy],
+        props: &mut Vec<Row>,
+    ) -> Result<(), Error> {
+        if let Some(guard) = guard {
+            props.push(self.value_prop("when", guard)?);
+        }
+        if let Some(title) = title {
+            props.push(self.value_prop("title", title)?);
+        }
+        for policy in policies {
+            let thunk = Word::Ptr(self.thunk(&policy.value)?);
+            props.push(self.prop(
+                &format!("policy.{}", policy.name),
+                &policy.at,
+                thunk,
+                Word::Null,
+            )?);
+        }
+        Ok(())
+    }
+
+    /// `on failure` and `always`.
+    fn hooks(&mut self, hooks: Option<&'a Hooks>, props: &mut Vec<Row>) -> Result<(), Error> {
+        let Some(hooks) = hooks else {
+            return Ok(());
+        };
+        if let Some(seq) = &hooks.on_failure {
+            props.push(self.seq_prop("on failure", seq)?);
+        }
+        if let Some(seq) = &hooks.always {
+            props.push(self.seq_prop("always", seq)?);
+        }
+        Ok(())
+    }
+
+    /// The array of the properties of a step.
+    fn props(&mut self, rows: &[Row]) -> Result<(Word, u64), Error> {
+        let name = self.name("props");
+        self.array(&name, "rcl_prop", rows)
+    }
+
+    /// The row of an invocation of an operation or a module.
+    fn invocation(&mut self, op: &'a Operation) -> Result<Row, Error> {
+        let kind = self.kind("invocation")?;
+        let pos = self.pos(&op.at);
+        let slot = self.step_slot(op.name);
+        let body = match &op.module {
+            Some(invoked) => ("module", Word::Ptr(self.module_table(invoked)?)),
+            None => (
+                "op",
+                Word::Ptr(self.operation(&op.contract)?.symbol.clone()),
+            ),
+        };
+        let hooks = op.hooks.as_ref().and_then(|h| h.result);
+        self.enter_step(op.each.as_ref(), &[op.result, hooks])?;
+        let mut props = Vec::new();
+        self.repetition(
+            op.each.as_ref(),
+            op.concurrency.as_ref(),
+            op.max_failures.as_ref(),
+            &mut props,
+        )?;
+        self.head(
+            op.guard.as_ref(),
+            op.title.as_ref(),
+            &op.policies,
+            &mut props,
+        )?;
+        let mut args = Vec::new();
+        for arg in &op.args {
+            let name = self.strings.get(&arg.name);
+            let pos = self.pos(&arg.at);
+            let thunk = self.thunk(&arg.value)?;
+            args.push(vec![
+                ("name", Word::Ptr(name)),
+                ("name_len", Word::Int(len(&arg.name))),
+                ("pos", Word::Int(pos)),
+                ("thunk", Word::Ptr(thunk)),
+            ]);
+        }
+        if let Some(output) = &op.output {
+            props.push(self.value_prop("output", output)?);
+        }
+        self.hooks(op.hooks.as_ref(), &mut props)?;
+        for notify in &op.notify {
+            let seq = self.handlers.get(&notify.handler).cloned().ok_or_else(|| {
+                Error(format!(
+                    "{}: the handler is not in a scope of the step",
+                    notify.at
+                ))
+            })?;
+            props.push(self.prop("notify", &notify.at, Word::Null, Word::Ptr(seq))?);
+        }
+        self.frames.pop();
+        let table = self.name("args");
+        let (args, arg_count) = self.array(&table, "rcl_arg", &args)?;
+        let (props, prop_count) = self.props(&props)?;
+        Ok(vec![
+            ("kind", Word::Int(kind)),
+            body,
+            ("pos", Word::Int(pos)),
+            ("slot", Word::Int(slot)),
+            ("args", args),
+            ("arg_count", Word::Int(arg_count)),
+            ("props", props),
+            ("prop_count", Word::Int(prop_count)),
+        ])
+    }
+
+    /// The row of a group.
+    fn group(&mut self, group: &'a Group) -> Result<Row, Error> {
+        let kind = self.kind("group")?;
+        let pos = self.pos(&group.at);
+        let slot = self.step_slot(group.name);
+        let hooks = group.hooks.as_ref().and_then(|h| h.result);
+        self.enter_step(group.each.as_ref(), &[hooks])?;
+        let mut props = Vec::new();
+        self.repetition(
+            group.each.as_ref(),
+            group.concurrency.as_ref(),
+            group.max_failures.as_ref(),
+            &mut props,
+        )?;
+        self.head(
+            group.guard.as_ref(),
+            Some(&group.title),
+            &group.policies,
+            &mut props,
+        )?;
+        props.push(self.seq_prop("steps", &group.steps)?);
+        self.hooks(group.hooks.as_ref(), &mut props)?;
+        self.frames.pop();
+        let (props, prop_count) = self.props(&props)?;
+        Ok(vec![
+            ("kind", Word::Int(kind)),
+            ("pos", Word::Int(pos)),
+            ("slot", Word::Int(slot)),
+            ("props", props),
+            ("prop_count", Word::Int(prop_count)),
+        ])
+    }
+
+    /// The row of a `match` step: the subject, a row for each pattern, and
+    /// `else`.
+    fn match_step(&mut self, step: &'a MatchStep) -> Result<Row, Error> {
+        let kind = self.kind("match")?;
+        let pos = self.pos(&step.at);
+        let slot = self.step_slot(step.name);
+        self.enter_step(None, &[])?;
+        let mut props = vec![self.value_prop("subject", &step.subject)?];
+        for case in &step.cases {
+            let seq = self.sequence(&case.steps)?;
+            for pattern in &case.patterns {
+                let kind = match pattern {
+                    rcl_plan::MatchPattern::String(value) => ExprKind::String {
+                        value: value.clone(),
+                    },
+                    rcl_plan::MatchPattern::Int(value) => ExprKind::Int { value: *value },
+                    rcl_plan::MatchPattern::Bool(value) => ExprKind::Bool { value: *value },
+                };
+                // The plan keeps the position of the first pattern of a
+                // case only.
+                let constant = Expr {
+                    ty: pattern.ty(),
+                    at: case.steps.at.clone(),
+                    kind,
+                };
+                let thunk = Word::Ptr(self.thunk(&constant)?);
+                props.push(self.prop("case", &case.steps.at, thunk, Word::Ptr(seq.clone()))?);
+            }
+        }
+        if let Some(fallback) = &step.fallback {
+            props.push(self.seq_prop("else", fallback)?);
+        }
+        self.frames.pop();
+        let (props, prop_count) = self.props(&props)?;
+        Ok(vec![
+            ("kind", Word::Int(kind)),
+            ("pos", Word::Int(pos)),
+            ("slot", Word::Int(slot)),
+            ("props", props),
+            ("prop_count", Word::Int(prop_count)),
+        ])
+    }
+
+    /// The `rcl_module` of an invocation: one for each pair of a module
+    /// and a name. The tables of the module itself are written once, by
+    /// [`Gen::module_tables`].
+    fn module_table(&mut self, invoked: &'a Invoked) -> Result<String, Error> {
+        let plan: &'a Plan = self.plan;
+        let timeout = match invoked.timeout.as_ref().map(|e| &e.kind) {
+            None => None,
+            Some(ExprKind::Duration { nanos }) => Some(*nanos),
+            Some(_) => {
+                return Err(Error(format!(
+                    "the default deadline of {} is not a duration",
+                    invoked.name
+                )));
+            }
+        };
+        let key = (
+            invoked.module,
+            invoked.name.clone(),
+            invoked.operation,
+            timeout,
+        );
+        if let Some(name) = self.modules.get(&key) {
+            return Ok(name.clone());
+        }
+        let module = plan
+            .modules
+            .get(invoked.module as usize)
+            .ok_or_else(|| Error(format!("the module {} is not in the plan", invoked.module)))?;
+        let seq = match self.module_seqs.get(&invoked.module) {
+            Some(seq) => seq.clone(),
+            None => {
+                let seq = self.name("seq");
+                self.module_seqs.insert(invoked.module, seq.clone());
+                self.module_queue.push(invoked.module);
+                seq
+            }
+        };
+        let params = if module.scenario.params.is_empty() {
+            Word::Null
+        } else {
+            Word::Ptr(format!("params.m{}", invoked.module))
+        };
+        let timeout = match &invoked.timeout {
+            Some(expr) => Word::Ptr(self.thunk(expr)?),
+            None => Word::Null,
+        };
+        let file = &module.scenario.file;
+        let mut row = vec![
+            ("name", Word::Ptr(self.strings.get(&invoked.name))),
+            ("name_len", Word::Int(len(&invoked.name))),
+            ("file", Word::Ptr(self.strings.get(file))),
+            ("file_len", Word::Int(len(file))),
+            ("params", params),
+            ("param_count", Word::Int(len_of(&module.scenario.params))),
+            ("seq", Word::Ptr(seq)),
+        ];
+        if invoked.operation {
+            row.push(("operation", Word::Int(1)));
+        }
+        if timeout != Word::Null {
+            row.push(("timeout", timeout));
+        }
+        let (ty, value) = self.row("rcl_module", &row)?;
+        let name = self.name("module");
+        let _ = writeln!(self.tables, "@{name} = private constant {ty} {value}");
+        self.modules.insert(key, name.clone());
+        Ok(name)
+    }
+}

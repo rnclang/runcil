@@ -1,0 +1,15 @@
+{"version":1,"event":"started","at":"main.rcl:11:1","depth":0,"operation":"group","group":true,"title":"Greet everyone","index":0,"attempt":1}
+{"version":1,"event":"started","at":"main.rcl:15:9","depth":1,"operation":"greet","module":"greet.rcl","attempt":1,"args":{"name":"Ada","greeting":"Hello"}}
+{"version":1,"event":"started","at":"greet.rcl:10:1","depth":2,"operation":"exec","attempt":1,"machine":"local","args":{"cmd":["echo","Hello, Ada"]}}
+{"version":1,"event":"finished","at":"greet.rcl:10:1","depth":2,"operation":"exec","attempt":1,"machine":"local","result":{"status":"success","outcome":"completed","succeeded":true,"failed":false,"skipped":false,"changed":true,"attempts":1,"error":null,"stdout":"Hello, Ada\n","stderr":"","exitCode":0,"text":"Hello, Ada"}}
+{"version":1,"event":"finished","at":"main.rcl:15:9","depth":1,"operation":"greet","module":"greet.rcl","attempt":1,"result":{"status":"success","outcome":"completed","succeeded":true,"failed":false,"skipped":false,"changed":true,"attempts":1,"error":null,"output":"Hello, Ada"}}
+{"version":1,"event":"finished","at":"main.rcl:11:1","depth":0,"operation":"group","group":true,"title":"Greet everyone","index":0,"attempt":1,"result":{"status":"success","outcome":"completed","succeeded":true,"failed":false,"skipped":false,"changed":true,"attempts":1,"error":null,"output":"Hello, Ada"}}
+{"version":1,"event":"started","at":"main.rcl:11:1","depth":0,"operation":"group","group":true,"title":"Greet everyone","index":1,"attempt":1}
+{"version":1,"event":"started","at":"main.rcl:15:9","depth":1,"operation":"greet","module":"greet.rcl","attempt":1,"args":{"name":"Grace","greeting":"Hello"}}
+{"version":1,"event":"started","at":"greet.rcl:10:1","depth":2,"operation":"exec","attempt":1,"machine":"local","args":{"cmd":["echo","Hello, Grace"]}}
+{"version":1,"event":"finished","at":"greet.rcl:10:1","depth":2,"operation":"exec","attempt":1,"machine":"local","result":{"status":"success","outcome":"completed","succeeded":true,"failed":false,"skipped":false,"changed":true,"attempts":1,"error":null,"stdout":"Hello, Grace\n","stderr":"","exitCode":0,"text":"Hello, Grace"}}
+{"version":1,"event":"finished","at":"main.rcl:15:9","depth":1,"operation":"greet","module":"greet.rcl","attempt":1,"result":{"status":"success","outcome":"completed","succeeded":true,"failed":false,"skipped":false,"changed":true,"attempts":1,"error":null,"output":"Hello, Grace"}}
+{"version":1,"event":"finished","at":"main.rcl:11:1","depth":0,"operation":"group","group":true,"title":"Greet everyone","index":1,"attempt":1,"result":{"status":"success","outcome":"completed","succeeded":true,"failed":false,"skipped":false,"changed":true,"attempts":1,"error":null,"output":"Hello, Grace"}}
+{"version":1,"event":"started","at":"main.rcl:9:5","depth":0,"operation":"message","attempt":1,"args":{"text":"Greeted 2 people"}}
+{"version":1,"event":"finished","at":"main.rcl:9:5","depth":0,"operation":"message","attempt":1,"result":{"status":"success","outcome":"completed","succeeded":true,"failed":false,"skipped":false,"changed":false,"attempts":1,"error":null}}
+{"version":1,"event":"end","status":"success"}
