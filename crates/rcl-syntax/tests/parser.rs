@@ -174,28 +174,28 @@ fn session_errors_point_at_the_missing_type_or_unexpected_settings() {
 }
 
 #[test]
-fn keys_are_names_strings_or_expressions_in_parentheses() {
+fn keys_are_names_or_strings() {
     // Each row: a source, and the text of each key of `env` with its kind.
     let rows: [(&str, &[(&str, &str)]); 4] = [
         (
-            "exec \"a\":\n    env:\n        A: \"1\"\n        \"B$c\": \"2\"\n        (d.e + \"f\"): \"3\"\n",
+            "exec \"a\":\n    env:\n        A: \"1\"\n        \"B$c\": \"2\"\n        \"$(d.e)f\": \"3\"\n",
             &[
                 ("A", "name"),
                 ("\"B$c\"", "string"),
-                ("(d.e + \"f\")", "expression"),
+                ("\"$(d.e)f\"", "string"),
             ],
         ),
         (
-            "exec \"a\":\n    env: (g): \"4\", 'h': \"5\", \"$(i)\": \"6\"\n",
+            "exec \"a\":\n    env: \"$g\": \"4\", 'h': \"5\", \"$(i)\": \"6\"\n",
             &[
-                ("(g)", "expression"),
+                ("\"$g\"", "string"),
                 ("'h'", "string"),
                 ("\"$(i)\"", "string"),
             ],
         ),
         (
-            "exec \"a\":\n    env: ((j)): \"7\"\n",
-            &[("((j))", "expression")],
+            "exec \"a\":\n    env: \"$(j)\": \"7\"\n",
+            &[("\"$(j)\"", "string")],
         ),
         ("exec \"a\":\n    env: (k)\n", &[]),
     ];
@@ -216,8 +216,6 @@ fn keys_are_names_strings_or_expressions_in_parentheses() {
                     let kind = match &f.key {
                         Key::Name(_) => "name",
                         Key::Str(_) => "string",
-                        Key::Expr(Expr::Paren { .. }) => "expression",
-                        Key::Expr(other) => panic!("{other:?}"),
                     };
                     (text(&parsed, f.key.span()), kind)
                 })

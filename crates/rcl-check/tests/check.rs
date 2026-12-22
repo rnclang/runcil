@@ -334,7 +334,7 @@ template label:
 values:
     config: partial[Config]
         labels:
-            key: "db"
+            "$key": "db"
     key: "env"
 
 output: render(label, c: config)
@@ -447,7 +447,7 @@ values:
         limit: null
         data:
             values:
-                key: 9
+                "$key": 9
     key: "team"
 
 output: render(show, cfg: cfg)
@@ -799,7 +799,7 @@ fn typed_record_map_keys_read_later_bindings_even_through_declarations() {
 values:
     t: T
         m:
-            key: 1
+            "$key": 1
     key: "k"
 output: t
 "#;
@@ -811,7 +811,7 @@ output: t
     assert_eq!(values.entries.len(), 2);
     assert_eq!(p.var(values.entries[0].var).name, "key");
     round_trip("record map key", &p);
-    let source = source.replace("key: 1", "t: 1");
+    let source = source.replace("\"$key\": 1", "\"$t\": 1");
     assert_eq!(
         check_all(&source).unwrap_err()[0].code.to_string(),
         "RCL2008"
@@ -926,7 +926,7 @@ fn dynamic_data_preserves_type_errors_and_static_key_rules() {
     for (line, code) in [
         ("output: any[int] = v", "RCL2305"),
         ("output: bool = v", "RCL2301"),
-        ("output: any =\n    (key): 1", "RCL1204"),
+        ("output: any =\n    (key): 1", "RCL1101"),
         ("output: any =\n    a: 1\n    a: 2", "RCL2204"),
         ("output: parse[any](key)", "RCL2305"),
     ] {
@@ -1880,7 +1880,6 @@ fn collect_item_fields_report_key_and_value_errors_at_the_source() {
     for (fields, code, line, column) in [
         ("name: x\n        \"name\": x", "RCL2204", 5, 9),
         ("\"$x\": x", "RCL1204", 4, 9),
-        ("(x): x", "RCL1204", 4, 9),
         ("label: typo", "RCL2001", 4, 16),
     ] {
         let source = format!("output: collect\n    each: x in [1]\n    item:\n        {fields}\n");
@@ -3395,7 +3394,7 @@ fn record_literals_and_shorthand_match_explicit_fields() {
 fn record_literals_keep_computed_maps_and_scalar_values_distinct() {
     for s in [
         "param key = \"id\"\noutput: map[int] = key: 1\n",
-        "param key = \"id\"\noutput: map[int] =\n    (key + \"!\"): 1\n",
+        "param key = \"id\"\noutput: map[int] =\n    \"$(key)!\": 1\n",
         "output: {}\n",
         "param name = \"abc\"\noutput: {name, n: {name}.name}\n",
         "param name = \"abc\"\noutput: [{name}, {name: \"other\"}]\n",
@@ -3425,7 +3424,7 @@ fn record_literals_keep_computed_maps_and_scalar_values_distinct() {
             "param name = \"abc\"\noutput: {name, \"name\": name}\n",
             "RCL2204",
         ),
-        ("param name = \"abc\"\noutput: {(name): name}\n", "RCL1204"),
+        ("param name = \"abc\"\noutput: {(name): name}\n", "RCL1101"),
         ("type Host:\n    port: int\noutput: Host = {}\n", "RCL2203"),
     ] {
         let errors = check_all(s).unwrap_err();
@@ -3848,9 +3847,9 @@ output: config.config.role
             (3, 5),
         ),
         (
-            "param key: string\noutput: map[map[int]]\n    key.inner: 1\n",
-            "RCL2001",
-            (3, 9),
+            "param key: string\noutput: map[map[int]]\n    key.inner: 1\n    key.inner: 2\n",
+            "RCL2204",
+            (4, 9),
         ),
     ] {
         let errors = check_all(source).unwrap_err();
@@ -3904,10 +3903,10 @@ fn typed_map_keys_read_later_bindings_and_preserve_local_iteration_names() {
         r#"param env: string
 values:
     ports: map[map[int]]
-        alias:
-            prefix: 80
+        "$alias":
+            "$prefix": 80
             "https-$env": 443
-            (service.name): admin
+            "$(service.name)": admin
     alias: "web"
     prefix: "http"
     service: name: "admin"
@@ -3919,7 +3918,7 @@ output: ports
         "top": collect
             each: entry in ["one", "two"]
             item:
-                entry: 1
+                "$entry": 1
                 "item_$suffix": 2
     suffix: "count"
 output: lists
@@ -3928,6 +3927,30 @@ output: lists
         let plan = check_all(source).unwrap();
         round_trip("typed map", &plan);
     }
+}
+
+#[test]
+fn bare_map_keys_are_literals_at_each_expected_map_level() {
+    let source = r#"param key: int
+output: map[map[int]] =
+    key:
+        nested: 1
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("literal nested map keys", &plan);
+    let output = plan.scenario.output.as_ref().unwrap();
+    let ExprKind::Map { entries } = &output.kind else {
+        panic!("outer map")
+    };
+    assert!(matches!(&entries[0].key.kind, ExprKind::String { value } if value == "key"));
+    let ExprKind::Map { entries } = &entries[0].value.kind else {
+        panic!("inner map")
+    };
+    assert!(matches!(&entries[0].key.kind, ExprKind::String { value } if value == "nested"));
+    let duplicate = "output: map[int] =\n    key: 1\n    \"key\": 2\n";
+    let errors = check_all(duplicate).unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2204");
+    assert_eq!((errors[0].position.line, errors[0].position.column), (3, 5));
 }
 
 #[test]
@@ -3941,16 +3964,11 @@ fn typed_map_reports_bad_types_duplicate_keys_and_cycles() {
             (3, 5),
         ),
         (
-            "values:\n    a: map[int]\n        a: 1\n",
-            "RCL2008",
-            (2, 5),
-        ),
-        (
             "values:\n    a: map[int]\n        \"x_$a\": 1\n",
             "RCL2008",
             (2, 5),
         ),
-        ("output: map[string]\n    (1): \"x\"\n", "RCL2301", (2, 6)),
+        ("output: map[string]\n    (1): \"x\"\n", "RCL1101", (2, 5)),
     ] {
         let errors = check_all(source).unwrap_err();
         assert_eq!(errors[0].code.to_string(), code, "{source}");
@@ -3972,7 +3990,11 @@ fn field_block_dependencies_are_values_and_not_record_names() {
     assert_eq!(errors[0].code.to_string(), "RCL2008");
     for (source, code, at) in [
         ("output: int =\n    x: 1\n", "RCL2301", (2, 5)),
-        ("output: map[int] =\n    x: 1\n", "RCL2001", (2, 5)),
+        (
+            "output: map[int] =\n    x: 1\n    x: 2\n",
+            "RCL2204",
+            (3, 5),
+        ),
         ("output:\n    x: 1\n    \"x\": 2\n", "RCL2204", (3, 5)),
         (
             "output: map[int] =\n    \"x\": \"bad\"\n",
@@ -4233,25 +4255,11 @@ fn errors_of_slice_1() {
             15,
         ),
         (
-            "name as a key that is not declared",
-            "exec \"a\":\n    env:\n        A: \"1\"\n",
-            "RCL2001",
-            3,
-            9,
-        ),
-        (
-            "key of the type int",
-            "values: n: 1\nexec \"a\":\n    env:\n        (n): \"1\"\n",
-            "RCL2301",
-            4,
-            10,
-        ),
-        (
             "key that can be missing",
-            "param a: string = \"x\"\nexec \"b\":\n    env: (args.a): \"1\"\n",
+            "param a: string = \"x\"\nexec \"b\":\n    env: \"$(args.a)\": \"1\"\n",
             "RCL2303",
             3,
-            11,
+            13,
         ),
         (
             "two equal string keys",
@@ -4262,16 +4270,16 @@ fn errors_of_slice_1() {
         ),
         (
             "two equal constant keys",
-            "exec \"a\":\n    env: \"AB\": \"1\", (\"A\" + \"B\"): \"2\"\n",
+            "exec \"a\":\n    env: \"AB\": \"1\", AB: \"2\"\n",
             "RCL2204",
             2,
             21,
         ),
         (
             "the same name twice",
-            "values: k: \"A\"\nexec \"a\":\n    env:\n        k: \"1\"\n        (k): \"2\"\n",
+            "exec \"a\":\n    env:\n        k: \"1\"\n        k: \"2\"\n",
             "RCL2204",
-            5,
+            4,
             9,
         ),
         (
@@ -4284,7 +4292,7 @@ fn errors_of_slice_1() {
         (
             "parentheses in a key of a block that is no map",
             "exec \"a\":\n    okCodes: (x): 1\n",
-            "RCL1204",
+            "RCL1101",
             2,
             14,
         ),
@@ -4333,8 +4341,8 @@ fn accepted_sources_of_slice_1() {
             "exec \"a\" as x\noutput: x.exitCode == 0\n",
         ),
         (
-            "keys of a map from a string, a name and an expression",
-            "values: k: \"A\"\nexec \"a\":\n    env:\n        \"C$k\": \"1\"\n        k: \"2\"\n        (k + \"_B\"): \"3\"\n",
+            "keys of a map from literals and interpolation",
+            "values: k: \"A\"\nexec \"a\":\n    env:\n        \"C$k\": \"1\"\n        k: \"2\"\n        \"$(k)_B\": \"3\"\n",
         ),
     ];
     for (case, source) in rows {

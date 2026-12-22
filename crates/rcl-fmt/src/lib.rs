@@ -767,12 +767,11 @@ impl Printer<'_> {
         lines
     }
 
-    /// Preserve quoted keys and the parentheses of expression keys.
+    /// Preserve the bare or quoted spelling of each key.
     fn field(&mut self, field: &Field, indent: usize, shorthand: bool) -> String {
         let key = match &field.key {
             Key::Name(id) => id.name.clone(),
             Key::Str(s) => self.src(s.span).to_owned(),
-            Key::Expr(e) => self.expr(e),
         };
         if field.shorthand() {
             if shorthand {

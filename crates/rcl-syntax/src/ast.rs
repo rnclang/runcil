@@ -481,18 +481,14 @@ impl Field {
 }
 
 /// The key of a field (language.md, section 11.2). The expected type of
-/// the block decides what it means: in a block that builds a map, a key is
-/// an expression of the type `string`; in every other block, it is a name,
-/// and an insertion or parentheses are the error `RCL1204` of the check.
+/// the block decides what it means: in a map, a bare name is a literal
+/// string; in a record, a quoted key cannot insert a value (`RCL1204`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Key {
-    /// An identifier. In a map, the name of a value of the program; in
-    /// every other block, the key as its text.
+    /// An identifier. Its spelling is the key in every block.
     Name(Ident),
     /// A string literal, which can insert values.
     Str(Str),
-    /// An expression in parentheses: an [`Expr::Paren`].
-    Expr(Expr),
 }
 
 impl Key {
@@ -501,7 +497,6 @@ impl Key {
         match self {
             Key::Name(id) => id.span,
             Key::Str(s) => s.span,
-            Key::Expr(e) => e.span(),
         }
     }
 }

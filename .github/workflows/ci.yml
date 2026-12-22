@@ -272,7 +272,7 @@ jobs:
           values: key: "RCL_TEST_B", names: ["RCL_TEST_A", key, "RCL_TEST_C"]
 
           exec "sh -c 'for name do printenv \"$$name\"; done' sh $names" as printed:
-              env: "RCL_TEST_A": "alpha", key: "bravo", ("RCL_TEST_" + "C"): "charlie"
+              env: "RCL_TEST_A": "alpha", "$key": "bravo", "RCL_TEST_$(upper("c"))": "charlie"
               workdir: "/tmp"
               output: result
 
@@ -358,8 +358,8 @@ jobs:
 
           exec "touch started":
               env:
-                  first: "1"
-                  second: "2"
+                  "$first": "1"
+                  "$second": "2"
 
           message "after"
           EOF

@@ -56,9 +56,8 @@ fn field_names<'e>(
     for field in &fields.fields {
         if element.is_some() {
             match &field.key {
-                ast::Key::Name(id) => out.push(Read::Name(&id.name)),
+                ast::Key::Name(_) => {}
                 ast::Key::Str(s) => string_names(checker, s, out),
-                ast::Key::Expr(e) => names(checker, e, out),
             }
         }
         let expected = element.cloned().or_else(|| {
@@ -66,7 +65,6 @@ fn field_names<'e>(
             let key = match &field.key {
                 ast::Key::Name(id) => &id.name,
                 ast::Key::Str(s) => &s.literal()?,
-                ast::Key::Expr(_) => return None,
             };
             record
                 .fields

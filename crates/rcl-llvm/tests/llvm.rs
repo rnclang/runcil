@@ -132,7 +132,7 @@ const GOLDEN: [(&str, &str); 12] = [
     ),
     (
         "maps",
-        "param stage: string\nparam variable: string\n\nexec \"make install\":\n    env:\n        \"PREFIX\": \"/opt/app\"\n        variable: \"2\"\n        (stage + \"_DIR\"): \"/srv/$stage\"\n    workdir: \"/srv/app\"\n",
+        "param stage: string\nparam variable: string\n\nexec \"make install\":\n    env:\n        \"PREFIX\": \"/opt/app\"\n        \"$variable\": \"2\"\n        \"$(stage)_DIR\": \"/srv/$stage\"\n    workdir: \"/srv/app\"\n",
     ),
     (
         "spread",
