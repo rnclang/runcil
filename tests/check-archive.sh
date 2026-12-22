@@ -2321,7 +2321,7 @@ cat >prefixes.rcl <<'EOF'
 param enabled: bool = true
 
 @build: true
-@nolint(exec-prefer-native): "Reads the environment of the command"
+@nolint(shell-in-exec): "Reads the environment of the command"
 @[env.NAME]: "Ada"
 @[output]: string = result.text
 exec.read ["/bin/sh", "-c", 'printf "%s" "$NAME"'] as greeting
