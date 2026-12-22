@@ -3,7 +3,9 @@
 
 use super::dotted::nest;
 use super::{Kind, PROPERTY_WORDS, Parser, R, Stop, Token};
-use crate::ast::{Directive, DirectiveKind, Expr, Hook, Prefix, Property, Symbol, Symbols};
+use crate::ast::{
+    Directive, DirectiveKind, Expr, Hook, Prefix, Property, Selector, Symbol, Symbols,
+};
 use rcl_diag::{Code, Span};
 
 /// What a construct takes before it (language.md, sections 39.12 and 40.2).
@@ -66,6 +68,7 @@ impl Parser<'_> {
             }
             self.attached(at);
         }
+        self.unique_entries(&chain.directives);
         Ok(chain)
     }
 
@@ -141,14 +144,14 @@ impl Parser<'_> {
         } else {
             None
         };
+        let selector = if kind == DirectiveKind::NoLint && self.peek().kind == Kind::LBracket {
+            Some(self.selector()?)
+        } else {
+            None
+        };
         self.expect(Kind::Colon, "\":\" before the payload of the directive")?;
         let payload = if kind == DirectiveKind::NoLint {
-            let token = self.peek();
-            if !matches!(token.kind, Kind::Str(_) | Kind::Raw(_)) {
-                return Err(self.unexpected(token, "a string literal with the reason"));
-            }
-            self.bump();
-            Expr::Str(Box::new(self.string(token)?))
+            self.reason()?
         } else if args.is_some() {
             self.build_values()?
         } else {
@@ -161,9 +164,71 @@ impl Parser<'_> {
             kind,
             name,
             args,
+            selector,
             payload,
             span,
         })
+    }
+
+    /// `"[" ID ("." ID)* "]"`: the path of a property, written as it is.
+    fn selector(&mut self) -> R<Selector> {
+        let open = self.bump().span;
+        let mut parts = vec![self.expect_ident("the name of a property")?];
+        while self.peek().kind == Kind::Dot {
+            self.bump();
+            parts.push(self.expect_ident("the name of a property")?);
+        }
+        let close = self.expect(Kind::RBracket, "\".\" or \"]\"")?.span;
+        Ok(Selector {
+            parts,
+            span: open.to(close),
+        })
+    }
+
+    /// The reason of `@nolint`: a string literal without an insertion
+    /// (`RCL1204`) that holds more than white space (`RCL1202`, language.md,
+    /// section 40.6).
+    fn reason(&mut self) -> R<Expr> {
+        let token = self.peek();
+        let reason = self.static_string("the reason of the directive")?;
+        if !reason.has_insertion()
+            && reason
+                .literal()
+                .unwrap_or_default()
+                .chars()
+                .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+        {
+            self.issue(
+                Code::MissingPart,
+                token.span,
+                "the reason of the directive is empty: say why the rules do not apply",
+            );
+        }
+        Ok(Expr::Str(Box::new(reason)))
+    }
+
+    /// Two entries of one owner with the same rule and the same selector,
+    /// also in two directives: `RCL1201` at the second symbol.
+    fn unique_entries(&mut self, directives: &[Directive]) {
+        let mut seen: Vec<(String, Option<String>)> = Vec::new();
+        for directive in directives {
+            if directive.kind != DirectiveKind::NoLint {
+                continue;
+            }
+            let selector = directive.selector.as_ref().map(Selector::path);
+            for symbol in directive.args.iter().flat_map(|a| &a.symbols) {
+                let entry = (symbol.name.clone(), selector.clone());
+                if seen.contains(&entry) {
+                    self.issue(
+                        Code::Repeated,
+                        symbol.span,
+                        format!("{} is already an entry of this owner", symbol.name),
+                    );
+                } else {
+                    seen.push(entry);
+                }
+            }
+        }
     }
 
     /// `"(" Symbols ")"` for the rules of `@nolint`, or `"(" ID ")"` for the

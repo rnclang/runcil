@@ -253,7 +253,8 @@ impl Project {
             .zip(entry.imports.iter().map(|&i| &self.modules[i].parsed))
     }
 
-    /// Check all reachable files. Select only the entry's tests.
+    /// Check all reachable files. Select only the entry's tests. The lint
+    /// directives name the rules of diagnostics.yaml.
     ///
     /// # Errors
     ///
@@ -263,13 +264,49 @@ impl Project {
         contracts: &[Contract],
         profile: &Profile,
     ) -> Result<Checked, Vec<Diagnostic>> {
-        if !self.problems.is_empty() && self.modules.iter().all(|m| m.parsed.diagnostics.is_empty())
+        self.check_with(contracts, profile, &rcl_lint::Registry::standard())
+    }
+
+    /// [`Project::check`] with the lint rules of `registry`, which the
+    /// directives `@nolint` of every kept owner must name (language.md,
+    /// section 40.6).
+    ///
+    /// # Errors
+    ///
+    /// As for [`Project::check`], with the errors of the directives.
+    pub fn check_with(
+        &self,
+        contracts: &[Contract],
+        profile: &Profile,
+        registry: &rcl_lint::Registry,
+    ) -> Result<Checked, Vec<Diagnostic>> {
+        if self
+            .modules
+            .iter()
+            .any(|m| !m.parsed.diagnostics.is_empty())
         {
+            return rcl_check::check_project(&self.modules, contracts, profile);
+        }
+        if !self.problems.is_empty() {
             let mut problems = self.problems.clone();
             rcl_diag::sort(&mut problems);
             return Err(problems);
         }
-        rcl_check::check_project(&self.modules, contracts, profile)
+        let mut directives = Vec::new();
+        for module in &self.modules {
+            let owners = rcl_lint::owners(&module.parsed.file, contracts);
+            let (errors, _) = rcl_lint::validate(&owners, registry, &module.parsed.source);
+            directives.extend(errors);
+        }
+        let result = rcl_check::check_project(&self.modules, contracts, profile);
+        if directives.is_empty() {
+            return result;
+        }
+        let mut diagnostics = result.err().unwrap_or_default();
+        diagnostics.extend(directives);
+        rcl_diag::sort(&mut diagnostics);
+        diagnostics.dedup();
+        Err(diagnostics)
     }
 }
 

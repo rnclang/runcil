@@ -630,8 +630,23 @@ output: greeting.output
 
 With `--name Ada` the program prints `"Hello, Ada"`. Directives such as
 `@build(os): "linux"` and `@nolint(rule): "reason"` stand before the
-prefix properties. `runcil` parses, checks the form of and formats them,
-but does not yet silence lint rules.
+prefix properties.
+
+`@nolint` keeps the named lint rules from reporting advice about its owner,
+and its reason says why. A selector in square brackets limits it to one
+property, by the path of the property in the canonical text, whatever its
+layout:
+
+```rcl
+@nolint(missing-title)[cmd]: "The command says what the step does"
+exec "make install"
+```
+
+`check` reports a rule that is not registered (`RCL2010`), a selector that
+names a property the owner does not give, and an empty or computed
+reason. The rules themselves and a `lint` command are not part of runcil
+yet; the matching of advice to directives runs in the lint stage of the
+conformance suite.
 
 ## Select the source for a target
 

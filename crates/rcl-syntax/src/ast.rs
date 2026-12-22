@@ -256,6 +256,9 @@ pub struct Directive {
     pub name: Vec<Ident>,
     /// The arguments in parentheses, when written.
     pub args: Option<Symbols>,
+    /// The path of a property of the owner in square brackets, after the
+    /// rules of `@nolint` (language.md, section 40.6).
+    pub selector: Option<Selector>,
     /// The payload after the colon: the condition of `@build`, or the
     /// reason of `@nolint`, a string literal.
     pub payload: Expr,
@@ -281,6 +284,24 @@ pub struct Symbols {
     pub symbols: Vec<Symbol>,
     /// From `(` to `)`.
     pub span: Span,
+}
+
+/// The selector of `@nolint`, such as `[env.PATH]`: the path of one
+/// property of the owner, written and never computed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selector {
+    /// The parts of the path in source order.
+    pub parts: Vec<Ident>,
+    /// From `[` to `]`.
+    pub span: Span,
+}
+
+impl Selector {
+    /// The path with its parts joined by `.`, such as `env.PATH`.
+    pub fn path(&self) -> String {
+        let parts: Vec<&str> = self.parts.iter().map(|p| p.name.as_str()).collect();
+        parts.join(".")
+    }
 }
 
 /// A static symbol such as `os` or `exec-prefer-native`: identifiers

@@ -17,6 +17,7 @@ saphyr-parser = "0.4.1"
 [dev-dependencies]
 rcl-diag.workspace = true
 rcl-fmt.workspace = true
+rcl-lint.workspace = true
 rcl-project.workspace = true
 rcl-spec.workspace = true
 rcl-syntax.workspace = true

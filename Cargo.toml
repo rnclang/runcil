@@ -18,6 +18,7 @@ rcl-contract = { path = "crates/rcl-contract" }
 rcl-diag = { path = "crates/rcl-diag" }
 rcl-fmt = { path = "crates/rcl-fmt" }
 rcl-fold = { path = "crates/rcl-fold" }
+rcl-lint = { path = "crates/rcl-lint" }
 rcl-llvm = { path = "crates/rcl-llvm" }
 rcl-plan = { path = "crates/rcl-plan" }
 rcl-project = { path = "crates/rcl-project" }

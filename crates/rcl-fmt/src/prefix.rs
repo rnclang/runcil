@@ -40,6 +40,11 @@ impl Printer<'_> {
                 .collect();
             line.push_str(&self.bracketed(args.span, '(', ')', parts));
         }
+        if let Some(selector) = &directive.selector {
+            line.push('[');
+            line.push_str(&selector.path());
+            line.push(']');
+        }
         line.push_str(": ");
         line.push_str(&self.expr_at(&directive.payload, indent));
         self.unit(indent, directive.span.start, directive.span.end, &line);

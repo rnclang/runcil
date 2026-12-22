@@ -76,7 +76,8 @@ macro_rules! records {
 
 records! {
     File { directives, declarations, items, output, span }
-    Directive { at, name, args, payload, span; keep kind }
+    Directive { at, name, args, selector, payload, span; keep kind }
+    Selector { parts, span }
     Symbols { symbols, span }
     Symbol { span; keep name }
     Prefix { at, key, property }
