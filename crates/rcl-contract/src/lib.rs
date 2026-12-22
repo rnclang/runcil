@@ -12,9 +12,11 @@
 //! reads them.
 
 mod function;
+pub mod target;
 pub mod yaml;
 
 pub use function::{Function, FunctionArg, Signature, TypeParameter};
+pub use target::Target;
 
 use std::fmt;
 

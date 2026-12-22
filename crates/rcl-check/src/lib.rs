@@ -25,10 +25,12 @@ mod parameter;
 mod project;
 mod record;
 mod resource;
+mod select;
 mod template;
 
 pub use invoke::complete_operation;
 pub use project::{Module, check_project};
+pub use select::{Selection, select};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;

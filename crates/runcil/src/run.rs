@@ -76,9 +76,15 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         Request::Version => return crate::version(&[]),
     };
     let path = Path::new(options.path);
+    // run builds for this machine and has no option for another target
+    // (tool.md, section "The build target").
+    let language = rcl_contract::Target::host().ok_or_else(|| {
+        Failure::Usage(
+            "this machine is no build target of the language, so run cannot build for it".into(),
+        )
+    })?;
     let target = Target::host()?;
-    let os = target.name().split('/').next().unwrap_or_default();
-    let Some(input) = checked_plan(path, os, &options.project)? else {
+    let Some(input) = checked_plan(path, &language, &options.project)? else {
         return Ok(status::INVALID);
     };
 

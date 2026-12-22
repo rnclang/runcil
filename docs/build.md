@@ -39,8 +39,12 @@ For a standalone scenario the directory of the source is the project
 root. The plan and the program record just the file name. Diagnostics
 from the build command show the path given on the command line.
 
-The scenario is checked with the profile of the target, so a scenario that
-uses something the target lacks fails before anything is built. A scenario
+The target selects the source first: `@build` and `@unit.build` keep an
+import, a declaration or a step only for the targets of their condition,
+and a removed import is not read. The scenario is then checked with the
+profile of the target, so a scenario that uses something the target lacks
+fails before anything is built. A step that the target removes uses
+nothing. A scenario
 with an error ends the command with the status 3. An invalid command line,
 or a scenario that cannot be read, ends it with 2. A build that fails ends
 it with 1.
@@ -60,8 +64,9 @@ and without a cross toolchain.
 
 ## What a build does
 
-1. It parses and checks the scenario, with the profile of the target, into a
-   plan.
+1. It parses the scenario, selects the source for the target, and checks
+   it with the profile of the target into a plan. No condition of `@build`
+   reaches the plan or the program.
 2. It writes the LLVM module of the plan, `scenario.ll`, with the triple, the
    data layout and the declarations that the pack of the target gives.
 3. `llvm-as` of the kit turns the text into bitcode.

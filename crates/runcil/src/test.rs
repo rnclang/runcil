@@ -15,6 +15,7 @@ use crate::{Failure, source, status};
 /// contributes tests, even when a template comes from another file.
 pub fn test(args: &[&str]) -> Result<u8, Failure> {
     let mut link = None;
+    let mut target = None;
     let mut offline = false;
     let mut no_cache = false;
     let mut project = rcl_project::Options::default();
@@ -36,6 +37,7 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
             }
             "--version" if inline.is_none() => return crate::version(&[]),
             "--link" => link = Some(parse_link(value()?)?),
+            "--target" => target = Some(source::target_option(value()?)?),
             "--offline" if inline.is_none() => offline = true,
             "--no-cache" if inline.is_none() => no_cache = true,
             k if source::PROJECT_OPTIONS.contains(&k) => {
@@ -48,10 +50,12 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
     if paths.is_empty() {
         paths.push(".");
     }
+    let named = source::named(&paths);
     let paths = source::files(&paths, "test")?;
+    let target = source::target_or_host(target, "test")?;
     let cwd = std::env::current_dir().map_err(|e| source::unreadable(Path::new("."), &e))?;
     let contracts = rcl_contract::spec();
-    let profile = source::profile()?;
+    let profile = source::profile_of(target.os())?;
     let mut visited = HashSet::new();
     let mut selected = HashSet::new();
     let mut inputs = Vec::new();
@@ -61,9 +65,14 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
         if !visited.insert(cwd.join(&path)) {
             continue;
         }
-        let Some(input) = source::checked(&path, &project, &contracts, &profile)? else {
-            invalid = true;
-            continue;
+        let named = named.contains(&path);
+        let input = match source::entry(&path, &target, named, &project, &contracts, &profile)? {
+            source::Entry::Valid(valid) => source::Input::from(*valid),
+            source::Entry::Invalid => {
+                invalid = true;
+                continue;
+            }
+            source::Entry::LeftOut => continue,
         };
         let checked = input.checked;
         if checked.tests.is_empty() {

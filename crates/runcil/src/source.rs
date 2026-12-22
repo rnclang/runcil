@@ -1,10 +1,12 @@
 //! `runcil check` and `runcil fmt` (`spec/tool.md`, sections "check" and
 //! "fmt").
 
+use std::collections::HashSet;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rcl_contract::Target;
 use rcl_diag::{Diagnostic, Source};
 
 use crate::{Failure, status};
@@ -51,34 +53,83 @@ pub fn project_option(
     Ok(())
 }
 
+/// The build target of `--target=os/arch` (tool.md, section "The build
+/// target").
+pub fn target_option(value: &str) -> Result<Target, Failure> {
+    Target::parse(value).ok_or_else(|| {
+        let names: Vec<_> = rcl_contract::target::FIELDS
+            .iter()
+            .map(|(field, values)| format!("{field} {}", values.join(" or ")))
+            .collect();
+        Failure::Usage(format!(
+            "--target {value:?}: the build target is os/arch, with {}",
+            names.join(" and ")
+        ))
+    })
+}
+
+/// The build target of `command`: the one that `--target` names, or this
+/// machine. A machine that the language does not list needs `--target`.
+pub fn target_or_host(target: Option<Target>, command: &str) -> Result<Target, Failure> {
+    match target {
+        Some(target) => Ok(target),
+        None => Target::host().ok_or_else(|| {
+            Failure::Usage(format!(
+                "this machine is no build target of the language, so {command} needs --target"
+            ))
+        }),
+    }
+}
+
 /// `runcil check path...`.
 pub fn check(args: &[&str]) -> Result<u8, Failure> {
     let mut options = rcl_project::Options::default();
+    let mut target = None;
     let mut paths = Vec::new();
     let mut rest = args.iter().copied();
     while let Some(arg) = rest.next() {
         let (key, inline) = arg
             .split_once('=')
             .map_or((arg, None), |(k, v)| (k, Some(v)));
-        if PROJECT_OPTIONS.contains(&key) {
+        if PROJECT_OPTIONS.contains(&key) || key == "--target" {
             let value = inline
                 .or_else(|| rest.next())
                 .ok_or_else(|| Failure::Usage(format!("{key} needs a value")))?;
-            project_option(&mut options, key, value)?;
+            if key == "--target" {
+                target = Some(target_option(value)?);
+            } else {
+                project_option(&mut options, key, value)?;
+            }
         } else {
             paths.push(arg);
         }
     }
     let files = files(&paths, "check")?;
+    let named = named(&paths);
+    let target = target_or_host(target, "check")?;
     let contracts = rcl_contract::spec();
-    let profile = profile()?;
+    let profile = profile_of(target.os())?;
     let mut code = status::OK;
     for file in &files {
-        if checked(file, &options, &contracts, &profile)?.is_none() {
+        let entry = entry(
+            file,
+            &target,
+            named.contains(file),
+            &options,
+            &contracts,
+            &profile,
+        )?;
+        if matches!(entry, Entry::Invalid) {
             code = status::INVALID;
         }
     }
     Ok(code)
+}
+
+/// The files that a command names directly, not through a directory. The
+/// target leaves out a file that only a directory selects.
+pub fn named(paths: &[&str]) -> HashSet<PathBuf> {
+    paths.iter().map(PathBuf::from).collect()
 }
 
 /// `runcil fmt`, with `--check`, `--diff` or `-`.
@@ -239,42 +290,59 @@ pub struct Input {
     pub root: PathBuf,
 }
 
-/// Check an entry with its imports against the target profile.
+/// Check an entry with its imports for `target`, with its profile.
 pub fn checked_plan(
     path: &Path,
-    os: &str,
+    target: &Target,
     options: &rcl_project::Options,
 ) -> Result<Option<Input>, Failure> {
-    checked(path, options, &rcl_contract::spec(), &profile_of(os)?)
+    let profile = profile_of(target.os())?;
+    match entry(path, target, true, options, &rcl_contract::spec(), &profile)? {
+        Entry::Valid(valid) => Ok(Some(Input::from(*valid))),
+        Entry::Invalid | Entry::LeftOut => Ok(None),
+    }
 }
 
-/// Check an entry and print its diagnostics, preserving the path as given.
-pub fn checked(
-    path: &Path,
-    options: &rcl_project::Options,
-    contracts: &[rcl_contract::Contract],
-    profile: &rcl_contract::Profile,
-) -> Result<Option<Input>, Failure> {
-    Ok(
-        checked_project(path, options, contracts, profile)?.map(|(project, checked)| Input {
+impl From<(rcl_project::Project, rcl_check::Checked)> for Input {
+    fn from((project, checked): (rcl_project::Project, rcl_check::Checked)) -> Self {
+        Input {
             checked,
             root: project.root().to_path_buf(),
             store: project.into_resources(),
-        }),
-    )
+        }
+    }
 }
 
-/// Keep the checked syntax available to commands that describe the source.
-pub fn checked_project(
+/// What the check of one entry gave.
+pub enum Entry {
+    /// The entry and its imports passed the check. The syntax stays for the
+    /// commands that describe the source.
+    Valid(Box<(rcl_project::Project, rcl_check::Checked)>),
+    /// The entry has errors, and they are printed.
+    Invalid,
+    /// A directory selected the entry, and the target excludes it.
+    LeftOut,
+}
+
+/// Check an entry for `target` and print its diagnostics, preserving the
+/// path as given. An entry that the target excludes is `RCL2108` when the
+/// command names it, and is left out when only a directory selects it.
+pub fn entry(
     path: &Path,
+    target: &Target,
+    named: bool,
     options: &rcl_project::Options,
     contracts: &[rcl_contract::Contract],
     profile: &rcl_contract::Profile,
-) -> Result<Option<(rcl_project::Project, rcl_check::Checked)>, Failure> {
-    let project = rcl_project::Project::load(path, options).map_err(|e| unreadable(path, &e))?;
+) -> Result<Entry, Failure> {
+    let project =
+        rcl_project::Project::load(path, target, options).map_err(|e| unreadable(path, &e))?;
+    if project.excluded() && !named {
+        return Ok(Entry::LeftOut);
+    }
     let root = project.root().to_path_buf();
     match project.check(contracts, profile) {
-        Ok(checked) => Ok(Some((project, checked))),
+        Ok(checked) => Ok(Entry::Valid(Box::new((project, checked)))),
         Err(mut diags) => {
             // Keep the command's spelling for its entry. Never relabel
             // diagnostics from an imported file with the name of the caller.
@@ -303,18 +371,9 @@ pub fn checked_project(
                 }
                 report(group, &Source::new(file, text));
             }
-            Ok(None)
+            Ok(Entry::Invalid)
         }
     }
-}
-
-/// The profile of this machine.
-pub fn profile() -> Result<rcl_contract::Profile, Failure> {
-    let os = match std::env::consts::OS {
-        "macos" => "darwin",
-        os => os,
-    };
-    profile_of(os)
 }
 
 /// The profile of the operating system `os`, such as `linux`.

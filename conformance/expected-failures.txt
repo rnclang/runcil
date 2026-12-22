@@ -2,29 +2,7 @@
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
 check/build.yaml	Darwin loads only the module for Darwin
 check/build.yaml	Linux loads only the module for Linux
-check/build.yaml	a condition inside a removed group is checked
-check/build.yaml	a cycle of imports that the target removes
-check/build.yaml	a field of the target as a condition
-check/build.yaml	a group that the target removes holds the names of its steps
-check/build.yaml	a group whose steps the target removes
-check/build.yaml	a parameter that the target removes
-check/build.yaml	a reference to a name that the target removes
-check/build.yaml	a string as a condition
-check/build.yaml	a values block whose bindings the target removes
-check/build.yaml	an architecture that is not a target
-check/build.yaml	an architecture that is not a target in a comparison
-check/build.yaml	an excluded entry file
-check/build.yaml	an excluded entry file loads no import
-check/build.yaml	an import of an excluded file
-check/build.yaml	an operating system that is not a target
-check/build.yaml	an operation that the profile lacks in a removed step
-check/build.yaml	an unknown field of the target
-check/build.yaml	an unknown selector
-check/build.yaml	the case of an operating system matters
 check/build.yaml	the conditions of a group and of its step together
-check/build.yaml	the same imports for a target that keeps one
-check/build.yaml	the second directive of the file excludes it
-check/build.yaml	two bindings of one name for disjoint targets
 check/commands.yaml	alias with the name of the operation sh
 check/commands.yaml	empty name of a shell
 check/commands.yaml	insertion after a backslash
@@ -192,18 +170,6 @@ check/titles.yaml	a string variable as the title of a group
 check/titles.yaml	a title and an argument named title
 check/titles.yaml	a title given to an argument of the module only through args
 check/titles.yaml	titles in every place
-syntax/build.yaml	a call in a condition
-syntax/build.yaml	a conditional expression in a condition
-syntax/build.yaml	a name after a selector
-syntax/build.yaml	a name of the scenario in a condition
-syntax/build.yaml	a string on the right of in
-syntax/build.yaml	an empty list after a selector
-syntax/build.yaml	an empty list after in
-syntax/build.yaml	an index in a condition
-syntax/build.yaml	an insertion after a selector
-syntax/build.yaml	an insertion in a comparison
-syntax/build.yaml	an ordering operator in a condition
-syntax/build.yaml	the target without a field
 syntax/modules.yaml	a second forward in a module invocation
 syntax/modules.yaml	embed is reserved at the start of a statement
 syntax/modules.yaml	forward in a module invocation
