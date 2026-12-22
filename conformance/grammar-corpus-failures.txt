@@ -2,6 +2,7 @@
 # rcl-syntax differs from the reference today: the root, a tab, and the
 # source as a JSON string. crates/rcl-conformance/tests/grammar_corpus.rs
 # fails when a listed input passes or is no longer in the corpus.
+# Issue #337 tracks them.
 Expr	"$(x not x)\n"
 File	"@[ args ] : x\n"
 File	"@[ output ] : x : x\nx\n"
