@@ -5,6 +5,6 @@ values: greeting: "Hello, $name"
 message greeting
 
 "Echo the greeting"
-exec ["echo", greeting] as reply: when: name != ""
+exec ["echo", greeting] as reply, when: name != ""
 
 output: reply.status

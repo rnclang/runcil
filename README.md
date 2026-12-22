@@ -46,10 +46,17 @@ Both commands below pass `runcil fmt --check`. The formatter keeps the
 layout you chose for each step, a `values` block and its nested fields.
 
 ```rcl
-exec "git status": readOnly: true
+exec "git status", readOnly: true
 exec "git status":
     readOnly: true
 ```
+
+On the line of the head, a comma before a property is optional, and a
+space must separate a property without one from the token before it.
+The formatter writes one space after a bare operation name and a comma
+and a space before every other property, so
+`deploy server release: tag` becomes `deploy server, release: tag`.
+A colon after the head opens a block and must end the line.
 
 A compact form expands when an entry needs its own block, the line
 has more than three entries or it exceeds 100 columns after formatting.
@@ -209,7 +216,7 @@ effect. Choose one form per step. The formatter keeps your choice.
 ```rcl
 param marker: string
 
-exec.read "echo ready" as check: creates: marker
+exec.read "echo ready" as check, creates: marker
 
 output: check.text ?? "skipped"
 ```
@@ -231,7 +238,7 @@ so the program sees the end of its input.
 ```rcl
 param text: string
 
-exec "wc -c" as size: stdin: text, readOnly: true
+exec "wc -c" as size, stdin: text, readOnly: true
 
 output: trim(size.text)
 ```

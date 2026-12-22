@@ -1111,7 +1111,7 @@ values:
     selected: labels[key]
     branch: supplied if key == "missing" else selected
 
-exec ["echo", "skip"] as probe: when: false
+exec ["echo", "skip"] as probe, when: false
 
 values: resultText: probe.text
 
@@ -1165,9 +1165,9 @@ values:
         when: item has value
         item: trim(item)
 
-message source: when: source has value
+message source, when: source has value
 
-exec ["echo", "ready"] as probe: when: source has value
+exec ["echo", "ready"] as probe, when: source has value
 
 output:
     title: trim(source) if source has value else "-"
@@ -2171,9 +2171,9 @@ param fail: bool = false
 defaults for exec: readOnly: false
 
 exec.read "echo ok" as short
-exec ["echo", "ok"] as explicit: readOnly: true
-exec.read ["false"] as accepted: okCodes: [1]
-exec.read "false": when: fail
+exec ["echo", "ok"] as explicit, readOnly: true
+exec.read ["false"] as accepted, okCodes: [1]
+exec.read "false", when: fail
 
 output:
     same: short.text == explicit.text
@@ -2205,9 +2205,9 @@ defaults for exec: stdin: text, readOnly: true
 
 exec "cat" as copy
 exec "wc -c" as size
-exec "od -An -tx1" as binary: stdin: base64.decode("AP8=")
-exec "cat" as empty: stdin: ""
-exec "true" as stopped: stdin: ignored
+exec "od -An -tx1" as binary, stdin: base64.decode("AP8=")
+exec "cat" as empty, stdin: ""
+exec "true" as stopped, stdin: ignored
 
 output:
     copied: copy.stdout
@@ -2251,10 +2251,10 @@ param flag: string
 
 defaults for exec: creates: flag
 
-exec.read "echo run" as item: output: result.text
-exec ["echo", "second"] as again: removes: flag, creates: "not-here"
+exec.read "echo run" as item, output: result.text
+exec ["echo", "second"] as again, removes: flag, creates: "not-here"
 
-exec ["/bin/sh", "-c", "echo ran > pathcheck-unexpected"]: creates: "pathcheck-link"
+exec ["/bin/sh", "-c", "echo ran > pathcheck-unexpected"], creates: "pathcheck-link"
 
 output:
     first: item.status
@@ -2293,8 +2293,8 @@ param raw: string = "invalid"
 param enabled: bool = false
 
 exec.read ["echo", "$(parse[int](raw))"] as a when enabled
-exec.read ["echo", "$(parse[int](raw))"] as b: when: enabled
-exec as c when not enabled: cmd: ["echo", "fallback"], readOnly: true
+exec.read ["echo", "$(parse[int](raw))"] as b, when: enabled
+exec as c when not enabled, cmd: ["echo", "fallback"], readOnly: true
 
 output:
     states: [a.status, b.status, c.status]

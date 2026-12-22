@@ -164,6 +164,10 @@ struct Parser<'a> {
     /// The end of the last token that was taken, other than `NL`, `IN` and
     /// `OUT`.
     last_end: u32,
+    /// Whether an expression stands on the line of an invocation, outside
+    /// brackets. There a word such as `and` before a colon is the key of the
+    /// next property, not an operator (language.md, section 39.3).
+    line_keys: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -176,6 +180,7 @@ impl<'a> Parser<'a> {
             diagnostics: Vec::new(),
             depth: 0,
             last_end: 0,
+            line_keys: false,
         }
     }
 
@@ -207,6 +212,36 @@ impl<'a> Parser<'a> {
 
     fn is_word(&self, token: &Token, word: &str) -> bool {
         token.kind == Kind::Ident && self.text(token.span) == word
+    }
+
+    /// Whether the tokens from `n` on start a property on the line of an
+    /// invocation: a key, which is a dotted path at its longest, a colon,
+    /// and a value on the same line. A colon at the end of the line opens
+    /// a block instead.
+    fn starts_line_key(&self, n: usize) -> bool {
+        if self.nth(n).kind != Kind::Ident {
+            return false;
+        }
+        let mut n = n + 1;
+        while self.nth(n).kind == Kind::Dot && self.nth(n + 1).kind == Kind::Ident {
+            n += 2;
+        }
+        self.nth(n).kind == Kind::Colon && self.nth(n + 1).kind != Kind::Newline
+    }
+
+    /// Whether the word at hand ends an expression on the line of an
+    /// invocation because it is the key of the next property.
+    fn at_line_key(&self) -> bool {
+        self.line_keys && self.starts_line_key(0)
+    }
+
+    /// Runs `inner` inside brackets or an insertion, where every word is
+    /// read by the rules of expressions.
+    fn nested<T>(&mut self, inner: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let saved = std::mem::replace(&mut self.line_keys, false);
+        let result = inner(self);
+        self.line_keys = saved;
+        result
     }
 
     fn ident(&self, token: &Token) -> Ident {
@@ -817,11 +852,13 @@ impl<'a> Parser<'a> {
     }
 
     /// With no alias or argument yet, preserve an expression named `when`
-    /// wherever a call, index, subtraction or comparison can follow it.
+    /// wherever a call, index, subtraction or comparison can follow it. A
+    /// property after `when` makes `when` the primary argument.
     fn starts_bare_guard(&self) -> bool {
         let condition = |i| {
             self.starts_expr(self.nth(i))
                 && !(self.is_word(self.nth(i), "not") && self.is_word(self.nth(i + 1), "in"))
+                && !self.starts_line_key(i)
         };
         self.is_word(self.peek(), "when")
             && condition(1)
@@ -832,8 +869,16 @@ impl<'a> Parser<'a> {
             && !(self.is_word(self.nth(1), "when") && condition(2))
     }
 
-    /// `Invoke = Header Tail`, including the header of an inline case.
+    /// `Invoke = Header Tail`, including the header of an inline case, which
+    /// takes no block.
     fn invoke(&mut self, caption: Option<Caption>, line_only: bool) -> R<Invoke> {
+        let saved = std::mem::replace(&mut self.line_keys, true);
+        let result = self.invoke_inner(caption, line_only);
+        self.line_keys = saved;
+        result
+    }
+
+    fn invoke_inner(&mut self, caption: Option<Caption>, line_only: bool) -> R<Invoke> {
         let first = self.bump();
         let mut head = vec![self.ident(first)];
         while self.peek().kind == Kind::Dot {
@@ -841,7 +886,7 @@ impl<'a> Parser<'a> {
             head.push(self.expect_ident("the name of an operation after \".\"")?);
         }
         let mut primary = None;
-        if self.starts_expr(self.peek()) && !self.starts_bare_guard() {
+        if self.starts_expr(self.peek()) && !self.starts_line_key(0) && !self.starts_bare_guard() {
             let token = self.peek();
             if token.span.start == self.last_end {
                 return Err(self.unexpected(
@@ -851,13 +896,17 @@ impl<'a> Parser<'a> {
             }
             primary = Some(self.expr()?);
         }
-        let alias = self.step_alias()?;
+        let alias = if self.starts_line_key(0) {
+            None
+        } else {
+            self.step_alias()?
+        };
         let mut props = Vec::new();
-        if self.is_word(self.peek(), "when") {
+        if self.is_word(self.peek(), "when") && !self.starts_line_key(0) {
             let key = self.bump().span;
             let value = self.expr()?;
             props.push(Property::When { key, value });
-            if self.is_word(self.peek(), "when") {
+            if self.is_word(self.peek(), "when") && !self.starts_line_key(0) {
                 self.issue(Code::Repeated, self.peek().span, "when is given twice");
                 return Err(Stop);
             }
@@ -872,51 +921,67 @@ impl<'a> Parser<'a> {
             props,
             line: false,
         };
-        let token = self.peek();
-        match token.kind {
-            Kind::Newline => {
-                self.bump();
+        // `Tail = LineTail | ":" NL IN Part+ OUT`. A case on one line has
+        // only the line tail.
+        if !line_only && self.peek().kind == Kind::Colon {
+            let colon = self.bump().span.end;
+            let token = self.peek();
+            if token.kind != Kind::Newline {
+                if token.kind != Kind::Error {
+                    let position = self.position_of(token);
+                    self.report(
+                        Code::UnexpectedToken,
+                        position,
+                        "a colon after the head opens a block and ends the line; \
+                         write the properties on the line of the head without it",
+                    );
+                }
+                return Err(Stop);
             }
-            Kind::Colon => {
-                let colon = self.bump().span.end;
-                let result = if self.peek().kind == Kind::Newline {
-                    if line_only {
-                        return Err(self.unexpected(self.peek(), "a property on the case line"));
-                    }
-                    self.bump();
-                    invoke
-                        .props
-                        .extend(self.block(colon, Self::part).unwrap_or_default());
-                    Ok(())
-                } else {
-                    invoke.line = true;
-                    self.line_parts(&mut invoke.props)
-                };
-                // The properties before an error are checked too: an error
-                // of a constraint can stand before the error of the grammar.
-                self.group_keys(&mut invoke.props);
-                self.check_properties(invoke.props.iter(), Some(&invoke));
-                result?;
-                invoke.span = invoke.span.to(Span::new(self.last_end, self.last_end));
-            }
-            _ => {
-                return Err(self.unexpected(token, "\":\" or the end of the line"));
-            }
+            self.bump();
+            self.line_keys = false;
+            invoke
+                .props
+                .extend(self.block(colon, Self::part).unwrap_or_default());
+            self.group_keys(&mut invoke.props);
+            self.check_properties(invoke.props.iter(), Some(&invoke));
+        } else {
+            let before = invoke.props.len();
+            let result = self.line_parts(&mut invoke.props);
+            invoke.line = invoke.props.len() > before;
+            // The properties before an error are checked too: an error
+            // of a constraint can stand before the error of the grammar.
+            self.group_keys(&mut invoke.props);
+            self.check_properties(invoke.props.iter(), Some(&invoke));
+            result?;
         }
+        invoke.span = invoke.span.to(Span::new(self.last_end, self.last_end));
         Ok(invoke)
     }
 
-    /// `LinePart ("," LinePart)* NL`.
+    /// `LineTail = (","? LinePart)* NL`. A property without a comma before
+    /// it needs a space before it (language.md, section 33.14, rule 14).
     fn line_parts(&mut self, props: &mut Vec<Property>) -> R<()> {
         loop {
-            props.push(self.line_part()?);
-            if self.peek().kind != Kind::Comma {
-                break;
+            let token = self.peek();
+            match token.kind {
+                Kind::Newline => {
+                    self.bump();
+                    return Ok(());
+                }
+                Kind::Comma => {
+                    self.bump();
+                }
+                Kind::Ident if token.span.start == self.last_end => {
+                    return Err(self.unexpected(token, "a space or a comma before the property"));
+                }
+                Kind::Ident => {}
+                _ => {
+                    return Err(self.unexpected(token, "\",\", a property or the end of the line"));
+                }
             }
-            self.bump();
+            props.push(self.line_part()?);
         }
-        self.expect(Kind::Newline, "\",\" or the end of the line")?;
-        Ok(())
     }
 
     /// A property in the body of an invocation (`Part`).
@@ -1385,14 +1450,14 @@ impl<'a> Parser<'a> {
     /// `Or = And ("or" And)*`.
     fn or(&mut self) -> R<Expr> {
         self.chain(Self::and, |p| {
-            p.is_word(p.peek(), "or").then_some(BinOp::Or)
+            (p.is_word(p.peek(), "or") && !p.at_line_key()).then_some(BinOp::Or)
         })
     }
 
     /// `And = Not ("and" Not)*`.
     fn and(&mut self) -> R<Expr> {
         self.chain(Self::not, |p| {
-            p.is_word(p.peek(), "and").then_some(BinOp::And)
+            (p.is_word(p.peek(), "and") && !p.at_line_key()).then_some(BinOp::And)
         })
     }
 
@@ -1426,7 +1491,7 @@ impl<'a> Parser<'a> {
             self.enter()?;
             if self.peek().kind == Kind::LBracket {
                 let open = self.bump().span;
-                let index = self.expr()?;
+                let index = self.nested(Self::expr)?;
                 let close = self.expect(Kind::RBracket, "\"]\" after the index")?.span;
                 let base = std::mem::replace(expr, Expr::Null(open));
                 *expr = Expr::Index {
@@ -1483,38 +1548,41 @@ impl<'a> Parser<'a> {
                     self.name_or_call(self.ident(token))
                 }
             },
-            Kind::LParen => {
-                let open = self.bump().span;
-                let inner = self.expr()?;
-                let close = self.expect(Kind::RParen, "\")\"")?.span;
+            Kind::LParen => self.nested(|p| {
+                let open = p.bump().span;
+                let inner = p.expr()?;
+                let close = p.expect(Kind::RParen, "\")\"")?.span;
                 Ok(Expr::Paren {
                     inner: Box::new(inner),
                     span: open.to(close),
                 })
-            }
-            Kind::LBrace => self.record_literal(),
-            Kind::LBracket => {
-                let open = self.bump().span;
-                let mut items = Vec::new();
-                while self.peek().kind != Kind::RBracket {
-                    let item = self.expr()?;
-                    if items.is_empty() && self.is_word(self.peek(), "for") {
-                        return self.comprehension(open, item);
-                    }
-                    items.push(item);
-                    if self.peek().kind != Kind::Comma {
-                        break;
-                    }
-                    self.bump();
-                }
-                let close = self.expect(Kind::RBracket, "\",\" or \"]\"")?.span;
-                Ok(Expr::List {
-                    items,
-                    span: open.to(close),
-                })
-            }
+            }),
+            Kind::LBrace => self.nested(Self::record_literal),
+            Kind::LBracket => self.nested(Self::list),
             _ => Err(self.unexpected(token, "a value")),
         }
+    }
+
+    /// `"[" (ExprList | Comprehension)? "]"`.
+    fn list(&mut self) -> R<Expr> {
+        let open = self.bump().span;
+        let mut items = Vec::new();
+        while self.peek().kind != Kind::RBracket {
+            let item = self.expr()?;
+            if items.is_empty() && self.is_word(self.peek(), "for") {
+                return self.comprehension(open, item);
+            }
+            items.push(item);
+            if self.peek().kind != Kind::Comma {
+                break;
+            }
+            self.bump();
+        }
+        let close = self.expect(Kind::RBracket, "\",\" or \"]\"")?.span;
+        Ok(Expr::List {
+            items,
+            span: open.to(close),
+        })
     }
 
     /// The string literal of `token`, with its insertions parsed.
@@ -1573,8 +1641,9 @@ impl<'a> Parser<'a> {
         let saved = (self.tokens, self.pos, self.last_end);
         self.tokens = tokens;
         self.pos = 0;
-        let result = self.expr().and_then(|expr| {
-            self.expect(Kind::Eof, "the end of the insertion")?;
+        let result = self.nested(|p| {
+            let expr = p.expr()?;
+            p.expect(Kind::Eof, "the end of the insertion")?;
             Ok(expr)
         });
         (self.tokens, self.pos, self.last_end) = saved;

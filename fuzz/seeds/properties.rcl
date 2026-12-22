@@ -1,4 +1,4 @@
-exec "configure $key": each: key, value in labels, when: value != "", notify: [reload, restart]
+exec "configure $key", each: key, value in labels, when: value != "", notify: [reload, restart]
 
 exec "prepare":
     each: item in nodes

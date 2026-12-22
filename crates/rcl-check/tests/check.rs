@@ -1678,9 +1678,9 @@ param flag: bool
 defaults for exec: stdin: text
 
 exec "cat"
-exec "cat": stdin: raw
-exec "cat": stdin: "ok" if flag else text
-exec "cat": stdin: base64.decode("AP8=")
+exec "cat", stdin: raw
+exec "cat", stdin: "ok" if flag else text
+exec "cat", stdin: base64.decode("AP8=")
 "#;
     let plan = check_all(source).unwrap();
     round_trip("UTF-8 input", &plan);
@@ -1697,7 +1697,7 @@ exec "cat": stdin: base64.decode("AP8=")
 fn utf8_arguments_keep_bytes_context_for_generic_results() {
     let source = r#"defaults for exec: stdin: first([]) ?? base64.decode("")
 exec "cat"
-exec "cat": stdin: first([]) ?? base64.decode("")
+exec "cat", stdin: first([]) ?? base64.decode("")
 "#;
     let plan = check_all(source).unwrap();
     round_trip("inferred stdin bytes", &plan);
@@ -1740,7 +1740,7 @@ fn utf8_arguments_obey_the_contract_and_report_the_original_position() {
         .find(|a| a.name == "stdin")
         .unwrap()
         .utf8 = false;
-    let parsed = rcl_syntax::parse("main.rcl", b"exec \"cat\": stdin: \"x\"\n");
+    let parsed = rcl_syntax::parse("main.rcl", b"exec \"cat\", stdin: \"x\"\n");
     let errors = rcl_check::check(&parsed, &contracts, &Profile::all(&contracts)).unwrap_err();
     assert_eq!(errors[0].code.to_string(), "RCL2301");
 }
@@ -2454,7 +2454,7 @@ commands:
         ("param x: string?\ninstall x\n", "RCL2304", (2, 9)),
         ("param x: list[string]?\ninstall x\n", "RCL2304", (2, 9)),
         (
-            "install [\"a\", \"b\"]: hosts: \"one\"\n",
+            "install [\"a\", \"b\"], hosts: \"one\"\n",
             "RCL2301",
             (1, 28),
         ),
@@ -2999,15 +2999,15 @@ fn exec_read_matches_an_explicit_assertion_before_defaults() {
     for (short, long) in [
         (
             "exec.read \"git rev-parse HEAD\" as rev\noutput: rev.text\n",
-            "exec \"git rev-parse HEAD\" as rev: readOnly: true\noutput: rev.text\n",
+            "exec \"git rev-parse HEAD\" as rev, readOnly: true\noutput: rev.text\n",
         ),
         (
-            "target.exec.read [\"test\", \"-e\", \"path\"] as f: okCodes: [1], when: true\noutput: f.exitCode ?? 0\n",
-            "exec [\"test\", \"-e\", \"path\"] as f: readOnly: true, okCodes: [1], when: true\noutput: f.exitCode ?? 0\n",
+            "target.exec.read [\"test\", \"-e\", \"path\"] as f, okCodes: [1], when: true\noutput: f.exitCode ?? 0\n",
+            "exec [\"test\", \"-e\", \"path\"] as f, readOnly: true, okCodes: [1], when: true\noutput: f.exitCode ?? 0\n",
         ),
         (
-            "exec.read: cmd: [\"true\"]\n",
-            "exec: readOnly: true, cmd: [\"true\"]\n",
+            "exec.read cmd: [\"true\"]\n",
+            "exec readOnly: true, cmd: [\"true\"]\n",
         ),
     ] {
         for defaults in ["", "defaults for exec: readOnly: false, workdir: \"/\"\n"] {
@@ -3023,7 +3023,7 @@ fn exec_read_matches_an_explicit_assertion_before_defaults() {
 fn exec_read_reports_the_second_binding_and_preserves_exec_fields() {
     for (source, code, line, col) in [
         ("exec.read \"pwd\":\n    readOnly: true\n", "RCL2204", 2, 5),
-        ("exec.read \"pwd\": readOnly: false\n", "RCL2204", 1, 18),
+        ("exec.read \"pwd\", readOnly: false\n", "RCL2204", 1, 18),
         ("exec.read \"pwd\" as p\noutput: p.ok\n", "RCL2002", 2, 11),
         ("exec.read\n", "RCL2203", 1, 1),
         ("message.read \"a\"\n", "RCL2004", 1, 9),
@@ -3081,11 +3081,11 @@ fn exec_read_completion_respects_qualified_operations_and_the_contract() {
 #[test]
 fn path_conditions_guard_optional_result_fields_after_defaults() {
     for invocation in [
-        "exec \"x\" as step: creates: \"flag\"",
-        "target.exec.read \"x\" as step: removes: \"flag\"",
+        "exec \"x\" as step, creates: \"flag\"",
+        "target.exec.read \"x\" as step, removes: \"flag\"",
         "defaults for exec: creates: \"flag\"\nexec \"x\" as step",
         "defaults for exec: removes: \"flag\"\nexec.read \"x\" as step",
-        "probe \"x\" as step: removes: \"flag\"",
+        "probe \"x\" as step, removes: \"flag\"",
     ] {
         for field in ["text", "stdout", "stderr", "exitCode"] {
             let source = format!("{invocation}\noutput: step.{field}\n");
@@ -3107,7 +3107,7 @@ fn path_conditions_keep_the_result_present_inside_the_success_output() {
     let source = "exec \"x\" as p:\n    creates: \"flag\"\n    output: result.text\n";
     for tail in [
         "output: p.output ?? \"-\"",
-        "message p.output: when: p.succeeded",
+        "message p.output, when: p.succeeded",
     ] {
         check_all(&format!("{source}{tail}\n")).unwrap();
     }
@@ -3121,7 +3121,7 @@ fn path_conditions_keep_the_result_present_inside_the_success_output() {
 #[test]
 fn path_conditions_reject_empty_and_nul_constant_paths() {
     for (prefix, path) in [
-        ("exec \"x\": creates: ", r#""""#),
+        ("exec \"x\", creates: ", r#""""#),
         ("defaults for exec: removes: ", r#""a\u0000b""#),
     ] {
         let d = &check_all(&format!("{prefix}{path}\n")).unwrap_err()[0];
@@ -3135,19 +3135,19 @@ fn header_guards_match_guard_properties_for_plans_and_narrowing() {
     for (short, long) in [
         (
             "message note when note has value",
-            "message note: when: note has value",
+            "message note, when: note has value",
         ),
         (
-            "message x when x has value: each: x in [note]",
-            "message x: each: x in [note], when: x has value",
+            "message x when x has value, each: x in [note]",
+            "message x, each: x in [note], when: x has value",
         ),
         (
             "exec.read [\"echo\", note] as x when note has value:\n    workdir: \"/\"\noutput: x.text ?? \"-\"",
             "exec.read [\"echo\", note] as x:\n    workdir: \"/\"\n    when: note has value\noutput: x.text ?? \"-\"",
         ),
         (
-            "exec as x when enabled: cmd: [\"echo\"]",
-            "exec as x: cmd: [\"echo\"], when: enabled",
+            "exec as x when enabled, cmd: [\"echo\"]",
+            "exec as x, cmd: [\"echo\"], when: enabled",
         ),
     ] {
         let prefix = "param note: string?\nparam enabled: bool\n";
@@ -3158,10 +3158,44 @@ fn header_guards_match_guard_properties_for_plans_and_narrowing() {
 }
 
 #[test]
+fn optional_property_commas_give_the_same_plan() {
+    for sources in [
+        [
+            "exec \"echo\" as x, when: enabled, workdir: \"/\"",
+            "exec \"echo\" as x when: enabled workdir: \"/\"",
+            "exec \"echo\" as x, when: enabled workdir: \"/\"",
+            "exec \"echo\" as x:\n    when: enabled\n    workdir: \"/\"",
+        ],
+        [
+            "message item as m, each: item in [\"a\", \"b\"], output: item",
+            "message item as m each: item in [\"a\", \"b\"] output: item",
+            "message item as m each: item in [\"a\", \"b\"], output: item",
+            "message item as m:\n    each: item in [\"a\", \"b\"]\n    output: item",
+        ],
+        [
+            "exec cmd: [\"true\"], readOnly: true",
+            "exec, cmd: [\"true\"] readOnly: true",
+            "exec cmd: [\"true\"] readOnly: true",
+            "exec:\n    cmd: [\"true\"]\n    readOnly: true",
+        ],
+    ] {
+        let prefix = "param enabled: bool\n";
+        let plans = sources.map(|source| {
+            let plan = check_all(&format!("{prefix}{source}\n"))
+                .unwrap_or_else(|e| panic!("{source}: {e:?}"));
+            without_positions(&plan)
+        });
+        for (source, plan) in sources.iter().zip(&plans) {
+            assert_eq!(plan, &plans[0], "{source}");
+        }
+    }
+}
+
+#[test]
 fn an_explicit_current_target_resolves_to_the_same_operation() {
     for source in [
         "exec \"uptime\"\n",
-        "exec \"echo ok\" as probe: readOnly: true\n\noutput: probe.text\n",
+        "exec \"echo ok\" as probe, readOnly: true\n\noutput: probe.text\n",
         "message \"ready\"\n",
     ] {
         let short = check_all(source).unwrap();
@@ -3217,9 +3251,9 @@ output:
 #[test]
 fn operation_each_binds_map_keys_and_restores_the_surrounding_scope() {
     let source = r#"param labels: map[string]
-message key + value: each: key, value in labels
-message value: each: value in labels
-message item as repeated: each: item in ["ok"]
+message key + value, each: key, value in labels
+message value, each: value in labels
+message item as repeated, each: item in ["ok"]
 values:
     item: repeated.status
 output: item
@@ -3230,9 +3264,9 @@ output: item
 
 #[test]
 fn operation_each_separates_aggregate_output_types() {
-    let source = r#"message item as text: each: item in ["ok"], output: item
-message item as number: each: item in ["ok"], output: 1
-message item as bare: each: item in ["ok"]
+    let source = r#"message item as text, each: item in ["ok"], output: item
+message item as number, each: item in ["ok"], output: 1
+message item as bare, each: item in ["ok"]
 output:
     text: text.items
     number: number.items
@@ -3255,26 +3289,26 @@ output:
 #[test]
 fn operation_each_respects_scope_and_collection_types() {
     for (source, code) in [
-        ("message x: each: x in 3\n", "RCL2301"),
-        ("message x: each: x in x\n", "RCL2001"),
-        ("message x: each: x, x in [1]\n", "RCL2006"),
-        ("param x: int\nmessage x: each: x in [1]\n", "RCL2007"),
-        ("message x: each: x in [\"ok\"]\nmessage x\n", "RCL2001"),
-        ("message i: each: i, x in [\"ok\"]\n", "RCL2301"),
+        ("message x, each: x in 3\n", "RCL2301"),
+        ("message x, each: x in x\n", "RCL2001"),
+        ("message x, each: x, x in [1]\n", "RCL2006"),
+        ("param x: int\nmessage x, each: x in [1]\n", "RCL2007"),
+        ("message x, each: x in [\"ok\"]\nmessage x\n", "RCL2001"),
+        ("message i, each: i, x in [\"ok\"]\n", "RCL2301"),
         (
-            "message x as m: each: x in [\"ok\"]\noutput: m.items\n",
+            "message x as m, each: x in [\"ok\"]\noutput: m.items\n",
             "RCL2002",
         ),
         (
-            "exec [x] as m: each: x in [\"ok\"]\noutput: m.text\n",
+            "exec [x] as m, each: x in [\"ok\"]\noutput: m.text\n",
             "RCL2002",
         ),
         (
-            "exec [x] as m: each: x in [\"ok\"], output: result.text\noutput: m.output\n",
+            "exec [x] as m, each: x in [\"ok\"], output: result.text\noutput: m.output\n",
             "RCL2002",
         ),
         (
-            "param s: string?\nmessage s: each: x in [1], when: s has value\nmessage s\n",
+            "param s: string?\nmessage s, each: x in [1], when: s has value\nmessage s\n",
             "RCL2304",
         ),
     ] {
@@ -3286,7 +3320,7 @@ fn operation_each_respects_scope_and_collection_types() {
 #[test]
 fn operation_each_validates_bindings_source_scope_and_aggregate() {
     let source = r#"param labels: map[string]
-message value as batch: each: key, value in labels, output: key
+message value as batch, each: key, value in labels, output: key
 output: batch.items
 "#;
     let valid = check_all(source).unwrap();
@@ -3327,9 +3361,9 @@ output: batch.items
 #[test]
 fn unimplemented_properties_cannot_silently_change_a_program() {
     for (source, at) in [
-        ("exec \"x\": notify: restart\n", (1, 11)),
-        ("exec \"x\": concurrency: 2, each: x in [1]\n", (1, 11)),
-        ("exec \"x\": policy.timeout: 1m\n", (1, 11)),
+        ("exec \"x\", notify: restart\n", (1, 11)),
+        ("exec \"x\", concurrency: 2, each: x in [1]\n", (1, 11)),
+        ("exec \"x\", policy.timeout: 1m\n", (1, 11)),
         ("exec \"x\":\n    sensitive: true\n", (2, 5)),
         ("exec \"x\":\n    outputs.text: result.text\n", (2, 5)),
         ("exec \"x\":\n    args:\n        when: false\n", (2, 5)),
@@ -3809,7 +3843,7 @@ exec "make":
             "RCL2009",
         ),
         (
-            "defaults for exec: workdir: 1\nexec \"make\": workdir: \".\"\n",
+            "defaults for exec: workdir: 1\nexec \"make\", workdir: \".\"\n",
             "RCL2301",
         ),
         (
@@ -4149,7 +4183,7 @@ fn errors_of_slice_1() {
         ),
         (
             "own name in the output",
-            "exec \"a\" as x: output: x.text\n",
+            "exec \"a\" as x, output: x.text\n",
             "RCL2009",
             1,
             24,
@@ -4185,7 +4219,7 @@ fn errors_of_slice_1() {
         ),
         (
             "operand of not",
-            "message \"a\": when: not 1\n",
+            "message \"a\", when: not 1\n",
             "RCL2301",
             1,
             24,
@@ -4228,7 +4262,7 @@ fn errors_of_slice_1() {
         ),
         (
             "reading an optional binding after a guarded step",
-            "param on: bool\nexec \"a\" as x: when: on\nvalues: t: x.text\nmessage t\n",
+            "param on: bool\nexec \"a\" as x, when: on\nvalues: t: x.text\nmessage t\n",
             "RCL2303",
             4,
             9,
@@ -4242,7 +4276,7 @@ fn errors_of_slice_1() {
         ),
         (
             "nullable value in a list",
-            "exec \"a\" as x\nexec \"b\": okCodes: [x.exitCode]\n",
+            "exec \"a\" as x\nexec \"b\", okCodes: [x.exitCode]\n",
             "RCL2304",
             2,
             21,
@@ -4330,7 +4364,7 @@ fn accepted_sources_of_slice_1() {
         ),
         (
             "comparison with an empty list",
-            "values: a: [\"x\"]\nmessage \"b\": when: a != []\n",
+            "values: a: [\"x\"]\nmessage \"b\", when: a != []\n",
         ),
         (
             "result in the output",
@@ -4612,7 +4646,7 @@ fn guards_do_not_escape_or_apply_to_other_paths() {
         assert_eq!(errors[0].code.to_string(), code, "{expr}");
     }
     let errors = check_all(&format!(
-        "{params}message a: when: a has value\nmessage a\n"
+        "{params}message a, when: a has value\nmessage a\n"
     ))
     .unwrap_err();
     assert_eq!(errors[0].code.to_string(), "RCL2304");
@@ -4652,7 +4686,7 @@ fn type_tests_refine_only_stable_references_in_the_guarded_branch() {
         "param v: any\noutput: v.x + 1 if v.x is int? and v.x != null else 0",
         "param v: int?\noutput: v + 1 if v is int else 0",
         "param v: map[any]\noutput: v[\"a\"] + 2 if v[\"a\"] is int else 0",
-        "param v: any\nmessage v: when: v is string",
+        "param v: any\nmessage v, when: v is string",
         "param v: list[any]\noutput: collect\n    each: item in v\n    when: item is int\n    item: item + 1",
     ] {
         let p = check_all(source).unwrap_or_else(|d| panic!("{source} {d:?}"));
@@ -4664,7 +4698,7 @@ fn type_tests_refine_only_stable_references_in_the_guarded_branch() {
         "param v: any\noutput: v.x + 1 if v.y is int else 0",
         "param v: any\nparam i: int\noutput: v[i] + 1 if v[i] is int else 0",
         "param v: any\noutput: v.x + 1 if v.x is int? else 0",
-        "param v: any\nmessage v: when: v is string\nmessage v",
+        "param v: any\nmessage v, when: v is string\nmessage v",
     ] {
         assert!(check_all(source).is_err(), "{source}");
     }

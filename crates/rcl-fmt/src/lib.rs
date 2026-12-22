@@ -571,7 +571,11 @@ impl Printer<'_> {
             && !self.has_comment(head_start, invoke.span.end, true, head_col)
             && let Some(parts) = self.line_parts(properties, indent + INDENT)
         {
-            let line = format!("{head}: {parts}");
+            // A space after a bare operation name, a comma after an
+            // argument, alias or guard (format.md, section 9.2).
+            let bare = invoke.primary.is_none() && invoke.alias.is_none() && guard.is_none();
+            let separator = if bare { " " } else { ", " };
+            let line = format!("{head}{separator}{parts}");
             if self.fits(indent, &line, invoke.span.end) {
                 self.unit(indent, head_start, invoke.span.end, &line);
                 return false;

@@ -91,7 +91,7 @@ fn fragments_own_their_line_break_and_never_fold() {
 #[test]
 fn a_marker_needs_a_whole_value() {
     for source in [
-        "a: b: |\n    x",
+        "a b: |\n    x",
         "a:\n    when: f>\n        x",
         "param a: string = |-\n    x",
         "values: a: |\n    x",

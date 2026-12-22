@@ -4,7 +4,7 @@ param name: string = "world"
 values:
     greeting: "Hello, $name"
 
-exec ["echo", greeting] as compact: readOnly: true
+exec ["echo", greeting] as compact, readOnly: true
 exec ["echo", greeting] as block:
     readOnly: true    # Keep the second spelling.
 
