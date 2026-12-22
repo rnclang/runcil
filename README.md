@@ -1193,6 +1193,18 @@ cases by file and name. New failures, unexpected passes and removed cases
 fail the suite. Remove a line when its case passes. No case of
 `slice1.yaml` can be listed.
 
+The grammar corpus of the specification, `conformance/grammar/corpus.json`,
+holds short inputs derived from the grammar with the results of the
+reference review. `cargo test -p rcl-conformance --test grammar_corpus`
+parses each input with `rcl-syntax` and compares acceptance, the code and
+position of the first error, and the tree: no node may cross a node of the
+reference reading. An accepted file must also format to a text that formats
+to itself and parses to the same tree. A disagreement names the input, the
+expected and the actual result. The pinned commit decides the corpus; a pin
+without the file has nothing to compare. [Known failures of the corpus](conformance/grammar-corpus-failures.txt)
+name each input by its root and its source as a JSON string, with the same
+rules as the other list.
+
 ## Design notes
 
 The [design for `runcil doc`](docs/design/doc/README.md) compares Markdown,
