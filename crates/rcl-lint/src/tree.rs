@@ -1,0 +1,556 @@
+//! The rules that need the syntax alone (language.md, section 40.7): they
+//! read the tree of a selected file.
+
+use std::collections::HashSet;
+
+use rcl_diag::{Code, Source, Span};
+use rcl_syntax::ast::{
+    ArgValue, Binding, Decl, Defaults, Expr, Fields, File, Group, GroupPart, Handler, Ident,
+    Invoke, Item, Key, MatchStep, ParamEntry, Property, TemplatePart,
+};
+
+use crate::Finding;
+use crate::words::{self, Word};
+
+/// A selected file, as the rules of the syntax read it.
+pub(crate) struct Tree<'a> {
+    file: &'a File,
+    source: &'a Source,
+    /// The aliases of the imports of local modules. `defaults` does not
+    /// reach their invocations.
+    modules: HashSet<&'a str>,
+    /// The sessions that a head can start with.
+    sessions: HashSet<&'a str>,
+}
+
+/// A construct that the walk over the steps of a file visits.
+#[derive(Clone, Copy)]
+enum Node<'a> {
+    Invoke(&'a Invoke),
+    Group(&'a Group),
+    Match(&'a MatchStep),
+    Binding(&'a Binding),
+    Handler(&'a Handler),
+}
+
+impl<'a> Tree<'a> {
+    pub(crate) fn new(file: &'a File, source: &'a Source) -> Self {
+        let mut modules = HashSet::new();
+        let mut sessions = HashSet::from(["local", "sudo"]);
+        for decl in &file.declarations {
+            match decl {
+                Decl::Import(import) => {
+                    if import.path.literal().is_some_and(|p| p.starts_with('.')) {
+                        modules.insert(import.alias.name.as_str());
+                    }
+                }
+                Decl::Session(session) => {
+                    sessions.insert(session.name.name.as_str());
+                }
+                Decl::Sessions(_, list) => {
+                    sessions.extend(list.iter().map(|s| s.name.name.as_str()));
+                }
+                _ => {}
+            }
+        }
+        Self {
+            file,
+            source,
+            modules,
+            sessions,
+        }
+    }
+
+    /// A finding of `code` at `at`, about the owner that starts at `owner`.
+    fn finding(
+        &self,
+        code: Code,
+        at: u32,
+        message: String,
+        owner: Option<u32>,
+        property: Option<&str>,
+    ) -> Finding {
+        Finding {
+            rule: code.rule().expect("an advice code names its rule").into(),
+            at: self.source.position(at),
+            message,
+            owner,
+            property: property.map(str::to_owned),
+        }
+    }
+
+    /// Visits every step, binding and handler of the file, at any depth,
+    /// with the `defaults` of its scope from the outside in.
+    fn walk(&self, visit: &mut dyn FnMut(Node<'a>, &[&'a Defaults])) {
+        let mut scope: Vec<&'a Defaults> = self
+            .file
+            .declarations
+            .iter()
+            .filter_map(|decl| match decl {
+                Decl::Defaults(defaults) => Some(defaults),
+                _ => None,
+            })
+            .collect();
+        for decl in &self.file.declarations {
+            if let Decl::Handler(handler) = decl {
+                visit(Node::Handler(handler), &scope);
+                walk_items(&handler.body.items, &mut scope, visit);
+            }
+        }
+        walk_items(&self.file.items, &mut scope, visit);
+    }
+
+    /// The head of an invocation without a session before it.
+    fn head<'i>(&self, invoke: &'i Invoke) -> &'i [Ident] {
+        let head = invoke.operation_head();
+        match head {
+            [session, rest @ ..]
+                if !rest.is_empty() && self.sessions.contains(session.name.as_str()) =>
+            {
+                rest
+            }
+            _ => head,
+        }
+    }
+
+    /// The operation that an invocation names, without a session before
+    /// it: `exec`, `exec.read`, `apt.repository`.
+    fn operation(&self, invoke: &Invoke) -> String {
+        let parts: Vec<&str> = self
+            .head(invoke)
+            .iter()
+            .map(|id| id.name.as_str())
+            .collect();
+        parts.join(".")
+    }
+
+    /// Whether an invocation invokes a local module, also through a
+    /// session.
+    fn module(&self, invoke: &Invoke) -> bool {
+        self.head(invoke)
+            .first()
+            .is_some_and(|id| self.modules.contains(id.name.as_str()))
+    }
+}
+
+fn walk_items<'a>(
+    items: &'a [Item],
+    scope: &mut Vec<&'a Defaults>,
+    visit: &mut dyn FnMut(Node<'a>, &[&'a Defaults]),
+) {
+    for item in items {
+        match item {
+            Item::Values(values) => {
+                for binding in &values.bindings {
+                    visit(Node::Binding(binding), scope);
+                }
+            }
+            Item::Invoke(invoke) => {
+                visit(Node::Invoke(invoke), scope);
+                for property in properties(invoke) {
+                    if let Property::Hook { body, .. } = property {
+                        walk_items(&body.items, scope, visit);
+                    }
+                }
+            }
+            Item::Group(group) => {
+                visit(Node::Group(group), scope);
+                let outer = scope.len();
+                scope.extend(group.parts.iter().filter_map(|part| match part {
+                    GroupPart::Defaults(defaults) => Some(defaults),
+                    _ => None,
+                }));
+                for prefix in &group.prefixes {
+                    if let Property::Hook { body, .. } = &prefix.property {
+                        walk_items(&body.items, scope, visit);
+                    }
+                }
+                for part in &group.parts {
+                    match part {
+                        GroupPart::Property(property) => {
+                            if let Property::Hook { body, .. } = property.as_ref() {
+                                walk_items(&body.items, scope, visit);
+                            }
+                        }
+                        GroupPart::Values(values) => {
+                            for binding in &values.bindings {
+                                visit(Node::Binding(binding), scope);
+                            }
+                        }
+                        GroupPart::Handler(handler) => {
+                            visit(Node::Handler(handler), scope);
+                            walk_items(&handler.body.items, scope, visit);
+                        }
+                        GroupPart::Steps(steps) => walk_items(&steps.items, scope, visit),
+                        GroupPart::Defaults(_) => {}
+                    }
+                }
+                scope.truncate(outer);
+            }
+            Item::Match(step) => {
+                visit(Node::Match(step), scope);
+                for case in &step.cases {
+                    walk_items(&case.items, scope, visit);
+                }
+            }
+        }
+    }
+}
+
+/// The properties of an invocation as written: its prefix properties, then
+/// the properties of its line or block.
+fn properties(invoke: &Invoke) -> impl Iterator<Item = &Property> {
+    invoke
+        .prefixes
+        .iter()
+        .map(|prefix| &prefix.property)
+        .chain(&invoke.props)
+}
+
+/// The value of the property with the canonical path `path`, such as
+/// `policy.attempts`, in any layout.
+fn value<'p>(properties: impl IntoIterator<Item = &'p Property>, path: &str) -> Option<&'p Expr> {
+    let (first, rest) = path
+        .split_once('.')
+        .map_or((path, None), |(a, b)| (a, Some(b)));
+    properties.into_iter().find_map(|property| match property {
+        Property::Arg { name, value } if name.name == first => match (value, rest) {
+            (ArgValue::Expr(expr), None) => Some(expr),
+            (ArgValue::Expr(Expr::Fields(fields)), Some(rest)) => field(fields, rest),
+            (ArgValue::Fields(fields), Some(rest)) => field(fields, rest),
+            _ => None,
+        },
+        Property::Fields { name, fields } if name.name == first => field(fields, rest?),
+        _ => None,
+    })
+}
+
+fn field<'p>(fields: &'p Fields, path: &str) -> Option<&'p Expr> {
+    let (first, rest) = path
+        .split_once('.')
+        .map_or((path, None), |(a, b)| (a, Some(b)));
+    fields.fields.iter().find_map(|f| {
+        let same = match &f.key {
+            Key::Name(id) => id.name == first,
+            Key::Str(s) => s.literal().as_deref() == Some(first),
+        };
+        match (&f.value, rest) {
+            _ if !same => None,
+            (value, None) => Some(value),
+            (Expr::Fields(fields), Some(rest)) => field(fields, rest),
+            _ => None,
+        }
+    })
+}
+
+/// The value of an argument of an invocation: the primary argument if it
+/// binds `name`, or the property `name`.
+fn argument<'p>(invoke: &'p Invoke, name: &str, primary: bool) -> Option<&'p Expr> {
+    invoke
+        .primary
+        .as_ref()
+        .filter(|_| primary)
+        .or_else(|| value(properties(invoke), name))
+}
+
+/// The command of an invocation of `exec`, by its words.
+fn exec_command(tree: &Tree<'_>, invoke: &Invoke) -> Option<Vec<Word>> {
+    match tree.operation(invoke).as_str() {
+        "exec" | "exec.read" => words::command(argument(invoke, "cmd", true)?),
+        _ => None,
+    }
+}
+
+/// The script of an invocation of `sh`, if it is a literal.
+fn sh_script<'p>(tree: &Tree<'_>, invoke: &'p Invoke) -> Option<&'p rcl_syntax::ast::Str> {
+    if tree.operation(invoke) != "sh" {
+        return None;
+    }
+    match argument(invoke, "script", true)? {
+        Expr::Str(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// `RCL7002`: `exec` runs `sh -c` or `bash -c`.
+pub(crate) fn shell_in_exec(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    tree.walk(&mut |node, _| {
+        let Node::Invoke(invoke) = node else { return };
+        let Some(words) = exec_command(tree, invoke) else {
+            return;
+        };
+        if let [Some(shell), Some(c), ..] = words.as_slice()
+            && matches!(words::program(shell), "sh" | "bash")
+            && c == "-c"
+        {
+            let start = invoke.head[0].span.start;
+            out.push(tree.finding(
+                Code::ShellInExec,
+                start,
+                format!("exec runs {shell} -c: the operation sh runs a script"),
+                Some(start),
+                None,
+            ));
+        }
+    });
+}
+
+/// The reserved words, special built-ins and intrinsic utilities of the
+/// POSIX shell. `[[`, `]]`, `function` and `select` are reserved in some
+/// shells.
+const SHELL_WORDS: &[&str] = &[
+    "!", "{", "}", "case", "do", "done", "elif", "else", "esac", "fi", "for", "if", "in", "then",
+    "until", "while", "[[", "]]", "function", "select", "break", ":", "continue", ".", "eval",
+    "exec", "exit", "export", "readonly", "return", "set", "shift", "times", "trap", "unset",
+    "alias", "bg", "cd", "command", "fc", "fg", "getopts", "hash", "jobs", "kill", "read", "type",
+    "ulimit", "umask", "unalias", "wait",
+];
+
+/// `RCL7003`: a script of `sh` uses nothing of a shell.
+pub(crate) fn needless_shell(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    tree.walk(&mut |node, _| {
+        let Node::Invoke(invoke) = node else { return };
+        let Some(literal) = sh_script(tree, invoke) else {
+            return;
+        };
+        let script = words::script(literal);
+        // A first word with an insertion can be anything, so it gets no
+        // advice.
+        let Some(Some(first)) = script.words.first() else {
+            return;
+        };
+        if script.plain && !first.contains('=') && !SHELL_WORDS.contains(&first.as_str()) {
+            let start = invoke.head[0].span.start;
+            out.push(tree.finding(
+                Code::NeedlessShell,
+                start,
+                "the script uses nothing of a shell: exec runs the same command line".into(),
+                Some(start),
+                None,
+            ));
+        }
+    });
+}
+
+/// The operation that does the work of a program, by the program and its
+/// first argument.
+fn operation_for(program: &str, first: Option<&str>) -> Option<&'static str> {
+    Some(match (program, first) {
+        ("systemctl", Some("restart" | "try-restart" | "reload-or-restart")) => "service.restart",
+        ("systemctl", Some("reload")) => "service.reload",
+        ("systemctl", Some("daemon-reload")) => "systemd.reload of std/systemd",
+        ("systemctl", _) => "service",
+        ("apt" | "apt-get" | "dnf" | "yum" | "apk" | "zypper", _) => "package",
+        ("mkdir", _) => "directory",
+        ("chown" | "chmod", _) => "file or directory, with owner, group and mode",
+        ("ln", _) => "link",
+        ("rm", _) => "file or directory, with state: absent",
+        ("useradd" | "usermod", _) => "user",
+        _ => return None,
+    })
+}
+
+/// `RCL7004`: a process does the work of an operation.
+pub(crate) fn process_for_operation(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    tree.walk(&mut |node, _| {
+        let Node::Invoke(invoke) = node else { return };
+        let (words, appends) = match (exec_command(tree, invoke), sh_script(tree, invoke)) {
+            (Some(words), _) => (words, false),
+            (None, Some(literal)) => {
+                let script = words::script(literal);
+                (script.words, script.appends)
+            }
+            (None, None) => return,
+        };
+        let Some(Some(first)) = words.first() else {
+            return;
+        };
+        let program = words::program(first);
+        let known = |test: &dyn Fn(&str) -> bool| words.iter().flatten().any(|w| test(w));
+        let arg = words.get(1).cloned().flatten();
+        let operation = match program {
+            "curl" if known(&|w| w == "-o" || w == "--output") => "net.download",
+            "sed" if known(&|w| w.starts_with("-i") || w == "--in-place") => "file.line",
+            "echo" | "printf" if appends => "file.line or file.block",
+            _ => match operation_for(program, arg.as_deref()) {
+                Some(operation) => operation,
+                None => return,
+            },
+        };
+        let start = invoke.head[0].span.start;
+        out.push(tree.finding(
+            Code::ProcessForOperation,
+            start,
+            format!("{program} does the work of the operation {operation}"),
+            Some(start),
+            None,
+        ));
+    });
+}
+
+/// The value of an integer literal.
+fn integer(source: &Source, span: Span) -> Option<i64> {
+    let text = &source.text()[span.start as usize..span.end as usize];
+    match text.strip_prefix("0o") {
+        Some(octal) => i64::from_str_radix(octal, 8).ok(),
+        None => text.parse().ok(),
+    }
+}
+
+/// `RCL7011`: `attempts` above 1 without `delay`.
+pub(crate) fn attempts_without_delay(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    tree.walk(&mut |node, scope| {
+        let Node::Invoke(invoke) = node else { return };
+        let Some(Expr::Int(span)) = value(properties(invoke), "policy.attempts") else {
+            return;
+        };
+        if integer(tree.source, *span).is_none_or(|n| n <= 1)
+            || value(properties(invoke), "policy.delay").is_some()
+        {
+            return;
+        }
+        // `defaults` reaches no invocation of a local module.
+        let operation = tree.operation(invoke);
+        let module = tree.module(invoke);
+        let name = if operation == "exec.read" {
+            "exec"
+        } else {
+            operation.as_str()
+        };
+        let defaulted = !module
+            && scope.iter().any(|defaults| {
+                let named = defaults.operations.is_empty()
+                    || defaults.operations.iter().any(|op| {
+                        let parts: Vec<&str> = op.iter().map(|id| id.name.as_str()).collect();
+                        parts.join(".") == name
+                    });
+                named && value(&defaults.entries, "policy.delay").is_some()
+            });
+        if !defaulted {
+            out.push(tree.finding(
+                Code::TriesWithoutDelay,
+                span.start,
+                "attempts is above 1, and the operation has no delay between its tries".into(),
+                Some(invoke.head[0].span.start),
+                Some("policy.attempts"),
+            ));
+        }
+    });
+}
+
+/// How a name must be written.
+#[derive(Clone, Copy)]
+enum Case {
+    /// `releaseTag`: no `_`, and no uppercase letter first.
+    Lower,
+    /// `Server`: no `_`, and no lowercase letter first.
+    Upper,
+}
+
+/// `RCL7013`: a name is not in camel case.
+pub(crate) fn camel_case(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    let mut check = |name: &Ident, case: Case, owner: Option<u32>| {
+        let first = name.name.chars().next();
+        let wrong = name.name.contains('_')
+            || match case {
+                Case::Lower => first.is_some_and(char::is_uppercase),
+                Case::Upper => first.is_some_and(char::is_lowercase),
+            };
+        if wrong {
+            let style = match case {
+                Case::Lower => "camel case, as in releaseTag",
+                Case::Upper => "camel case with an uppercase letter first, as in Server",
+            };
+            out.push(tree.finding(
+                Code::NotCamelCase,
+                name.span.start,
+                format!("the name {} is not in {style}", name.name),
+                owner,
+                None,
+            ));
+        }
+    };
+    for decl in &tree.file.declarations {
+        match decl {
+            Decl::Import(import) => check(&import.alias, Case::Lower, Some(import.span.start)),
+            Decl::Params(params) => {
+                for entry in &params.entries {
+                    if let ParamEntry::Named(param) = entry {
+                        check(&param.name, Case::Lower, Some(param.span.start));
+                    }
+                }
+            }
+            Decl::Record(record) => check(&record.name, Case::Upper, None),
+            Decl::Template(template) => {
+                check(&template.name, Case::Lower, None);
+                for part in &template.parts {
+                    match part {
+                        TemplatePart::Param(param) => check(&param.name, Case::Lower, None),
+                        TemplatePart::Values(values) => {
+                            for binding in &values.bindings {
+                                check(&binding.name, Case::Lower, None);
+                            }
+                        }
+                        TemplatePart::Section(section) => {
+                            for part in &section.parts {
+                                if let rcl_syntax::ast::SectionPart::Each(each) = part {
+                                    for name in &each.names {
+                                        check(name, Case::Lower, None);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut steps = Vec::new();
+    tree.walk(&mut |node, _| steps.push(node));
+    for node in steps {
+        match node {
+            Node::Binding(binding) => {
+                check(&binding.name, Case::Lower, Some(binding.name.span.start));
+            }
+            Node::Handler(handler) => check(&handler.name, Case::Lower, None),
+            Node::Match(step) => {
+                if let Some(alias) = &step.alias {
+                    check(alias, Case::Lower, None);
+                }
+            }
+            Node::Invoke(invoke) => {
+                let owner = Some(invoke.head[0].span.start);
+                for property in properties(invoke) {
+                    if let Property::Each(each) = property {
+                        for name in &each.names {
+                            check(name, Case::Lower, owner);
+                        }
+                    }
+                }
+                if let Some(alias) = &invoke.alias {
+                    check(alias, Case::Lower, owner);
+                }
+            }
+            Node::Group(group) => {
+                let owner = Some(group.header.start);
+                let props = group.prefixes.iter().map(|p| &p.property).chain(
+                    group.parts.iter().filter_map(|part| match part {
+                        GroupPart::Property(property) => Some(property.as_ref()),
+                        _ => None,
+                    }),
+                );
+                for property in props {
+                    if let Property::Each(each) = property {
+                        for name in &each.names {
+                            check(name, Case::Lower, owner);
+                        }
+                    }
+                }
+                if let Some(alias) = &group.alias {
+                    check(alias, Case::Lower, owner);
+                }
+            }
+        }
+    }
+}

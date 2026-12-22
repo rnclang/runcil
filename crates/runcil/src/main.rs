@@ -1,13 +1,14 @@
-//! The command `runcil`: checks, documents, formats, tests, runs and builds Runcil
-//! scenarios.
+//! The command `runcil`: checks, documents, formats, lints, tests, runs and
+//! builds Runcil scenarios.
 //!
 //! The commands and the exit statuses follow `spec/tool.md` of
-//! rnclang/rnclang. `run` follows design/architecture.md, section 3, and
-//! `build` section 4.
+//! rnclang/rnclang. `run` follows design/architecture.md, section 3,
+//! `build` section 4, and `lint` section 9.
 
 mod build;
 mod cache;
 mod doc;
+mod lint;
 mod run;
 mod source;
 mod test;
@@ -25,6 +26,9 @@ Commands:
   fmt --check path...   Print the files that are not in their canonical text
   fmt --diff path...    Print how each file differs from its canonical text
   fmt -                 Format standard input to standard output
+  lint [options] [path...]
+                        Check scenarios and print the advice of the lint
+                        rules (default .)
   doc [options] [path...]
                         Write a reference in Markdown, JSON or HTML
   test [options] [path...]
@@ -74,7 +78,7 @@ pub mod status {
 }
 
 /// The help of each command.
-const HELP: [(&str, &str); 9] = [
+const HELP: [(&str, &str); 10] = [
     (
         "check",
         "usage: runcil check [options] path...
@@ -109,6 +113,34 @@ change, and ends with 1 if there is one. --diff changes nothing and prints
 the differences. - reads one source from standard input and writes its
 canonical text to standard output. A file with a syntax error is not
 changed, and the status is 3.
+",
+    ),
+    (
+        "lint",
+        "usage: runcil lint [options] [path...]
+
+Checks each file as the entry file of a scenario, like check, and prints
+the advice of the lint rules about it on standard error. A directory means
+every .rcl file below it. The default is the current directory. If the
+check fails, only the rules that need the syntax report advice.
+
+The section lint of runcil.yaml at the root of the project gives a rule
+the level off, advice (the default) or error, by its name. A rule at the
+level error reports its advice as errors. @nolint(rule): \"reason\" before
+an owner keeps a rule from reporting advice about it.
+
+Exit with 0 without errors, 1 if a rule at the level error reported advice
+or if --deny is given and there was advice, 2 for invalid options, an
+unreadable file or an error of runcil.yaml, and 3 if the check failed.
+
+  --deny                   Fail if there is advice
+  --target os/arch         The build target that selects the source. Without
+                           it, this machine
+  --os name                Check the steps of each entry file as on a host
+                           with the profile linux or darwin, as check does
+  --project-root dir       Limit file references to this directory
+  --max-file-size size     Limit each file (default 256MiB)
+  --max-project-size size  Limit the project (default 1GiB)
 ",
     ),
     (
@@ -272,6 +304,7 @@ fn main() -> ExitCode {
             Some(_) => match *command {
                 "check" => source::check(rest),
                 "fmt" => source::fmt(rest),
+                "lint" => lint::lint(rest),
                 "test" => test::test(rest),
                 "doc" => doc::doc(rest),
                 "run" => run::run(rest),

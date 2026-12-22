@@ -17,3 +17,4 @@ rcl-diag.workspace = true
 rcl-lint.workspace = true
 rcl-plan.workspace = true
 rcl-syntax.workspace = true
+saphyr-parser = "0.4.1"

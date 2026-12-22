@@ -1,6 +1,6 @@
 # runcil
 
-`runcil` checks, formats, runs and builds [Runcil](https://github.com/rnclang/rnclang)
+`runcil` checks, formats, lints, runs and builds [Runcil](https://github.com/rnclang/rnclang)
 scenarios. It compiles a `.rcl` scenario to LLVM, links it with the
 [Runcil runtime](https://github.com/rnclang/runtime), and produces one
 executable. Linux programs are static. On macOS they use the system library.
@@ -63,6 +63,40 @@ has more than three entries or it exceeds 100 columns after formatting.
 Indentation and trailing comments count. The formatter keeps explicit
 dotted keys, titles and aliases in place. The
 [layout example](fuzz/seeds/layout.rcl) uses both styles in one file.
+
+## Lint a scenario
+
+`runcil lint` checks each file like `runcil check` and then prints the
+advice of the lint rules on standard error. The advice names its code and
+its rule. This file gets the advice of `shell-in-exec` and of
+`needless-shell`:
+
+```rcl
+exec ["sh", "-c", "make"]
+sh "make install"
+```
+
+`exec` with `sh -c` is a script that `sh` can run, and `sh "make install"`
+needs no shell: `exec "make install"` does the same. If the check fails,
+`lint` prints the errors and only the advice of the rules that need the
+syntax. The rules of this version are `shell-in-exec`, `needless-shell`,
+`process-for-operation`, `attempts-without-delay` and `camel-case`.
+
+The section `lint` of `runcil.yaml` at the root of the project gives a
+rule the level `off`, `advice` (the default) or `error`. A rule at the
+level `error` reports its advice as errors.
+
+```yaml
+lint:
+  camel-case: error
+  unused-nolint: off
+```
+
+`lint` exits with 0, or with 1 if a rule at the level `error` reported
+advice or if `--deny` is given and there was advice. A name that no rule
+has and a level that does not exist are errors of the project: `lint`
+prints them with their place in `runcil.yaml` and exits with 2. A failed
+check exits with 3.
 
 ## Infer parameter types from defaults
 
@@ -683,9 +717,8 @@ exec "make install"
 
 `check` reports a rule that is not registered (`RCL2010`), a selector that
 names a property the owner does not give, and an empty or computed
-reason. The rules themselves and a `lint` command are not part of runcil
-yet; the matching of advice to directives runs in the lint stage of the
-conformance suite.
+reason. `runcil lint` reports an entry that matches no advice of its rule
+as `unused-nolint`. A comment never keeps a rule quiet.
 
 ## Select the source for a target
 

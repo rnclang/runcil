@@ -5,6 +5,7 @@
 //! (language.md, section 40.5), so an import that the target removes is
 //! never read and a file that the target excludes loads no import.
 
+mod manifest;
 mod path;
 
 use std::collections::HashMap;
@@ -17,6 +18,8 @@ use rcl_contract::{Contract, Profile, Profiles, Target};
 use rcl_diag::{Code, Diagnostic, Source};
 use rcl_plan::{Resource, ResourceStore};
 use rcl_syntax::ast::Decl;
+
+pub use manifest::{MANIFEST, ManifestError, lint_levels};
 
 /// Limits on the bytes read from a project (values.md, section 18).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
