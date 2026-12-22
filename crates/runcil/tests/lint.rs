@@ -69,6 +69,12 @@ fn advice_goes_to_standard_error_and_deny_fails() {
     );
     assert!(err.contains("(camel-case)"), "{err}");
     assert_eq!(runcil(&dir.0, &["lint", "--deny", "main.rcl"]).0, 1);
+    // --os gives the profile of the target, as for check.
+    assert_eq!(
+        runcil(&dir.0, &["lint", "--os", "linux", "main.rcl"]),
+        (status, err.clone())
+    );
+    assert_eq!(runcil(&dir.0, &["lint", "--os=plan9", "main.rcl"]).0, 2);
     // The default path is the working directory.
     let (all, below) = runcil(&dir.0, &["lint"]);
     assert_eq!(all, status);
