@@ -211,11 +211,11 @@ fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
     diagnostic(case.error.as_ref(), error)
 }
 
-/// A lint case runs the rules of the case and applies the lint directives
-/// of the entry file. The rules of section 40.7 are not implemented yet
-/// (#35 and #36), so a case that names one fails.
+/// A lint case runs the rules of the case and the registered rules that it
+/// names, and applies the lint directives of the entry file. A case that
+/// names a registered rule that runcil does not implement yet fails.
 fn lint(case: &LintCase, standard: &[Contract]) -> Option<String> {
-    use rcl_lint::{Finding, Registry, UNUSED};
+    use rcl_lint::{Finding, Level, Registry, UNUSED};
     let mut contracts = standard.to_vec();
     contracts.extend_from_slice(&case.contracts);
     let profile = Profile::all(&contracts);
@@ -230,14 +230,14 @@ fn lint(case: &LintCase, standard: &[Contract]) -> Option<String> {
             continue;
         }
         if standard_rules.names(&rule.name) {
-            if rule.level != "off" {
+            if rule.level != "off" && rcl_lint::rule(&rule.name).is_none() {
                 return Some(format!("the rule {} is not implemented", rule.name));
             }
         } else {
             fixtures.push(rule.name.clone());
         }
     }
-    let registry = Registry::with(fixtures);
+    let registry = Registry::with(fixtures.iter().cloned());
     let project = match rcl_project::Project::memory(
         &case.source,
         &case.files,
@@ -255,27 +255,28 @@ fn lint(case: &LintCase, standard: &[Contract]) -> Option<String> {
     let parsed = project.entry_syntax();
     let mut got = Vec::new();
     if parsed.diagnostics.is_empty() && !project.excluded() {
-        let check_failed = result.is_err();
-        let level = |name: &str| {
-            case.rules
-                .iter()
-                .find(|r| r.name == name)
-                .map(|r| r.level.as_str())
-                .unwrap_or(if name == UNUSED { "advice" } else { "off" })
+        let checked = result.is_ok();
+        let level = |name: &str| match case.rules.iter().find(|r| r.name == name) {
+            Some(rule) => rule.level.parse().unwrap_or(Level::Advice),
+            None if name == UNUSED => Level::Advice,
+            None => Level::Off,
         };
-        let runs = |name: &str| {
-            level(name) != "off"
-                && !(check_failed && case.rules.iter().any(|r| r.name == name && r.needs_check))
+        // A rule of the case runs as a registered rule with its needs.
+        let runs = |name: &str| match case.rules.iter().find(|r| r.name == name) {
+            Some(rule) if fixtures.contains(&rule.name) => {
+                level(name) != Level::Off && (checked || !rule.needs_check)
+            }
+            _ => rcl_lint::runs(name, level(name), checked),
         };
+        let owners = rcl_lint::owners(&parsed.file, &contracts);
         let findings: Vec<Finding> = case
             .rules
             .iter()
-            .filter(|rule| runs(&rule.name))
+            .filter(|rule| fixtures.contains(&rule.name) && runs(&rule.name))
             .flat_map(|rule| {
-                rule.reports
-                    .iter()
-                    .flatten()
-                    .map(|&(line, column)| Finding {
+                rule.reports.iter().flatten().map(|&(line, column)| {
+                    let (owner, property) = rcl_lint::locate(&owners, &parsed.source, line, column);
+                    Finding {
                         rule: rule.name.clone(),
                         at: rcl_diag::Position {
                             file: "main.rcl".into(),
@@ -283,12 +284,14 @@ fn lint(case: &LintCase, standard: &[Contract]) -> Option<String> {
                             column,
                             offset: 0,
                         },
-                    })
+                        message: String::new(),
+                        owner,
+                        property,
+                    }
+                })
             })
             .collect();
-        let owners = rcl_lint::owners(&parsed.file, &contracts);
-        let (_, failed) = rcl_lint::validate(&owners, &registry, &parsed.source);
-        got = rcl_lint::suppress(&owners, &failed, &findings, runs, &parsed.source)
+        got = rcl_lint::lint(parsed, &contracts, &registry, &runs, findings)
             .into_iter()
             .map(|f| (f.rule, f.at.line, f.at.column))
             .collect();

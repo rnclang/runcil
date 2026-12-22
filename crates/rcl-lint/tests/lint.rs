@@ -3,7 +3,7 @@
 //! 40.6).
 
 use rcl_diag::Position;
-use rcl_lint::{Finding, Kind, Registry, owners, suppress, validate};
+use rcl_lint::{Finding, Kind, Registry, locate, owners, suppress, validate};
 
 /// The canonical paths of the properties of the owners of `source`.
 fn paths(source: &str) -> Vec<(Kind, Vec<String>)> {
@@ -71,14 +71,20 @@ fn advice(source: &str, rules: &[&str], findings: &[(&str, u32, u32)]) -> Vec<(S
     assert!(errors.is_empty(), "{errors:?}");
     let findings: Vec<_> = findings
         .iter()
-        .map(|&(rule, line, column)| Finding {
-            rule: rule.into(),
-            at: Position {
-                file: "main.rcl".into(),
-                line,
-                column,
-                offset: 0,
-            },
+        .map(|&(rule, line, column)| {
+            let (owner, property) = locate(&owners, &parsed.source, line, column);
+            Finding {
+                rule: rule.into(),
+                at: Position {
+                    file: "main.rcl".into(),
+                    line,
+                    column,
+                    offset: 0,
+                },
+                message: String::new(),
+                owner,
+                property,
+            }
         })
         .collect();
     suppress(&owners, &failed, &findings, |_| true, &parsed.source)

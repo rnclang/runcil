@@ -1,0 +1,130 @@
+//! The rules that runcil implements, what each needs, and the levels of a
+//! rule (language.md, sections 40.6 and 40.7).
+
+use std::fmt;
+use std::str::FromStr;
+
+use rcl_diag::Code;
+
+use crate::tree::{self, Tree};
+use crate::{Finding, UNUSED};
+
+/// What a rule needs. A rule that needs the check runs only when the check
+/// passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Needs {
+    /// The tree of the file alone.
+    Syntax,
+    /// The names, types and contracts that the check resolved.
+    Check,
+}
+
+/// The level of a rule. A level changes how advice is reported, and not
+/// what a directive matches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Level {
+    /// The rule does not run.
+    Off,
+    /// The rule reports advice.
+    #[default]
+    Advice,
+    /// The rule reports its advice as errors.
+    Error,
+}
+
+impl FromStr for Level {
+    type Err = ();
+
+    /// Parses `off`, `advice` or `error`.
+    fn from_str(s: &str) -> Result<Level, ()> {
+        match s {
+            "off" => Ok(Level::Off),
+            "advice" => Ok(Level::Advice),
+            "error" => Ok(Level::Error),
+            _ => Err(()),
+        }
+    }
+}
+
+impl fmt::Display for Level {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Level::Off => "off",
+            Level::Advice => "advice",
+            Level::Error => "error",
+        })
+    }
+}
+
+/// A lint rule that runcil implements.
+pub struct Rule {
+    /// The advice code of the rule. diagnostics.yaml gives its name.
+    pub code: Code,
+    /// What the rule needs.
+    pub needs: Needs,
+    find: fn(&Tree<'_>, &mut Vec<Finding>),
+}
+
+impl Rule {
+    /// The name of the rule, such as `shell-in-exec`.
+    pub fn name(&self) -> &'static str {
+        self.code.rule().expect("an advice code names its rule")
+    }
+
+    /// Adds the findings of the rule on `tree` to `out`.
+    pub(crate) fn find(&self, tree: &Tree<'_>, out: &mut Vec<Finding>) {
+        (self.find)(tree, out);
+    }
+}
+
+impl fmt::Debug for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Rule")
+            .field("code", &self.code)
+            .field("needs", &self.needs)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The rules that runcil implements, in the order of their codes.
+pub static RULES: &[Rule] = &[
+    Rule {
+        code: Code::ShellInExec,
+        needs: Needs::Syntax,
+        find: tree::shell_in_exec,
+    },
+    Rule {
+        code: Code::NeedlessShell,
+        needs: Needs::Syntax,
+        find: tree::needless_shell,
+    },
+    Rule {
+        code: Code::ProcessForOperation,
+        needs: Needs::Syntax,
+        find: tree::process_for_operation,
+    },
+    Rule {
+        code: Code::TriesWithoutDelay,
+        needs: Needs::Syntax,
+        find: tree::attempts_without_delay,
+    },
+    Rule {
+        code: Code::NotCamelCase,
+        needs: Needs::Syntax,
+        find: tree::camel_case,
+    },
+];
+
+/// The implemented rule with the name `name`.
+pub fn rule(name: &str) -> Option<&'static Rule> {
+    RULES.iter().find(|rule| rule.name() == name)
+}
+
+/// Whether the rule `name` runs at `level`, when the check passed if
+/// `checked` holds. [`UNUSED`] runs at every level but `off`. A rule that
+/// runcil does not implement never runs, so no entry of `@nolint` for it is
+/// reported as unused.
+pub fn runs(name: &str, level: Level, checked: bool) -> bool {
+    level != Level::Off
+        && (name == UNUSED || rule(name).is_some_and(|r| checked || r.needs == Needs::Syntax))
+}

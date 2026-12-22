@@ -230,11 +230,20 @@ impl Diagnostic {
     /// line. Conversion errors omit both excerpts to avoid printing input
     /// that failed to convert. With `color`, add terminal escape sequences.
     pub fn render(&self, sources: &[Source], color: bool) -> String {
+        self.render_as(Severity::Error, sources, color)
+    }
+
+    /// [`Diagnostic::render`] with the word of `severity` before the code.
+    pub fn render_as(&self, severity: Severity, sources: &[Source], color: bool) -> String {
         let style = Style::new(color);
+        let (word, tint) = match severity {
+            Severity::Error => ("error", style.red),
+            Severity::Advice => ("advice", style.yellow),
+        };
         let mut out = String::new();
         out.push_str(&format!(
-            "{}{}:{} {}error {}{}: {}\n",
-            style.bold, self.position, style.reset, style.red, self.code, style.reset, self.message
+            "{}{}:{} {tint}{word} {}{}: {}\n",
+            style.bold, self.position, style.reset, self.code, style.reset, self.message
         ));
         let sources = if self.code == Code::ConversionFailed {
             &[][..]
@@ -264,6 +273,16 @@ impl fmt::Display for Diagnostic {
     }
 }
 
+/// How a diagnostic is reported: as an error, or as the advice of a lint
+/// rule (language.md, section 40.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// An error, or the advice of a rule at the level `error`.
+    Error,
+    /// The advice of a rule.
+    Advice,
+}
+
 /// Sorts diagnostics as `values.md`, section 17, orders them: by the name of
 /// the file, then by the position, then by the code.
 pub fn sort(diagnostics: &mut [Diagnostic]) {
@@ -277,6 +296,7 @@ pub fn sort(diagnostics: &mut [Diagnostic]) {
 struct Style {
     bold: &'static str,
     red: &'static str,
+    yellow: &'static str,
     blue: &'static str,
     reset: &'static str,
 }
@@ -287,6 +307,7 @@ impl Style {
             Style {
                 bold: "\x1b[1m",
                 red: "\x1b[1;31m",
+                yellow: "\x1b[1;33m",
                 blue: "\x1b[1;34m",
                 reset: "\x1b[0m",
             }
@@ -294,6 +315,7 @@ impl Style {
             Style {
                 bold: "",
                 red: "",
+                yellow: "",
                 blue: "",
                 reset: "",
             }

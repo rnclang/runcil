@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rcl_contract::Target;
-use rcl_diag::{Diagnostic, Source};
+use rcl_diag::{Diagnostic, Severity, Source};
 
 use crate::{Failure, status};
 
@@ -364,37 +364,10 @@ pub fn entry(
     if project.excluded() && !named {
         return Ok(Entry::LeftOut);
     }
-    let root = project.root().to_path_buf();
     match project.check_profiles(contracts, profiles) {
         Ok(checked) => Ok(Entry::Valid(Box::new((project, checked)))),
-        Err(mut diags) => {
-            // Keep the command's spelling for its entry. Never relabel
-            // diagnostics from an imported file with the name of the caller.
-            let display = |name: &str| -> Arc<str> {
-                if name == project.entry() {
-                    path.to_string_lossy().into()
-                } else {
-                    let p = root.join(name);
-                    let cwd = std::env::current_dir().ok();
-                    cwd.as_deref()
-                        .and_then(|d| p.strip_prefix(d).ok())
-                        .unwrap_or(&p)
-                        .to_string_lossy()
-                        .into()
-                }
-            };
-            for group in diags.chunk_by_mut(|a, b| a.position.file == b.position.file) {
-                let name = group[0].position.file.clone();
-                let file = display(&name);
-                let text = project.source(&name).map_or("", Source::text);
-                for d in group.iter_mut() {
-                    d.position.file = file.clone();
-                    if let Some(note) = &mut d.second {
-                        note.position.file = display(&note.position.file);
-                    }
-                }
-                report(group, &Source::new(file, text));
-            }
+        Err(diags) => {
+            report_project(&project, path, diags);
             Ok(Entry::Invalid)
         }
     }
@@ -414,12 +387,58 @@ pub fn profiles_of(target: &Target, os: Option<String>) -> Result<rcl_contract::
     Ok(profiles)
 }
 
+/// Prints the diagnostics of the project of the entry `path`, in the
+/// files where they are. The entry keeps the spelling of the command, and
+/// another file is named from the working directory.
+pub fn report_project(project: &rcl_project::Project, path: &Path, mut diags: Vec<Diagnostic>) {
+    let root = project.root();
+    // Never relabel diagnostics from an imported file with the name of the
+    // caller.
+    let display = |name: &str| -> Arc<str> {
+        if name == project.entry() {
+            path.to_string_lossy().into()
+        } else {
+            relative(&root.join(name)).to_string_lossy().into()
+        }
+    };
+    for group in diags.chunk_by_mut(|a, b| a.position.file == b.position.file) {
+        let name = group[0].position.file.clone();
+        let file = display(&name);
+        let text = project.source(&name).map_or("", Source::text);
+        for d in group.iter_mut() {
+            d.position.file = file.clone();
+            if let Some(note) = &mut d.second {
+                note.position.file = display(&note.position.file);
+            }
+        }
+        report(group, &Source::new(file, text));
+    }
+}
+
+/// `path` from the working directory, if it is below it.
+pub fn relative(path: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().ok();
+    cwd.as_deref()
+        .and_then(|d| path.strip_prefix(d).ok())
+        .unwrap_or(path)
+        .to_path_buf()
+}
+
 /// Prints diagnostics on standard error, with colors on a terminal.
 pub fn report(diags: &[Diagnostic], source: &Source) {
+    report_as(diags, source, Severity::Error);
+}
+
+/// [`report`] with the word of `severity`.
+pub fn report_as(diags: &[Diagnostic], source: &Source, severity: Severity) {
     let color = std::io::stderr().is_terminal()
         && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let mut err = std::io::stderr().lock();
     for d in diags {
-        let _ = write!(err, "{}", d.render(std::slice::from_ref(source), color));
+        let _ = write!(
+            err,
+            "{}",
+            d.render_as(severity, std::slice::from_ref(source), color)
+        );
     }
 }

@@ -293,6 +293,7 @@ dependencies = [
  "rcl-lint",
  "rcl-plan",
  "rcl-syntax",
+ "saphyr-parser",
 ]
 
 [[package]]
@@ -364,6 +365,7 @@ dependencies = [
  "rcl-contract",
  "rcl-diag",
  "rcl-fmt",
+ "rcl-lint",
  "rcl-llvm",
  "rcl-plan",
  "rcl-project",

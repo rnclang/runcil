@@ -224,7 +224,6 @@ lint/rules.yaml	a list with one element where one item is enough
 lint/rules.yaml	a rule that is off reports nothing
 lint/rules.yaml	a secret on standard input
 lint/rules.yaml	a selector keeps the advice about attempts from being reported
-lint/rules.yaml	a shell without -c and a script of sh
 lint/rules.yaml	a step that can change a machine without a title
 lint/rules.yaml	a title, a read-only process and an operation that changes nothing
 lint/rules.yaml	a tolerated failure that nothing reads
@@ -238,18 +237,11 @@ lint/rules.yaml	an operation of local in a group with on
 lint/rules.yaml	an operation of local outside a group with on
 lint/rules.yaml	changedWhen alone, creates, removes, a guard and a read-only process
 lint/rules.yaml	defaults and a field of an output that the short forms give
-lint/rules.yaml	exec that runs a shell with -c
 lint/rules.yaml	guards that are constants
-lint/rules.yaml	names in camel case and a field of a document
-lint/rules.yaml	names that are not in camel case
-lint/rules.yaml	processes that do the work of an operation
-lint/rules.yaml	processes that no operation replaces
 lint/rules.yaml	processes that say nothing about a second run
 lint/rules.yaml	read-only processes that only read
 lint/rules.yaml	read-only processes that run an action that changes a machine
 lint/rules.yaml	readOnly from defaults
-lint/rules.yaml	scripts that need a shell
-lint/rules.yaml	scripts that use nothing of a shell
 lint/rules.yaml	stdout in a comparison
 lint/rules.yaml	suspicious-read-only at the level error
 lint/rules.yaml	text and trimmed stdout in a comparison
