@@ -76,7 +76,7 @@ impl Parser<'_> {
             Kind::Eq => BinOp::Eq,
             Kind::NotEq => BinOp::NotEq,
             _ if self.is_word(token, "in") => BinOp::In,
-            _ if self.is_word(token, "not") && self.is_word(self.nth(1), "in") => BinOp::NotIn,
+            _ if self.is_word(token, "not") => self.not_in()?,
             _ => return Ok(left),
         };
         let mut span = self.bump().span;

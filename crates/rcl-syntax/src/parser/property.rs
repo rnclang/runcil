@@ -178,6 +178,12 @@ impl Parser<'_> {
         }
         let name = self.ident(token);
         self.bump();
+        if !dotted
+            && self.peek().kind == Kind::Colon
+            && let Some((at, wanted)) = self.not_fields(1)
+        {
+            return Err(self.unexpected(at, wanted));
+        }
         let value = self.key_value(true, !line, "\":\" after the name of a property")?;
         if !line && !value.ends_line() {
             self.expect(Kind::Newline, "the end of the line")?;
