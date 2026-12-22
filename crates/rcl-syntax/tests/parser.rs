@@ -577,6 +577,83 @@ fn short_forms_give_the_same_nodes() {
 type Error = (&'static str, u32, u32);
 
 #[test]
+fn the_error_stands_at_the_first_token_that_cannot_continue() {
+    // language.md, section 33.13: a token that can still start a form of
+    // the grammar is no error, the one after it is.
+    let rows: [(&str, &str, Error); 13] = [
+        (
+            "not starts not in",
+            "exec \"a\":\n    when: x not y\n",
+            ("RCL1101", 2, 17),
+        ),
+        (
+            "not starts not in, in a condition of the build",
+            "@build: \"linux\" not [\"a\"]\nexec \"a\"\n",
+            ("RCL1101", 1, 21),
+        ),
+        (
+            "policy without a dot is the primary argument",
+            "exec policy: x\n",
+            ("RCL1101", 1, 14),
+        ),
+        (
+            "always is the primary argument",
+            "exec always: x\n",
+            ("RCL1101", 1, 14),
+        ),
+        (
+            "a dotted when is the primary argument",
+            "exec when.x: 1\n",
+            ("RCL1101", 1, 14),
+        ),
+        (
+            "a key of a block of fields in the block",
+            "exec \"a\":\n    policy: x\n",
+            ("RCL1101", 2, 14),
+        ),
+        (
+            "a key of a block of fields in a prefix",
+            "@[args]: x\nexec \"a\"\n",
+            ("RCL1101", 1, 11),
+        ),
+        (
+            "no key of a block of fields in a prefix",
+            "@[policy]: 1\nexec \"a\"\n",
+            ("RCL1101", 1, 12),
+        ),
+        (
+            "policy after the primary argument",
+            "exec \"a\", policy: x\n",
+            ("RCL1101", 1, 11),
+        ),
+        (
+            "outputs of the file without a colon",
+            "outputs\n",
+            ("RCL1101", 1, 8),
+        ),
+        ("a word after outputs", "outputs x: 1\n", ("RCL1101", 1, 9)),
+        ("a dot after outputs", "outputs.x: 1\n", ("RCL1101", 1, 8)),
+        (
+            "a key of the outputs of the file",
+            "outputs: x\n",
+            ("RCL1101", 1, 11),
+        ),
+    ];
+    for (name, source, error) in rows {
+        let parsed = parse("main.rcl", source.as_bytes());
+        let (code, line, column) = error;
+        assert_eq!(errors(&parsed), [(code.into(), line, column)], "{name}");
+    }
+    // With the block that the colon opens, policy is the primary argument.
+    let parsed = parse("main.rcl", b"exec policy:\n    workdir: \"/\"\n");
+    assert_eq!(errors(&parsed), []);
+    let Some(Item::Invoke(invoke)) = parsed.file.items.first() else {
+        panic!("an invocation")
+    };
+    assert!(matches!(&invoke.primary, Some(Expr::Name(name)) if name.name == "policy"));
+}
+
+#[test]
 fn errors_and_recovery() {
     let rows: [(&str, &str, &[Error]); 10] = [
         (

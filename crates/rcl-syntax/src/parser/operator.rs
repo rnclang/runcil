@@ -64,7 +64,7 @@ impl Parser<'_> {
             Kind::Gt => BinOp::Gt,
             Kind::Ge => BinOp::Ge,
             _ if self.is_word(token, "in") => BinOp::In,
-            _ if self.is_word(token, "not") && self.is_word(self.nth(1), "in") => BinOp::NotIn,
+            _ if self.is_word(token, "not") => self.not_in()?,
             _ if self.is_word(token, "is") || self.is_word(token, "has") => {
                 return self.predicate(left);
             }
@@ -76,6 +76,16 @@ impl Parser<'_> {
         }
         let right = self.sum()?;
         Ok(self.binary(op, span, left, right))
+    }
+
+    /// `not` after an operand starts `not in`, so the first token that
+    /// cannot continue is the one after it.
+    pub(super) fn not_in(&mut self) -> R<BinOp> {
+        if self.is_word(self.nth(1), "in") {
+            return Ok(BinOp::NotIn);
+        }
+        self.bump();
+        Err(self.unexpected(self.peek(), "\"in\" after not"))
     }
 
     fn predicate(&mut self, operand: Expr) -> R<Expr> {

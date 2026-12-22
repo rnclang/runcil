@@ -224,16 +224,27 @@ impl<'a> Parser<'a> {
     /// Whether the tokens from `n` on start a property on the line of an
     /// invocation: a key, which is a dotted path at its longest, a colon,
     /// and a value on the same line. A colon at the end of the line opens
-    /// a block instead.
+    /// a block instead. `policy`, `outputs`, `args` and `using` stand on
+    /// the line only with a dotted key, `always` not at all, and only those
+    /// four and the name of an argument take a dotted key (language.md,
+    /// sections 39.3 and 39.4). Another key is no property there, and after
+    /// the head it is the primary argument.
     fn starts_line_key(&self, n: usize) -> bool {
         if self.nth(n).kind != Kind::Ident {
             return false;
         }
-        let mut n = n + 1;
-        while self.nth(n).kind == Kind::Dot && self.nth(n + 1).kind == Kind::Ident {
-            n += 2;
+        let word = self.text(self.nth(n).span);
+        let mut end = n + 1;
+        while self.nth(end).kind == Kind::Dot && self.nth(end + 1).kind == Kind::Ident {
+            end += 2;
         }
-        self.nth(n).kind == Kind::Colon && self.nth(n + 1).kind != Kind::Newline
+        let fits = if end == n + 1 {
+            !matches!(word, "policy" | "outputs" | "args" | "using" | "always")
+        } else {
+            matches!(word, "policy" | "outputs" | "args" | "using")
+                || !PROPERTY_WORDS.contains(&word)
+        };
+        fits && self.nth(end).kind == Kind::Colon && self.nth(end + 1).kind != Kind::Newline
     }
 
     /// Whether the word at hand ends an expression on the line of an
@@ -614,9 +625,16 @@ impl<'a> Parser<'a> {
                             phase = 2;
                             self.output().map(|o| output = Some(o))
                         }
-                        "outputs" if phase < 2 && self.nth(1).kind == Kind::Colon => {
+                        // `outputs` starts no invocation (`RootWord`), so the
+                        // token after it is the first that cannot continue,
+                        // also a dot: the file takes no dotted key here.
+                        "outputs" if phase < 2 => {
                             phase = 2;
-                            self.outputs().map(|o| output = Some(o))
+                            if self.nth(1).kind == Kind::Colon {
+                                self.outputs().map(|o| output = Some(o))
+                            } else {
+                                Err(self.unexpected(self.nth(1), "\":\" after outputs"))
+                            }
                         }
                         _ if starts_invoke => {
                             phase = 1;
@@ -1295,6 +1313,22 @@ impl<'a> Parser<'a> {
             self.finish_argument(expr)?
         };
         Ok(Property::Arg { name, value })
+    }
+
+    /// The token that cannot continue a block of fields that starts at
+    /// the `n`-th token, if any, and what it should be. Such a block starts
+    /// with the end of the line, or on the line with a key and its colon
+    /// (`Fields`). A key in parentheses has an error of its own
+    /// (`starts_field`).
+    fn not_fields(&self, n: usize) -> Option<(&'a Token, &'static str)> {
+        let token = self.nth(n);
+        match token.kind {
+            Kind::Newline | Kind::LParen => None,
+            Kind::Ident | Kind::Str(_) | Kind::Raw(_) => Some(self.nth(n + 1))
+                .filter(|t| t.kind != Kind::Colon)
+                .map(|t| (t, "\":\" after the key of a field")),
+            _ => Some((token, "a block of fields")),
+        }
     }
 
     /// Whether the tokens at hand start a field on the line: a key and a

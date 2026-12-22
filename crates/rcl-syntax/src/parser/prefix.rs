@@ -394,9 +394,16 @@ impl Parser<'_> {
         let path = self.dotted_path()?;
         let brackets = self.close_key(open)?;
         self.expect(Kind::Colon, "\":\" after the key")?;
-        let value = nest(path, self.value_expr(true)?);
         let name = self.ident(key);
-        if matches!(name.name.as_str(), "policy" | "outputs" | "args") {
+        let fields = matches!(name.name.as_str(), "policy" | "outputs" | "args");
+        if fields
+            && path.is_empty()
+            && let Some((at, wanted)) = self.not_fields(0)
+        {
+            return Err(self.unexpected(at, wanted));
+        }
+        let value = nest(path, self.value_expr(true)?);
+        if fields {
             if !value.ends_line() {
                 self.expect(Kind::Newline, "the end of the line")?;
             }
