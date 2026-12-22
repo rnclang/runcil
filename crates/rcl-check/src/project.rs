@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-use rcl_contract::{Contract, Profile};
+use rcl_contract::{Contract, Profile, Profiles};
 use rcl_diag::{Code, Diagnostic};
 use rcl_syntax::{
     Parsed,
@@ -54,6 +54,20 @@ pub fn check_project(
     modules: &[Module],
     contracts: &[Contract],
     profile: &Profile,
+) -> Result<Checked, Vec<Diagnostic>> {
+    check_project_with(modules, contracts, &Profiles::single(profile.clone()))
+}
+
+/// [`check_project`] with the profile of the program and those of the
+/// sessions (sessions.md, section 1.3).
+///
+/// # Errors
+///
+/// As for [`check_project`].
+pub fn check_project_with(
+    modules: &[Module],
+    contracts: &[Contract],
+    profiles: &Profiles,
 ) -> Result<Checked, Vec<Diagnostic>> {
     let Some(entry) = modules.first() else {
         return Err(vec![Diagnostic::new(
@@ -129,7 +143,7 @@ pub fn check_project(
     let folding = crate::Folding::from_env();
     for i in schedule.ready {
         let parsed = &modules[i].parsed;
-        let mut checker = Checker::new(parsed, contracts, profile, folding);
+        let mut checker = Checker::new(parsed, contracts, profiles, folding);
         checker.records.clone_from(&layouts);
         let imports = aliases[i]
             .iter()

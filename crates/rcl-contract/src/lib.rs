@@ -93,6 +93,30 @@ pub struct SessionType {
     pub name: String,
     /// The interfaces that it implements.
     pub implements: Vec<String>,
+    /// Where a session of this type gets its profile.
+    pub profile: SessionProfile,
+    /// The settings of a session of this type, in the order of the file.
+    pub args: Vec<Argument>,
+}
+
+impl SessionType {
+    /// The setting with the name `name`.
+    pub fn arg(&self, name: &str) -> Option<&Argument> {
+        self.args.iter().find(|a| a.name == name)
+    }
+}
+
+/// Where a session gets its profile (`rnclang/spec/contracts/README.md`,
+/// "The profile of a session type").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionProfile {
+    /// The profile of the program: the session works on its machine.
+    Build,
+    /// The profile of the session that the setting of this name holds,
+    /// or of the target without the setting.
+    Session(String),
+    /// The profile that the setting of this name names, a constant.
+    Argument(String),
 }
 
 /// How a successful operation reports a change before policies apply.
@@ -135,6 +159,8 @@ pub struct Operation {
     pub name: String,
     /// The interface that it belongs to, if any.
     pub interface: Option<String>,
+    /// The interface whose session a command needs, if any.
+    pub receiver: Option<String>,
     /// The underlying operation for a specialized form such as `probe`.
     pub form_of: Option<String>,
     /// How the operation reports changes.
@@ -189,6 +215,8 @@ pub struct Argument {
     /// Whether only a module of `std/` can bind the argument (language.md,
     /// section 13.16).
     pub std: bool,
+    /// The default as text, if the contract gives a scalar one.
+    pub default: Option<String>,
 }
 
 /// What a target provides.
@@ -196,11 +224,64 @@ pub struct Argument {
 pub struct Profile {
     /// The name, such as `linux`.
     pub name: String,
+    /// The name of the kernel of a machine with this system, as `uname -s`
+    /// prints it, if the profile gives it.
+    pub kernel: Option<String>,
     /// What the target provides of each contract.
     pub contracts: Vec<Provided>,
     /// The operations of the prelude that are modules and that the target
     /// provides, by their names in `std/prelude/package.yaml`.
     pub prelude: Vec<String>,
+}
+
+/// The profiles of one check: that of the program and those that sessions
+/// can have (`rnclang/spec/profiles/README.md`, "Execution contexts").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profiles {
+    /// The profile of the program: that of the operating system of its
+    /// build target.
+    pub program: Profile,
+    /// The profiles that a session can name, by their names.
+    pub named: Vec<Profile>,
+    /// The profile of every name that `named` does not give, if any.
+    pub fallback: Option<Profile>,
+    /// The name of the profile of the target of an entry file that a tool
+    /// binds, as `--os` gives it. Without it the target is the session
+    /// `local`, with the profile of the program.
+    pub target: Option<String>,
+}
+
+impl Profiles {
+    /// One profile for the program and every session, as a check case with
+    /// `profile` or with neither `profile` nor `profiles` has.
+    pub fn single(profile: Profile) -> Profiles {
+        Profiles {
+            program: profile.clone(),
+            named: Vec::new(),
+            fallback: Some(profile),
+            target: None,
+        }
+    }
+
+    /// The profile of the program for the operating system `os`, with the
+    /// profiles of the pinned specification for the sessions.
+    pub fn spec(os: &str) -> Option<Profiles> {
+        let named = profiles();
+        Some(Profiles {
+            program: named.iter().find(|p| p.name == os)?.clone(),
+            named,
+            fallback: None,
+            target: None,
+        })
+    }
+
+    /// The profile with the name `name`, if a session can have it.
+    pub fn named(&self, name: &str) -> Option<&Profile> {
+        self.named
+            .iter()
+            .find(|p| p.name == name)
+            .or(self.fallback.as_ref())
+    }
 }
 
 /// What a target provides of one contract.
@@ -221,6 +302,7 @@ impl Profile {
     pub fn all(contracts: &[Contract]) -> Profile {
         Profile {
             name: "all".to_owned(),
+            kernel: None,
             contracts: contracts
                 .iter()
                 .map(|c| Provided {
@@ -259,7 +341,7 @@ impl Profile {
         keys(
             node,
             "a profile",
-            &["profile", "name", "contracts", "prelude"],
+            &["profile", "name", "kernel", "contracts", "prelude"],
         )?;
         if text_of(node, "profile")? != "1" {
             return Err(Error("a profile has the format 1".to_owned()));
@@ -275,8 +357,14 @@ impl Profile {
             });
         }
         let prelude = names(node.get("prelude"))?;
+        let kernel = node
+            .get("kernel")
+            .map(|_| text_of(node, "kernel"))
+            .transpose()?
+            .map(str::to_owned);
         Ok(Profile {
             name,
+            kernel,
             contracts,
             prelude,
         })
@@ -359,10 +447,21 @@ impl Contract {
             });
         }
         for (session, decl) in map(node, "sessions")? {
-            keys(decl, session, &["implements", "arguments", "capabilities"])?;
+            keys(
+                decl,
+                session,
+                &["implements", "profile", "arguments", "capabilities"],
+            )?;
+            let args = map(decl, "arguments")?
+                .iter()
+                .map(|(arg, decl)| argument(session, arg, decl))
+                .collect::<Result<Vec<_>, _>>()?;
+            let profile = session_profile(session, decl, &args)?;
             contract.sessions.push(SessionType {
                 name: session.clone(),
                 implements: names(decl.get("implements"))?,
+                profile,
+                args,
             });
         }
         for (op, decl) in map(node, "commands")? {
@@ -497,90 +596,10 @@ fn operation(
             "{name}.timeout must be none or a positive duration"
         )));
     }
-    let mut args = Vec::new();
-    for (arg, decl) in map(decl, "arguments")? {
-        let allowed = [
-            "type",
-            "required",
-            "default",
-            "enum",
-            "minimum",
-            "maximum",
-            "minItems",
-            "single",
-            "sensitive",
-            "literal",
-            "utf8",
-            "deprecated",
-            "std",
-        ];
-        keys(decl, arg, &allowed)?;
-        let at = |key: &str| format!("{name}.{arg}.{key}");
-        let int = |key: &str| -> Result<Option<i64>, Error> {
-            decl.get(key)
-                .map(|n| {
-                    n.as_str()
-                        .and_then(|s| s.parse().ok())
-                        .ok_or_else(|| Error(format!("{} is not an integer", at(key))))
-                })
-                .transpose()
-        };
-        let ty = text_of(decl, "type")?;
-        let limit = |key: &str| -> Result<Option<Limit>, Error> {
-            if ty != "duration" {
-                return Ok(int(key)?.map(Limit::Int));
-            }
-            let Some(node) = decl.get(key) else {
-                return Ok(None);
-            };
-            keys(node, &at(key), &["$duration"])?;
-            let value = text_of(node, "$duration")?;
-            if !duration(value, false) {
-                return Err(Error(format!("{} is not a duration", at(key))));
-            }
-            Ok(Some(Limit::Duration(value.to_owned())))
-        };
-        let literal = match decl
-            .get("literal")
-            .map(|_| text_of(decl, "literal"))
-            .transpose()?
-        {
-            Some("command") if ty == "list[string]" => Some(Literal::Command),
-            Some("script") if ty == "string" => Some(Literal::Script),
-            Some(_) => return Err(Error(format!("{} is invalid for {ty}", at("literal")))),
-            None => None,
-        };
-        let utf8 = flag(decl, "utf8")?;
-        if decl.get("utf8").is_some() && (!utf8 || ty != "bytes") {
-            return Err(Error(format!(
-                "{} must be true on a bytes argument",
-                at("utf8")
-            )));
-        }
-        if decl.get("required").is_some() && decl.get("default").is_some() {
-            return Err(Error(format!("{name}.{arg} has both required and default")));
-        }
-        let single = flag(decl, "single")?;
-        if single && !(ty.starts_with("list[") && ty.ends_with(']')) {
-            return Err(Error(format!("{} needs a list argument", at("single"))));
-        }
-        args.push(Argument {
-            name: arg.clone(),
-            ty: ty.to_owned(),
-            single,
-            required: flag(decl, "required")?,
-            one_of: names(decl.get("enum"))?,
-            minimum: limit("minimum")?,
-            maximum: limit("maximum")?,
-            min_items: int("minItems")?
-                .map(|n| u64::try_from(n).map_err(|_| Error(at("minItems"))))
-                .transpose()?,
-            literal,
-            utf8,
-            deprecated: flag(decl, "deprecated")?,
-            std: flag(decl, "std")?,
-        });
-    }
+    let args = map(decl, "arguments")?
+        .iter()
+        .map(|(arg, decl)| argument(name, arg, decl))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut result = Vec::new();
     for (field, decl) in map(decl, "result")? {
         result.push(field_of(field, decl)?);
@@ -596,10 +615,15 @@ fn operation(
             "{name}: the primary argument {primary:?} is not declared"
         )));
     }
+    let receiver = decl
+        .get("receiver")
+        .map(|_| text_of(decl, "receiver"))
+        .transpose()?;
     Ok(Operation {
         contract: contract.to_owned(),
         name: name.to_owned(),
         interface: interface.cloned(),
+        receiver: receiver.map(str::to_owned),
         form_of: form_of.map(str::to_owned),
         changed,
         timeout: timeout.map(str::to_owned),
@@ -607,6 +631,132 @@ fn operation(
         args,
         result,
         deprecated: flag(decl, "deprecated")?,
+    })
+}
+
+/// The key `profile` of a session type. The setting that it names must
+/// hold a session, or be a string with a default and an enum.
+fn session_profile(session: &str, decl: &Node, args: &[Argument]) -> Result<SessionProfile, Error> {
+    let bad = || {
+        Error(format!(
+            "{session}.profile must be build, {{session: a}} or {{argument: a}}"
+        ))
+    };
+    let node = decl
+        .get("profile")
+        .ok_or_else(|| Error(format!("{session}: the key profile is missing")))?;
+    if node.as_str() == Some("build") {
+        return Ok(SessionProfile::Build);
+    }
+    let entries = node.entries().ok_or_else(bad)?;
+    let [(key, value)] = entries else {
+        return Err(bad());
+    };
+    let setting = value.as_str().ok_or_else(bad)?;
+    let arg = args
+        .iter()
+        .find(|a| a.name == setting)
+        .ok_or_else(|| Error(format!("{session}.profile names no setting {setting:?}")))?;
+    match key.as_str() {
+        "session" if arg.ty.starts_with("session[") => {
+            Ok(SessionProfile::Session(arg.name.clone()))
+        }
+        "argument" if arg.ty == "string" && arg.default.is_some() && !arg.one_of.is_empty() => {
+            Ok(SessionProfile::Argument(arg.name.clone()))
+        }
+        "session" | "argument" => Err(Error(format!(
+            "{session}.profile cannot take its profile from {setting:?}"
+        ))),
+        _ => Err(bad()),
+    }
+}
+
+/// An argument of an operation or a setting of a session type.
+fn argument(name: &str, arg: &str, decl: &Node) -> Result<Argument, Error> {
+    let allowed = [
+        "type",
+        "required",
+        "default",
+        "enum",
+        "minimum",
+        "maximum",
+        "minItems",
+        "single",
+        "sensitive",
+        "literal",
+        "utf8",
+        "deprecated",
+        "std",
+    ];
+    keys(decl, arg, &allowed)?;
+    let at = |key: &str| format!("{name}.{arg}.{key}");
+    let int = |key: &str| -> Result<Option<i64>, Error> {
+        decl.get(key)
+            .map(|n| {
+                n.as_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| Error(format!("{} is not an integer", at(key))))
+            })
+            .transpose()
+    };
+    let ty = text_of(decl, "type")?;
+    let limit = |key: &str| -> Result<Option<Limit>, Error> {
+        if ty != "duration" {
+            return Ok(int(key)?.map(Limit::Int));
+        }
+        let Some(node) = decl.get(key) else {
+            return Ok(None);
+        };
+        keys(node, &at(key), &["$duration"])?;
+        let value = text_of(node, "$duration")?;
+        if !duration(value, false) {
+            return Err(Error(format!("{} is not a duration", at(key))));
+        }
+        Ok(Some(Limit::Duration(value.to_owned())))
+    };
+    let literal = match decl
+        .get("literal")
+        .map(|_| text_of(decl, "literal"))
+        .transpose()?
+    {
+        Some("command") if ty == "list[string]" => Some(Literal::Command),
+        Some("script") if ty == "string" => Some(Literal::Script),
+        Some(_) => return Err(Error(format!("{} is invalid for {ty}", at("literal")))),
+        None => None,
+    };
+    let utf8 = flag(decl, "utf8")?;
+    if decl.get("utf8").is_some() && (!utf8 || ty != "bytes") {
+        return Err(Error(format!(
+            "{} must be true on a bytes argument",
+            at("utf8")
+        )));
+    }
+    if decl.get("required").is_some() && decl.get("default").is_some() {
+        return Err(Error(format!("{name}.{arg} has both required and default")));
+    }
+    let single = flag(decl, "single")?;
+    if single && !(ty.starts_with("list[") && ty.ends_with(']')) {
+        return Err(Error(format!("{} needs a list argument", at("single"))));
+    }
+    Ok(Argument {
+        name: arg.to_owned(),
+        ty: ty.to_owned(),
+        single,
+        required: flag(decl, "required")?,
+        one_of: names(decl.get("enum"))?,
+        minimum: limit("minimum")?,
+        maximum: limit("maximum")?,
+        min_items: int("minItems")?
+            .map(|n| u64::try_from(n).map_err(|_| Error(at("minItems"))))
+            .transpose()?,
+        literal,
+        utf8,
+        deprecated: flag(decl, "deprecated")?,
+        std: flag(decl, "std")?,
+        default: decl
+            .get("default")
+            .and_then(Node::as_str)
+            .map(str::to_owned),
     })
 }
 

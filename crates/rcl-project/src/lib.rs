@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use path::{Files, Problem, Reader};
 use rcl_check::{Checked, Module};
-use rcl_contract::{Contract, Profile, Target};
+use rcl_contract::{Contract, Profile, Profiles, Target};
 use rcl_diag::{Code, Diagnostic, Source};
 use rcl_plan::{Resource, ResourceStore};
 use rcl_syntax::ast::Decl;
@@ -264,10 +264,24 @@ impl Project {
         contracts: &[Contract],
         profile: &Profile,
     ) -> Result<Checked, Vec<Diagnostic>> {
-        self.check_with(contracts, profile, &rcl_lint::Registry::standard())
+        self.check_profiles(contracts, &Profiles::single(profile.clone()))
     }
 
-    /// [`Project::check`] with the lint rules of `registry`, which the
+    /// [`Project::check`] with the profile of the program and those of the
+    /// sessions (sessions.md, section 1.3).
+    ///
+    /// # Errors
+    ///
+    /// As for [`Project::check`].
+    pub fn check_profiles(
+        &self,
+        contracts: &[Contract],
+        profiles: &Profiles,
+    ) -> Result<Checked, Vec<Diagnostic>> {
+        self.check_with(contracts, profiles, &rcl_lint::Registry::standard())
+    }
+
+    /// [`Project::check_profiles`] with the lint rules of `registry`, which the
     /// directives `@nolint` of every kept owner must name (language.md,
     /// section 40.6).
     ///
@@ -277,7 +291,7 @@ impl Project {
     pub fn check_with(
         &self,
         contracts: &[Contract],
-        profile: &Profile,
+        profiles: &Profiles,
         registry: &rcl_lint::Registry,
     ) -> Result<Checked, Vec<Diagnostic>> {
         if self
@@ -285,7 +299,7 @@ impl Project {
             .iter()
             .any(|m| !m.parsed.diagnostics.is_empty())
         {
-            return rcl_check::check_project(&self.modules, contracts, profile);
+            return rcl_check::check_project_with(&self.modules, contracts, profiles);
         }
         if !self.problems.is_empty() {
             let mut problems = self.problems.clone();
@@ -298,7 +312,7 @@ impl Project {
             let (errors, _) = rcl_lint::validate(&owners, registry, &module.parsed.source);
             directives.extend(errors);
         }
-        let result = rcl_check::check_project(&self.modules, contracts, profile);
+        let result = rcl_check::check_project_with(&self.modules, contracts, profiles);
         if directives.is_empty() {
             return result;
         }

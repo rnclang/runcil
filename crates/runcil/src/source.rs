@@ -68,6 +68,20 @@ pub fn target_option(value: &str) -> Result<Target, Failure> {
     })
 }
 
+/// The name of a profile of `--os=name` (tool.md, section "The profile of
+/// a session").
+pub fn os_option(value: &str) -> Result<String, Failure> {
+    let profiles = rcl_contract::profiles();
+    if profiles.iter().any(|p| p.name == value) {
+        return Ok(value.to_owned());
+    }
+    let names: Vec<_> = profiles.iter().map(|p| p.name.as_str()).collect();
+    Err(Failure::Usage(format!(
+        "--os {value:?} names no profile; the profiles are {}",
+        names.join(" and ")
+    )))
+}
+
 /// The build target of `command`: the one that `--target` names, or this
 /// machine. A machine that the language does not list needs `--target`.
 pub fn target_or_host(target: Option<Target>, command: &str) -> Result<Target, Failure> {
@@ -85,18 +99,21 @@ pub fn target_or_host(target: Option<Target>, command: &str) -> Result<Target, F
 pub fn check(args: &[&str]) -> Result<u8, Failure> {
     let mut options = rcl_project::Options::default();
     let mut target = None;
+    let mut os = None;
     let mut paths = Vec::new();
     let mut rest = args.iter().copied();
     while let Some(arg) = rest.next() {
         let (key, inline) = arg
             .split_once('=')
             .map_or((arg, None), |(k, v)| (k, Some(v)));
-        if PROJECT_OPTIONS.contains(&key) || key == "--target" {
+        if PROJECT_OPTIONS.contains(&key) || key == "--target" || key == "--os" {
             let value = inline
                 .or_else(|| rest.next())
                 .ok_or_else(|| Failure::Usage(format!("{key} needs a value")))?;
             if key == "--target" {
                 target = Some(target_option(value)?);
+            } else if key == "--os" {
+                os = Some(os_option(value)?);
             } else {
                 project_option(&mut options, key, value)?;
             }
@@ -108,7 +125,7 @@ pub fn check(args: &[&str]) -> Result<u8, Failure> {
     let named = named(&paths);
     let target = target_or_host(target, "check")?;
     let contracts = rcl_contract::spec();
-    let profile = profile_of(target.os())?;
+    let profiles = profiles_of(&target, os)?;
     let mut code = status::OK;
     for file in &files {
         let entry = entry(
@@ -117,7 +134,7 @@ pub fn check(args: &[&str]) -> Result<u8, Failure> {
             named.contains(file),
             &options,
             &contracts,
-            &profile,
+            &profiles,
         )?;
         if matches!(entry, Entry::Invalid) {
             code = status::INVALID;
@@ -296,8 +313,15 @@ pub fn checked_plan(
     target: &Target,
     options: &rcl_project::Options,
 ) -> Result<Option<Input>, Failure> {
-    let profile = profile_of(target.os())?;
-    match entry(path, target, true, options, &rcl_contract::spec(), &profile)? {
+    let profiles = profiles_of(target, None)?;
+    match entry(
+        path,
+        target,
+        true,
+        options,
+        &rcl_contract::spec(),
+        &profiles,
+    )? {
         Entry::Valid(valid) => Ok(Some(Input::from(*valid))),
         Entry::Invalid | Entry::LeftOut => Ok(None),
     }
@@ -333,7 +357,7 @@ pub fn entry(
     named: bool,
     options: &rcl_project::Options,
     contracts: &[rcl_contract::Contract],
-    profile: &rcl_contract::Profile,
+    profiles: &rcl_contract::Profiles,
 ) -> Result<Entry, Failure> {
     let project =
         rcl_project::Project::load(path, target, options).map_err(|e| unreadable(path, &e))?;
@@ -341,7 +365,7 @@ pub fn entry(
         return Ok(Entry::LeftOut);
     }
     let root = project.root().to_path_buf();
-    match project.check(contracts, profile) {
+    match project.check_profiles(contracts, profiles) {
         Ok(checked) => Ok(Entry::Valid(Box::new((project, checked)))),
         Err(mut diags) => {
             // Keep the command's spelling for its entry. Never relabel
@@ -376,10 +400,18 @@ pub fn entry(
     }
 }
 
-/// The profile of the operating system `os`, such as `linux`.
-pub fn profile_of(os: &str) -> Result<rcl_contract::Profile, Failure> {
-    rcl_contract::profile(os)
-        .ok_or_else(|| Failure::Error(format!("the specification has no profile for {os}")))
+/// The profiles of a check for `target`: the program has the profile of
+/// its operating system, a session the profile of its machine, and `os`
+/// of `--os` names the profile of the target of each entry file.
+pub fn profiles_of(target: &Target, os: Option<String>) -> Result<rcl_contract::Profiles, Failure> {
+    let mut profiles = rcl_contract::Profiles::spec(target.os()).ok_or_else(|| {
+        Failure::Error(format!(
+            "the specification has no profile for {}",
+            target.os()
+        ))
+    })?;
+    profiles.target = os;
+    Ok(profiles)
 }
 
 /// Prints diagnostics on standard error, with colors on a terminal.

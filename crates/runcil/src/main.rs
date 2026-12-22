@@ -18,7 +18,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: runcil <command> [arguments]
 
 Commands:
-  check [--target os/arch] path...
+  check [--target os/arch] [--os name] path...
                         Check scenarios: each file, or every .rcl file below a
                         directory
   fmt path...           Rewrite files in their canonical text
@@ -80,12 +80,17 @@ const HELP: [(&str, &str); 9] = [
         "usage: runcil check [options] path...
 
 Checks each file as the entry file of a scenario, for a build target and
-with its profile. A directory means every .rcl file below it, without the
-files that the target excludes by @unit.build. Diagnostics go to standard
-error. The status is 0 without an error and 3 with one.
+with its profile. A step on a session is checked with the profile of that
+session: an ssh session has linux unless its setting os names another. A
+directory means every .rcl file below it, without the files that the target
+excludes by @unit.build. Diagnostics go to standard error. The status is 0
+without an error and 3 with one.
 
   --target os/arch         linux/amd64, linux/arm64, darwin/amd64 or
                            darwin/arm64. Without it, this machine
+  --os name                Check the steps of each entry file as on a host
+                           with the profile linux or darwin, as a run over
+                           an inventory does
   --project-root dir       Limit file references to this directory
   --max-file-size size     Limit each file (default 256MiB)
   --max-project-size size  Limit the project (default 1GiB)
@@ -119,6 +124,8 @@ one project root. No scenario, command or test runs.
   -o path                  Create a new file. The default or - is standard output
   --target os/arch         The build target that selects the source. Without
                            it, this machine
+  --os name                Check the steps of each entry file as on a host
+                           with the profile linux or darwin
   --project-root dir       Limit file references to this directory
   --max-file-size size     Limit each file (default 256MiB)
   --max-project-size size  Limit the project (default 1GiB)
@@ -141,6 +148,8 @@ invalid arguments or an unreadable file, and 3 for a source error.
 
   --target os/arch         The build target that selects the source. Without
                            it, this machine. The tests run on this machine
+  --os name                Check the steps of each entry file as on a host
+                           with the profile linux or darwin
   --link mode              objects (default) or merged. RUNCIL_LINK sets
                            another default
   --no-cache               Build the test program in a new work directory

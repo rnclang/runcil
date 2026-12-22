@@ -62,7 +62,7 @@ struct Parameter {
 
 impl<'a> Checker<'a> {
     fn isolated(&self, parsed: &'a Parsed) -> Self {
-        let mut checker = Self::new(parsed, self.contracts, self.profile, self.folding);
+        let mut checker = Self::new(parsed, self.contracts, self.profiles, self.folding);
         checker.catalog = Rc::clone(&self.catalog);
         checker.isolated = true;
         checker.record_names.clone_from(&self.record_names);

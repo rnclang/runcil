@@ -71,8 +71,15 @@ pub struct CheckCase {
     pub std: Vec<(String, String)>,
     /// Additional contracts for the checker.
     pub contracts: Vec<Contract>,
-    /// The profile of the case, if it has one.
+    /// The profile of the program and of every session, if the case has
+    /// one.
     pub profile: Option<Profile>,
+    /// Profiles by their names, for a case about the profile of a session.
+    /// A name that it does not give has the profile of the specification.
+    pub profiles: Option<Vec<Profile>>,
+    /// The profile of the target of the entry file by its name, as `--os`
+    /// gives it.
+    pub os: Option<String>,
     /// The build target of the case, if it has one. A case without it has
     /// the same result for every target.
     pub target: Option<Target>,
@@ -104,6 +111,8 @@ pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
                 "std",
                 "contracts",
                 "profile",
+                "profiles",
+                "os",
                 "target",
                 "ok",
                 "error",
@@ -127,7 +136,28 @@ pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
             .get("profile")
             .map(|n| Profile::from_node(&n.into()).map_err(|e| e.to_string()))
             .transpose()?;
+        let profiles = match case.get("profiles") {
+            Some(Node::Map(entries)) => Some(
+                entries
+                    .iter()
+                    .map(|(_, n)| Profile::from_node(&n.into()).map_err(|e| e.to_string()))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Some(_) => return Err("expected profiles by their names".into()),
+            None => None,
+        };
+        let os = match case.get("os") {
+            Some(Node::Scalar(name) | Node::Text(name)) => Some(name.clone()),
+            Some(_) => return Err("expected the name of a profile in os".into()),
+            None => None,
+        };
         let target = case.get("target").map(target).transpose()?;
+        if profiles.is_some() && (profile.is_some() || target.is_none()) {
+            return Err("a case with profiles has target and no profile".into());
+        }
+        if os.is_some() && profiles.is_none() {
+            return Err("a case with os has profiles".into());
+        }
         Ok(CheckCase {
             name,
             source,
@@ -135,6 +165,8 @@ pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
             std: std_files(case)?,
             contracts,
             profile,
+            profiles,
+            os,
             target,
             ok,
             error,

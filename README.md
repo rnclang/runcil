@@ -723,6 +723,14 @@ uses the profile of that target. A directory leaves out the files that the
 target excludes, and a file that the command names is the error `RCL2108`.
 `fmt` needs no target and formats every branch.
 
+The profile of the target is that of the program. A step that works on a
+machine is checked with the profile of that machine, and the machine of an
+entry file is the one that runs the program. `check`, `test` and `doc` take
+`--os linux` or `--os darwin` to check the steps of each entry file as on a
+host with that system, as a run over an inventory does. `--os` selects no
+source; `--target` still does. An operation that the profile lacks is the
+error `RCL2104` at its name.
+
 ## Give a step a title
 
 `title` says what a step does, and the progress on standard error shows

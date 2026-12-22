@@ -16,6 +16,7 @@ use crate::{Failure, source, status};
 pub fn test(args: &[&str]) -> Result<u8, Failure> {
     let mut link = None;
     let mut target = None;
+    let mut os = None;
     let mut offline = false;
     let mut no_cache = false;
     let mut project = rcl_project::Options::default();
@@ -38,6 +39,7 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
             "--version" if inline.is_none() => return crate::version(&[]),
             "--link" => link = Some(parse_link(value()?)?),
             "--target" => target = Some(source::target_option(value()?)?),
+            "--os" => os = Some(source::os_option(value()?)?),
             "--offline" if inline.is_none() => offline = true,
             "--no-cache" if inline.is_none() => no_cache = true,
             k if source::PROJECT_OPTIONS.contains(&k) => {
@@ -55,7 +57,7 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
     let target = source::target_or_host(target, "test")?;
     let cwd = std::env::current_dir().map_err(|e| source::unreadable(Path::new("."), &e))?;
     let contracts = rcl_contract::spec();
-    let profile = source::profile_of(target.os())?;
+    let profiles = source::profiles_of(&target, os)?;
     let mut visited = HashSet::new();
     let mut selected = HashSet::new();
     let mut inputs = Vec::new();
@@ -66,7 +68,7 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
             continue;
         }
         let named = named.contains(&path);
-        let input = match source::entry(&path, &target, named, &project, &contracts, &profile)? {
+        let input = match source::entry(&path, &target, named, &project, &contracts, &profiles)? {
             source::Entry::Valid(valid) => source::Input::from(*valid),
             source::Entry::Invalid => {
                 invalid = true;
