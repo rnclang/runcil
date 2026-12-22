@@ -295,6 +295,70 @@ fn profiles(program: &str, target: Option<&str>, local: bool) -> rcl_contract::P
 }
 
 #[test]
+fn the_plan_holds_the_profile_and_kernel_of_each_declared_session() {
+    let contracts = rcl_contract::spec();
+    let web = "sessions:\n    web: ssh host: \"a\", user: \"b\", agent: true";
+    // Each row: the source, the profile of the program, and the sessions
+    // of the plan as name, type, required, profile and kernel.
+    type Want<'a> = (&'a str, &'a str, bool, &'a str, Option<&'a str>);
+    let rows: [(String, &str, Vec<Want>); 5] = [
+        (
+            "sessions:\n    here: local\n".into(),
+            "darwin",
+            vec![("here", "local", false, "darwin", Some("Darwin"))],
+        ),
+        (
+            format!("{web}\n"),
+            "darwin",
+            vec![("web", "ssh", false, "linux", Some("Linux"))],
+        ),
+        (
+            format!("{web}, os: \"darwin\"\n"),
+            "linux",
+            vec![("web", "ssh", false, "darwin", Some("Darwin"))],
+        ),
+        (
+            format!("{web}\n    root: sudo via: web\n"),
+            "darwin",
+            vec![
+                ("web", "ssh", false, "linux", Some("Linux")),
+                ("root", "sudo", false, "linux", Some("Linux")),
+            ],
+        ),
+        (
+            "session backup: host\n".into(),
+            "linux",
+            vec![("backup", "host", true, "linux", Some("Linux"))],
+        ),
+    ];
+    for (source, program, want) in rows {
+        let project = Project::memory(&source, &[], &linux(), Limits::default()).unwrap();
+        let profiles = rcl_contract::Profiles::spec(program).unwrap();
+        let checked = project
+            .check_profiles(&contracts, &profiles)
+            .unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let got: Vec<Want> = checked
+            .plan
+            .scenario
+            .sessions
+            .iter()
+            .map(|s| {
+                (
+                    s.name.as_str(),
+                    s.ty.as_str(),
+                    s.required,
+                    s.profile.as_str(),
+                    s.kernel.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(got, want, "{source}");
+        let back = rcl_plan::Plan::from_json(&checked.plan.to_json()).unwrap();
+        assert_eq!(back, checked.plan, "{source}");
+    }
+}
+
+#[test]
 fn a_step_is_checked_with_the_profile_of_its_target() {
     let file = "file \"/etc/motd\", content: \"managed\\n\"\n";
     let receiver = "http.check \"http://localhost/health\"\n";

@@ -81,6 +81,16 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if let Some(checked) = checked {
+                // The run compares the kernel of the profile with the one
+                // that the machine reports (sessions.md, section 4.2).
+                self.plan_sessions.push(rcl_plan::Session {
+                    name: name.name.clone(),
+                    ty: session.ty.name.clone(),
+                    required,
+                    profile: checked.profile.name.clone(),
+                    kernel: checked.profile.kernel.clone(),
+                    at: self.pos(name.span),
+                });
                 self.sessions.insert(name.name.clone(), checked);
             }
         }

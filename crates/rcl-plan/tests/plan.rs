@@ -122,6 +122,7 @@ fn plan(types: Vec<RecordType>, variables: Vec<Variable>, scenario: Scenario) ->
 
 fn scenario(steps: Vec<Step>) -> Scenario {
     Scenario {
+        sessions: Vec::new(),
         file: "main.rcl".into(),
         params: Vec::new(),
         steps,
