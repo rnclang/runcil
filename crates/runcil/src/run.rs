@@ -13,13 +13,14 @@ use rcl_llvm::LinkMode;
 use rcl_toolchain::{Target, Toolchain};
 
 use crate::build::{Toolset, link_mode, llvm, open_cache, parse_link};
+use crate::inventory::Wrapper;
 use crate::source::checked_plan;
 use crate::{Failure, status};
 
 /// The options of a program that take a value (`spec/tool.md`, section
 /// "Options of a program"). Before the path they mean the same as after
 /// it, so `run` passes them on.
-const VALUE_OPTIONS: [&str; 10] = [
+const VALUE_OPTIONS: [&str; 8] = [
     "--args-file",
     "--events",
     "--secret-env",
@@ -27,8 +28,6 @@ const VALUE_OPTIONS: [&str; 10] = [
     "--secret-fd",
     "--inventory",
     "--limit",
-    "--forks",
-    "--max-failures",
     "--history",
 ];
 
@@ -56,6 +55,8 @@ struct Options<'a> {
     program: Vec<&'a str>,
     /// The arguments after the path.
     scenario: &'a [&'a str],
+    /// The options of a run over an inventory before the path.
+    wrapper: Wrapper,
 }
 
 /// What the command line of `run` asks for.
@@ -87,6 +88,9 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
     let Some(input) = checked_plan(path, &language, &options.project)? else {
         return Ok(status::INVALID);
     };
+    options
+        .wrapper
+        .check(&input.checked.plan, &options.program, options.scenario)?;
 
     let show = !events_json(&options.program) && !events_json(options.scenario);
     let args: Vec<&str> = options
@@ -168,9 +172,11 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
     let mut no_cache = false;
     let mut project = rcl_project::Options::default();
     let mut program = Vec::new();
+    let mut wrapper = Wrapper::default();
     let mut rest = args.iter().enumerate();
     while let Some((i, arg)) = rest.next() {
         if !arg.starts_with('-') || *arg == "-" {
+            wrapper.validate()?;
             return Ok(Request::Run(Options {
                 link: link_mode(link, LinkMode::Objects)?,
                 offline,
@@ -179,6 +185,7 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
                 path: arg,
                 program,
                 scenario: &args[i + 1..],
+                wrapper,
             }));
         }
         let (name, inline) = match arg.split_once('=') {
@@ -199,6 +206,8 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
             key if crate::source::PROJECT_OPTIONS.contains(&key) => {
                 crate::source::project_option(&mut project, key, value()?)?
             }
+            "--forks" | "--max-failures" => wrapper.count(name, Some(value()?))?,
+            n if wrapper.take(n, inline, &mut value)? => {}
             n if FLAG_OPTIONS.contains(&n) && inline.is_none() => program.push(*arg),
             n if VALUE_OPTIONS.contains(&n) => {
                 program.push(*arg);

@@ -829,6 +829,79 @@ fn check_test_and_doc_take_the_profile_of_the_target() {
 }
 
 #[test]
+fn run_checks_the_options_of_a_run_over_an_inventory_before_it_needs_a_kit() {
+    let temp = Temp::new("inventory");
+    fs::write(temp.0.join("site.rcl"), "exec \"uptime\"\n").expect("write a source");
+    fs::write(temp.0.join("hosts.rcl"), "param inventory: Inventory\n").expect("write a source");
+    fs::write(temp.0.join("hosts.yaml"), "hosts:\n  web01: {}\n").expect("write a file");
+    // Each row: the arguments, the status, and a part of the message.
+    let rows: [(&[&str], i32, &str); 14] = [
+        (
+            &["run", "--become", "site.rcl"],
+            2,
+            "--become needs --inventory",
+        ),
+        (
+            &["run", "--os=linux", "site.rcl"],
+            2,
+            "--os needs --inventory",
+        ),
+        (
+            &["run", "--forks=3", "site.rcl"],
+            2,
+            "--forks needs --inventory",
+        ),
+        (
+            &["run", "--limit=web", "site.rcl"],
+            2,
+            "--limit needs --inventory",
+        ),
+        (
+            &["run", "--become-user=app", "site.rcl"],
+            2,
+            "needs --become",
+        ),
+        (
+            &["run", "--ask-become-password", "site.rcl"],
+            2,
+            "needs --become",
+        ),
+        (&["run", "--verify=all", "site.rcl"], 2, "--verify"),
+        (&["run", "--os=windows", "site.rcl"], 2, "--os"),
+        (
+            &["run", "--max-failures=0", "site.rcl"],
+            2,
+            "--max-failures",
+        ),
+        (&["run", "--forks", "two", "site.rcl"], 2, "--forks"),
+        (&["run", "--user=a", "--user=b", "site.rcl"], 2, "twice"),
+        (&["run", "--become=yes", "site.rcl"], 2, "takes no value"),
+        (
+            &["run", "--inventory=hosts.yaml", "--become", "hosts.rcl"],
+            2,
+            "parameter of the type Inventory",
+        ),
+        (
+            &[
+                "run",
+                "--inventory=hosts.yaml",
+                "--become",
+                "--os",
+                "darwin",
+                "site.rcl",
+            ],
+            1,
+            "wrapper",
+        ),
+    ];
+    for (args, want, part) in rows {
+        let (status, _, err) = runcil(&temp.0, args, "");
+        assert_eq!(status, want, "{args:?}: {err}");
+        assert!(err.contains(part), "{args:?}: {err}");
+    }
+}
+
+#[test]
 fn test_checks_its_options_and_all_sources_before_it_needs_a_kit() {
     let temp = Temp::new("test");
     let dir = temp.0.join("dir");

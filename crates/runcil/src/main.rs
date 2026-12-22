@@ -8,6 +8,7 @@
 mod build;
 mod cache;
 mod doc;
+mod inventory;
 mod lint;
 mod run;
 mod source;
@@ -213,8 +214,14 @@ status of run. An unchanged scenario starts without a new build.
 
 The options of a program can also stand before the path: --args-file,
 --events, --verbose, --dry-run, --exit-code, --secret-env, --secret-file,
---secret-fd, --inventory, --limit, --forks, --max-failures, --run-handlers,
---history and --no-history.
+--secret-fd, --inventory, --limit, --run-handlers, --history and
+--no-history.
+
+A run over an inventory without a parameter of the type Inventory takes
+--forks, --max-failures, --user, --identity-file, --ask-password,
+--verify known|new, --os linux|darwin, --become, --become-user and
+--ask-become-password before the path. runcil cannot run such a wrapper
+yet.
 ",
     ),
     (

@@ -269,6 +269,9 @@ struct Checker<'a> {
     /// Template defaults, bodies, inputs and expectations have no access
     /// to the scenario's variables, even when the file is the same.
     isolated: bool,
+    /// Whether the file is the entry scenario, whose parameters are the
+    /// options of the program.
+    entry: bool,
     calls: Vec<rcl_plan::TemplateId>,
     template_refs: HashMap<String, HashSet<String>>,
     /// Facts valid only in the enclosing guarded branches.
@@ -329,6 +332,7 @@ impl<'a> Checker<'a> {
             catalog: Rc::default(),
             scope: 0,
             isolated: false,
+            entry: true,
             calls: Vec::new(),
             template_refs: HashMap::new(),
             facts: Vec::new(),
@@ -453,12 +457,24 @@ impl<'a> Checker<'a> {
         // declaration is RCL2009 and not RCL2001.
         let mut param_vars = Vec::new();
         let mut options = HashSet::new();
+        let mut inventory = false;
         for param in sources {
             let var = self.declare(&param.name, VarKind::Param, 0, false);
             if let Some(var) = var {
                 let name = &param.name.name;
                 let option = option_name(name);
-                if name.starts_with('_') || name.ends_with('_') || name.contains("__") {
+                if matches!(&param.ty, Some(Type::Record(n)) if n == INVENTORY) {
+                    // --inventory and --limit bind it, so it has no option
+                    // of its own (inventory.md, section 4).
+                    if self.entry && inventory {
+                        self.error(
+                            Code::AmbiguousInventory,
+                            param.name.span,
+                            "the entry scenario has a second parameter of the type Inventory",
+                        );
+                    }
+                    inventory = true;
+                } else if name.starts_with('_') || name.ends_with('_') || name.contains("__") {
                     self.error(
                         Code::OptionCollision,
                         param.name.span,
@@ -581,6 +597,19 @@ impl<'a> Checker<'a> {
         ) && !self.record_names.contains_key(&id.name)
             && !self.type_arguments.contains_key(id.name.as_str())
         {
+            if matches!(id.name.as_str(), "Host" | "Inventory") {
+                // The record types of an inventory are in the prelude
+                // (inventory.md, section 1).
+                if let Some(arg) = id.args.first() {
+                    self.error(
+                        Code::InvalidTypeArguments,
+                        arg.span,
+                        format!("too many type arguments for {}", id.name),
+                    );
+                    return None;
+                }
+                return self.contract_type(&id.name);
+            }
             self.error(
                 Code::UnknownType,
                 id.name_span,
@@ -764,6 +793,10 @@ impl<'a> Checker<'a> {
         }
     }
 }
+
+/// The prelude type of a parameter that `--inventory` and `--limit` bind,
+/// with the name of its contract.
+pub(crate) const INVENTORY: &str = "core/Inventory";
 
 /// All options of a built program, including the ones reserved for later
 /// parts of the language (tool.md, "Options of a program").

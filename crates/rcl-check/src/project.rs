@@ -168,6 +168,7 @@ pub fn check_project_with(
     for i in schedule.ready {
         let parsed = &modules[i].parsed;
         let mut checker = Checker::new(parsed, contracts, profiles, folding);
+        checker.entry = i == 0;
         checker.records.clone_from(&layouts);
         checker.record_origins.clone_from(&origins);
         checker.imports = aliases[i]

@@ -16,10 +16,6 @@ check/fail-code.yaml	a code that diagnostics.yaml does not have
 check/fail-code.yaml	a code that is not constant
 check/fail-code.yaml	fail with a code in an operation of std
 check/files.yaml	empty path of fs.read
-check/inventory.yaml	Host and Inventory without an import
-check/inventory.yaml	a module with two parameters of the type Inventory
-check/inventory.yaml	a parameter of the type Inventory named inventory
-check/inventory.yaml	a second parameter of the type Inventory
 check/keys.yaml	secret as a key of a map
 check/markers.yaml	a key of apt.key that is neither text nor bytes
 check/markers.yaml	a sensitive value in the command line of a parameter, also with expose
@@ -152,7 +148,6 @@ tool/inventory.yaml	a key that the file does not define
 tool/inventory.yaml	a limit with a name that the file does not have
 tool/inventory.yaml	a name of a host and of a group
 tool/inventory.yaml	a number where a string is expected
-tool/inventory.yaml	a parameter of the type Inventory without an inventory
 tool/inventory.yaml	a port outside its range
 tool/inventory.yaml	an exclusion alone selects every other host
 tool/inventory.yaml	an exclusion wins over a selection
