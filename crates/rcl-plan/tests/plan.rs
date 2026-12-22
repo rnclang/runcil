@@ -7,9 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use rcl_plan::{
-    Arg, BinaryOp, BlockFragment, CliOption, Entry, Expr, ExprKind, Field, Level, MapEntry,
-    Operation, Param, Plan, Pos, Presence, RecordType, Resource, Scenario, Step, Type, Values,
-    VarId, VarKind, Variable, Word,
+    Arg, BinaryOp, BlockFragment, CliOption, Entry, Expr, ExprKind, Field, Handler, Level, Limit,
+    MapEntry, Notify, Operation, Param, Plan, Policy, Pos, Presence, RecordType, Resource,
+    Scenario, Sequence, Step, Type, Values, VarId, VarKind, Variable, Word,
 };
 
 fn dir() -> PathBuf {
@@ -84,10 +84,15 @@ fn op(contract: &str, pos: Pos, result_type: &str) -> Operation {
         name: None,
         result: None,
         each: None,
+        concurrency: None,
+        max_failures: None,
         guard: None,
         title: None,
+        policies: Vec::new(),
         args: Vec::new(),
         output: None,
+        notify: Vec::new(),
+        hooks: None,
     }
 }
 
@@ -117,6 +122,7 @@ fn scenario(steps: Vec<Step>) -> Scenario {
         file: "main.rcl".into(),
         params: Vec::new(),
         steps,
+        handlers: Vec::new(),
         output: None,
     }
 }
@@ -838,6 +844,94 @@ fn invalid_plans_are_refused() {
         let err = plan.validate().expect_err(case);
         assert!(err.0.contains(want), "{case}: {err}");
         let err = Plan::from_json(&plan.to_json()).expect_err(case);
+        assert!(err.0.contains(want), "{case}: {err}");
+    }
+}
+
+/// The operation of [`message`].
+fn message_op(plan: &mut Plan) -> &mut Operation {
+    let Some(Step::Operation(op)) = plan.scenario.steps.get_mut(0) else {
+        unreachable!("the first step is an operation");
+    };
+    op
+}
+
+/// A handler that writes a message.
+fn handler(id: u32, line: u32) -> Handler {
+    let mut text = op("core/message", at(line, 5), "core/message.result");
+    text.args.push(arg("text", string(at(line, 13), "restart")));
+    Handler {
+        id,
+        name: format!("h{id}"),
+        at: at(line, 9),
+        steps: Sequence {
+            at: at(line, 9),
+            steps: vec![Step::Operation(Box::new(text))],
+            handlers: Vec::new(),
+            output: None,
+        },
+    }
+}
+
+#[test]
+fn sequences_with_handlers_and_policies_are_validated() {
+    let mut valid = message();
+    valid.scenario.handlers.push(handler(0, 3));
+    let op = message_op(&mut valid);
+    op.notify.push(Notify {
+        handler: 0,
+        at: at(1, 30),
+    });
+    op.policies.push(Policy {
+        name: "attempts".into(),
+        at: at(1, 40),
+        value: int(at(1, 40), 3),
+    });
+    valid.validate().unwrap();
+    assert_eq!(Plan::from_json(&valid.to_json()).as_ref(), Ok(&valid));
+
+    type Change = fn(&mut Plan);
+    let rows: [(&str, Change, &str); 6] = [
+        (
+            "a notify of no handler",
+            |p| message_op(p).notify[0].handler = 4,
+            "notifies an unknown handler",
+        ),
+        (
+            "two handlers with one identifier",
+            |p| p.scenario.handlers.push(handler(0, 5)),
+            "the identifier of another handler",
+        ),
+        (
+            "a handler with an output",
+            |p| p.scenario.handlers[0].steps.output = Some(int(at(4, 13), 1)),
+            "has handlers or an output",
+        ),
+        (
+            "a policy that does not exist",
+            |p| message_op(p).policies[0].name = "retryOn".into(),
+            "has the policy \"retryOn\"",
+        ),
+        (
+            "a policy of another type",
+            |p| message_op(p).policies[0].value = boolean(at(1, 40), true),
+            "has a policy of the type bool",
+        ),
+        (
+            "a limit of a step without each",
+            |p| {
+                message_op(p).concurrency = Some(Limit {
+                    at: at(1, 50),
+                    value: int(at(1, 50), 2),
+                })
+            },
+            "has an invalid limit",
+        ),
+    ];
+    for (case, change, want) in rows {
+        let mut plan = valid.clone();
+        change(&mut plan);
+        let err = plan.validate().expect_err(case);
         assert!(err.0.contains(want), "{case}: {err}");
     }
 }

@@ -171,7 +171,7 @@ impl Checker<'_> {
         // Presence is queried again after leaving both arms of a conditional.
         // Keep the guard's fact alongside the narrowed type in the plan.
         let present = self.known_present(&value)
-            || matches!(&value.kind, ExprKind::Field {base, ..} if self.known_success(base));
+            || matches!(&value.kind, ExprKind::Field {base, ..} if self.present(base));
         let tested = Reference::of(&value).and_then(|reference| {
             self.facts
                 .iter()

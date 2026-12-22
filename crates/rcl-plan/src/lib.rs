@@ -182,13 +182,15 @@ pub enum VarKind {
     Value,
     /// An index, key, or element bound for one iteration of `collect`.
     Collect,
-    /// An index, key, or element of a repeated operation.
+    /// An index, key, or element of a repeated step.
     Each,
     /// The result of an operation, with the name after `as`. Its value is
     /// published after the operation, also when it was skipped.
     Result,
-    /// The predeclared name `result` in the `output` of an operation: the
-    /// result of the operation itself, before its output is published.
+    /// The predeclared name `result` of a step. In the `output`,
+    /// `changedWhen` and `failedWhen` of an operation it is the result of a
+    /// try, before its output is published. In the hooks of a step it is
+    /// the result as it will be published.
     ResultBinding,
     /// The predeclared record `args`: the arguments that the caller
     /// supplied, before defaults.
@@ -228,9 +230,117 @@ pub struct Scenario {
     pub params: Vec<Param>,
     /// The sequence of steps. They run in this order.
     pub steps: Vec<Step>,
+    /// The handlers that the file declares, in the order of the
+    /// declarations. The notified ones run after the last step, before the
+    /// output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handlers: Vec<Handler>,
     /// The output, evaluated after the last step of a run that succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Expr>,
+}
+
+/// A sequence of steps inside a step: the steps of a group, of a hook or
+/// of a case of a `match` step, or the steps of a handler
+/// (`execution.md`, section 1). The names that its steps bind are private
+/// to it. A backend writes one table for each sequence
+/// (`design/runtime.md`, section 13 in rnclang/rnclang).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sequence {
+    /// The first word of the block: `steps`, `on failure`, `always`, the
+    /// first pattern of a case or `else`, or the name of a handler.
+    pub at: Pos,
+    /// The steps. They run in this order.
+    pub steps: Vec<Step>,
+    /// The handlers that a group declares, in the order of the
+    /// declarations. The notified ones run after the last step, before the
+    /// output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handlers: Vec<Handler>,
+    /// The output of a group or of a case, evaluated after the steps and
+    /// the handlers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Expr>,
+}
+
+/// The identifier of a [`Handler`]: unique in the plan.
+pub type HandlerId = u32;
+
+/// A handler (`language.md`, section 27.1). It runs at most once for one
+/// execution of the scope that declares it, after the last step of that
+/// scope, if a step notified it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handler {
+    /// The identifier that [`Notify`] names.
+    pub id: HandlerId,
+    /// The name, for the event of a pending handler.
+    pub name: String,
+    /// The name in the declaration.
+    pub at: Pos,
+    /// The steps. They see what the last step of the scope sees.
+    pub steps: Sequence,
+}
+
+/// A handler that a step notifies when an execution of the step succeeds
+/// with `changed: true`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Notify {
+    /// The handler: one of the scope of the step or of a scope around it,
+    /// in the same file.
+    pub handler: HandlerId,
+    /// The name after `notify`.
+    pub at: Pos,
+}
+
+/// A policy of an operation, a module invocation or a group (`execution.md`,
+/// section 3.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    /// `timeout`, `attempts`, `delay`, `allowFail`, `changedWhen` or
+    /// `failedWhen`. A group has only `timeout` and `allowFail`.
+    pub name: String,
+    /// The first character of the value. A value outside the limits of the
+    /// policy fails here with `RCL4005`.
+    pub at: Pos,
+    /// The value. `changedWhen` and `failedWhen` read the variable
+    /// `result` of the step and are evaluated after a try; the others are
+    /// evaluated before the arguments.
+    pub value: Expr,
+}
+
+/// `concurrency` or `maxFailures` of a repeated step or of a group: an
+/// `int` of at least 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limit {
+    /// The first character of the value. A value below 1 fails here with
+    /// `RCL4005`.
+    pub at: Pos,
+    /// The value, of the type `int`.
+    pub value: Expr,
+}
+
+/// The hooks of an operation, a module invocation or a group
+/// (`execution.md`, section 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hooks {
+    /// The variable `result` that the steps of the hooks read, of the kind
+    /// [`VarKind::ResultBinding`]: the result of the execution as it will
+    /// be published, the field `output` included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<VarId>,
+    /// The steps that run after an execution that failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_failure: Option<Sequence>,
+    /// The steps that run after every execution that was not skipped,
+    /// after `on_failure`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always: Option<Sequence>,
 }
 
 /// A parameter of a scenario.
@@ -245,7 +355,8 @@ pub struct Param {
 }
 
 /// A step of a sequence. In JSON a step is an object whose `kind` is
-/// `values` or `operation`, with the fields of the variant.
+/// `values`, `operation`, `group` or `match`, with the fields of the
+/// variant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Step {
@@ -253,6 +364,120 @@ pub enum Step {
     Values(Values),
     /// An invocation of an operation.
     Operation(Box<Operation>),
+    /// A group of steps.
+    Group(Box<Group>),
+    /// A `match` step.
+    Match(Box<MatchStep>),
+}
+
+impl Step {
+    /// The sequences inside the step, in the order of the source: the
+    /// steps of a group, the cases of a `match` step, and the hooks.
+    pub fn sequences(&self) -> Vec<&Sequence> {
+        fn hooks(hooks: &Option<Hooks>) -> Vec<&Sequence> {
+            hooks
+                .iter()
+                .flat_map(|h| h.on_failure.iter().chain(&h.always))
+                .collect()
+        }
+        match self {
+            Step::Values(_) => Vec::new(),
+            Step::Operation(op) => hooks(&op.hooks),
+            Step::Group(group) => {
+                let mut all = vec![&group.steps];
+                all.extend(hooks(&group.hooks));
+                all
+            }
+            Step::Match(step) => step
+                .cases
+                .iter()
+                .map(|c| &c.steps)
+                .chain(&step.fallback)
+                .collect(),
+        }
+    }
+}
+
+/// A group: a sequence that runs as one step (`execution.md`, section 6).
+///
+/// Evaluate the collection, `concurrency` and `max_failures` of a repeated
+/// group first. For each iteration, evaluate the guard, the title and the
+/// policies, and for a group without `each` the limits. Then run the
+/// steps, the notified handlers and the output of [`Group::steps`], and
+/// the hooks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    /// The word `group`.
+    pub at: Pos,
+    /// The record type of a single result: the common fields, and the
+    /// field `output` if the group has an output.
+    pub result_type: Type,
+    /// The variable after `as`, of the kind [`VarKind::Result`]. For a
+    /// repeated group it holds the aggregate with `iterations` and, if the
+    /// group has an output, `items`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<VarId>,
+    /// The collection and its bindings for a repeated group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub each: Option<Each>,
+    /// With `each`, how many iterations run at the same time. Without it,
+    /// how many steps of one batch run at the same time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<Limit>,
+    /// After how many failures that are not tolerated no further iteration
+    /// or step of the batch starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_failures: Option<Limit>,
+    /// The guard, of the type `bool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<Expr>,
+    /// The title, of the type `string`.
+    pub title: Expr,
+    /// The policies `timeout` and `allowFail`, in the order of the source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policies: Vec<Policy>,
+    /// The `values` blocks of the group, then its steps; its handlers and
+    /// its output.
+    pub steps: Sequence,
+    /// The hooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<Hooks>,
+}
+
+/// A `match` step: it runs the steps of one case (`execution.md`, section
+/// 7). It has no guard, no repetition, no policy and no hooks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MatchStep {
+    /// The word `match`.
+    pub at: Pos,
+    /// The record type of the result: the common fields, and the field
+    /// `output` if a case has an output.
+    pub result_type: Type,
+    /// The variable after `as`, of the kind [`VarKind::Result`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<VarId>,
+    /// The subject, of the type `string`, `int` or `bool`. If no case fits
+    /// and there is no fallback, the step fails with `RCL4010` here.
+    pub subject: Expr,
+    /// The cases in the order of the source. The first case with a pattern
+    /// equal to the subject runs.
+    pub cases: Vec<MatchCase>,
+    /// The steps of `else`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<Sequence>,
+}
+
+/// A case of a [`MatchStep`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MatchCase {
+    /// The patterns, of the type of the subject. No pattern occurs twice in
+    /// one step.
+    pub patterns: Vec<MatchPattern>,
+    /// The steps and the output of the case.
+    pub steps: Sequence,
 }
 
 /// A `values` block. Its entries are evaluated in their order and published
@@ -355,9 +580,13 @@ pub struct Each {
 
 /// An invocation of an operation.
 ///
-/// Evaluate the collection first, if present. For each iteration, evaluate
-/// the guard before the title and arguments. Run the operation and
-/// evaluate the output on success.
+/// Evaluate the collection, `concurrency` and `max_failures` first, if
+/// present. For each iteration, evaluate the guard, then the title, the
+/// policies other than `changedWhen` and `failedWhen`, and the arguments
+/// (`execution.md`, section 2). Try the operation; after a try, evaluate
+/// `failedWhen`, and after a try that succeeded `changedWhen` and the
+/// output. Notify the handlers after a success with `changed: true`, then
+/// run the hooks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Operation {
@@ -375,14 +604,22 @@ pub struct Operation {
     /// if the step has an output, `items`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<VarId>,
-    /// The variable `result` that the output reads, of the kind
-    /// [`VarKind::ResultBinding`]. Its type is the result without the field
+    /// The variable `result` that the output, `changedWhen` and
+    /// `failedWhen` read, of the kind [`VarKind::ResultBinding`]: the
+    /// result of the try. Its type is the result without the field
     /// `output`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<VarId>,
     /// The collection and its bindings for a repeated operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub each: Option<Each>,
+    /// How many iterations of a repeated operation run at the same time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<Limit>,
+    /// After how many iterations that failed without being tolerated no
+    /// further iteration starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_failures: Option<Limit>,
     /// The guard, of the type `bool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<Expr>,
@@ -390,6 +627,9 @@ pub struct Operation {
     /// person who watches the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<Expr>,
+    /// The policies, in the order of the source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policies: Vec<Policy>,
     /// The arguments that the invocation binds, in the order of the
     /// source; the primary argument is the first. An argument that is not
     /// bound has the default of its contract, which the plan does not
@@ -398,6 +638,12 @@ pub struct Operation {
     /// The output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Expr>,
+    /// The handlers that the step notifies, in the order of the source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notify: Vec<Notify>,
+    /// The hooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<Hooks>,
 }
 
 /// An argument of an operation.
@@ -1054,9 +1300,33 @@ impl Plan {
     }
 }
 
+/// Every handler of the steps and of the handlers once, by its identifier.
+fn collect_handlers(
+    steps: &[Step],
+    handlers: &[Handler],
+    ids: &mut BTreeSet<HandlerId>,
+) -> Result<(), Error> {
+    for handler in handlers {
+        if !ids.insert(handler.id) {
+            return Err(Error(format!(
+                "{} has the identifier of another handler",
+                handler.at
+            )));
+        }
+        collect_handlers(&handler.steps.steps, &handler.steps.handlers, ids)?;
+    }
+    for step in steps {
+        for seq in step.sequences() {
+            collect_handlers(&seq.steps, &seq.handlers, ids)?;
+        }
+    }
+    Ok(())
+}
+
 struct Validator<'a> {
     plan: &'a Plan,
     variables: &'a [Variable],
+    handlers: BTreeSet<HandlerId>,
     templates: BTreeMap<&'a TemplateId, &'a Template>,
     files: BTreeSet<&'a str>,
     records: BTreeMap<&'a str, &'a RecordType>,
@@ -1113,6 +1383,7 @@ impl<'a> Validator<'a> {
         Ok(Validator {
             plan,
             variables: &plan.variables,
+            handlers: BTreeSet::new(),
             templates,
             files,
             records,
@@ -1177,8 +1448,14 @@ impl<'a> Validator<'a> {
                 self.expr(default)?;
             }
         }
+        let mut handlers = BTreeSet::new();
+        collect_handlers(&scenario.steps, &scenario.handlers, &mut handlers)?;
+        self.handlers = handlers;
         for step in &scenario.steps {
-            self.step(step)?;
+            self.step(step, &[])?;
+        }
+        for handler in &scenario.handlers {
+            self.handler(handler, &[])?;
         }
         if let Some(output) = &scenario.output {
             self.expr(output)?;
@@ -1277,13 +1554,13 @@ impl<'a> Validator<'a> {
         Ok(())
     }
 
-    fn step(&self, step: &Step) -> Result<(), Error> {
+    fn step(&self, step: &Step, scope: &[VarId]) -> Result<(), Error> {
         match step {
             Step::Values(values) => {
                 self.pos(&values.at)?;
                 for entry in &values.entries {
                     self.var_of(entry.var, VarKind::Value)?;
-                    self.expr(&entry.value)?;
+                    self.expr_in(&entry.value, scope)?;
                 }
             }
             Step::Operation(op) => {
@@ -1295,63 +1572,239 @@ impl<'a> Validator<'a> {
                     fail!("{:?} is no name of an operation", op.contract);
                 }
                 self.pos(&op.at)?;
-                if op.result_type.record().is_none() {
-                    fail!(
-                        "the result of {} has the type {}",
-                        op.contract,
-                        op.result_type
-                    );
-                }
-                self.ty(&op.result_type)?;
-                if let Some(name) = op.name {
-                    self.var_of(name, VarKind::Result)?;
-                }
+                self.result_record(&op.at, &op.result_type)?;
                 if let Some(result) = op.result {
                     self.var_of(result, VarKind::ResultBinding)?;
                 }
-                let scope = match &op.each {
-                    Some(each) => {
-                        if let Some(name) = op.name {
-                            self.check_aggregate(op, name)?;
-                        }
-                        self.iteration(&each.source, each.first, each.element, VarKind::Each, &[])?
-                    }
-                    None => Vec::new(),
-                };
+                let output = op.output.as_ref().map(|o| &o.ty);
+                let inner = self.repetition(
+                    &op.at,
+                    op.name,
+                    &op.result_type,
+                    output,
+                    op.each.as_ref(),
+                    scope,
+                )?;
+                self.limits(
+                    op.each.is_some(),
+                    op.concurrency.as_ref(),
+                    op.max_failures.as_ref(),
+                    &op.at,
+                    scope,
+                )?;
                 for expr in [&op.guard, &op.title, &op.output].into_iter().flatten() {
-                    self.expr_in(expr, &scope)?;
+                    self.expr_in(expr, &inner)?;
+                }
+                for policy in &op.policies {
+                    self.policy(policy, false, &inner)?;
                 }
                 for arg in &op.args {
                     self.pos(&arg.at)?;
-                    self.expr_in(&arg.value, &scope)?;
+                    self.expr_in(&arg.value, &inner)?;
+                }
+                for notify in &op.notify {
+                    self.pos(&notify.at)?;
+                    if !self.handlers.contains(&notify.handler) {
+                        fail!("{} notifies an unknown handler", notify.at);
+                    }
+                }
+                if let Some(hooks) = &op.hooks {
+                    self.hooks(hooks, &inner)?;
+                }
+            }
+            Step::Group(group) => {
+                self.pos(&group.at)?;
+                self.result_record(&group.at, &group.result_type)?;
+                let output = group.steps.output.as_ref().map(|o| &o.ty);
+                let inner = self.repetition(
+                    &group.at,
+                    group.name,
+                    &group.result_type,
+                    output,
+                    group.each.as_ref(),
+                    scope,
+                )?;
+                self.limits(
+                    true,
+                    group.concurrency.as_ref(),
+                    group.max_failures.as_ref(),
+                    &group.at,
+                    scope,
+                )?;
+                for expr in [&group.guard, &Some(group.title.clone())]
+                    .into_iter()
+                    .flatten()
+                {
+                    self.expr_in(expr, &inner)?;
+                }
+                for policy in &group.policies {
+                    self.policy(policy, true, &inner)?;
+                }
+                self.sequence(&group.steps, &inner)?;
+                if let Some(hooks) = &group.hooks {
+                    self.hooks(hooks, &inner)?;
+                }
+            }
+            Step::Match(step) => {
+                self.pos(&step.at)?;
+                self.result_record(&step.at, &step.result_type)?;
+                if let Some(name) = step.name {
+                    self.var_of(name, VarKind::Result)?;
+                }
+                self.expr_in(&step.subject, scope)?;
+                let mut seen = BTreeSet::new();
+                for case in &step.cases {
+                    if case.patterns.is_empty() {
+                        fail!("{} has a case without a pattern", case.steps.at);
+                    }
+                    for pattern in &case.patterns {
+                        if pattern.ty() != step.subject.ty || !seen.insert(pattern) {
+                            fail!("{} has an invalid pattern {pattern:?}", case.steps.at);
+                        }
+                    }
+                    self.sequence(&case.steps, scope)?;
+                }
+                if let Some(fallback) = &step.fallback {
+                    self.sequence(fallback, scope)?;
                 }
             }
         }
         Ok(())
     }
 
-    fn check_aggregate(&self, op: &Operation, name: VarId) -> Result<(), Error> {
+    /// The steps, the handlers and the output of a sequence.
+    fn sequence(&self, seq: &Sequence, scope: &[VarId]) -> Result<(), Error> {
+        self.pos(&seq.at)?;
+        for step in &seq.steps {
+            self.step(step, scope)?;
+        }
+        for handler in &seq.handlers {
+            self.handler(handler, scope)?;
+        }
+        if let Some(output) = &seq.output {
+            self.expr_in(output, scope)?;
+        }
+        Ok(())
+    }
+
+    fn handler(&self, handler: &Handler, scope: &[VarId]) -> Result<(), Error> {
+        self.pos(&handler.at)?;
+        if !handler.steps.handlers.is_empty() || handler.steps.output.is_some() {
+            fail!("{} has handlers or an output", handler.at);
+        }
+        self.sequence(&handler.steps, scope)
+    }
+
+    fn hooks(&self, hooks: &Hooks, scope: &[VarId]) -> Result<(), Error> {
+        if let Some(result) = hooks.result {
+            self.var_of(result, VarKind::ResultBinding)?;
+        }
+        for seq in [&hooks.on_failure, &hooks.always].into_iter().flatten() {
+            if !seq.handlers.is_empty() || seq.output.is_some() {
+                fail!("{} has handlers or an output", seq.at);
+            }
+            self.sequence(seq, scope)?;
+        }
+        Ok(())
+    }
+
+    /// The type of a single result, of a step that publishes it.
+    fn result_record(&self, at: &Pos, ty: &Type) -> Result<(), Error> {
+        if ty.record().is_none() {
+            fail!("the result of the step at {at} has the type {ty}");
+        }
+        self.ty(ty)
+    }
+
+    /// The name after `as` and the iteration of a step. Gives the scope of
+    /// the guard, the arguments and the inner sequences.
+    fn repetition(
+        &self,
+        at: &Pos,
+        name: Option<VarId>,
+        result: &Type,
+        output: Option<&Type>,
+        each: Option<&Each>,
+        scope: &[VarId],
+    ) -> Result<Vec<VarId>, Error> {
+        if let Some(name) = name {
+            self.var_of(name, VarKind::Result)?;
+        }
+        match each {
+            Some(each) => {
+                if let Some(name) = name {
+                    self.check_aggregate(at, result, output, name)?;
+                }
+                self.iteration(&each.source, each.first, each.element, VarKind::Each, scope)
+            }
+            None => Ok(scope.to_vec()),
+        }
+    }
+
+    /// `concurrency` and `maxFailures`, evaluated in the scope around the
+    /// step.
+    fn limits(
+        &self,
+        allowed: bool,
+        concurrency: Option<&Limit>,
+        max_failures: Option<&Limit>,
+        at: &Pos,
+        scope: &[VarId],
+    ) -> Result<(), Error> {
+        for limit in [concurrency, max_failures].into_iter().flatten() {
+            if !allowed || limit.value.ty != Type::Int {
+                fail!("{at} has an invalid limit");
+            }
+            self.pos(&limit.at)?;
+            self.expr_in(&limit.value, scope)?;
+        }
+        Ok(())
+    }
+
+    fn policy(&self, policy: &Policy, group: bool, scope: &[VarId]) -> Result<(), Error> {
+        let ty = match policy.name.as_str() {
+            "timeout" => Type::Duration,
+            "allowFail" => Type::Bool,
+            "attempts" if !group => Type::Int,
+            "delay" if !group => Type::Duration,
+            "changedWhen" | "failedWhen" if !group => Type::Bool,
+            _ => fail!("{} has the policy {:?}", policy.at, policy.name),
+        };
+        if policy.value.ty != ty {
+            fail!("{} has a policy of the type {}", policy.at, policy.value.ty);
+        }
+        self.pos(&policy.at)?;
+        self.expr_in(&policy.value, scope)
+    }
+
+    fn check_aggregate(
+        &self,
+        at: &Pos,
+        result: &Type,
+        output: Option<&Type>,
+        name: VarId,
+    ) -> Result<(), Error> {
         let Some(record) = self
             .var(name)?
             .ty
             .record()
             .and_then(|n| self.records.get(n))
         else {
-            fail!("{} has no aggregate result", op.at);
+            fail!("{at} has no aggregate result");
         };
         let field = |name| record.fields.iter().find(|f| f.name == name);
         let list_of = |name, item: &Type| {
             field(name)
                 .is_some_and(|f| !f.optional && matches!(&f.ty, Type::List(t) if **t == *item))
         };
-        if !list_of("iterations", &op.result_type)
+        if !list_of("iterations", result)
             || field("output").is_some()
-            || match &op.output {
-                Some(out) => !list_of("items", &out.ty),
+            || match output {
+                Some(ty) => !list_of("items", ty),
                 None => field("items").is_some(),
             }
         {
-            fail!("{} has inconsistent aggregate result fields", op.at);
+            fail!("{at} has inconsistent aggregate result fields");
         }
         Ok(())
     }

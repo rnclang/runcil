@@ -179,6 +179,13 @@ fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
         Err(error) => return Some(format!("cannot load the project: {error}")),
     };
     let got = project.check(&contracts, &profile);
+    // The generator and the runtime read every plan that the checker
+    // accepts, so an accepted case must give a valid plan.
+    if let Ok(checked) = &got
+        && let Err(error) = checked.plan.validate()
+    {
+        return Some(format!("the plan is invalid: {error}"));
+    }
     let error = got.as_ref().err().and_then(|d| d.first());
     diagnostic(case.error.as_ref(), error)
 }

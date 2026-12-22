@@ -178,6 +178,26 @@ pub struct Group {
     pub span: Span,
 }
 
+impl Group {
+    /// The properties of the group in canonical order (language.md,
+    /// section 39.12): the prefix properties, then the properties of the
+    /// block. Dotted keys with the same first part that stand next to each
+    /// other form one block. The title in the head is not among them.
+    pub fn properties(&self) -> Vec<Property> {
+        let mut props: Vec<Property> = self
+            .prefixes
+            .iter()
+            .map(|prefix| prefix.property.clone())
+            .chain(self.parts.iter().filter_map(|part| match part {
+                GroupPart::Property(property) => Some(property.as_ref().clone()),
+                _ => None,
+            }))
+            .collect();
+        crate::parser::merge_keys(&mut props, &mut Vec::new());
+        props
+    }
+}
+
 /// A part in the body of a group. A group can interleave properties
 /// and declarations, but it has exactly one block of steps.
 #[derive(Debug, Clone, PartialEq, Eq)]

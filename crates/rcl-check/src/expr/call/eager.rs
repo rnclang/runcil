@@ -188,7 +188,7 @@ impl Checker<'_> {
         if value.ty != Type::Null && !self.assignable(expr::required(&value.ty), want) {
             return self.fits(arg.span, value, Some(want));
         }
-        let value = self.require_present(value, arg.span, place)?;
+        let value = self.require_present(value, arg.span)?;
         self.fits(arg.span, value, Some(want))
     }
 }

@@ -19,7 +19,7 @@ enum Work<'a> {
 impl Checker<'_> {
     /// Prefer an existing type, including its field order. Synthesize a
     /// layout only when neither input can represent both values.
-    pub(super) fn common_type(&mut self, left: &Type, right: &Type, at: Span) -> Option<Type> {
+    pub(crate) fn common_type(&mut self, left: &Type, right: &Type, at: Span) -> Option<Type> {
         use Type::{List, Map, Null, Nullable, Record};
         // A chain of declarations can be much deeper than a single
         // expression. Finish children first and share repeated pairs.

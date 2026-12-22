@@ -10,7 +10,7 @@ use crate::{Checker, Place};
 impl Checker<'_> {
     /// Presence is determined by the expression, its bindings and the
     /// context in which a result field is read (language.md, section 5.7).
-    pub(crate) fn presence(&self, expr: &Expr, place: Place) -> Presence {
+    pub(crate) fn presence(&self, expr: &Expr) -> Presence {
         if self.known_present(expr) {
             return Presence::Present;
         }
@@ -28,7 +28,7 @@ impl Checker<'_> {
                     .and_then(|name| self.records.get(name))
                     .and_then(|r| r.fields.get(*index as usize))
                     .is_some_and(|f| f.optional)
-                    && !self.present(base, place)
+                    && !self.present(base)
                 {
                     Presence::Optional
                 } else {
@@ -43,20 +43,18 @@ impl Checker<'_> {
                 op: BinaryOp::Coalesce | BinaryOp::Default,
                 right,
                 ..
-            } => self.presence(right, place),
+            } => self.presence(right),
             ExprKind::Conditional {
                 value, fallback, ..
             } => {
-                if self.presence(value, place) == Presence::Optional {
+                if self.presence(value) == Presence::Optional {
                     Presence::Optional
                 } else {
-                    self.presence(fallback, place)
+                    self.presence(fallback)
                 }
             }
             ExprKind::Narrow { present: true, .. } => Presence::Present,
-            ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => {
-                self.presence(value, place)
-            }
+            ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => self.presence(value),
             _ => Presence::Present,
         }
     }
@@ -72,7 +70,7 @@ impl Checker<'_> {
                 op: BinaryOp::AnyField | BinaryOp::AnyIndex,
                 ..
             }
-        ) && self.presence(&value, Place::End) == Presence::Optional
+        ) && self.presence(&value) == Presence::Optional
         {
             self.error(
                 Code::MissingValueRead,
@@ -81,16 +79,11 @@ impl Checker<'_> {
             );
             return None;
         }
-        self.require_present(value, span, Place::End)
+        self.require_present(value, span)
     }
 
-    pub(super) fn require_present(
-        &mut self,
-        value: Expr,
-        span: Span,
-        place: Place,
-    ) -> Option<Expr> {
-        if self.presence(&value, place) == Presence::Optional {
+    pub(super) fn require_present(&mut self, value: Expr, span: Span) -> Option<Expr> {
+        if self.presence(&value) == Presence::Optional {
             self.error(
                 Code::MissingValueRead,
                 span,

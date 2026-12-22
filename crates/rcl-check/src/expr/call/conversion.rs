@@ -94,7 +94,7 @@ impl Checker<'_> {
             );
             return None;
         }
-        let input = self.require_present(input, span, place)?;
+        let input = self.require_present(input, span)?;
         Some(Expr {
             at: self.pos(at),
             ty,

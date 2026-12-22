@@ -54,7 +54,7 @@ impl Checker<'_> {
             for (i, value) in self.select_fields(fwd, &indices, place)? {
                 // An explicit binding wins even if its value is missing.
                 if seen.insert(i) {
-                    let field = self.bind_field(value, span, &declared[i], place, &self.pos(at))?;
+                    let field = self.bind_field(value, span, &declared[i], &self.pos(at))?;
                     forwarded.push((i, field));
                 }
             }
@@ -81,7 +81,7 @@ impl Checker<'_> {
         for (field, &i) in block.fields.iter().zip(&slots) {
             let value = self.optional(&field.value, place, Some(&declared[i].ty))?;
             let span = super::ungroup(&field.value).span();
-            fields.push(self.bind_field(value, span, &declared[i], place, &at)?);
+            fields.push(self.bind_field(value, span, &declared[i], &at)?);
         }
         for (i, value) in forwarded {
             fields.push(value);
@@ -160,27 +160,20 @@ impl Checker<'_> {
         Some(values)
     }
 
-    fn bind_field(
-        &mut self,
-        value: Expr,
-        span: Span,
-        member: &Field,
-        place: Place,
-        at: &Pos,
-    ) -> Option<Expr> {
+    fn bind_field(&mut self, value: Expr, span: Span, member: &Field, at: &Pos) -> Option<Expr> {
         let ty = &member.ty;
         // Report the wrong type before a missing or null value.
         if value.ty != Type::Null && !self.assignable(required(&value.ty), ty) {
             return self.fits(span, value, Some(ty));
         }
         let value = if !member.optional && member.default.is_none() {
-            self.require_present(value, span, place)?
+            self.require_present(value, span)?
         } else {
             value
         };
         let value = self.fits(span, value, Some(ty))?;
         if let Some(default) = &member.default
-            && self.presence(&value, place) == Presence::Optional
+            && self.presence(&value) == Presence::Optional
         {
             // A supplied null owns its slot. Only absence selects the default.
             return Some(Expr {
