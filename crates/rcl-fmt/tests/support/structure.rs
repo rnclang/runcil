@@ -84,7 +84,8 @@ records! {
     Params { directives, entries }
     Ident { span; keep name }
     TypeRef { name_span, args, span; keep name, nullable }
-    Param { directives, group, primary, name, ty, default, span }
+    Param { directives, group, primary, marker, name, ty, default, span }
+    Marker { span; keep kind }
     Session { header, name, ty, settings }
     Record { directives, header, name, formals, members }
     RecordField { name, optional, ty, default, span }

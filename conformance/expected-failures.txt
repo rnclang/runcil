@@ -63,6 +63,12 @@ check/execution.yaml	subject of a match step
 check/execution.yaml	timeout that is null
 check/execution.yaml	unknown policy
 check/execution.yaml	value of a group used in its steps and its output
+check/fail-code.yaml	a code in a module of the project
+check/fail-code.yaml	a code in the entry scenario
+check/fail-code.yaml	a code outside the ranges 4xxx and 5xxx
+check/fail-code.yaml	a code that diagnostics.yaml does not have
+check/fail-code.yaml	a code that is not constant
+check/fail-code.yaml	fail with a code in an operation of std
 check/files.yaml	empty path of fs.read
 check/handlers.yaml	handler and notify
 check/handlers.yaml	handler declared twice
@@ -75,7 +81,35 @@ check/handlers.yaml	handler with the name of a value
 check/handlers.yaml	handlers that notify each other
 check/handlers.yaml	result of a step in a handler is not visible outside
 check/handlers.yaml	unknown handler
+check/inventory.yaml	Host and Inventory without an import
+check/inventory.yaml	a module with two parameters of the type Inventory
+check/inventory.yaml	a parameter of the type Inventory named inventory
+check/inventory.yaml	a second parameter of the type Inventory
 check/keys.yaml	secret as a key of a map
+check/markers.yaml	a character of a shell in the command line of a parameter
+check/markers.yaml	a command line without a word is the empty list of a parameter
+check/markers.yaml	a key of apt.key that is neither text nor bytes
+check/markers.yaml	a marker holds on the line, in args and before the invocation
+check/markers.yaml	a sensitive value in the command line of a parameter, also with expose
+check/markers.yaml	a string that can be null for a parameter with utf8
+check/markers.yaml	a string that is no literal for a parameter with command
+check/markers.yaml	a typed construction of Args takes no form of a marker
+check/markers.yaml	a value of another type for a parameter with single
+check/markers.yaml	a value of another type for a parameter with utf8
+check/markers.yaml	a value that can be null for a parameter with single
+check/markers.yaml	an element of another type for a parameter with single
+check/markers.yaml	an operation of a package takes the forms, also from defaults
+check/markers.yaml	embed takes no marker over
+check/markers.yaml	forward gives a marked parameter a field by its type
+check/markers.yaml	null for a marked parameter of a nullable type
+check/markers.yaml	one item, text and a command line for marked parameters
+check/markers.yaml	the key of apt.key as text and as bytes
+check/markers.yaml	validate of file.line as a command line and as a list
+check/markers.yaml	validate of file.line as a string that is no literal
+check/markers.yaml	values of the types of marked parameters
+check/missing-arguments.yaml	a missing value leaves an optional argument of an operation unbound
+check/missing-arguments.yaml	a module passes on what its caller gave
+check/missing-arguments.yaml	a value that can be missing for an optional argument of another type
 check/module-invocations.yaml	a forwarded argument that can be missing for a required parameter
 check/module-invocations.yaml	a name in only that the module does not declare
 check/module-invocations.yaml	a policy that a module invocation cannot have
@@ -148,7 +182,50 @@ check/secrets.yaml	sensitive true marks the output of a process
 check/secrets.yaml	sensitive with a list marks only the named fields
 check/secrets.yaml	the mark does not pass through using
 check/secrets.yaml	the record run
+check/sessions.yaml	length of a secret
+check/sessions.yaml	level of a name
+check/sessions.yaml	marked and sensitive parts together
+check/sessions.yaml	marked field of a result
+check/sessions.yaml	operation that host does not have
+check/sessions.yaml	output from a marked field
+check/sessions.yaml	port outside its limits
+check/sessions.yaml	protected sinks
+check/sessions.yaml	required session that is not bound
+check/sessions.yaml	required setting not given
+check/sessions.yaml	secret as an argument of a module
+check/sessions.yaml	secret as the name of the machine
+check/sessions.yaml	secret in a guard
+check/sessions.yaml	secret in a message
+check/sessions.yaml	secret in a process argument
+check/sessions.yaml	secret in a process argument with expose
+check/sessions.yaml	secret in a title
+check/sessions.yaml	secret of a list type
+check/sessions.yaml	session as a value
+check/sessions.yaml	session for an interface
+check/sessions.yaml	session of a type that the module does not accept
+check/sessions.yaml	session over ssh
+check/sessions.yaml	session through a session that is declared later
+check/sessions.yaml	session used outside its group
+check/sessions.yaml	setting that ssh does not have
+check/sessions.yaml	ssh without a way to log in
+check/sessions.yaml	template rendered with a secret
+check/sessions.yaml	unknown type of a session
 check/short-forms.yaml	one name for package
+check/targets.yaml	a group on a session of its own
+check/targets.yaml	a group on sudo and on the target
+check/targets.yaml	a managed session named target
+check/targets.yaml	a module on the target, through sudo, on local and on a declared session
+check/targets.yaml	a parameter named target
+check/targets.yaml	a required session named local
+check/targets.yaml	a session before the head of a module that the session type does not have
+check/targets.yaml	a value named sudo
+check/targets.yaml	a value named target in a group
+check/targets.yaml	an alias named ssh
+check/targets.yaml	on with a value that is no session
+check/targets.yaml	on with ssh, which needs settings
+check/targets.yaml	ssh is no session without settings
+check/targets.yaml	the target and sudo in using and in via
+check/targets.yaml	the target is no data
 check/templates.yaml	condition of a section that reads the element
 check/templates.yaml	data that can be missing
 check/templates.yaml	data that does not fit the declared type
@@ -175,6 +252,7 @@ lint/nolint.yaml	policy.timeout in three layouts
 lint/nolint.yaml	the title in the head of a group is title
 lint/rules.yaml	a deprecated operation and a deprecated argument
 lint/rules.yaml	a guard that reads a parameter
+lint/rules.yaml	a list with one element for a parameter with the marker single
 lint/rules.yaml	a list with one element where one item is enough
 lint/rules.yaml	a rule that is off reports nothing
 lint/rules.yaml	a secret on standard input
@@ -211,8 +289,27 @@ lint/rules.yaml	text and trimmed stdout in a comparison
 lint/rules.yaml	tries with a delay of the step and of defaults
 lint/rules.yaml	tries without a delay
 lint/rules.yaml	two steps in a row and a field that the result has too
+syntax/markers.yaml	a marker on a secret
 syntax/modules.yaml	a second forward in a module invocation
 syntax/modules.yaml	embed is reserved at the start of a statement
 syntax/modules.yaml	forward in a module invocation
 syntax/modules.yaml	include is a reserved word
 syntax/modules.yaml	use is a reserved word
+syntax/sessions.yaml	a group with sessions and on
+syntax/sessions.yaml	a required session and a sessions block are declarations of one kind
+syntax/sessions.yaml	on given twice
+syntax/sessions.yaml	settings on the line of the type and in a block
+tool/inventory.yaml	a group with an exclusion
+tool/inventory.yaml	a host without keys and without defaults
+tool/inventory.yaml	a key that the file does not define
+tool/inventory.yaml	a limit with a name that the file does not have
+tool/inventory.yaml	a name of a host and of a group
+tool/inventory.yaml	a number where a string is expected
+tool/inventory.yaml	a parameter of the type Inventory without an inventory
+tool/inventory.yaml	a port outside its range
+tool/inventory.yaml	an exclusion alone selects every other host
+tool/inventory.yaml	an exclusion wins over a selection
+tool/inventory.yaml	an inventory file in JSON
+tool/inventory.yaml	an option of the wrapper for a parameter of the type Inventory
+tool/inventory.yaml	hosts in the order of their names, with defaults and group values
+tool/options.yaml	a required session of the entry scenario

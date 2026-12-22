@@ -19,6 +19,8 @@ pub(super) struct Source<'a> {
     /// An invalid written type must never trigger inference.
     pub infer: bool,
     pub primary: bool,
+    /// A marker of the parameter (language.md, section 6.7).
+    pub marker: Option<ast::Marker>,
     /// Help is taken from the original field, even for nested embeds.
     pub doc_at: Span,
     pub default: Option<&'a ast::Expr>,
@@ -104,6 +106,7 @@ impl<'a> Checker<'a> {
                             ty: param.ty.as_ref().and_then(|ty| self.type_name(ty)),
                             infer: param.ty.is_none(),
                             primary: param.primary.is_some(),
+                            marker: param.marker,
                             // The documentation stands before the directives.
                             doc_at: param.directives.first().map_or(param.name.span, |d| d.span),
                             default: param.default.as_ref(),
@@ -147,6 +150,8 @@ impl<'a> Checker<'a> {
                         ty: Some(field.ty.clone()),
                         infer: false,
                         primary: false,
+                        // embed takes no marker over (language.md, section 6.7).
+                        marker: None,
                         doc_at: origin.name.span,
                         default: origin.default.as_ref(),
                         inherited: field.default.clone(),
@@ -257,6 +262,12 @@ impl Checker<'_> {
                 self.record_var("args");
             }
         }
+        for (source, inferred) in sources.iter().zip(&inferred) {
+            let ty = source.ty.as_ref().or(inferred.as_ref().map(|e| &e.ty));
+            if let (Some(marker), Some(ty)) = (source.marker, ty) {
+                self.marker(marker, ty);
+            }
+        }
         let mut params = Vec::new();
         for i in binding.ready {
             let source = &sources[i];
@@ -277,6 +288,33 @@ impl Checker<'_> {
             }
         }
         params
+    }
+
+    /// `RCL2301` at a marker before a parameter of a type that it does not
+    /// fit, or the nullable form of one (language.md, section 6.7).
+    fn marker(&mut self, marker: ast::Marker, ty: &Type) {
+        let base = match ty {
+            Type::Nullable(inner) => inner.as_ref(),
+            other => other,
+        };
+        let (fits, needs) = match marker.kind {
+            ast::MarkerKind::Single => (matches!(base, Type::List(_)), "a list"),
+            ast::MarkerKind::Command => (
+                matches!(base, Type::List(item) if **item == Type::String),
+                "list[string]",
+            ),
+            ast::MarkerKind::Utf8 => (*base == Type::Bytes, "bytes"),
+        };
+        if !fits {
+            self.error(
+                Code::TypeMismatch,
+                marker.span,
+                format!(
+                    "the marker {} needs a parameter of the type {needs}, not {ty}",
+                    marker.kind.word()
+                ),
+            );
+        }
     }
 
     /// Keep nullable types. A bare null, including one nested in a

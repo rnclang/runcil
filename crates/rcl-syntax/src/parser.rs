@@ -22,7 +22,8 @@ use rcl_diag::{Code, Diagnostic, Position, Source, Span};
 
 use crate::ast::{
     ArgValue, BinOp, Binding, Decl, Directive, Expr, Field, Fields, File, Ident, Invoke, Item, Key,
-    Output, Param, ParamEntry, Params, Piece, Prefix, Property, Str, TypeRef, Values,
+    Marker, MarkerKind, Output, Param, ParamEntry, Params, Piece, Prefix, Property, Str, TypeRef,
+    Values,
 };
 use crate::lexer::{Lexed, lex, lex_template};
 use crate::token::{Comment, Kind, StrLit, StrPart, Token};
@@ -543,7 +544,7 @@ impl<'a> Parser<'a> {
                             })
                         }
                         "param" | "primary" if phase == 0 => {
-                            self.param(None, &mut has_primary).map(|mut p| {
+                            self.param(None, &mut has_primary, true).map(|mut p| {
                                 p.directives = directives;
                                 declarations.push(Decl::Params(Params {
                                     directives: Vec::new(),
@@ -654,7 +655,7 @@ impl<'a> Parser<'a> {
                     }
                     return p.embed().map(|value| ParamEntry::Embed(header, value));
                 }
-                let mut param = p.param(Some(header), has_primary)?;
+                let mut param = p.param(Some(header), has_primary, true)?;
                 param.directives = chain.directives;
                 Ok(ParamEntry::Named(Box::new(param)))
             })
@@ -663,7 +664,8 @@ impl<'a> Parser<'a> {
 
     /// An input or a named entry of a parameters block. A name such as
     /// `primary:` inside a block can also be the name of the parameter.
-    fn param(&mut self, group: Option<Span>, has_primary: &mut bool) -> R<Param> {
+    /// A parameter of a template takes no marker (`markers` is false).
+    fn param(&mut self, group: Option<Span>, has_primary: &mut bool, markers: bool) -> R<Param> {
         let start = self.peek().span;
         let primary = (self.is_word(self.peek(), "primary")
             && (group.is_none() || !matches!(self.nth(1).kind, Kind::Colon | Kind::Assign)))
@@ -684,6 +686,18 @@ impl<'a> Parser<'a> {
                 );
             }
             *has_primary = true;
+        }
+        // A marker is a word before another name; alone it is the name.
+        let token = self.peek();
+        let marker = (markers && token.kind == Kind::Ident && self.nth(1).kind == Kind::Ident)
+            .then(|| MarkerKind::from_word(self.text(token.span)))
+            .flatten()
+            .map(|kind| Marker {
+                kind,
+                span: token.span,
+            });
+        if marker.is_some() {
+            self.bump();
         }
         let name = self.expect_ident("the name of the parameter")?;
         self.declared(&name);
@@ -707,6 +721,7 @@ impl<'a> Parser<'a> {
             directives: Vec::new(),
             group,
             primary,
+            marker,
             name,
             ty,
             default,

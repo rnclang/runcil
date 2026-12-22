@@ -323,7 +323,9 @@ impl Parser<'_> {
                     }
                 }
                 "param" if body.is_none() => {
-                    parts.push(TemplatePart::Param(Box::new(p.param(None, &mut false)?)));
+                    parts.push(TemplatePart::Param(Box::new(
+                        p.param(None, &mut false, false)?,
+                    )));
                 }
                 "values" if body.is_none() => parts.push(TemplatePart::Values(p.values()?)),
                 "section" if body.is_none() => {

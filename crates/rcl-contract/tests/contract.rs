@@ -22,6 +22,7 @@ fn the_contracts_of_the_specification_load() {
     let probe = core.operation("probe").unwrap();
     assert_eq!(probe.form_of.as_deref(), Some("exec"));
     assert_eq!(probe.changed, Change::Never);
+    assert_eq!(core.operation("reboot").unwrap().changed, Change::Always);
     let sh = core.operation("sh").unwrap();
     assert_eq!(sh.arg("script").unwrap().literal, Some(Literal::Script));
     let sleep = core.operation("sleep").unwrap();
@@ -136,7 +137,7 @@ fn process_metadata_is_checked_at_load_time() {
     assert_eq!(op.timeout.as_deref(), Some("1m0.5s"));
     for fields in [
         "timeout: 1m",
-        "changed: true",
+        "changed: yes",
         "changed: false, formOf: other",
         "changed: false, timeout: 0.0ms",
         "changed: false, timeout: 1.2",
