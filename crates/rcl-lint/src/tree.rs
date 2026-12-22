@@ -100,15 +100,36 @@ impl<'a> Tree<'a> {
         walk_items(&self.file.items, &mut scope, visit);
     }
 
+    /// The head of an invocation without a session before it.
+    fn head<'i>(&self, invoke: &'i Invoke) -> &'i [Ident] {
+        let head = invoke.operation_head();
+        match head {
+            [session, rest @ ..]
+                if !rest.is_empty() && self.sessions.contains(session.name.as_str()) =>
+            {
+                rest
+            }
+            _ => head,
+        }
+    }
+
     /// The operation that an invocation names, without a session before
     /// it: `exec`, `exec.read`, `apt.repository`.
     fn operation(&self, invoke: &Invoke) -> String {
-        let mut head = invoke.operation_head();
-        if head.len() > 1 && self.sessions.contains(head[0].name.as_str()) {
-            head = &head[1..];
-        }
-        let parts: Vec<&str> = head.iter().map(|id| id.name.as_str()).collect();
+        let parts: Vec<&str> = self
+            .head(invoke)
+            .iter()
+            .map(|id| id.name.as_str())
+            .collect();
         parts.join(".")
+    }
+
+    /// Whether an invocation invokes a local module, also through a
+    /// session.
+    fn module(&self, invoke: &Invoke) -> bool {
+        self.head(invoke)
+            .first()
+            .is_some_and(|id| self.modules.contains(id.name.as_str()))
     }
 }
 
@@ -385,10 +406,7 @@ pub(crate) fn attempts_without_delay(tree: &Tree<'_>, out: &mut Vec<Finding>) {
         }
         // `defaults` reaches no invocation of a local module.
         let operation = tree.operation(invoke);
-        let module = invoke
-            .operation_head()
-            .first()
-            .is_some_and(|id| tree.modules.contains(id.name.as_str()));
+        let module = tree.module(invoke);
         let name = if operation == "exec.read" {
             "exec"
         } else {

@@ -52,6 +52,11 @@ const ROWS: &[Row] = &[
     ),
     (
         "process-for-operation",
+        "sh 'echo>>/tmp/log'\nsh \"printf x|tee -a /tmp/log\"\n",
+        &[(1, 1)],
+    ),
+    (
+        "process-for-operation",
         "sh \"cd /opt && rm -rf build\"\nsh \"echo '>>' > /tmp/marker\"\nexec \"echo done\"\nprobe \"systemctl is-active nginx\"\n",
         &[],
     ),
@@ -67,8 +72,8 @@ const ROWS: &[Row] = &[
     ),
     (
         "attempts-without-delay",
-        "import \"./check.rcl\"\n\ndefaults: policy.delay: 1s\n\ncheck policy.attempts: 3\n",
-        &[(5, 24)],
+        "import \"./check.rcl\"\n\ndefaults: policy.delay: 1s\n\ncheck policy.attempts: 3\nsudo.check policy.attempts: 3\n",
+        &[(5, 24), (6, 29)],
     ),
     (
         "camel-case",

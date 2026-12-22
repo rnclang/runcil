@@ -108,7 +108,8 @@ fn command_line(s: &Str) -> Option<Vec<Word>> {
 pub(crate) struct Script {
     /// The words, split at white space outside quotes, without their
     /// quotes. Outside quotes a backslash takes the next character into
-    /// the word. Operators of the shell stay characters of the words.
+    /// the word, and the characters of the operators of the shell, such
+    /// as `>` and `|`, end a word and belong to none.
     pub words: Vec<Word>,
     /// Whether the text uses nothing of a shell by the characters that
     /// `needless-shell` allows: outside quotes only letters, digits,
@@ -161,6 +162,8 @@ pub(crate) fn script(s: &Str) -> Script {
                 plain &= c.is_alphanumeric() || "-_./:,+@%=".contains(c);
                 if c == '\\' {
                     escaped = true;
+                } else if "|&;<>()".contains(c) {
+                    word.end(&mut words);
                 } else {
                     word.started = true;
                     word.text.push(c);
