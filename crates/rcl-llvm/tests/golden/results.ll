@@ -153,7 +153,7 @@ declare i32 @rcl_v_truth(ptr)
   { ptr, i64, i64, i64 } { ptr @s.4, i64 8, i64 1, i64 1 },
   { ptr, i64, i64, i64 } { ptr @s.4, i64 8, i64 1, i64 6 },
   { ptr, i64, i64, i64 } { ptr @s.4, i64 8, i64 3, i64 1 },
-  { ptr, i64, i64, i64 } { ptr @s.4, i64 8, i64 2, i64 1 },
+  { ptr, i64, i64, i64 } { ptr @s.4, i64 8, i64 2, i64 11 },
   { ptr, i64, i64, i64 } { ptr @s.4, i64 8, i64 3, i64 9 }
 ]
 @program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr } { ptr @positions, i64 5, ptr null, i64 0, i64 1, ptr @steps, i64 2, ptr null }

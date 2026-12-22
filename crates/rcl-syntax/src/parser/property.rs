@@ -14,26 +14,27 @@ impl Parser<'_> {
             self.report(Code::Repeated, self.position(span.start, false), message);
         }
         let limits = all.iter().any(|prop| matches!(prop, Property::Each(_)));
-        self.check_properties(all.iter(), invoke.caption.is_some(), limits);
+        self.check_properties(all.iter(), false, limits);
         merge_keys(&mut invoke.props, &mut Vec::new());
     }
 
     /// Structural properties are unique. Dotted keys are grouped before
     /// checking, so two adjacent entries of one policy count only once.
-    /// `caption` says if the owner has a caption, and `limits_allowed` if
-    /// it may have `concurrency` and `maxFailures`.
+    /// `titled` says if the owner has a title in its head, which counts
+    /// as the first title, and `limits_allowed` if it may have
+    /// `concurrency` and `maxFailures`.
     pub(super) fn check_properties<'p>(
         &mut self,
         props: impl Iterator<Item = &'p Property>,
-        caption: bool,
+        titled: bool,
         limits_allowed: bool,
     ) {
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen: Vec<&str> = if titled { vec!["title"] } else { Vec::new() };
         for prop in props {
             let (word, key) = match prop {
                 Property::Hook { kind, body } => (kind.text(), body.header),
                 Property::When { key, .. } => ("when", *key),
-                Property::Description { key, .. } => ("description", *key),
+                Property::Title { key, .. } => ("title", *key),
                 Property::Each(each) => ("each", each.key),
                 Property::Notify { key, .. } => ("notify", *key),
                 Property::Sensitive { key, .. } => ("sensitive", *key),
@@ -51,13 +52,6 @@ impl Parser<'_> {
                 Property::Output(o) => ("output", o.key),
                 Property::Arg { .. } => continue,
             };
-            if word == "description" && caption {
-                self.issue(
-                    Code::ConflictingParts,
-                    key,
-                    "the invocation has a caption and a description",
-                );
-            }
             if (word == "output" && seen.contains(&"outputs"))
                 || (word == "outputs" && seen.contains(&"output"))
             {
@@ -168,15 +162,17 @@ impl Parser<'_> {
         })
     }
 
-    /// The contents of args are ordinary fields. Property names are legal
-    /// there. Only policy and outputs admit a dotted key on the head.
+    /// `policy`, `outputs` or `args`, whose value is a block of fields.
+    /// The keys of `args` are the names of arguments, also the names of
+    /// structural properties (language.md, section 12.9). On the line of
+    /// the head these properties take only a dotted key (section 39.4).
     pub(super) fn field_property(&mut self, line: bool) -> R<Property> {
         let token = self.peek();
         let dotted = self
             .tokens
             .get(self.pos + 1)
             .is_some_and(|t| t.kind == Kind::Dot);
-        if (line && !dotted) || (dotted && self.is_word(token, "args")) {
+        if line && !dotted {
             return Err(self.unexpected(token, "a block of fields"));
         }
         let name = self.ident(token);

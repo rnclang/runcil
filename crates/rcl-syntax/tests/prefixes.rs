@@ -209,7 +209,7 @@ fn summary(prop: &Property) -> String {
         } => fields(&name.name, f),
         Property::Arg { name, .. } | Property::Limit { name, .. } => name.name.clone(),
         Property::When { .. } => "when".into(),
-        Property::Description { .. } => "description".into(),
+        Property::Title { .. } => "title".into(),
         Property::Each(_) => "each".into(),
         Property::Notify { .. } => "notify".into(),
         Property::Sensitive { .. } => "sensitive".into(),
@@ -320,7 +320,7 @@ fn errors_of_directives_and_prefixes_stand_at_the_first_token_that_does_not_fit(
             1,
         ),
         (
-            "@[when]: ready\n\"Caption\"\nexec \"make\"\n",
+            "@[when]: ready\n\"Building\"\nexec \"make\"\n",
             "RCL1101",
             2,
             1,

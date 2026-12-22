@@ -9,6 +9,8 @@ params:
     prefix: string = "/opt"
     names: list[string] = []
 
+@[title]: "Building"
+@[args.workdir]: "/src"
 @[env]:
     LANG: "C"
 @[on failure]:

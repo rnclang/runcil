@@ -483,7 +483,7 @@ impl<'a> Gen<'a> {
                     .and_then(|v| self.slots[v as usize])
                     .map_or(0, |s| s + 1);
                 let guard = self.optional(op.guard.as_ref())?;
-                let description = self.optional(op.description.as_ref())?;
+                let title = self.optional(op.title.as_ref())?;
                 let output = self.optional(op.output.as_ref())?;
                 let mut args = Vec::new();
                 for arg in &op.args {
@@ -505,7 +505,7 @@ impl<'a> Gen<'a> {
                     ("pos", Word::Int(pos)),
                     ("slot", Word::Int(slot)),
                     ("guard", guard),
-                    ("description", description),
+                    ("description", title),
                     ("args", args),
                     ("arg_count", Word::Int(count)),
                     ("expr", output),

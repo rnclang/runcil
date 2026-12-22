@@ -61,7 +61,7 @@ A colon after the head opens a block and must end the line.
 A compact form expands when an entry needs its own block, the line
 has more than three entries or it exceeds 100 columns after formatting.
 Indentation and trailing comments count. The formatter keeps explicit
-dotted keys, captions, descriptions and aliases in place. The
+dotted keys, titles and aliases in place. The
 [layout example](fuzz/seeds/layout.rcl) uses both styles in one file.
 
 ## Infer parameter types from defaults
@@ -633,6 +633,30 @@ With `--name Ada` the program prints `"Hello, Ada"`. Directives such as
 prefix properties. `runcil` parses, checks the form of and formats them,
 but does not yet select steps by target or silence lint rules.
 
+## Give a step a title
+
+`title` says what a step does, and the progress on standard error shows
+it. An operation has at most one title: in its block, on the line of its
+head or before it.
+
+```rcl
+param app: string = "web"
+
+@[title]: "Building $app"
+exec ["echo", "build", app]
+
+exec ["echo", "install", app], title: "Installing $app"
+```
+
+A group needs exactly one title: `group "Deploying $app":`, `@[title]`
+before `group:`, or `title` in its block. `runcil` parses and formats
+groups but does not check them yet.
+
+`title` and the other structural properties are never names of arguments
+in the block. An argument with such a name goes in `args`, as in
+`args.title: "Annual report"`. `description` is an ordinary argument
+name.
+
 ## Convert an argument
 
 Save the following as `count.rcl` and run `runcil run count.rcl --text 3`.
@@ -945,8 +969,8 @@ Keep secrets out of static files.
 ## Format a match step
 
 `runcil fmt` puts a single invocation next to its patterns if the whole
-line fits in 100 columns. A caption, a comment or a second step keeps
-the body indented. The `else` branch always keeps its block.
+line fits in 100 columns. A comment or a second step keeps the body
+indented. The `else` branch always keeps its block.
 
 ```rcl
 match family:

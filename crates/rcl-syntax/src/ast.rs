@@ -1,9 +1,9 @@
 //! The syntax tree of a source file.
 //!
 //! Short forms have nodes of their own, or a flag, so that the formatter sees
-//! what the author wrote: a caption is a [`Caption`], and properties on the
-//! line of a head set [`Invoke::line`]. The checker turns them into the
-//! canonical form.
+//! what the author wrote: the title in the head of a group is
+//! [`Group::title`], and properties on the line of a head set
+//! [`Invoke::line`]. The checker turns them into the canonical form.
 
 use rcl_diag::Span;
 
@@ -106,26 +106,27 @@ pub struct Param {
 pub enum Item {
     /// A `values` block.
     Values(Values),
-    /// An invocation of an operation, with its caption.
+    /// An invocation of an operation.
     Invoke(Box<Invoke>),
-    /// A named group of steps.
+    /// A group of steps with a title.
     Group(Box<Group>),
     /// A step that chooses one case by its subject.
     Match(Box<MatchStep>),
 }
 
-/// A named group of steps, with its parts in source order.
+/// A group of steps, with its parts in source order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     /// The directives before the group.
     pub directives: Vec<Directive>,
     /// The prefix properties before the group, as written.
     pub prefixes: Vec<Prefix>,
-    /// The name may insert values.
-    pub name: Str,
+    /// The title in the head (short form S1), when written there. A
+    /// prefix property or a property of the block can give it instead.
+    pub title: Option<Expr>,
     /// The name of the result, when given.
     pub alias: Option<Ident>,
-    /// From the keyword through the colon after the name or alias.
+    /// From the keyword through the colon after the title or alias.
     pub header: Span,
     /// Group properties and local declarations, including the step suite.
     pub parts: Vec<GroupPart>,
@@ -243,16 +244,6 @@ pub struct Binding {
     pub span: Span,
 }
 
-/// A caption: a string literal on the line before an invocation, which is
-/// its description (short form S1).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Caption {
-    /// The string literal.
-    pub text: Str,
-    /// The literal in the source.
-    pub span: Span,
-}
-
 /// A directive for the tools, such as `@build(os): "linux"` (language.md,
 /// chapter 40). It is no property of its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -329,8 +320,6 @@ pub struct Invoke {
     /// The prefix properties before the invocation, as written. The
     /// checker reads them through [`Invoke::properties`].
     pub prefixes: Vec<Prefix>,
-    /// The caption on the line before the head.
-    pub caption: Option<Caption>,
     /// The parts of the head, such as `fs` and `read`.
     pub head: Vec<Ident>,
     /// The primary argument.
@@ -345,7 +334,7 @@ pub struct Invoke {
     /// Whether the properties stand on the line of the head (short form
     /// S2). The nodes are the same as in a block.
     pub line: bool,
-    /// From the head to the end of the last property; without the caption.
+    /// From the head to the end of the last property; without the prefixes.
     pub span: Span,
 }
 
@@ -478,11 +467,12 @@ pub enum Property {
         /// The guard.
         value: Expr,
     },
-    /// `description: text`.
-    Description {
-        /// The word `description`.
+    /// `title: text`: what the step does, for the person who watches the
+    /// run (language.md, section 12.8).
+    Title {
+        /// The word `title`.
         key: Span,
-        /// The description.
+        /// The title.
         value: Expr,
     },
     /// `output: value` or `output: type = value`.
@@ -500,9 +490,7 @@ impl Property {
     /// The property in the source, from its name to the end of its value.
     pub fn span(&self) -> Span {
         match self {
-            Property::When { key, value } | Property::Description { key, value } => {
-                key.to(value.span())
-            }
+            Property::When { key, value } | Property::Title { key, value } => key.to(value.span()),
             Property::Hook { body, .. } => body.span,
             Property::Each(each) => each.key.to(each.items.span()),
             Property::Limit { name, value } => name.span.to(value.span()),

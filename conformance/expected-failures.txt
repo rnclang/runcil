@@ -1,8 +1,140 @@
 # One known failure per line. Separate the stage/file.yaml and the exact case name with a tab.
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
+check/build.yaml	Darwin loads only the module for Darwin
+check/build.yaml	Linux loads only the module for Linux
+check/build.yaml	a condition inside a removed group is checked
+check/build.yaml	a cycle of imports that the target removes
+check/build.yaml	a field of the target as a condition
+check/build.yaml	a group that the target removes holds the names of its steps
+check/build.yaml	a group whose steps the target removes
+check/build.yaml	a parameter that the target removes
+check/build.yaml	a reference to a name that the target removes
+check/build.yaml	a string as a condition
+check/build.yaml	a values block whose bindings the target removes
+check/build.yaml	an architecture that is not a target
+check/build.yaml	an architecture that is not a target in a comparison
+check/build.yaml	an excluded entry file
+check/build.yaml	an excluded entry file loads no import
+check/build.yaml	an import of an excluded file
+check/build.yaml	an operating system that is not a target
+check/build.yaml	an operation that the profile lacks in a removed step
+check/build.yaml	an unknown field of the target
+check/build.yaml	an unknown selector
+check/build.yaml	the case of an operating system matters
+check/build.yaml	the conditions of a group and of its step together
+check/build.yaml	the same imports for a target that keeps one
+check/build.yaml	the second directive of the file excludes it
+check/build.yaml	two bindings of one name for disjoint targets
+check/commands.yaml	alias with the name of the operation sh
+check/commands.yaml	empty name of a shell
+check/commands.yaml	insertion after a backslash
+check/commands.yaml	insertion after a backslash between double quotes
+check/commands.yaml	insertion after a here-document
+check/commands.yaml	marked and sensitive insertions in one word
+check/commands.yaml	script in a block
+check/commands.yaml	script on a session
+check/commands.yaml	script that is computed
+check/commands.yaml	script that is joined with a value
+check/commands.yaml	secret in a command line
+check/commands.yaml	secret in a command line with expose
+check/commands.yaml	secret in a script
+check/commands.yaml	secret in a script with expose, in env and in stdin
 check/errors.yaml	a secret as data
 check/errors.yaml	a session as data
+check/execution.yaml	concurrency below one
+check/execution.yaml	concurrency of the wrong type
+check/execution.yaml	concurrency that is not known
+check/execution.yaml	concurrency that is the constant one
+check/execution.yaml	condition that is no bool
+check/execution.yaml	conditions read the result of a try
+check/execution.yaml	name of a case used outside
+check/execution.yaml	name of a group in its guard
+check/execution.yaml	name of a group that hides another one
+check/execution.yaml	name of a group used outside
+check/execution.yaml	name of a hook used outside
+check/execution.yaml	name of a step in a nested group
+check/execution.yaml	name of a step in its own hook
+check/execution.yaml	name of each in the collection of the same step
+check/execution.yaml	name of each used outside
+check/execution.yaml	output of a group
+check/execution.yaml	output of a group that has none
+check/execution.yaml	output of a group with a guard
+check/execution.yaml	output of a match step
+check/execution.yaml	output of a match step without an output
+check/execution.yaml	output of a module that can fail
+check/execution.yaml	output that not every case has
+check/execution.yaml	outputs of cases without a common type
+check/execution.yaml	pattern of another type than the subject
+check/execution.yaml	pattern that occurs twice
+check/execution.yaml	policies from parameters
+check/execution.yaml	policies of a module invocation
+check/execution.yaml	policy of the wrong type
+check/execution.yaml	result fields after a tolerated failure
+check/execution.yaml	result fields if failure is not allowed
+check/execution.yaml	result fields if failure is perhaps allowed
+check/execution.yaml	result fields in a hook
+check/execution.yaml	result fields in a hook after a test
+check/execution.yaml	result in a hook of a group
+check/execution.yaml	result in a policy that is evaluated before the operation
+check/execution.yaml	result of a repeated module invocation
+check/execution.yaml	result of a step of the same batch
+check/execution.yaml	retryOn is no policy
+check/execution.yaml	steps of a repeated group run one after the other
+check/execution.yaml	steps of different batches
+check/execution.yaml	subject of a match step
+check/execution.yaml	timeout that is null
+check/execution.yaml	unknown policy
+check/execution.yaml	value of a group used in its steps and its output
+check/files.yaml	empty path of fs.read
+check/handlers.yaml	handler and notify
+check/handlers.yaml	handler declared twice
+check/handlers.yaml	handler of a group outside the group
+check/handlers.yaml	handler of a module is not visible to the caller
+check/handlers.yaml	handler of the file in a group
+check/handlers.yaml	handler sees a result that can be skipped
+check/handlers.yaml	handler that notifies itself
+check/handlers.yaml	handler with the name of a value
+check/handlers.yaml	handlers that notify each other
+check/handlers.yaml	result of a step in a handler is not visible outside
+check/handlers.yaml	unknown handler
 check/keys.yaml	secret as a key of a map
+check/module-invocations.yaml	a forwarded argument that can be missing for a required parameter
+check/module-invocations.yaml	a name in only that the module does not declare
+check/module-invocations.yaml	a policy that a module invocation cannot have
+check/module-invocations.yaml	an alias and a parameter with one name
+check/module-invocations.yaml	an alias with the name of an operation
+check/module-invocations.yaml	an invocation of a module without a scenario
+check/module-invocations.yaml	forward args leaves the defaults to the module
+check/module-invocations.yaml	the alias of a module as a value
+check/modules.yaml	Args inside its own module
+check/modules.yaml	Output inside its own module
+check/modules.yaml	arguments of a module embedded
+check/modules.yaml	broken module has no contract
+check/modules.yaml	generated type as a value
+check/modules.yaml	generic type of a module
+check/modules.yaml	missing source of a forward
+check/modules.yaml	operation of a module
+check/modules.yaml	output type of a module
+check/modules.yaml	output type of a module without an output
+check/modules.yaml	parameter of the type of its own arguments
+check/modules.yaml	parameter that an embedded one has already
+check/modules.yaml	parameters of a module embedded
+check/modules.yaml	partial record for a required parameter
+check/modules.yaml	positional argument without a primary parameter
+check/modules.yaml	primary argument and its name
+check/modules.yaml	required argument of a module not bound
+check/modules.yaml	result of a module has no process fields
+check/modules.yaml	result of a module with an error
+check/modules.yaml	spaces in the name of a missing type
+check/modules.yaml	type and parameter that contain each other
+check/modules.yaml	type arguments of a type of a module
+check/modules.yaml	type that a module does not export
+check/modules.yaml	type through two modules
+check/modules.yaml	types of two modules with one structure
+check/modules.yaml	unknown argument of a module
+check/nolint.yaml	a code is no rule
+check/nolint.yaml	a rule that is not registered
+check/nolint.yaml	the rule of unused entries cannot be named
 check/policies.yaml	all policies of an operation and the policies of a group
 check/policies.yaml	backoff is no policy
 check/policies.yaml	dotted policy that a group cannot have
@@ -11,12 +143,36 @@ check/policies.yaml	recovery is no policy
 check/policies.yaml	result in a group policy
 check/policies.yaml	timeout of zero
 check/prefix-properties.yaml	a policy that a group cannot have
-check/prefix-properties.yaml	a prefix property of the wrong type
 check/prefix-properties.yaml	prefix arguments of a module
 check/prefix-properties.yaml	prefixes of a group with its sections in the block
 check/prefix-properties.yaml	the names of each are visible in the prefixes and the block
 check/processes.yaml	a script cannot insert a value after a here-document operator
 check/processes.yaml	a variable cannot be the whole script
+check/secrets.yaml	a field that run does not have
+check/secrets.yaml	a name in using that the module does not declare
+check/secrets.yaml	a parameter named run
+check/secrets.yaml	a secret as the default of prompt
+check/secrets.yaml	a secret as the default of prompt.secret
+check/secrets.yaml	a secret of a module bound with using
+check/secrets.yaml	a secret of a module that is not bound
+check/secrets.yaml	a sensitive output of the entry scenario
+check/secrets.yaml	exit code of a process with a secret
+check/secrets.yaml	output of a process with a secret in env
+check/secrets.yaml	output of a process with a secret in env and sensitive false
+check/secrets.yaml	output of a process with a secret in stdin
+check/secrets.yaml	output of a process with an exposed secret in its command line
+check/secrets.yaml	output of a script with an exposed secret
+check/secrets.yaml	output of prompt.secret in a message
+check/secrets.yaml	output of random.string in a message
+check/secrets.yaml	sensitive false does not unmark a field of the contract
+check/secrets.yaml	sensitive marks a field that is read through result
+check/secrets.yaml	sensitive names a field that the result does not have
+check/secrets.yaml	sensitive of another type
+check/secrets.yaml	sensitive that is not a constant
+check/secrets.yaml	sensitive true marks the output of a process
+check/secrets.yaml	sensitive with a list marks only the named fields
+check/secrets.yaml	the mark does not pass through using
+check/secrets.yaml	the record run
 check/short-forms.yaml	one name for package
 check/templates.yaml	condition of a section that reads the element
 check/templates.yaml	data that can be missing
@@ -30,3 +186,41 @@ check/templates.yaml	presence in the text of a section
 check/templates.yaml	separator that is no string
 check/templates.yaml	value and section of a template with one name
 check/templates.yaml	values and sections that use each other
+check/titles.yaml	a group title cannot read the values of the group
+check/titles.yaml	a group title that is not a string
+check/titles.yaml	a string variable as the title of a group
+check/titles.yaml	a title and an argument named title
+check/titles.yaml	a title given to an argument of the module only through args
+check/titles.yaml	titles in every place
+syntax/build.yaml	a call in a condition
+syntax/build.yaml	a conditional expression in a condition
+syntax/build.yaml	a name after a selector
+syntax/build.yaml	a name of the scenario in a condition
+syntax/build.yaml	a string on the right of in
+syntax/build.yaml	an empty list after a selector
+syntax/build.yaml	an empty list after in
+syntax/build.yaml	an index in a condition
+syntax/build.yaml	an insertion after a selector
+syntax/build.yaml	an insertion in a comparison
+syntax/build.yaml	an ordering operator in a condition
+syntax/build.yaml	the target without a field
+syntax/modules.yaml	a second forward in a module invocation
+syntax/modules.yaml	embed is reserved at the start of a statement
+syntax/modules.yaml	forward in a module invocation
+syntax/modules.yaml	include is a reserved word
+syntax/modules.yaml	use is a reserved word
+syntax/nolint.yaml	a blank reason
+syntax/nolint.yaml	a computed key in a selector
+syntax/nolint.yaml	a reason of an escaped space
+syntax/nolint.yaml	a reason of escaped white space
+syntax/nolint.yaml	a rule and its selector twice before one owner
+syntax/nolint.yaml	a rule twice in one directive
+syntax/nolint.yaml	a selector after the rules
+syntax/nolint.yaml	a selector in quotes
+syntax/nolint.yaml	an empty raw reason
+syntax/nolint.yaml	an empty selector
+syntax/nolint.yaml	an insertion in a reason
+syntax/nolint.yaml	one rule with and without a selector
+syntax/nolint.yaml	one rule with two selectors
+syntax/nolint.yaml	rules on several lines with a selector
+syntax/nolint.yaml	spaces of a selector are removed

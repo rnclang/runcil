@@ -85,7 +85,7 @@ fn op(contract: &str, pos: Pos, result_type: &str) -> Operation {
         result: None,
         each: None,
         guard: None,
-        description: None,
+        title: None,
         args: Vec::new(),
         output: None,
     }
@@ -212,7 +212,7 @@ fn message() -> Plan {
 ///
 /// values: unit: "app-$name"
 ///
-/// "Restarting $unit"
+/// @[title]: "Restarting $unit"
 /// exec "systemctl restart $unit" as restarted, when: restart
 ///
 /// exec ["hostname"] as host:
@@ -258,13 +258,13 @@ fn hello() -> Plan {
     let mut restart = op("core/exec", at(8, 1), "core/exec.result");
     restart.name = Some(3);
     restart.guard = Some(var(Type::Bool, at(8, 54), 1));
-    restart.description = Some(node(
+    restart.title = Some(node(
         Type::String,
-        at(7, 1),
+        at(7, 11),
         ExprKind::Text {
             parts: vec![
-                string(at(7, 2), "Restarting "),
-                var(Type::String, at(7, 14), 2),
+                string(at(7, 12), "Restarting "),
+                var(Type::String, at(7, 24), 2),
             ],
         },
     ));

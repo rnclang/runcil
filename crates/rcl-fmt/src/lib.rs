@@ -407,7 +407,7 @@ impl Printer<'_> {
         let mut previous_block = false;
         for item in items {
             // Whether a step is a block depends on its final spelling. Add
-            // the separator before any leading comments and the caption.
+            // the separator before any leading comments and prefixes.
             let start = self.out.len();
             let separate = previous_block && self.can_separate();
             let block = match item {
@@ -443,7 +443,13 @@ impl Printer<'_> {
     fn group(&mut self, group: &rcl_syntax::ast::Group, indent: usize) {
         use rcl_syntax::ast::GroupPart;
         self.attached(&group.directives, &group.prefixes, indent);
-        let mut head = format!("group {}", self.src(group.name.span));
+        // The title stays where the author wrote it (format.md, section
+        // 9.1). One space separates the words of the head.
+        let mut head = "group".to_owned();
+        if let Some(title) = &group.title {
+            head.push(' ');
+            head.push_str(&self.expr(title));
+        }
         if let Some(alias) = &group.alias {
             head.push_str(" as ");
             head.push_str(&alias.name);
@@ -565,10 +571,6 @@ impl Printer<'_> {
             head.push_str(&self.expr(value));
         }
 
-        if let Some(caption) = &invoke.caption {
-            let text = self.src(caption.span).to_owned();
-            self.unit(indent, caption.span.start, caption.span.end, &text);
-        }
         // A prefix property with a block below its line makes the step a
         // block (format.md, section 2).
         let prefix_block = self.attached(&invoke.directives, &invoke.prefixes, indent);
@@ -611,7 +613,7 @@ impl Printer<'_> {
                     name,
                     value: ArgValue::Fields(fields),
                 } => {
-                    if !fields.dotted || name.name == "args" {
+                    if !fields.dotted {
                         return None;
                     }
                     for (path, span, value) in paths(&name.name, fields) {
@@ -649,9 +651,7 @@ impl Printer<'_> {
                 })
             }
             Property::When { value, .. } => Some(format!("when: {}", self.expr(value))),
-            Property::Description { value, .. } => {
-                Some(format!("description: {}", self.expr(value)))
-            }
+            Property::Title { value, .. } => Some(format!("title: {}", self.expr(value))),
             Property::Output(output) if output.ty.is_none() => Some(self.output(output, indent)),
             Property::Output(_) => None,
             Property::Arg {

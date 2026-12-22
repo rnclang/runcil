@@ -10,9 +10,10 @@
 //!
 //! - Names are resolved. A reference to a parameter, a value or a result is
 //!   the identifier of a [`Variable`], never a name.
-//! - Short forms are gone. A caption is the [`Operation::description`], a
-//!   command line is a [`ExprKind::Command`] with its words, and a property
-//!   on the line of a head is a property like any other.
+//! - Short forms are gone. A title before the step or on the line of its
+//!   head is the [`Operation::title`], a command line is a
+//!   [`ExprKind::Command`] with its words, and a property on the line of a
+//!   head is a property like any other.
 //! - Every expression has its [`Type`] and its position.
 //! - The order of evaluation is the order of the nodes. Nothing is left to a
 //!   rule that a reader of the plan would have to know.
@@ -355,7 +356,7 @@ pub struct Each {
 /// An invocation of an operation.
 ///
 /// Evaluate the collection first, if present. For each iteration, evaluate
-/// the guard before the description and arguments. Run the operation and
+/// the guard before the title and arguments. Run the operation and
 /// evaluate the output on success.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -385,9 +386,10 @@ pub struct Operation {
     /// The guard, of the type `bool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<Expr>,
-    /// The description, of the type `string`.
+    /// The title, of the type `string`: what the operation does, for the
+    /// person who watches the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<Expr>,
+    pub title: Option<Expr>,
     /// The arguments that the invocation binds, in the order of the
     /// source; the primary argument is the first. An argument that is not
     /// bound has the default of its contract, which the plan does not
@@ -1311,10 +1313,7 @@ impl<'a> Validator<'a> {
                     }
                     None => Vec::new(),
                 };
-                for expr in [&op.guard, &op.description, &op.output]
-                    .into_iter()
-                    .flatten()
-                {
+                for expr in [&op.guard, &op.title, &op.output].into_iter().flatten() {
                     self.expr_in(expr, &scope)?;
                 }
                 for arg in &op.args {

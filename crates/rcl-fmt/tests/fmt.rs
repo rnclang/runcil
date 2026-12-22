@@ -51,13 +51,13 @@ fn a_separator_must_not_add_text_to_a_block_that_keeps_newlines() {
 }
 
 #[test]
-fn step_spacing_follows_the_canonical_layout_including_captions() {
+fn step_spacing_follows_the_canonical_layout_including_prefixes() {
     let input = r#"group "a" as first:
     concurrency: 2
     steps:
         message "a"
-# A caption is part of the second step.
-"Write"
+# A prefix property is part of the second step.
+@[title]: "Write"
 exec "b":
     a: 1
     b: 2
@@ -72,7 +72,7 @@ match x:
     true: exec "e"
 "#;
     let expected = input
-        .replace("\n# A caption", "\n\n# A caption")
+        .replace("\n# A prefix", "\n\n# A prefix")
         .replace("\nmessage \"c\":", "\n\nmessage \"c\":")
         .replace("\ngroup \"d\":", "\n\ngroup \"d\":")
         .replace("\nmatch x:", "\n\nmatch x:");
@@ -756,7 +756,7 @@ fn current_target_spelling_stays_in_heads_and_expressions() {
         "target.exec \"uptime\"\n",
         "target.fs.read file\n",
         "target.target.exec name\n",
-        "\"Caption\"\ntarget.exec cmd, when: ready    # now\n",
+        "@[title]: \"Checking\"\ntarget.exec cmd, when: ready    # now\n",
         "target.exec target.cmd as check\n",
         "match x:\n    1: target.exec cmd\n",
         "other.target.exec cmd\n",

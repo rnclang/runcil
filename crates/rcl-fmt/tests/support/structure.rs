@@ -96,7 +96,7 @@ records! {
     NamedValue { key, value }
     Section { header, name, parts, text }
     Test { directives, header, name, key, target, input, expect }
-    Group { directives, prefixes, name, alias, header, parts, span }
+    Group { directives, prefixes, title, alias, header, parts, span }
     Handler { directives, name, body }
     Suite { header, items, span }
     Values { bindings, span; layout line }
@@ -107,7 +107,6 @@ records! {
     Case { head, items, output, span; layout line }
     CaseHead { patterns, span }
     Pattern { minus, literal }
-    Caption { text, span }
     Each { key, names, items }
     Output { key, ty, value, span }
     Fields { forward, fields, span; layout line, dotted }
@@ -153,7 +152,6 @@ impl Normalize for Invoke {
         let Self {
             directives,
             prefixes,
-            caption,
             head,
             primary,
             alias,
@@ -165,7 +163,6 @@ impl Normalize for Invoke {
         *line = false;
         directives.normalize(source);
         prefixes.normalize(source);
-        caption.normalize(source);
         head.normalize(source);
         primary.normalize(source);
         alias.normalize(source);
@@ -198,7 +195,7 @@ impl Normalize for Property {
                 fields.normalize(source);
             }
             Self::When { key, value }
-            | Self::Description { key, value }
+            | Self::Title { key, value }
             | Self::Sensitive { key, value } => {
                 key.normalize(source);
                 value.normalize(source);

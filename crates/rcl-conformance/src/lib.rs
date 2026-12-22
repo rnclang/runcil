@@ -71,10 +71,23 @@ pub struct CheckCase {
     pub contracts: Vec<Contract>,
     /// The profile of the case, if it has one.
     pub profile: Option<Profile>,
+    /// The build target of the case, if it has one. A case without it has
+    /// the same result for every target.
+    pub target: Option<Target>,
     /// Whether the source must be accepted.
     pub ok: bool,
     /// The first error, if the source is rejected.
     pub error: Option<Expected>,
+}
+
+/// A build target: an operating system and an architecture (language.md,
+/// section 40.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// The operating system, such as `linux`.
+    pub os: String,
+    /// The architecture, such as `arm64`.
+    pub arch: String,
 }
 
 /// Reads a file of cases of the stage `check`.
@@ -88,6 +101,7 @@ pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
                 "files",
                 "contracts",
                 "profile",
+                "target",
                 "ok",
                 "error",
             ],
@@ -110,15 +124,25 @@ pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
             .get("profile")
             .map(|n| Profile::from_node(&n.into()).map_err(|e| e.to_string()))
             .transpose()?;
+        let target = case.get("target").map(target).transpose()?;
         Ok(CheckCase {
             name,
             source,
             files,
             contracts,
             profile,
+            target,
             ok,
             error,
         })
+    })
+}
+
+fn target(node: &Node) -> Result<Target, String> {
+    keys(node, &["os", "arch"])?;
+    Ok(Target {
+        os: text(node, "os")?,
+        arch: text(node, "arch")?,
     })
 }
 

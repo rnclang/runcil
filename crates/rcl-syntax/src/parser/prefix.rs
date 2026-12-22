@@ -34,15 +34,15 @@ pub(super) struct Chain {
 fn group_prefix(property: &Property) -> bool {
     match property {
         Property::When { .. }
+        | Property::Title { .. }
         | Property::Each(_)
         | Property::Limit { .. }
         | Property::Output(_)
         | Property::Hook { .. } => true,
-        Property::Fields { name, fields } => name.name == "policy" || !fields.dotted,
-        Property::Description { .. }
-        | Property::Notify { .. }
-        | Property::Sensitive { .. }
-        | Property::Arg { .. } => false,
+        Property::Fields { name, fields } => {
+            name.name == "policy" || (name.name == "outputs" && !fields.dotted)
+        }
+        Property::Notify { .. } | Property::Sensitive { .. } | Property::Arg { .. } => false,
     }
 }
 
@@ -254,7 +254,7 @@ impl Parser<'_> {
                 self.bump();
                 self.prefix_hook(open, token, Hook::Always)
             }
-            "when" | "description" | "each" | "concurrency" | "maxFailures" | "notify" => {
+            "when" | "title" | "each" | "concurrency" | "maxFailures" | "notify" => {
                 self.bump();
                 self.prefix_line(open, token)
             }
@@ -269,7 +269,9 @@ impl Parser<'_> {
                     Ok((key, Property::Output(output)))
                 })
             }
-            word if PROPERTY_WORDS.contains(&word) && !matches!(word, "policy" | "outputs") => {
+            word if PROPERTY_WORDS.contains(&word)
+                && !matches!(word, "policy" | "outputs" | "args") =>
+            {
                 Err(self.unexpected(token, "the key of a property"))
             }
             "as" => Err(self.unexpected(token, "the key of a property")),
@@ -306,7 +308,7 @@ impl Parser<'_> {
                 key: key.span,
                 value: self.expr()?,
             },
-            "description" => Property::Description {
+            "title" => Property::Title {
                 key: key.span,
                 value: self.expr()?,
             },
@@ -316,15 +318,15 @@ impl Parser<'_> {
         Ok((brackets, property))
     }
 
-    /// `policy`, `outputs` or an argument, each with an optional dotted
-    /// key, and the value that the key takes in a block.
+    /// `policy`, `outputs`, `args` or an argument, each with an optional
+    /// dotted key, and the value that the key takes in a block.
     fn prefix_value(&mut self, open: Span, key: &Token) -> R<(Span, Property)> {
         let path = self.dotted_path()?;
         let brackets = self.close_key(open)?;
         self.expect(Kind::Colon, "\":\" after the key")?;
         let value = nest(path, self.value_expr(true)?);
         let name = self.ident(key);
-        if matches!(name.name.as_str(), "policy" | "outputs") {
+        if matches!(name.name.as_str(), "policy" | "outputs" | "args") {
             if !value.ends_line() {
                 self.expect(Kind::Newline, "the end of the line")?;
             }

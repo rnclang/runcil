@@ -94,7 +94,8 @@ fuzz_target!(|data: &[u8]| {
     while let Some(item) = items.pop() {
         match item {
             Item::Group(group) => {
-                assert!(inside(group.header) && inside(group.name.span) && inside(group.span));
+                assert!(inside(group.header) && inside(group.span));
+                assert!(group.title.as_ref().is_none_or(|t| inside(t.span())));
                 assert!(group.alias.as_ref().is_none_or(|a| inside(a.span)));
                 for prefix in &group.prefixes {
                     assert!(inside(prefix.span()) && prefix.span().end <= group.header.start);

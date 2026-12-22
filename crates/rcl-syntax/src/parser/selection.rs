@@ -97,11 +97,7 @@ impl Parser<'_> {
                 return Err(self.unexpected(self.peek(), "a case body on the following lines"));
             }
             (
-                vec![Item::Invoke(Box::new(self.invoke(
-                    None,
-                    true,
-                    Vec::new(),
-                )?))],
+                vec![Item::Invoke(Box::new(self.invoke(true, Vec::new())?))],
                 None,
             )
         } else {

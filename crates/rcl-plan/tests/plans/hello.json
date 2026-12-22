@@ -304,20 +304,20 @@
           "kind": "var",
           "var": 1
         },
-        "description": {
+        "title": {
           "type": "string",
-          "at": "main.rcl:7:1",
+          "at": "main.rcl:7:11",
           "kind": "text",
           "parts": [
             {
               "type": "string",
-              "at": "main.rcl:7:2",
+              "at": "main.rcl:7:12",
               "kind": "string",
               "value": "Restarting "
             },
             {
               "type": "string",
-              "at": "main.rcl:7:14",
+              "at": "main.rcl:7:24",
               "kind": "var",
               "var": 2
             }

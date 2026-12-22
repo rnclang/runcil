@@ -116,7 +116,7 @@ const GOLDEN: [(&str, &str); 12] = [
     ),
     (
         "exec",
-        "param unit: string\nparam skipRestart: bool = false\n\n\"Restarting $unit\"\nexec \"systemctl restart $unit\" as restart:\n    when: not skipRestart\n    output: result.text\n\noutput: restart.skipped\n",
+        "param unit: string\nparam skipRestart: bool = false\n\nexec \"systemctl restart $unit\" as restart:\n    title: \"Restarting $unit\"\n    when: not skipRestart\n    output: result.text\n\noutput: restart.skipped\n",
     ),
     (
         "operators",
@@ -128,7 +128,7 @@ const GOLDEN: [(&str, &str); 12] = [
     ),
     (
         "results",
-        "exec [\"true\"] as t\n\"Exit $(t.exitCode == 0)\"\nmessage t.text + t.stderr\n",
+        "exec [\"true\"] as t\n@[title]: \"Exit $(t.exitCode == 0)\"\nmessage t.text + t.stderr\n",
     ),
     (
         "maps",

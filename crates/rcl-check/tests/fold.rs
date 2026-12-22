@@ -179,7 +179,7 @@ fn constant_blocks_keep_fragment_indentation_and_empty_lines() {
 fn diagnose_constant_errors_in_step_properties() {
     for s in [
         "message \"ok\" when 1 / 0 == 0\n",
-        "message \"ok\":\n    description: \"$(1 / 0)\"\n",
+        "message \"ok\":\n    title: \"$(1 / 0)\"\n",
         "message \"$n\":\n    each: n in [1 / 0]\n",
     ] {
         let parsed = rcl_syntax::parse("main.rcl", s.as_bytes());
