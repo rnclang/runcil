@@ -11,7 +11,7 @@ fn check(
         .iter()
         .map(|(name, body)| (name.to_string(), body.to_string()))
         .collect();
-    let project = Project::memory(entry, &others, Limits::default()).unwrap();
+    let project = Project::memory(entry, &others, &linux(), Limits::default()).unwrap();
     let contracts = rcl_contract::spec();
     project.check(&contracts, &Profile::all(&contracts))
 }
@@ -149,4 +149,8 @@ fn an_external_file_is_protected_as_a_build_input() {
     let source = "template a:\n    source: \"./body.rclt\"\noutput: render(a)\n";
     let plan = check(source, &[("body.rclt", "Ready")]).unwrap().plan;
     assert!(plan.files.iter().any(|file| file.as_ref() == "body.rclt"));
+}
+
+fn linux() -> rcl_contract::Target {
+    rcl_contract::Target::new("linux", "amd64").unwrap()
 }

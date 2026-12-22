@@ -22,6 +22,7 @@ enum Format {
 #[derive(Default)]
 struct Options<'a> {
     project: rcl_project::Options,
+    target: Option<rcl_contract::Target>,
     paths: Vec<&'a str>,
     format: Format,
     output: Option<&'a str>,
@@ -64,6 +65,7 @@ fn options<'a>(args: &[&'a str]) -> Result<Options<'a>, Failure> {
                 }
             }
             "-o" => options.output = Some(value()?),
+            "--target" => options.target = Some(source::target_option(value()?)?),
             k if source::PROJECT_OPTIONS.contains(&k) => {
                 source::project_option(&mut options.project, k, value()?)?
             }
@@ -82,8 +84,11 @@ pub fn doc(args: &[&str]) -> Result<u8, Failure> {
     if paths.is_empty() {
         return Err(Failure::Input("doc found no .rcl files".into()));
     }
+    let named = source::named(&options.paths);
+    let target = source::target_or_host(options.target, "doc")?;
     let contracts = rcl_contract::spec();
-    let profile = source::profile()?;
+    let profile = source::profile_of(target.os())?;
+    let mut selected = false;
     let mut selection = model::Selection::default();
     let mut root: Option<PathBuf> = None;
     let mut visited = HashSet::new();
@@ -92,12 +97,23 @@ pub fn doc(args: &[&str]) -> Result<u8, Failure> {
         if !visited.insert(path.clone()) {
             continue;
         }
-        let Some((project, checked)) =
-            source::checked_project(&path, &options.project, &contracts, &profile)?
-        else {
-            invalid = true;
-            continue;
+        let named = named.contains(&path);
+        let (project, checked) = match source::entry(
+            &path,
+            &target,
+            named,
+            &options.project,
+            &contracts,
+            &profile,
+        )? {
+            source::Entry::Valid(valid) => *valid,
+            source::Entry::Invalid => {
+                invalid = true;
+                continue;
+            }
+            source::Entry::LeftOut => continue,
         };
+        selected = true;
         if root.as_deref().is_some_and(|p| p != project.root()) {
             return Err(Failure::Input(
                 "doc needs one project root. Set --project-root to the common directory".into(),
@@ -110,6 +126,11 @@ pub fn doc(args: &[&str]) -> Result<u8, Failure> {
     }
     if invalid {
         return Ok(status::INVALID);
+    }
+    if !selected {
+        return Err(Failure::Input(
+            "doc found no .rcl files for the build target".into(),
+        ));
     }
     let document = selection.finish();
     let text = match options.format {

@@ -149,8 +149,10 @@ impl Parser<'_> {
             }
             self.bump();
             Expr::Str(Box::new(self.string(token)?))
+        } else if args.is_some() {
+            self.build_values()?
         } else {
-            self.expr()?
+            self.build_condition()?
         };
         let span = at.to(payload.span());
         self.expect(Kind::Newline, "the end of the line after the directive")?;

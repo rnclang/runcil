@@ -10,7 +10,7 @@ fn check(entry: &str, files: &[(&str, &str)]) -> Result<Checked, Vec<Diagnostic>
         .iter()
         .map(|(name, data)| (name.to_string(), data.to_string()))
         .collect();
-    let project = Project::memory(entry, &others, Limits::default()).unwrap();
+    let project = Project::memory(entry, &others, &linux(), Limits::default()).unwrap();
     let contracts = rcl_contract::spec();
     project.check(&contracts, &Profile::all(&contracts))
 }
@@ -101,6 +101,7 @@ fn total_size_counts_each_reached_name_once_and_the_limit_is_inclusive() {
         Project::memory(
             entry,
             &files,
+            &linux(),
             Limits {
                 file: 1024,
                 project: max,
@@ -168,4 +169,66 @@ template show:
     )
     .unwrap_err();
     assert_eq!(errors[0].code, Code::UnknownField);
+}
+
+/// A selected plan is the plan of the source that holds only the active
+/// alternatives. Comments keep the positions of the removed lines, and the
+/// import that the target removes names a file that does not exist.
+#[test]
+fn selection_gives_the_plan_of_the_active_source() {
+    let selected = r#"@unit.build: build.os in ["linux", "darwin"]
+
+@build(os): "darwin"
+import "./absent.rcl" as lib
+
+@build(os): "linux"
+param release: string = "stable"
+
+values:
+    @build(arch): "arm64"
+    dir: "/opt"
+    @build: not (build.arch == "arm64")
+    dir: "/usr"
+
+@build(os): "linux"
+exec.read "uname" as info
+
+@build(os): "darwin"
+exec.read "sw_vers" as info
+
+output: "$release $dir $(info.status)"
+"#;
+    let active = r#"# The file is kept.
+
+# The import is removed.
+# The import is removed.
+
+# The parameter is kept.
+param release: string = "stable"
+
+values:
+    # The binding is removed.
+    # The binding is removed.
+    # The binding is kept.
+    dir: "/usr"
+
+# The step is kept.
+exec.read "uname" as info
+
+# The step is removed.
+# The step is removed.
+
+output: "$release $dir $(info.status)"
+"#;
+    let contracts = rcl_contract::spec();
+    let profile = Profile::all(&contracts);
+    let plan = |source: &str| {
+        let project = Project::memory(source, &[], &linux(), Limits::default()).unwrap();
+        project.check(&contracts, &profile).unwrap().plan
+    };
+    assert_eq!(plan(selected), plan(active));
+}
+
+fn linux() -> rcl_contract::Target {
+    rcl_contract::Target::new("linux", "amd64").unwrap()
 }

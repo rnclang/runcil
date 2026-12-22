@@ -693,6 +693,110 @@ fn project_limits_are_checked_before_reading_or_building() {
 }
 
 #[test]
+fn check_doc_and_build_select_the_source_for_the_build_target() {
+    let temp = Temp::new("target");
+    let dir = temp.0.join("targets");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let files = [
+        (
+            "mac.rcl",
+            "@unit.build(os): \"darwin\"\n\nmessage \"macOS only\"\n",
+        ),
+        (
+            "linux.rcl",
+            "## Linux only.\n\n@build(os): \"linux\"\nparam release: string = \"stable\"\n\n\
+             @build(os): \"linux\"\nexec.read \"uname\" as info\n\n@build(arch): \"arm64\"\n\
+             message \"arm\"\n",
+        ),
+    ];
+    for (name, text) in files {
+        fs::write(dir.join(name), text).expect("write a source");
+    }
+    // A directory leaves out the file that the target excludes. A file
+    // that the command names is an error.
+    assert_eq!(
+        runcil(&temp.0, &["check", "--target=linux/amd64", "targets"], "").0,
+        0
+    );
+    let (status, _, err) = runcil(
+        &temp.0,
+        &["check", "--target", "linux/amd64", "targets/mac.rcl"],
+        "",
+    );
+    assert_eq!(status, 3, "{err}");
+    assert!(err.contains("targets/mac.rcl:1:1: error RCL2108"), "{err}");
+    assert_eq!(
+        runcil(&temp.0, &["check", "--target=darwin/arm64", "targets"], "").0,
+        0
+    );
+    for target in [
+        "--target=windows/amd64",
+        "--target=linux",
+        "--target=Linux/amd64",
+    ] {
+        let (status, _, err) = runcil(&temp.0, &["check", target, "targets"], "");
+        assert_eq!(status, 2, "{target}: {err}");
+    }
+
+    // doc lists no parameter that the target removes, and a selection
+    // whose files are all left out is empty.
+    let (status, linux, err) = runcil(
+        &temp.0,
+        &[
+            "doc",
+            "--format=json",
+            "--target=linux/amd64",
+            "targets/linux.rcl",
+        ],
+        "",
+    );
+    assert_eq!(status, 0, "{err}");
+    assert!(linux.contains("\"release\""), "{linux}");
+    let (status, darwin, err) = runcil(
+        &temp.0,
+        &[
+            "doc",
+            "--format=json",
+            "--target=darwin/amd64",
+            "targets/linux.rcl",
+        ],
+        "",
+    );
+    assert_eq!(status, 0, "{err}");
+    assert!(!darwin.contains("\"release\""), "{darwin}");
+    fs::remove_file(dir.join("linux.rcl")).expect("remove a source");
+    let (status, _, err) = runcil(&temp.0, &["doc", "--target=linux/arm64", "targets"], "");
+    assert_eq!(status, 2, "{err}");
+
+    // The plan holds the steps of the target only.
+    fs::write(
+        dir.join("steps.rcl"),
+        "@build(os): \"linux\"\nexec.read \"uname\"\n\n@build(arch): \"arm64\"\nmessage \"arm\"\n",
+    )
+    .expect("write a source");
+    let steps = |target: &str| {
+        let args = [
+            "build",
+            "--emit",
+            "plan",
+            "--target",
+            target,
+            "-o",
+            "steps.json",
+            "targets/steps.rcl",
+        ];
+        let (status, _, err) = runcil(&temp.0, &args, "");
+        assert_eq!(status, 0, "{err}");
+        let plan = fs::read_to_string(temp.0.join("steps.json")).expect("a plan");
+        fs::remove_file(temp.0.join("steps.json")).expect("remove the plan");
+        plan.matches("\"kind\": \"operation\"").count()
+    };
+    assert_eq!(steps("linux/arm64"), 2);
+    assert_eq!(steps("linux/amd64"), 1);
+    assert_eq!(steps("darwin/amd64"), 0);
+}
+
+#[test]
 fn test_checks_its_options_and_all_sources_before_it_needs_a_kit() {
     let temp = Temp::new("test");
     let dir = temp.0.join("dir");
@@ -703,7 +807,7 @@ fn test_checks_its_options_and_all_sources_before_it_needs_a_kit() {
     assert!(!dir.join("cache").exists());
     for args in [
         &["test", "--link", "unknown"][..],
-        &["test", "--target=linux/arm64"],
+        &["test", "--target=linux/x86_64"],
         &["test", "--offline=yes"],
         &["test", "--max-file-size=0"],
         &["test", "--project-root"],

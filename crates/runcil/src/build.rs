@@ -67,8 +67,13 @@ struct Options {
 /// `runcil build`.
 pub fn build(args: &[&str]) -> Result<u8, Failure> {
     let options = options(args)?;
-    let os = options.target.name().split('/').next().unwrap_or_default();
-    let Some(input) = checked_plan(&options.path, os, &options.project)? else {
+    let target = rcl_contract::Target::parse(options.target.name()).ok_or_else(|| {
+        Failure::Usage(format!(
+            "{} is no build target of the language",
+            options.target.name()
+        ))
+    })?;
+    let Some(input) = checked_plan(&options.path, &target, &options.project)? else {
         return Ok(status::INVALID);
     };
     let output = options.output.clone().unwrap_or_else(|| {

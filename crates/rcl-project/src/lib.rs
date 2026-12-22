@@ -1,5 +1,9 @@
 //! Load only the files reachable from one entry. Disk projects and the
 //! in-memory projects of the specification follow the same path rules.
+//!
+//! Each file is selected for the build target right after its syntax
+//! (language.md, section 40.5), so an import that the target removes is
+//! never read and a file that the target excludes loads no import.
 
 mod path;
 
@@ -9,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use path::{Files, Problem, Reader};
 use rcl_check::{Checked, Module};
-use rcl_contract::{Contract, Profile};
+use rcl_contract::{Contract, Profile, Target};
 use rcl_diag::{Code, Diagnostic, Source};
 use rcl_plan::{Resource, ResourceStore};
 use rcl_syntax::ast::Decl;
@@ -46,24 +50,27 @@ pub struct Options {
 pub struct Project {
     root: PathBuf,
     modules: Vec<Module>,
+    /// Whether the target excludes the entry file by `@unit.build`.
+    excluded: bool,
     assets: HashMap<String, Resource>,
     store: ResourceStore,
     problems: Vec<Diagnostic>,
 }
 
 impl Project {
-    /// Load an entry file and its local imports.
+    /// Load an entry file and the local imports that `target` keeps.
     ///
     /// # Errors
     ///
     /// An unreadable or oversized entry is an input error. A problem in an
     /// import is reported at its path by [Project::check].
-    pub fn load(entry: &Path, options: &Options) -> io::Result<Self> {
+    pub fn load(entry: &Path, target: &Target, options: &Options) -> io::Result<Self> {
         let (root, name) = path::root(entry, options.root.as_deref())?;
         Self::read(
             root.clone(),
             name,
             Reader::new(Files::Disk(root), options.limits),
+            target,
         )
     }
 
@@ -72,7 +79,12 @@ impl Project {
     /// # Errors
     ///
     /// The entry file must fit both limits.
-    pub fn memory(entry: &str, others: &[(String, String)], limits: Limits) -> io::Result<Self> {
+    pub fn memory(
+        entry: &str,
+        others: &[(String, String)],
+        target: &Target,
+        limits: Limits,
+    ) -> io::Result<Self> {
         let mut files: HashMap<_, _> = others
             .iter()
             .map(|(name, contents)| (name.as_str(), contents.as_bytes()))
@@ -82,19 +94,44 @@ impl Project {
             PathBuf::new(),
             "main.rcl".into(),
             Reader::new(Files::Memory(files), limits),
+            target,
         )
     }
 
-    fn read(root: PathBuf, entry: String, mut reader: Reader<'_>) -> io::Result<Self> {
+    fn read(
+        root: PathBuf,
+        entry: String,
+        mut reader: Reader<'_>,
+        target: &Target,
+    ) -> io::Result<Self> {
         let bytes = reader.read(&entry).map_err(Problem::entry)?;
-        let mut modules = vec![module(&entry, &bytes)];
+        let mut problems = Vec::new();
+        let (first, selected) = module(&entry, &bytes, target, &mut problems);
+        let mut modules = vec![first];
         drop(bytes);
+        // What selection left of each module. A file with a syntax error
+        // reads all its imports, so that their syntax errors show too. A
+        // file with an error of a condition or an excluded file reads none.
+        let mut kept = vec![selected];
+        let mut excluded = false;
+        if let Selected::Excluded(at) = selected {
+            excluded = true;
+            let parsed = &modules[0].parsed;
+            problems.push(Diagnostic::new(
+                Code::ExcludedFile,
+                parsed.source.position(at.start),
+                "the build target excludes this file",
+            ));
+        }
         let mut names = HashMap::from([(entry, 0)]);
         let mut loaded = HashMap::new();
         let mut store = ResourceStore::default();
-        let mut problems = Vec::new();
         let mut current = 0;
         while current < modules.len() {
+            if matches!(kept[current], Selected::Excluded(_) | Selected::Failed) {
+                current += 1;
+                continue;
+            }
             let parsed = &modules[current].parsed;
             let mut next = Vec::new();
             let mut imports = Vec::new();
@@ -118,12 +155,23 @@ impl Project {
                     }
                     let data = reader.read(&name)?;
                     let index = modules.len() + next.len();
-                    next.push(module(&name, &data));
+                    let (imported, selected) = module(&name, &data, target, &mut problems);
+                    next.push(imported);
+                    kept.push(selected);
                     names.insert(name, index);
                     Ok(index)
                 });
                 match index {
-                    Ok(i) => imports.push(i),
+                    Ok(i) => {
+                        if matches!(kept[i], Selected::Excluded(_)) {
+                            problems.push(Diagnostic::new(
+                                Code::ExcludedFile,
+                                at.clone(),
+                                format!("the build target excludes the file {path:?}"),
+                            ));
+                        }
+                        imports.push(i);
+                    }
                     Err(problem) => problems.push(problem.diagnostic(at, &path)),
                 }
             }
@@ -138,6 +186,7 @@ impl Project {
         Ok(Self {
             root,
             modules,
+            excluded,
             assets: loaded,
             store,
             problems,
@@ -163,6 +212,13 @@ impl Project {
                 std::iter::once(&m.parsed.source).chain(m.external.values().map(|f| &f.source))
             })
             .find(|src| src.name() == name)
+    }
+
+    /// Whether the target excludes the entry file by `@unit.build`. A tool
+    /// leaves out such a file when a directory selects it (tool.md, section
+    /// "The build target").
+    pub fn excluded(&self) -> bool {
+        self.excluded
     }
 
     /// The physical root on disk, or an empty path for a memory project.
@@ -217,13 +273,46 @@ impl Project {
     }
 }
 
-fn module(name: &str, data: &[u8]) -> Module {
-    Module {
-        parsed: rcl_syntax::parse(name, data),
+/// What selection left of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Selected {
+    /// The file is kept, perhaps without some owners.
+    Kept,
+    /// The `@unit.build` at this `@` excludes the file.
+    Excluded(rcl_diag::Span),
+    /// The file has a syntax error, so nothing is selected.
+    Syntax,
+    /// A condition of the file has an error.
+    Failed,
+}
+
+/// Parse a file and select it for `target`. The errors of its conditions
+/// are problems of the project.
+fn module(
+    name: &str,
+    data: &[u8],
+    target: &Target,
+    problems: &mut Vec<Diagnostic>,
+) -> (Module, Selected) {
+    let mut parsed = rcl_syntax::parse(name, data);
+    let selection = rcl_check::select(&mut parsed, target);
+    let selected = if !parsed.diagnostics.is_empty() {
+        Selected::Syntax
+    } else if !selection.diagnostics.is_empty() {
+        Selected::Failed
+    } else if let Some(at) = selection.excluded {
+        Selected::Excluded(at)
+    } else {
+        Selected::Kept
+    };
+    problems.extend(selection.diagnostics);
+    let module = Module {
+        parsed,
         imports: Vec::new(),
         resources: Vec::new(),
         external: HashMap::new(),
-    }
+    };
+    (module, selected)
 }
 
 /// Read static references under the same prefix, root and byte limits as

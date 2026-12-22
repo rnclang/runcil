@@ -631,7 +631,43 @@ output: greeting.output
 With `--name Ada` the program prints `"Hello, Ada"`. Directives such as
 `@build(os): "linux"` and `@nolint(rule): "reason"` stand before the
 prefix properties. `runcil` parses, checks the form of and formats them,
-but does not yet select steps by target or silence lint rules.
+but does not yet silence lint rules.
+
+## Select the source for a target
+
+A program is built for one target: an operating system, `linux` or
+`darwin`, and an architecture, `amd64` or `arm64`. `@build` keeps the
+import, declaration, binding or step after it only for the targets of its
+condition, and `@unit.build` does the same for the whole file.
+
+```rcl
+@unit.build(os): ["linux", "darwin"]
+
+@build(os): "linux"
+exec.read ["uname", "-s"] as system
+
+@build(os): "darwin"
+exec.read ["sw_vers", "-productName"] as system
+
+@build: build.arch == "arm64" and build.os != "darwin"
+message "Linux on ARM"
+
+output: system.stdout
+```
+
+A condition is static: it reads `build.os` and `build.arch`, string
+literals, `true` and `false`, and the operators `==`, `!=`, `in`,
+`not in`, `not`, `and` and `or`. `@build(os): ["linux", "darwin"]` is
+short for `@build: build.os in ["linux", "darwin"]`.
+
+Selection happens before the check. A removed owner is absent: an import
+that the target removes is not read, a name that only a removed owner
+declares is unknown, and a removed step has no result, no event and no
+part in the program. `run` builds for this machine. `build`, `check`,
+`test` and `doc` take `--target os/arch` for another target, and the check
+uses the profile of that target. A directory leaves out the files that the
+target excludes, and a file that the command names is the error `RCL2108`.
+`fmt` needs no target and formats every branch.
 
 ## Give a step a title
 

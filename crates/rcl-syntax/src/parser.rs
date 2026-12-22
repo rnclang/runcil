@@ -6,6 +6,7 @@
 //! kind [`Kind::Error`]: the lexer has reported that place.
 
 mod call;
+mod condition;
 mod decl;
 mod dotted;
 mod group;

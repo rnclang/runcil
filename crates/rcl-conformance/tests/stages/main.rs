@@ -158,9 +158,18 @@ fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
         .profile
         .clone()
         .unwrap_or_else(|| Profile::all(&contracts));
+    // A case without a target has the same result for every target.
+    let target = match &case.target {
+        Some(t) => match rcl_contract::Target::new(&t.os, &t.arch) {
+            Some(target) => target,
+            None => return Some(format!("{}/{} is not a build target", t.os, t.arch)),
+        },
+        None => rcl_contract::Target::new("linux", "amd64").expect("a build target"),
+    };
     let project = match rcl_project::Project::memory(
         &case.source,
         &case.files,
+        &target,
         rcl_project::Limits::default(),
     ) {
         Ok(project) => project,

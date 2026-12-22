@@ -1,0 +1,12 @@
+@unit.build(os): ["linux", "darwin"]
+
+@build(os): "linux"
+exec.read ["uname", "-s"] as system
+
+@build(os): "darwin"
+exec.read ["sw_vers", "-productName"] as system
+
+@build: build.arch == "arm64" and build.os != "darwin"
+message "Linux on ARM"
+
+output: system.stdout
