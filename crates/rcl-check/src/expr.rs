@@ -234,6 +234,114 @@ pub(super) fn dependencies_within(
         .collect()
 }
 
+/// The first name or call of `render` in an expression: the position of
+/// `RCL2208` where a constant expression is required (language.md, 8.10).
+pub(super) fn first_variable(expr: &ast::Expr) -> Option<Span> {
+    let mut found = Vec::new();
+    let mut pending = vec![expr];
+    while let Some(expr) = pending.pop() {
+        match expr {
+            ast::Expr::Name(id) => found.push(id.span),
+            ast::Expr::Str(s) => string_variables(s, &mut found, &mut pending),
+            ast::Expr::Call(call) => call_variables(call, &mut found, &mut pending),
+            ast::Expr::Pipeline { input, stages, .. } => {
+                pending.push(input);
+                for stage in stages {
+                    call_variables(&stage.call, &mut found, &mut pending);
+                }
+            }
+            ast::Expr::Collect(collect) => {
+                pending.extend(collect.each.iter().map(|each| &each.items));
+                pending.extend(collect.when.iter().map(|(_, e)| e));
+                pending.extend(collect.key.iter().map(|(_, e)| e));
+                match collect.item.as_deref() {
+                    Some(ast::ArgValue::Expr(item)) => pending.push(item),
+                    Some(ast::ArgValue::Fields(fields)) => {
+                        field_variables(fields, &mut found, &mut pending);
+                    }
+                    None => {}
+                }
+            }
+            ast::Expr::Match(value) => {
+                pending.push(&value.subject);
+                pending.extend(value.arms.iter().map(|arm| &arm.value));
+            }
+            ast::Expr::Fields(fields)
+            | ast::Expr::Record(fields)
+            | ast::Expr::Construct { fields, .. } => {
+                field_variables(fields, &mut found, &mut pending);
+            }
+            ast::Expr::Index { base, index, .. } => {
+                pending.push(base);
+                pending.push(index);
+            }
+            ast::Expr::Elements { items, .. } | ast::Expr::List { items, .. } => {
+                pending.extend(items);
+            }
+            ast::Expr::Field { base: operand, .. }
+            | ast::Expr::Paren { inner: operand, .. }
+            | ast::Expr::Not { operand, .. }
+            | ast::Expr::Negative { operand, .. }
+            | ast::Expr::Test { operand, .. } => pending.push(operand),
+            ast::Expr::Conditional {
+                value,
+                condition,
+                fallback,
+                ..
+            } => pending.extend([value.as_ref(), condition, fallback]),
+            ast::Expr::Binary { left, right, .. } => pending.extend([left.as_ref(), right]),
+            ast::Expr::Int(_)
+            | ast::Expr::Float(_)
+            | ast::Expr::Duration(_)
+            | ast::Expr::Bool(..)
+            | ast::Expr::Null(_) => {}
+        }
+    }
+    found.into_iter().min_by_key(|span| span.start)
+}
+
+/// A call of `render` is not constant. Its first argument names a template.
+fn call_variables<'e>(
+    call: &'e ast::Call,
+    found: &mut Vec<Span>,
+    pending: &mut Vec<&'e ast::Expr>,
+) {
+    let render = call.path.len() == 1 && call.path[0].name == "render";
+    if render {
+        found.push(call.path[0].span);
+    }
+    pending.extend(
+        call.args
+            .iter()
+            .skip(usize::from(render))
+            .map(|arg| &arg.value),
+    );
+}
+
+fn string_variables<'e>(s: &'e ast::Str, found: &mut Vec<Span>, pending: &mut Vec<&'e ast::Expr>) {
+    for piece in &s.pieces {
+        match piece {
+            Piece::Name(id) => found.push(id.span),
+            Piece::Insert { expr, .. } | Piece::Fragments { expr, .. } => pending.push(expr),
+            Piece::Text { .. } | Piece::Escape { .. } => {}
+        }
+    }
+}
+
+fn field_variables<'e>(
+    fields: &'e ast::Fields,
+    found: &mut Vec<Span>,
+    pending: &mut Vec<&'e ast::Expr>,
+) {
+    pending.extend(fields.forward.iter().map(|forward| &forward.source));
+    for field in &fields.fields {
+        if let ast::Key::Str(key) = &field.key {
+            string_variables(key, found, pending);
+        }
+        pending.push(&field.value);
+    }
+}
+
 /// The text of the type for a message.
 fn show(ty: &Type) -> String {
     ty.source_name()

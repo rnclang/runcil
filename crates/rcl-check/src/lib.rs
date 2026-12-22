@@ -27,6 +27,7 @@ mod parameter;
 mod project;
 mod record;
 mod resource;
+mod script;
 mod select;
 mod session;
 mod step;

@@ -6057,3 +6057,59 @@ fn names_of_nested_sequences_follow_their_scopes() {
         assert_eq!(got, want, "{name}");
     }
 }
+
+#[test]
+fn a_script_is_a_literal_or_a_constant_expression() {
+    for (source, expected) in [
+        ("sh \"echo hi\"\n", None),
+        ("sh upper(\"echo hi\") + \"; true\"\n", None),
+        ("param n: string\n\nsh \"echo $n\"\n", None),
+        ("param n: string\n\nsh n\n", Some(("RCL2208", 3, 4))),
+        (
+            "param n: string\n\nsh \"echo \" + n\n",
+            Some(("RCL2208", 3, 14)),
+        ),
+        (
+            "param n: string\n\nsh (\"echo $n\")\n",
+            Some(("RCL2208", 3, 12)),
+        ),
+        (
+            "param n: string\n\nsh:\n    script: trim(\"x\") + \"$(len([1]))$n\"\n",
+            Some(("RCL2208", 4, 38)),
+        ),
+        (
+            "template t:\n    text: \"echo\"\n\nsh render(t)\n",
+            Some(("RCL2208", 4, 4)),
+        ),
+        (
+            "param n: string\n\nsh \"cat <<EOF $n\"\n",
+            Some(("RCL2503", 3, 15)),
+        ),
+        (
+            "param n: string\n\nsh \"echo \\\\$n\"\n",
+            Some(("RCL2503", 3, 12)),
+        ),
+        (
+            "param n: string\n\nsh:\n    script: f|\n        cat <<EOF\n        $n\n        EOF\n",
+            Some(("RCL2503", 6, 9)),
+        ),
+        // The values of a literal are checked too, and the first error wins.
+        (
+            "param n: list[int]\nparam m: string\n\nsh \"echo $n <<EOF $m\"\n",
+            Some(("RCL2301", 4, 11)),
+        ),
+    ] {
+        let got = check_all(source).map_err(|errors| {
+            let d = &errors[0];
+            (d.code.to_string(), d.position.line, d.position.column)
+        });
+        match expected {
+            None => assert!(got.is_ok(), "{source}: {got:?}"),
+            Some((code, line, column)) => assert_eq!(
+                got.unwrap_err(),
+                (code.to_owned(), line, column),
+                "{source}"
+            ),
+        }
+    }
+}

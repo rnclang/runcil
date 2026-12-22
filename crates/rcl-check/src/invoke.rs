@@ -698,6 +698,18 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
+        // A script literal must place every insertion. Check its values as
+        // well, so that every error of the literal is reported.
+        let source = value;
+        let script = arg.literal == Some(Literal::Script);
+        let mut misplaced = false;
+        if script
+            && let ArgValue::Expr(ast::Expr::Str(s)) = value
+            && let Err(error) = crate::script::prepare(s)
+        {
+            self.error(Code::MisplacedInsertion, error.at, error.message);
+            misplaced = true;
+        }
         // A marker of a parameter accepts its form also for the nullable
         // form of its type, and null as it is (language.md, section 6.7).
         let nullable = matches!(ty, Type::Nullable(_));
@@ -723,6 +735,24 @@ impl<'a> Checker<'a> {
         };
         if nullable {
             value = self.fits(start, value, Some(&ty))?;
+        }
+        if misplaced {
+            return None;
+        }
+        // Another script is the text of a constant expression; a script
+        // computed from values cannot be protected (language.md, 12.11).
+        if script
+            && let ArgValue::Expr(expr) = source
+            && !matches!(expr, ast::Expr::Str(_))
+            && !rcl_fold::is_constant(&value)
+        {
+            let at = crate::expr::first_variable(expr).unwrap_or(start);
+            self.error(
+                Code::NotConstant,
+                at,
+                "a script is a string literal or a constant expression. Use exec with a list to run a computed script",
+            );
+            return None;
         }
         if let Some(constant) = self.constant(&mut value) {
             if path_condition(op, &arg.name)

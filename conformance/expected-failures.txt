@@ -1,12 +1,7 @@
 # One known failure per line. Separate the stage/file.yaml and the exact case name with a tab.
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
-check/commands.yaml	insertion after a backslash
-check/commands.yaml	insertion after a backslash between double quotes
-check/commands.yaml	insertion after a here-document
 check/commands.yaml	marked and sensitive insertions in one word
 check/commands.yaml	script in a block
-check/commands.yaml	script that is computed
-check/commands.yaml	script that is joined with a value
 check/commands.yaml	secret in a command line
 check/commands.yaml	secret in a command line with expose
 check/commands.yaml	secret in a script
@@ -44,8 +39,6 @@ check/packages.yaml	a package whose files do not have the digest of the lock fil
 check/packages.yaml	a standard package that the language does not have
 check/packages.yaml	code that is not Runcil in a package that allow.native does not name
 check/packages.yaml	code that is not Runcil in a package that allow.native names
-check/processes.yaml	a script cannot insert a value after a here-document operator
-check/processes.yaml	a variable cannot be the whole script
 check/profiles.yaml	a module is valid for the profile of each invocation
 check/profiles.yaml	a required session has the profile of the session that is bound
 check/profiles.yaml	an operation without an interface needs the profile of the program
