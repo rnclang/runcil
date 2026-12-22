@@ -891,6 +891,22 @@ fn a_stream_of_a_value_passes_its_bytes() {
 }
 
 #[test]
+fn a_step_on_another_machine_never_runs_on_this_one() {
+    let ir = generate(&plan("local.exec \"id\"\n"), &pack()).unwrap();
+    assemble(&llvm_as(), "local", &ir).expect("a step on the session local");
+    for source in [
+        "sessions:\n    web: ssh host: \"a\", user: \"b\", agent: true\n\nweb.exec \"id\"\n",
+        "sudo.exec \"id\"\n",
+    ] {
+        let error = generate(&plan(source), &pack()).unwrap_err().0;
+        assert!(
+            error.contains("cannot run a step on the session"),
+            "{source}: {error}"
+        );
+    }
+}
+
+#[test]
 fn repeated_operations_cannot_run_once_by_accident() {
     // Even a constant body that never reads the binding needs a loop.
     let p = plan("message \"once\", each: n in [1, 2]\n");

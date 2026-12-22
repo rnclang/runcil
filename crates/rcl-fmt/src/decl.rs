@@ -53,7 +53,12 @@ impl Printer<'_> {
     pub(super) fn declarations(&mut self, declarations: &[Decl]) {
         let mut previous = None;
         for decl in declarations {
-            let kind = std::mem::discriminant(decl);
+            // A required session and a sessions block are one kind of
+            // declaration, so no blank line separates them.
+            let kind = match decl {
+                Decl::Session(_) | Decl::Sessions(..) => None,
+                _ => Some(std::mem::discriminant(decl)),
+            };
             if previous.is_some_and(|p| p != kind)
                 && self.can_separate()
                 && !self.out.ends_with("\n\n")
@@ -108,7 +113,7 @@ impl Printer<'_> {
                             && self.compact_fields(span, fields)
                         {
                             let parts = self.field_lines(fields, INDENT * 2);
-                            let line = format!("{head}: {}", parts.join(", "));
+                            let line = format!("{head} {}", parts.join(", "));
                             if self.fits(INDENT, &line, fields.span.end) {
                                 self.unit(INDENT, span.start, fields.span.end, &line);
                                 continue;

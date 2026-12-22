@@ -322,7 +322,22 @@ pub fn checked_plan(
         &rcl_contract::spec(),
         &profiles,
     )? {
-        Entry::Valid(valid) => Ok(Some(Input::from(*valid))),
+        Entry::Valid(valid) => {
+            // Nothing binds a session that the entry scenario requires, so
+            // it is an error of the arguments (sessions.md, section 3).
+            let declarations = &valid.0.entry_syntax().file.declarations;
+            let required = declarations.iter().find_map(|d| match d {
+                rcl_syntax::ast::Decl::Session(s) => Some(s.name.name.clone()),
+                _ => None,
+            });
+            if let Some(name) = required {
+                return Err(Failure::Usage(format!(
+                    "{}: the scenario requires the session {name}, which nothing binds",
+                    path.display()
+                )));
+            }
+            Ok(Some(Input::from(*valid)))
+        }
         Entry::Invalid | Entry::LeftOut => Ok(None),
     }
 }

@@ -8,7 +8,6 @@ check/commands.yaml	insertion after a backslash between double quotes
 check/commands.yaml	insertion after a here-document
 check/commands.yaml	marked and sensitive insertions in one word
 check/commands.yaml	script in a block
-check/commands.yaml	script on a session
 check/commands.yaml	script that is computed
 check/commands.yaml	script that is joined with a value
 check/commands.yaml	secret in a command line
@@ -106,38 +105,18 @@ check/packages.yaml	code that is not Runcil in a package that allow.native names
 check/prefix-properties.yaml	prefix arguments of a module
 check/processes.yaml	a script cannot insert a value after a here-document operator
 check/processes.yaml	a variable cannot be the whole script
-check/profiles.yaml	a build condition does not look at the session of a step
-check/profiles.yaml	a constant expression names the profile
-check/profiles.yaml	a declared sudo on a machine whose profile lacks it
 check/profiles.yaml	a module is valid for the profile of each invocation
 check/profiles.yaml	a module on a session whose profile lacks its operation
 check/profiles.yaml	a module on the target of the entry scenario has the profile of the program
-check/profiles.yaml	a program whose profile lacks ssh
 check/profiles.yaml	a required session has the profile of the session that is bound
-check/profiles.yaml	a required session of an entry file has the profile of the target
-check/profiles.yaml	a session whose setting os names another profile
-check/profiles.yaml	a session with os darwin in a program for Linux
-check/profiles.yaml	a step over ssh has the profile linux in a program for macOS
-check/profiles.yaml	an operation with the receiver host has the profile of its target
 check/profiles.yaml	an operation without an interface needs the profile of the program
-check/profiles.yaml	an ssh session through another one keeps the profile of its own setting
-check/profiles.yaml	local keeps the profile of the program in such a file
 check/profiles.yaml	local keeps the profile of the program on another target
 check/profiles.yaml	on gives the steps of a group the profile of its session
 check/profiles.yaml	package and service on a Linux machine in a program for macOS
 check/profiles.yaml	package on a Mac behind a session
 check/profiles.yaml	package on the Mac that runs the program
-check/profiles.yaml	ssh is a session type of the profile of the program
-check/profiles.yaml	sudo has the profile of the session that it works through
-check/profiles.yaml	sudo is a session type of the profile of the session that it works through
 check/profiles.yaml	sudo without a declaration has the profile of the target
-check/profiles.yaml	sudo without a declaration on a machine whose profile lacks it
-check/profiles.yaml	the profile of a case holds for the program and for every session
-check/profiles.yaml	the same file without a profile for its target
 check/profiles.yaml	the same module with a required session of another profile
-check/profiles.yaml	the setting os is a constant expression
-check/profiles.yaml	the setting os names no profile
-check/profiles.yaml	the target of an entry file with the profile linux
 check/secrets.yaml	a field that run does not have
 check/secrets.yaml	a name in using that the module does not declare
 check/secrets.yaml	a parameter named run
@@ -185,12 +164,9 @@ check/sessions.yaml	session as a value
 check/sessions.yaml	session for an interface
 check/sessions.yaml	session of a type that the module does not accept
 check/sessions.yaml	session over ssh
-check/sessions.yaml	session through a session that is declared later
 check/sessions.yaml	session used outside its group
 check/sessions.yaml	setting that ssh does not have
-check/sessions.yaml	ssh without a way to log in
 check/sessions.yaml	template rendered with a secret
-check/sessions.yaml	unknown type of a session
 check/short-forms.yaml	one name for package
 check/streams.yaml	fs.bytes in the place of read
 check/streams.yaml	sensitive output of fs.bytes
@@ -200,19 +176,10 @@ check/streams.yaml	stream as the body of a request
 check/streams.yaml	stream between two sessions
 check/targets.yaml	a group on a session of its own
 check/targets.yaml	a group on sudo and on the target
-check/targets.yaml	a managed session named target
 check/targets.yaml	a module on the target, through sudo, on local and on a declared session
-check/targets.yaml	a parameter named target
-check/targets.yaml	a required session named local
-check/targets.yaml	a session before the head of a module that the session type does not have
-check/targets.yaml	a value named sudo
-check/targets.yaml	a value named target in a group
-check/targets.yaml	an alias named ssh
 check/targets.yaml	on with a value that is no session
 check/targets.yaml	on with ssh, which needs settings
-check/targets.yaml	ssh is no session without settings
 check/targets.yaml	the target and sudo in using and in via
-check/targets.yaml	the target is no data
 check/titles.yaml	a title and an argument named title
 check/titles.yaml	a title given to an argument of the module only through args
 lint/nolint.yaml	an argument title of a module is args.title
@@ -253,9 +220,7 @@ syntax/modules.yaml	forward in a module invocation
 syntax/modules.yaml	include is a reserved word
 syntax/modules.yaml	use is a reserved word
 syntax/sessions.yaml	a group with sessions and on
-syntax/sessions.yaml	a required session and a sessions block are declarations of one kind
 syntax/sessions.yaml	on given twice
-syntax/sessions.yaml	settings on the line of the type and in a block
 tool/history.yaml	history with a directory after an equals sign
 tool/history.yaml	history with a directory as the next argument
 tool/history.yaml	no-history
@@ -273,4 +238,3 @@ tool/inventory.yaml	an exclusion wins over a selection
 tool/inventory.yaml	an inventory file in JSON
 tool/inventory.yaml	an option of the wrapper for a parameter of the type Inventory
 tool/inventory.yaml	hosts in the order of their names, with defaults and group values
-tool/options.yaml	a required session of the entry scenario

@@ -258,6 +258,14 @@ impl<'a> Gen<'a> {
                     op.at
                 )));
             }
+            if let Some(target) = op.target.as_ref().filter(|t| *t != "local") {
+                // The runtime opens no session yet (rnclang/runtime#33). The
+                // session local is the machine of the program.
+                return Err(Error(format!(
+                    "{}: the runtime cannot run a step on the session {target} yet",
+                    op.at
+                )));
+            }
             let abi = self.operation(&op.contract)?;
             for arg in &op.args {
                 if !abi.args.contains(&arg.name) {
