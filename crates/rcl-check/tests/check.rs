@@ -2367,6 +2367,22 @@ fn a_plan_cannot_widen_null_to_a_required_value() {
     assert!(p.validate().is_err());
 }
 
+#[test]
+fn every_spelling_of_a_title_and_of_args_gives_the_plan_of_the_block() {
+    let block = "exec [\"make\"]:\n    title: \"Building\"\n    workdir: \"/src\"\n";
+    let want = without_positions(&check_all(block).unwrap());
+    for source in [
+        "exec [\"make\"], title: \"Building\", workdir: \"/src\"\n",
+        "@[title]: \"Building\"\nexec [\"make\"], workdir: \"/src\"\n",
+        "exec:\n    title: \"Building\"\n    args:\n        cmd: [\"make\"]\n        workdir: \"/src\"\n",
+        "exec [\"make\"], title: \"Building\", args.workdir: \"/src\"\n",
+        "@[args.workdir]: \"/src\"\nexec [\"make\"], title: \"Building\"\n",
+    ] {
+        let plan = check_all(source).unwrap_or_else(|d| panic!("{source}: {d:?}"));
+        assert_eq!(without_positions(&plan), want, "{source}");
+    }
+}
+
 fn without_positions(plan: &Plan) -> String {
     plan.to_json()
         .lines()
@@ -3307,7 +3323,7 @@ fn an_explicit_current_target_resolves_to_the_same_operation() {
 fn operation_each_checks_the_guard_first_and_exposes_only_aggregate_fields() {
     let source = r#"param notes: list[string?]
 exec ["echo", note] as batch:
-    description: "Note $index"
+    title: "Note $index"
     output: "$index: $(result.text)"
     when: note has value
     each: index, note in notes
@@ -3462,7 +3478,6 @@ fn unimplemented_properties_cannot_silently_change_a_program() {
         ("exec \"x\", policy.timeout: 1m\n", (1, 11)),
         ("exec \"x\":\n    sensitive: true\n", (2, 5)),
         ("exec \"x\":\n    outputs.text: result.text\n", (2, 5)),
-        ("exec \"x\":\n    args:\n        when: false\n", (2, 5)),
     ] {
         let errors = check_all(source).unwrap_err();
         let d = &errors[0];
@@ -4512,7 +4527,7 @@ param skipRestart: bool = false
 values:
     command: \"systemctl restart $unit\"
 
-\"Restarting $unit\"
+@[title]: \"Restarting $unit\"
 exec \"systemctl restart '$unit'\" as restart:
     when: not skipRestart
     output: result.text
@@ -4556,8 +4571,8 @@ output: restart.skipped
         Type::Record("core/exec.result(string)".into())
     );
     assert!(op.guard.is_some() && op.output.is_some());
-    let description = op.description.as_ref().expect("the caption");
-    assert_eq!(description.at.to_string(), "main.rcl:8:1");
+    let title = op.title.as_ref().expect("the title before the step");
+    assert_eq!(title.at.to_string(), "main.rcl:8:11");
     let ExprKind::Command { words } = &op.args[0].value.kind else {
         panic!("cmd is a command line");
     };

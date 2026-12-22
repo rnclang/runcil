@@ -46,8 +46,8 @@ fn syntax_cases_of_slice_1() {
 const SCENARIO: &str = r#"param host: string = "localhost"
 values:
     port: 8080
-"Reading $host"
-# A comment line does not separate a caption from its step.
+# The title of the next step stands before it.
+@[title]: "Reading $host"
 fs.read "/etc/hosts" as hosts, when: port != 0, mode: "text"
 http.get url as page:
     headers:
@@ -81,10 +81,19 @@ fn tree_of_a_scenario() {
     assert_eq!(values.bindings[0].name.name, "port");
     assert_eq!(text(&parsed, values.span), "values:\n    port: 8080");
 
-    // The caption is a node of its own; the step has no description.
-    let caption = read.caption.as_ref().expect("a caption");
-    assert_eq!(text(&parsed, caption.span), r#""Reading $host""#);
-    assert!(matches!(&caption.text.pieces[1], Piece::Name(id) if id.name == "host"));
+    // The title before the step is a prefix property; the block has none.
+    let [prefix] = &read.prefixes[..] else {
+        panic!("{:?}", read.prefixes)
+    };
+    let Property::Title {
+        value: Expr::Str(title),
+        ..
+    } = &prefix.property
+    else {
+        panic!("{:?}", prefix.property)
+    };
+    assert_eq!(text(&parsed, title.span), r#""Reading $host""#);
+    assert!(matches!(&title.pieces[1], Piece::Name(id) if id.name == "host"));
     assert!(read.line);
     assert_eq!(
         read.head
@@ -105,7 +114,7 @@ fn tree_of_a_scenario() {
     );
 
     assert!(!get.line);
-    assert!(get.caption.is_none());
+    assert!(get.prefixes.is_empty());
     assert!(text(&parsed, get.span).ends_with("output: string = result.body"));
     let Property::Arg {
         value: ArgValue::Fields(headers),
@@ -253,7 +262,7 @@ fn groups_keep_parts_in_source_order_and_allow_batch_limits() {
         panic!()
     };
     assert_eq!(group.alias.as_ref().unwrap().name, "deployment");
-    assert!(group.name.has_insertion());
+    assert!(matches!(&group.title, Some(Expr::Str(title)) if title.has_insertion()));
     let [
         GroupPart::Property(limit),
         GroupPart::Property(policy),
@@ -376,7 +385,7 @@ fn invocation_parts(p: &Parsed) -> String {
         .iter()
         .map(|prop| match prop {
             Property::When { key, .. }
-            | Property::Description { key, .. }
+            | Property::Title { key, .. }
             | Property::Notify { key, .. } => text(p, *key),
             Property::Each(each) => text(p, each.key),
             Property::Output(output) => text(p, output.key),
@@ -548,7 +557,7 @@ fn short_forms_give_the_same_nodes() {
             .iter()
             .map(|p| match p {
                 Property::When { .. } => "when".to_owned(),
-                Property::Description { .. } => "description".to_owned(),
+                Property::Title { .. } => "title".to_owned(),
                 Property::Output(_) => "output".to_owned(),
                 Property::Hook { kind, .. } => kind.text().to_owned(),
                 Property::Each(_) => "each".to_owned(),
@@ -616,8 +625,8 @@ fn errors_and_recovery() {
         ),
         (
             "constraints and grammar together",
-            "a when: b, when: c\nd description: \"x\" +\n",
-            &[("RCL1201", 1, 12), ("RCL1101", 2, 21)],
+            "a when: b, when: c\nd title: \"x\" +\n",
+            &[("RCL1201", 1, 12), ("RCL1101", 2, 15)],
         ),
     ];
     for (name, source, want) in rows {
@@ -1333,7 +1342,7 @@ fn property_grammar_is_distinct_from_ordinary_arguments() {
         "a notify: [a, true + 1]\n",
         "a sensitive: true\n",
         "a each: x, y, z in a\n",
-        "a args.when: false\n",
+        "a args: when: false\n",
         "a:\n    policy: 3\n",
         "a:\n    outputs: true\n",
     ] {
@@ -1444,12 +1453,12 @@ fn match_cases_keep_patterns_aliases_and_the_written_form() {
 }
 
 #[test]
-fn match_rejects_an_inline_block_or_caption() {
+fn match_rejects_an_inline_block_or_a_string() {
     for tail in [
         "values: x: 1",
         "group \"group\":",
         "match x:",
-        "\"caption\"",
+        "\"text\"",
         "else:",
     ] {
         let source = format!("match a:\n    1: {tail}\n");
@@ -1638,7 +1647,9 @@ fn dotted_arguments_group_adjacent_prefixes_at_each_level() {
         ),
         ("output:\n    a.b: 1\n    a: 2\n", "RCL1201", 3, 5),
         ("deploy x.a: 1, when: true, x.b: 2\n", "RCL1201", 1, 28),
-        ("output:\n    x: a.b: 1\n", "RCL1101", 2, 9),
+        // A dotted name on a line is a member access, which no colon
+        // follows (language.md, section 39.4).
+        ("output:\n    x: a.b: 1\n", "RCL1101", 2, 11),
     ] {
         let parsed = parse("keys.rcl", source.as_bytes());
         assert_eq!(

@@ -1,24 +1,26 @@
-//! Named groups and their local declarations.
+//! Groups and their local declarations.
 
 use super::{Kind, Parser, R, merge_keys};
-use crate::ast::{Group, GroupPart, Prefix};
+use crate::ast::{Group, GroupPart, Prefix, Property};
 use rcl_diag::{Code, Span};
 
 impl Parser<'_> {
     /// A group with the prefix properties before it. They and the
     /// properties in its block form one sequence (language.md, section
-    /// 39.12).
+    /// 39.12). The group has exactly one title: in its head, before it or
+    /// in its block (section 15.1).
     pub(super) fn group(&mut self, prefixes: Vec<Prefix>) -> R<Group> {
         let start = self.bump().span;
-        let token = self.peek();
-        if !matches!(token.kind, Kind::Str(_) | Kind::Raw(_)) {
-            return Err(self.unexpected(token, "the string name of the group"));
-        }
-        self.bump();
-        let name = self.string(token)?;
+        // `as` is a word of `VarWord`, so it never starts the title
+        // (appendix A.6).
+        let title = if self.starts_expr(self.peek()) {
+            Some(self.expr()?)
+        } else {
+            None
+        };
         let alias = self.step_alias()?;
         let header = start.to(self
-            .expect(Kind::Colon, "a colon after the group name")?
+            .expect(Kind::Colon, "a colon after the head of the group")?
             .span);
         self.expect(
             Kind::Newline,
@@ -50,23 +52,32 @@ impl Parser<'_> {
                 has_steps = true;
             }
         }
-        if !has_steps && self.diagnostics.len() == before {
-            self.issue(Code::MissingPart, name.span, "a group needs a steps block");
-        }
-        // Groups can run steps in parallel without an iteration.
         let checked = if prefixes.is_empty() { &parts } else { &all };
-        self.check_properties(
+        let properties = || {
             checked.iter().filter_map(|part| match part {
                 GroupPart::Property(p) => Some(p.as_ref()),
                 _ => None,
-            }),
-            false,
-            true,
-        );
+            })
+        };
+        if self.diagnostics.len() == before {
+            let head = title.as_ref().map_or(start, |t| t.span());
+            if !has_steps {
+                self.issue(Code::MissingPart, head, "a group needs a steps block");
+            }
+            if title.is_none() && !properties().any(|p| matches!(p, Property::Title { .. })) {
+                self.issue(
+                    Code::MissingPart,
+                    start,
+                    "a group needs a title: in its head, before it or in its block",
+                );
+            }
+        }
+        // Groups can run steps in parallel without an iteration.
+        self.check_properties(properties(), title.is_some(), true);
         Ok(Group {
             directives: Vec::new(),
             prefixes,
-            name,
+            title,
             alias,
             header,
             parts,
@@ -94,8 +105,10 @@ impl Parser<'_> {
             {
                 Err(self.unexpected(token, "on failure"))
             }
-            "each" | "concurrency" | "maxFailures" | "when" | "policy" | "on" | "always"
-            | "output" | "outputs" => self.part().map(|p| GroupPart::Property(Box::new(p))),
+            "title" | "each" | "concurrency" | "maxFailures" | "when" | "policy" | "on"
+            | "always" | "output" | "outputs" => {
+                self.part().map(|p| GroupPart::Property(Box::new(p)))
+            }
             _ => Err(self.unexpected(token, "a part of the group")),
         }
     }

@@ -13,6 +13,8 @@ struct Entry {
     name: String,
     title: String,
     at: String,
+    /// The lint rule of an advice code, which `@nolint` names.
+    rule: Option<String>,
 }
 
 fn main() {
@@ -108,7 +110,7 @@ fn read(text: &str) -> Result<BTreeMap<u16, Entry>, String> {
                     ));
                 }
             };
-            if !matches!(field.as_str(), "name" | "title" | "at") {
+            if !matches!(field.as_str(), "name" | "title" | "at" | "rule") {
                 return Err(at(&span, &format!("{key}: unknown field {field:?}")));
             }
             let value = events.scalar()?;
@@ -125,6 +127,7 @@ fn read(text: &str) -> Result<BTreeMap<u16, Entry>, String> {
             name: take("name")?,
             title: take("title")?,
             at: take("at")?,
+            rule: fields.remove("rule"),
         };
         let is_name = entry.name.starts_with(|c: char| c.is_ascii_uppercase())
             && entry.name.chars().all(|c| c.is_ascii_alphanumeric());
@@ -210,6 +213,15 @@ fn generate(entries: &BTreeMap<u16, Entry>) -> String {
         }
         s.push_str("        }\n    }\n\n");
     }
-    s.push_str("}\n");
+    s.push_str(
+        "    /// The lint rule of an advice code, as `diagnostics.yaml` names it.\n    \
+         pub const fn rule(self) -> Option<&'static str> {\n        match self {\n",
+    );
+    for e in entries.values() {
+        if let Some(rule) = &e.rule {
+            let _ = writeln!(s, "            Code::{} => Some({rule:?}),", e.name);
+        }
+    }
+    s.push_str("            _ => None,\n        }\n    }\n}\n");
     s
 }

@@ -3,8 +3,8 @@
 //! This part checks declared names, scalar and collection parameters,
 //! the options of the entry scenario, operators,
 //! insertions, the binding of an invocation against the contract of its
-//! operation, command lines, results with `as`, and `output`. A caption
-//! becomes the description of its invocation.
+//! operation, also through `args`, command lines, results with `as`, the
+//! title of an invocation, and `output`.
 //!
 //! Contracts and the profile of the target are inputs. The checker knows no
 //! target names (constraint B8 of `design/backends.md` in rnclang/rnclang).
@@ -162,7 +162,7 @@ enum Place {
     /// A shared operation argument, after parameter binding and before steps.
     ArgumentDefault,
     /// An item of the sequence, by its index: a `values` block, or the
-    /// guard, the description and the arguments of an invocation.
+    /// guard, the title and the arguments of an invocation.
     Item(usize),
     /// The output of the invocation at an index.
     Output(usize),

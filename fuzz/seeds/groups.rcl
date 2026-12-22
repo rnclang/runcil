@@ -8,11 +8,13 @@ group "Deploy $env" as deployment:
     handler reload:
         message "reload"
     steps:
-        group "Check":
+        group as check:
+            title: "Check"
             steps:
                 exec "ready", notify: reload
 
-        group "Deploy":
+        @[title]: "Deploy"
+        group:
             steps:
                 message service
     on failure:

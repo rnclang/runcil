@@ -20,8 +20,8 @@ use prefix::{Chain, Owner};
 use rcl_diag::{Code, Diagnostic, Position, Source, Span};
 
 use crate::ast::{
-    ArgValue, BinOp, Binding, Caption, Decl, Directive, Expr, Field, Fields, File, Ident, Invoke,
-    Item, Key, Output, Param, ParamEntry, Params, Piece, Prefix, Property, Str, TypeRef, Values,
+    ArgValue, BinOp, Binding, Decl, Directive, Expr, Field, Fields, File, Ident, Invoke, Item, Key,
+    Output, Param, ParamEntry, Params, Piece, Prefix, Property, Str, TypeRef, Values,
 };
 use crate::lexer::{Lexed, lex, lex_template};
 use crate::token::{Comment, Kind, StrLit, StrPart, Token};
@@ -95,7 +95,7 @@ const PROPERTY_WORDS: [&str; 13] = [
     "concurrency",
     "maxFailures",
     "when",
-    "description",
+    "title",
     "sensitive",
     "using",
     "always",
@@ -161,7 +161,6 @@ struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
     source: &'a Source,
-    comments: &'a [Comment],
     diagnostics: Vec<Diagnostic>,
     /// The number of expressions around the current one.
     depth: usize,
@@ -182,7 +181,6 @@ impl<'a> Parser<'a> {
             tokens: &lexed.tokens,
             pos: 0,
             source: &lexed.source,
-            comments: &lexed.comments,
             diagnostics: Vec::new(),
             depth: 0,
             last_end: 0,
@@ -446,8 +444,8 @@ impl<'a> Parser<'a> {
         token.kind == Kind::Ident && head_word(self.text(token.span))
     }
 
-    /// The top level and case bodies share the rules for captions and
-    /// the final output. Only a file can start with declarations.
+    /// The top level and case bodies share the rules for the final
+    /// output. Only a file can start with declarations.
     fn statements(&mut self, top_level: bool) -> (Vec<Decl>, Vec<Item>, Option<Output>) {
         let mut declarations = Vec::new();
         let mut items = Vec::new();
@@ -455,7 +453,6 @@ impl<'a> Parser<'a> {
         // 0: declarations may follow; 1: steps; 2: after the output.
         let mut phase = if top_level { 0 } else { 1 };
         let mut has_primary = false;
-        let mut caption: Option<(Caption, &'a Token)> = None;
         // The directives and prefix properties before the next statement.
         let mut pending: Option<Chain> = None;
         loop {
@@ -464,26 +461,7 @@ impl<'a> Parser<'a> {
                 pending = None;
                 self.unexpected(token, "the owner of the prefixes");
             }
-            // A caption belongs to the invocation that follows it.
             let starts_invoke = phase < 2 && self.starts_invocation(token);
-            if let Some((cap, quote)) = caption.take() {
-                let silent = matches!(token.kind, Kind::Indent | Kind::Error);
-                if starts_invoke && self.only_comments_between(quote, token) {
-                    match self.invoke(Some(cap), false, Vec::new()) {
-                        Ok(invoke) => items.push(Item::Invoke(Box::new(invoke))),
-                        Err(Stop) => self.recover(),
-                    }
-                    continue;
-                }
-                if !silent {
-                    let position = self.position_of(quote);
-                    self.report(
-                        Code::MissingPart,
-                        position,
-                        "the caption is not followed by an invocation on the next line",
-                    );
-                }
-            }
             let statement = if phase < 2 {
                 "a statement"
             } else {
@@ -527,18 +505,6 @@ impl<'a> Parser<'a> {
                             pending = None;
                             self.recover();
                         }
-                    }
-                }
-                Kind::Str(_) | Kind::Raw(_) if phase < 2 => {
-                    if pending.take().is_some() {
-                        self.unexpected(token, "the owner of the prefixes");
-                        self.recover();
-                        continue;
-                    }
-                    phase = 1;
-                    match self.caption() {
-                        Ok(cap) => caption = Some((cap, token)),
-                        Err(Stop) => self.recover(),
                     }
                 }
                 Kind::Ident => {
@@ -648,7 +614,7 @@ impl<'a> Parser<'a> {
                         }
                         _ if starts_invoke => {
                             phase = 1;
-                            self.invoke(None, false, prefixes).map(|mut i| {
+                            self.invoke(false, prefixes).map(|mut i| {
                                 i.directives = directives;
                                 items.push(Item::Invoke(Box::new(i)));
                             })
@@ -668,32 +634,6 @@ impl<'a> Parser<'a> {
             }
         }
         (declarations, items, output)
-    }
-
-    /// Whether the lines between the caption at `quote` and `next` are all
-    /// comment lines (language.md, section 39.2).
-    fn only_comments_between(&self, quote: &Token, next: &Token) -> bool {
-        let first = self.source.position(quote.span.start).line;
-        let last = self.source.position(next.span.start).line;
-        let comments = self
-            .comments
-            .iter()
-            .filter(|c| c.own_line)
-            .map(|c| self.source.position(c.span.start).line)
-            .filter(|line| *line > first && *line < last)
-            .count();
-        comments as u32 + 1 == last - first
-    }
-
-    /// `Caption = (STR | RAW) NL`.
-    fn caption(&mut self) -> R<Caption> {
-        let token = self.bump();
-        let text = self.string(token)?;
-        self.expect(Kind::Newline, "the end of the line after a caption")?;
-        Ok(Caption {
-            span: token.span,
-            text,
-        })
     }
 
     /// A block of entries that share the same header.
@@ -981,24 +921,14 @@ impl<'a> Parser<'a> {
 
     /// `Invoke = Header Tail`, including the header of an inline case, which
     /// takes no block.
-    fn invoke(
-        &mut self,
-        caption: Option<Caption>,
-        line_only: bool,
-        prefixes: Vec<Prefix>,
-    ) -> R<Invoke> {
+    fn invoke(&mut self, line_only: bool, prefixes: Vec<Prefix>) -> R<Invoke> {
         let saved = std::mem::replace(&mut self.line_keys, true);
-        let result = self.invoke_inner(caption, line_only, prefixes);
+        let result = self.invoke_inner(line_only, prefixes);
         self.line_keys = saved;
         result
     }
 
-    fn invoke_inner(
-        &mut self,
-        caption: Option<Caption>,
-        line_only: bool,
-        prefixes: Vec<Prefix>,
-    ) -> R<Invoke> {
+    fn invoke_inner(&mut self, line_only: bool, prefixes: Vec<Prefix>) -> R<Invoke> {
         let first = self.bump();
         let mut head = vec![self.ident(first)];
         while self.peek().kind == Kind::Dot {
@@ -1034,7 +964,6 @@ impl<'a> Parser<'a> {
         let mut invoke = Invoke {
             directives: Vec::new(),
             prefixes,
-            caption,
             span: head[0].span.to(Span::new(self.last_end, self.last_end)),
             head,
             primary,
@@ -1111,7 +1040,7 @@ impl<'a> Parser<'a> {
             return Err(self.unexpected(token, "the name of a property"));
         }
         let prop = match self.text(token.span) {
-            "when" | "description" => self.guard_or_description()?,
+            "when" | "title" => self.guard_or_title()?,
             "always" => return self.hook(crate::ast::Hook::Always),
             "on" if self
                 .tokens
@@ -1261,8 +1190,8 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `when: expr` or `description: expr`.
-    fn guard_or_description(&mut self) -> R<Property> {
+    /// `when: expr` or `title: expr`.
+    fn guard_or_title(&mut self) -> R<Property> {
         let key = self.bump();
         let word = self.text(key.span);
         self.expect(Kind::Colon, "\":\"")?;
@@ -1273,7 +1202,7 @@ impl<'a> Parser<'a> {
                 value,
             }
         } else {
-            Property::Description {
+            Property::Title {
                 key: key.span,
                 value,
             }
@@ -1287,10 +1216,10 @@ impl<'a> Parser<'a> {
             return Err(self.unexpected(token, "the name of a property"));
         }
         match self.text(token.span) {
-            "when" | "description" => self.guard_or_description(),
+            "when" | "title" => self.guard_or_title(),
             "output" => Ok(Property::Output(self.output_value(false)?)),
             "each" | "concurrency" | "maxFailures" | "notify" => self.control(),
-            "policy" | "outputs" => self.field_property(true),
+            "policy" | "outputs" | "args" => self.field_property(true),
             word if PROPERTY_WORDS.contains(&word) => {
                 Err(self.unexpected(token, "the name of an argument"))
             }
@@ -1314,19 +1243,15 @@ impl<'a> Parser<'a> {
         Ok(Property::Arg { name, value })
     }
 
-    /// Whether the tokens at hand start a field: a key and a colon. A key
-    /// in parentheses is followed by a colon after its closing parenthesis.
+    /// Whether the tokens at hand start a field on the line: a key and a
+    /// colon. A key in parentheses is followed by a colon after its closing
+    /// parenthesis.
     fn starts_field(&self) -> bool {
         match self.peek().kind {
-            Kind::Ident => {
-                // In an inline field block a dotted key is invalid at its
-                // first dot. A member access without a colon is an expression.
-                let mut n = 1;
-                while self.nth(n).kind == Kind::Dot && self.nth(n + 1).kind == Kind::Ident {
-                    n += 2;
-                }
-                self.nth(n).kind == Kind::Colon
-            }
+            // A dotted key does not stand in a block of fields on a line: a
+            // dotted name is a member access, and its colon cannot follow
+            // (language.md, section 39.4).
+            Kind::Ident => self.nth(1).kind == Kind::Colon,
             Kind::Str(_) | Kind::Raw(_) => self.nth(1).kind == Kind::Colon,
             Kind::LParen => {
                 let mut depth = 0usize;
@@ -1404,10 +1329,6 @@ impl<'a> Parser<'a> {
             Kind::Str(_) | Kind::Raw(_) => {
                 self.bump();
                 Key::Str(self.string(token)?)
-            }
-            Kind::LParen if self.nth(1).kind == Kind::RParen => {
-                // Preserve the established position for an empty key.
-                return Err(self.unexpected(self.nth(1), "a key"));
             }
             _ => return Err(self.unexpected(token, "a key")),
         };

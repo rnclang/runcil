@@ -225,7 +225,7 @@ impl<'a> Checker<'a> {
         if let Some(each) = &mut each {
             self.constant(&mut each.source);
         }
-        // A trailing when also protects the primary argument and caption.
+        // A trailing when also protects the primary argument and the title.
         let props = inv.properties();
         let guard = if let Some(Property::When { value, .. }) =
             props.iter().find(|p| matches!(p, Property::When { .. }))
@@ -237,16 +237,11 @@ impl<'a> Checker<'a> {
         } else {
             None
         };
-        let mut description = None;
+        let mut title = None;
         let mut output_prop = None;
         let mut args = Vec::new();
         let mut bound: Vec<&str> = Vec::new();
 
-        if let Some(caption) = &inv.caption {
-            let value = ast::Expr::Str(Box::new(caption.text.clone()));
-            description = self.value(&value, place, Some(&Type::String));
-            failed |= description.is_none();
-        }
         if let Some(primary) = &inv.primary {
             match &op.primary {
                 None => {
@@ -278,9 +273,29 @@ impl<'a> Checker<'a> {
         for prop in &props {
             match prop {
                 Property::When { .. } | Property::Each(_) => {}
-                Property::Description { value, .. } => {
-                    description = self.value(value, place, Some(&Type::String));
-                    failed |= description.is_none();
+                Property::Title { value, .. } => {
+                    title = self.value(value, place, Some(&Type::String));
+                    failed |= title.is_none();
+                }
+                // The keys of `args` are names of arguments, also the names
+                // of structural properties (language.md, section 12.9).
+                Property::Fields { name, fields } if name.name == "args" => {
+                    for field in &fields.fields {
+                        let Some(key) = self.name_key(&field.key) else {
+                            failed = true;
+                            continue;
+                        };
+                        let value = match &field.value {
+                            ast::Expr::Fields(block) => ArgValue::Fields(block.as_ref().clone()),
+                            expr => ArgValue::Expr(expr.clone()),
+                        };
+                        let name = ast::Ident {
+                            name: key,
+                            span: field.key.span(),
+                        };
+                        failed |=
+                            !self.bind_argument(op, &name, &value, place, &mut bound, &mut args);
+                    }
                 }
                 Property::Hook { .. }
                 | Property::Notify { .. }
@@ -296,29 +311,7 @@ impl<'a> Checker<'a> {
                 }
                 Property::Output(out) => output_prop = Some(out),
                 Property::Arg { name, value } => {
-                    let Some(arg) = op.arg(&name.name) else {
-                        self.error(
-                            Code::UnknownArgument,
-                            name.span,
-                            format!("{} has no argument {}", op.name, name.name),
-                        );
-                        failed = true;
-                        continue;
-                    };
-                    if bound.contains(&arg.name.as_str()) {
-                        self.error(
-                            Code::DuplicateBinding,
-                            name.span,
-                            format!("the argument {} is bound twice", name.name),
-                        );
-                        failed = true;
-                        continue;
-                    }
-                    bound.push(&arg.name);
-                    match self.argument(op, arg, value, place) {
-                        Some(a) => args.push(a),
-                        None => failed = true,
-                    }
+                    failed |= !self.bind_argument(op, name, value, place, &mut bound, &mut args);
                 }
             }
         }
@@ -343,7 +336,7 @@ impl<'a> Checker<'a> {
             }
         }
 
-        if let Some(text) = &mut description {
+        if let Some(text) = &mut title {
             self.constant(text);
         }
         let plain = self.result_type(op, None);
@@ -406,10 +399,49 @@ impl<'a> Checker<'a> {
             result: binding,
             each,
             guard,
-            description,
+            title,
             args,
             output,
         })
+    }
+
+    /// Binds the argument `name` of `op` to `value`: in the block, on the
+    /// line, before the invocation or in `args`. An argument that is bound
+    /// already is `RCL2204` at the second binding (language.md, section
+    /// 12.9). False after an error.
+    fn bind_argument<'b>(
+        &mut self,
+        op: &'b Contracted,
+        name: &ast::Ident,
+        value: &ArgValue,
+        place: Place,
+        bound: &mut Vec<&'b str>,
+        args: &mut Vec<Arg>,
+    ) -> bool {
+        let Some(arg) = op.arg(&name.name) else {
+            self.error(
+                Code::UnknownArgument,
+                name.span,
+                format!("{} has no argument {}", op.name, name.name),
+            );
+            return false;
+        };
+        if bound.contains(&arg.name.as_str()) {
+            self.error(
+                Code::DuplicateBinding,
+                name.span,
+                format!("the argument {} is bound twice", name.name),
+            );
+            return false;
+        }
+        bound.push(&arg.name);
+        match self.argument(op, arg, value, place) {
+            Some(a) => {
+                args.push(a);
+                true
+            }
+            None => false,
+        }
     }
 
     /// One argument: its value against the type of the contract, and a

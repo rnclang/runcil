@@ -74,7 +74,8 @@ fn the_profiles_of_the_specification_load() {
     let linux = rcl_contract::profile("linux").expect("linux");
     assert!(linux.has_operation("core", "exec"));
     assert!(linux.has_session("core", "local"));
-    assert!(!linux.has_operation("core", "fs.read"));
+    assert!(linux.has_operation("core", "fs.read"));
+    assert!(!linux.has_operation("other", "exec"));
     let all = Profile::all(&rcl_contract::spec());
     assert!(all.has_operation("core", "message"));
 }
