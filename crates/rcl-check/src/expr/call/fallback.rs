@@ -7,6 +7,7 @@ use rcl_syntax::ast;
 
 use super::super::{is_empty_list, required};
 use super::{Argument, ArgumentValue};
+use crate::stream::Streams;
 use crate::{Checker, Place};
 
 impl Checker<'_> {
@@ -17,12 +18,13 @@ impl Checker<'_> {
         span: Span,
         place: Place,
         expected: Option<&Type>,
+        streams: Streams,
     ) -> Option<Expr> {
         self.fallback(
             [Argument::source(None, left), Argument::source(None, right)],
             BinaryOp::Coalesce,
             span,
-            place,
+            (place, streams),
             expected,
             false,
         )
@@ -94,11 +96,12 @@ impl Checker<'_> {
             Some(target) => Some(self.type_name(target)?),
             None => None,
         };
+        // No function takes a stream (network.md, section 10.3).
         self.fallback(
             [value, fallback],
             BinaryOp::Default,
             span,
-            place,
+            (place, Streams::None),
             explicit.as_ref().or(expected),
             piped,
         )
@@ -109,7 +112,7 @@ impl Checker<'_> {
         [first, second]: [Argument<'_>; 2],
         op: BinaryOp,
         span: Span,
-        place: Place,
+        (place, streams): (Place, Streams),
         expected: Option<&Type>,
         piped: bool,
     ) -> Option<Expr> {
@@ -122,17 +125,17 @@ impl Checker<'_> {
         let right_literal = expected.is_none()
             && matches!(second.value, ArgumentValue::Source(x) if self.decimal(x));
         let (left, right) = if left_literal && !right_literal {
-            let right = self.fallback_part(second, place, None)?;
+            let right = self.fallback_part(second, (place, streams), None)?;
             let hint = (known(&right).map(required) == Some(&Type::Float)).then_some(&Type::Float);
-            (self.fallback_part(first, place, hint)?, right)
+            (self.fallback_part(first, (place, streams), hint)?, right)
         } else {
-            let left = self.fallback_part(first, place, left_hint.as_ref())?;
+            let left = self.fallback_part(first, (place, streams), left_hint.as_ref())?;
             let hint = if right_literal && known(&left).map(required) == Some(&Type::Float) {
                 Some(&Type::Float)
             } else {
                 expected
             };
-            (left, self.fallback_part(second, place, hint)?)
+            (left, self.fallback_part(second, (place, streams), hint)?)
         };
         let a = known(&left);
         let b = known(&right);
@@ -167,8 +170,14 @@ impl Checker<'_> {
         } else {
             ty.clone()
         };
-        let left = self.fit_part(left, left_span, place, &left_ty, piped.then_some(span))?;
-        let right = self.fit_part(right, right_span, place, &ty, None)?;
+        let left = self.fit_part(
+            left,
+            left_span,
+            (place, streams),
+            &left_ty,
+            piped.then_some(span),
+        )?;
+        let right = self.fit_part(right, right_span, (place, streams), &ty, None)?;
         Some(Expr {
             at: self.pos(span),
             ty,
@@ -184,14 +193,16 @@ impl Checker<'_> {
     fn fallback_part<'a>(
         &mut self,
         arg: Argument<'a>,
-        place: Place,
+        (place, streams): (Place, Streams),
         hint: Option<&Type>,
     ) -> Option<ArgumentValue<'a>> {
         match arg.value {
             ArgumentValue::Invalid => None,
-            ArgumentValue::Source(source) if !is_empty_list(source) => self
-                .optional(source, place, hint)
-                .map(ArgumentValue::Checked),
+            ArgumentValue::Source(source) if !is_empty_list(source) => {
+                self.streams = streams;
+                self.optional(source, place, hint)
+                    .map(ArgumentValue::Checked)
+            }
             value => Some(value),
         }
     }
@@ -200,13 +211,16 @@ impl Checker<'_> {
         &mut self,
         part: ArgumentValue<'_>,
         span: Span,
-        place: Place,
+        (place, streams): (Place, Streams),
         ty: &Type,
         stage: Option<Span>,
     ) -> Option<Expr> {
         let mut value = match part {
             ArgumentValue::Checked(value) => value,
-            ArgumentValue::Source(source) => self.optional(source, place, Some(ty))?,
+            ArgumentValue::Source(source) => {
+                self.streams = streams;
+                self.optional(source, place, Some(ty))?
+            }
             ArgumentValue::Invalid => return None,
         };
         if self.align_element(&mut value, ty) {

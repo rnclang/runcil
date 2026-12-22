@@ -9,8 +9,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 ///
 /// In JSON a type is a string in the type grammar of the language:
 /// the primitive types, `list[T]`, `map[T]` and `T?` for
-/// the nullable form of `T`. The inferred type `null` is reserved for
-/// expressions. A record type is the name of an entry of
+/// the nullable form of `T`, and the resource type `stream`. The inferred
+/// type `null` is reserved for expressions. A record type is the name of an entry of
 /// [`Plan::types`](crate::Plan::types), such as `core/exec.result`.
 ///
 /// The name of a record type is a word and an optional type in parentheses:
@@ -45,6 +45,11 @@ pub enum Type {
     Nullable(Box<Type>),
     /// A record type of [`Plan::types`](crate::Plan::types), by its name.
     Record(String),
+    /// `stream`: a reference to bytes outside the scenario, which only an
+    /// operation reads (network.md, section 10). It is no data type: no
+    /// other type takes it, and only `bytes` widens to it, because a stream
+    /// made of a value gives the bytes of that value.
+    Stream,
 }
 
 impl Type {
@@ -73,6 +78,8 @@ impl Type {
             // A record under any becomes a map, even in a nested list.
             // That conversion needs an operation, never a no-op widening.
             (Type::Record(_), Type::Any) => false,
+            // A stream is no data (network.md, section 10.3).
+            (Type::Stream, Type::Any) => false,
             (Type::List(inner) | Type::Map(inner) | Type::Nullable(inner), Type::Any) => {
                 inner.widens_to(target)
             }
@@ -82,6 +89,7 @@ impl Type {
             | (Type::List(a), Type::List(b))
             | (Type::Map(a), Type::Map(b)) => a.widens_to(b),
             (_, Type::Nullable(inner)) => self.widens_to(inner),
+            (Type::Bytes, Type::Stream) => true,
             _ => false,
         }
     }
@@ -130,6 +138,11 @@ impl Type {
         let mut seen = std::collections::BTreeSet::new();
         while let Some((from, to)) = pending.pop() {
             match (from, to) {
+                // A stream is no data (network.md, section 10.3).
+                (Type::Stream, Any) => return false,
+                // A value makes a stream of its bytes, a string of its
+                // UTF-8 encoding.
+                (Type::String | Type::Bytes, Type::Stream) => {}
                 (_, Any) | (Null, Nullable(_)) => {}
                 (Nullable(a), Nullable(b)) | (List(a), List(b)) | (Map(a), Map(b)) => {
                     pending.push((a, b));
@@ -299,6 +312,7 @@ impl fmt::Display for Type {
             Type::Map(value) => write!(f, "map[{value}]"),
             Type::Nullable(inner) => write!(f, "{inner}?"),
             Type::Record(name) => f.write_str(name),
+            Type::Stream => f.write_str("stream"),
         }
     }
 }
@@ -353,6 +367,7 @@ impl FromStr for Type {
             "float" => Type::Float,
             "datetime" => Type::Datetime,
             "null" => Type::Null,
+            "stream" => Type::Stream,
             _ if record_name(s) => Type::Record(s.to_owned()),
             _ => return Err(bad()),
         })
@@ -384,6 +399,7 @@ fn record_name(s: &str) -> bool {
                 | "null"
                 | "list"
                 | "map"
+                | "stream"
         )
         && arg.is_none_or(record_arguments)
 }

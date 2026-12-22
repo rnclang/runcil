@@ -1669,6 +1669,27 @@ fn impossible_type_test_points_at_the_operator() {
     assert_eq!(errors[0].position.column, 11);
 }
 
+/// The contracts with `stdin` of `exec` as a `bytes` argument with
+/// `utf8: true`, as a module parameter with the marker `utf8` has it.
+fn utf8_contracts(utf8: bool) -> Vec<Contract> {
+    let mut contracts = contracts();
+    let exec = contracts
+        .iter_mut()
+        .flat_map(|c| &mut c.operations)
+        .find(|o| o.name == "exec")
+        .unwrap();
+    let stdin = exec.args.iter_mut().find(|a| a.name == "stdin").unwrap();
+    stdin.ty = "bytes".into();
+    stdin.utf8 = utf8;
+    contracts
+}
+
+fn check_utf8(source: &str) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
+    let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+    let contracts = utf8_contracts(true);
+    rcl_check::check(&parsed, &contracts, &Profile::all(&contracts))
+}
+
 #[test]
 fn utf8_arguments_encode_text_once_and_keep_binary_inputs() {
     let source = r#"param text: string
@@ -1682,7 +1703,7 @@ exec "cat", stdin: raw
 exec "cat", stdin: "ok" if flag else text
 exec "cat", stdin: base64.decode("AP8=")
 "#;
-    let plan = check_all(source).unwrap();
+    let plan = check_utf8(source).unwrap();
     round_trip("UTF-8 input", &plan);
     for (i, step) in plan.scenario.steps.iter().enumerate() {
         let Step::Operation(op) = step else { panic!() };
@@ -1699,7 +1720,7 @@ fn utf8_arguments_keep_bytes_context_for_generic_results() {
 exec "cat"
 exec "cat", stdin: first([]) ?? base64.decode("")
 "#;
-    let plan = check_all(source).unwrap();
+    let plan = check_utf8(source).unwrap();
     round_trip("inferred stdin bytes", &plan);
     for step in &plan.scenario.steps {
         let Step::Operation(op) = step else { panic!() };
@@ -1722,27 +1743,177 @@ fn utf8_arguments_obey_the_contract_and_report_the_original_position() {
         let source = format!(
             "param text: string?\nparam bindings: map[string]\nexec \"cat\":\n    stdin: {input}\n"
         );
-        let errors = check_all(&source).unwrap_err();
+        let errors = check_utf8(&source).unwrap_err();
         assert_eq!(errors[0].code.to_string(), code, "{input} {errors:?}");
         assert_eq!(
             (errors[0].position.line, errors[0].position.column),
             (4, if input.starts_with('(') { 13 } else { 12 })
         );
     }
-    let mut contracts = contracts();
-    let exec = contracts
-        .iter_mut()
-        .flat_map(|c| &mut c.operations)
-        .find(|o| o.name == "exec")
-        .unwrap();
-    exec.args
-        .iter_mut()
-        .find(|a| a.name == "stdin")
-        .unwrap()
-        .utf8 = false;
+    let contracts = utf8_contracts(false);
     let parsed = rcl_syntax::parse("main.rcl", b"exec \"cat\", stdin: \"x\"\n");
     let errors = rcl_check::check(&parsed, &contracts, &Profile::all(&contracts)).unwrap_err();
     assert_eq!(errors[0].code.to_string(), "RCL2301");
+}
+
+/// The expression that a stream argument reads, without the widening to
+/// `stream`.
+fn stream_source(expr: &rcl_plan::Expr) -> &rcl_plan::Expr {
+    assert_eq!(expr.ty, Type::Stream);
+    match &expr.kind {
+        ExprKind::Widen { value } => value,
+        _ => expr,
+    }
+}
+
+#[test]
+fn a_stream_argument_takes_bytes_text_and_streams() {
+    let source = r#"param text: string
+param raw: bytes
+param flag: bool
+
+defaults for exec: stdin: text
+
+fs.stream "/a" as a
+
+exec "cat"
+exec "cat", stdin: raw
+exec "cat", stdin: "ok" if flag else raw
+exec "cat", stdin: base64.decode("AP8=")
+exec "cat", stdin: first([]) ?? base64.decode("")
+exec "cat", stdin: a.output if flag else "none"
+file "/b", content: a.output
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("streams", &plan);
+    let inputs: Vec<_> = plan
+        .scenario
+        .steps
+        .iter()
+        .skip(1)
+        .map(|step| {
+            let Step::Operation(op) = step else { panic!() };
+            let arg = op
+                .args
+                .iter()
+                .find(|a| matches!(a.name.as_str(), "stdin" | "content"));
+            stream_source(&arg.unwrap().value)
+        })
+        .collect();
+    // A string gives its UTF-8 bytes, and bytes stay as they are.
+    assert!(
+        matches!(&inputs[0].kind, ExprKind::Call { function, args, .. } if function == "convert" && args[0].ty == Type::String && inputs[0].ty == Type::Bytes)
+    );
+    assert!(matches!(inputs[1].kind, ExprKind::Var { .. }) && inputs[1].ty == Type::Bytes);
+    // Each branch of a choice gets the type stream.
+    let ExprKind::Conditional {
+        value, fallback, ..
+    } = &inputs[2].kind
+    else {
+        panic!("{:?}", inputs[2]);
+    };
+    assert_eq!((&value.ty, &fallback.ty), (&Type::Stream, &Type::Stream));
+    assert_eq!(
+        (inputs[3].ty.clone(), inputs[4].ty.clone()),
+        (Type::Bytes, Type::Bytes)
+    );
+    let ExprKind::Conditional {
+        value, fallback, ..
+    } = &inputs[5].kind
+    else {
+        panic!("{:?}", inputs[5]);
+    };
+    assert!(matches!(value.kind, ExprKind::Field { .. }));
+    assert_eq!(stream_source(fallback).ty, Type::Bytes);
+    assert!(matches!(inputs[6].kind, ExprKind::Field { .. }));
+}
+
+#[test]
+fn a_stream_is_no_data() {
+    for (source, code, at) in [
+        // A value of a values block can be a stream, and keeps the rule.
+        (
+            "fs.stream \"/a\" as a\nvalues: s: a.output\nmessage s\n",
+            "RCL2402",
+            (3, 9),
+        ),
+        (
+            "fs.stream \"/a\" as a\nvalues: s: a.output\nmessage \"$s\"\n",
+            "RCL2402",
+            (3, 11),
+        ),
+        (
+            "fs.stream \"/a\" as a\nvalues: s: [a.output if true else \"x\"]\n",
+            "RCL2402",
+            (2, 13),
+        ),
+        (
+            "fs.stream \"/a\" as a\nvalues: s: [\"x\", a.output]\n",
+            "RCL2402",
+            (2, 18),
+        ),
+        (
+            "fs.stream \"/a\" as a\nvalues: s: a.output[0]\n",
+            "RCL2402",
+            (2, 12),
+        ),
+        (
+            "fs.stream \"/a\" as a\nvalues: s: a.output is missing\n",
+            "RCL2402",
+            (2, 12),
+        ),
+        (
+            "fs.stream \"/a\" as a\nvalues: s: default(a.output, \"x\")\n",
+            "RCL2402",
+            (2, 20),
+        ),
+        (
+            "fs.stream \"/a\" as a\nexec \"cat\", when: a.output\n",
+            "RCL2402",
+            (2, 19),
+        ),
+        (
+            "fs.stream \"/a\" as a\nvalues: s: a\nmessage json(s)\n",
+            "RCL2402",
+            (3, 14),
+        ),
+        ("param s: list[stream]\n", "RCL2402", (1, 15)),
+        ("exec \"cat\", stdin: 1.5\n", "RCL2301", (1, 20)),
+        ("exec \"cat\", stdin: [\"x\"]\n", "RCL2301", (1, 20)),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(
+            (
+                errors[0].code.to_string().as_str(),
+                (errors[0].position.line, errors[0].position.column)
+            ),
+            (code, at),
+            "{source}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stream_passes_through_choices_and_values() {
+    let source = r#"param fresh: bool
+
+fs.stream "/a" as a
+
+fs.stream "/b" as b, when: fresh
+
+values:
+    picked: b.output ?? a.output
+    copy: a
+    either: (a.output if fresh else "none")
+
+file "/c", content: picked
+file "/d", content: copy.output
+file "/e", content: either
+
+fs.stream path, each: path in ["/x", "/y"]
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("stream choices", &plan);
 }
 
 #[test]

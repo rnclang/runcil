@@ -2233,7 +2233,8 @@ impl<'a> Validator<'a> {
             | Type::Float
             | Type::Datetime
             | Type::Any
-            | Type::Null => Ok(()),
+            | Type::Null
+            | Type::Stream => Ok(()),
             Type::List(inner) | Type::Map(inner) | Type::Nullable(inner) => self.ty(inner),
             Type::Record(name) if self.records.contains_key(&**name) => Ok(()),
             Type::Record(name) => fail!("the record type {name:?} is not declared"),

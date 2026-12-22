@@ -11,6 +11,7 @@ use rcl_diag::{Code, Span};
 use rcl_plan::{BinaryOp, Each, Expr, ExprKind, Field, RecordType, Type, VarKind};
 use rcl_syntax::ast::{self, BinOp, Piece};
 
+use crate::stream::Streams;
 use crate::{Checker, Decl, PREDECLARED, Place};
 
 /// A field of a predeclared record names one parameter. Keep its key
@@ -319,6 +320,9 @@ impl Checker<'_> {
         if let Some(want) = expected
             && self.assignable(&value.ty, want)
         {
+            if *required(want) == Type::Stream {
+                value = crate::stream::encode(value);
+            }
             widen(&mut value, want);
             return Some(value);
         }
@@ -402,11 +406,39 @@ impl Checker<'_> {
         })
     }
 
+    /// A part of an expression is a place for data unless its parent
+    /// passes its own place on: a choice and parentheses do
+    /// (network.md, section 10.3).
     fn unrefined(
         &mut self,
         expr: &ast::Expr,
         place: Place,
         expected: Option<&Type>,
+    ) -> Option<Expr> {
+        let streams = std::mem::take(&mut self.streams);
+        let value = self.unrefined_kind(expr, place, expected, streams)?;
+        let choice = matches!(
+            expr,
+            ast::Expr::Paren { .. }
+                | ast::Expr::Conditional { .. }
+                | ast::Expr::Match(_)
+                | ast::Expr::Binary {
+                    op: BinOp::Coalesce,
+                    ..
+                }
+        );
+        if !choice {
+            self.stream_place(expr.span(), &value, streams)?;
+        }
+        Some(value)
+    }
+
+    fn unrefined_kind(
+        &mut self,
+        expr: &ast::Expr,
+        place: Place,
+        expected: Option<&Type>,
+        streams: Streams,
     ) -> Option<Expr> {
         let at = self.pos(expr.span());
         let node = |ty: Type, kind: ExprKind| {
@@ -504,9 +536,10 @@ impl Checker<'_> {
                 value.at = self.pos(ty.span);
                 Some(value)
             }
-            ast::Expr::Match(value) => self.match_value(value, place, expected),
+            ast::Expr::Match(value) => self.match_value(value, place, expected, streams),
             ast::Expr::Collect(collect) => self.collect(collect, place, expected.map(required)),
             ast::Expr::Paren { inner, .. } => {
+                self.streams = streams;
                 let value = self.optional(inner, place, expected)?;
                 match expected {
                     // The innermost part that does not fit is reported.
@@ -557,7 +590,13 @@ impl Checker<'_> {
                 let condition = self.value(condition, place, Some(&Type::Bool))?;
                 let branches = [value.as_ref(), fallback.as_ref()];
                 let [value, fallback]: [Expr; 2] = self
-                    .common_values(branches.into_iter(), place, expected, Some(&condition))?
+                    .common_values(
+                        branches.into_iter(),
+                        place,
+                        expected,
+                        Some(&condition),
+                        streams,
+                    )?
                     .try_into()
                     .ok()?;
                 Some(Expr {
@@ -587,7 +626,7 @@ impl Checker<'_> {
                 op_span,
                 left,
                 right,
-            } => self.binary(*op, *op_span, left, right, place, expected),
+            } => self.binary(*op, *op_span, left, right, place, expected, streams),
         }
     }
 
@@ -611,6 +650,7 @@ impl Checker<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // The operands and both of their places.
     fn binary(
         &mut self,
         op: BinOp,
@@ -619,6 +659,7 @@ impl Checker<'_> {
         right: &ast::Expr,
         place: Place,
         expected: Option<&Type>,
+        streams: Streams,
     ) -> Option<Expr> {
         let at = self.pos(op_span);
         let build = |ty: Type, op: BinaryOp, left: Expr, right: Expr| {
@@ -729,7 +770,7 @@ impl Checker<'_> {
                     },
                 })
             }
-            BinOp::Coalesce => self.coalesce(left, right, op_span, place, expected),
+            BinOp::Coalesce => self.coalesce(left, right, op_span, place, expected, streams),
         }
     }
 
@@ -779,6 +820,7 @@ impl Checker<'_> {
             let key = self.record_key(index, place)?;
             return self.field(whole, base, brackets, &key, place);
         }
+        self.streams = Streams::Base;
         let mut collection = self.optional(base, place, None)?;
         if matches!(required(&collection.ty), Type::Record(_)) {
             let key = self.record_key(index, place)?;
@@ -915,7 +957,7 @@ impl Checker<'_> {
             }
             None => None,
         };
-        let out = self.common_values(items.iter(), place, element.as_ref(), None)?;
+        let out = self.common_values(items.iter(), place, element.as_ref(), None, Streams::None)?;
         // A list for an expected type of another kind does not fit as a
         // whole. The caller reports it.
         let ty = Type::list(
@@ -938,6 +980,7 @@ impl Checker<'_> {
         place: Place,
         expected: Option<&Type>,
         condition: Option<&Expr>,
+        streams: Streams,
     ) -> Option<Vec<Expr>> {
         let mut out = Vec::with_capacity(items.len());
         let mut common = expected.cloned();
@@ -968,6 +1011,7 @@ impl Checker<'_> {
                     !matches!(ty, Type::Record(_))
                         || matches!(ungroup(item), ast::Expr::Fields(_) | ast::Expr::Record(_))
                 });
+                self.streams = streams;
                 let value = match hint {
                     Some(ty) if condition.is_some() => self
                         .optional(item, place, Some(ty))
@@ -1024,6 +1068,7 @@ impl Checker<'_> {
         for (item, value) in out {
             let Some(mut value) = value else {
                 let hint = common.as_ref().filter(|ty| **ty != Type::Null);
+                self.streams = streams;
                 values.push(self.value(item, place, hint)?);
                 continue;
             };
@@ -1047,6 +1092,16 @@ impl Checker<'_> {
     pub(crate) fn align_element(&self, value: &mut Expr, common: &Type) -> bool {
         if !self.assignable(&value.ty, common) {
             return false;
+        }
+        if *required(common) == Type::Stream {
+            *value = crate::stream::encode(std::mem::replace(
+                value,
+                Expr {
+                    at: value.at.clone(),
+                    ty: Type::Null,
+                    kind: ExprKind::Null,
+                },
+            ));
         }
         if value.ty.widens_to(common) {
             widen(value, common);
@@ -1462,6 +1517,7 @@ impl Checker<'_> {
                 // A guard or the condition of a section narrows `$name` as
                 // it narrows the name in `$(name)` (language.md, section 8.7).
                 let v = self.name(id, place)?;
+                self.stream_place(id.span, &v, Streams::None)?;
                 let v = self.narrow(v);
                 (self.require_present(v, id.span), id.span)
             }
@@ -1698,6 +1754,7 @@ impl Checker<'_> {
             });
         }
 
+        self.streams = Streams::Base;
         let mut base_value = self.optional(base, place, None)?;
         if matches!(required(&base_value.ty), Type::Any | Type::Map(_)) {
             let key = Expr {
@@ -1816,7 +1873,7 @@ impl Checker<'_> {
     }
 }
 
-fn ungroup(mut expr: &ast::Expr) -> &ast::Expr {
+pub(crate) fn ungroup(mut expr: &ast::Expr) -> &ast::Expr {
     while let ast::Expr::Paren { inner, .. } = expr {
         expr = inner;
     }

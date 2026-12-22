@@ -148,6 +148,12 @@ check/sessions.yaml	ssh without a way to log in
 check/sessions.yaml	template rendered with a secret
 check/sessions.yaml	unknown type of a session
 check/short-forms.yaml	one name for package
+check/streams.yaml	fs.bytes in the place of read
+check/streams.yaml	sensitive output of fs.bytes
+check/streams.yaml	stream as a field of the outputs
+check/streams.yaml	stream as an argument of a module
+check/streams.yaml	stream as the body of a request
+check/streams.yaml	stream between two sessions
 check/targets.yaml	a group on a session of its own
 check/targets.yaml	a group on sudo and on the target
 check/targets.yaml	a managed session named target

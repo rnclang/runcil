@@ -420,6 +420,19 @@ impl<'a> Checker<'a> {
         } else {
             plain
         };
+        // A repeated operation would publish a list of streams
+        // (network.md, section 10.3).
+        if each.is_some()
+            && alias.is_some()
+            && result_type.as_ref().is_some_and(|ty| self.holds_stream(ty))
+        {
+            self.error(
+                Code::ResourceEscape,
+                head,
+                format!("{} with each cannot publish a stream", op.name),
+            );
+            return None;
+        }
         if let (Some(alias), Some(ty)) = (alias, &result_type) {
             let published = if each.is_some() {
                 self.aggregate_type(ty, output_type.as_ref())?
@@ -530,6 +543,7 @@ impl<'a> Checker<'a> {
                 self.command(s, place)?
             }
             (ArgValue::Expr(expr), Type::Bytes) if arg.utf8 => self.utf8_input(expr, place)?,
+            (ArgValue::Expr(expr), Type::Stream) => self.stream_input(expr, place)?,
             (_, Type::List(item)) if arg.single => self.list_or_item(value, place, &ty, item)?,
             (ArgValue::Fields(fields), _) => self.map(fields, &ty, place)?,
             (ArgValue::Expr(expr), _) => self.value(expr, place, Some(&ty))?,
