@@ -610,6 +610,29 @@ With `--group frontend --role owner` the program prints
 `{"frontend":{"owner":"api"}}`. To use the value of a field as one
 map key, put the expression in parentheses, as in `(config.app.host): 443`.
 
+## Give properties before a step
+
+A line `@[key]: value` before a step gives one of its properties, so the
+step can keep its one-line form. The prefix properties come first, in
+their order, and `runcil check` treats them as the step's own properties:
+the same checks, the same plan and the same order of evaluation as the
+block form.
+
+```rcl
+param name: string = "world"
+
+@[env.NAME]: name
+@[output]: string = result.text
+exec.read ["sh", "-c", 'echo "Hello, $NAME"'] as greeting
+
+output: greeting.output
+```
+
+With `--name Ada` the program prints `"Hello, Ada"`. Directives such as
+`@build(os): "linux"` and `@nolint(rule): "reason"` stand before the
+prefix properties. `runcil` parses, checks the form of and formats them,
+but does not yet select steps by target or silence lint rules.
+
 ## Convert an argument
 
 Save the following as `count.rcl` and run `runcil run count.rcl --text 3`.

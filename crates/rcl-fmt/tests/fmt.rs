@@ -212,6 +212,52 @@ fn inline_properties_get_canonical_commas() {
 }
 
 #[test]
+fn directives_and_prefixes_stay_with_their_owner() {
+    for (source, want) in [
+        // Entries of params and values blocks take directives.
+        (
+            "params:\n    ## Legacy.\n    @build(arch):\"arm64\"\n    legacy: bool = false\nvalues:\n    @nolint(hardcoded-path):'fixed'\n    dir: \"/etc\"\n    other: 1\n",
+            "params:\n    ## Legacy.\n    @build(arch): \"arm64\"\n    legacy: bool = false\nvalues:\n    @nolint(hardcoded-path): 'fixed'\n    dir: \"/etc\"\n    other: 1\n",
+        ),
+        // The empty line between declarations stands before the directives.
+        (
+            "import \"./lib.rcl\" as lib\n@build(os): \"linux\"\ntemplate motd:\n    text: \"hi\"\n",
+            "import \"./lib.rcl\" as lib\n\n@build(os): \"linux\"\ntemplate motd:\n    text: \"hi\"\n",
+        ),
+        // Comments in the block of a prefix stay in it.
+        (
+            "@[policy]:    # the policy\n    # first\n    timeout: 30s\n    attempts: 3   # three\nexec \"make\"\n",
+            "@[policy]:    # the policy\n    # first\n    timeout: 30s\n    attempts: 3    # three\nexec \"make\"\n",
+        ),
+        // A line break that does not follow the parenthesis keeps one line.
+        (
+            "@nolint(rule1,\n        rule2): \"r\"\nexec \"y\"\n",
+            "@nolint(rule1, rule2): \"r\"\nexec \"y\"\n",
+        ),
+        // Prefixes in a case and in a hook keep the indentation of the owner.
+        (
+            "match os:\n    \"linux\":\n        @[env.A]:  \"1\"\n        exec \"x\"\n    else:\n        message \"no\"\nexec \"make\":\n    on failure:\n        @[when]:verbose\n        message \"x\"\n",
+            "match os:\n    \"linux\":\n        @[env.A]: \"1\"\n        exec \"x\"\n    else:\n        message \"no\"\n\nexec \"make\":\n    on failure:\n        @[when]: verbose\n        message \"x\"\n",
+        ),
+        // Prefix properties count toward no limit of the line.
+        (
+            "@[env.A]: \"1\"\n@[env.B]: \"2\"\nexec \"make\", workdir: \"/src\", readOnly: true, timeout: 1s\n",
+            "@[env.A]: \"1\"\n@[env.B]: \"2\"\nexec \"make\", workdir: \"/src\", readOnly: true, timeout: 1s\n",
+        ),
+        // A block literal and a list keep their lines.
+        (
+            "@[stdin]: |\n    first\n@[cmd]: [\n    \"a\",\n    \"b\",\n]\nexec as copy\nexec \"next\"\n",
+            "@[stdin]: |\n    first\n@[cmd]: [\n    \"a\",\n    \"b\",\n]\nexec as copy\nexec \"next\"\n",
+        ),
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once, want, "{source}");
+        assert_eq!(format_ok(&once), once, "{source}: twice");
+        assert_eq!(tree(source), tree(&once), "{source}");
+    }
+}
+
+#[test]
 fn keep_layout_independently_for_each_block_and_optional_spelling() {
     for source in [
         "exec \"git status\", readOnly: true\n",

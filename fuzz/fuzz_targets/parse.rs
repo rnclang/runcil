@@ -30,10 +30,12 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
             Decl::Params(params) => {
-                for entry in params {
+                for entry in &params.entries {
                     match entry {
                         ParamEntry::Named(p) => {
-                            assert!(inside(p.span) && p.ty.as_ref().is_none_or(|ty| inside(ty.span)))
+                            assert!(
+                                inside(p.span) && p.ty.as_ref().is_none_or(|ty| inside(ty.span))
+                            )
                         }
                         ParamEntry::Embed(header, e) => {
                             assert!(inside(*header) && inside(e.span) && inside(e.ty.span))
@@ -94,6 +96,12 @@ fuzz_target!(|data: &[u8]| {
             Item::Group(group) => {
                 assert!(inside(group.header) && inside(group.name.span) && inside(group.span));
                 assert!(group.alias.as_ref().is_none_or(|a| inside(a.span)));
+                for prefix in &group.prefixes {
+                    assert!(inside(prefix.span()) && prefix.span().end <= group.header.start);
+                    if let Property::Hook { body, .. } = &prefix.property {
+                        items.extend(&body.items);
+                    }
+                }
                 for part in &group.parts {
                     match part {
                         GroupPart::Property(p) => {
@@ -125,6 +133,12 @@ fuzz_target!(|data: &[u8]| {
             Item::Values(values) => assert!(inside(values.span)),
             Item::Invoke(invoke) => {
                 assert!(inside(invoke.span));
+                for prefix in &invoke.prefixes {
+                    assert!(inside(prefix.span()) && prefix.span().end <= invoke.span.start);
+                    if let Property::Hook { body, .. } = &prefix.property {
+                        items.extend(&body.items);
+                    }
+                }
                 for prop in &invoke.props {
                     assert!(inside(prop.span()));
                     if let Property::Hook { body, .. } = prop {

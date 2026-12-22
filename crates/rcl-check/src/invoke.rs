@@ -173,9 +173,10 @@ impl<'a> Checker<'a> {
         alias: Option<VarId>,
         defaults: &ArgumentDefaults,
     ) -> Option<Operation> {
-        if let Some(Property::Each(each)) =
-            inv.props.iter().find(|p| matches!(p, Property::Each(_)))
-        {
+        // The prefix properties are the first properties of the
+        // invocation (language.md, section 39.12).
+        let props = inv.properties();
+        if let Some(Property::Each(each)) = props.iter().find(|p| matches!(p, Property::Each(_))) {
             return self.with_each(each, Place::Item(item), VarKind::Each, |checker, each| {
                 checker.check_invoke(inv, item, alias, defaults, Some(each))
             });
@@ -225,10 +226,9 @@ impl<'a> Checker<'a> {
             self.constant(&mut each.source);
         }
         // A trailing when also protects the primary argument and caption.
-        let guard = if let Some(Property::When { value, .. }) = inv
-            .props
-            .iter()
-            .find(|p| matches!(p, Property::When { .. }))
+        let props = inv.properties();
+        let guard = if let Some(Property::When { value, .. }) =
+            props.iter().find(|p| matches!(p, Property::When { .. }))
         {
             let mut test = self.value(value, place, Some(&Type::Bool))?;
             self.assume(&test, true);
@@ -275,7 +275,7 @@ impl<'a> Checker<'a> {
             let value = ArgValue::Expr(ast::Expr::Bool(true, span));
             args.push(self.argument(op, argument, &value, place)?);
         }
-        for prop in &inv.props {
+        for prop in &props {
             match prop {
                 Property::When { .. } | Property::Each(_) => {}
                 Property::Description { value, .. } => {

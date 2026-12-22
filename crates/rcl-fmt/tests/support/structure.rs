@@ -75,28 +75,33 @@ macro_rules! records {
 }
 
 records! {
-    File { declarations, items, output, span }
+    File { directives, declarations, items, output, span }
+    Directive { at, name, args, payload, span; keep kind }
+    Symbols { symbols, span }
+    Symbol { span; keep name }
+    Prefix { at, key, property }
+    Params { directives, entries }
     Ident { span; keep name }
     TypeRef { name_span, args, span; keep name, nullable }
-    Param { group, primary, name, ty, default, span }
+    Param { directives, group, primary, name, ty, default, span }
     Session { header, name, ty, settings }
-    Record { header, name, formals, members }
+    Record { directives, header, name, formals, members }
     RecordField { name, optional, ty, default, span }
     Embed { ty, span }
-    Import { path, alias, span; keep default_alias }
-    Defaults { header, operations, entries; layout line }
-    Resources { header, assets }
+    Import { directives, path, alias, span; keep default_alias }
+    Defaults { directives, header, operations, entries; layout line }
+    Resources { directives, header, assets }
     Asset { name, kind, path }
-    Template { header, name, result, parts, body }
+    Template { directives, header, name, result, parts, body }
     NamedValue { key, value }
     Section { header, name, parts, text }
-    Test { header, name, key, target, input, expect }
-    Group { name, alias, header, parts, span }
-    Handler { name, body }
+    Test { directives, header, name, key, target, input, expect }
+    Group { directives, prefixes, name, alias, header, parts, span }
+    Handler { directives, name, body }
     Suite { header, items, span }
     Values { bindings, span; layout line }
-    Binding { name, value, span }
-    MatchStep { subject, alias, header, cases, span }
+    Binding { directives, name, value, span }
+    MatchStep { directives, subject, alias, header, cases, span }
     MatchValue { subject, arms, span }
     Arm { head, value }
     Case { head, items, output, span; layout line }
@@ -146,6 +151,8 @@ variants! {
 impl Normalize for Invoke {
     fn normalize(&mut self, source: &mut Source<'_>) {
         let Self {
+            directives,
+            prefixes,
             caption,
             head,
             primary,
@@ -156,6 +163,8 @@ impl Normalize for Invoke {
             span,
         } = self;
         *line = false;
+        directives.normalize(source);
+        prefixes.normalize(source);
         caption.normalize(source);
         head.normalize(source);
         primary.normalize(source);

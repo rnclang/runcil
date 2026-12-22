@@ -540,6 +540,7 @@ impl Lexer<'_> {
             b'?' => tok(Kind::Question, 1),
             b'|' if next == Some(b'>') => tok(Kind::PipeGt, 2),
             b'|' => tok(Kind::Pipe, 1),
+            b'@' if next.is_some_and(|b| is_letter(b) || b == b'[') => tok(Kind::At, 1),
             _ => {
                 let ch = self.source.text()[p..].chars().next().unwrap_or('\u{fffd}');
                 let message = match ch {

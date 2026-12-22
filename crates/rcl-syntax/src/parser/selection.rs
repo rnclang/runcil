@@ -38,6 +38,7 @@ impl Parser<'_> {
         let cases = self.cases(header.end, Self::case_body);
         self.depth -= 1;
         Ok(MatchStep {
+            directives: Vec::new(),
             subject,
             alias,
             header,
@@ -95,7 +96,14 @@ impl Parser<'_> {
             if head.patterns.is_empty() || !self.starts_invocation(self.peek()) {
                 return Err(self.unexpected(self.peek(), "a case body on the following lines"));
             }
-            (vec![Item::Invoke(self.invoke(None, true)?)], None)
+            (
+                vec![Item::Invoke(Box::new(self.invoke(
+                    None,
+                    true,
+                    Vec::new(),
+                )?))],
+                None,
+            )
         } else {
             self.bump();
             if self.open_block(head.span.end).is_some() {

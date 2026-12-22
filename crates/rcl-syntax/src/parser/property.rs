@@ -1,20 +1,33 @@
-use super::{Invoke, Kind, Parser, Property, R};
+use super::{Invoke, Kind, Parser, Property, R, Token, merge_keys};
 use crate::ast::{Expr, Handler, Hook, Suite};
 use rcl_diag::Code;
 
 impl Parser<'_> {
+    /// Groups the dotted keys of an invocation and checks its structural
+    /// properties. The prefix properties, the header guard and the
+    /// properties of the line or the block form one sequence (language.md,
+    /// section 39.12).
+    pub(super) fn invoke_properties(&mut self, invoke: &mut Invoke) {
+        let mut errors = Vec::new();
+        let all = invoke.sequence(&mut errors);
+        for (span, message) in errors {
+            self.report(Code::Repeated, self.position(span.start, false), message);
+        }
+        let limits = all.iter().any(|prop| matches!(prop, Property::Each(_)));
+        self.check_properties(all.iter(), invoke.caption.is_some(), limits);
+        merge_keys(&mut invoke.props, &mut Vec::new());
+    }
+
     /// Structural properties are unique. Dotted keys are grouped before
     /// checking, so two adjacent entries of one policy count only once.
+    /// `caption` says if the owner has a caption, and `limits_allowed` if
+    /// it may have `concurrency` and `maxFailures`.
     pub(super) fn check_properties<'p>(
         &mut self,
         props: impl Iterator<Item = &'p Property>,
-        invoke: Option<&Invoke>,
+        caption: bool,
+        limits_allowed: bool,
     ) {
-        let limits_allowed = invoke.is_none_or(|inv| {
-            inv.props
-                .iter()
-                .any(|prop| matches!(prop, Property::Each(_)))
-        });
         let mut seen: Vec<&str> = Vec::new();
         for prop in props {
             let (word, key) = match prop {
@@ -38,7 +51,7 @@ impl Parser<'_> {
                 Property::Output(o) => ("output", o.key),
                 Property::Arg { .. } => continue,
             };
-            if word == "description" && invoke.is_some_and(|inv| inv.caption.is_some()) {
+            if word == "description" && caption {
                 self.issue(
                     Code::ConflictingParts,
                     key,
@@ -67,7 +80,11 @@ impl Parser<'_> {
         let name = self.expect_ident("a handler name")?;
         self.declared(&name);
         let body = self.suite(start)?;
-        Ok(Handler { name, body })
+        Ok(Handler {
+            directives: Vec::new(),
+            name,
+            body,
+        })
     }
 
     pub(super) fn hook(&mut self, kind: Hook) -> R<Property> {
@@ -107,8 +124,14 @@ impl Parser<'_> {
     /// The properties that share the same grammar on a head and in a block.
     pub(super) fn control(&mut self) -> R<Property> {
         let token = self.bump();
-        let key = token.span;
         self.expect(Kind::Colon, "\":\" after the property name")?;
+        self.control_value(token)
+    }
+
+    /// The value of the property `token` after its colon: `each`,
+    /// `notify`, `sensitive`, `concurrency` or `maxFailures`.
+    pub(super) fn control_value(&mut self, token: &Token) -> R<Property> {
+        let key = token.span;
         Ok(match self.text(key) {
             "each" => Property::Each(self.each(key)?),
             "notify" => {

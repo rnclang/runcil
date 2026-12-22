@@ -16,6 +16,7 @@ impl Printer<'_> {
     }
 
     pub(super) fn match_step(&mut self, step: &MatchStep, indent: usize) {
+        self.attached(&step.directives, &[], indent);
         let mut line = format!("match {}", self.expr_at(&step.subject, indent));
         if let Some(alias) = &step.alias {
             line.push_str(" as ");

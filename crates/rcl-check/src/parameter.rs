@@ -58,7 +58,7 @@ pub(super) fn names(file: &ast::File, records: &[&ast::Record]) -> HashSet<Strin
     let mut embedded = HashSet::new();
     for decl in &file.declarations {
         if let Decl::Params(entries) = decl {
-            for entry in entries {
+            for entry in &entries.entries {
                 match entry {
                     ParamEntry::Named(p) => {
                         names.insert(p.name.name.clone());
@@ -95,7 +95,7 @@ impl<'a> Checker<'a> {
             let Decl::Params(entries) = decl else {
                 continue;
             };
-            for entry in entries {
+            for entry in &entries.entries {
                 let embed = match entry {
                     ParamEntry::Embed(_, embed) => embed,
                     ParamEntry::Named(param) => {
@@ -104,7 +104,8 @@ impl<'a> Checker<'a> {
                             ty: param.ty.as_ref().and_then(|ty| self.type_name(ty)),
                             infer: param.ty.is_none(),
                             primary: param.primary.is_some(),
-                            doc_at: param.name.span,
+                            // The documentation stands before the directives.
+                            doc_at: param.directives.first().map_or(param.name.span, |d| d.span),
                             default: param.default.as_ref(),
                             inherited: None,
                         });

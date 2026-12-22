@@ -10,6 +10,11 @@ check/policies.yaml	policy that a group cannot have
 check/policies.yaml	recovery is no policy
 check/policies.yaml	result in a group policy
 check/policies.yaml	timeout of zero
+check/prefix-properties.yaml	a policy that a group cannot have
+check/prefix-properties.yaml	a prefix property of the wrong type
+check/prefix-properties.yaml	prefix arguments of a module
+check/prefix-properties.yaml	prefixes of a group with its sections in the block
+check/prefix-properties.yaml	the names of each are visible in the prefixes and the block
 check/processes.yaml	a script cannot insert a value after a here-document operator
 check/processes.yaml	a variable cannot be the whole script
 check/short-forms.yaml	one name for package

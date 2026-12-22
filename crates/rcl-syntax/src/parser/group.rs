@@ -1,11 +1,14 @@
 //! Named groups and their local declarations.
 
-use super::{Kind, Parser, R};
-use crate::ast::{Group, GroupPart};
+use super::{Kind, Parser, R, merge_keys};
+use crate::ast::{Group, GroupPart, Prefix};
 use rcl_diag::{Code, Span};
 
 impl Parser<'_> {
-    pub(super) fn group(&mut self) -> R<Group> {
+    /// A group with the prefix properties before it. They and the
+    /// properties in its block form one sequence (language.md, section
+    /// 39.12).
+    pub(super) fn group(&mut self, prefixes: Vec<Prefix>) -> R<Group> {
         let start = self.bump().span;
         let token = self.peek();
         if !matches!(token.kind, Kind::Str(_) | Kind::Raw(_)) {
@@ -25,7 +28,18 @@ impl Parser<'_> {
         let before = self.diagnostics.len();
         let mut parts = self.block(header.end, Self::group_part).unwrap_or_default();
         self.depth -= 1;
-        self.group_keys(&mut parts);
+        let mut all: Vec<GroupPart> = Vec::new();
+        if prefixes.is_empty() {
+            self.group_keys(&mut parts);
+        } else {
+            all = prefixes
+                .iter()
+                .map(|prefix| GroupPart::Property(Box::new(prefix.property.clone())))
+                .chain(parts.iter().cloned())
+                .collect();
+            self.group_keys(&mut all);
+            merge_keys(&mut parts, &mut Vec::new());
+        }
 
         let mut has_steps = false;
         for part in &parts {
@@ -40,14 +54,18 @@ impl Parser<'_> {
             self.issue(Code::MissingPart, name.span, "a group needs a steps block");
         }
         // Groups can run steps in parallel without an iteration.
+        let checked = if prefixes.is_empty() { &parts } else { &all };
         self.check_properties(
-            parts.iter().filter_map(|part| match part {
+            checked.iter().filter_map(|part| match part {
                 GroupPart::Property(p) => Some(p.as_ref()),
                 _ => None,
             }),
-            None,
+            false,
+            true,
         );
         Ok(Group {
+            directives: Vec::new(),
+            prefixes,
             name,
             alias,
             header,
