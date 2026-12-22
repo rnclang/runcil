@@ -255,9 +255,9 @@ jobs:
 
       # The acceptance of runcil build: a program for every target in both
       # link modes, the same bytes from two builds, the expected file type,
-      # no debug sections, no symbol of exec in a program whose scenario
-      # does not use it, and the same output and status in both modes for
-      # the programs that the runner starts.
+      # no debug sections and no local symbols, no code of exec in a program
+      # whose scenario does not use it, and the same output and status in
+      # both modes for the programs that the runner starts.
       - name: runcil build makes programs for every target
         run: |
           bin="$(rustc --print sysroot)/lib/rustlib/$HOST/bin"
@@ -312,11 +312,19 @@ jobs:
                   echo "$program has debug sections"
                   exit 1
                 fi
+                # A local symbol has a type letter in lower case.
                 "$bin/llvm-nm" "$program" > symbols.txt
-                symbols=$(awk '/rcl_op_exec$/ { n++ } END { print n+0 }' symbols.txt)
+                locals=$(awk '$(NF-1) ~ /^[a-z]$/ { n++ } END { print n+0 }' symbols.txt)
+                if [ "$locals" != 0 ]; then
+                  echo "$program has $locals local symbols"
+                  exit 1
+                fi
+                # With no symbol of rcl_op_exec, a message of exec shows
+                # whether its code is in the program.
+                if grep -aqF ' ended with the exit code ' "$program"; then exec=1; else exec=0; fi
                 if [ "$scenario" = hello ]; then want=0; else want=1; fi
-                if [ "$symbols" != "$want" ]; then
-                  echo "$program has $symbols symbols of exec, want $want"
+                if [ "$exec" != "$want" ]; then
+                  echo "$program has exec code: $exec, want $want"
                   exit 1
                 fi
               done

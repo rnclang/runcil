@@ -515,7 +515,11 @@ fn link_arguments_come_from_the_pack() {
     let pack = pack();
     let dir = pack.dir.clone().expect("a loaded pack has a directory");
     let args = link_args(&pack, LinkMode::Objects).expect("the arguments");
-    assert_eq!(args[0], "-S", "a darwin link leaves out debug sections");
+    assert_eq!(
+        args[..2],
+        ["-S", "-x"],
+        "a darwin link leaves out debug sections and local symbols"
+    );
     let rest: Vec<String> = pack
         .link
         .objects
@@ -526,7 +530,7 @@ fn link_arguments_come_from_the_pack() {
                 .replace("{output}", "program")
         })
         .collect();
-    assert_eq!(args[1..], rest[..]);
+    assert_eq!(args[2..], rest[..]);
     assert!(args.contains(&format!("{}/rt.a", dir.display())));
     let merged = link_args(&pack, LinkMode::Merged).expect("the arguments");
     assert!(merged.contains(&format!("{}/rt.bc", dir.display())));
@@ -535,7 +539,7 @@ fn link_arguments_come_from_the_pack() {
     gnu.link.flavor = "gnu".to_owned();
     assert_eq!(
         link_args(&gnu, LinkMode::Merged).expect("gnu")[0],
-        "--strip-debug"
+        "--strip-all"
     );
 
     let mut wasm = pack.clone();
