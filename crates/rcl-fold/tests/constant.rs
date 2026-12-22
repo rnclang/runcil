@@ -25,3 +25,51 @@ fn field_default_notation_round_trips_through_the_runtime_reader() {
         assert_eq!(value, actual, "{ty:?}");
     }
 }
+
+#[test]
+fn a_fragment_row_with_a_separator_joins_with_the_next_part() {
+    use rcl_plan::{BlockFragment, Expr, ExprKind, Pos, Type};
+    let node = |ty, kind| Expr {
+        ty,
+        at: Pos::new("main.rcl", 1, 1),
+        kind,
+    };
+    let string = |value: &str| {
+        node(
+            Type::String,
+            ExprKind::String {
+                value: value.into(),
+            },
+        )
+    };
+    let texts = node(
+        Type::list(Type::String),
+        ExprKind::List {
+            items: vec![string("a\n"), string("b")],
+        },
+    );
+    for (separator, parts, expected) in [
+        (false, vec![texts.clone(), string("!")], "  a\n  b!"),
+        (
+            true,
+            vec![texts.clone(), string("\n\n"), string("!")],
+            "  a\n\n  b!",
+        ),
+        (true, vec![texts, string("-"), string("!")], "  a-b!"),
+    ] {
+        let block = node(
+            Type::String,
+            ExprKind::Block {
+                parts,
+                fragments: vec![BlockFragment {
+                    index: 0,
+                    indent: "  ".into(),
+                    line_feed: false,
+                    separator,
+                }],
+            },
+        );
+        let value = rcl_fold::eval(&block).unwrap().unwrap();
+        assert_eq!(value.as_str(), Some(expected), "{separator}");
+    }
+}

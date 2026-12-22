@@ -226,18 +226,6 @@ check/targets.yaml	on with ssh, which needs settings
 check/targets.yaml	ssh is no session without settings
 check/targets.yaml	the target and sudo in using and in via
 check/targets.yaml	the target is no data
-check/templates.yaml	condition of a section that reads the element
-check/templates.yaml	data that can be missing
-check/templates.yaml	data that does not fit the declared type
-check/templates.yaml	data without a type of its own
-check/templates.yaml	expected value of a test that needs the type of the result
-check/templates.yaml	insertion in a literal of one line
-check/templates.yaml	insertion next to other text
-check/templates.yaml	parameter and section of a template with one name
-check/templates.yaml	presence in the text of a section
-check/templates.yaml	separator that is no string
-check/templates.yaml	value and section of a template with one name
-check/templates.yaml	values and sections that use each other
 check/titles.yaml	a group title cannot read the values of the group
 check/titles.yaml	a group title that is not a string
 check/titles.yaml	a string variable as the title of a group

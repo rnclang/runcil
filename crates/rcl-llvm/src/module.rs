@@ -1275,7 +1275,7 @@ impl<'a> Gen<'a> {
                             ("indent", Word::Ptr(self.strings.get(&f.indent))),
                             ("indent_len", Word::Int(f.indent.len() as u64)),
                             ("line_feed", Word::Int(u64::from(f.line_feed))),
-                            ("separator", Word::Int(0)),
+                            ("separator", Word::Int(u64::from(f.separator))),
                         ]
                     })
                     .collect();

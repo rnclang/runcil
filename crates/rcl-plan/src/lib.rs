@@ -684,6 +684,11 @@ pub struct BlockFragment {
     pub indent: String,
     /// Whether the source line keeps a line feed.
     pub line_feed: bool,
+    /// Whether the part after the list is the separator of the section
+    /// that the insertion names directly (language.md, section 22.3).
+    /// Without one the texts are joined with a line feed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub separator: bool,
 }
 
 /// A predicate on presence, nullability or the complete type of a value.
@@ -1643,24 +1648,31 @@ impl<'a> Validator<'a> {
                 if expr.ty != Type::String {
                     fail!("{} has a block of type {}, not string", expr.at, expr.ty);
                 }
-                let mut previous = None;
+                // The first part that the next row can name.
+                let mut next = 0;
+                let mut separators = BTreeSet::new();
                 for fragment in fragments {
                     let index = fragment.index as usize;
-                    if index >= parts.len()
-                        || previous.is_some_and(|p| p >= index)
+                    let last = index + usize::from(fragment.separator);
+                    if last >= parts.len()
+                        || index < next
                         || parts[index].ty != Type::list(Type::String)
+                        || (fragment.separator && parts[last].ty != Type::String)
                         || !fragment.indent.bytes().all(|b| b == b' ')
                     {
                         fail!("{} has an invalid fragment row", expr.at);
                     }
-                    previous = Some(index);
+                    if fragment.separator {
+                        separators.insert(last);
+                    }
+                    next = last + 1;
                 }
                 if fragments.is_empty() {
                     fail!("{} has a block without fragments", expr.at);
                 }
                 for (i, part) in parts.iter().enumerate() {
                     let is_fragment = fragments.iter().any(|f| f.index as usize == i);
-                    if !is_fragment && !part.ty.scalar() {
+                    if !is_fragment && !separators.contains(&i) && !part.ty.scalar() {
                         fail!("{} has a non-scalar block part", part.at);
                     }
                     self.expr_in(part, scope)?;

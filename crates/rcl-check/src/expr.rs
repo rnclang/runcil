@@ -204,13 +204,26 @@ pub(super) fn dependencies(
     expr: &ast::Expr,
     indices: &std::collections::HashMap<&str, usize>,
 ) -> Vec<usize> {
+    dependencies_within(checker, expr, indices, &[])
+}
+
+/// Like [dependencies], for an expression in the scope of the names of an
+/// `each`, which hide the declarations of the group.
+pub(super) fn dependencies_within(
+    checker: &mut Checker,
+    expr: &ast::Expr,
+    indices: &std::collections::HashMap<&str, usize>,
+    local: &[ast::Ident],
+) -> Vec<usize> {
     let mut references = Vec::new();
     names(checker, expr, &mut references);
     references
         .iter()
         .filter_map(|read| match read {
-            Read::Name(name) => indices.get(name).copied(),
-            Read::Field(..) | Read::Index(..) => None,
+            Read::Name(name) if !local.iter().any(|id| id.name == *name) => {
+                indices.get(name).copied()
+            }
+            Read::Name(_) | Read::Field(..) | Read::Index(..) => None,
         })
         .collect()
 }
@@ -1267,7 +1280,7 @@ impl Checker<'_> {
 
     /// With no expected type a block of fields builds an anonymous record
     /// (language.md, section 11.2). Keep layout and evaluation in source order.
-    fn fields(
+    pub(crate) fn fields(
         &mut self,
         block: &ast::Fields,
         place: Place,
@@ -1364,13 +1377,16 @@ impl Checker<'_> {
                             .and_then(|value| self.fits(expr.span(), value, None));
                         match value {
                             Some(value) if value.ty == Type::list(Type::String) => {
+                                let separator = self.separator_of(expr, &value);
                                 fragments.push(rcl_plan::BlockFragment {
                                     index: u32::try_from(parts.len())
                                         .expect("fewer than 2^32 block parts"),
                                     indent: indent.clone(),
                                     line_feed: *line_feed,
+                                    separator: separator.is_some(),
                                 });
                                 parts.push(value);
+                                parts.extend(separator);
                             }
                             Some(value) => {
                                 self.error(
@@ -1419,6 +1435,23 @@ impl Checker<'_> {
         })
     }
 
+    /// The separator of a section that a fragment insertion names
+    /// directly, also in parentheses (language.md, section 22.3).
+    fn separator_of(&self, source: &ast::Expr, value: &Expr) -> Option<Expr> {
+        let ast::Expr::Name(_) = ungroup(source) else {
+            return None;
+        };
+        let ExprKind::Var { var } = value.kind else {
+            return None;
+        };
+        let separator = *self.separators.get(&var)?;
+        Some(Expr {
+            ty: Type::String,
+            at: value.at.clone(),
+            kind: ExprKind::Var { var: separator },
+        })
+    }
+
     pub(crate) fn text(&self, span: Span, value: String) -> Expr {
         Expr {
             ty: Type::String,
@@ -1432,7 +1465,10 @@ impl Checker<'_> {
     pub(crate) fn insertion(&mut self, piece: &Piece, place: Place, list: bool) -> Option<Expr> {
         let (value, span) = match piece {
             Piece::Name(id) => {
+                // A guard or the condition of a section narrows `$name` as
+                // it narrows the name in `$(name)` (language.md, section 8.7).
                 let v = self.name(id, place)?;
+                let v = self.narrow(v);
                 (self.require_present(v, id.span, place), id.span)
             }
             Piece::Insert { expr, .. } => (self.expr(expr, place, None), expr.span()),
@@ -1869,7 +1905,7 @@ fn widen(value: &mut Expr, target: &Type) {
     }
 }
 
-fn required(ty: &Type) -> &Type {
+pub(crate) fn required(ty: &Type) -> &Type {
     match ty {
         Type::Nullable(inner) => inner,
         _ => ty,

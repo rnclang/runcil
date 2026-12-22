@@ -226,6 +226,9 @@ struct Checker<'a> {
     template_refs: HashMap<String, HashSet<String>>,
     /// Facts valid only in the enclosing guarded branches.
     facts: Vec<flow::Fact>,
+    /// The hidden slot of the separator of each section of a template
+    /// that has one, by the variable of the section.
+    separators: HashMap<VarId, VarId>,
 }
 
 /// The names that every scenario predeclares (language.md, section 28.8).
@@ -267,6 +270,7 @@ impl<'a> Checker<'a> {
             calls: Vec::new(),
             template_refs: HashMap::new(),
             facts: Vec::new(),
+            separators: HashMap::new(),
         }
     }
 

@@ -134,7 +134,10 @@ impl Checker<'_> {
         if let Some(value) = &mut actual {
             self.constant(value);
         }
-        let expect = self.template_value(&test.expect.value, &sig.result);
+        let expect = match &sig.result {
+            Some(result) => self.template_value(&test.expect.value, result),
+            None => None,
+        };
         Some(TemplateTest {
             name,
             at: self.pos(test.header),
@@ -151,13 +154,16 @@ impl Checker<'_> {
         place: Place,
     ) -> Option<Expr> {
         self.calls.push(sig.id.clone());
+        // The result is unknown after an error in the template, which its
+        // own check reports.
+        let result = sig.result.clone()?;
         // A signature pass can encounter a later inferred parameter.
         // The declared result suffices here. The full check binds every
         // argument once all signatures are available.
         if self.catalog.resolving_inputs {
             return Some(Expr {
                 at: self.pos(at),
-                ty: sig.result.clone(),
+                ty: result,
                 kind: ExprKind::Render {
                     target: sig.id.clone(),
                     args: Vec::new(),
@@ -237,7 +243,7 @@ impl Checker<'_> {
         }
         Some(Expr {
             at: self.pos(at),
-            ty: sig.result.clone(),
+            ty: result,
             kind: ExprKind::Render {
                 target: sig.id.clone(),
                 args: bound,

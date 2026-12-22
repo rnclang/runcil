@@ -308,11 +308,15 @@ impl Parser<'_> {
         let header = self.header(key)?;
         let mut parts = Vec::new();
         let mut body = None;
+        // The lexer reports an invalid body itself, so a body key with an
+        // error token still counts as a body.
+        let mut keyed = false;
         let errors = self.diagnostics.len();
         self.block(header.end, |p| {
             let token = p.peek();
             match p.text(token.span) {
                 "text" | "source" | "data" => {
+                    keyed = true;
                     let value = p.named_value()?;
                     if body.replace(value).is_some() {
                         p.issue(
@@ -337,7 +341,7 @@ impl Parser<'_> {
             }
             Ok(())
         });
-        if body.is_none() && self.diagnostics.len() == errors {
+        if !keyed && self.diagnostics.len() == errors {
             self.issue(
                 Code::MissingPart,
                 name.span,
@@ -513,7 +517,7 @@ impl Parser<'_> {
             p.expect(Kind::Newline, "the end of the property")?;
             Ok(())
         });
-        if text.is_none() && self.diagnostics.len() == errors {
+        if !seen.contains(&"text") && self.diagnostics.len() == errors {
             self.issue(Code::MissingPart, name.span, "a section needs text");
         }
         Ok(text.map(|text| Section {

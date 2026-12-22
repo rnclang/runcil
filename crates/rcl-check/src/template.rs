@@ -7,10 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use rcl_diag::Code;
-use rcl_plan::{Entry, Expr, Template, TemplateId, TemplateTest, Type, VarKind};
+use rcl_plan::{Entry, Expr, ExprKind, Template, TemplateId, TemplateTest, Type, VarId, VarKind};
 use rcl_syntax::{
     Parsed,
-    ast::{self, ArgValue, Decl, Item, TemplatePart},
+    ast::{self, ArgValue, Decl, Item, SectionPart, TemplatePart},
 };
 
 use crate::{Checker, Place, expr, order::order};
@@ -33,7 +33,25 @@ pub(super) type Exports = Rc<HashMap<String, Signature>>;
 pub(super) struct Signature {
     id: TemplateId,
     params: Vec<Parameter>,
-    result: Type,
+    /// Unknown after an error, and for a template of data without a
+    /// declared type until its data is checked.
+    result: Option<Type>,
+}
+
+/// A value or a section of a template. Both can read each other in any
+/// order but not in a cycle (language.md, section 22.7).
+enum Local<'t> {
+    Value(&'t ast::Binding),
+    Section(&'t ast::Section),
+}
+
+impl Local<'_> {
+    fn name(&self) -> &ast::Ident {
+        match self {
+            Local::Value(binding) => &binding.name,
+            Local::Section(section) => &section.name,
+        }
+    }
 }
 
 struct Parameter {
@@ -56,13 +74,19 @@ impl<'a> Checker<'a> {
                 checker.records.insert(name.clone(), record.clone());
             }
         }
-        // Inferred signature types can contain synthetic common records.
+        // Inferred signature types can contain synthetic common records,
+        // and the inferred result of a template of data an anonymous one.
         // Bring in their complete layouts before checking defaults or bodies.
         let mut pending: Vec<_> = self
             .catalog
             .local
             .values()
-            .flat_map(|sig| sig.params.iter().filter_map(|p| p.ty.as_ref()))
+            .flat_map(|sig| {
+                sig.params
+                    .iter()
+                    .filter_map(|p| p.ty.as_ref())
+                    .chain(&sig.result)
+            })
             .collect();
         let mut seen = HashSet::new();
         while let Some(ty) = pending.pop() {
@@ -200,6 +224,24 @@ impl<'a> Checker<'a> {
             }
         }
 
+        // A template of data without a declared type returns the type of
+        // its data. Check them once to find the templates that each one
+        // calls, and again in the order of those calls.
+        let inferred: Vec<_> = (0..sources.len())
+            .filter(|&i| sources[i].body.key.name == "data" && sources[i].result.is_none())
+            .collect();
+        if !inferred.is_empty() {
+            let mut calls = vec![Vec::new(); sources.len()];
+            for &i in &inferred {
+                calls[i] = self.infer_result(parsed, sources[i], &indices);
+            }
+            for i in order(&calls).ready {
+                if inferred.contains(&i) {
+                    self.infer_result(parsed, sources[i], &indices);
+                }
+            }
+        }
+
         Rc::get_mut(&mut self.catalog)
             .expect("signature pass is over")
             .resolving_inputs = false;
@@ -291,21 +333,16 @@ impl<'a> Checker<'a> {
                 });
             }
         }
-        let result = t
-            .result
-            .as_ref()
-            .and_then(|ty| self.type_name(ty))
-            .unwrap_or(Type::String);
-        if matches!(t.body.key.name.as_str(), "text" | "source")
-            && result != Type::String
-            && let Some(ty) = &t.result
-        {
-            self.error(
-                Code::TypeMismatch,
-                ty.span,
-                "a text template returns a string",
-            );
-        }
+        let declared = t.result.as_ref().map(|ty| (ty.span, self.type_name(ty)));
+        let result = match declared {
+            // Without a declared type the data gives it later.
+            _ if t.body.key.name == "data" => declared.and_then(|(_, ty)| ty),
+            Some((span, Some(ty))) if ty != Type::String => {
+                self.error(Code::TypeMismatch, span, "a text template returns a string");
+                Some(Type::String)
+            }
+            _ => Some(Type::String),
+        };
         Signature {
             id: TemplateId {
                 file: self.file.clone(),
@@ -344,6 +381,36 @@ impl<'a> Checker<'a> {
         for (param, ty) in signature.params.iter_mut().zip(types) {
             param.ty = ty;
         }
+    }
+
+    /// Check a template of data without a declared type, and record the
+    /// type of its data as its result. Give the templates of the file
+    /// that it calls.
+    fn infer_result(
+        &mut self,
+        parsed: &'a Parsed,
+        t: &ast::Template,
+        indices: &HashMap<&str, usize>,
+    ) -> Vec<usize> {
+        let mut checker = self.isolated(parsed);
+        let sig = &self.catalog.local[&t.name.name];
+        let result = checker.template(t, sig, None).map(|(_, body)| body.ty);
+        let calls = checker
+            .calls
+            .iter()
+            .filter(|id| id.file == self.file)
+            .filter_map(|id| indices.get(id.name.as_str()).copied())
+            .collect();
+        self.record_origins.extend(checker.record_origins.drain());
+        self.records.append(&mut checker.records);
+        drop(checker);
+        let catalog = Rc::get_mut(&mut self.catalog).expect("no reader during declaration");
+        let local = Rc::get_mut(&mut catalog.local).expect("no exports during declaration");
+        local
+            .get_mut(&t.name.name)
+            .expect("declared template")
+            .result = result;
+        calls
     }
 
     fn template_inputs<'t>(
@@ -394,26 +461,39 @@ impl<'a> Checker<'a> {
         external: Option<&'a rcl_syntax::TemplateFile>,
     ) -> Option<(Vec<Entry>, Expr)> {
         let (params, slots, schedule) = self.template_inputs(t, sig);
-        // Values in separate blocks can depend on one another in either
+        // Values and sections can depend on one another in either
         // direction. Declare all names before checking a default.
         let mut locals = Vec::new();
-        let mut vars = Vec::new();
         for part in &t.parts {
             match part {
                 TemplatePart::Param(_) => {}
                 TemplatePart::Values(block) => {
                     for binding in &block.bindings {
-                        vars.push(self.declare(&binding.name, VarKind::Value, 0, false));
-                        locals.push(binding);
+                        let var = self.declare(&binding.name, VarKind::Value, 0, false);
+                        locals.push((Local::Value(binding), var));
                     }
                 }
                 TemplatePart::Section(section) => {
-                    self.declare(&section.name, VarKind::Value, 0, false);
-                    self.error(
-                        Code::NotSupported,
-                        section.header,
-                        "checking sections is still in development",
-                    );
+                    let var = self.declare(&section.name, VarKind::Value, 0, false);
+                    if let Some(var) = var {
+                        self.set_type(var, Type::list(Type::String));
+                        // The separator is evaluated after the texts, in a
+                        // slot of its own that a direct insertion reads.
+                        if let Some(key) = section.parts.iter().find_map(|part| match part {
+                            SectionPart::Separator(key, _) => Some(*key),
+                            _ => None,
+                        }) {
+                            let at = self.pos(key);
+                            let slot = self.new_var(
+                                &section.name.name,
+                                VarKind::Value,
+                                Some(Type::String),
+                                at,
+                            );
+                            self.separators.insert(var, slot);
+                        }
+                    }
+                    locals.push((Local::Section(section), var));
                 }
             }
         }
@@ -441,8 +521,8 @@ impl<'a> Checker<'a> {
                 bindings.push(Entry { var, value });
             }
         }
-        if let Some(values) = self.values(&locals, t.header, 0, &vars) {
-            bindings.extend(values.entries);
+        if let Some(entries) = self.locals(&locals) {
+            bindings.extend(entries);
         }
         if t.body.key.name == "source" {
             let Some(external) = external else {
@@ -464,28 +544,225 @@ impl<'a> Checker<'a> {
             self.constant(&mut body);
             return Some((bindings, body));
         }
-        if t.body.key.name != "text" {
-            self.error(
-                Code::NotSupported,
-                t.body.key.span,
-                "checking this template body is still in development",
-            );
-            return None;
-        }
-        let body = self.template_value(&t.body.value, &Type::String)?;
+        let body = match (t.body.key.name.as_str(), &t.result, &sig.result) {
+            // The data has the result that its first check found, so that a
+            // render and the body agree on synthetic layouts.
+            ("data", None, None) => self.own_data(&t.body.value)?,
+            ("data", _, Some(result)) => self.template_value(&t.body.value, result)?,
+            ("data", Some(_), None) => return None,
+            _ => self.template_value(&t.body.value, &Type::String)?,
+        };
         Some((bindings, body))
     }
 
-    fn template_value(&mut self, value: &ArgValue, expected: &Type) -> Option<Expr> {
-        let ArgValue::Expr(expr) = value else {
+    /// Data without a declared type: it must have a type of its own and
+    /// be present (language.md, section 22.5).
+    fn own_data(&mut self, value: &ArgValue) -> Option<Expr> {
+        let mut data = match value {
+            ArgValue::Fields(fields) => self.fields(fields, Place::End, None)?,
+            ArgValue::Expr(expr) => {
+                let data = self.expr(expr, Place::End, None)?;
+                if let Some(at) = crate::parameter::untyped_null(&data.ty, expr) {
+                    self.error(
+                        Code::CannotInferType,
+                        at.span(),
+                        "null needs a type. Declare the type of the template after returns",
+                    );
+                    return None;
+                }
+                data
+            }
+        };
+        self.constant(&mut data);
+        Some(data)
+    }
+
+    /// The values and the sections of a template, each after those that it
+    /// reads.
+    fn locals(&mut self, locals: &[(Local<'_>, Option<VarId>)]) -> Option<Vec<Entry>> {
+        let indices: HashMap<_, _> = locals
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, var))| var.is_some())
+            .map(|(i, (local, _))| (local.name().name.as_str(), i))
+            .collect();
+        let reads: Vec<_> = locals
+            .iter()
+            .map(|(local, _)| match local {
+                Local::Value(binding) => expr::dependencies(self, &binding.value, &indices),
+                Local::Section(section) => self.section_reads(section, &indices),
+            })
+            .collect();
+        let schedule = order(&reads);
+        for &i in &schedule.cycles {
+            let name = locals[i].0.name();
+            self.error(
+                Code::DependencyCycle,
+                name.span,
+                format!("{} depends on itself", name.name),
+            );
+        }
+        let place = Place::Item(0);
+        let mut entries = Vec::new();
+        let mut failed = schedule.ready.len() != locals.len();
+        for i in schedule.ready {
+            match &locals[i] {
+                (Local::Value(binding), var) => {
+                    match (var, self.optional(&binding.value, place, None)) {
+                        (Some(var), Some(mut value)) => {
+                            self.set_type(*var, value.ty.clone());
+                            self.vars[*var as usize].presence = self.presence(&value, place);
+                            self.constant(&mut value);
+                            entries.push(Entry { var: *var, value });
+                        }
+                        _ => failed = true,
+                    }
+                }
+                (Local::Section(section), var) => match (var, self.section(section)) {
+                    (Some(var), Some((value, separator))) => {
+                        entries.push(Entry { var: *var, value });
+                        if let (Some(value), Some(&slot)) = (separator, self.separators.get(var)) {
+                            entries.push(Entry { var: slot, value });
+                        }
+                    }
+                    _ => failed = true,
+                },
+            }
+        }
+        (!failed).then_some(entries)
+    }
+
+    fn section_reads(
+        &mut self,
+        section: &ast::Section,
+        indices: &HashMap<&str, usize>,
+    ) -> Vec<usize> {
+        let names: &[ast::Ident] = section
+            .parts
+            .iter()
+            .find_map(|part| match part {
+                SectionPart::Each(each) => Some(each.names.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let mut reads = Vec::new();
+        for part in &section.parts {
+            match part {
+                SectionPart::Each(each) => {
+                    reads.extend(expr::dependencies(self, &each.items, indices));
+                }
+                SectionPart::When(_, when) => {
+                    reads.extend(expr::dependencies_within(self, when, indices, names));
+                }
+                SectionPart::Separator(_, separator) => {
+                    reads.extend(expr::dependencies(self, separator, indices));
+                }
+            }
+        }
+        if let ArgValue::Expr(text) = &section.text.value {
+            reads.extend(expr::dependencies_within(self, text, indices, names));
+        }
+        reads
+    }
+
+    /// The texts of a section as a list, and its separator (language.md,
+    /// sections 22.3 and 22.4).
+    fn section(&mut self, section: &ast::Section) -> Option<(Expr, Option<Expr>)> {
+        let place = Place::Item(0);
+        let (mut each, mut when, mut separator) = (None, None, None);
+        for part in &section.parts {
+            match part {
+                SectionPart::Each(e) => each = Some(e),
+                SectionPart::When(_, e) => when = Some(e),
+                SectionPart::Separator(_, e) => separator = Some(e),
+            }
+        }
+        let at = self.pos(section.header);
+        let strings = Type::list(Type::String);
+        let node = |kind| Expr {
+            ty: strings.clone(),
+            at: at.clone(),
+            kind,
+        };
+        let texts = match each {
+            Some(each) => self.with_each(each, place, VarKind::Collect, |checker, each| {
+                let (when, text) = checker.section_text(section, when, place)?;
+                Some(node(ExprKind::Collect {
+                    source: Box::new(each.source),
+                    first: each.first,
+                    element: each.element,
+                    when: when.map(Box::new),
+                    key: None,
+                    item: Box::new(text),
+                }))
+            }),
+            None => {
+                let mark = self.facts.len();
+                let checked = self.section_text(section, when, place);
+                self.facts.truncate(mark);
+                checked.map(|(when, text)| {
+                    let one = node(ExprKind::List { items: vec![text] });
+                    match when {
+                        Some(condition) => node(ExprKind::Conditional {
+                            condition: Box::new(condition),
+                            value: Box::new(one),
+                            fallback: Box::new(node(ExprKind::List { items: Vec::new() })),
+                        }),
+                        None => one,
+                    }
+                })
+            }
+        };
+        // The separator cannot read the names of each.
+        let separator = match separator {
+            Some(expr) => {
+                let mut value = self.value(expr, place, Some(&Type::String))?;
+                self.constant(&mut value);
+                Some(value)
+            }
+            None => None,
+        };
+        let mut texts = texts?;
+        self.constant(&mut texts);
+        Some((texts, separator))
+    }
+
+    /// The condition of a section, which narrows for its text as a guard
+    /// does, and the text.
+    fn section_text(
+        &mut self,
+        section: &ast::Section,
+        when: Option<&ast::Expr>,
+        place: Place,
+    ) -> Option<(Option<Expr>, Expr)> {
+        let when = match when {
+            Some(expr) => {
+                let test = self.value(expr, place, Some(&Type::Bool))?;
+                self.assume(&test, true);
+                Some(test)
+            }
+            None => None,
+        };
+        let ArgValue::Expr(text) = &section.text.value else {
             self.error(
                 Code::TypeMismatch,
-                value.span(),
-                format!("expected {expected}"),
+                section.text.value.span(),
+                "the text of a section is a string",
             );
             return None;
         };
-        let mut result = self.value(expr, Place::End, Some(expected))?;
+        let text = self.value(text, place, Some(&Type::String))?;
+        Some((when, text))
+    }
+
+    fn template_value(&mut self, value: &ArgValue, expected: &Type) -> Option<Expr> {
+        let mut result = match value {
+            ArgValue::Expr(expr) => self.value(expr, Place::End, Some(expected))?,
+            ArgValue::Fields(fields) => {
+                let value = self.fields(fields, Place::End, Some(expr::required(expected)))?;
+                self.fits(fields.span, value, Some(expected))?
+            }
+        };
         self.constant(&mut result);
         Some(result)
     }

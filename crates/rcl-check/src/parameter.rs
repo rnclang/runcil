@@ -323,19 +323,9 @@ impl Checker<'_> {
         let before = self.diags.len();
         let value = self.expr(default, Place::Default, None);
         if let Some(value) = value {
-            let mut ty = &value.ty;
-            let mut at = default;
-            while let Type::List(item) | Type::Map(item) | Type::Nullable(item) = ty {
-                ty = item;
-                if let ast::Expr::List { items, .. } = at
-                    && let Some(first) = items.first()
-                {
-                    at = first;
-                }
-            }
-            if *ty != Type::Null {
+            let Some(at) = untyped_null(&value.ty, default) else {
                 return Some(value);
-            }
+            };
             self.error(Code::CannotInferType, at.span(), "null needs a type");
         }
         for d in &mut self.diags[before..] {
@@ -346,4 +336,21 @@ impl Checker<'_> {
         }
         None
     }
+}
+
+/// The expression that leaves a type unknown when the type of a value is
+/// null at its innermost level: the null itself, or the first element of
+/// each list around it (language.md, section 6.1).
+pub(super) fn untyped_null<'e>(ty: &Type, source: &'e ast::Expr) -> Option<&'e ast::Expr> {
+    let mut ty = ty;
+    let mut at = source;
+    while let Type::List(item) | Type::Map(item) | Type::Nullable(item) = ty {
+        ty = item;
+        if let ast::Expr::List { items, .. } = at
+            && let Some(first) = items.first()
+        {
+            at = first;
+        }
+    }
+    (*ty == Type::Null).then_some(at)
 }
