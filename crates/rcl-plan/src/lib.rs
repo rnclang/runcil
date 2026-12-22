@@ -1564,6 +1564,9 @@ impl<'a> Validator<'a> {
                 scenario.file
             );
         }
+        for session in &scenario.sessions {
+            self.pos(&session.at)?;
+        }
         let mut defaults = BTreeSet::new();
         for (index, param) in scenario.params.iter().enumerate() {
             self.var_of(param.var, VarKind::Param)?;
