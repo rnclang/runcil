@@ -223,7 +223,6 @@ lint/rules.yaml	a list with one element for a parameter with the marker single
 lint/rules.yaml	a list with one element where one item is enough
 lint/rules.yaml	a rule that is off reports nothing
 lint/rules.yaml	a secret on standard input
-lint/rules.yaml	a selector keeps the advice about attempts from being reported
 lint/rules.yaml	a step that can change a machine without a title
 lint/rules.yaml	a title, a read-only process and an operation that changes nothing
 lint/rules.yaml	a tolerated failure that nothing reads
@@ -246,7 +245,6 @@ lint/rules.yaml	stdout in a comparison
 lint/rules.yaml	suspicious-read-only at the level error
 lint/rules.yaml	text and trimmed stdout in a comparison
 lint/rules.yaml	tries with a delay of the step and of defaults
-lint/rules.yaml	tries without a delay
 lint/rules.yaml	two steps in a row and a field that the result has too
 syntax/markers.yaml	a marker on a secret
 syntax/modules.yaml	a second forward in a module invocation
