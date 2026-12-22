@@ -6,6 +6,7 @@ use std::str::FromStr;
 
 use rcl_diag::Code;
 
+use crate::check;
 use crate::tree::{self, Tree};
 use crate::{Finding, UNUSED};
 
@@ -89,6 +90,11 @@ impl fmt::Debug for Rule {
 /// The rules that runcil implements, in the order of their codes.
 pub static RULES: &[Rule] = &[
     Rule {
+        code: Code::MissingTitle,
+        needs: Needs::Check,
+        find: check::missing_title,
+    },
+    Rule {
         code: Code::ShellInExec,
         needs: Needs::Syntax,
         find: tree::shell_in_exec,
@@ -104,6 +110,31 @@ pub static RULES: &[Rule] = &[
         find: tree::process_for_operation,
     },
     Rule {
+        code: Code::UnusedName,
+        needs: Needs::Check,
+        find: check::unused,
+    },
+    Rule {
+        code: Code::IgnoredFailure,
+        needs: Needs::Check,
+        find: check::ignored_failure,
+    },
+    Rule {
+        code: Code::UntrimmedOutput,
+        needs: Needs::Check,
+        find: check::untrimmed_stdout,
+    },
+    Rule {
+        code: Code::ShortFormAvailable,
+        needs: Needs::Check,
+        find: check::short_form,
+    },
+    Rule {
+        code: Code::ConstantGuard,
+        needs: Needs::Check,
+        find: check::constant_guard,
+    },
+    Rule {
         code: Code::TriesWithoutDelay,
         needs: Needs::Syntax,
         find: tree::attempts_without_delay,
@@ -112,6 +143,16 @@ pub static RULES: &[Rule] = &[
         code: Code::NotCamelCase,
         needs: Needs::Syntax,
         find: tree::camel_case,
+    },
+    Rule {
+        code: Code::Deprecated,
+        needs: Needs::Check,
+        find: check::deprecated,
+    },
+    Rule {
+        code: Code::UnconditionalProcess,
+        needs: Needs::Check,
+        find: check::unconditional_process,
     },
 ];
 

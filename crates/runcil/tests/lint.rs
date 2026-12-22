@@ -53,7 +53,7 @@ fn heads(err: &str) -> Vec<String> {
         .collect()
 }
 
-const MAIN: &str = "param release_tag: string = \"v1\"\n\nexec [\"sh\", \"-c\", \"make\"]\n\n@nolint(needless-shell): \"The script grows\"\nsh \"make install\"\n";
+const MAIN: &str = "param release_tag: string = \"v1\"\n\nexec [\"sh\", \"-c\", \"make\"], readOnly: true\n\n@nolint(needless-shell): \"The script grows\"\nsh \"make install\", readOnly: true\nmessage \"Done\" when true\n";
 
 #[test]
 fn advice_goes_to_standard_error_and_deny_fails() {
@@ -65,6 +65,7 @@ fn advice_goes_to_standard_error_and_deny_fails() {
         [
             "main.rcl:1:7: advice RCL7013",
             "main.rcl:3:1: advice RCL7002",
+            "main.rcl:7:21: advice RCL7010",
         ]
     );
     assert!(err.contains("(camel-case)"), "{err}");
@@ -88,14 +89,20 @@ fn levels_of_runcil_yaml() {
     let dir = Temp::new("levels", &[("main.rcl", MAIN), ("runcil.yaml", manifest)]);
     let (status, err) = runcil(&dir.0, &["lint", "main.rcl"]);
     assert_eq!(status, 1, "{err}");
-    assert_eq!(heads(&err), ["main.rcl:1:7: error RCL7013"]);
+    assert_eq!(
+        heads(&err),
+        [
+            "main.rcl:1:7: error RCL7013",
+            "main.rcl:7:21: advice RCL7010"
+        ]
+    );
 
     // The rule is off, so its entry is not reported as unused.
     let manifest = "lint:\n  needless-shell: off\n  unused-nolint: error\n";
     fs::write(dir.0.join("runcil.yaml"), manifest).unwrap();
     let (status, err) = runcil(&dir.0, &["lint", "main.rcl"]);
     assert_eq!(status, 0, "{err}");
-    assert_eq!(heads(&err).len(), 2, "{err}");
+    assert_eq!(heads(&err).len(), 3, "{err}");
 
     let manifest = "lint:\n  camel_case: error\n  shell-in-exec: loud\n";
     fs::write(dir.0.join("runcil.yaml"), manifest).unwrap();
@@ -109,14 +116,15 @@ fn levels_of_runcil_yaml() {
 
 #[test]
 fn a_failed_check_reports_its_errors_and_the_advice_of_the_syntax() {
-    let source = "param release_tag: string\n\noutput: notDeclared\n";
+    // missing-title needs the check, so it reports nothing here.
+    let source = "param release_tag: string\n\nexec \"make install\"\n\noutput: notDeclared\n";
     let dir = Temp::new("check", &[("main.rcl", source)]);
     let (status, err) = runcil(&dir.0, &["lint", "main.rcl"]);
     assert_eq!(status, 3, "{err}");
     assert_eq!(
         heads(&err),
         [
-            "main.rcl:3:9: error RCL2001",
+            "main.rcl:5:9: error RCL2001",
             "main.rcl:1:7: advice RCL7013"
         ]
     );
@@ -129,7 +137,8 @@ fn a_failed_check_reports_its_errors_and_the_advice_of_the_syntax() {
 
 #[test]
 fn a_comment_suppresses_nothing() {
-    let source = "# lint: allow RCL7003\n#@no-lint needless-shell -- Stub.\nsh \"make\"\n";
+    let source =
+        "# lint: allow RCL7003\n#@no-lint needless-shell -- Stub.\nsh \"make\", readOnly: true\n";
     let dir = Temp::new("comment", &[("main.rcl", source)]);
     let (status, err) = runcil(&dir.0, &["lint", "main.rcl"]);
     assert_eq!(status, 0, "{err}");

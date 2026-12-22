@@ -68,8 +68,8 @@ dotted keys, titles and aliases in place. The
 
 `runcil lint` checks each file like `runcil check` and then prints the
 advice of the lint rules on standard error. The advice names its code and
-its rule. This file gets the advice of `shell-in-exec` and of
-`needless-shell`:
+its rule. Among other advice, this file gets that of `shell-in-exec` and
+of `needless-shell`:
 
 ```rcl
 exec ["sh", "-c", "make"]
@@ -77,10 +77,18 @@ sh "make install"
 ```
 
 `exec` with `sh -c` is a script that `sh` can run, and `sh "make install"`
-needs no shell: `exec "make install"` does the same. If the check fails,
-`lint` prints the errors and only the advice of the rules that need the
-syntax. The rules of this version are `shell-in-exec`, `needless-shell`,
-`process-for-operation`, `attempts-without-delay` and `camel-case`.
+needs no shell: `exec "make install"` does the same. Both steps also get
+the advice of `missing-title` and of `unconditional-process`: they can
+change a machine, have no title, and say nothing about a second run.
+
+If the check fails, `lint` prints the errors and only the advice of the
+rules that need the syntax: `shell-in-exec`, `needless-shell`,
+`process-for-operation`, `attempts-without-delay` and `camel-case`. The
+rules that need the check are `missing-title`, `unused`,
+`ignored-failure`, `untrimmed-stdout`, `short-form`, `constant-guard`,
+`deprecated` and `unconditional-process`. `exposed-secret` and
+`local-in-group` are not part of this version: they wait for secrets and
+sessions in the checker.
 
 The section `lint` of `runcil.yaml` at the root of the project gives a
 rule the level `off`, `advice` (the default) or `error`. A rule at the
@@ -706,13 +714,16 @@ With `--name Ada` the program prints `"Hello, Ada"`. Directives such as
 prefix properties.
 
 `@nolint` keeps the named lint rules from reporting advice about its owner,
-and its reason says why. A selector in square brackets limits it to one
-property, by the path of the property in the canonical text, whatever its
-layout:
+and its reason says why. A selector in square brackets limits it to the
+advice about one property, by the path of the property in the canonical
+text, whatever its layout:
 
 ```rcl
-@nolint(missing-title)[cmd]: "The command says what the step does"
+@nolint(missing-title): "The command says what the step does"
 exec "make install"
+
+@nolint(attempts-without-delay)[policy.attempts]: "The service restarts at once"
+exec "curl https://example.com/health", policy.attempts: 3
 ```
 
 `check` reports a rule that is not registered (`RCL2010`), a selector that
