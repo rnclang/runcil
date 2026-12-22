@@ -1067,10 +1067,9 @@ impl Printer<'_> {
             }
             Expr::Match(value) => self.match_value(value, indent),
             Expr::Collect(c) if c.comprehension => {
-                let ArgValue::Expr(item) = c.item.as_ref() else {
-                    unreachable!("only expressions occur in a comprehension")
+                let (Some(each), Some(ArgValue::Expr(item))) = (&c.each, c.item.as_deref()) else {
+                    unreachable!("a comprehension has each and an expression")
                 };
-                let each = &c.each;
                 let mut parts = vec![
                     (item.span(), self.expr(item)),
                     (
@@ -1087,7 +1086,11 @@ impl Printer<'_> {
                 self.bracketed_parts(c.span, '[', ']', parts, false)
             }
             Expr::Collect(collect) => {
-                let each = &collect.each;
+                // The formatter reads no tree with a syntax error, so each
+                // and item are there.
+                let (Some(each), Some(item)) = (&collect.each, collect.item.as_deref()) else {
+                    unreachable!("a collect block without each or item is a syntax error")
+                };
                 let names = each
                     .names
                     .iter()
@@ -1110,7 +1113,7 @@ impl Printer<'_> {
                         self.expr(key).replace('\n', "\n    ")
                     ));
                 }
-                match &*collect.item {
+                match item {
                     ArgValue::Expr(item) => out.push_str(&format!(
                         "\n    {}",
                         self.after("item:", item, indent + INDENT)

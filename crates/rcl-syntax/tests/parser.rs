@@ -1089,13 +1089,14 @@ fn comprehension_owns_the_brackets_binder_and_filter_spans() {
     assert!(c.comprehension);
     assert_eq!(text(&p, c.span), "[s.name for s in servers when s.enabled]");
     assert_eq!(text(&p, c.marker), "[");
-    assert_eq!(text(&p, c.each.key), "for");
-    assert_eq!(text(&p, c.each.names[0].span), "s");
-    assert_eq!(text(&p, c.each.items.span()), "servers");
+    let each = c.each.as_ref().unwrap();
+    assert_eq!(text(&p, each.key), "for");
+    assert_eq!(text(&p, each.names[0].span), "s");
+    assert_eq!(text(&p, each.items.span()), "servers");
     let (at, filter) = c.when.as_ref().unwrap();
     assert_eq!(text(&p, *at), "when");
     assert_eq!(text(&p, filter.span()), "s.enabled");
-    let ArgValue::Expr(item) = c.item.as_ref() else {
+    let Some(ArgValue::Expr(item)) = c.item.as_deref() else {
         panic!()
     };
     assert_eq!(text(&p, item.span()), "s.name");
@@ -1123,16 +1124,15 @@ fn collect_parts_and_local_names_are_parsed() {
         text(&parsed, collect.span),
         source.trim_start_matches("output: ").trim_end()
     );
+    let each = collect.each.as_ref().unwrap();
     assert_eq!(
-        collect
-            .each
-            .names
+        each.names
             .iter()
             .map(|n| n.name.as_str())
             .collect::<Vec<_>>(),
         ["i", "x"]
     );
-    assert_eq!(text(&parsed, collect.each.items.span()), "items");
+    assert_eq!(text(&parsed, each.items.span()), "items");
     assert_eq!(
         text(&parsed, collect.when.as_ref().unwrap().1.span()),
         "x != 0"
@@ -1141,7 +1141,55 @@ fn collect_parts_and_local_names_are_parsed() {
         text(&parsed, collect.key.as_ref().unwrap().1.span()),
         "str(i)"
     );
-    assert_eq!(text(&parsed, collect.item.span()), "x");
+    assert_eq!(text(&parsed, collect.item.as_ref().unwrap().span()), "x");
+}
+
+#[test]
+fn a_collect_block_that_misses_a_part_stays_in_the_tree() {
+    // RCL1202 at collect (section 33.15), and the tree still holds the
+    // block with the parts that are written.
+    // The name, the source, the position of the error, and whether each
+    // and item are there.
+    let rows = [
+        (
+            "without each",
+            "output:\n    - collect\n        item: |\n            text\n",
+            (2, 7),
+            [false, true],
+        ),
+        (
+            "without item",
+            "output:\n    - 1\n    - collect\n        each: x in xs\n",
+            (3, 7),
+            [true, false],
+        ),
+    ];
+    for (name, source, (line, column), [each, item]) in rows {
+        let parsed = parse("main.rcl", source.as_bytes());
+        assert_eq!(
+            errors(&parsed),
+            [("RCL1202".into(), line, column)],
+            "{name}"
+        );
+        let Expr::Elements { items, span } = &parsed.file.output.as_ref().unwrap().value else {
+            panic!("{name}: a list")
+        };
+        let Some(Expr::Collect(collect)) = items.last() else {
+            panic!("{name}: the collect element is gone: {items:?}")
+        };
+        assert_eq!(collect.each.is_some(), each, "{name}");
+        assert_eq!(collect.item.is_some(), item, "{name}");
+        assert_eq!(span.end as usize, source.trim_end().len(), "{name}");
+    }
+
+    // An entry of defaults keeps its value too.
+    let source = "defaults:\n    policy: 1\n    policy: collect\n        item: 2\n";
+    let parsed = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&parsed), [("RCL1202".into(), 3, 13)]);
+    let Some(rcl_syntax::ast::Decl::Defaults(defaults)) = parsed.file.declarations.first() else {
+        panic!("defaults")
+    };
+    assert_eq!(defaults.entries.len(), 2);
 }
 
 #[test]
@@ -1152,7 +1200,7 @@ fn collect_item_can_be_a_block_of_fields() {
     let Expr::Collect(collect) = &parsed.file.output.as_ref().unwrap().value else {
         panic!("collect value")
     };
-    let rcl_syntax::ast::ArgValue::Fields(fields) = &*collect.item else {
+    let Some(rcl_syntax::ast::ArgValue::Fields(fields)) = collect.item.as_deref() else {
         panic!("record item")
     };
     assert!(!fields.line);

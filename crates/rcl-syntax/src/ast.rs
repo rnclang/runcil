@@ -744,14 +744,16 @@ pub struct Collect {
     pub comprehension: bool,
     /// The word `collect` or the opening bracket.
     pub marker: Span,
-    /// The source and names of each element.
-    pub each: Each,
+    /// The source and names of each element. Only a block that breaks the
+    /// constraint of section 33.15 has none, and the parser reports it.
+    pub each: Option<Each>,
     /// An optional filter, with its keyword.
     pub when: Option<(Span, Expr)>,
     /// An optional map key, with its keyword.
     pub key: Option<(Span, Expr)>,
-    /// The value of each accepted element.
-    pub item: Box<ArgValue>,
+    /// The value of each accepted element. Only a block that breaks the
+    /// constraint of section 33.15 has none, and the parser reports it.
+    pub item: Option<Box<ArgValue>>,
     /// The whole construct.
     pub span: Span,
 }

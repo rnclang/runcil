@@ -166,9 +166,21 @@ fn starts(tokens: &[rcl_syntax::Token]) -> Vec<u32> {
 /// a tuple covers the spans inside it. This needs no walker that every new
 /// node would have to join, and it also gives the extent of a node, such as
 /// a binary expression, that keeps no span of its own. A list is no node.
+///
+/// The tree holds a dotted key `a.b: v` as the block `a` that holds `b: v`,
+/// its canonical form (language.md, section 39.4), and marks that block
+/// `dotted`. Such a block and its entries are no nodes of the source, whose
+/// reading has the key `a.b` there; the nodes in their values count.
 fn spans(debug: &str) -> Vec<Span> {
+    /// An open struct, tuple or list of the debug form.
+    struct Open {
+        kind: u8,
+        extent: Option<Span>,
+        node: bool,
+        dotted: bool,
+    }
     let mut found = vec![];
-    let mut open: Vec<(u8, Option<Span>)> = vec![];
+    let mut open: Vec<Open> = vec![];
     let join = |a: Option<Span>, b: Span| Some(a.map_or(b, |a| a.to(b)));
     let bytes = debug.as_bytes();
     let mut i = 0;
@@ -181,10 +193,19 @@ fn spans(debug: &str) -> Vec<Span> {
                 end.parse().expect("an offset"),
             );
             if let Some(top) = open.last_mut() {
-                top.1 = join(top.1, span);
+                top.extent = join(top.extent, span);
             }
             i += debug[i..].find(" }").expect("a span") + 2;
             continue;
+        }
+        if debug[i..].starts_with("dotted: true") {
+            // The struct Fields, and the tuple of the variant around it.
+            let n = open.len();
+            open[n - 1].node = false;
+            open[n - 1].dotted = true;
+            if n > 1 && open[n - 2].kind == b'(' {
+                open[n - 2].node = false;
+            }
         }
         match bytes[i] {
             b'"' => {
@@ -200,15 +221,25 @@ fn spans(debug: &str) -> Vec<Span> {
                 }
                 i += 1;
             }
-            b'{' | b'(' | b'[' => open.push((bytes[i], None)),
+            b'{' | b'(' | b'[' => {
+                // An entry of the list of a dotted block is no node.
+                let n = open.len();
+                let entry = n > 1 && open[n - 1].kind == b'[' && open[n - 2].dotted;
+                open.push(Open {
+                    kind: bytes[i],
+                    extent: None,
+                    node: bytes[i] != b'[' && !entry,
+                    dotted: false,
+                });
+            }
             b'}' | b')' | b']' => {
-                let (kind, extent) = open.pop().expect("balanced debug output");
-                if let Some(extent) = extent {
-                    if kind != b'[' {
+                let closed = open.pop().expect("balanced debug output");
+                if let Some(extent) = closed.extent {
+                    if closed.node {
                         found.push(extent);
                     }
                     if let Some(top) = open.last_mut() {
-                        top.1 = join(top.1, extent);
+                        top.extent = join(top.extent, extent);
                     }
                 }
             }
@@ -453,6 +484,25 @@ fn a_disagreement_with_the_corpus_fails() {
     );
     cases[1].expected = Expected::Accept(vec![]);
     assert_eq!(problems(&cases[1..2], &known[..1]).len(), 1);
+}
+
+#[test]
+fn the_blocks_of_a_dotted_key_are_no_nodes() {
+    // The reference reads the key policy.x as one node; the tree holds the
+    // block policy with the entry x : a + b * c. The nodes of the value
+    // still count: a reading of a + b as a node crosses b * c.
+    let corpus = r#"{"version": 2, "cases": [
+{"root": "File", "source": "x policy . x : a + b * c\n", "result": "accept", "shape": [[2, 11], [2, 23], [15, 23], [19, 23]]},
+{"root": "File", "source": "x :\n    a . b . c : 1\n    a . d : 2\n", "result": "accept", "shape": [[2, 34], [8, 16], [8, 20], [26, 30], [26, 34]]}
+]}"#;
+    let mut cases = cases(corpus).unwrap();
+    assert_eq!(problems(&cases, &[]), Vec::<String>::new());
+    cases[0].expected = Expected::Accept(vec![(2, 11), (15, 19)]);
+    let found = problems(&cases[..1], &[]);
+    assert!(
+        found.len() == 1 && found[0].contains("crosses the reference node \"a + b\""),
+        "{found:?}"
+    );
 }
 
 #[test]
