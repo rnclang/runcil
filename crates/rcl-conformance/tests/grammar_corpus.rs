@@ -105,9 +105,17 @@ fn case(value: &Value) -> Result<Case, String> {
 }
 
 /// The constraints of section 33.15 come after the grammar, and the corpus
-/// does not model them.
-fn is_constraint(diagnostic: &Diagnostic) -> bool {
-    (1201..=1205).contains(&diagnostic.code.number())
+/// does not model them, with one exception: a statement that starts with a
+/// reserved word is `RCL1205` in place of an error of the grammar (section
+/// 3.3). `RCL1205` counts as an error of the grammar where the corpus names
+/// it. Elsewhere it is a constraint, such as a reserved word as the name of a
+/// loop variable, which the corpus reads as the grammar does.
+fn is_constraint(diagnostic: &Diagnostic, expected: &Expected) -> bool {
+    let named = matches!(expected, Expected::Reject(Some((code, ..))) if code == "RCL1205");
+    match diagnostic.code.number() {
+        1205 => !named,
+        number => (1201..=1204).contains(&number),
+    }
 }
 
 /// What rcl-syntax gives a case: its first error, or the nodes of its tree as
@@ -121,7 +129,11 @@ struct Actual {
 
 fn actual(case: &Case) -> Actual {
     let bytes = case.source.as_bytes();
-    let first = |all: &[Diagnostic]| all.iter().find(|d| !is_constraint(d)).cloned();
+    let first = |all: &[Diagnostic]| {
+        all.iter()
+            .find(|d| !is_constraint(d, &case.expected))
+            .cloned()
+    };
     if case.root == "File" {
         let parsed = rcl_syntax::parse("main.rcl", bytes);
         return Actual {
@@ -484,6 +496,29 @@ fn a_disagreement_with_the_corpus_fails() {
     );
     cases[1].expected = Expected::Accept(vec![]);
     assert_eq!(problems(&cases[1..2], &known[..1]).len(), 1);
+}
+
+#[test]
+fn rcl1205_is_an_error_of_the_grammar_where_the_corpus_names_it() {
+    // A statement that starts with a reserved word is RCL1205 in the corpus.
+    // A reserved word as the name of a loop variable is a constraint: the
+    // corpus has the next error of the grammar.
+    let corpus = r#"{"version": 2, "cases": [
+{"root": "File", "source": "use\n", "result": "reject", "error": {"code": "RCL1205", "at": "1:1"}},
+{"root": "File", "source": "x each : in x\n", "result": "reject", "error": {"code": "RCL1101", "at": "1:13"}}
+]}"#;
+    let mut cases = cases(corpus).unwrap();
+    assert_eq!(problems(&cases, &[]), Vec::<String>::new());
+
+    // Where the corpus names RCL1205, its position is compared.
+    cases[0].expected = Expected::Reject(Some(("RCL1205".into(), 1, 2)));
+    let found = problems(&cases, &[]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        found[0].ends_with("expected RCL1205 at 1:2, got RCL1205 at 1:1"),
+        "{}",
+        found[0]
+    );
 }
 
 #[test]

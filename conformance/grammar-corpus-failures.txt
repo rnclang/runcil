@@ -2,36 +2,13 @@
 # rcl-syntax differs from the reference today: the root, a tab, and the
 # source as a JSON string. crates/rcl-conformance/tests/grammar_corpus.rs
 # fails when a listed input passes or is no longer in the corpus.
-# Issue #337 tracks them; each group names the issue of its cause.
-
-# rnclang/rnclang#252: the reference scanner rejects a | that is no block
-# marker, where section 33.14, rule 10 makes it a token.
-File	"@[ output : |\n    text\nx ]\n"
-File	"@[ output ] : x |\n    text\nx\n"
-File	"@[ output ] |\n    text\nx\n"
-File	"@[ policy . x : |\n    text\nx ]\n"
-File	"@[ x : |\n    text\nx ]\n"
-File	"output : - |\n        text\n"
-File	"output : x |\n    text\n"
-File	"output :\n    - - |\n        text\n"
-File	"output :\n    - |\n        text\n    - - |\n        text\n"
-File	"output |\n    text\n"
-
-# rnclang/rnclang#256: a statement that starts with a reserved word is
-# RCL1205 by section 3.3; the corpus gives RCL1101.
-File	"embed\n"
-File	"fill\n"
-File	"include\n"
-File	"slot\n"
-File	"trait\n"
-File	"use\n"
+# Each group names the issue that makes its inputs pass.
 
 # #31: secret declarations and the property sensitive.
 File	"@[ sensitive : x ]\nx\n"
 File	"@[ sensitive ] : x @[ output ] : |\n    text\nx\n"
 File	"@[ sensitive ] : x x\n"
 File	"@[ sensitive ] : x\nx\n"
-File	"@[ sensitive ] : |\n    text\nx\n"
 File	"@[ sensitive ] :\nx\n"
 File	"@[ sensitive ] x\nx\n"
 File	"@build : \"s\"\nsecret x : x\n"
@@ -46,7 +23,6 @@ File	"x sensitive : x\n"
 # #31 and #38: using.
 File	"@[ using . x ] : |\n    text\nx\n"
 File	"@[ using ] : x : x\nx\n"
-File	"@[ using ] : |\n    text\nx\n"
 File	"x :\n    forward x\n    using : x : x\n"
 File	"x :\n    using : forward x\n"
 File	"x :\n    using : x : x\n"
@@ -64,3 +40,6 @@ File	"group :\n    on x\n"
 File	"group :\n    output : |\n        text\n    on : x\n"
 File	"group :\n    output : |\n        text\n    sessions :\n        x : x\n"
 File	"group :\n    sessions :\n        x : x\n"
+
+# #341: args as an entry of defaults.
+File	"defaults : args : x\n"
