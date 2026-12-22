@@ -240,14 +240,30 @@ impl Parser<'_> {
         })
     }
 
+    /// An entry of `defaults` (`EntryKey`): an argument, `policy` or `args`.
+    /// The grammar takes any value after `policy` and `args`; a value that is
+    /// no block of fields breaks a constraint (language.md, section 33.15).
     fn default_entry(&mut self, line: bool) -> R<Property> {
         let token = self.peek();
         let word = self.text(token.span);
-        if token.kind != Kind::Ident || (word != "policy" && super::PROPERTY_WORDS.contains(&word))
-        {
-            return Err(self.unexpected(token, "an argument name or policy"));
+        let fields = matches!(word, "policy" | "args");
+        if token.kind != Kind::Ident || (!fields && super::PROPERTY_WORDS.contains(&word)) {
+            return Err(self.unexpected(token, "an argument name, policy or args"));
         }
-        self.argument(line)
+        let entry = self.argument(line)?;
+        if fields
+            && let Property::Arg {
+                value: ArgValue::Expr(value),
+                ..
+            } = &entry
+        {
+            self.issue(
+                Code::MissingPart,
+                value.span(),
+                format!("{word} in defaults takes a block of fields"),
+            );
+        }
+        Ok(entry)
     }
 
     fn header(&mut self, start: Span) -> R<Span> {

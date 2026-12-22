@@ -95,30 +95,88 @@ impl<'a> Checker<'a> {
                     );
                     continue;
                 }
-                for op in &operations {
-                    let Some(arg) = op.arg(&name.name) else {
-                        self.error(
-                            Code::UnknownArgument,
-                            name.span,
-                            format!("{} has no argument {}", op.name, name.name),
+                if name.name != "args" {
+                    self.default_argument(
+                        &operations,
+                        name,
+                        value,
+                        place,
+                        &mut seen,
+                        &mut defaults,
+                    );
+                    continue;
+                }
+                // Each argument in `args` is an entry of its own (language.md,
+                // section 39.5). Another value than a block of fields is a
+                // syntax error.
+                let ArgValue::Fields(fields) = value else {
+                    continue;
+                };
+                for field in &fields.fields {
+                    if let Some((name, value)) = self.arg_field(field) {
+                        self.default_argument(
+                            &operations,
+                            &name,
+                            &value,
+                            place,
+                            &mut seen,
+                            &mut defaults,
                         );
-                        continue;
-                    };
-                    if !seen.insert((&op.name, &arg.name)) {
-                        self.error(
-                            Code::DuplicateBinding,
-                            name.span,
-                            format!("{} has two defaults for {}", op.name, name.name),
-                        );
-                        continue;
-                    }
-                    if let Some(checked) = self.argument(op, arg, value, place) {
-                        defaults.entry(op.name.clone()).or_default().push(checked);
                     }
                 }
             }
         }
         defaults
+    }
+
+    /// One argument default for each operation of the list. An argument
+    /// that one scope gives twice, by its name or through `args`, is
+    /// `RCL2204` at the second.
+    fn default_argument(
+        &mut self,
+        operations: &[&'a Contracted],
+        name: &ast::Ident,
+        value: &ArgValue,
+        place: Place,
+        seen: &mut BTreeSet<(&'a str, &'a str)>,
+        defaults: &mut ArgumentDefaults,
+    ) {
+        for op in operations {
+            let Some(arg) = op.arg(&name.name) else {
+                self.error(
+                    Code::UnknownArgument,
+                    name.span,
+                    format!("{} has no argument {}", op.name, name.name),
+                );
+                continue;
+            };
+            if !seen.insert((&op.name, &arg.name)) {
+                self.error(
+                    Code::DuplicateBinding,
+                    name.span,
+                    format!("{} has two defaults for {}", op.name, name.name),
+                );
+                continue;
+            }
+            if let Some(checked) = self.argument(op, arg, value, place) {
+                defaults.entry(op.name.clone()).or_default().push(checked);
+            }
+        }
+    }
+
+    /// A field of `args`: the name of an argument, also of a structural
+    /// property, and its value (language.md, section 12.9). `None` after
+    /// the error of a key that is no name.
+    fn arg_field(&mut self, field: &ast::Field) -> Option<(ast::Ident, ArgValue)> {
+        let name = ast::Ident {
+            name: self.name_key(&field.key)?,
+            span: field.key.span(),
+        };
+        let value = match &field.value {
+            ast::Expr::Fields(block) => ArgValue::Fields(block.as_ref().clone()),
+            expr => ArgValue::Expr(expr.clone()),
+        };
+        Some((name, value))
     }
 
     /// The operation that the head of an invocation names, or `RCL2004`.
@@ -354,17 +412,9 @@ impl<'a> Checker<'a> {
                 // of structural properties (language.md, section 12.9).
                 Property::Fields { name, fields } if name.name == "args" => {
                     for field in &fields.fields {
-                        let Some(key) = self.name_key(&field.key) else {
+                        let Some((name, value)) = self.arg_field(field) else {
                             failed = true;
                             continue;
-                        };
-                        let value = match &field.value {
-                            ast::Expr::Fields(block) => ArgValue::Fields(block.as_ref().clone()),
-                            expr => ArgValue::Expr(expr.clone()),
-                        };
-                        let name = ast::Ident {
-                            name: key,
-                            span: field.key.span(),
                         };
                         failed |=
                             !self.bind_argument(op, &name, &value, place, &mut bound, &mut args);

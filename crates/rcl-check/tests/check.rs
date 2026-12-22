@@ -4163,6 +4163,52 @@ exec "make":
 }
 
 #[test]
+fn defaults_through_args_stand_in_args_of_the_invocation_after_its_own() {
+    // language.md, section 39.5: an entry of args joins args of the
+    // invocation after its own arguments, in the order of the entries, and
+    // an argument given by its name or through args takes no default.
+    let report = Contract::parse(
+        r#"contract: 1
+name: case
+commands:
+  report:
+    changed: false
+    arguments:
+      title:
+        type: string
+      format:
+        type: string
+"#,
+    )
+    .unwrap();
+    let mut cs = contracts();
+    cs.push(report);
+    let check = |source: &str| {
+        let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+        rcl_check::check(&parsed, &cs, &Profile::all(&cs))
+            .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+    };
+    for (short, explicit) in [
+        (
+            "param dir: string\ndefaults for exec:\n    args:\n        workdir: dir\n    env: \"LANG\": \"C\"\nexec \"make\"\nexec \"make install\", workdir: \"/srv\"\nexec \"make test\", args.readOnly: false\n",
+            "param dir: string\nexec \"make\":\n    args.workdir: dir\n    env: \"LANG\": \"C\"\nexec \"make install\":\n    workdir: \"/srv\"\n    env: \"LANG\": \"C\"\nexec \"make test\":\n    args:\n        readOnly: false\n        workdir: dir\n    env: \"LANG\": \"C\"\n",
+        ),
+        (
+            "defaults for report: args.title: \"Weekly\", format: \"text\"\nreport\nreport args.title: \"Monthly\"\n",
+            "report:\n    args.title: \"Weekly\"\n    format: \"text\"\nreport:\n    args.title: \"Monthly\"\n    format: \"text\"\n",
+        ),
+    ] {
+        let plan = check(short);
+        round_trip(short, &plan);
+        assert_eq!(
+            without_positions(&plan),
+            without_positions(&check(explicit)),
+            "{short}"
+        );
+    }
+}
+
+#[test]
 fn dotted_maps_read_both_names_and_record_keys_remain_static() {
     let source = r#"values:
     groups: map[map[int]]

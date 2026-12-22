@@ -237,6 +237,17 @@ only for the steps that use them. A default can read parameters.
 It stays in its own file. Policy defaults and group scopes are still
 in development.
 
+The entry `args` holds arguments by name, as `args` of an invocation
+does. It is the only way to give a default to an argument whose name is
+a structural property, such as `title`:
+
+```rcl
+defaults for report: args.title: "Weekly"
+```
+
+An invocation that gives the argument, by its name or through `args`,
+takes no default for it.
+
 ## Declare a read-only command
 
 ```rcl
