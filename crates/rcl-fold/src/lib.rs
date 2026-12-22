@@ -352,10 +352,16 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         ExprKind::Block { parts, fragments } => {
             let mut out = rcl_value::text::Block::default();
             let mut rows = fragments.iter().peekable();
-            for (i, part) in parts.iter().enumerate() {
+            let mut parts = parts.iter().enumerate();
+            while let Some((i, part)) = parts.next() {
                 let item = evaluate(part)?;
                 if let Some(row) = rows.next_if(|row| row.index as usize == i) {
-                    out.fragments(&row.indent, &item, None, row.line_feed);
+                    let separator = if row.separator {
+                        Some(evaluate(parts.next().expect("a separator part").1)?)
+                    } else {
+                        None
+                    };
+                    out.fragments(&row.indent, &item, separator.as_ref(), row.line_feed);
                 } else {
                     out.scalar(&item);
                 }

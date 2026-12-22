@@ -5468,3 +5468,241 @@ fn a_marker_needs_the_type_of_its_table() {
         );
     }
 }
+
+#[test]
+fn sections_bind_their_texts_then_their_separators_after_what_they_read() {
+    let source = r#"template hosts:
+    param names: list[string]
+
+    section hosts:
+        each: n in names
+        when: n != ""
+        separator: joiner + "!"
+        text: n
+
+    values:
+        joiner: "-"
+
+    section count:
+        text: "$(len(hosts))"
+
+    text: f|
+        $[hosts]
+        $[(hosts)]
+        $[sort(hosts)]
+        $[count]
+
+output: render(hosts, ["b", "a"])
+"#;
+    let p = check_all(source).unwrap();
+    round_trip("sections", &p);
+    let t = &p.templates[0];
+    let names: Vec<_> = t.variables.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["names", "hosts", "hosts", "joiner", "count", "n"]);
+    assert_eq!(t.variables[2].ty, Type::String);
+    assert_eq!(
+        t.bindings.iter().map(|b| b.var).collect::<Vec<_>>(),
+        [3, 1, 2, 4]
+    );
+    assert!(matches!(t.bindings[1].value.kind, ExprKind::Collect { .. }));
+    let ExprKind::Block { parts, fragments } = &t.body.kind else {
+        panic!("{:?}", t.body)
+    };
+    assert_eq!(
+        fragments
+            .iter()
+            .map(|f| (f.index, f.separator))
+            .collect::<Vec<_>>(),
+        [(0, true), (2, true), (4, false), (5, false)]
+    );
+    for index in [1, 3] {
+        assert!(
+            matches!(parts[index].kind, ExprKind::Var { var: 2 }),
+            "{:?}",
+            parts[index]
+        );
+    }
+}
+
+#[test]
+fn a_guard_keeps_the_separator_of_the_section_that_it_narrows() {
+    let source = r#"template t:
+    param names: list[string]
+
+    section hosts:
+        each: n in names
+        separator: ","
+        text: "$n"
+
+    data: collect
+        each: n in names
+        when: hosts has value
+        item: f|
+            $[hosts]
+
+output: render(t, ["a", "b"])
+"#;
+    let p = check_all(source).unwrap();
+    let ExprKind::Collect { item, .. } = &p.templates[0].body.kind else {
+        panic!("{:?}", p.templates[0].body)
+    };
+    let ExprKind::Block { fragments, .. } = &item.kind else {
+        panic!("{item:?}")
+    };
+    assert!(fragments[0].separator, "{fragments:?}");
+}
+
+#[test]
+fn templates_of_data_and_defaults_are_inferred_in_any_order() {
+    // The data of `a` stops at `b` before it reaches `c` in a first pass,
+    // and the default of `show` renders a template that is inferred later.
+    let source = r#"template show:
+    param x = render(number)
+
+    text: "$x"
+
+template a:
+    data: render(b) + render(c)
+
+template b:
+    data: 1
+
+template c:
+    data: render(d)
+
+template d:
+    data: 2
+
+template number:
+    data: 7
+
+output: [render(show), "$(render(a))"]
+"#;
+    let p = check_all(source).unwrap();
+    let show = p.templates.iter().find(|t| t.id.name == "show").unwrap();
+    assert_eq!(show.variables[0].ty, Type::Int);
+    let a = p.templates.iter().find(|t| t.id.name == "a").unwrap();
+    assert_eq!(a.body.ty, Type::Int);
+}
+
+#[test]
+fn templates_of_data_return_the_type_of_their_data() {
+    // A template of data without a declared type can be used before its
+    // declaration, also by another one.
+    let source = r#"template label:
+    text: "$(render(wrap, 5)[0].double)"
+
+template wrap:
+    param a: int
+    data: [render(pair, a)]
+
+template pair:
+    param a: int
+
+    data:
+        a: a
+        double: a * 2
+
+template target returns map[int]:
+    data:
+        "a": 1
+
+output: [render(label), "$(len(render(target)))"]
+"#;
+    let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+    let cs = contracts();
+    let checked = rcl_check::check_with_tests(&parsed, &cs, &Profile::all(&cs)).unwrap();
+    round_trip("data", &checked.plan);
+    let result = |name: &str| {
+        let t = checked.plan.templates.iter().find(|t| t.id.name == name);
+        t.unwrap().body.ty.clone()
+    };
+    assert_eq!(result("target"), Type::map(Type::Int));
+    assert_eq!(result("wrap"), Type::list(result("pair")));
+    let pair = result("pair");
+    let fields = &checked.plan.record(pair.record().unwrap()).unwrap().fields;
+    assert_eq!(
+        fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.ty.clone()))
+            .collect::<Vec<_>>(),
+        [("a", Type::Int), ("double", Type::Int)]
+    );
+}
+
+#[test]
+fn section_and_data_rules_report_their_first_error() {
+    for (source, code, line, column) in [
+        // The separator does not see the names of each.
+        (
+            "template a:\n    param names: list[string]\n    section s:\n        each: n in names\n        separator: n\n        text: n\n    text: f|\n        $[s]\n",
+            "RCL2001",
+            5,
+            20,
+        ),
+        // A separator takes part in the order of the values and sections.
+        (
+            "template a:\n    section s:\n        separator: x\n        text: \"a\"\n    values:\n        x: \"$(len(s))\"\n    text: x\n",
+            "RCL2008",
+            2,
+            13,
+        ),
+        (
+            "template a:\n    section s:\n        when: 1\n        text: \"a\"\n    text: \"b\"\n",
+            "RCL2301",
+            3,
+            15,
+        ),
+        (
+            "template a:\n    section s:\n        each: n in [1]\n        text: n\n    text: \"b\"\n",
+            "RCL2301",
+            4,
+            15,
+        ),
+        ("template a:\n    data: null\n", "RCL2307", 2, 11),
+        ("template a:\n    data: [null]\n", "RCL2307", 2, 12),
+        (
+            "template a returns int:\n    data:\n        x: 1\n",
+            "RCL2301",
+            3,
+            9,
+        ),
+        // A data template whose data has an error has no type for a caller.
+        (
+            "template b:\n    text: \"$(render(a))\"\ntemplate a:\n    data: unknown\n",
+            "RCL2001",
+            4,
+            11,
+        ),
+        (
+            "template a:\n    data: render(b)\ntemplate b:\n    data: render(a)\n",
+            "RCL2008",
+            1,
+            10,
+        ),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(
+            (d.code.to_string(), d.position.line, d.position.column),
+            (code.to_owned(), line, column),
+            "{source}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_guard_narrows_a_name_inserted_with_a_dollar_sign() {
+    let guarded =
+        "param proxy: string? = null\n\nmessage \"url=$proxy\":\n    when: proxy has value\n";
+    check_all(guarded).unwrap();
+    let errors = check_all("param proxy: string? = null\n\nmessage \"url=$proxy\"\n").unwrap_err();
+    assert_eq!(
+        (
+            errors[0].code.to_string(),
+            errors[0].position.line,
+            errors[0].position.column
+        ),
+        ("RCL2304".to_owned(), 3, 15)
+    );
+}

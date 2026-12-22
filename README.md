@@ -905,6 +905,51 @@ output: render(hosts, ["web01", "web02"])
 This prints `"hosts:\n  web01\n  web02\n"`. The same insertion
 works in a `.rclt` template file.
 
+A section builds such a list inside the template. `each` repeats its text,
+`when` keeps an element or drops it, and `separator` joins the texts where
+`$[...]` names the section directly. Other insertions, such as
+`$[sort(hosts)]`, join with a line feed.
+
+```rcl
+template ssh:
+    param names: list[string]
+    param proxy: string? = null
+
+    section hosts:
+        each: name in names
+        separator: "\n\n"
+        text: f|-
+            Host $name
+                User deploy
+
+    section jump:
+        when: proxy has value
+        text: "ProxyJump $proxy"
+
+    text: f|
+        $[hosts]
+        $[jump]
+
+output: render(ssh, ["web01", "web02"])
+```
+
+This prints `"Host web01\n    User deploy\n\nHost web02\n    User deploy\n"`.
+
+A template with `data` instead of `text` gives typed data. Name the type
+after `returns`, or leave it out to use the type of the data.
+
+```rcl
+template pair:
+    param port: int
+    data:
+        port: port
+        tls: port == 443
+
+output: render(pair, 443).tls
+```
+
+This prints `true`.
+
 ## Import a template
 
 Put the `template greeting` declaration above in `lib.rcl` and save

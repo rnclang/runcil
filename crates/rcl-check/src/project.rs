@@ -1,7 +1,7 @@
 //! Checking a graph of parsed files. The loader owns file identity and
 //! reading. Here each edge is the index of the file that an import names.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use rcl_contract::{Contract, Profile};
@@ -120,12 +120,17 @@ pub fn check_project(
     // exported. Sharing a signature table keeps a diamond inexpensive.
     let mut exports: Vec<Exports> = vec![Rc::default(); modules.len()];
     let mut templates = Vec::new();
-    let mut imported_types = Vec::new();
+    // The layouts of the records of the modules checked so far. An
+    // imported signature can name one, such as the inferred result of a
+    // template of data. Imported templates can also build records, so
+    // the plan gets them all.
+    let mut layouts = BTreeMap::new();
     let mut selected = None;
     let folding = crate::Folding::from_env();
     for i in schedule.ready {
         let parsed = &modules[i].parsed;
         let mut checker = Checker::new(parsed, contracts, profile, folding);
+        checker.records.clone_from(&layouts);
         let imports = aliases[i]
             .iter()
             .map(|(alias, &target)| (alias.clone(), Rc::clone(&exports[target])))
@@ -138,12 +143,13 @@ pub fn check_project(
             &modules[i].external,
         );
         exports[i] = Rc::clone(&checker.catalog.local);
+        layouts.extend(
+            checker
+                .records
+                .iter()
+                .map(|(name, record)| (name.clone(), record.clone())),
+        );
         templates.extend(bindings);
-        if i != 0 {
-            // Imported templates can build records and read resources.
-            // The imported scenario itself is absent from the entry plan.
-            imported_types.extend(checker.records.values().cloned());
-        }
         let scenario = checker.scenario(&parsed.file, &parameters);
         diags.append(&mut checker.diags);
         if i == 0 && diags.is_empty() {
@@ -182,7 +188,9 @@ pub fn check_project(
         .collect();
     checked.plan.resources.sort_by(|a, b| a.path.cmp(&b.path));
     checked.plan.resources.dedup_by(|a, b| a.path == b.path);
-    checked.plan.types.extend(imported_types);
+    checked.plan.types.extend(layouts.into_values());
     checked.plan.types.sort_by(|a, b| a.name.cmp(&b.name));
+    // The entry module started with the layouts of the others.
+    checked.plan.types.dedup_by(|a, b| a.name == b.name);
     Ok(checked)
 }

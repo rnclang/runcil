@@ -582,16 +582,49 @@ fn block_fragment_rows_are_validated() {
         index: 1,
         indent: "  ".into(),
         line_feed: true,
+        separator: false,
+    };
+    let separated = || BlockFragment {
+        separator: true,
+        ..row()
     };
     let mut plan = message();
-    plan.scenario.output = Some(block(
-        vec![string(at(1, 1), "a"), list.clone()],
-        vec![row()],
-    ));
-    plan.validate().unwrap();
-    let json = plan.to_json();
-    assert_eq!(Plan::from_json(&json).unwrap(), plan);
     for (parts, fragments) in [
+        (vec![string(at(1, 1), "a"), list.clone()], vec![row()]),
+        (
+            vec![string(at(1, 1), "a"), list.clone(), string(at(1, 1), ",")],
+            vec![separated()],
+        ),
+        (
+            vec![
+                string(at(1, 1), "a"),
+                list.clone(),
+                string(at(1, 1), ","),
+                list.clone(),
+            ],
+            vec![separated(), BlockFragment { index: 3, ..row() }],
+        ),
+    ] {
+        plan.scenario.output = Some(block(parts, fragments));
+        plan.validate().unwrap();
+        let json = plan.to_json();
+        assert_eq!(Plan::from_json(&json).unwrap(), plan);
+    }
+    for (parts, fragments) in [
+        (vec![string(at(1, 1), "a"), list.clone()], vec![separated()]),
+        (
+            vec![string(at(1, 1), "a"), list.clone(), list.clone()],
+            vec![separated()],
+        ),
+        (
+            vec![
+                string(at(1, 1), "a"),
+                list.clone(),
+                string(at(1, 1), ","),
+                list.clone(),
+            ],
+            vec![separated(), BlockFragment { index: 2, ..row() }],
+        ),
         (vec![string(at(1, 1), "a"), list.clone()], vec![]),
         (
             vec![string(at(1, 1), "a"), list.clone()],
