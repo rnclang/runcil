@@ -89,6 +89,10 @@ fn case_patterns_do_not_close_a_command_substitution() {
             r#""$(echo case x in x) ${rcl_1}""#,
         ),
         (
+            r#"echo "$$(echo if case x in x) << $a""#,
+            r#"echo "$(echo if case x in x) << ${rcl_1}""#,
+        ),
+        (
             r#""$$(if true; then case x in x) echo;; esac; fi) $a""#,
             r#""$(if true; then case x in x) echo;; esac; fi) ${rcl_1}""#,
         ),

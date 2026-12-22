@@ -741,12 +741,15 @@ impl<'a> Checker<'a> {
         }
         // Another script is the text of a constant expression; a script
         // computed from values cannot be protected (language.md, 12.11).
+        // Constant folding does not cover every constant expression, such
+        // as a field of a record literal, so a name or a call of render in
+        // the source decides (section 8.10).
         if script
             && let ArgValue::Expr(expr) = source
             && !matches!(expr, ast::Expr::Str(_))
             && !rcl_fold::is_constant(&value)
+            && let Some(at) = crate::expr::first_variable(expr)
         {
-            let at = crate::expr::first_variable(expr).unwrap_or(start);
             self.error(
                 Code::NotConstant,
                 at,

@@ -6063,6 +6063,7 @@ fn a_script_is_a_literal_or_a_constant_expression() {
     for (source, expected) in [
         ("sh \"echo hi\"\n", None),
         ("sh upper(\"echo hi\") + \"; true\"\n", None),
+        ("sh {text: \"echo hi\"}.text\n", None),
         ("param n: string\n\nsh \"echo $n\"\n", None),
         ("param n: string\n\nsh n\n", Some(("RCL2208", 3, 4))),
         (

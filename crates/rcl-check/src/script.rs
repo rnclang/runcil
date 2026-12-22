@@ -157,7 +157,8 @@ impl Words {
                 self.cases.pop();
             }
             _ => {
-                self.command = COMMAND_WORDS.iter().any(|w| reserved(w));
+                // Only a word in the place of a command opens another one.
+                self.command = self.command && COMMAND_WORDS.iter().any(|w| reserved(w));
                 return;
             }
         }
