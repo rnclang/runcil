@@ -405,6 +405,7 @@ fn errors_of_directives_and_prefixes_stand_at_the_first_token_that_does_not_fit(
 #[test]
 fn a_dropped_prefix_attaches_to_nothing() {
     for source in [
+        "@[when]: false\n123\nexec \"make\"\n",
         "@[when] ready\nexec \"make\"\n",
         "@build(os) \"linux\"\nexec \"make\"\n",
         "@[when]: ready\n\nexec \"make\"\n",

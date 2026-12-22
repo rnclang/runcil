@@ -63,6 +63,9 @@ impl Printer<'_> {
                 name,
                 value: ArgValue::Fields(fields),
             } => {
+                // The comments and the empty line before the prefix are no
+                // part of its block.
+                self.comments_before(start, indent);
                 let printed = self.out.len();
                 if fields.dotted {
                     let [(path, _, value)] = &paths(&name.name, fields)[..] else {
@@ -78,7 +81,7 @@ impl Printer<'_> {
                 } else {
                     self.fields(&format!("@[{}]", name.name), head, fields, indent);
                 }
-                self.out[printed..].trim_end().contains('\n')
+                self.out[printed..].trim().contains('\n')
             }
             Property::Arg {
                 name,

@@ -662,6 +662,8 @@ impl<'a> Parser<'a> {
                 _ => {
                     self.unexpected(token, statement);
                     self.recover();
+                    // A dropped chain attaches to no later statement.
+                    pending = None;
                 }
             }
         }

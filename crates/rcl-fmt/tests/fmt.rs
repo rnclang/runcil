@@ -244,6 +244,15 @@ fn directives_and_prefixes_stay_with_their_owner() {
             "@[env.A]: \"1\"\n@[env.B]: \"2\"\nexec \"make\", workdir: \"/src\", readOnly: true, timeout: 1s\n",
             "@[env.A]: \"1\"\n@[env.B]: \"2\"\nexec \"make\", workdir: \"/src\", readOnly: true, timeout: 1s\n",
         ),
+        // A comment before a one-line prefix does not make its step a block.
+        (
+            "# note\n@[env]: A: \"1\"\nexec \"one\"\nexec:\n    cmd: [\"two\"]\n",
+            "# note\n@[env]: A: \"1\"\nexec \"one\"\nexec:\n    cmd: [\"two\"]\n",
+        ),
+        (
+            "# note\n@[env.A]: \"1\"\nexec \"one\"\nexec:\n    cmd: [\"two\"]\n",
+            "# note\n@[env.A]: \"1\"\nexec \"one\"\nexec:\n    cmd: [\"two\"]\n",
+        ),
         // A block literal and a list keep their lines.
         (
             "@[stdin]: |\n    first\n@[cmd]: [\n    \"a\",\n    \"b\",\n]\nexec as copy\nexec \"next\"\n",
