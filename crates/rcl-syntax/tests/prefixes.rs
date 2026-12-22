@@ -78,6 +78,7 @@ fn owners(parsed: &Parsed) -> Vec<(String, Vec<String>)> {
                 format!("handler {}", handler.name.name),
                 &handler.directives,
             ),
+            Decl::Secret(secret) => add(format!("secret {}", secret.name.name), &secret.directives),
             Decl::Session(_) | Decl::Sessions(..) => {}
         }
     }
@@ -358,7 +359,6 @@ fn errors_of_directives_and_prefixes_stand_at_the_first_token_that_does_not_fit(
         ),
         ("@[when]: ready exec\nexec \"make\"\n", "RCL1101", 1, 16),
         // Keys and arguments.
-        ("@[sensitive]: true\nexec \"make\"\n", "RCL1101", 1, 3),
         ("@[\"workdir\"]: \"/\"\nexec \"make\"\n", "RCL1101", 1, 3),
         ("@[env.\"PATH\"]: \"/\"\nexec \"make\"\n", "RCL1101", 1, 7),
         ("@[when.ready]: true\nexec \"make\"\n", "RCL1101", 1, 7),

@@ -892,6 +892,10 @@ impl<'a> Gen<'a> {
                     self.values_in_order(body, &fields, field_indices, record.fields.len())?;
                 self.call(body, "rcl_rec_new", &[&format!("@record.{id}"), &ptr, dest])?;
             }
+            // `expose` changes no value (language.md, section 24.4).
+            ExprKind::Call { function, args, .. } if function == "expose" && args.len() == 1 => {
+                self.eval(body, &args[0], dest)?;
+            }
             ExprKind::Call {
                 function,
                 args,

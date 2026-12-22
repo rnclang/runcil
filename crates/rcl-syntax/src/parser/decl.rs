@@ -1,12 +1,12 @@
 //! Parse module inputs, templates and tests before the first step.
 
 use super::{Parser, R, RESERVED, VAR_WORDS};
-use crate::ast::Session;
 use crate::ast::{
     ArgValue, Asset, Collect, Defaults, Each, Embed, Expr, Ident, Import, Member, NamedValue,
     Property, Record, RecordField, Resources, Section, SectionPart, Str, Template, TemplatePart,
     Test,
 };
+use crate::ast::{Secret, Session};
 use crate::token::Kind;
 use rcl_diag::{Code, Span};
 
@@ -25,6 +25,22 @@ fn alias_for(path: &str) -> Option<&str> {
 impl Parser<'_> {
     pub(super) fn issue(&mut self, code: Code, span: Span, message: impl Into<String>) {
         self.report(code, self.source.position(span.start), message);
+    }
+
+    /// `"secret" ID ":" Type NL` (language.md, section 24.1).
+    pub(super) fn secret(&mut self) -> R<Secret> {
+        let start = self.bump().span;
+        let name = self.expect_ident("the name of a secret")?;
+        self.declared(&name);
+        self.expect(Kind::Colon, "\":\" before the type of the secret")?;
+        let ty = self.type_name()?;
+        self.expect(Kind::Newline, "the end of the secret")?;
+        Ok(Secret {
+            directives: Vec::new(),
+            span: start.to(ty.span),
+            name,
+            ty,
+        })
     }
 
     pub(super) fn required_session(&mut self) -> R<Session> {

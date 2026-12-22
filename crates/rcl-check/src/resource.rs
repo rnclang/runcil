@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use rcl_diag::{Code, Span};
-use rcl_plan::{Expr, ExprKind, Field, RecordType, Resource, Type};
+use rcl_plan::{Expr, ExprKind, Field, Level, RecordType, Resource, Type};
 use rcl_syntax::ast::{Decl, File, Ident};
 
 use crate::Checker;
@@ -87,6 +87,7 @@ impl Checker<'_> {
         Some(Expr {
             at: self.pos(span),
             ty: def.ty.clone(),
+            level: Level::Public,
             kind: ExprKind::Resource { path: path.clone() },
         })
     }
@@ -111,12 +112,14 @@ impl Checker<'_> {
             .map(|(field, path)| Expr {
                 at: at.clone(),
                 ty: field.ty.clone(),
+                level: Level::Public,
                 kind: ExprKind::Resource { path: path.clone() },
             })
             .collect();
         Expr {
             at,
             ty: Type::Record(resources.name.clone()),
+            level: Level::Public,
             kind: ExprKind::Record {
                 fields,
                 field_indices: Vec::new(),

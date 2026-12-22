@@ -83,6 +83,7 @@ fn collect_file<'f>(file: &'f File, out: &mut Vec<&'f Directive>) {
     for decl in &file.declarations {
         match decl {
             Decl::Import(import) => out.extend(&import.directives),
+            Decl::Secret(secret) => out.extend(&secret.directives),
             Decl::Params(params) => {
                 out.extend(&params.directives);
                 for entry in &params.entries {
@@ -421,6 +422,7 @@ impl Pruner<'_> {
     fn decl(&mut self, decl: &mut Decl) -> bool {
         match decl {
             Decl::Import(import) => self.keep(&import.directives),
+            Decl::Secret(secret) => self.keep(&secret.directives),
             Decl::Params(params) => {
                 if !self.keep(&params.directives) {
                     return false;

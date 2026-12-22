@@ -2,7 +2,7 @@
 //! Keep absence on a binding until a context requires a present value.
 
 use rcl_diag::{Code, Span};
-use rcl_plan::{BinaryOp, Expr, ExprKind, Presence, PresenceTest, Type};
+use rcl_plan::{BinaryOp, Expr, ExprKind, Level, Presence, PresenceTest, Type};
 use rcl_syntax::ast;
 
 use crate::{Checker, Place};
@@ -123,6 +123,7 @@ impl Checker<'_> {
         Some(Expr {
             at: self.pos(op),
             ty: Type::Bool,
+            level: Level::Public,
             kind: ExprKind::Test {
                 test,
                 operand: Box::new(value),

@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use rcl_contract::Sink;
 use rcl_diag::{Code, Span};
 use rcl_fold::Value;
 use rcl_plan::{
@@ -14,6 +15,7 @@ use rcl_plan::{
 use rcl_syntax::ast::{self, GroupPart, Hook, Item, Property};
 
 use crate::invoke::ArgumentDefaults;
+use crate::secret::{Shape, Written};
 use crate::{Binding, Checker, Decl, Place};
 
 /// A sequence that is open. Its names are in [`Checker::names`] until it
@@ -56,6 +58,8 @@ pub(crate) struct TryBinding {
     pub(crate) ty: Option<Type>,
     pub(crate) at: Pos,
     pub(crate) var: Option<VarId>,
+    /// The levels of the fields of the result of a try.
+    pub(crate) shape: crate::secret::Shape,
 }
 
 /// One item of a sequence: a `values` block or a step.
@@ -157,6 +161,9 @@ impl<'a> Checker<'a> {
         match (decl.kind, place) {
             (VarKind::Collect | VarKind::Each | VarKind::Param, _) => return true,
             (_, Place::Default | Place::ArgumentDefault | Place::FieldDefault) => return false,
+            // A secret is visible in the whole scenario, but in no default
+            // (language.md, section 6.3).
+            (VarKind::Secret, _) => return true,
             _ => {}
         }
         let depth = self.levels.len() - 1;
@@ -310,6 +317,7 @@ impl<'a> Checker<'a> {
             ty,
             at: tried.at.clone(),
             var: tried.var,
+            shape: tried.shape.clone(),
             present: true,
         });
         let out = check(self);
@@ -330,6 +338,10 @@ impl<'a> Checker<'a> {
                 failed = true;
                 continue;
             };
+            if !self.sink(Sink::Reject, Written::Expr(value), &mut checked) {
+                failed = true;
+                continue;
+            }
             let constant = self.constant(&mut checked).and_then(|v| v.as_int());
             if constant.is_some_and(|n| n < 1) {
                 self.error(
@@ -405,6 +417,14 @@ impl<'a> Checker<'a> {
                 failed = true;
                 continue;
             };
+            // A policy is a public sink. A condition is no sink: it decides
+            // what runs (secrets.md, section 4).
+            if !matches!(name.as_str(), "changedWhen" | "failedWhen")
+                && !self.sink(Sink::Reject, Written::Expr(&field.value), &mut value)
+            {
+                failed = true;
+                continue;
+            }
             let constant = self.constant(&mut value);
             let outside = match (name.as_str(), &constant) {
                 ("timeout", Some(v)) => v.as_duration().is_some_and(|n| n <= 0),
@@ -577,6 +597,7 @@ impl<'a> Checker<'a> {
         hooks: &[(Hook, &ast::Suite)],
         item: usize,
         result: &Type,
+        shape: &crate::secret::Shape,
         head: Span,
         defaults: &ArgumentDefaults,
     ) -> Option<Option<Hooks>> {
@@ -587,6 +608,7 @@ impl<'a> Checker<'a> {
             ty: result.clone(),
             at: self.pos(head),
             var: None,
+            shape: shape.clone(),
             present: false,
         });
         let mut checked = Hooks {
@@ -687,7 +709,8 @@ impl<'a> Checker<'a> {
         let mut title =
             title_source.and_then(|value| self.value(value, place, Some(&Type::String)));
         failed |= title.is_none();
-        if let Some(text) = &mut title {
+        if let (Some(text), Some(value)) = (&mut title, title_source) {
+            failed |= !self.sink(Sink::Reject, Written::Expr(value), text);
             self.constant(text);
         }
         let mut policies = Vec::new();
@@ -698,6 +721,7 @@ impl<'a> Checker<'a> {
             ty: None,
             at: self.pos(group.header),
             var: None,
+            shape: Shape::default(),
         };
         for prop in props {
             match prop {
@@ -774,7 +798,7 @@ impl<'a> Checker<'a> {
             (handlers, output)
         });
         self.handler_scopes.pop();
-        let output = match output {
+        let mut output = match output {
             Some(None) => {
                 failed = true;
                 None
@@ -783,6 +807,13 @@ impl<'a> Checker<'a> {
             None => None,
         };
         let result_type = self.sequence_type(output.as_ref().map(|o| &o.ty))?;
+        // The output passes its level on (secrets.md, section 4).
+        let mut shape = Shape::default();
+        if let Some(value) = &mut output
+            && self.mark(value) != rcl_plan::Level::Public
+        {
+            shape.sensitive.insert("output".to_owned());
+        }
         if let Some(alias) = alias {
             let published = if each.is_some() {
                 self.aggregate_type(&result_type, output.as_ref().map(|o| &o.ty))?
@@ -790,8 +821,15 @@ impl<'a> Checker<'a> {
                 result_type.clone()
             };
             self.set_type(alias, published);
+            self.set_shape(
+                alias,
+                Shape {
+                    sensitive: shape.sensitive.clone(),
+                    repeated: each.is_some(),
+                },
+            );
         }
-        let hooks = self.hooks(&hooks, item, &result_type, group.header, defaults)?;
+        let hooks = self.hooks(&hooks, item, &result_type, &shape, group.header, defaults)?;
         if failed {
             return None;
         }
@@ -924,9 +962,14 @@ impl<'a> Checker<'a> {
         }
         let mut cases = Vec::new();
         let mut fallback = None;
+        // The output of the step is sensitive if the output of a case is.
+        let mut shape = Shape::default();
         for (other, patterns, mut seq, output) in entries {
             if let (Some(ty), Some((at, mut value))) = (&common, output) {
                 if self.align_element(&mut value, ty) {
+                    if self.mark(&mut value) != rcl_plan::Level::Public {
+                        shape.sensitive.insert("output".to_owned());
+                    }
                     seq.output = Some(value);
                 } else {
                     self.error(
@@ -949,6 +992,7 @@ impl<'a> Checker<'a> {
         let result_type = self.sequence_type(common.as_ref())?;
         if let Some(alias) = alias {
             self.set_type(alias, result_type.clone());
+            self.set_shape(alias, shape);
         }
         if failed {
             return None;

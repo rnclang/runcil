@@ -21,7 +21,12 @@ fn at(line: u32, column: u32) -> Pos {
 }
 
 fn node(ty: Type, pos: Pos, kind: ExprKind) -> Expr {
-    Expr { ty, at: pos, kind }
+    Expr {
+        ty,
+        at: pos,
+        level: Level::Public,
+        kind,
+    }
 }
 
 fn string(pos: Pos, value: &str) -> Expr {
@@ -91,6 +96,8 @@ fn op(contract: &str, pos: Pos, result_type: &str) -> Operation {
         title: None,
         policies: Vec::new(),
         args: Vec::new(),
+        using: Vec::new(),
+        sensitive: Vec::new(),
         output: None,
         notify: Vec::new(),
         hooks: None,
@@ -125,6 +132,7 @@ fn scenario(steps: Vec<Step>) -> Scenario {
         sessions: Vec::new(),
         file: "main.rcl".into(),
         params: Vec::new(),
+        secrets: Vec::new(),
         steps,
         handlers: Vec::new(),
         output: None,
@@ -853,6 +861,7 @@ fn invalid_plans_are_refused() {
                     unreachable!("the third step is an operation");
                 };
                 let Some(Expr {
+                    level: Level::Public,
                     kind: ExprKind::Field { index, .. },
                     ..
                 }) = &mut op.output

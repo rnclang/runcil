@@ -222,6 +222,14 @@ impl<'a> Gen<'a> {
         scope: &str,
         params_name: &str,
     ) -> Result<Tables, Error> {
+        // The runtime has no source of secrets and does not redact a value
+        // yet.
+        if let Some(&secret) = scenario.secrets.first() {
+            return Err(Error(format!(
+                "{}: native execution of secrets is not supported yet",
+                vars[secret as usize].at
+            )));
+        }
         self.vars = vars;
         self.scope = scope.to_owned();
         self.handlers.clear();
@@ -610,6 +618,13 @@ impl<'a> Gen<'a> {
 
     /// The row of an invocation of an operation or a module.
     fn invocation(&mut self, op: &'a Operation) -> Result<Row, Error> {
+        // The runtime does not redact a field of a result yet.
+        if !op.sensitive.is_empty() {
+            return Err(Error(format!(
+                "{}: native execution of sensitive results is not supported yet",
+                op.at
+            )));
+        }
         let kind = self.kind("invocation")?;
         let pos = self.pos(&op.at);
         let slot = self.step_slot(op.name);
@@ -732,6 +747,7 @@ impl<'a> Gen<'a> {
                 let constant = Expr {
                     ty: pattern.ty(),
                     at: case.steps.at.clone(),
+                    level: rcl_plan::Level::Public,
                     kind,
                 };
                 let thunk = Word::Ptr(self.thunk(&constant)?);

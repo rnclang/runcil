@@ -1038,6 +1038,7 @@ fn an_operation_that_is_a_module_marks_its_row() {
     invoked.timeout = Some(rcl_plan::Expr {
         ty: rcl_plan::Type::Duration,
         at: first.at.clone(),
+        level: rcl_plan::Level::Public,
         kind: rcl_plan::ExprKind::Duration {
             nanos: 30_000_000_000,
         },

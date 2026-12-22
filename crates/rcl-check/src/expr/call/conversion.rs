@@ -3,7 +3,7 @@
 
 use rcl_contract::Function;
 use rcl_diag::Code;
-use rcl_plan::{Expr, ExprKind};
+use rcl_plan::{Expr, ExprKind, Level};
 use rcl_syntax::ast;
 
 use super::{Argument, ArgumentValue};
@@ -98,6 +98,7 @@ impl Checker<'_> {
         Some(Expr {
             at: self.pos(at),
             ty,
+            level: Level::Public,
             kind: ExprKind::Call {
                 function: name.clone(),
                 args: vec![input],

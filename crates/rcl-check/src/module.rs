@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rcl_contract::{Argument, Change, Literal, Operation as Contracted};
+use rcl_contract::{Argument, Change, Literal, Operation as Contracted, Sink};
 use rcl_diag::{Code, Span};
-use rcl_plan::{ModuleId, Scenario, Type};
+use rcl_plan::{Level, ModuleId, Scenario, Type};
 use rcl_syntax::{
     Parsed,
     ast::{self, MarkerKind},
@@ -55,6 +55,13 @@ pub(crate) struct Interface<'a> {
     pub params: String,
     /// The type `Output`, if the module declares an output.
     pub output: Option<Type>,
+    /// Whether the output is sensitive: the caller gets it without a mark
+    /// (secrets.md, section 6).
+    pub sensitive_output: bool,
+    /// The secrets, which the caller binds with `using`, by their names in
+    /// the order of their declarations. A secret without a type has an
+    /// error in the module.
+    pub secrets: Vec<(String, Option<Type>)>,
     /// The scenario, if the module has one: its parameters as the
     /// arguments of a contract, and its identifier in the plan.
     pub scenario: Option<(Contracted, ModuleId)>,
@@ -134,6 +141,9 @@ impl<'a> Checker<'a> {
                 std: false,
                 // The module evaluates its own defaults.
                 default: None,
+                // A parameter of a module is a public sink, also with a
+                // marker (secrets.md, section 6).
+                sensitive: Sink::Reject,
             });
         }
         self.record_origins.insert(args.clone(), origins.clone());
@@ -165,6 +175,20 @@ impl<'a> Checker<'a> {
             args,
             params,
             output: scenario.output.as_ref().map(|value| value.ty.clone()),
+            sensitive_output: scenario
+                .output
+                .as_ref()
+                .is_some_and(|value| value.level != Level::Public),
+            secrets: self
+                .secrets
+                .iter()
+                .map(|&var| {
+                    (
+                        self.vars[var as usize].name.clone(),
+                        self.var_types[var as usize].clone(),
+                    )
+                })
+                .collect(),
             scenario: contract,
         }
     }

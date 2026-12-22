@@ -9,6 +9,7 @@ use rcl_value::Value;
 pub fn literal_expr(value: &Value, ty: &Type, at: &Pos) -> Option<Expr> {
     let node = |ty, kind| Expr {
         ty,
+        level: rcl_plan::Level::Public,
         kind,
         at: at.clone(),
     };

@@ -1051,3 +1051,31 @@ fn block_lists_are_stable_in_arguments_collections_and_nested_values() {
         assert_eq!(format_ok(&once), once);
     }
 }
+
+#[test]
+fn secrets_using_and_sensitive_keep_their_place() {
+    for (source, want) in [
+        // A secret has no kind of its own: no empty line is forced around it.
+        (
+            "param host: string\nsecret   token :string\n@build(os): \"linux\"\nsecret key: bytes\nexec \"x\"\n",
+            "param host: string\nsecret token: string\n@build(os): \"linux\"\nsecret key: bytes\nexec \"x\"\n",
+        ),
+        // using and sensitive stand in a block, on a line and in a prefix.
+        (
+            "deploy:\n    using:\n        token:token\n    sensitive:true\n",
+            "deploy:\n    using:\n        token: token\n    sensitive: true\n",
+        ),
+        (
+            "deploy using.token: token sensitive: [\"output\"]\n",
+            "deploy using.token: token, sensitive: [\"output\"]\n",
+        ),
+        (
+            "@[sensitive]:false\n@[using.token]: token\ndeploy\n",
+            "@[sensitive]: false\n@[using.token]: token\ndeploy\n",
+        ),
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once, want, "{source:?}");
+        assert_eq!(format_ok(&once), once, "{source:?}");
+    }
+}

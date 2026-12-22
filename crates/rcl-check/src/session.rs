@@ -277,6 +277,15 @@ impl<'a> Checker<'a> {
         }
         let ty = self.contract_type(&arg.ty)?;
         let mut checked = self.value(value, Place::Item(0), Some(&ty))?;
+        // The contract of the session type gives the class of each setting
+        // (secrets.md, section 4).
+        if !self.sink(
+            arg.sensitive,
+            crate::secret::Written::Expr(value),
+            &mut checked,
+        ) {
+            return None;
+        }
         if let Some(constant) = self.constant(&mut checked) {
             self.limits(arg, &constant, value.span())?;
         }
@@ -376,7 +385,7 @@ impl<'a> Checker<'a> {
 
 /// The first name or call of an expression, where a value that is not
 /// constant is reported.
-fn first_name(expr: &ast::Expr) -> Option<Span> {
+pub(crate) fn first_name(expr: &ast::Expr) -> Option<Span> {
     match expr {
         ast::Expr::Name(id) => Some(id.span),
         ast::Expr::Call(_) => Some(expr.span()),

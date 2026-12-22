@@ -1,13 +1,5 @@
 # One known failure per line. Separate the stage/file.yaml and the exact case name with a tab.
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
-check/commands.yaml	marked and sensitive insertions in one word
-check/commands.yaml	script in a block
-check/commands.yaml	secret in a command line
-check/commands.yaml	secret in a command line with expose
-check/commands.yaml	secret in a script
-check/commands.yaml	secret in a script with expose, in env and in stdin
-check/errors.yaml	a secret as data
-check/errors.yaml	a session as data
 check/fail-code.yaml	a code in a module of the project
 check/fail-code.yaml	a code in the entry scenario
 check/fail-code.yaml	a code outside the ranges 4xxx and 5xxx
@@ -15,9 +7,7 @@ check/fail-code.yaml	a code that diagnostics.yaml does not have
 check/fail-code.yaml	a code that is not constant
 check/fail-code.yaml	fail with a code in an operation of std
 check/files.yaml	empty path of fs.read
-check/keys.yaml	secret as a key of a map
 check/markers.yaml	a key of apt.key that is neither text nor bytes
-check/markers.yaml	a sensitive value in the command line of a parameter, also with expose
 check/markers.yaml	an operation of a package takes the forms, also from defaults
 check/markers.yaml	the key of apt.key as text and as bytes
 check/markers.yaml	validate of file.line as a command line and as a list
@@ -45,60 +35,14 @@ check/profiles.yaml	package on the Mac that runs the program
 check/profiles.yaml	sudo without a declaration has the profile of the target
 check/profiles.yaml	the same module with a required session of another profile
 check/secrets.yaml	a field that run does not have
-check/secrets.yaml	a name in using that the module does not declare
 check/secrets.yaml	a parameter named run
-check/secrets.yaml	a secret as the default of prompt
-check/secrets.yaml	a secret as the default of prompt.secret
-check/secrets.yaml	a secret of a module bound with using
-check/secrets.yaml	a secret of a module that is not bound
-check/secrets.yaml	a sensitive output of the entry scenario
-check/secrets.yaml	exit code of a process with a secret
-check/secrets.yaml	output of a process with a secret in env
-check/secrets.yaml	output of a process with a secret in env and sensitive false
-check/secrets.yaml	output of a process with a secret in stdin
-check/secrets.yaml	output of a process with an exposed secret in its command line
-check/secrets.yaml	output of a script with an exposed secret
-check/secrets.yaml	output of prompt.secret in a message
-check/secrets.yaml	output of random.string in a message
-check/secrets.yaml	sensitive false does not unmark a field of the contract
-check/secrets.yaml	sensitive marks a field that is read through result
-check/secrets.yaml	sensitive names a field that the result does not have
-check/secrets.yaml	sensitive of another type
-check/secrets.yaml	sensitive that is not a constant
-check/secrets.yaml	sensitive true marks the output of a process
-check/secrets.yaml	sensitive with a list marks only the named fields
-check/secrets.yaml	the mark does not pass through using
 check/secrets.yaml	the record run
-check/sessions.yaml	length of a secret
-check/sessions.yaml	level of a name
-check/sessions.yaml	marked and sensitive parts together
-check/sessions.yaml	marked field of a result
-check/sessions.yaml	operation that host does not have
-check/sessions.yaml	output from a marked field
-check/sessions.yaml	port outside its limits
-check/sessions.yaml	protected sinks
 check/sessions.yaml	required session that is not bound
-check/sessions.yaml	required setting not given
-check/sessions.yaml	secret as an argument of a module
-check/sessions.yaml	secret as the name of the machine
-check/sessions.yaml	secret in a guard
-check/sessions.yaml	secret in a message
-check/sessions.yaml	secret in a process argument
-check/sessions.yaml	secret in a process argument with expose
-check/sessions.yaml	secret in a title
-check/sessions.yaml	secret of a list type
-check/sessions.yaml	session as a value
 check/sessions.yaml	session for an interface
 check/sessions.yaml	session of a type that the module does not accept
-check/sessions.yaml	session over ssh
 check/sessions.yaml	session used outside its group
-check/sessions.yaml	setting that ssh does not have
-check/sessions.yaml	template rendered with a secret
 check/short-forms.yaml	a default through args for an argument with a structural name
 check/short-forms.yaml	one name for package
-check/streams.yaml	sensitive output of fs.bytes
-check/streams.yaml	stream as the body of a request
-check/streams.yaml	stream between two sessions
 check/targets.yaml	a group on a session of its own
 check/targets.yaml	a group on sudo and on the target
 check/targets.yaml	a module on the target, through sudo, on local and on a declared session
@@ -111,7 +55,6 @@ lint/rules.yaml	an exposed secret in a command line
 lint/rules.yaml	an operation of local in a group with on
 lint/rules.yaml	an operation of local outside a group with on
 lint/rules.yaml	tries with a delay of the step and of defaults
-syntax/markers.yaml	a marker on a secret
 syntax/sessions.yaml	a group with sessions and on
 syntax/sessions.yaml	on given twice
 tool/history.yaml	history with a directory after an equals sign

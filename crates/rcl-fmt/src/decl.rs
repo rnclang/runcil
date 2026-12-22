@@ -54,19 +54,28 @@ impl Printer<'_> {
         let mut previous = None;
         for decl in declarations {
             // A required session and a sessions block are one kind of
-            // declaration, so no blank line separates them.
+            // declaration, so no blank line separates them. A secret is of
+            // no kind of format.md, section 2: the empty lines around it
+            // stay as they are.
             let kind = match decl {
-                Decl::Session(_) | Decl::Sessions(..) => None,
-                _ => Some(std::mem::discriminant(decl)),
+                Decl::Secret(_) => None,
+                Decl::Session(_) | Decl::Sessions(..) => Some(None),
+                _ => Some(Some(std::mem::discriminant(decl))),
             };
-            if previous.is_some_and(|p| p != kind)
+            if let (Some(p), Some(k)) = (previous, kind)
+                && p != k
                 && self.can_separate()
                 && !self.out.ends_with("\n\n")
             {
                 self.out.push('\n');
             }
-            previous = Some(kind);
+            previous = kind;
             match decl {
+                Decl::Secret(secret) => {
+                    self.attached(&secret.directives, &[], 0);
+                    let line = format!("secret {}: {}", secret.name.name, secret.ty);
+                    self.unit(0, secret.span.start, secret.span.end, &line);
+                }
                 Decl::Import(import) => {
                     self.attached(&import.directives, &[], 0);
                     let mut line = format!("import {}", self.src(import.path.span));

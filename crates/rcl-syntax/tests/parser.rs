@@ -540,8 +540,14 @@ fn inline_properties_reject_glued_keys_and_misplaced_separators() {
 
 #[test]
 fn short_forms_give_the_same_nodes() {
-    let block = parse("a.rcl", b"exec \"a\":\n    when: b\n    workdir: \"/\"\n");
-    let line = parse("b.rcl", b"exec \"a\", when: b, workdir: \"/\"\n");
+    let block = parse(
+        "a.rcl",
+        b"exec \"a\":\n    when: b\n    workdir: \"/\"\n    sensitive: true\n    using.token: t\n",
+    );
+    let line = parse(
+        "b.rcl",
+        b"exec \"a\", when: b, workdir: \"/\", sensitive: true, using.token: t\n",
+    );
     assert_eq!(block.diagnostics, []);
     assert_eq!(line.diagnostics, []);
     let [Item::Invoke(block)] = &block.file.items[..] else {
@@ -1540,7 +1546,6 @@ fn property_grammar_is_distinct_from_ordinary_arguments() {
     for source in [
         "a notify: []\n",
         "a notify: [a, true + 1]\n",
-        "a sensitive: true\n",
         "a each: x, y, z in a\n",
         "a args: when: false\n",
         "a:\n    policy: 3\n",

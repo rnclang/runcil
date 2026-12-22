@@ -4,13 +4,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rcl_contract::{Argument, Contract, Limit, Literal, Operation as Contracted};
+use rcl_contract::{Argument, Contract, Limit, Literal, Operation as Contracted, Sink};
 use rcl_diag::{Code, Span};
 use rcl_plan::{
-    Arg, Each, Expr, ExprKind, Field, MapEntry, Operation, RecordType, Type, VarId, VarKind,
+    Arg, Each, Expr, ExprKind, Field, Level, MapEntry, Operation, RecordType, Type, VarId, VarKind,
 };
 use rcl_syntax::ast::{self, ArgValue, Key, Property};
 
+use crate::secret::{Shape, Written};
 use crate::session::Session;
 use crate::{Checker, Place, module, step};
 use rcl_fold::{self as consts, Value};
@@ -373,7 +374,10 @@ impl<'a> Checker<'a> {
             ty: plain.clone(),
             at: self.pos(output_key.unwrap_or(head)),
             var: None,
+            shape: Shape::default(),
         };
+        let mut using_prop = None;
+        let mut sensitive_prop = None;
 
         if let Some(primary) = &inv.primary {
             match &op.primary {
@@ -409,6 +413,9 @@ impl<'a> Checker<'a> {
                 Property::Title { value, .. } => {
                     title = self.value(value, place, Some(&Type::String));
                     failed |= title.is_none();
+                    if let Some(text) = &mut title {
+                        failed |= !self.sink(Sink::Reject, Written::Expr(value), text);
+                    }
                 }
                 // The keys of `args` are names of arguments, also the names
                 // of structural properties (language.md, section 12.9).
@@ -438,7 +445,11 @@ impl<'a> Checker<'a> {
                     None => failed = true,
                 },
                 Property::Hook { kind, body } => hooks.push((*kind, body)),
-                Property::Sensitive { .. } | Property::Fields { .. } => {
+                Property::Fields { name, fields } if name.name == "using" => {
+                    using_prop = Some(fields);
+                }
+                Property::Sensitive { value, .. } => sensitive_prop = Some(value),
+                Property::Fields { .. } => {
                     self.error(
                         Code::NotSupported,
                         prop.span(),
@@ -482,6 +493,45 @@ impl<'a> Checker<'a> {
         if let Some(text) = &mut title {
             self.constant(text);
         }
+        // The secrets of a module (secrets.md, section 6).
+        let mut using = Vec::new();
+        let mut named = Vec::new();
+        if let Some(fields) = using_prop {
+            failed |= !self.using(module.as_deref(), fields, place, &mut using, &mut named);
+        }
+        if let Some(module) = &module {
+            for (name, _) in &module.secrets {
+                if !named.contains(name) {
+                    self.error(
+                        Code::MissingResource,
+                        head,
+                        format!("the secret {name} of the module is not bound with using"),
+                    );
+                    failed = true;
+                }
+            }
+        }
+        // The levels of the fields of the result (secrets.md, section 3).
+        // A module invocation has the output of the module.
+        let has_output = output_prop.is_some() || outputs_prop.is_some() || module_output.is_some();
+        let covered = match sensitive_prop {
+            Some(value) => match self.sensitive(value, plain.as_ref(), has_output, place) {
+                Some(covered) => Some(covered),
+                None => {
+                    failed = true;
+                    None
+                }
+            },
+            None => None,
+        };
+        let mut shape = self.result_levels(op, &mut args, covered.as_ref(), has_output);
+        if module.as_ref().is_some_and(|m| m.sensitive_output) {
+            shape.sensitive.insert("output".to_owned());
+        }
+        if let Some(var) = tried.var {
+            self.set_shape(var, shape.clone());
+        }
+        tried.shape = shape.clone();
         let mut output = None;
         let mut output_type: Option<Type> = None;
         if let Some(out) = output_prop {
@@ -522,6 +572,13 @@ impl<'a> Checker<'a> {
             Some(_) => self.sequence_type(output_type.as_ref()),
             None => self.result_type(op, output_type.as_ref()),
         };
+        // An output that reads a value that is not public is sensitive: a
+        // field of a result is never marked.
+        if let Some(value) = &mut output
+            && self.mark(value) != Level::Public
+        {
+            shape.sensitive.insert("output".to_owned());
+        }
         // A repeated operation would publish a list of streams
         // (network.md, section 10.3).
         if each.is_some()
@@ -547,6 +604,13 @@ impl<'a> Checker<'a> {
                 ty.clone()
             };
             self.set_type(alias, published);
+            self.set_shape(
+                alias,
+                Shape {
+                    sensitive: shape.sensitive.clone(),
+                    repeated: each.is_some(),
+                },
+            );
             // Only later reads can see a skipped process. Its own output
             // reads the successful result above, before publication.
             if each.is_none() && args.iter().any(|a| path_condition(op, &a.name)) {
@@ -554,7 +618,7 @@ impl<'a> Checker<'a> {
             }
         }
         let hooks = match &result_type {
-            Some(ty) => self.hooks(&hooks, item, ty, inv.head[0].span, defaults),
+            Some(ty) => self.hooks(&hooks, item, ty, &shape, inv.head[0].span, defaults),
             None => None,
         };
         let hooks = hooks?;
@@ -562,6 +626,18 @@ impl<'a> Checker<'a> {
             return None;
         }
         let limits = limits?;
+        let result_type = result_type?;
+        let sensitive = match &result_type {
+            Type::Record(name) => self.records.get(name).map_or_else(Vec::new, |record| {
+                record
+                    .fields
+                    .iter()
+                    .filter(|f| shape.sensitive.contains(&f.name))
+                    .map(|f| f.name.clone())
+                    .collect()
+            }),
+            _ => Vec::new(),
+        };
         Some(Operation {
             contract: match invoked {
                 Some(_) => String::new(),
@@ -570,7 +646,7 @@ impl<'a> Checker<'a> {
             module: invoked,
             at: self.pos(head),
             target: target.map(|id| id.name.clone()),
-            result_type: result_type?,
+            result_type,
             name: alias,
             result: tried.var,
             each,
@@ -580,6 +656,8 @@ impl<'a> Checker<'a> {
             title,
             policies,
             args,
+            using,
+            sensitive,
             output,
             notify,
             hooks,
@@ -673,10 +751,14 @@ impl<'a> Checker<'a> {
             } else {
                 self.fits(span, value, Some(&ty))
             };
-            let Some(value) = value else {
+            let Some(mut value) = value else {
                 ok = false;
                 continue;
             };
+            if !self.sink(arg.sensitive, Written::At(span), &mut value) {
+                ok = false;
+                continue;
+            }
             args.push(Arg {
                 name: arg.name.clone(),
                 at: self.pos(span),
@@ -766,25 +848,35 @@ impl<'a> Checker<'a> {
         // form of its type, and null as it is (language.md, section 6.7).
         let nullable = matches!(ty, Type::Nullable(_));
         let base = crate::expr::required(&ty).clone();
-        let mut value = match (value, &base) {
+        // Each insertion of a command line and of a script is a sink of its
+        // own (secrets.md, sections 4 and 5).
+        let literal = match value {
+            ArgValue::Expr(ast::Expr::Str(_)) => arg.literal,
+            _ => None,
+        };
+        if literal == Some(Literal::Script) {
+            self.insertions = Some(Sink::Expose);
+        }
+        let checked = match (value, &base) {
             (ArgValue::Expr(expr @ ast::Expr::Null(_)), _) if nullable => {
-                self.value(expr, place, Some(&ty))?
+                self.value(expr, place, Some(&ty))
             }
-            (ArgValue::Expr(ast::Expr::Str(s)), _) if arg.literal == Some(Literal::Command) => {
-                self.command(s, place)?
+            (ArgValue::Expr(ast::Expr::Str(s)), _) if literal == Some(Literal::Command) => {
+                self.command(s, place, arg.sensitive)
             }
-            (ArgValue::Expr(expr), Type::Bytes) if arg.utf8 => self.utf8_input(expr, place)?,
-            (ArgValue::Expr(expr), Type::Stream) => self.stream_input(expr, place)?,
-            (_, Type::List(item)) if arg.single => self.list_or_item(value, place, &base, item)?,
-            (ArgValue::Fields(fields), _) => self.map(fields, &ty, place)?,
+            (ArgValue::Expr(expr), Type::Bytes) if arg.utf8 => self.utf8_input(expr, place),
+            (ArgValue::Expr(expr), Type::Stream) => self.stream_input(expr, place),
+            (_, Type::List(item)) if arg.single => self.list_or_item(value, place, &base, item),
+            (ArgValue::Fields(fields), _) => self.map(fields, &ty, place),
             // A value that can be missing leaves an argument that is not
             // required unbound (language.md, section 5.7).
-            (ArgValue::Expr(expr), _) if !arg.required => {
-                let value = self.optional(expr, place, Some(&ty))?;
-                self.fits(expr.span(), value, Some(&ty))?
-            }
-            (ArgValue::Expr(expr), _) => self.value(expr, place, Some(&ty))?,
+            (ArgValue::Expr(expr), _) if !arg.required => self
+                .optional(expr, place, Some(&ty))
+                .and_then(|value| self.fits(expr.span(), value, Some(&ty))),
+            (ArgValue::Expr(expr), _) => self.value(expr, place, Some(&ty)),
         };
+        self.insertions = None;
+        let mut value = checked?;
         if nullable {
             value = self.fits(start, value, Some(&ty))?;
         }
@@ -807,6 +899,9 @@ impl<'a> Checker<'a> {
                 at,
                 "a script is a string literal or a constant expression. Use exec with a list to run a computed script",
             );
+            return None;
+        }
+        if literal.is_none() && !self.sink(arg.sensitive, Written::from(source), &mut value) {
             return None;
         }
         if let Some(constant) = self.constant(&mut value) {
@@ -886,6 +981,7 @@ impl<'a> Checker<'a> {
         Some(Expr {
             ty: ty.clone(),
             at: self.pos(arg.span()),
+            level: Level::Public,
             kind: ExprKind::List { items: vec![value] },
         })
     }
@@ -931,6 +1027,7 @@ impl<'a> Checker<'a> {
                 self.name_key(&field.key).map(|value| Expr {
                     ty: Type::String,
                     at: self.pos(field.key.span()),
+                    level: Level::Public,
                     kind: ExprKind::String { value },
                 })
             } else {
@@ -938,15 +1035,23 @@ impl<'a> Checker<'a> {
                     Key::Name(id) => Some(Expr {
                         ty: Type::String,
                         at: self.pos(id.span),
+                        level: Level::Public,
                         kind: ExprKind::String {
                             value: id.name.clone(),
                         },
                     }),
-                    Key::Str(s) => self.value(
-                        &ast::Expr::Str(Box::new(s.clone())),
-                        place,
-                        Some(&Type::String),
-                    ),
+                    // A key is a public sink, and each insertion is judged
+                    // on its own (secrets.md, sections 4 and 5).
+                    Key::Str(s) => {
+                        self.insertions = Some(Sink::Reject);
+                        let key = self.value(
+                            &ast::Expr::Str(Box::new(s.clone())),
+                            place,
+                            Some(&Type::String),
+                        );
+                        self.insertions = None;
+                        key
+                    }
                 }
             };
             if let Some(key) = &key {
@@ -982,6 +1087,7 @@ impl<'a> Checker<'a> {
         let map = Expr {
             ty: Type::map(element.clone()),
             at: self.pos(first),
+            level: Level::Public,
             kind: ExprKind::Map { entries },
         };
         self.fits(first, map, Some(ty))

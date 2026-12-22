@@ -87,6 +87,7 @@ records! {
     Param { directives, group, primary, marker, name, ty, default, span }
     Marker { span; keep kind }
     Session { header, name, ty, settings }
+    Secret { directives, name, ty, span }
     Record { directives, header, name, formals, members }
     RecordField { name, optional, ty, default, span }
     Embed { ty, span }
@@ -136,7 +137,7 @@ macro_rules! variants {
 
 variants! {
     Decl {
-        Import(i), Params(p), Session(s), Sessions(header, entries), Record(r),
+        Import(i), Params(p), Session(s), Sessions(header, entries), Secret(s), Record(r),
         Defaults(d), Resources(r), Template(t), Handler(h), Test(t)
     }
     ParamEntry { Named(p), Embed(head, e) }

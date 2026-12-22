@@ -3,7 +3,7 @@
 
 use rcl_contract::{Function, Signature};
 use rcl_diag::Code;
-use rcl_plan::{Expr, ExprKind, Type};
+use rcl_plan::{Expr, ExprKind, Level, Type};
 use rcl_syntax::ast;
 
 use super::{Argument, eager};
@@ -68,6 +68,7 @@ impl Checker<'_> {
             inputs.push(Expr {
                 at: self.pos(at),
                 ty: Type::String,
+                level: Level::Public,
                 kind: ExprKind::String {
                     value: String::new(),
                 },
@@ -76,6 +77,7 @@ impl Checker<'_> {
         Some(Expr {
             at: self.pos(at),
             ty,
+            level: Level::Public,
             kind: ExprKind::Call {
                 function: name.clone(),
                 args: inputs,

@@ -4,7 +4,7 @@
 
 use rcl_contract::{Function, Signature};
 use rcl_diag::{Code, Span};
-use rcl_plan::{Expr, ExprKind, Type};
+use rcl_plan::{Expr, ExprKind, Level, Type};
 use rcl_syntax::ast;
 
 use super::{Argument, ArgumentValue, eager::permutation};
@@ -100,9 +100,11 @@ impl Checker<'_> {
             );
             return None;
         }
-        let elem = match explicit {
-            Some(t) => t,
-            None => self.infer_element(sig, &args, &slots, expected, at, piped)?,
+        let elem = match (explicit, args.first().map(|a| &a.value)) {
+            (Some(t), _) => t,
+            // `expose` returns its argument as it is, a nullable one too.
+            (None, Some(ArgumentValue::Checked(value))) if name == "expose" => value.ty.clone(),
+            (None, _) => self.infer_element(sig, &args, &slots, expected, at, piped)?,
         };
         if parameter.constraint.as_deref() == Some("ordered") && !elem.ordered() {
             self.error(
@@ -168,6 +170,7 @@ impl Checker<'_> {
             inputs.push(Expr {
                 at: self.pos(at),
                 ty: Type::Int,
+                level: Level::Public,
                 kind: ExprKind::Int { value: 0 },
             });
             slots.push(1);
@@ -184,6 +187,7 @@ impl Checker<'_> {
         Some(Expr {
             at: self.pos(at),
             ty,
+            level: Level::Public,
             kind: ExprKind::Call {
                 function: name.clone(),
                 args: inputs,
@@ -330,6 +334,16 @@ fn supported(function: &Function, sig: &Signature) -> bool {
                     && a.minimum.is_none()
                     && a.maximum.is_none()
             });
+    }
+    // The checker gives the result the mark (language.md, section 24.4).
+    if name == "expose" {
+        return function.rule.as_deref() == Some("expose")
+            && sig.returns == "T"
+            && !sig.returns_missing
+            && matches!(sig.parameters.as_slice(), [t] if !t.explicit && t.name == "T" && t.constraint.is_none())
+            && matches!(sig.arguments.as_slice(), [value]
+                if value.ty == "T" && !value.lazy && !value.missing && !value.named
+                && !value.variadic && value.default.is_none() && value.format.is_none());
     }
     if function.rule.is_some() {
         return false;

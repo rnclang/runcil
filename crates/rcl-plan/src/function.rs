@@ -123,6 +123,7 @@ pub fn generic_function(name: &str) -> bool {
             | "max"
             | "json"
             | "yaml"
+            | "expose"
     )
 }
 
@@ -156,6 +157,9 @@ fn valid_generic(name: &str, inputs: &[Option<&Type>], result: &Type) -> bool {
             **t == String && inputs[0] == Some(result)
         }
         ("emptyMap", []) => matches!(result, Map(_)),
+        // `expose` returns its argument with a mark for the checker
+        // (language.md, section 24.4).
+        ("expose", [Some(value)]) => *value == result,
         _ => false,
     }
 }

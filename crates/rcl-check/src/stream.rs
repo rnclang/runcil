@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use rcl_diag::{Code, Span};
-use rcl_plan::{Expr, ExprKind, Type};
+use rcl_plan::{Expr, ExprKind, Level, Type};
 use rcl_syntax::ast;
 
 use crate::{Checker, Place};
@@ -110,6 +110,7 @@ pub(crate) fn encode(value: Expr) -> Expr {
     Expr {
         at: value.at.clone(),
         ty,
+        level: Level::Public,
         kind: ExprKind::Call {
             function: "convert".into(),
             args: vec![value],
