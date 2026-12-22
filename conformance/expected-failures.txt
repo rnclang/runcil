@@ -110,9 +110,6 @@ check/modules.yaml	type that a module does not export
 check/modules.yaml	type through two modules
 check/modules.yaml	types of two modules with one structure
 check/modules.yaml	unknown argument of a module
-check/nolint.yaml	a code is no rule
-check/nolint.yaml	a rule that is not registered
-check/nolint.yaml	the rule of unused entries cannot be named
 check/policies.yaml	all policies of an operation and the policies of a group
 check/policies.yaml	backoff is no policy
 check/policies.yaml	dotted policy that a group cannot have
@@ -170,23 +167,52 @@ check/titles.yaml	a string variable as the title of a group
 check/titles.yaml	a title and an argument named title
 check/titles.yaml	a title given to an argument of the module only through args
 check/titles.yaml	titles in every place
+lint/nolint.yaml	an argument title of a module is args.title
+lint/nolint.yaml	exec.read gives readOnly
+lint/nolint.yaml	no entry reaches a hook
+lint/nolint.yaml	no entry reaches the steps of a group
+lint/nolint.yaml	policy.timeout in three layouts
+lint/nolint.yaml	the title in the head of a group is title
+lint/rules.yaml	a deprecated operation and a deprecated argument
+lint/rules.yaml	a guard that reads a parameter
+lint/rules.yaml	a list with one element where one item is enough
+lint/rules.yaml	a rule that is off reports nothing
+lint/rules.yaml	a secret on standard input
+lint/rules.yaml	a selector keeps the advice about attempts from being reported
+lint/rules.yaml	a shell without -c and a script of sh
+lint/rules.yaml	a step that can change a machine without a title
+lint/rules.yaml	a title, a read-only process and an operation that changes nothing
+lint/rules.yaml	a tolerated failure that nothing reads
+lint/rules.yaml	a tolerated failure whose result is read
+lint/rules.yaml	an entry keeps one owner quiet and not its neighbor
+lint/rules.yaml	an entry of a directive for a registered rule
+lint/rules.yaml	an exposed secret in a command line
+lint/rules.yaml	an import, a value and a result that are never used
+lint/rules.yaml	an import, a value and a result that are used
+lint/rules.yaml	an operation of local in a group with on
+lint/rules.yaml	an operation of local outside a group with on
+lint/rules.yaml	changedWhen alone, creates, removes, a guard and a read-only process
+lint/rules.yaml	defaults and a field of an output that the short forms give
+lint/rules.yaml	exec that runs a shell with -c
+lint/rules.yaml	guards that are constants
+lint/rules.yaml	names in camel case and a field of a document
+lint/rules.yaml	names that are not in camel case
+lint/rules.yaml	processes that do the work of an operation
+lint/rules.yaml	processes that no operation replaces
+lint/rules.yaml	processes that say nothing about a second run
+lint/rules.yaml	read-only processes that only read
+lint/rules.yaml	read-only processes that run an action that changes a machine
+lint/rules.yaml	readOnly from defaults
+lint/rules.yaml	scripts that need a shell
+lint/rules.yaml	scripts that use nothing of a shell
+lint/rules.yaml	stdout in a comparison
+lint/rules.yaml	suspicious-read-only at the level error
+lint/rules.yaml	text and trimmed stdout in a comparison
+lint/rules.yaml	tries with a delay of the step and of defaults
+lint/rules.yaml	tries without a delay
+lint/rules.yaml	two steps in a row and a field that the result has too
 syntax/modules.yaml	a second forward in a module invocation
 syntax/modules.yaml	embed is reserved at the start of a statement
 syntax/modules.yaml	forward in a module invocation
 syntax/modules.yaml	include is a reserved word
 syntax/modules.yaml	use is a reserved word
-syntax/nolint.yaml	a blank reason
-syntax/nolint.yaml	a computed key in a selector
-syntax/nolint.yaml	a reason of an escaped space
-syntax/nolint.yaml	a reason of escaped white space
-syntax/nolint.yaml	a rule and its selector twice before one owner
-syntax/nolint.yaml	a rule twice in one directive
-syntax/nolint.yaml	a selector after the rules
-syntax/nolint.yaml	a selector in quotes
-syntax/nolint.yaml	an empty raw reason
-syntax/nolint.yaml	an empty selector
-syntax/nolint.yaml	an insertion in a reason
-syntax/nolint.yaml	one rule with and without a selector
-syntax/nolint.yaml	one rule with two selectors
-syntax/nolint.yaml	rules on several lines with a selector
-syntax/nolint.yaml	spaces of a selector are removed

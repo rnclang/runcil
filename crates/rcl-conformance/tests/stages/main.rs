@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use rcl_conformance::{CheckCase, Expected, SyntaxCase, check_cases, syntax_cases};
+use rcl_conformance::{CheckCase, Expected, LintCase, SyntaxCase, check_cases, syntax_cases};
 use rcl_contract::{Contract, Profile};
 use rcl_diag::Diagnostic;
 
@@ -32,7 +32,7 @@ impl Results {
                 .expect("a path and name separated by a tab");
             let (part, path) = file.split_once('/').expect("a stage and file");
             assert!(
-                matches!(part, "syntax" | "check" | "tool" | "test" | "doc"),
+                matches!(part, "syntax" | "check" | "lint" | "tool" | "test" | "doc"),
                 "unknown stage in {line:?}"
             );
             assert!(
@@ -180,6 +180,91 @@ fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
     diagnostic(case.error.as_ref(), error)
 }
 
+/// A lint case runs the rules of the case and applies the lint directives
+/// of the entry file. The rules of section 40.7 are not implemented yet
+/// (#35 and #36), so a case that names one fails.
+fn lint(case: &LintCase, standard: &[Contract]) -> Option<String> {
+    use rcl_lint::{Finding, Registry, UNUSED};
+    let mut contracts = standard.to_vec();
+    contracts.extend_from_slice(&case.contracts);
+    let profile = Profile::all(&contracts);
+    let target = match &case.target {
+        Some(t) => rcl_contract::Target::new(&t.os, &t.arch)?,
+        None => rcl_contract::Target::new("linux", "amd64").expect("a build target"),
+    };
+    let standard_rules = Registry::standard();
+    let mut fixtures = Vec::new();
+    for rule in &case.rules {
+        if rule.name == UNUSED {
+            continue;
+        }
+        if standard_rules.names(&rule.name) {
+            if rule.level != "off" {
+                return Some(format!("the rule {} is not implemented", rule.name));
+            }
+        } else {
+            fixtures.push(rule.name.clone());
+        }
+    }
+    let registry = Registry::with(fixtures);
+    let project = match rcl_project::Project::memory(
+        &case.source,
+        &case.files,
+        &target,
+        rcl_project::Limits::default(),
+    ) {
+        Ok(project) => project,
+        Err(error) => return Some(format!("cannot load the project: {error}")),
+    };
+    let result = project.check_with(&contracts, &profile, &registry);
+    let error = result.as_ref().err().and_then(|d| d.first());
+    if let Some(reason) = diagnostic(case.error.as_ref(), error) {
+        return Some(reason);
+    }
+    let parsed = project.entry_syntax();
+    let mut got = Vec::new();
+    if parsed.diagnostics.is_empty() && !project.excluded() {
+        let check_failed = result.is_err();
+        let level = |name: &str| {
+            case.rules
+                .iter()
+                .find(|r| r.name == name)
+                .map(|r| r.level.as_str())
+                .unwrap_or(if name == UNUSED { "advice" } else { "off" })
+        };
+        let runs = |name: &str| {
+            level(name) != "off"
+                && !(check_failed && case.rules.iter().any(|r| r.name == name && r.needs_check))
+        };
+        let findings: Vec<Finding> = case
+            .rules
+            .iter()
+            .filter(|rule| runs(&rule.name))
+            .flat_map(|rule| {
+                rule.reports
+                    .iter()
+                    .flatten()
+                    .map(|&(line, column)| Finding {
+                        rule: rule.name.clone(),
+                        at: rcl_diag::Position {
+                            file: "main.rcl".into(),
+                            line,
+                            column,
+                            offset: 0,
+                        },
+                    })
+            })
+            .collect();
+        let owners = rcl_lint::owners(&parsed.file, &contracts);
+        let (_, failed) = rcl_lint::validate(&owners, &registry, &parsed.source);
+        got = rcl_lint::suppress(&owners, &failed, &findings, runs, &parsed.source)
+            .into_iter()
+            .map(|f| (f.rule, f.at.line, f.at.column))
+            .collect();
+    }
+    (got != case.advice).then(|| format!("expected the advice {:?}, got {got:?}", case.advice))
+}
+
 #[test]
 fn syntax_cases_of_the_specification() {
     stage("syntax", syntax_cases, |case| (&case.name, syntax(case)));
@@ -190,6 +275,14 @@ fn check_cases_of_the_specification() {
     let contracts = rcl_contract::spec();
     stage("check", check_cases, |case| {
         (&case.name, check(case, &contracts))
+    });
+}
+
+#[test]
+fn lint_cases_of_the_specification() {
+    let contracts = rcl_contract::spec();
+    stage("lint", rcl_conformance::lint_cases, |case| {
+        (&case.name, lint(case, &contracts))
     });
 }
 

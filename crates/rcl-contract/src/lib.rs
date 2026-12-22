@@ -146,6 +146,9 @@ pub struct Operation {
     /// The fields that the operation adds to the common fields of a result,
     /// in their order.
     pub result: Vec<Field>,
+    /// Whether a linter advises against the operation (language.md,
+    /// section 40.7). It changes nothing else.
+    pub deprecated: bool,
 }
 
 impl Operation {
@@ -178,6 +181,9 @@ pub struct Argument {
     pub literal: Option<Literal>,
     /// Whether a string supplies its UTF-8 bytes to a bytes argument.
     pub utf8: bool,
+    /// Whether a linter advises against binding the argument. It changes
+    /// nothing else.
+    pub deprecated: bool,
 }
 
 /// What a target provides.
@@ -442,6 +448,7 @@ fn operation(
         "formOf",
         "changed",
         "timeout",
+        "deprecated",
     ];
     keys(decl, name, &allowed)?;
     let changed = match text_of(decl, "changed")? {
@@ -484,6 +491,7 @@ fn operation(
             "sensitive",
             "literal",
             "utf8",
+            "deprecated",
         ];
         keys(decl, arg, &allowed)?;
         let at = |key: &str| format!("{name}.{arg}.{key}");
@@ -548,6 +556,7 @@ fn operation(
                 .transpose()?,
             literal,
             utf8,
+            deprecated: flag(decl, "deprecated")?,
         });
     }
     let mut result = Vec::new();
@@ -575,6 +584,7 @@ fn operation(
         primary: primary.map(str::to_owned),
         args,
         result,
+        deprecated: flag(decl, "deprecated")?,
     })
 }
 

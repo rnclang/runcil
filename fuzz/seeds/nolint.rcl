@@ -1,0 +1,13 @@
+@build(os): "linux"
+@nolint(hardcoded-path)[env.PATH]: "Vendor tool uses an absolute search path"
+@[title]: "Run the vendor tool"
+@[env.PATH]: "/opt/vendor/bin"
+@[env.HOME]: "/home/service"
+exec "vendor-tool"
+
+@nolint(
+    long-timeout,
+    slow-step,
+)[policy.timeout]: "Upstream compatibility requirement"
+exec "make install":
+    policy.timeout: 5h

@@ -229,6 +229,21 @@ output: "$release $dir $(info.status)"
     assert_eq!(plan(selected), plan(active));
 }
 
+/// A lint directive is no property: it changes neither the plan nor the
+/// help, the events or the progress, which the plan gives.
+#[test]
+fn a_lint_directive_leaves_the_plan_alone() {
+    let with = "@nolint(missing-title)[cmd]: \"The command says it\"\nexec \"make\"\n";
+    let without = "# A comment in the place of the directive.\nexec \"make\"\n";
+    let contracts = rcl_contract::spec();
+    let profile = Profile::all(&contracts);
+    let plan = |source: &str| {
+        let project = Project::memory(source, &[], &linux(), Limits::default()).unwrap();
+        project.check(&contracts, &profile).unwrap().plan
+    };
+    assert_eq!(plan(with), plan(without));
+}
+
 fn linux() -> rcl_contract::Target {
     rcl_contract::Target::new("linux", "amd64").unwrap()
 }

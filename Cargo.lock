@@ -207,6 +207,7 @@ dependencies = [
  "rcl-contract",
  "rcl-diag",
  "rcl-fmt",
+ "rcl-lint",
  "rcl-project",
  "rcl-spec",
  "rcl-syntax",
@@ -252,6 +253,11 @@ dependencies = [
 [[package]]
 name = "rcl-lint"
 version = "0.0.0"
+dependencies = [
+ "rcl-contract",
+ "rcl-diag",
+ "rcl-syntax",
+]
 
 [[package]]
 name = "rcl-llvm"
@@ -284,6 +290,7 @@ dependencies = [
  "rcl-check",
  "rcl-contract",
  "rcl-diag",
+ "rcl-lint",
  "rcl-plan",
  "rcl-syntax",
 ]

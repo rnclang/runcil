@@ -14,5 +14,6 @@ workspace = true
 rcl-check.workspace = true
 rcl-contract.workspace = true
 rcl-diag.workspace = true
+rcl-lint.workspace = true
 rcl-plan.workspace = true
 rcl-syntax.workspace = true

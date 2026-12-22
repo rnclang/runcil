@@ -138,6 +138,138 @@ pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
     })
 }
 
+/// A case of the stage `lint` (conformance/README.md, section "Cases of
+/// the `lint` stage").
+#[derive(Debug, Clone)]
+pub struct LintCase {
+    /// The name of the case.
+    pub name: String,
+    /// The text of `main.rcl`.
+    pub source: String,
+    /// The other files of the project, by name.
+    pub files: Vec<(String, String)>,
+    /// The build target of the case, if it has one.
+    pub target: Option<Target>,
+    /// The contracts of the case, after the contracts of the specification.
+    pub contracts: Vec<Contract>,
+    /// The rules that run.
+    pub rules: Vec<LintRule>,
+    /// The advice that the linter reports, in the order of positions: the
+    /// rule, and the line and column in `main.rcl`.
+    pub advice: Vec<(String, u32, u32)>,
+    /// The first error of the syntax or of the check.
+    pub error: Option<Expected>,
+}
+
+/// A rule of a lint case: a registered rule, or a rule of the case that
+/// finds advice at the positions of `reports`.
+#[derive(Debug, Clone)]
+pub struct LintRule {
+    /// The name of the rule.
+    pub name: String,
+    /// `off`, `advice` or `error`.
+    pub level: String,
+    /// The positions where a rule of the case finds advice, as line and
+    /// column in `main.rcl`.
+    pub reports: Option<Vec<(u32, u32)>>,
+    /// Whether the rule needs the check, and so reports nothing when the
+    /// check fails.
+    pub needs_check: bool,
+}
+
+/// Reads a file of cases of the stage `lint`.
+pub fn lint_cases(path: &Path) -> Result<Vec<LintCase>, String> {
+    cases(path, |name, case| {
+        keys(
+            case,
+            &[
+                "name",
+                "source",
+                "files",
+                "target",
+                "contracts",
+                "rules",
+                "advice",
+                "error",
+            ],
+        )?;
+        let (source, files) = project(case)?;
+        let contracts = match case.get("contracts") {
+            Some(Node::Seq(items)) => items
+                .iter()
+                .map(|n| Contract::from_node(&n.into()).map_err(|e| e.to_string()))
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err("expected a list of contracts".into()),
+            None => Vec::new(),
+        };
+        let target = case.get("target").map(target).transpose()?;
+        let rules = match case.get("rules") {
+            Some(Node::Map(rules)) => rules
+                .iter()
+                .map(|(name, rule)| lint_rule(name, rule))
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err("expected a mapping of rules".into()),
+            None => Vec::new(),
+        };
+        let advice = match case.get("advice") {
+            Some(Node::Seq(items)) => items
+                .iter()
+                .map(|item| {
+                    keys(item, &["rule", "at"])?;
+                    let (line, column) = position(item)?;
+                    Ok((text(item, "rule")?, line, column))
+                })
+                .collect::<Result<_, String>>()?,
+            Some(_) => return Err("expected a list of advice".into()),
+            None => Vec::new(),
+        };
+        Ok(LintCase {
+            name,
+            source,
+            files,
+            target,
+            contracts,
+            rules,
+            advice,
+            error: expected(case, true)?,
+        })
+    })
+}
+
+fn lint_rule(name: &str, rule: &Node) -> Result<LintRule, String> {
+    keys(rule, &["level", "reports", "needs"])?;
+    let level = optional_text(rule, "level")?.unwrap_or_else(|| "advice".into());
+    if !matches!(level.as_str(), "off" | "advice" | "error") {
+        return Err(format!("{name}: unknown level {level:?}"));
+    }
+    let reports = match rule.get("reports") {
+        Some(Node::Seq(items)) => Some(
+            items
+                .iter()
+                .map(|item| {
+                    let at = item.as_str().ok_or("expected line:column")?;
+                    let coordinate = |s: &str| s.parse::<u32>().ok().filter(|n| *n > 0);
+                    at.split_once(':')
+                        .and_then(|(l, c)| Some((coordinate(l)?, coordinate(c)?)))
+                        .ok_or_else(|| format!("{at:?} is not a positive line:column"))
+                })
+                .collect::<Result<_, String>>()?,
+        ),
+        Some(_) => return Err(format!("{name}: expected a list of reports")),
+        None => None,
+    };
+    let needs = optional_text(rule, "needs")?.unwrap_or_else(|| "syntax".into());
+    if !matches!(needs.as_str(), "syntax" | "check") {
+        return Err(format!("{name}: unknown need {needs:?}"));
+    }
+    Ok(LintRule {
+        name: name.to_owned(),
+        level,
+        reports,
+        needs_check: needs == "check",
+    })
+}
+
 fn target(node: &Node) -> Result<Target, String> {
     keys(node, &["os", "arch"])?;
     Ok(Target {
