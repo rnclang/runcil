@@ -393,10 +393,10 @@ impl Parser<'_> {
         Ok(Expr::Collect(Box::new(Collect {
             comprehension: true,
             marker: open,
-            each,
+            each: Some(each),
             when,
             key: None,
-            item: Box::new(ArgValue::Expr(item)),
+            item: Some(Box::new(ArgValue::Expr(item))),
             span: open.to(close),
         })))
     }
@@ -459,17 +459,18 @@ impl Parser<'_> {
             }
             Ok(())
         });
+        // The tree keeps a block that misses a part, so that it holds every
+        // token of the source.
         if each.is_none() || item.is_none() {
             self.issue(Code::MissingPart, marker, "collect needs each and item");
-            return Err(super::Stop);
         }
         Ok(Expr::Collect(Box::new(Collect {
             comprehension: false,
             marker,
-            each: each.expect("checked"),
+            each,
             when,
             key,
-            item: Box::new(item.expect("checked")),
+            item: item.map(Box::new),
             span: Span::new(marker.start, self.last_end),
         })))
     }

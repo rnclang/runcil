@@ -151,8 +151,13 @@ fn value_names<'e>(
             }
         }
         ast::Expr::Collect(collect) => {
-            names(checker, &collect.each.items, out);
-            let local: Vec<&str> = collect.each.names.iter().map(|n| n.name.as_str()).collect();
+            // The check reads no tree with a syntax error, so each and item
+            // are there.
+            let (Some(each), Some(value)) = (&collect.each, &collect.item) else {
+                return;
+            };
+            names(checker, &each.items, out);
+            let local: Vec<&str> = each.names.iter().map(|n| n.name.as_str()).collect();
             let mut body = Vec::new();
             if let Some((_, when)) = &collect.when {
                 names(checker, when, &mut body);
@@ -164,7 +169,7 @@ fn value_names<'e>(
                 Some(Type::List(t) | Type::Map(t)) => Some(t.as_ref()),
                 _ => None,
             };
-            match &*collect.item {
+            match &**value {
                 ast::ArgValue::Expr(expr) => value_names(checker, expr, item, &mut body),
                 ast::ArgValue::Fields(fields) => field_names(checker, fields, item, &mut body),
             }
@@ -1277,7 +1282,12 @@ impl Checker<'_> {
         place: Place,
         expected: Option<&Type>,
     ) -> Option<Expr> {
-        self.with_each(&collect.each, place, VarKind::Collect, |checker, each| {
+        // The check reads no tree with a syntax error, so each and item are
+        // there.
+        let (Some(each), Some(value)) = (&collect.each, &collect.item) else {
+            return None;
+        };
+        self.with_each(each, place, VarKind::Collect, |checker, each| {
             let when = match &collect.when {
                 Some((_, expr)) => Some(Box::new(checker.value(expr, place, Some(&Type::Bool))?)),
                 None => None,
@@ -1295,7 +1305,7 @@ impl Checker<'_> {
                 (Some(Type::List(item)), false) | (Some(Type::Map(item)), true) => Some(&**item),
                 _ => None,
             };
-            let item = Box::new(match &*collect.item {
+            let item = Box::new(match &**value {
                 ast::ArgValue::Expr(expr) => checker.value(expr, place, expected_item)?,
                 ast::ArgValue::Fields(fields) => {
                     let item = checker.fields(fields, place, expected_item.map(required))?;
