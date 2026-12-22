@@ -288,7 +288,7 @@ impl Checker<'_> {
             self.error(Code::TypeMismatch, span, "expected bytes or a string");
             return None;
         }
-        let value = self.require_present(value, span, place)?;
+        let value = self.require_present(value, span)?;
         let value = self.fits(span, value, None)?;
         if value.ty == Type::Bytes {
             return Some(value);
@@ -353,7 +353,7 @@ impl Checker<'_> {
         expected: Option<&Type>,
     ) -> Option<Expr> {
         let value = self.optional(expr, place, expected)?;
-        self.require_present(value, ungroup(expr).span(), place)
+        self.require_present(value, ungroup(expr).span())
     }
 
     /// Check an expression where a missing result is meaningful. Nested
@@ -538,7 +538,7 @@ impl Checker<'_> {
                     );
                     return None;
                 }
-                let arg = self.require_present(arg, ungroup(operand).span(), place)?;
+                let arg = self.require_present(arg, ungroup(operand).span())?;
                 let arg = self.fits(operand.span(), arg, None)?;
                 node(
                     arg.ty.clone(),
@@ -673,8 +673,8 @@ impl Checker<'_> {
                 };
                 // An invalid operation wins over absence, and either
                 // missing operand wins over a nullable one (section 8.5).
-                let l = self.require_present(l, ungroup(left).span(), place)?;
-                let r = self.require_present(r, ungroup(right).span(), place)?;
+                let l = self.require_present(l, ungroup(left).span())?;
+                let r = self.require_present(r, ungroup(right).span())?;
                 let l = self.fits(left.span(), l, None)?;
                 let r = self.fits(right.span(), r, None)?;
                 build(ty, operation, l, r)
@@ -707,8 +707,8 @@ impl Checker<'_> {
                     );
                     return None;
                 }
-                let l = self.require_present(l, ungroup(left).span(), place)?;
-                let r = self.require_present(r, ungroup(right).span(), place)?;
+                let l = self.require_present(l, ungroup(left).span())?;
+                let r = self.require_present(r, ungroup(right).span())?;
                 let op = if op == BinOp::Eq {
                     BinaryOp::Eq
                 } else {
@@ -735,14 +735,7 @@ impl Checker<'_> {
 
     /// Only a dynamic left operand can be absent or null throughout a
     /// chain. A string subscript and a dot read share the same operation.
-    fn dynamic_read(
-        &mut self,
-        base: Expr,
-        key: Expr,
-        at: Span,
-        key_span: Span,
-        place: Place,
-    ) -> Option<Expr> {
+    fn dynamic_read(&mut self, base: Expr, key: Expr, at: Span, key_span: Span) -> Option<Expr> {
         let op = match required(&key.ty) {
             Type::Int => BinaryOp::AnyIndex,
             Type::String => BinaryOp::AnyField,
@@ -759,7 +752,7 @@ impl Checker<'_> {
                 return None;
             }
         };
-        let key = self.require_present(key, key_span, place)?;
+        let key = self.require_present(key, key_span)?;
         let key = self.fits(key_span, key, None)?;
         Some(Expr {
             at: self.pos(at),
@@ -789,14 +782,14 @@ impl Checker<'_> {
         let mut collection = self.optional(base, place, None)?;
         if matches!(required(&collection.ty), Type::Record(_)) {
             let key = self.record_key(index, place)?;
-            return self.record_read(whole.span(), base, collection, &key, place);
+            return self.record_read(whole.span(), base, collection, &key);
         }
         if *required(&collection.ty) == Type::Any {
             widen(&mut collection, &Type::Any);
             let key = self.optional(index, place, None)?;
-            return self.dynamic_read(collection, key, brackets, ungroup(index).span(), place);
+            return self.dynamic_read(collection, key, brackets, ungroup(index).span());
         }
-        self.collection_read(base, collection, brackets, place, |checker, ty| {
+        self.collection_read(base, collection, brackets, |checker, ty| {
             checker.value(index, place, Some(ty))
         })
     }
@@ -808,10 +801,9 @@ impl Checker<'_> {
         base: &ast::Expr,
         collection: Expr,
         at: Span,
-        place: Place,
         index: impl FnOnce(&mut Self, &Type) -> Option<Expr>,
     ) -> Option<Expr> {
-        let collection = self.require_present(collection, ungroup(base).span(), place)?;
+        let collection = self.require_present(collection, ungroup(base).span())?;
         let collection = self.fits(base.span(), collection, None)?;
         let (op, ty, key) = match &collection.ty {
             Type::List(item) => (BinaryOp::ListIndex, (**item).clone(), Type::Int),
@@ -885,9 +877,9 @@ impl Checker<'_> {
             );
             return None;
         }
-        let needle = self.require_present(needle, ungroup(left).span(), place)?;
+        let needle = self.require_present(needle, ungroup(left).span())?;
         let want = want.clone();
-        let collection = self.require_present(collection, ungroup(right).span(), place)?;
+        let collection = self.require_present(collection, ungroup(right).span())?;
         let needle = self.fits(left.span(), needle, Some(&want))?;
         let collection = self.fits(right.span(), collection, None)?;
         Some(Expr {
@@ -1052,7 +1044,7 @@ impl Checker<'_> {
     /// Give a record literal the common type without changing evaluation
     /// order. Field access uses the indices of that type, including in
     /// nested records. Lists can themselves contain record literals.
-    fn align_element(&self, value: &mut Expr, common: &Type) -> bool {
+    pub(crate) fn align_element(&self, value: &mut Expr, common: &Type) -> bool {
         if !self.assignable(&value.ty, common) {
             return false;
         }
@@ -1163,16 +1155,11 @@ impl Checker<'_> {
             let issue = if !seen.insert(name.name.as_str()) {
                 Some((Code::DuplicateDeclaration, "is declared twice in each"))
             } else if PREDECLARED.contains(&name.name.as_str())
-                || self
-                    .names
-                    .get(&name.name)
-                    .is_some_and(|decl| match (decl.kind, place) {
-                        (VarKind::Collect | VarKind::Each | VarKind::Param, _)
-                        | (_, Place::End) => true,
-                        (_, Place::Default | Place::ArgumentDefault | Place::FieldDefault) => false,
-                        (VarKind::Value, Place::Item(i)) => decl.item <= i,
-                        (_, Place::Item(i) | Place::Output(i)) => decl.item < i,
-                    })
+                || self.names.get(&name.name).is_some_and(|decl| {
+                    place == Place::End
+                        || matches!(decl.kind, VarKind::Collect | VarKind::Each)
+                        || self.visible(decl, place)
+                })
             {
                 Some((Code::Shadowing, "hides a visible name"))
             } else {
@@ -1200,8 +1187,10 @@ impl Checker<'_> {
                 Decl {
                     var,
                     kind,
+                    level: self.levels.len() - 1,
                     item: 0,
                     guarded: false,
+                    partial: false,
                 },
             );
             saved.push((name.name.clone(), previous));
@@ -1315,7 +1304,7 @@ impl Checker<'_> {
                 fields.push(Field {
                     name,
                     ty: value.ty.clone(),
-                    optional: self.presence(&value, place) == rcl_plan::Presence::Optional,
+                    optional: self.presence(&value) == rcl_plan::Presence::Optional,
                     default: None,
                 });
                 values.push(value);
@@ -1474,7 +1463,7 @@ impl Checker<'_> {
                 // it narrows the name in `$(name)` (language.md, section 8.7).
                 let v = self.name(id, place)?;
                 let v = self.narrow(v);
-                (self.require_present(v, id.span, place), id.span)
+                (self.require_present(v, id.span), id.span)
             }
             Piece::Insert { expr, .. } => (self.expr(expr, place, None), expr.span()),
             Piece::Fragments { span, .. } => {
@@ -1537,8 +1526,8 @@ impl Checker<'_> {
             return None;
         }
         match id.name.as_str() {
-            "result" => match (&mut self.binding, place) {
-                (Some(binding), Place::Output(_)) => {
+            "result" => match self.bindings.last() {
+                Some(binding) if !self.isolated => {
                     let ty = binding.ty.clone();
                     let id = match binding.var {
                         Some(id) => id,
@@ -1550,7 +1539,7 @@ impl Checker<'_> {
                                 Some(ty.clone()),
                                 binding_at,
                             );
-                            if let Some(binding) = &mut self.binding {
+                            if let Some(binding) = self.bindings.last_mut() {
                                 binding.var = Some(id);
                             }
                             id
@@ -1562,7 +1551,7 @@ impl Checker<'_> {
                     self.error(
                         Code::NotVisible,
                         id.span,
-                        "result can be used only in the output of an operation",
+                        "result can be used only in the output, changedWhen, failedWhen and the hooks of a step",
                     );
                     None
                 }
@@ -1573,22 +1562,22 @@ impl Checker<'_> {
             }
             name => {
                 let Some(decl) = self.names.get(name).copied() else {
-                    self.error(
-                        Code::UnknownName,
-                        id.span,
-                        format!("the name {name} is not declared"),
-                    );
+                    if !self.isolated && self.bound.contains(name) {
+                        self.error(
+                            Code::NotVisible,
+                            id.span,
+                            format!("{name} is bound in another scope and is not visible here"),
+                        );
+                    } else {
+                        self.error(
+                            Code::UnknownName,
+                            id.span,
+                            format!("the name {name} is not declared"),
+                        );
+                    }
                     return None;
                 };
-                let visible = match (decl.kind, place) {
-                    (VarKind::Collect | VarKind::Each, _) => true,
-                    (VarKind::Param, _) => true,
-                    (_, Place::Default | Place::ArgumentDefault | Place::FieldDefault) => false,
-                    (_, Place::End) => true,
-                    (VarKind::Value, Place::Item(i)) => decl.item <= i,
-                    (_, Place::Item(i) | Place::Output(i)) => decl.item < i,
-                };
-                if !visible {
+                if !self.visible(&decl, place) {
                     self.error(
                         Code::NotVisible,
                         id.span,
@@ -1719,12 +1708,12 @@ impl Checker<'_> {
                 },
             };
             if matches!(required(&base_value.ty), Type::Map(_)) {
-                return self.collection_read(base, base_value, dot, place, |_, _| Some(key));
+                return self.collection_read(base, base_value, dot, |_, _| Some(key));
             }
             widen(&mut base_value, &Type::Any);
-            return self.dynamic_read(base_value, key, dot, name.span, place);
+            return self.dynamic_read(base_value, key, dot, name.span);
         }
-        self.record_read(whole.span(), base, base_value, name, place)
+        self.record_read(whole.span(), base, base_value, name)
     }
 
     pub(super) fn record_key(&mut self, index: &ast::Expr, place: Place) -> Option<ast::Ident> {
@@ -1744,7 +1733,6 @@ impl Checker<'_> {
         base: &ast::Expr,
         value: Expr,
         name: &ast::Ident,
-        place: Place,
     ) -> Option<Expr> {
         // Resolve names before reading a possibly absent or null record.
         // Direct fields take precedence over S9 output shorthand.
@@ -1769,11 +1757,11 @@ impl Checker<'_> {
             );
             return None;
         };
-        let value = self.require_present(value, ungroup(base).span(), place)?;
+        let value = self.require_present(value, ungroup(base).span())?;
         let mut value = self.fits(base.span(), value, None)?;
         if let Some(output) = output {
             let inner = self.read_field(value, output, whole);
-            value = self.require_present(inner, whole, place)?;
+            value = self.require_present(inner, whole)?;
         }
         Some(self.read_field(value, selected, whole))
     }
@@ -1800,24 +1788,31 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether the optional fields of a result are present in `place`
-    /// (language.md, section 16.9).
-    fn present(&self, base: &Expr, place: Place) -> bool {
+    /// Whether the optional fields of a result are present where it is
+    /// read (language.md, section 16.9; execution.md, section 9).
+    pub(crate) fn present(&self, base: &Expr) -> bool {
         let ExprKind::Var { var } = base.kind else {
             return false;
         };
+        let variable = &self.vars[var as usize];
+        let decl = self
+            .names
+            .get(&variable.name)
+            .filter(|decl| decl.var == var);
+        if decl.is_some_and(|decl| decl.partial) {
+            return false;
+        }
         if self.known_success(base) {
             return true;
         }
-        let kind = self.vars[var as usize].kind;
-        if kind == VarKind::ResultBinding {
-            return matches!(place, Place::Output(_));
+        match variable.kind {
+            VarKind::ResultBinding => self
+                .bindings
+                .iter()
+                .any(|b| b.var == Some(var) && b.present),
+            VarKind::Result => decl.is_some_and(|decl| !decl.guarded),
+            _ => false,
         }
-        let name = &self.vars[var as usize].name;
-        let Some(decl) = self.names.get(name) else {
-            return false;
-        };
-        kind == VarKind::Result && decl.var == var && !decl.guarded
     }
 }
 

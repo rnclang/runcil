@@ -185,11 +185,6 @@ impl<'a> Checker<'a> {
                     import.span,
                     "checking imports needs the project loader",
                 ),
-                Decl::Handler(handler) => self.error(
-                    Code::NotSupported,
-                    handler.body.header,
-                    "handlers are not supported yet",
-                ),
                 Decl::Session(s) => self.error(
                     Code::NotSupported,
                     s.header,
@@ -201,7 +196,7 @@ impl<'a> Checker<'a> {
                     "configured sessions are not supported yet",
                 ),
                 Decl::Record(_) | Decl::Params(_) => {}
-                Decl::Resources(_) | Decl::Test(_) | Decl::Defaults(_) => {}
+                Decl::Resources(_) | Decl::Test(_) | Decl::Defaults(_) | Decl::Handler(_) => {}
             }
         }
         let params = self.parameter_sources(file);
@@ -606,7 +601,7 @@ impl<'a> Checker<'a> {
                     match (var, self.optional(&binding.value, place, None)) {
                         (Some(var), Some(mut value)) => {
                             self.set_type(*var, value.ty.clone());
-                            self.vars[*var as usize].presence = self.presence(&value, place);
+                            self.vars[*var as usize].presence = self.presence(&value);
                             self.constant(&mut value);
                             entries.push(Entry { var: *var, value });
                         }

@@ -883,6 +883,32 @@ fn repeated_operations_cannot_run_once_by_accident() {
     assert!(err.to_string().contains("repeated operations"), "{err}");
 }
 
+// The generator has no rows for sequences yet (#28). A plan that has
+// them stops the build instead of running without them.
+#[test]
+fn sequences_stop_the_build_until_the_generator_writes_them() {
+    for (source, want) in [
+        (
+            "group \"g\":\n    steps:\n        message \"ok\"\n",
+            "groups",
+        ),
+        ("match true:\n    true: message \"one\"\n", "match steps"),
+        (
+            "handler h:\n    message \"done\"\n\nmessage \"x\", notify: h\n",
+            "handlers",
+        ),
+        (
+            "message \"x\":\n    always:\n        message \"done\"\n",
+            "hooks",
+        ),
+        ("message \"x\", policy.timeout: 1m\n", "policies"),
+    ] {
+        let p = plan(source);
+        let err = generate(&p, &pack()).unwrap_err();
+        assert!(err.to_string().contains(want), "{source}: {err}");
+    }
+}
+
 #[test]
 fn collection_access_uses_one_native_call_for_each_operation() {
     let source = "param n: int\nparam xs: list[int]\nparam m: map[int?]\noutput: [xs[n] in xs, \"k\" not in m]\n";

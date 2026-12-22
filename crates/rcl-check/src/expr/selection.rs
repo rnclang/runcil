@@ -78,7 +78,7 @@ impl Checker<'_> {
         })
     }
 
-    fn pattern(&mut self, pattern: &ast::Pattern, ty: &Type) -> Option<MatchPattern> {
+    pub(crate) fn pattern(&mut self, pattern: &ast::Pattern, ty: &Type) -> Option<MatchPattern> {
         let at = pattern.minus.unwrap_or_else(|| pattern.literal.span());
         match (&pattern.literal, ty) {
             (ast::Expr::Bool(value, _), Type::Bool) => Some(MatchPattern::Bool(*value)),

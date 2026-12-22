@@ -26,6 +26,7 @@ mod project;
 mod record;
 mod resource;
 mod select;
+mod step;
 mod template;
 
 pub use invoke::complete_operation;
@@ -39,11 +40,11 @@ use std::sync::Arc;
 use rcl_contract::{Contract, Profile};
 use rcl_diag::{Code, Diagnostic, Source, Span};
 use rcl_plan::{
-    CliOption, Entry, Level, Plan, Pos, Presence, RecordType, Scenario, Step, Type, Values, VarId,
+    CliOption, Entry, Level, Plan, Pos, Presence, RecordType, Scenario, Type, Values, VarId,
     VarKind, Variable,
 };
 use rcl_syntax::Parsed;
-use rcl_syntax::ast::{self, Item};
+use rcl_syntax::ast;
 
 /// Checks a parsed file against `contracts` and `profile`.
 ///
@@ -148,10 +149,16 @@ fn finish_diagnostics(diags: &mut Vec<Diagnostic>) {
 struct Decl {
     var: VarId,
     kind: VarKind,
+    /// The open sequence that declares it, an index of [`Checker::levels`].
+    level: usize,
     /// The index of the item that declares it; 0 for a parameter.
     item: usize,
-    /// Whether the operation that publishes a result has a guard.
+    /// Whether the step that publishes a result can be skipped or can fail
+    /// without ending the run: it has a guard, or it may allow failure.
     guarded: bool,
+    /// Whether the output of a `match` step can be missing after a
+    /// success, because a case has no output.
+    partial: bool,
 }
 
 /// Where an expression stands. Visibility and presence depend on it.
@@ -172,12 +179,16 @@ enum Place {
     End,
 }
 
-/// The binding `result` while the output of an invocation is checked.
+/// The binding `result` of a step: in its output, `changedWhen` and
+/// `failedWhen`, or in its hooks.
 #[derive(Debug, Clone)]
 struct Binding {
     ty: Type,
     at: Pos,
     var: Option<VarId>,
+    /// Whether the optional fields of the result are present: after a try
+    /// that did its work, but not in a hook.
+    present: bool,
 }
 
 #[derive(Clone)]
@@ -215,7 +226,19 @@ struct Checker<'a> {
     /// The predeclared records, once an expression reads them as a whole.
     args_var: Option<VarId>,
     params_var: Option<VarId>,
-    binding: Option<Binding>,
+    /// The bindings of `result` that are open, the innermost last.
+    bindings: Vec<Binding>,
+    /// The sequences that are open, the scenario first.
+    levels: Vec<step::Level>,
+    /// The names that a step binds somewhere in the steps that are being
+    /// checked. Where such a name is not visible, a use is `RCL2009`.
+    bound: HashSet<String>,
+    /// The handlers of the scopes that are open, the outermost first.
+    handler_scopes: Vec<HashMap<String, rcl_plan::HandlerId>>,
+    /// Every handler of the file, by its identifier.
+    handlers: Vec<step::HandlerInfo>,
+    /// The handlers whose steps are being checked, the innermost last.
+    current_handler: Vec<rcl_plan::HandlerId>,
     catalog: Rc<template::Catalog>,
     /// Distinguishes inferred layouts from isolated templates and tests.
     scope: usize,
@@ -263,7 +286,12 @@ impl<'a> Checker<'a> {
             defaults: Vec::new(),
             args_var: None,
             params_var: None,
-            binding: None,
+            bindings: Vec::new(),
+            levels: vec![step::Level::default()],
+            bound: HashSet::new(),
+            handler_scopes: Vec::new(),
+            handlers: Vec::new(),
+            current_handler: Vec::new(),
             catalog: Rc::default(),
             scope: 0,
             isolated: false,
@@ -303,7 +331,10 @@ impl<'a> Checker<'a> {
         self.var_types[var as usize] = Some(ty);
     }
 
-    /// Declares a name of the scenario, or reports `RCL2006`.
+    /// Declares a name of the open sequence at the index `item`. A name
+    /// that the sequence declares already is `RCL2006`, and a name that is
+    /// visible from an outer scope is `RCL2007` (language.md, section
+    /// 28.8). The predeclared names belong to the scope of the scenario.
     fn declare(
         &mut self,
         id: &ast::Ident,
@@ -311,24 +342,55 @@ impl<'a> Checker<'a> {
         item: usize,
         guarded: bool,
     ) -> Option<VarId> {
-        if PREDECLARED.contains(&id.name.as_str()) || self.names.contains_key(&id.name) {
-            self.error(
-                Code::DuplicateDeclaration,
-                id.span,
-                format!("the name {} is already declared", id.name),
-            );
-            return None;
+        let level = self.levels.len() - 1;
+        let existing = self.names.get(&id.name).copied();
+        let predeclared = PREDECLARED.contains(&id.name.as_str());
+        let clash = match existing {
+            Some(decl)
+                if decl.level == level
+                    && !matches!(decl.kind, VarKind::Each | VarKind::Collect) =>
+            {
+                Some(Code::DuplicateDeclaration)
+            }
+            Some(decl) if self.visible(&decl, Place::Item(item)) => Some(Code::Shadowing),
+            _ if predeclared && level == 0 => Some(Code::DuplicateDeclaration),
+            _ if predeclared => Some(Code::Shadowing),
+            _ => None,
+        };
+        match clash {
+            Some(Code::Shadowing) => {
+                self.error(
+                    Code::Shadowing,
+                    id.span,
+                    format!("{} hides a visible name", id.name),
+                );
+                return None;
+            }
+            Some(code) => {
+                self.error(
+                    code,
+                    id.span,
+                    format!("the name {} is already declared", id.name),
+                );
+                return None;
+            }
+            None => {}
         }
         let var = self.new_var(&id.name, kind, None, self.pos(id.span));
-        self.names.insert(
+        let previous = self.names.insert(
             id.name.clone(),
             Decl {
                 var,
                 kind,
+                level,
                 item,
                 guarded,
+                partial: false,
             },
         );
+        if let Some(saved) = self.levels.last_mut() {
+            saved.saved.push((id.name.clone(), previous));
+        }
         Some(var)
     }
 
@@ -362,62 +424,29 @@ impl<'a> Checker<'a> {
             }
             param_vars.push(var);
         }
-        let mut item_vars: Vec<Vec<Option<VarId>>> = Vec::new();
-        for (i, item) in file.items.iter().enumerate() {
-            let vars = match item {
-                Item::Values(values) => values
-                    .bindings
-                    .iter()
-                    .map(|b| self.declare(&b.name, VarKind::Value, i, false))
-                    .collect(),
-                Item::Group(group) => {
-                    self.error(
-                        Code::NotSupported,
-                        group.header,
-                        "groups are not supported yet",
-                    );
-                    Vec::new()
-                }
-                Item::Match(step) => {
-                    self.error(
-                        Code::NotSupported,
-                        step.header,
-                        "match steps are not supported yet",
-                    );
-                    Vec::new()
-                }
-                Item::Invoke(inv) => {
-                    let guarded = inv
-                        .properties()
-                        .iter()
-                        .any(|p| matches!(p, ast::Property::When { .. }));
-                    let alias = inv.alias.as_ref();
-                    vec![alias.and_then(|a| self.declare(a, VarKind::Result, i, guarded))]
-                }
-            };
-            item_vars.push(vars);
-        }
+        self.bound = step::bound_names(&file.items);
+        let parts = step::parts(&file.items);
+        let item_vars = self.declare_parts(&parts);
 
         let params = self.parameters(sources, &param_vars);
 
-        let defaults = self.argument_defaults(&file.declarations);
-        let mut steps = Vec::new();
-        for (i, (item, vars)) in file.items.iter().zip(item_vars).enumerate() {
-            match item {
-                Item::Values(values) => {
-                    let bindings: Vec<_> = values.bindings.iter().collect();
-                    if let Some(step) = self.values(&bindings, values.span, i, &vars) {
-                        steps.push(Step::Values(step));
-                    }
-                }
-                Item::Match(_) | Item::Group(_) => {}
-                Item::Invoke(inv) => {
-                    if let Some(op) = self.invoke(inv, i, vars[0], &defaults) {
-                        steps.push(Step::Operation(Box::new(op)));
-                    }
-                }
-            }
-        }
+        let defaults = self.argument_defaults(file.declarations.iter().filter_map(|d| match d {
+            ast::Decl::Defaults(block) => Some(block),
+            _ => None,
+        }));
+        let handlers: Vec<&ast::Handler> = file
+            .declarations
+            .iter()
+            .filter_map(|d| match d {
+                ast::Decl::Handler(handler) => Some(handler),
+                _ => None,
+            })
+            .collect();
+        self.open_handlers(&handlers);
+        let steps = self.steps(&parts, item_vars, &defaults);
+        let handlers = self.handlers(&handlers, &defaults);
+        self.handler_scopes.pop();
+        self.handler_cycles();
 
         let output = file.output.as_ref().and_then(|out| {
             let ty = match &out.ty {
@@ -435,6 +464,7 @@ impl<'a> Checker<'a> {
             file: self.file.clone(),
             params,
             steps,
+            handlers,
             output,
         }
     }
@@ -563,7 +593,7 @@ impl<'a> Checker<'a> {
             ) {
                 (Some(var), Some(mut value)) => {
                     self.set_type(var, value.ty.clone());
-                    self.vars[var as usize].presence = self.presence(&value, Place::Item(item));
+                    self.vars[var as usize].presence = self.presence(&value);
                     self.constant(&mut value);
                     entries.push(Entry { var, value });
                 }

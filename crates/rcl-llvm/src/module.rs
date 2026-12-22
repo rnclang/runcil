@@ -223,13 +223,38 @@ impl<'a> Gen<'a> {
     fn slots_and_results(&mut self) -> Result<(), Error> {
         let plan: &'a Plan = self.plan;
         let mut alias = BTreeMap::new();
+        if let Some(handler) = plan.scenario.handlers.first() {
+            return Err(Error(format!(
+                "{}: native execution of handlers is not supported yet",
+                handler.at
+            )));
+        }
         for step in &plan.scenario.steps {
-            let Step::Operation(op) = step else {
-                continue;
+            let op = match step {
+                Step::Values(_) => continue,
+                Step::Operation(op) => op,
+                Step::Group(group) => {
+                    return Err(Error(format!(
+                        "{}: native execution of groups is not supported yet",
+                        group.at
+                    )));
+                }
+                Step::Match(step) => {
+                    return Err(Error(format!(
+                        "{}: native execution of match steps is not supported yet",
+                        step.at
+                    )));
+                }
             };
             if op.each.is_some() {
                 return Err(Error(format!(
                     "{}: native execution of repeated operations is not supported yet",
+                    op.at
+                )));
+            }
+            if !op.policies.is_empty() || !op.notify.is_empty() || op.hooks.is_some() {
+                return Err(Error(format!(
+                    "{}: native execution of policies, notify and hooks is not supported yet",
                     op.at
                 )));
             }
@@ -510,6 +535,9 @@ impl<'a> Gen<'a> {
                     ("arg_count", Word::Int(count)),
                     ("expr", output),
                 ]);
+            }
+            Step::Group(_) | Step::Match(_) => {
+                return Err(Error("the generator has no rows for this step yet".into()));
             }
         }
         Ok(())

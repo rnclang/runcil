@@ -2991,26 +2991,6 @@ fn malformed_match_plans_are_rejected_before_codegen() {
 }
 
 #[test]
-fn unimplemented_handlers_and_hooks_are_never_skipped() {
-    for (source, at) in [
-        ("handler h:\n    message \"done\"\n", (1, 1)),
-        (
-            "exec \"x\":\n    always:\n        message \"done\"\n",
-            (2, 5),
-        ),
-        (
-            "exec \"x\":\n    on failure:\n        message \"error\"\n",
-            (2, 5),
-        ),
-    ] {
-        let errors = check_all(source).unwrap_err();
-        let d = &errors[0];
-        assert_eq!(d.code.to_string(), "RCL2104");
-        assert_eq!((d.position.line, d.position.column), at);
-    }
-}
-
-#[test]
 fn exec_read_matches_an_explicit_assertion_before_defaults() {
     for (short, long) in [
         (
@@ -3402,10 +3382,10 @@ output:
 fn operation_each_respects_scope_and_collection_types() {
     for (source, code) in [
         ("message x, each: x in 3\n", "RCL2301"),
-        ("message x, each: x in x\n", "RCL2001"),
+        ("message x, each: x in x\n", "RCL2009"),
         ("message x, each: x, x in [1]\n", "RCL2006"),
         ("param x: int\nmessage x, each: x in [1]\n", "RCL2007"),
-        ("message x, each: x in [\"ok\"]\nmessage x\n", "RCL2001"),
+        ("message x, each: x in [\"ok\"]\nmessage x\n", "RCL2009"),
         ("message i, each: i, x in [\"ok\"]\n", "RCL2301"),
         (
             "message x as m, each: x in [\"ok\"]\noutput: m.items\n",
@@ -3472,33 +3452,11 @@ output: batch.items
 
 #[test]
 fn unimplemented_properties_cannot_silently_change_a_program() {
-    for (source, at) in [
-        ("exec \"x\", notify: restart\n", (1, 11)),
-        ("exec \"x\", concurrency: 2, each: x in [1]\n", (1, 11)),
-        ("exec \"x\", policy.timeout: 1m\n", (1, 11)),
-        ("exec \"x\":\n    sensitive: true\n", (2, 5)),
-        ("exec \"x\":\n    outputs.text: result.text\n", (2, 5)),
-    ] {
-        let errors = check_all(source).unwrap_err();
-        let d = &errors[0];
-        assert_eq!(d.code.to_string(), "RCL2104", "{source}");
-        assert_eq!((d.position.line, d.position.column), at, "{source}");
-    }
-}
-
-#[test]
-fn group_execution_cannot_be_silently_skipped() {
-    let errors = check_all("group \"deploy\":\n    steps:\n        message \"ok\"\n").unwrap_err();
-    assert_eq!(errors[0].code.to_string(), "RCL2104");
-    assert_eq!((errors[0].position.line, errors[0].position.column), (1, 1));
-}
-
-#[test]
-fn match_step_reports_unsupported_before_it_can_be_skipped() {
-    let source = "match true:\n    true: message \"one\"\nmessage \"two\"\n";
-    let errors = check_all(source).unwrap_err();
-    assert_eq!(errors[0].code.to_string(), "RCL2104");
-    assert_eq!((errors[0].position.line, errors[0].position.column), (1, 1));
+    // sensitive waits for the levels of secrets (#31).
+    let errors = check_all("exec \"x\":\n    sensitive: true\n").unwrap_err();
+    let d = &errors[0];
+    assert_eq!(d.code.to_string(), "RCL2104");
+    assert_eq!((d.position.line, d.position.column), (2, 5));
 }
 
 #[test]
@@ -5705,4 +5663,161 @@ fn a_guard_narrows_a_name_inserted_with_a_dollar_sign() {
         ),
         ("RCL2304".to_owned(), 3, 15)
     );
+}
+
+// Groups, match steps, hooks and handlers are sequences of the plan
+// (design/runtime.md of rnclang/rnclang, section 13). The validator accepts
+// what the checker writes, and the JSON keeps all of it.
+#[test]
+fn sequences_of_steps_form_a_valid_plan() {
+    let source = r#"param servers: list[string]
+param family: string
+
+handler restart:
+    exec ["systemctl", "restart", "app"]
+
+@[concurrency]: 2
+@[maxFailures]: 1
+exec ["deploy", server] as deploys:
+    each: server in servers
+    policy:
+        timeout: 5m
+        attempts: 3
+        delay: 2s
+        changedWhen: result.exitCode == 0
+    notify: restart
+
+group "Check" as check:
+    policy:
+        allowFail: true
+    values:
+        target: "/opt/app"
+    steps:
+        exec ["test", "-d", target] as probe
+    output: probe.exitCode
+
+match family as installed:
+    "debian", "ubuntu":
+        exec ["apt-get", "install", "-y", "app"] as apt
+        output: apt.exitCode
+    else:
+        exec ["true"] as other
+        output: 0
+
+exec ["app", "migrate"]:
+    on failure:
+        message "migration failed: $(result.stderr ?? "")"
+    always:
+        message "done"
+
+output: installed.output ?? -1
+"#;
+    let plan = check_all(source).unwrap_or_else(|d| panic!("{d:?}"));
+    plan.validate().unwrap();
+    round_trip("sequences", &plan);
+
+    let handler = &plan.scenario.handlers[0];
+    assert_eq!(handler.name, "restart");
+    assert_eq!(handler.steps.steps.len(), 1);
+
+    let kinds: Vec<&str> = plan
+        .scenario
+        .steps
+        .iter()
+        .map(|step| match step {
+            Step::Values(_) => "values",
+            Step::Operation(_) => "operation",
+            Step::Group(_) => "group",
+            Step::Match(_) => "match",
+        })
+        .collect();
+    assert_eq!(kinds, ["operation", "group", "match", "operation"]);
+
+    let Step::Operation(deploy) = &plan.scenario.steps[0] else {
+        unreachable!()
+    };
+    assert!(deploy.each.is_some());
+    assert!(deploy.concurrency.is_some() && deploy.max_failures.is_some());
+    let policies: Vec<&str> = deploy.policies.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(policies, ["timeout", "attempts", "delay", "changedWhen"]);
+    assert_eq!(deploy.notify[0].handler, handler.id);
+    let tried = deploy.result.expect("changedWhen reads result");
+    assert_eq!(plan.variables[tried as usize].kind, VarKind::ResultBinding);
+
+    let Step::Group(group) = &plan.scenario.steps[1] else {
+        unreachable!()
+    };
+    assert_eq!(group.policies[0].name, "allowFail");
+    assert_eq!(group.steps.steps.len(), 2);
+    assert!(group.steps.output.is_some());
+
+    let Step::Match(installed) = &plan.scenario.steps[2] else {
+        unreachable!()
+    };
+    assert_eq!(installed.cases.len(), 1);
+    assert_eq!(installed.cases[0].patterns.len(), 2);
+    assert!(
+        installed
+            .fallback
+            .as_ref()
+            .is_some_and(|f| f.output.is_some())
+    );
+
+    let Step::Operation(migrate) = &plan.scenario.steps[3] else {
+        unreachable!()
+    };
+    let hooks = migrate.hooks.as_ref().expect("hooks");
+    assert!(hooks.on_failure.is_some() && hooks.always.is_some());
+    let published = hooks.result.expect("the hook reads result");
+    assert_eq!(
+        plan.variables[published as usize].kind,
+        VarKind::ResultBinding
+    );
+}
+
+// The names of a nested sequence stay inside it, and a group whose steps
+// run at the same time hides a result from the steps of its batch
+// (execution.md, sections 1 and 6.1).
+#[test]
+fn names_of_nested_sequences_follow_their_scopes() {
+    let cases = [
+        (
+            "a name of a group outside",
+            "group \"g\":\n    steps:\n        exec [\"a\"] as inner\n\nmessage inner.stdout\n",
+            Some(("RCL2009", 5, 9)),
+        ),
+        (
+            "a result of the same batch",
+            "group \"g\":\n    concurrency: 2\n    steps:\n        exec [\"a\"] as first\n        message first.stdout\n",
+            Some(("RCL2009", 5, 17)),
+        ),
+        (
+            "a result of an earlier batch",
+            "group \"g\":\n    concurrency: 2\n    steps:\n        exec [\"a\"] as first\n        values:\n            x: 1\n        message first.stdout\n",
+            None,
+        ),
+        (
+            "a group name in its own title",
+            "group \"$(g.output)\" as g:\n    steps:\n        exec [\"a\"]\n",
+            Some(("RCL2009", 1, 10)),
+        ),
+        (
+            "a handler that notifies itself",
+            "handler h:\n    exec [\"a\"]:\n        notify: h\n\nexec [\"b\"]:\n    notify: h\n",
+            Some(("RCL2008", 1, 9)),
+        ),
+        (
+            "an unknown handler",
+            "exec [\"b\"]:\n    notify: missing\n",
+            Some(("RCL2001", 2, 13)),
+        ),
+    ];
+    for (name, source, want) in cases {
+        let got = check_all(source).err().map(|diags| {
+            let d = &diags[0];
+            (d.code.to_string(), d.position.line, d.position.column)
+        });
+        let want = want.map(|(code, line, column)| (code.to_owned(), line, column));
+        assert_eq!(got, want, "{name}");
+    }
 }

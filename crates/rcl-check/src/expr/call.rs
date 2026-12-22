@@ -161,7 +161,7 @@ impl Checker<'_> {
         // Leave an empty list for the selected signature.
         for arg in &mut args {
             let value = match std::mem::replace(&mut arg.value, ArgumentValue::Invalid) {
-                ArgumentValue::Checked(value) => self.require_present(value, arg.span, place),
+                ArgumentValue::Checked(value) => self.require_present(value, arg.span),
                 ArgumentValue::Source(expr) if super::is_empty_list(expr) => {
                     arg.value = ArgumentValue::Source(expr);
                     continue;

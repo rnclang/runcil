@@ -2,9 +2,7 @@
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
 check/build.yaml	Darwin loads only the module for Darwin
 check/build.yaml	Linux loads only the module for Linux
-check/build.yaml	the conditions of a group and of its step together
 check/commands.yaml	alias with the name of the operation sh
-check/commands.yaml	empty name of a shell
 check/commands.yaml	insertion after a backslash
 check/commands.yaml	insertion after a backslash between double quotes
 check/commands.yaml	insertion after a here-document
@@ -19,50 +17,10 @@ check/commands.yaml	secret in a script
 check/commands.yaml	secret in a script with expose, in env and in stdin
 check/errors.yaml	a secret as data
 check/errors.yaml	a session as data
-check/execution.yaml	concurrency below one
-check/execution.yaml	concurrency of the wrong type
-check/execution.yaml	concurrency that is not known
-check/execution.yaml	concurrency that is the constant one
-check/execution.yaml	condition that is no bool
-check/execution.yaml	conditions read the result of a try
-check/execution.yaml	name of a case used outside
-check/execution.yaml	name of a group in its guard
-check/execution.yaml	name of a group that hides another one
-check/execution.yaml	name of a group used outside
-check/execution.yaml	name of a hook used outside
-check/execution.yaml	name of a step in a nested group
-check/execution.yaml	name of a step in its own hook
-check/execution.yaml	name of each in the collection of the same step
-check/execution.yaml	name of each used outside
-check/execution.yaml	output of a group
-check/execution.yaml	output of a group that has none
-check/execution.yaml	output of a group with a guard
-check/execution.yaml	output of a match step
-check/execution.yaml	output of a match step without an output
 check/execution.yaml	output of a module that can fail
-check/execution.yaml	output that not every case has
-check/execution.yaml	outputs of cases without a common type
-check/execution.yaml	pattern of another type than the subject
-check/execution.yaml	pattern that occurs twice
 check/execution.yaml	policies from parameters
 check/execution.yaml	policies of a module invocation
-check/execution.yaml	policy of the wrong type
-check/execution.yaml	result fields after a tolerated failure
-check/execution.yaml	result fields if failure is not allowed
-check/execution.yaml	result fields if failure is perhaps allowed
-check/execution.yaml	result fields in a hook
-check/execution.yaml	result fields in a hook after a test
-check/execution.yaml	result in a hook of a group
-check/execution.yaml	result in a policy that is evaluated before the operation
 check/execution.yaml	result of a repeated module invocation
-check/execution.yaml	result of a step of the same batch
-check/execution.yaml	retryOn is no policy
-check/execution.yaml	steps of a repeated group run one after the other
-check/execution.yaml	steps of different batches
-check/execution.yaml	subject of a match step
-check/execution.yaml	timeout that is null
-check/execution.yaml	unknown policy
-check/execution.yaml	value of a group used in its steps and its output
 check/fail-code.yaml	a code in a module of the project
 check/fail-code.yaml	a code in the entry scenario
 check/fail-code.yaml	a code outside the ranges 4xxx and 5xxx
@@ -70,17 +28,6 @@ check/fail-code.yaml	a code that diagnostics.yaml does not have
 check/fail-code.yaml	a code that is not constant
 check/fail-code.yaml	fail with a code in an operation of std
 check/files.yaml	empty path of fs.read
-check/handlers.yaml	handler and notify
-check/handlers.yaml	handler declared twice
-check/handlers.yaml	handler of a group outside the group
-check/handlers.yaml	handler of a module is not visible to the caller
-check/handlers.yaml	handler of the file in a group
-check/handlers.yaml	handler sees a result that can be skipped
-check/handlers.yaml	handler that notifies itself
-check/handlers.yaml	handler with the name of a value
-check/handlers.yaml	handlers that notify each other
-check/handlers.yaml	result of a step in a handler is not visible outside
-check/handlers.yaml	unknown handler
 check/inventory.yaml	Host and Inventory without an import
 check/inventory.yaml	a module with two parameters of the type Inventory
 check/inventory.yaml	a parameter of the type Inventory named inventory
@@ -144,17 +91,7 @@ check/modules.yaml	type that a module does not export
 check/modules.yaml	type through two modules
 check/modules.yaml	types of two modules with one structure
 check/modules.yaml	unknown argument of a module
-check/policies.yaml	all policies of an operation and the policies of a group
-check/policies.yaml	backoff is no policy
-check/policies.yaml	dotted policy that a group cannot have
-check/policies.yaml	policy that a group cannot have
-check/policies.yaml	recovery is no policy
-check/policies.yaml	result in a group policy
-check/policies.yaml	timeout of zero
-check/prefix-properties.yaml	a policy that a group cannot have
 check/prefix-properties.yaml	prefix arguments of a module
-check/prefix-properties.yaml	prefixes of a group with its sections in the block
-check/prefix-properties.yaml	the names of each are visible in the prefixes and the block
 check/processes.yaml	a script cannot insert a value after a here-document operator
 check/processes.yaml	a variable cannot be the whole script
 check/secrets.yaml	a field that run does not have
@@ -226,18 +163,10 @@ check/targets.yaml	on with ssh, which needs settings
 check/targets.yaml	ssh is no session without settings
 check/targets.yaml	the target and sudo in using and in via
 check/targets.yaml	the target is no data
-check/titles.yaml	a group title cannot read the values of the group
-check/titles.yaml	a group title that is not a string
-check/titles.yaml	a string variable as the title of a group
 check/titles.yaml	a title and an argument named title
 check/titles.yaml	a title given to an argument of the module only through args
-check/titles.yaml	titles in every place
 lint/nolint.yaml	an argument title of a module is args.title
 lint/nolint.yaml	exec.read gives readOnly
-lint/nolint.yaml	no entry reaches a hook
-lint/nolint.yaml	no entry reaches the steps of a group
-lint/nolint.yaml	policy.timeout in three layouts
-lint/nolint.yaml	the title in the head of a group is title
 lint/rules.yaml	a deprecated operation and a deprecated argument
 lint/rules.yaml	a guard that reads a parameter
 lint/rules.yaml	a list with one element for a parameter with the marker single

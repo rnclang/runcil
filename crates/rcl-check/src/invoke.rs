@@ -11,11 +11,11 @@ use rcl_plan::{
 };
 use rcl_syntax::ast::{self, ArgValue, Key, Property};
 
-use crate::{Binding, Checker, Place};
+use crate::{Checker, Place, step};
 use rcl_fold::{self as consts, Value};
 
 /// Checked at declaration time, copied after an invocation's own arguments.
-pub(super) type ArgumentDefaults = BTreeMap<String, Vec<Arg>>;
+pub(crate) type ArgumentDefaults = BTreeMap<String, Vec<Arg>>;
 
 const EXEC_READ: &str = "exec.read";
 
@@ -52,13 +52,23 @@ pub fn complete_operation<'a>(contracts: &'a [Contract], prefix: &str) -> Vec<&'
 
 impl<'a> Checker<'a> {
     /// Check every named contract, even if this file has no invocations.
-    pub(super) fn argument_defaults(&mut self, declarations: &[ast::Decl]) -> ArgumentDefaults {
+    pub(super) fn argument_defaults<'b>(
+        &mut self,
+        blocks: impl Iterator<Item = &'b ast::Defaults>,
+    ) -> ArgumentDefaults {
+        self.scope_defaults(blocks, Place::ArgumentDefault)
+    }
+
+    /// The argument defaults of the blocks of one scope, checked in
+    /// `place`.
+    pub(super) fn scope_defaults<'b>(
+        &mut self,
+        blocks: impl Iterator<Item = &'b ast::Defaults>,
+        place: Place,
+    ) -> ArgumentDefaults {
         let mut defaults = ArgumentDefaults::new();
         let mut seen = BTreeSet::new();
-        for declaration in declarations {
-            let ast::Decl::Defaults(block) = declaration else {
-                continue;
-            };
+        for block in blocks {
             let operations: Vec<_> = block
                 .operations
                 .iter()
@@ -101,7 +111,7 @@ impl<'a> Checker<'a> {
                         );
                         continue;
                     }
-                    if let Some(checked) = self.argument(op, arg, value, Place::ArgumentDefault) {
+                    if let Some(checked) = self.argument(op, arg, value, place) {
                         defaults.entry(op.name.clone()).or_default().push(checked);
                     }
                 }
@@ -176,13 +186,17 @@ impl<'a> Checker<'a> {
         // The prefix properties are the first properties of the
         // invocation (language.md, section 39.12).
         let props = inv.properties();
+        // The limits are evaluated in the scope around the step, after the
+        // collection (execution.md, section 5.1). The names of `each` are
+        // not visible in them.
+        let limits = self.step_limits(&props, Place::Item(item));
         if let Some(Property::Each(each)) = props.iter().find(|p| matches!(p, Property::Each(_))) {
             return self.with_each(each, Place::Item(item), VarKind::Each, |checker, each| {
-                checker.check_invoke(inv, item, alias, defaults, Some(each))
+                checker.check_invoke(inv, item, alias, defaults, Some(each), limits)
             });
         }
         let mark = self.facts.len();
-        let operation = self.check_invoke(inv, item, alias, defaults, None);
+        let operation = self.check_invoke(inv, item, alias, defaults, None, limits);
         self.facts.truncate(mark);
         operation
     }
@@ -194,11 +208,12 @@ impl<'a> Checker<'a> {
         alias: Option<VarId>,
         defaults: &ArgumentDefaults,
         mut each: Option<Each>,
+        limits: Option<step::Limits>,
     ) -> Option<Operation> {
         let operation = inv.operation_head();
         let (op, read) = self.resolve(operation, true)?;
         let head = operation[0].span;
-        let mut failed = false;
+        let mut failed = limits.is_none();
 
         let provided = match &op.interface {
             None => true,
@@ -239,8 +254,24 @@ impl<'a> Checker<'a> {
         };
         let mut title = None;
         let mut output_prop = None;
+        let mut outputs_prop = None;
         let mut args = Vec::new();
         let mut bound: Vec<&str> = Vec::new();
+        let mut policies = Vec::new();
+        let mut notify = Vec::new();
+        let mut hooks = Vec::new();
+        // `result` of a try: in `changedWhen`, `failedWhen` and the output.
+        let plain = self.result_type(op, None);
+        let output_key = props.iter().find_map(|p| match p {
+            Property::Output(out) => Some(out.key),
+            Property::Fields { name, .. } if name.name == "outputs" => Some(name.span),
+            _ => None,
+        });
+        let mut tried = step::TryBinding {
+            ty: plain.clone(),
+            at: self.pos(output_key.unwrap_or(head)),
+            var: None,
+        };
 
         if let Some(primary) = &inv.primary {
             match &op.primary {
@@ -272,7 +303,7 @@ impl<'a> Checker<'a> {
         }
         for prop in &props {
             match prop {
-                Property::When { .. } | Property::Each(_) => {}
+                Property::When { .. } | Property::Each(_) | Property::Limit { .. } => {}
                 Property::Title { value, .. } => {
                     title = self.value(value, place, Some(&Type::String));
                     failed |= title.is_none();
@@ -297,11 +328,21 @@ impl<'a> Checker<'a> {
                             !self.bind_argument(op, &name, &value, place, &mut bound, &mut args);
                     }
                 }
-                Property::Hook { .. }
-                | Property::Notify { .. }
-                | Property::Limit { .. }
-                | Property::Sensitive { .. }
-                | Property::Fields { .. } => {
+                Property::Fields { name, fields } if name.name == "policy" => {
+                    match self.policies(fields, false, place, alias, &mut tried) {
+                        Some(checked) => policies.extend(checked),
+                        None => failed = true,
+                    }
+                }
+                Property::Fields { name, fields } if name.name == "outputs" => {
+                    outputs_prop = Some(fields);
+                }
+                Property::Notify { names, .. } => match self.notify(names) {
+                    Some(checked) => notify = checked,
+                    None => failed = true,
+                },
+                Property::Hook { kind, body } => hooks.push((*kind, body)),
+                Property::Sensitive { .. } | Property::Fields { .. } => {
                     self.error(
                         Code::NotSupported,
                         prop.span(),
@@ -339,7 +380,6 @@ impl<'a> Checker<'a> {
         if let Some(text) = &mut title {
             self.constant(text);
         }
-        let plain = self.result_type(op, None);
         let mut output = None;
         let mut output_type = None;
         if let Some(out) = output_prop {
@@ -353,12 +393,21 @@ impl<'a> Checker<'a> {
                 },
                 None => None,
             };
-            self.binding = Some(Binding {
-                ty: plain.clone()?,
-                at: self.pos(out.key),
-                var: None,
+            output = self.with_try(&mut tried, |checker| {
+                checker.value(&out.value, Place::Output(item), declared.as_ref())
             });
-            output = self.value(&out.value, Place::Output(item), declared.as_ref());
+            if let Some(value) = &mut output {
+                self.constant(value);
+                output_type = Some(value.ty.clone());
+            } else {
+                failed = true;
+            }
+        } else if let Some(fields) = outputs_prop {
+            // An entry can be possibly missing; its field is then optional
+            // (language.md, section 16.6).
+            output = self.with_try(&mut tried, |checker| {
+                checker.fields(fields, Place::Output(item), None)
+            });
             if let Some(value) = &mut output {
                 self.constant(value);
                 output_type = Some(value.ty.clone());
@@ -366,8 +415,7 @@ impl<'a> Checker<'a> {
                 failed = true;
             }
         }
-        let binding = self.binding.take().and_then(|b| b.var);
-        let result_type = if output_prop.is_some() {
+        let result_type = if output_prop.is_some() || outputs_prop.is_some() {
             self.result_type(op, output_type.as_ref())
         } else {
             plain
@@ -381,27 +429,35 @@ impl<'a> Checker<'a> {
             self.set_type(alias, published);
             // Only later reads can see a skipped process. Its own output
             // reads the successful result above, before publication.
-            if each.is_none()
-                && args.iter().any(|a| path_condition(op, &a.name))
-                && let Some(decl) = self.names.get_mut(&self.vars[alias as usize].name)
-            {
-                decl.guarded = true;
+            if each.is_none() && args.iter().any(|a| path_condition(op, &a.name)) {
+                self.guard_result(alias);
             }
         }
+        let hooks = match &result_type {
+            Some(ty) => self.hooks(&hooks, item, ty, inv.head[0].span, defaults),
+            None => None,
+        };
+        let hooks = hooks?;
         if failed {
             return None;
         }
+        let limits = limits?;
         Some(Operation {
             contract: format!("{}/{}", op.contract, op.name),
             at: self.pos(head),
             result_type: result_type?,
             name: alias,
-            result: binding,
+            result: tried.var,
             each,
+            concurrency: limits.concurrency,
+            max_failures: limits.max_failures,
             guard,
             title,
+            policies,
             args,
             output,
+            notify,
+            hooks,
         })
     }
 
@@ -488,6 +544,19 @@ impl<'a> Checker<'a> {
                     Code::InvalidArgument,
                     start,
                     format!("{} needs a nonempty path without U+0000", arg.name),
+                );
+                return None;
+            }
+            // The shell of a script is a program (operations.md, section 3.7).
+            if op.contract == "core"
+                && op.name == "sh"
+                && arg.name == "shell"
+                && constant.as_str() == Some("")
+            {
+                self.error(
+                    Code::InvalidArgument,
+                    start,
+                    "the shell of a script cannot be empty",
                 );
                 return None;
             }
@@ -763,7 +832,11 @@ impl<'a> Checker<'a> {
 
     /// The outer result has no contract fields or single output. Every
     /// reached iteration contributes to iterations, only successes to items.
-    fn aggregate_type(&mut self, iteration: &Type, output: Option<&Type>) -> Option<Type> {
+    pub(crate) fn aggregate_type(
+        &mut self,
+        iteration: &Type,
+        output: Option<&Type>,
+    ) -> Option<Type> {
         let name = match output {
             Some(output) => format!("result.each({iteration},{output})"),
             None => format!("result.each({iteration})"),
@@ -777,6 +850,35 @@ impl<'a> Checker<'a> {
                 "iterations",
                 Type::list(iteration.clone()),
             ));
+            self.records.insert(
+                name.clone(),
+                RecordType {
+                    name: name.clone(),
+                    fields,
+                },
+            );
+        }
+        Some(Type::Record(name))
+    }
+
+    /// The record type of the result of a group or of a `match` step: the
+    /// common fields, and the field `output` of the type `output` if the
+    /// step has an output (execution.md, sections 6 and 7).
+    pub(crate) fn sequence_type(&mut self, output: Option<&Type>) -> Option<Type> {
+        let name = match output {
+            Some(ty) => format!("sequence.result({ty})"),
+            None => "sequence.result".to_owned(),
+        };
+        if !self.records.contains_key(&name) {
+            let mut fields = self.common_fields()?;
+            if let Some(ty) = output {
+                fields.push(Field {
+                    name: "output".to_owned(),
+                    ty: ty.clone(),
+                    optional: true,
+                    default: None,
+                });
+            }
             self.records.insert(
                 name.clone(),
                 RecordType {
