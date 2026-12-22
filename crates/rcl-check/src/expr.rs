@@ -1441,6 +1441,11 @@ impl Checker<'_> {
         let ast::Expr::Name(_) = ungroup(source) else {
             return None;
         };
+        // A guard can narrow the name; the section stays the same.
+        let mut value = value;
+        while let ExprKind::Narrow { value: inner, .. } = &value.kind {
+            value = inner;
+        }
         let ExprKind::Var { var } = value.kind else {
             return None;
         };

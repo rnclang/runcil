@@ -5525,6 +5525,67 @@ output: render(hosts, ["b", "a"])
 }
 
 #[test]
+fn a_guard_keeps_the_separator_of_the_section_that_it_narrows() {
+    let source = r#"template t:
+    param names: list[string]
+
+    section hosts:
+        each: n in names
+        separator: ","
+        text: "$n"
+
+    data: collect
+        each: n in names
+        when: hosts has value
+        item: f|
+            $[hosts]
+
+output: render(t, ["a", "b"])
+"#;
+    let p = check_all(source).unwrap();
+    let ExprKind::Collect { item, .. } = &p.templates[0].body.kind else {
+        panic!("{:?}", p.templates[0].body)
+    };
+    let ExprKind::Block { fragments, .. } = &item.kind else {
+        panic!("{item:?}")
+    };
+    assert!(fragments[0].separator, "{fragments:?}");
+}
+
+#[test]
+fn templates_of_data_and_defaults_are_inferred_in_any_order() {
+    // The data of `a` stops at `b` before it reaches `c` in a first pass,
+    // and the default of `show` renders a template that is inferred later.
+    let source = r#"template show:
+    param x = render(number)
+
+    text: "$x"
+
+template a:
+    data: render(b) + render(c)
+
+template b:
+    data: 1
+
+template c:
+    data: render(d)
+
+template d:
+    data: 2
+
+template number:
+    data: 7
+
+output: [render(show), "$(render(a))"]
+"#;
+    let p = check_all(source).unwrap();
+    let show = p.templates.iter().find(|t| t.id.name == "show").unwrap();
+    assert_eq!(show.variables[0].ty, Type::Int);
+    let a = p.templates.iter().find(|t| t.id.name == "a").unwrap();
+    assert_eq!(a.body.ty, Type::Int);
+}
+
+#[test]
 fn templates_of_data_return_the_type_of_their_data() {
     // A template of data without a declared type can be used before its
     // declaration, also by another one.

@@ -247,3 +247,25 @@ fn a_lint_directive_leaves_the_plan_alone() {
 fn linux() -> rcl_contract::Target {
     rcl_contract::Target::new("linux", "amd64").unwrap()
 }
+
+#[test]
+fn an_imported_template_of_data_brings_the_layout_of_its_record() {
+    let input = r#"import "./lib.rcl"
+
+template label:
+    text: "$(render(lib.pair).name)"
+
+output: "$(render(lib.pair).size) $(render(label))"
+"#;
+    let library = r#"template pair:
+    data:
+        name: "a"
+        size: 1
+"#;
+    let plan = check(input, &[("lib.rcl", library)]).unwrap().plan;
+    plan.validate().unwrap();
+    let names: Vec<_> = plan.types.iter().map(|t| t.name.as_str()).collect();
+    let mut unique = names.clone();
+    unique.dedup();
+    assert_eq!(names, unique);
+}

@@ -75,12 +75,14 @@ impl<'a> Checker<'a> {
             }
         }
         // Inferred signature types can contain synthetic common records,
-        // and the inferred result of a template of data an anonymous one.
-        // Bring in their complete layouts before checking defaults or bodies.
+        // and the inferred result of a template of data an anonymous one,
+        // also in an imported module. Bring in their complete layouts
+        // before checking defaults or bodies.
         let mut pending: Vec<_> = self
             .catalog
             .local
             .values()
+            .chain(self.catalog.imports.values().flat_map(|e| e.values()))
             .flat_map(|sig| {
                 sig.params
                     .iter()
@@ -215,30 +217,34 @@ impl<'a> Checker<'a> {
         // Every template result is known before any default is checked.
         // Resolve omitted parameter types before checking calls, including
         // calls in earlier templates and imports of this module.
-        for t in &sources {
-            if t.parts
-                .iter()
-                .any(|part| matches!(part, TemplatePart::Param(p) if p.ty.is_none()))
-            {
-                self.infer_signature(parsed, t);
-            }
+        let untyped: Vec<_> = sources
+            .iter()
+            .filter(|t| {
+                t.parts
+                    .iter()
+                    .any(|part| matches!(part, TemplatePart::Param(p) if p.ty.is_none()))
+            })
+            .collect();
+        for t in &untyped {
+            self.infer_signature(parsed, t);
         }
 
         // A template of data without a declared type returns the type of
-        // its data. Check them once to find the templates that each one
-        // calls, and again in the order of those calls.
-        let inferred: Vec<_> = (0..sources.len())
-            .filter(|&i| sources[i].body.key.name == "data" && sources[i].result.is_none())
+        // its data. Its data and the defaults of parameters can render
+        // other such templates, in any order of the source, so check them
+        // again as long as a pass gives another result.
+        let mut inferred: Vec<_> = sources
+            .iter()
+            .filter(|t| t.body.key.name == "data" && t.result.is_none())
             .collect();
-        if !inferred.is_empty() {
-            let mut calls = vec![Vec::new(); sources.len()];
-            for &i in &inferred {
-                calls[i] = self.infer_result(parsed, sources[i], &indices);
+        loop {
+            let before = inferred.len();
+            inferred.retain(|t| !self.infer_result(parsed, t));
+            if inferred.len() == before {
+                break;
             }
-            for i in order(&calls).ready {
-                if inferred.contains(&i) {
-                    self.infer_result(parsed, sources[i], &indices);
-                }
+            for t in &untyped {
+                self.infer_signature(parsed, t);
             }
         }
 
@@ -384,23 +390,12 @@ impl<'a> Checker<'a> {
     }
 
     /// Check a template of data without a declared type, and record the
-    /// type of its data as its result. Give the templates of the file
-    /// that it calls.
-    fn infer_result(
-        &mut self,
-        parsed: &'a Parsed,
-        t: &ast::Template,
-        indices: &HashMap<&str, usize>,
-    ) -> Vec<usize> {
+    /// type of its data as its result. Tell whether it has one now.
+    fn infer_result(&mut self, parsed: &'a Parsed, t: &ast::Template) -> bool {
         let mut checker = self.isolated(parsed);
         let sig = &self.catalog.local[&t.name.name];
         let result = checker.template(t, sig, None).map(|(_, body)| body.ty);
-        let calls = checker
-            .calls
-            .iter()
-            .filter(|id| id.file == self.file)
-            .filter_map(|id| indices.get(id.name.as_str()).copied())
-            .collect();
+        let known = result.is_some();
         self.record_origins.extend(checker.record_origins.drain());
         self.records.append(&mut checker.records);
         drop(checker);
@@ -410,7 +405,7 @@ impl<'a> Checker<'a> {
             .get_mut(&t.name.name)
             .expect("declared template")
             .result = result;
-        calls
+        known
     }
 
     fn template_inputs<'t>(

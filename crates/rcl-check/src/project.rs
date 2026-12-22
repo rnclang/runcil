@@ -1,7 +1,7 @@
 //! Checking a graph of parsed files. The loader owns file identity and
 //! reading. Here each edge is the index of the file that an import names.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use rcl_contract::{Contract, Profile};
@@ -121,11 +121,16 @@ pub fn check_project(
     let mut exports: Vec<Exports> = vec![Rc::default(); modules.len()];
     let mut templates = Vec::new();
     let mut imported_types = Vec::new();
+    // The layouts of the records of the modules checked so far. An
+    // imported signature can name one, such as the inferred result of a
+    // template of data.
+    let mut layouts = BTreeMap::new();
     let mut selected = None;
     let folding = crate::Folding::from_env();
     for i in schedule.ready {
         let parsed = &modules[i].parsed;
         let mut checker = Checker::new(parsed, contracts, profile, folding);
+        checker.records.clone_from(&layouts);
         let imports = aliases[i]
             .iter()
             .map(|(alias, &target)| (alias.clone(), Rc::clone(&exports[target])))
@@ -138,6 +143,12 @@ pub fn check_project(
             &modules[i].external,
         );
         exports[i] = Rc::clone(&checker.catalog.local);
+        layouts.extend(
+            checker
+                .records
+                .iter()
+                .map(|(name, record)| (name.clone(), record.clone())),
+        );
         templates.extend(bindings);
         if i != 0 {
             // Imported templates can build records and read resources.
@@ -184,5 +195,7 @@ pub fn check_project(
     checked.plan.resources.dedup_by(|a, b| a.path == b.path);
     checked.plan.types.extend(imported_types);
     checked.plan.types.sort_by(|a, b| a.name.cmp(&b.name));
+    // A layout of an imported module comes with each module that used it.
+    checked.plan.types.dedup_by(|a, b| a.name == b.name);
     Ok(checked)
 }
