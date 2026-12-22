@@ -797,6 +797,31 @@ does not open sessions yet. `local.exec` runs on this machine. They refuse
 an entry scenario with a required session, `session backup: host`, with
 the status 2: only a module call binds one.
 
+## Run over an inventory
+
+An inventory file lists hosts (inventory.md of the specification). A
+scenario that loops over hosts itself declares a parameter of the type
+`Inventory`; `Host` and `Inventory` need no import. Its program reads the
+file from `--inventory` and selects hosts with `--limit`:
+
+```rcl
+param inventory: Inventory
+
+message "$(len(inventory.hosts)) hosts"
+```
+
+The parameter has no option of its own, and the entry scenario can have
+only one (`RCL2211`). The runtime that runcil uses does not read the file
+yet, so such a run still stops with the status 2.
+
+A scenario without such a parameter runs once for each host through a
+wrapper, with the options `--forks`, `--max-failures`, `--user`,
+`--identity-file`, `--ask-password`, `--verify`, `--os`, `--become`,
+`--become-user` and `--ask-become-password` before the path. `run` checks
+these options, and refuses them without `--inventory` or for a scenario
+with an `Inventory` parameter, with the status 2. It cannot build the
+wrapper yet and stops with the status 1.
+
 ## Give a step a title
 
 `title` says what a step does, and the progress on standard error shows

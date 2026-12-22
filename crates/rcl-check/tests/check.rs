@@ -5320,6 +5320,63 @@ fn wrong_type_arguments_and_reserved_options_point_to_the_cause() {
 }
 
 #[test]
+fn an_inventory_parameter_takes_the_hosts_and_no_option_of_its_own() {
+    type Row = (&'static str, Option<(&'static str, u32, u32)>);
+    let rows: [Row; 6] = [
+        (
+            "param inventory: Inventory\noutput: [h.port for h in inventory.hosts]\n",
+            None,
+        ),
+        (
+            "param hosts: list[Host]\noutput: [h.name for h in hosts]\n",
+            None,
+        ),
+        (
+            "param all: Inventory\nparam limit: int = 1\n",
+            Some(("RCL2210", 2, 7)),
+        ),
+        (
+            "param all: Inventory\nparam web: Inventory\n",
+            Some(("RCL2211", 2, 7)),
+        ),
+        ("param host: Host[string]\n", Some(("RCL2305", 1, 18))),
+        (
+            "type Host:\n    id: int\n\nparam host: Host\noutput: host.id\n",
+            None,
+        ),
+    ];
+    for (source, expected) in rows {
+        match (check_all(source), expected) {
+            (Ok(_), None) => {}
+            (Err(errors), Some((code, line, column))) => {
+                assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+                assert_eq!(errors[0].code.to_string(), code, "{source}");
+                assert_eq!(
+                    (errors[0].position.line, errors[0].position.column),
+                    (line, column),
+                    "{source}"
+                );
+            }
+            (result, _) => panic!("{source}: {result:?}"),
+        }
+    }
+    // The prelude type comes from the core contract; a declared record of
+    // the same name stays the scenario's own.
+    for (source, name) in [
+        ("param inventory: Inventory\n", "core/Inventory"),
+        ("param host: Host\n", "core/Host"),
+        ("type Host:\n    id: int\n\nparam host: Host\n", "Host"),
+    ] {
+        let plan = check_all(source).unwrap();
+        assert_eq!(
+            plan.var(plan.scenario.params[0].var).ty,
+            Type::Record(name.into()),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn scalar_calls_and_integer_multiplication() {
     let source = "param raw: string\noutput: parse[int](text: raw) * 2 + 1\n";
     let p = check_all(source).unwrap();
