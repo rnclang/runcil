@@ -147,7 +147,7 @@ fn walk_items<'a>(
             }
             Item::Invoke(invoke) => {
                 visit(Node::Invoke(invoke), scope);
-                for property in &invoke.props {
+                for property in properties(invoke) {
                     if let Property::Hook { body, .. } = property {
                         walk_items(&body.items, scope, visit);
                     }
@@ -160,6 +160,11 @@ fn walk_items<'a>(
                     GroupPart::Defaults(defaults) => Some(defaults),
                     _ => None,
                 }));
+                for prefix in &group.prefixes {
+                    if let Property::Hook { body, .. } = &prefix.property {
+                        walk_items(&body.items, scope, visit);
+                    }
+                }
                 for part in &group.parts {
                     match part {
                         GroupPart::Property(property) => {

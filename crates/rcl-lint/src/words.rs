@@ -144,6 +144,11 @@ pub(crate) fn script(s: &Str) -> Script {
         if escaped {
             escaped = false;
             word.started = true;
+            // Between `"` a backslash escapes only `$`, `` ` ``, `"`, `\`
+            // and a line break, and stays before another character.
+            if quote == Some('"') && !"$`\"\\\n".contains(c) {
+                word.text.push('\\');
+            }
             word.text.push(c);
             after_gt = false;
             continue;

@@ -126,6 +126,9 @@ impl Walk<'_> {
                         property_paths(property, &mut owner.properties);
                     }
                     self.owners.push(owner);
+                    for prefix in &group.prefixes {
+                        self.hook(&prefix.property);
+                    }
                     for part in &group.parts {
                         match part {
                             GroupPart::Property(property) => self.hook(property),
@@ -180,6 +183,9 @@ impl Walk<'_> {
             property_paths(property, &mut owner.properties);
         }
         self.owners.push(owner);
+        for prefix in &invoke.prefixes {
+            self.hook(&prefix.property);
+        }
         for property in &invoke.props {
             self.hook(property);
         }

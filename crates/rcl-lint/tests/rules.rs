@@ -36,6 +36,16 @@ const ROWS: &[Row] = &[
         &[],
     ),
     (
+        "shell-in-exec",
+        "@[always]:\n    exec \"sh -c make\"\nexec \"make\"\n\n@[on failure]:\n    exec \"bash -c make\"\ngroup \"Build\":\n    steps:\n        exec \"make\"\n",
+        &[(2, 5), (6, 5)],
+    ),
+    (
+        "process-for-operation",
+        "sh \"sed \\\"\\\\-i\\\" /etc/app.conf\"\n",
+        &[],
+    ),
+    (
         "needless-shell",
         "sh 'make install'\nsh \"echo \\\"build done\\\"\"\nsh as notes:\n    script: \"git log --format=%h\"\n",
         &[(1, 1), (2, 1), (3, 1)],
@@ -115,4 +125,10 @@ fn a_selector_suppresses_advice_about_its_property_only() {
             ("attempts-without-delay".to_owned(), 5, 51),
         ]
     );
+}
+
+#[test]
+fn a_directive_in_a_prefix_hook_has_its_owner() {
+    let source = "@[always]:\n    @nolint(shell-in-exec): \"The hook needs a shell\"\n    exec \"sh -c make\"\nexec \"make\"\n";
+    assert_eq!(advice("shell-in-exec", source), []);
 }
