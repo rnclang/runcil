@@ -155,6 +155,16 @@ const ROWS: &[Row] = &[
         "param enabled: bool\n\ngroup \"Build\":\n    when: len(\"abc\") > 2\n    steps:\n        exec \"make\" when enabled and true\n        exec \"make\", when: \"$enabled\" == \"true\"\n",
         &[(4, 11)],
     ),
+    (
+        "suspicious-read-only",
+        "exec.read \"sed -i s/a/b/ /etc/app.conf\"\nexec.read \"curl -X POST https://example.com/hook\"\nexec.read [\"curl\", \"-O\", \"https://example.com/a.tgz\"]\nprobe \"/usr/bin/docker run --rm alpine true\"\nexec.read \"apt-get -y install nginx\"\n\ngroup \"Check\":\n    defaults for exec: readOnly: true\n    steps:\n        exec \"systemctl stop web\"\n",
+        &[(1, 6), (2, 6), (3, 6), (4, 1), (5, 6), (10, 9)],
+    ),
+    (
+        "suspicious-read-only",
+        "defaults for exec: readOnly: true\n\nparam target: string\n\nexec.read \"apt-get install --simulate nginx\"\nexec.read \"kubectl --dry-run=server delete job demo\"\nexec.read \"curl -X GET https://example.com\"\nexec.read \"systemctl $target restart\"\nsh \"systemctl restart web\", readOnly: true\nexec \"git push\", readOnly: false\nexec.read \"sed s/a/b/ /etc/app.conf\"\n",
+        &[],
+    ),
 ];
 
 /// A contract with a deprecated operation, a deprecated argument and an
@@ -224,4 +234,28 @@ fn a_selector_suppresses_advice_about_its_property_only() {
 fn a_directive_in_a_prefix_hook_has_its_owner() {
     let source = "@[always]:\n    @nolint(shell-in-exec): \"The hook needs a shell\"\n    exec \"sh -c make\"\nexec \"make\"\n";
     assert_eq!(advice("shell-in-exec", source), []);
+}
+
+#[test]
+fn the_advice_of_suspicious_read_only_names_the_program_and_the_action_only() {
+    let source = "exec.read \"curl -o /tmp/token-abc https://example.com/a\"\nexec.read \"git commit --message 'token-abc'\"\n";
+    let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+    let runs = |name: &str| name == "suspicious-read-only";
+    let messages: Vec<String> = lint(
+        &parsed,
+        &rcl_contract::spec(),
+        &Registry::standard(),
+        &runs,
+        Vec::new(),
+    )
+    .into_iter()
+    .map(|f| f.message)
+    .collect();
+    assert_eq!(
+        messages,
+        [
+            "the process is declared read-only, and curl changes a machine",
+            "the process is declared read-only, and git commit changes a machine",
+        ]
+    );
 }

@@ -83,12 +83,28 @@ change a machine, have no title, and say nothing about a second run.
 
 If the check fails, `lint` prints the errors and only the advice of the
 rules that need the syntax: `shell-in-exec`, `needless-shell`,
-`process-for-operation`, `attempts-without-delay` and `camel-case`. The
+`process-for-operation`, `attempts-without-delay`, `camel-case` and
+`suspicious-read-only`. The
 rules that need the check are `missing-title`, `unused`,
 `ignored-failure`, `untrimmed-stdout`, `short-form`, `constant-guard`,
 `deprecated` and `unconditional-process`. `exposed-secret` and
 `local-in-group` are not part of this version: they wait for secrets and
 sessions in the checker.
+
+`suspicious-read-only` compares a declaration of `readOnly` with the
+command: `exec.read`, `readOnly: true` of the step or of `defaults`, and
+`probe`. It knows the actions of some programs that change a machine,
+such as `git commit` and `systemctl restart`:
+
+```rcl
+exec.read "systemctl restart web"
+```
+
+The rule reads the words of the command and never runs it. It gives no
+advice for a word with an insertion, an option such as `git -C dir
+commit` before the action, `--dry-run` or `--simulate`, or a script of
+`sh`. Its advice names the program and the action, and no other word of
+the command.
 
 The section `lint` of `runcil.yaml` at the root of the project gives a
 rule the level `off`, `advice` (the default) or `error`. A rule at the

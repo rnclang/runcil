@@ -144,3 +144,32 @@ fn a_comment_suppresses_nothing() {
     assert_eq!(status, 0, "{err}");
     assert_eq!(heads(&err), ["main.rcl:3:1: advice RCL7003"]);
 }
+
+#[test]
+fn suspicious_read_only_at_every_level() {
+    let source = "exec.read \"git commit\"\n";
+    let dir = Temp::new("read-only", &[("main.rcl", source)]);
+    let (status, err) = runcil(&dir.0, &["lint", "main.rcl"]);
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(heads(&err), ["main.rcl:1:6: advice RCL7017"]);
+    assert!(err.contains("git commit changes a machine"), "{err}");
+    assert_eq!(runcil(&dir.0, &["lint", "--deny", "main.rcl"]).0, 1);
+
+    fs::write(
+        dir.0.join("runcil.yaml"),
+        "lint:\n  suspicious-read-only: error\n",
+    )
+    .unwrap();
+    let (status, err) = runcil(&dir.0, &["lint", "main.rcl"]);
+    assert_eq!(status, 1, "{err}");
+    assert_eq!(heads(&err), ["main.rcl:1:6: error RCL7017"]);
+
+    fs::write(
+        dir.0.join("runcil.yaml"),
+        "lint:\n  suspicious-read-only: off\n",
+    )
+    .unwrap();
+    let (status, err) = runcil(&dir.0, &["lint", "--deny", "main.rcl"]);
+    assert_eq!(status, 0, "{err}");
+    assert!(heads(&err).is_empty(), "{err}");
+}

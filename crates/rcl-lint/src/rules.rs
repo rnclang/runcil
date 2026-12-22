@@ -6,9 +6,9 @@ use std::str::FromStr;
 
 use rcl_diag::Code;
 
-use crate::check;
 use crate::tree::{self, Tree};
 use crate::{Finding, UNUSED};
+use crate::{check, read_only};
 
 /// What a rule needs. A rule that needs the check runs only when the check
 /// passes.
@@ -153,6 +153,11 @@ pub static RULES: &[Rule] = &[
         code: Code::UnconditionalProcess,
         needs: Needs::Check,
         find: check::unconditional_process,
+    },
+    Rule {
+        code: Code::SuspiciousReadOnly,
+        needs: Needs::Syntax,
+        find: read_only::suspicious_read_only,
     },
 ];
 
