@@ -266,6 +266,26 @@ With `--text café`, the result is `"5"`. No newline is added.
 Use `stdin: base64.decode("AP8=")` to send two binary bytes.
 Omitting `stdin` gives the child an empty input.
 
+`stdin` and the `content` of `file` have the type `stream`. A stream is a
+reference to bytes outside the scenario: a string, bytes, or a file that
+`fs.stream` names. Only an operation reads it, so `runcil check` reports
+`RCL2402` for a stream in a string, a list, a record, an operator, a
+function or an output. A `values` entry and the branches of `if`, `??` and
+`match` can hold one:
+
+```rcl
+param fresh: bool
+
+fs.stream "./dist/app.tar.gz" as artifact
+
+exec "tar -tzf -", stdin: artifact.output if fresh else "", readOnly: true
+```
+
+`runcil check` accepts this scenario. A program that reads a file through
+`fs.stream` needs a runtime pack with streams, so `runcil run` and
+`runcil build` stop with a message that the pack does not know
+`core/fs.stream`.
+
 ## Read a step's output
 
 A result exposes the fields of its output. Here `site.version` reads

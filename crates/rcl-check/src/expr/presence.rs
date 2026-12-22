@@ -82,7 +82,7 @@ impl Checker<'_> {
         self.require_present(value, span)
     }
 
-    pub(super) fn require_present(&mut self, value: Expr, span: Span) -> Option<Expr> {
+    pub(crate) fn require_present(&mut self, value: Expr, span: Span) -> Option<Expr> {
         if self.presence(&value) == Presence::Optional {
             self.error(
                 Code::MissingValueRead,

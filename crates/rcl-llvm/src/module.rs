@@ -615,6 +615,9 @@ impl<'a> Gen<'a> {
             Type::Duration => ("duration", Word::Null),
             Type::Datetime => ("datetime", Word::Null),
             Type::Float => ("float", Word::Null),
+            // A pack that reads streams names the kind (rnclang/runtime#36). An
+            // older pack reports that it does not know it.
+            Type::Stream => ("stream", Word::Null),
             // The assignment already established the only possible value.
             // The any descriptor preserves the null and has no children.
             Type::Null => ("any", Word::Null),

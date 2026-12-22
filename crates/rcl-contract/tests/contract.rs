@@ -18,7 +18,9 @@ fn the_contracts_of_the_specification_load() {
         ("list[string]", true, Some(1), Some(Literal::Command))
     );
     assert_eq!(exec.changed, Change::Unknown);
-    assert!(exec.arg("stdin").unwrap().utf8);
+    assert_eq!(exec.arg("stdin").unwrap().ty, "stream");
+    let stream = core.operation("fs.stream").unwrap();
+    assert_eq!(stream.result[0].ty, "stream");
     let probe = core.operation("probe").unwrap();
     assert_eq!(probe.form_of.as_deref(), Some("exec"));
     assert_eq!(probe.changed, Change::Never);

@@ -4,7 +4,8 @@
 //! the options of the entry scenario, operators,
 //! insertions, the binding of an invocation against the contract of its
 //! operation, also through `args`, command lines, results with `as`, the
-//! title of an invocation, and `output`.
+//! title of an invocation, `output`, and the places of the resource type
+//! `stream`.
 //!
 //! Contracts and the profile of the target are inputs. The checker knows no
 //! target names (constraint B8 of `design/backends.md` in rnclang/rnclang).
@@ -27,6 +28,7 @@ mod record;
 mod resource;
 mod select;
 mod step;
+mod stream;
 mod template;
 
 pub use invoke::complete_operation;
@@ -252,6 +254,9 @@ struct Checker<'a> {
     /// The hidden slot of the separator of each section of a template
     /// that has one, by the variable of the section.
     separators: HashMap<VarId, VarId>,
+    /// What the place of the next expression takes besides data. The
+    /// expression resets it for its parts.
+    streams: stream::Streams,
 }
 
 /// The names that every scenario predeclares (language.md, section 28.8).
@@ -299,6 +304,7 @@ impl<'a> Checker<'a> {
             template_refs: HashMap::new(),
             facts: Vec::new(),
             separators: HashMap::new(),
+            streams: stream::Streams::None,
         }
     }
 
@@ -471,6 +477,14 @@ impl<'a> Checker<'a> {
 
     /// Resolve a source type and report the first excess type argument at its source.
     fn type_name(&mut self, id: &ast::TypeRef) -> Option<Type> {
+        if id.name == "stream" {
+            self.error(
+                Code::ResourceEscape,
+                id.name_span,
+                "stream is a resource type; a place for data cannot have it",
+            );
+            return None;
+        }
         if !matches!(
             id.name.as_str(),
             "string"
@@ -587,6 +601,8 @@ impl<'a> Checker<'a> {
         let mut failed = schedule.ready.len() != n;
         for i in schedule.ready {
             let binding = bindings[i];
+            // A value can be a stream (network.md, section 10.3).
+            self.streams = stream::Streams::Any;
             match (
                 vars[i],
                 self.optional(&binding.value, Place::Item(item), None),

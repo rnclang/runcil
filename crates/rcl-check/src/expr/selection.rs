@@ -6,6 +6,7 @@ use rcl_diag::Code;
 use rcl_plan::{Expr, ExprKind, MatchArm, MatchPattern, Type};
 use rcl_syntax::ast;
 
+use crate::stream::Streams;
 use crate::{Checker, Place};
 
 impl Checker<'_> {
@@ -14,6 +15,7 @@ impl Checker<'_> {
         selection: &ast::MatchValue,
         place: Place,
         expected: Option<&Type>,
+        streams: Streams,
     ) -> Option<Expr> {
         let span = selection.subject.span();
         if matches!(
@@ -60,6 +62,7 @@ impl Checker<'_> {
             place,
             expected,
             None,
+            streams,
         )?;
         let ty = values.first()?.ty.clone();
         let arms = cases

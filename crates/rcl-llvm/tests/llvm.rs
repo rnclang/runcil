@@ -875,6 +875,21 @@ fn nullable_values_use_the_null_constructor_and_no_conversion() {
     }
 }
 
+/// A stream made of a value is the bytes of the value, which the pack takes
+/// as standard input. A stream of a file needs a pack that reads streams.
+#[test]
+fn a_stream_of_a_value_passes_its_bytes() {
+    let source = "param text: string\nparam raw: bytes\n\nexec \"cat\", stdin: text\nexec \"cat\", stdin: raw\nexec \"cat\", stdin: \"ok\"\n";
+    let ir = generate(&plan(source), &pack()).unwrap();
+    assemble(&llvm_as(), "stream", &ir).expect("a module with stream arguments");
+    let file = plan("fs.stream \"/a\" as a\n\nexec \"cat\", stdin: a.output\n");
+    let error = generate(&file, &pack()).unwrap_err().0;
+    assert!(
+        error.contains("does not know the operation core/fs.stream"),
+        "{error}"
+    );
+}
+
 #[test]
 fn repeated_operations_cannot_run_once_by_accident() {
     // Even a constant body that never reads the binding needs a loop.
