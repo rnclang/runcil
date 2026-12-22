@@ -381,3 +381,66 @@ fn a_step_is_checked_with_the_profile_of_its_target() {
         }
     }
 }
+
+#[test]
+fn a_module_invocation_names_the_scenario_of_the_module_in_the_plan() {
+    let entry = r#"import "./a.rcl"
+import "./b.rcl"
+
+a "one"
+b:
+    count: 2
+"#;
+    let a = "primary param name: string\nmessage \"$(name)\"\noutput: name\n";
+    let b = "param count: int = 1\nparam name: string = \"x\"\nmessage \"$(count) $(name)\"\n";
+    let checked = check(entry, &[("a.rcl", a), ("b.rcl", b)]).unwrap();
+    let plan = &checked.plan;
+    plan.validate().unwrap();
+    assert_eq!(rcl_plan::Plan::from_json(&plan.to_json()).unwrap(), *plan);
+    assert_eq!(plan.modules.len(), 2);
+    let files: Vec<_> = plan.modules.iter().map(|m| &*m.scenario.file).collect();
+    assert_eq!(files, ["a.rcl", "b.rcl"]);
+    let invoked: Vec<_> = plan
+        .scenario
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            rcl_plan::Step::Operation(op) => {
+                assert!(op.contract.is_empty());
+                let module = op.module.as_ref()?;
+                Some((module.module, module.name.as_str(), op.args.len()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(invoked, [(0, "a", 1), (1, "b", 1)]);
+    // Each module has its own record types of args and params.
+    let mut names: Vec<_> = plan
+        .types
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|name| name.ends_with("args") || name.ends_with("params"))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    assert!(names.len() >= 2, "{names:?}");
+    assert!(
+        names.iter().all(|name| name.starts_with("module.")),
+        "{names:?}"
+    );
+}
+
+#[test]
+fn a_record_type_can_hold_the_arguments_of_its_module() {
+    let entry = "type T:\n    all: Args\n\nparam a: int = 3\n\noutput: T = {all: args}\n";
+    let checked = check(entry, &[]).unwrap();
+    checked.plan.validate().unwrap();
+    let errors = check(
+        "type T:\n    embed Params\n\nparam a: int = 3\n\nmessage \"x\"\n",
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code, Code::NotSupported);
+    assert_eq!(errors[0].position.line, 2);
+}

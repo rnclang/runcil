@@ -90,9 +90,44 @@ pub struct Plan {
     pub templates: Vec<Template>,
     /// The entry scenario.
     pub scenario: Scenario,
+    /// The scenarios of the other modules of the project, which steps
+    /// invoke by their identifiers (`language.md`, section 13.3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<Module>,
     /// The command line of the entry scenario: one entry for each parameter,
     /// in the order of the declarations.
     pub command_line: Vec<CliOption>,
+}
+
+/// The identifier of a [`Module`]: its index in [`Plan::modules`].
+pub type ModuleId = u32;
+
+/// The scenario of a module that the entry file imports, directly or
+/// through other modules. A backend writes one table for it, however many
+/// steps invoke it (`design/runtime.md`, section 13.2 in rnclang/rnclang).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Module {
+    /// The identifier, which is the index of the module.
+    pub id: ModuleId,
+    /// The variables of the module. A [`VarId`] in the scenario of the
+    /// module is an index here. A module sees no name of its caller.
+    pub variables: Vec<Variable>,
+    /// The parameters, the steps, the handlers and the output. Without an
+    /// argument for it, a parameter gets its default in the scope of the
+    /// module (`language.md`, section 13.14).
+    pub scenario: Scenario,
+}
+
+/// The module that a step invokes, and the name of the head that invokes
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invoked {
+    /// The module.
+    pub module: ModuleId,
+    /// The head of the invocation: the alias of the import, for the events.
+    pub name: String,
 }
 
 /// A static resource, named by its path. Its bytes are not in the plan: a
@@ -592,8 +627,15 @@ pub struct Each {
 pub struct Operation {
     /// The operation by its contract: the name of the contract file, a
     /// slash, and the name of the operation, such as `core/exec`. A backend
-    /// maps this name to its own code (constraint B4).
+    /// maps this name to its own code (constraint B4). Empty for a module
+    /// invocation.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub contract: String,
+    /// The module of a module invocation. Exactly one of `contract` and
+    /// `module` is given. Each argument names a parameter of the module.
+    /// An argument whose value is missing leaves its parameter unbound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<Invoked>,
     /// The first word of the head.
     pub at: Pos,
     /// The session that the step names before its head, which is its
@@ -1427,7 +1469,38 @@ impl<'a> Validator<'a> {
                 }
             }
         }
-        for (index, var) in plan.variables.iter().enumerate() {
+        for (index, module) in plan.modules.iter().enumerate() {
+            if module.id as usize != index {
+                fail!(
+                    "the module at index {index} has the identifier {}",
+                    module.id
+                );
+            }
+            self.variables = &module.variables;
+            self.scenario(&module.scenario)?;
+        }
+        self.variables = &plan.variables;
+        let defaults = self.scenario(&plan.scenario)?;
+        let mut options = BTreeSet::new();
+        for option in &plan.command_line {
+            self.var_of(option.param, VarKind::Param)?;
+            if defaults.contains(&option.param) != option.default_text.is_some() {
+                fail!(
+                    "the default of {:?} disagrees with its help text",
+                    option.option
+                );
+            }
+            if !options.insert(&option.option) {
+                fail!("the option {:?} occurs twice", option.option);
+            }
+        }
+        Ok(())
+    }
+
+    /// A scenario with its variables in [`Validator::variables`]. Gives
+    /// the parameters that have a default.
+    fn scenario(&mut self, scenario: &Scenario) -> Result<BTreeSet<VarId>, Error> {
+        for (index, var) in self.variables.iter().enumerate() {
             if var.id as usize != index {
                 fail!(
                     "the variable at index {index} has the identifier {}",
@@ -1437,7 +1510,6 @@ impl<'a> Validator<'a> {
             self.ty(&var.ty)?;
             self.pos(&var.at)?;
         }
-        let scenario = &plan.scenario;
         if !self.files.contains(&*scenario.file) {
             fail!(
                 "the scenario names the file {:?}, which is not listed",
@@ -1464,20 +1536,7 @@ impl<'a> Validator<'a> {
         if let Some(output) = &scenario.output {
             self.expr(output)?;
         }
-        let mut options = BTreeSet::new();
-        for option in &plan.command_line {
-            self.var_of(option.param, VarKind::Param)?;
-            if defaults.contains(&option.param) != option.default_text.is_some() {
-                fail!(
-                    "the default of {:?} disagrees with its help text",
-                    option.option
-                );
-            }
-            if !options.insert(&option.option) {
-                fail!("the option {:?} occurs twice", option.option);
-            }
-        }
-        Ok(())
+        Ok(defaults)
     }
 
     fn template(&self, template: &Template) -> Result<(), Error> {
@@ -1568,19 +1627,30 @@ impl<'a> Validator<'a> {
                 }
             }
             Step::Operation(op) => {
-                if op
-                    .contract
-                    .split_once('/')
-                    .is_none_or(|(c, n)| c.is_empty() || n.is_empty())
-                {
-                    fail!("{:?} is no name of an operation", op.contract);
+                // The output of a module gives `items` too.
+                let mut output = op.output.as_ref().map(|o| &o.ty);
+                match &op.module {
+                    Some(invoked) if op.contract.is_empty() => {
+                        let Some(module) = self.plan.modules.get(invoked.module as usize) else {
+                            fail!("{} invokes an unknown module", op.at);
+                        };
+                        if invoked.name.is_empty() {
+                            fail!("{} invokes a module without a name", op.at);
+                        }
+                        output = output.or(module.scenario.output.as_ref().map(|o| &o.ty));
+                    }
+                    Some(_) => fail!("{} names both a module and an operation", op.at),
+                    None if op
+                        .contract
+                        .split_once('/')
+                        .is_some_and(|(c, n)| !c.is_empty() && !n.is_empty()) => {}
+                    _ => fail!("{:?} is no name of an operation", op.contract),
                 }
                 self.pos(&op.at)?;
                 self.result_record(&op.at, &op.result_type)?;
                 if let Some(result) = op.result {
                     self.var_of(result, VarKind::ResultBinding)?;
                 }
-                let output = op.output.as_ref().map(|o| &o.ty);
                 let inner = self.repetition(
                     &op.at,
                     op.name,

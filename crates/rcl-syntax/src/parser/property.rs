@@ -50,6 +50,7 @@ impl Parser<'_> {
                     (name.name.as_str(), name.span)
                 }
                 Property::Output(o) => ("output", o.key),
+                Property::Forward(forward) => ("forward", forward.span),
                 Property::Arg { .. } => continue,
             };
             if (word == "output" && seen.contains(&"outputs"))

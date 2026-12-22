@@ -212,7 +212,7 @@ fn property_paths(property: &Property, out: &mut Vec<(String, u32)>) {
         },
         Property::Fields { name, fields } => block(&name.name, fields, out),
         Property::Each(each) => out.push(("each".into(), each.items.span().start)),
-        Property::Hook { .. } | Property::Notify { .. } => {}
+        Property::Hook { .. } | Property::Notify { .. } | Property::Forward(_) => {}
     }
 }
 

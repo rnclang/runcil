@@ -967,3 +967,34 @@ fn integer_and_ordered_operators_select_their_pack_functions() {
     }
     assemble(&llvm_as(), "arithmetic", &ir).expect("arithmetic module");
 }
+
+/// The generator refuses a module invocation, which it cannot run yet.
+#[test]
+fn a_module_invocation_stops_the_build() {
+    let mut plan = plan("exec \"make\"\n");
+    let scenario = plan.scenario.clone();
+    plan.modules.push(rcl_plan::Module {
+        id: 0,
+        variables: Vec::new(),
+        scenario: rcl_plan::Scenario {
+            steps: Vec::new(),
+            params: Vec::new(),
+            handlers: Vec::new(),
+            output: None,
+            ..scenario
+        },
+    });
+    let Some(rcl_plan::Step::Operation(op)) = plan.scenario.steps.first_mut() else {
+        panic!("the first step is an operation");
+    };
+    op.contract = String::new();
+    op.module = Some(rcl_plan::Invoked {
+        module: 0,
+        name: "lib".into(),
+    });
+    let error = generate(&plan, &pack()).expect_err("a module invocation").0;
+    assert!(
+        error.ends_with("native execution of module invocations is not supported yet"),
+        "{error}"
+    );
+}

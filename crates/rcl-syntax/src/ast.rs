@@ -562,6 +562,9 @@ pub enum Property {
     },
     /// `output: value` or `output: type = value`.
     Output(Output),
+    /// `forward source`, in the block of a module invocation: arguments
+    /// from the fields of a record (language.md, section 18).
+    Forward(Forward),
     /// `name: value`, an argument of the operation.
     Arg {
         /// The name of the argument.
@@ -583,17 +586,21 @@ impl Property {
             Property::Sensitive { key, value } => key.to(value.span()),
             Property::Fields { name, fields } => name.span.to(fields.span),
             Property::Output(output) => output.span,
+            Property::Forward(forward) => forward.span,
             Property::Arg { name, value } => name.span.to(value.span()),
         }
     }
 }
 
 /// `output: value` or `output: type = value`, of an invocation or of the
-/// scenario.
+/// scenario, or `outputs:` and a block of fields of the scenario
+/// (language.md, section 13.8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
-    /// The word `output`.
+    /// The word `output` or `outputs`.
     pub key: Span,
+    /// Whether the word is `outputs`. The value is then a block of fields.
+    pub fields: bool,
     /// The type before `=`.
     pub ty: Option<TypeRef>,
     /// The value.

@@ -111,7 +111,7 @@ impl Checker<'_> {
 
     /// Select shallow reads from an immutable record. The source grammar
     /// allows only a name and a chain of fields, so no call is repeated.
-    fn select_fields(
+    pub(crate) fn select_fields(
         &mut self,
         fwd: &ast::Forward,
         indices: &HashMap<&str, usize>,

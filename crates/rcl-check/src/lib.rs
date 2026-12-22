@@ -21,6 +21,7 @@ mod consts;
 mod expr;
 mod flow;
 mod invoke;
+mod module;
 mod order;
 mod parameter;
 mod project;
@@ -137,7 +138,7 @@ pub fn check_with_folding(
         finish_diagnostics(&mut diags);
         return Err(diags);
     }
-    let mut checked = checker.finish(scenario, tests, parsed, &parameters);
+    let mut checked = checker.finish(scenario, tests, &parameters);
     checked.plan.templates = templates;
     Ok(checked)
 }
@@ -200,6 +201,8 @@ struct Checker<'a> {
     folding: Folding,
     /// Type declarations remain here while a template reads its external body.
     module_source: &'a Source,
+    /// The file of the declarations of [`Checker::module_source`].
+    parsed: &'a Parsed,
     source: &'a Source,
     file: Arc<str>,
     contracts: &'a [Contract],
@@ -214,7 +217,20 @@ struct Checker<'a> {
     /// From a type name in this file to its identity in the shared plan.
     record_names: HashMap<String, String>,
     /// Original declarations for flattened fields, including derived records.
-    record_origins: HashMap<String, Vec<&'a ast::RecordField>>,
+    record_origins: HashMap<String, Vec<module::Origin<'a>>>,
+    /// The modules that the file imports, by their aliases.
+    imports: HashMap<String, Rc<module::Interface<'a>>>,
+    /// Whether an error in another module explains a name without a type
+    /// here, so that it needs no diagnostic of its own.
+    silenced: bool,
+    /// Whether the parameters are declared, so that the types `Args` and
+    /// `Params` of the module are known.
+    params_declared: bool,
+    /// Whether a type named `Args` or `Params` before that.
+    generated_later: bool,
+    /// The parameters and embeds, by the start of their names or types,
+    /// whose types contain themselves through `Args` or `Params`.
+    cyclic_params: HashSet<u32>,
     /// Generic declarations available for instantiation in this file.
     generics: HashMap<String, &'a ast::Record>,
     /// One diagnostic per failed instance lets each dependent fail in turn.
@@ -277,6 +293,7 @@ impl<'a> Checker<'a> {
         Checker {
             folding,
             module_source: &parsed.source,
+            parsed,
             source: &parsed.source,
             file: parsed.source.name().into(),
             contracts,
@@ -287,6 +304,11 @@ impl<'a> Checker<'a> {
             records: BTreeMap::new(),
             record_names: HashMap::new(),
             record_origins: HashMap::new(),
+            imports: HashMap::new(),
+            silenced: false,
+            params_declared: false,
+            generated_later: false,
+            cyclic_params: HashSet::new(),
             generics: HashMap::new(),
             failed_instances: HashMap::new(),
             type_arguments: HashMap::new(),
@@ -372,7 +394,11 @@ impl<'a> Checker<'a> {
         let level = self.levels.len() - 1;
         let existing = self.names.get(&id.name).copied();
         let predeclared = PREDECLARED.contains(&id.name.as_str());
+        // An alias belongs to the value name space (language.md, section
+        // 13.10).
+        let alias = self.imports.contains_key(&id.name);
         let clash = match existing {
+            _ if alias => Some(Code::DuplicateDeclaration),
             Some(decl)
                 if decl.level == level
                     && !matches!(decl.kind, VarKind::Each | VarKind::Collect) =>
@@ -421,7 +447,7 @@ impl<'a> Checker<'a> {
         Some(var)
     }
 
-    fn scenario(&mut self, file: &ast::File, sources: &[parameter::Source]) -> Scenario {
+    fn scenario(&mut self, file: &ast::File, sources: &[parameter::Source<'a>]) -> Scenario {
         // Every name is declared first, so that a use before the
         // declaration is RCL2009 and not RCL2001.
         let mut param_vars = Vec::new();
@@ -457,6 +483,7 @@ impl<'a> Checker<'a> {
 
         let params = self.parameters(sources, &param_vars);
         self.session_declarations(&file.declarations);
+        self.declare_generated(sources);
 
         let defaults = self.argument_defaults(file.declarations.iter().filter_map(|d| match d {
             ast::Decl::Defaults(block) => Some(block),
@@ -506,6 +533,36 @@ impl<'a> Checker<'a> {
                 "stream is a resource type; a place for data cannot have it",
             );
             return None;
+        }
+        if id.name.contains('.') {
+            return self.imported_type(id);
+        }
+        // The generated types of the module (language.md, section 13.13).
+        // A type parameter can have neither name.
+        if !self.type_arguments.contains_key(id.name.as_str()) {
+            match id.name.as_str() {
+                "Output" => {
+                    self.error(
+                        Code::NotVisible,
+                        id.name_span,
+                        "Output is known only after the last step: another module writes alias.Output",
+                    );
+                    return None;
+                }
+                "Args" | "Params" => {
+                    if let Some(arg) = id.args.first() {
+                        self.error(
+                            Code::InvalidTypeArguments,
+                            arg.span,
+                            format!("too many type arguments for {}", id.name),
+                        );
+                        return None;
+                    }
+                    let ty = self.generated_type(&id.name);
+                    return Some(if id.nullable { Type::nullable(ty) } else { ty });
+                }
+                _ => {}
+            }
         }
         if !matches!(
             id.name.as_str(),
@@ -651,7 +708,6 @@ impl<'a> Checker<'a> {
         mut self,
         scenario: Scenario,
         tests: Vec<rcl_plan::TemplateTest>,
-        parsed: &Parsed,
         sources: &[parameter::Source],
     ) -> Checked {
         let template_refs = std::mem::take(&mut self.template_refs);
@@ -662,12 +718,12 @@ impl<'a> Checker<'a> {
             .zip(sources)
             .filter_map(|(id, source)| {
                 (self.vars[id as usize].level == Level::Public
-                    && source.literal_default(self.source))
+                    && source.literal_default(&source.file.source))
                 .then_some(id)
             })
             .collect();
         Checked {
-            plan: self.plan(scenario, parsed, sources),
+            plan: self.plan(scenario, sources),
             tests,
             template_refs,
             literal_defaults,
@@ -675,7 +731,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The plan, after a check without a diagnostic.
-    fn plan(self, scenario: Scenario, parsed: &Parsed, sources: &[parameter::Source]) -> Plan {
+    fn plan(self, scenario: Scenario, sources: &[parameter::Source]) -> Plan {
         let command_line = self
             .params
             .iter()
@@ -686,10 +742,10 @@ impl<'a> Checker<'a> {
                     param,
                     option: option_name(&var.name),
                     primary: source.primary,
-                    doc: parsed.documentation(source.doc_at),
+                    doc: source.file.documentation(source.doc_at),
                     default_text: source.default.as_ref().map(|expr| {
                         let span = expr.span();
-                        self.source.text()[span.start as usize..span.end as usize].to_owned()
+                        source.file.source.text()[span.start as usize..span.end as usize].to_owned()
                     }),
                 }
             })
@@ -702,6 +758,7 @@ impl<'a> Checker<'a> {
             types: self.records.into_values().collect(),
             variables: self.vars,
             scenario,
+            modules: Vec::new(),
             command_line,
         }
     }

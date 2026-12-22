@@ -7,9 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use rcl_plan::{
-    Arg, BinaryOp, BlockFragment, CliOption, Entry, Expr, ExprKind, Field, Handler, Level, Limit,
-    MapEntry, Notify, Operation, Param, Plan, Policy, Pos, Presence, RecordType, Resource,
-    Scenario, Sequence, Step, Type, Values, VarId, VarKind, Variable, Word,
+    Arg, BinaryOp, BlockFragment, CliOption, Entry, Expr, ExprKind, Field, Handler, Invoked, Level,
+    Limit, MapEntry, Module, Notify, Operation, Param, Plan, Policy, Pos, Presence, RecordType,
+    Resource, Scenario, Sequence, Step, Type, Values, VarId, VarKind, Variable, Word,
 };
 
 fn dir() -> PathBuf {
@@ -94,6 +94,7 @@ fn op(contract: &str, pos: Pos, result_type: &str) -> Operation {
         output: None,
         notify: Vec::new(),
         hooks: None,
+        module: None,
     }
 }
 
@@ -114,6 +115,7 @@ fn plan(types: Vec<RecordType>, variables: Vec<Variable>, scenario: Scenario) ->
         types,
         variables,
         scenario,
+        modules: Vec::new(),
         command_line: Vec::new(),
     }
 }
@@ -745,7 +747,7 @@ fn collect_shape_and_local_types_are_validated() {
 #[test]
 fn invalid_plans_are_refused() {
     type Change = fn(&mut Plan);
-    let rows: [(&str, Change, &str); 14] = [
+    let rows: [(&str, Change, &str); 17] = [
         ("another version", |p| p.version = 1, "version 1 is not 0"),
         (
             "a file twice",
@@ -813,6 +815,44 @@ fn invalid_plans_are_refused() {
                 op.contract = "exec".into();
             },
             "\"exec\" is no name of an operation",
+        ),
+        (
+            "an invocation of an unknown module",
+            |p| {
+                let Some(Step::Operation(op)) = p.scenario.steps.get_mut(1) else {
+                    unreachable!("the second step is an operation");
+                };
+                op.contract = String::new();
+                op.module = Some(Invoked {
+                    module: 3,
+                    name: "lib".into(),
+                });
+            },
+            "invokes an unknown module",
+        ),
+        (
+            "an invocation of a module and an operation",
+            |p| {
+                let Some(Step::Operation(op)) = p.scenario.steps.get_mut(1) else {
+                    unreachable!("the second step is an operation");
+                };
+                op.module = Some(Invoked {
+                    module: 0,
+                    name: "lib".into(),
+                });
+            },
+            "names both a module and an operation",
+        ),
+        (
+            "a module at another index",
+            |p| {
+                p.modules.push(Module {
+                    id: 4,
+                    variables: Vec::new(),
+                    scenario: scenario(Vec::new()),
+                })
+            },
+            "the module at index 0 has the identifier 4",
         ),
         (
             "a resource without a digest",

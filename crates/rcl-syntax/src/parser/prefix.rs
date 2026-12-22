@@ -44,7 +44,10 @@ fn group_prefix(property: &Property) -> bool {
         Property::Fields { name, fields } => {
             name.name == "policy" || (name.name == "outputs" && !fields.dotted)
         }
-        Property::Notify { .. } | Property::Sensitive { .. } | Property::Arg { .. } => false,
+        Property::Notify { .. }
+        | Property::Sensitive { .. }
+        | Property::Forward(_)
+        | Property::Arg { .. } => false,
     }
 }
 

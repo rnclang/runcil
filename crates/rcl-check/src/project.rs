@@ -11,7 +11,13 @@ use rcl_syntax::{
     ast::{Decl, Import},
 };
 
-use crate::{Checked, Checker, order::order, template::Exports};
+use crate::{
+    Checked, Checker,
+    module::{Interface, has_scenario},
+    order::order,
+    template::Exports,
+};
+use rcl_plan::ModuleId;
 
 /// A module with its local imports resolved by the project loader.
 pub struct Module {
@@ -123,6 +129,17 @@ pub fn check_project_with(
                     import.alias.span.start,
                     format!("the alias {} is already declared", import.alias.name),
                 ));
+            } else if operation_word(contracts, &import.alias.name) {
+                // An alias is never the first name of an operation
+                // (language.md, section 13.10).
+                diags.push(module.problem(
+                    Code::DuplicateDeclaration,
+                    import.alias.span.start,
+                    format!(
+                        "the alias {} is the first name of an operation",
+                        import.alias.name
+                    ),
+                ));
             }
         }
         aliases.push(names);
@@ -143,10 +160,20 @@ pub fn check_project_with(
     let mut layouts = BTreeMap::new();
     let mut selected = None;
     let folding = crate::Folding::from_env();
+    // What each module exports, and the declarations of every record type
+    // so far, for the parameter blocks that embed one.
+    let mut interfaces: Vec<Option<Rc<Interface>>> = vec![None; modules.len()];
+    let mut origins = HashMap::new();
+    let mut scenarios = Vec::new();
     for i in schedule.ready {
         let parsed = &modules[i].parsed;
         let mut checker = Checker::new(parsed, contracts, profiles, folding);
         checker.records.clone_from(&layouts);
+        checker.record_origins.clone_from(&origins);
+        checker.imports = aliases[i]
+            .iter()
+            .filter_map(|(alias, &target)| Some((alias.clone(), interfaces[target].clone()?)))
+            .collect();
         let imports = aliases[i]
             .iter()
             .map(|(alias, &target)| (alias.clone(), Rc::clone(&exports[target])))
@@ -159,17 +186,40 @@ pub fn check_project_with(
             &modules[i].external,
         );
         exports[i] = Rc::clone(&checker.catalog.local);
+        templates.extend(bindings);
+        let mut scenario = Some(checker.scenario(&parsed.file, &parameters));
+        if i != 0
+            && let Some(scenario) = scenario.take()
+        {
+            // A module that another one invokes is a scenario of the plan
+            // (language.md, section 13.3).
+            let id = has_scenario(&parsed.file)
+                .then(|| ModuleId::try_from(scenarios.len()).expect("fewer than 2^32 modules"));
+            let interface = checker.interface(&parsed.file, &parameters, &scenario, id);
+            interfaces[i] = Some(Rc::new(interface));
+            if let Some(id) = id {
+                scenarios.push(rcl_plan::Module {
+                    id,
+                    variables: std::mem::take(&mut checker.vars),
+                    scenario,
+                });
+            }
+        }
         layouts.extend(
             checker
                 .records
                 .iter()
                 .map(|(name, record)| (name.clone(), record.clone())),
         );
-        templates.extend(bindings);
-        let scenario = checker.scenario(&parsed.file, &parameters);
+        origins.extend(
+            checker
+                .record_origins
+                .iter()
+                .map(|(name, origin)| (name.clone(), origin.clone())),
+        );
         diags.append(&mut checker.diags);
-        if i == 0 && diags.is_empty() {
-            selected = Some(checker.finish(scenario, tests, parsed, &parameters));
+        if let Some(scenario) = scenario.filter(|_| diags.is_empty()) {
+            selected = Some(checker.finish(scenario, tests, &parameters));
         }
     }
     if !diags.is_empty() {
@@ -198,6 +248,7 @@ pub fn check_project_with(
     let mut seen = HashSet::new();
     checked.plan.files.retain(|name| seen.insert(name.clone()));
     checked.plan.templates = templates;
+    checked.plan.modules = scenarios;
     checked.plan.resources = modules
         .iter()
         .flat_map(|m| m.resources.iter().cloned())
@@ -209,4 +260,16 @@ pub fn check_project_with(
     // The entry module started with the layouts of the others.
     checked.plan.types.dedup_by(|a, b| a.name == b.name);
     Ok(checked)
+}
+
+/// Whether `alias` is the name of an operation or its first part, such as
+/// `exec` or `fs`.
+fn operation_word(contracts: &[Contract], alias: &str) -> bool {
+    contracts.iter().flat_map(|c| &c.operations).any(|op| {
+        op.name == alias
+            || op
+                .name
+                .strip_prefix(alias)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
 }

@@ -67,6 +67,7 @@ impl<'a> Checker<'a> {
         checker.isolated = true;
         checker.record_names.clone_from(&self.record_names);
         checker.record_origins.clone_from(&self.record_origins);
+        checker.imports.clone_from(&self.imports);
         checker.generics.clone_from(&self.generics);
         checker.failed_instances.clone_from(&self.failed_instances);
         for name in self.record_origins.keys() {
