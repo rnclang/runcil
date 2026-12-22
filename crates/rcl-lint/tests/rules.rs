@@ -1,17 +1,27 @@
-//! The rules that need the syntax, on sources that the conformance cases
-//! leave out, and the directives that suppress their advice.
+//! The rules on sources that the conformance cases leave out or that the
+//! check does not accept yet, and the directives that suppress their
+//! advice. The rules run here without the check.
 
+use rcl_contract::Contract;
 use rcl_lint::{Level, Registry, UNUSED, lint, runs};
 
 /// The advice of `rule` and of unused entries on `source`, as the rule,
 /// the line and the column.
 fn advice(rule: &str, source: &str) -> Vec<(String, u32, u32)> {
+    advice_with(rule, source, None)
+}
+
+/// [`advice`] with the contract `contract` added to those of the
+/// specification.
+fn advice_with(rule: &str, source: &str, contract: Option<&str>) -> Vec<(String, u32, u32)> {
     let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let mut contracts = rcl_contract::spec();
+    contracts.extend(contract.map(|text| Contract::parse(text).expect("a contract")));
     let runs = |name: &str| (name == rule || name == UNUSED) && runs(name, Level::Advice, true);
     lint(
         &parsed,
-        &rcl_contract::spec(),
+        &contracts,
         &Registry::standard(),
         &runs,
         Vec::new(),
@@ -90,12 +100,95 @@ const ROWS: &[Row] = &[
         "import \"./old_lib.rcl\"\n\nparams:\n    Region: string\n\ntemplate motd_text:\n    text: \"hi\"\n\nhandler Restart:\n    exec \"make\"\n\nexec \"make\":\n    each: build_dir in [\"a\"]\n",
         &[(1, 8), (4, 5), (6, 10), (9, 9), (13, 11)],
     ),
+    (
+        "camel-case",
+        "values:\n    names: collect\n        each: build_dir in [\"a\"]\n        item: build_dir\n    dirs: [Dir for Dir in [\"b\"]]\n",
+        &[(3, 15), (5, 20)],
+    ),
+    (
+        "missing-title",
+        "defaults for exec: readOnly: true\n\nexec \"make status\"\nexec \"make install\", readOnly: false\nsh \"make\"\n@[title]: \"Build\"\nexec \"make\"\n\ngroup \"Build\":\n    steps:\n        file \"/etc/app.conf\", content: \"x\"\n",
+        &[(4, 1), (5, 1), (11, 9)],
+    ),
+    (
+        "unconditional-process",
+        "defaults for exec: creates: \"/opt/app\"\n\nexec \"make install\"\nsh \"make\", policy.changedWhen: false\nsh \"make\"\nexec \"make\", when: true\nprobe \"make check\"\n\ngroup \"Clean\":\n    defaults for sh: removes: \"/tmp/x\"\n    steps:\n        sh \"rm /tmp/x\"\n        exec \"make\", readOnly: false\n",
+        &[(5, 1)],
+    ),
+    (
+        "unused",
+        "import \"./lib.rcl\" as lib\n\nvalues:\n    unused: 1\n    host: \"web\"\n\ngroup \"Build\" as build:\n    steps:\n        exec \"make\" as made:\n            env: HOST: host\n\nmessage \"Done\", when: made.succeeded\n",
+        &[(1, 23), (4, 5), (7, 18)],
+    ),
+    (
+        "unused",
+        "import \"./types.rcl\"\nimport \"./lib.rcl\" as lib\n\nparam server: types.Server\n\nvalues:\n    host: \"web\"\n    port: 80\n\nexec \"make\" as made:\n    output: result.stdout\n\nlib \"$host and $(port)\"\nmessage made.output\n",
+        &[],
+    ),
+    (
+        "unused",
+        "import \"./child.rcl\" as child\n\nvalues:\n    full: {release: \"r1\"}\n    some: {release: \"r2\"}\n\nchild:\n    forward full\n\nchild:\n    forward some except [release]\n    release: \"r3\"\n",
+        &[],
+    ),
+    (
+        "ignored-failure",
+        "import \"./lib.rcl\" as lib\n\nexec \"make\" as made:\n    policy.allowFail: not false\n\nexec \"make\", policy.allowFail: false or false\nlib \"x\", policy.allowFail: true\n\ngroup \"Clean\" as clean:\n    policy.allowFail: true\n    steps:\n        exec \"rm -rf /tmp/x\"\n\nmessage \"ok\", when: clean.succeeded\n",
+        &[(4, 23), (7, 28)],
+    ),
+    (
+        "untrimmed-stdout",
+        "exec \"make\":\n    policy.changedWhen: result.stdout != \"\"\n\nsh \"make\" as built\n\nmessage \"x\", when: (built.stdout) == \"done\"\n",
+        &[(2, 25), (6, 20)],
+    ),
+    (
+        "short-form",
+        "exec \"make a\", workdir: \"/opt\", env.A: \"1\"\nexec \"make b\", workdir: \"/opt\", env.A: \"1\"\nexec \"make c\", workdir: \"/opt\", env.A: \"1\"\nexec \"make d\", workdir: \"/opt\"\n",
+        &[(1, 25)],
+    ),
+    (
+        "short-form",
+        "param dir: string\n\nexec \"make a\", workdir: dir\nexec \"make b\", workdir: dir\nexec \"make c\", workdir: dir\nexec \"make a\" as runs:\n    each: d in [\"a\"]\n    output: \"x\"\n\nmessage runs.output.text\n",
+        &[],
+    ),
+    (
+        "constant-guard",
+        "param enabled: bool\n\ngroup \"Build\":\n    when: len(\"abc\") > 2\n    steps:\n        exec \"make\" when enabled and true\n        exec \"make\", when: \"$enabled\" == \"true\"\n",
+        &[(4, 11)],
+    ),
 ];
 
+/// A contract with a deprecated operation, a deprecated argument and an
+/// argument that takes one item.
+const CONTRACT: &str = "contract: 1\nname: case\ncommands:\n  extract:\n    primary: archive\n    changed: computed\n    arguments:\n      archive:\n        type: string\n        required: true\n      dir:\n        type: string\n        deprecated: true\n      names:\n        type: list[string]\n        single: true\n";
+
 #[test]
-fn rules_of_the_syntax() {
+fn rules_on_sources() {
     for (rule, source, want) in ROWS {
         let got = advice(rule, source);
+        let want: Vec<_> = want
+            .iter()
+            .map(|&(line, column)| ((*rule).to_owned(), line, column))
+            .collect();
+        assert_eq!(got, want, "{rule} on\n{source}");
+    }
+}
+
+#[test]
+fn rules_that_read_a_contract() {
+    let rows: &[Row] = &[
+        (
+            "deprecated",
+            "extract \"/tmp/a.tgz\":\n    args:\n        dir: \"/opt\"\nextract \"/tmp/a.tgz\":\n    dir: \"/opt\"\n",
+            &[(3, 14), (5, 10)],
+        ),
+        (
+            "short-form",
+            "extract \"/tmp/a.tgz\", names: [\"a\"]\nextract \"/tmp/a.tgz\", names: [\"a\", \"b\"]\nextract \"/tmp/a.tgz\":\n    names:\n        - \"a\"\n",
+            &[(1, 30)],
+        ),
+    ];
+    for (rule, source, want) in rows {
+        let got = advice_with(rule, source, Some(CONTRACT));
         let want: Vec<_> = want
             .iter()
             .map(|&(line, column)| ((*rule).to_owned(), line, column))

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use rcl_contract::{Contract, Operation};
 use rcl_diag::{Code, Source, Span};
 use rcl_syntax::ast::{
     ArgValue, Binding, Decl, Defaults, Expr, Fields, File, Group, GroupPart, Handler, Ident,
@@ -10,12 +11,16 @@ use rcl_syntax::ast::{
 };
 
 use crate::Finding;
+use crate::visit::{Part, each, roots};
 use crate::words::{self, Word};
 
 /// A selected file, as the rules of the syntax read it.
 pub(crate) struct Tree<'a> {
-    file: &'a File,
-    source: &'a Source,
+    pub file: &'a File,
+    pub source: &'a Source,
+    /// The contracts that name the operations. Only the rules that need
+    /// the check read them.
+    pub contracts: &'a [Contract],
     /// The aliases of the imports of local modules. `defaults` does not
     /// reach their invocations.
     modules: HashSet<&'a str>,
@@ -25,7 +30,7 @@ pub(crate) struct Tree<'a> {
 
 /// A construct that the walk over the steps of a file visits.
 #[derive(Clone, Copy)]
-enum Node<'a> {
+pub(crate) enum Node<'a> {
     Invoke(&'a Invoke),
     Group(&'a Group),
     Match(&'a MatchStep),
@@ -34,7 +39,7 @@ enum Node<'a> {
 }
 
 impl<'a> Tree<'a> {
-    pub(crate) fn new(file: &'a File, source: &'a Source) -> Self {
+    pub(crate) fn new(file: &'a File, source: &'a Source, contracts: &'a [Contract]) -> Self {
         let mut modules = HashSet::new();
         let mut sessions = HashSet::from(["local", "sudo"]);
         for decl in &file.declarations {
@@ -56,13 +61,14 @@ impl<'a> Tree<'a> {
         Self {
             file,
             source,
+            contracts,
             modules,
             sessions,
         }
     }
 
     /// A finding of `code` at `at`, about the owner that starts at `owner`.
-    fn finding(
+    pub(crate) fn finding(
         &self,
         code: Code,
         at: u32,
@@ -81,7 +87,7 @@ impl<'a> Tree<'a> {
 
     /// Visits every step, binding and handler of the file, at any depth,
     /// with the `defaults` of its scope from the outside in.
-    fn walk(&self, visit: &mut dyn FnMut(Node<'a>, &[&'a Defaults])) {
+    pub(crate) fn walk(&self, visit: &mut dyn FnMut(Node<'a>, &[&'a Defaults])) {
         let mut scope: Vec<&'a Defaults> = self
             .file
             .declarations
@@ -115,7 +121,7 @@ impl<'a> Tree<'a> {
 
     /// The operation that an invocation names, without a session before
     /// it: `exec`, `exec.read`, `apt.repository`.
-    fn operation(&self, invoke: &Invoke) -> String {
+    pub(crate) fn operation(&self, invoke: &Invoke) -> String {
         let parts: Vec<&str> = self
             .head(invoke)
             .iter()
@@ -130,6 +136,50 @@ impl<'a> Tree<'a> {
         self.head(invoke)
             .first()
             .is_some_and(|id| self.modules.contains(id.name.as_str()))
+    }
+
+    /// The operation of the contracts that an invocation names, as the
+    /// check resolves it: `exec.read` is `exec` (short form S12). `None`
+    /// for a module.
+    pub(crate) fn contracted(&self, invoke: &Invoke) -> Option<&'a Operation> {
+        if self.module(invoke) {
+            return None;
+        }
+        let name = self.operation(invoke);
+        let find = |name: &str| self.contracts.iter().find_map(|c| c.operation(name));
+        find(&name).or_else(|| (name == "exec.read").then(|| find("exec")).flatten())
+    }
+
+    /// The value that the `defaults` of `scope` give an invocation for the
+    /// canonical path `path`, the inner one first. `defaults` reaches no
+    /// invocation of a local module.
+    pub(crate) fn defaulted(
+        &self,
+        invoke: &Invoke,
+        scope: &[&'a Defaults],
+        path: &str,
+    ) -> Option<&'a Expr> {
+        if self.module(invoke) {
+            return None;
+        }
+        let operation = self.operation(invoke);
+        let name = if operation == "exec.read" {
+            "exec"
+        } else {
+            operation.as_str()
+        };
+        scope.iter().rev().find_map(|defaults| {
+            let named = defaults.operations.is_empty()
+                || defaults.operations.iter().any(|op| {
+                    let parts: Vec<&str> = op.iter().map(|id| id.name.as_str()).collect();
+                    parts.join(".") == name
+                });
+            if named {
+                value(&defaults.entries, path)
+            } else {
+                None
+            }
+        })
     }
 }
 
@@ -199,7 +249,7 @@ fn walk_items<'a>(
 
 /// The properties of an invocation as written: its prefix properties, then
 /// the properties of its line or block.
-fn properties(invoke: &Invoke) -> impl Iterator<Item = &Property> {
+pub(crate) fn properties(invoke: &Invoke) -> impl Iterator<Item = &Property> {
     invoke
         .prefixes
         .iter()
@@ -209,7 +259,10 @@ fn properties(invoke: &Invoke) -> impl Iterator<Item = &Property> {
 
 /// The value of the property with the canonical path `path`, such as
 /// `policy.attempts`, in any layout.
-fn value<'p>(properties: impl IntoIterator<Item = &'p Property>, path: &str) -> Option<&'p Expr> {
+pub(crate) fn value<'p>(
+    properties: impl IntoIterator<Item = &'p Property>,
+    path: &str,
+) -> Option<&'p Expr> {
     let (first, rest) = path
         .split_once('.')
         .map_or((path, None), |(a, b)| (a, Some(b)));
@@ -245,7 +298,7 @@ fn field<'p>(fields: &'p Fields, path: &str) -> Option<&'p Expr> {
 
 /// The value of an argument of an invocation: the primary argument if it
 /// binds `name`, or the property `name`.
-fn argument<'p>(invoke: &'p Invoke, name: &str, primary: bool) -> Option<&'p Expr> {
+pub(crate) fn argument<'p>(invoke: &'p Invoke, name: &str, primary: bool) -> Option<&'p Expr> {
     invoke
         .primary
         .as_ref()
@@ -254,7 +307,7 @@ fn argument<'p>(invoke: &'p Invoke, name: &str, primary: bool) -> Option<&'p Exp
 }
 
 /// The command of an invocation of `exec`, by its words.
-fn exec_command(tree: &Tree<'_>, invoke: &Invoke) -> Option<Vec<Word>> {
+pub(crate) fn exec_command(tree: &Tree<'_>, invoke: &Invoke) -> Option<Vec<Word>> {
     match tree.operation(invoke).as_str() {
         "exec" | "exec.read" => words::command(argument(invoke, "cmd", true)?),
         _ => None,
@@ -409,24 +462,7 @@ pub(crate) fn attempts_without_delay(tree: &Tree<'_>, out: &mut Vec<Finding>) {
         {
             return;
         }
-        // `defaults` reaches no invocation of a local module.
-        let operation = tree.operation(invoke);
-        let module = tree.module(invoke);
-        let name = if operation == "exec.read" {
-            "exec"
-        } else {
-            operation.as_str()
-        };
-        let defaulted = !module
-            && scope.iter().any(|defaults| {
-                let named = defaults.operations.is_empty()
-                    || defaults.operations.iter().any(|op| {
-                        let parts: Vec<&str> = op.iter().map(|id| id.name.as_str()).collect();
-                        parts.join(".") == name
-                    });
-                named && value(&defaults.entries, "policy.delay").is_some()
-            });
-        if !defaulted {
+        if tree.defaulted(invoke, scope, "policy.delay").is_none() {
             out.push(tree.finding(
                 Code::TriesWithoutDelay,
                 span.start,
@@ -553,4 +589,17 @@ pub(crate) fn camel_case(tree: &Tree<'_>, out: &mut Vec<Finding>) {
             }
         }
     }
+    // The variables of `each` in `collect` and in comprehensions, about
+    // the owner of the expression.
+    roots(tree, &mut |root, place| {
+        if let Part::Expr(root) = root {
+            each(root, &mut |part| {
+                if let Part::Expr(Expr::Collect(collect)) = part {
+                    for name in collect.each.iter().flat_map(|e| &e.names) {
+                        check(name, Case::Lower, place.owner);
+                    }
+                }
+            });
+        }
+    });
 }

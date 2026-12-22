@@ -106,35 +106,17 @@ check/targets.yaml	on with a value that is no session
 check/targets.yaml	on with ssh, which needs settings
 check/targets.yaml	the target and sudo in using and in via
 lint/nolint.yaml	exec.read gives readOnly
-lint/rules.yaml	a deprecated operation and a deprecated argument
-lint/rules.yaml	a guard that reads a parameter
 lint/rules.yaml	a list with one element for a parameter with the marker single
-lint/rules.yaml	a list with one element where one item is enough
-lint/rules.yaml	a rule that is off reports nothing
 lint/rules.yaml	a secret on standard input
-lint/rules.yaml	a step that can change a machine without a title
-lint/rules.yaml	a title, a read-only process and an operation that changes nothing
-lint/rules.yaml	a tolerated failure that nothing reads
-lint/rules.yaml	a tolerated failure whose result is read
 lint/rules.yaml	an entry keeps one owner quiet and not its neighbor
-lint/rules.yaml	an entry of a directive for a registered rule
 lint/rules.yaml	an exposed secret in a command line
-lint/rules.yaml	an import, a value and a result that are never used
-lint/rules.yaml	an import, a value and a result that are used
 lint/rules.yaml	an operation of local in a group with on
 lint/rules.yaml	an operation of local outside a group with on
-lint/rules.yaml	changedWhen alone, creates, removes, a guard and a read-only process
-lint/rules.yaml	defaults and a field of an output that the short forms give
-lint/rules.yaml	guards that are constants
-lint/rules.yaml	processes that say nothing about a second run
 lint/rules.yaml	read-only processes that only read
 lint/rules.yaml	read-only processes that run an action that changes a machine
 lint/rules.yaml	readOnly from defaults
-lint/rules.yaml	stdout in a comparison
 lint/rules.yaml	suspicious-read-only at the level error
-lint/rules.yaml	text and trimmed stdout in a comparison
 lint/rules.yaml	tries with a delay of the step and of defaults
-lint/rules.yaml	two steps in a row and a field that the result has too
 syntax/markers.yaml	a marker on a secret
 syntax/sessions.yaml	a group with sessions and on
 syntax/sessions.yaml	on given twice

@@ -1,0 +1,615 @@
+//! The rules that need the check (language.md, section 40.7). They run only
+//! after the check has accepted the file, so every head names an operation
+//! or a module, and every name is declared. They read the tree with the
+//! contracts that name the operations.
+
+use std::collections::HashSet;
+
+use rcl_contract::{Change, Operation};
+use rcl_diag::Code;
+use rcl_syntax::ast::{
+    ArgValue, BinOp, Decl, Defaults, Expr, Fields, GroupPart, Invoke, Item, Key, Property,
+};
+
+use crate::Finding;
+use crate::tree::{Node, Tree, properties, value};
+use crate::visit::{Part, Place, each, roots, uses};
+
+/// The fields that every result has (operations.md, section 1.1).
+const COMMON_FIELDS: &[&str] = &[
+    "status",
+    "outcome",
+    "succeeded",
+    "failed",
+    "skipped",
+    "changed",
+    "attempts",
+    "duration",
+    "error",
+];
+
+/// Whether an operation runs a process: `exec` and its forms `sh` and
+/// `probe`.
+fn process(op: &Operation) -> bool {
+    op.contract == "core" && (op.name == "exec" || op.form_of.as_deref() == Some("exec"))
+}
+
+/// Whether an invocation of a process is declared read-only: through
+/// `exec.read`, or with `readOnly: true` of its own or from `defaults`. An
+/// argument of its own replaces a default, also `false`.
+fn read_only(tree: &Tree<'_>, invoke: &Invoke, scope: &[&Defaults]) -> bool {
+    if tree.operation(invoke) == "exec.read" {
+        return true;
+    }
+    let given =
+        value(properties(invoke), "readOnly").or_else(|| tree.defaulted(invoke, scope, "readOnly"));
+    matches!(given, Some(Expr::Bool(true, _)))
+}
+
+/// The operation of an invocation if it can change a machine: its contract
+/// gives `changed` other than `false`, and it is no read-only process.
+fn changing<'a>(tree: &Tree<'a>, invoke: &Invoke, scope: &[&Defaults]) -> Option<&'a Operation> {
+    let op = tree.contracted(invoke)?;
+    let read_only = process(op) && read_only(tree, invoke, scope);
+    (op.changed != Change::Never && !read_only).then_some(op)
+}
+
+/// `RCL7001`: an invocation that can change a machine has no title.
+pub(crate) fn missing_title(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    tree.walk(&mut |node, scope| {
+        let Node::Invoke(invoke) = node else { return };
+        let Some(op) = changing(tree, invoke, scope) else {
+            return;
+        };
+        if properties(invoke).any(|p| matches!(p, Property::Title { .. })) {
+            return;
+        }
+        let start = invoke.head[0].span.start;
+        out.push(tree.finding(
+            Code::MissingTitle,
+            start,
+            format!(
+                "{} can change a machine, and the step has no title",
+                op.name
+            ),
+            Some(start),
+            None,
+        ));
+    });
+}
+
+/// `RCL7015`: a process that can change a machine says nothing about a
+/// second run.
+pub(crate) fn unconditional_process(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    tree.walk(&mut |node, scope| {
+        let Node::Invoke(invoke) = node else { return };
+        let Some(op) = changing(tree, invoke, scope).filter(|op| process(op)) else {
+            return;
+        };
+        let guarded = properties(invoke).any(|p| matches!(p, Property::When { .. }));
+        let given = |path: &str| {
+            value(properties(invoke), path).is_some()
+                || tree.defaulted(invoke, scope, path).is_some()
+        };
+        if guarded || given("creates") || given("removes") || given("policy.changedWhen") {
+            return;
+        }
+        let start = invoke.head[0].span.start;
+        out.push(tree.finding(
+            Code::UnconditionalProcess,
+            start,
+            format!(
+                "{} runs and reports a change on every run: the step has no creates, removes, \
+                 when or changedWhen",
+                op.name
+            ),
+            Some(start),
+            None,
+        ));
+    });
+}
+
+/// `RCL7005`: nothing in the file uses a binding, a result or an import.
+pub(crate) fn unused(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    let used = uses(tree);
+    let mut report = |name: &str, what: &str, at: u32, owner: u32| {
+        if !used.contains(name) {
+            out.push(tree.finding(
+                Code::UnusedName,
+                at,
+                format!("nothing in the file uses the {what} {name}"),
+                Some(owner),
+                None,
+            ));
+        }
+    };
+    for decl in &tree.file.declarations {
+        if let Decl::Import(import) = decl {
+            report(
+                &import.alias.name,
+                "import",
+                import.alias.span.start,
+                import.span.start,
+            );
+        }
+    }
+    tree.walk(&mut |node, _| match node {
+        Node::Binding(binding) => report(
+            &binding.name.name,
+            "value",
+            binding.name.span.start,
+            binding.name.span.start,
+        ),
+        Node::Invoke(invoke) => {
+            if let Some(alias) = &invoke.alias {
+                report(
+                    &alias.name,
+                    "result",
+                    alias.span.start,
+                    invoke.head[0].span.start,
+                );
+            }
+        }
+        Node::Group(group) => {
+            if let Some(alias) = &group.alias {
+                report(&alias.name, "result", alias.span.start, group.header.start);
+            }
+        }
+        Node::Match(_) | Node::Handler(_) => {}
+    });
+}
+
+/// The value of a Boolean expression of literals, `not`, `and`, `or` and
+/// parentheses.
+fn boolean(expr: &Expr) -> Option<bool> {
+    match expr {
+        Expr::Bool(value, _) => Some(*value),
+        Expr::Paren { inner, .. } => boolean(inner),
+        Expr::Not { operand, .. } => boolean(operand).map(|b| !b),
+        Expr::Binary {
+            op: BinOp::And,
+            left,
+            right,
+            ..
+        } => Some(boolean(left)? && boolean(right)?),
+        Expr::Binary {
+            op: BinOp::Or,
+            left,
+            right,
+            ..
+        } => Some(boolean(left)? || boolean(right)?),
+        _ => None,
+    }
+}
+
+/// `RCL7006`: a failure that may be tolerated, and nothing reads the
+/// result that tells it.
+pub(crate) fn ignored_failure(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    let used = uses(tree);
+    let mut check = |allow: Option<&Expr>, alias: Option<&str>, owner: u32| {
+        let Some(allow) = allow else { return };
+        if boolean(allow) == Some(false) || alias.is_some_and(|name| used.contains(name)) {
+            return;
+        }
+        out.push(tree.finding(
+            Code::IgnoredFailure,
+            allow.span().start,
+            match alias {
+                Some(name) => format!("the step may fail, and nothing reads its result {name}"),
+                None => "the step may fail, and it has no name after as to read its result".into(),
+            },
+            Some(owner),
+            Some("policy.allowFail"),
+        ));
+    };
+    tree.walk(&mut |node, _| match node {
+        Node::Invoke(invoke) => check(
+            value(properties(invoke), "policy.allowFail"),
+            invoke.alias.as_ref().map(|id| id.name.as_str()),
+            invoke.head[0].span.start,
+        ),
+        Node::Group(group) => {
+            let props =
+                group
+                    .prefixes
+                    .iter()
+                    .map(|p| &p.property)
+                    .chain(group.parts.iter().filter_map(|part| match part {
+                        GroupPart::Property(p) => Some(p.as_ref()),
+                        _ => None,
+                    }));
+            check(
+                value(props, "policy.allowFail"),
+                group.alias.as_ref().map(|id| id.name.as_str()),
+                group.header.start,
+            );
+        }
+        Node::Binding(_) | Node::Match(_) | Node::Handler(_) => {}
+    });
+}
+
+/// The results of invocations by their names, with their operations. A
+/// repeated step is left out: its result holds the iterations.
+fn results<'a>(tree: &Tree<'a>) -> Vec<(&'a str, &'a Invoke, &'a Operation)> {
+    let mut results = Vec::new();
+    tree.walk(&mut |node, _| {
+        if let Node::Invoke(invoke) = node
+            && let Some(alias) = &invoke.alias
+            && let Some(op) = tree.contracted(invoke)
+            && !properties(invoke).any(|p| matches!(p, Property::Each(_)))
+        {
+            results.push((alias.name.as_str(), invoke, op));
+        }
+    });
+    results
+}
+
+/// `RCL7008`: a comparison reads `stdout` of a process.
+pub(crate) fn untrimmed_stdout(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    let processes: HashSet<&str> = results(tree)
+        .into_iter()
+        .filter(|(_, _, op)| process(op))
+        .map(|(name, _, _)| name)
+        .collect();
+    // In the properties of a process, `result` is its result.
+    let mut owners = HashSet::new();
+    tree.walk(&mut |node, _| {
+        if let Node::Invoke(invoke) = node
+            && tree.contracted(invoke).is_some_and(process)
+        {
+            owners.insert(invoke.head[0].span.start);
+        }
+    });
+    expressions(tree, &mut |expr, place| {
+        let Expr::Binary {
+            op: BinOp::Eq | BinOp::NotEq,
+            left,
+            right,
+            ..
+        } = expr
+        else {
+            return;
+        };
+        for operand in [left, right] {
+            let mut read = operand.as_ref();
+            while let Expr::Paren { inner, .. } = read {
+                read = inner;
+            }
+            let Expr::Field { base, name, .. } = read else {
+                continue;
+            };
+            let Expr::Name(result) = base.as_ref() else {
+                continue;
+            };
+            let of_process = processes.contains(result.name.as_str())
+                || (result.name == "result"
+                    && place.owner.is_some_and(|owner| owners.contains(&owner)));
+            if name.name == "stdout" && of_process {
+                out.push(tree.finding(
+                    Code::UntrimmedOutput,
+                    operand.span().start,
+                    format!(
+                        "the comparison reads {}.stdout, which ends with a line break: \
+                             {}.text has no white space at its end",
+                        result.name, result.name
+                    ),
+                    place.owner,
+                    place.property.as_deref(),
+                ));
+            }
+        }
+    });
+}
+
+/// Calls `f` with every expression of the file, at any depth, with the
+/// place of the outermost one.
+fn expressions<'a>(tree: &Tree<'a>, f: &mut dyn FnMut(&'a Expr, &Place)) {
+    roots(tree, &mut |root, place| {
+        if let Part::Expr(root) = root {
+            each(root, &mut |part| {
+                if let Part::Expr(expr) = part {
+                    f(expr, place);
+                }
+            });
+        }
+    });
+}
+
+/// The source text of an expression.
+fn text<'s>(tree: &Tree<'s>, expr: &Expr) -> &'s str {
+    let span = expr.span();
+    &tree.source.text()[span.start as usize..span.end as usize]
+}
+
+/// Whether an expression is constant (language.md, section 8.10): it reads
+/// no name and calls no `render`.
+pub(crate) fn constant(expr: &Expr) -> bool {
+    let mut constant = true;
+    each(expr, &mut |part| {
+        let reads = match part {
+            Part::Name(_) | Part::Expr(Expr::Name(_) | Expr::Collect(_)) => true,
+            Part::Expr(Expr::Call(call)) => call.name() == "render",
+            Part::Expr(Expr::Pipeline { stages, .. }) => {
+                stages.iter().any(|stage| stage.call.name() == "render")
+            }
+            Part::Expr(_) => false,
+        };
+        constant &= !reads;
+    });
+    constant
+}
+
+/// The arguments that an invocation binds, by their names in the contract:
+/// the primary argument if `primary` is true, the properties that are
+/// arguments, and the entries of `args`.
+fn arguments<'a>(invoke: &'a Invoke, op: &Operation, primary: bool) -> Vec<(String, &'a Expr)> {
+    let mut args = Vec::new();
+    if let (Some(value), Some(name), true) = (&invoke.primary, &op.primary, primary) {
+        args.push((name.clone(), value));
+    }
+    let block = |fields: &'a Fields, args: &mut Vec<(String, &'a Expr)>| {
+        for field in &fields.fields {
+            if let Key::Name(id) = &field.key {
+                args.push((format!("args.{}", id.name), &field.value));
+            }
+        }
+    };
+    for property in properties(invoke) {
+        match property {
+            Property::Arg {
+                name,
+                value: ArgValue::Expr(expr),
+            } => args.push((name.name.clone(), expr)),
+            Property::Arg {
+                name,
+                value: ArgValue::Fields(fields),
+            } if name.name == "args" => block(fields, &mut args),
+            Property::Fields { name, fields } if name.name == "args" => block(fields, &mut args),
+            _ => {}
+        }
+    }
+    args
+}
+
+/// The name of an argument in its contract, without `args.`.
+fn bare(path: &str) -> &str {
+    path.strip_prefix("args.").unwrap_or(path)
+}
+
+/// Calls `f` with every sequence of steps of the file, at any depth.
+fn sequences<'a>(tree: &Tree<'a>, f: &mut dyn FnMut(&'a [Item])) {
+    fn walk<'a>(items: &'a [Item], f: &mut dyn FnMut(&'a [Item])) {
+        f(items);
+        for item in items {
+            match item {
+                Item::Invoke(invoke) => {
+                    for property in properties(invoke) {
+                        if let Property::Hook { body, .. } = property {
+                            walk(&body.items, f);
+                        }
+                    }
+                }
+                Item::Group(group) => {
+                    for prefix in &group.prefixes {
+                        if let Property::Hook { body, .. } = &prefix.property {
+                            walk(&body.items, f);
+                        }
+                    }
+                    for part in &group.parts {
+                        match part {
+                            GroupPart::Steps(steps) => walk(&steps.items, f),
+                            GroupPart::Handler(handler) => walk(&handler.body.items, f),
+                            GroupPart::Property(property) => {
+                                if let Property::Hook { body, .. } = property.as_ref() {
+                                    walk(&body.items, f);
+                                }
+                            }
+                            GroupPart::Defaults(_) | GroupPart::Values(_) => {}
+                        }
+                    }
+                }
+                Item::Match(step) => {
+                    for case in &step.cases {
+                        walk(&case.items, f);
+                    }
+                }
+                Item::Values(_) => {}
+            }
+        }
+    }
+    for decl in &tree.file.declarations {
+        if let Decl::Handler(handler) = decl {
+            walk(&handler.body.items, f);
+        }
+    }
+    walk(&tree.file.items, f);
+}
+
+/// `RCL7009`: a short form fits that the formatter cannot choose.
+pub(crate) fn short_form(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    // S6: three or more steps in a row give an argument one constant.
+    // The entries of `defaults` take the form of properties, so the
+    // primary argument is left out.
+    sequences(tree, &mut |items| {
+        let mut start = 0;
+        while start < items.len() {
+            let Item::Invoke(first) = &items[start] else {
+                start += 1;
+                continue;
+            };
+            let name = tree.operation(first);
+            let end = start
+                + items[start..]
+                    .iter()
+                    .take_while(|item| {
+                        matches!(item, Item::Invoke(invoke)
+                            if tree.operation(invoke) == name && tree.contracted(invoke).is_some())
+                    })
+                    .count();
+            if end - start >= 3
+                && let Some(op) = tree.contracted(first)
+            {
+                let run: Vec<Vec<(String, &Expr)>> = items[start..end]
+                    .iter()
+                    .filter_map(|item| match item {
+                        Item::Invoke(invoke) => Some(arguments(invoke, op, false)),
+                        _ => None,
+                    })
+                    .collect();
+                for (path, expr) in &run[0] {
+                    if path.starts_with("args.") || !constant(expr) {
+                        continue;
+                    }
+                    let same = run[1..].iter().all(|args| {
+                        args.iter().any(|(p, e)| {
+                            p == path && constant(e) && text(tree, e) == text(tree, expr)
+                        })
+                    });
+                    if same {
+                        out.push(tree.finding(
+                            Code::ShortFormAvailable,
+                            expr.span().start,
+                            format!(
+                                "{} steps in a row give {path} the same value: defaults for {name} \
+                                 can give it (S6)",
+                                end - start
+                            ),
+                            Some(first.head[0].span.start),
+                            Some(path),
+                        ));
+                    }
+                }
+            }
+            start = end.max(start + 1);
+        }
+    });
+    // S7: a list of one element where one item is enough.
+    tree.walk(&mut |node, _| {
+        let Node::Invoke(invoke) = node else { return };
+        let Some(op) = tree.contracted(invoke) else {
+            return;
+        };
+        for (path, expr) in arguments(invoke, op, true) {
+            if let Expr::List { items, span } = expr
+                && items.len() == 1
+                && op.arg(bare(&path)).is_some_and(|arg| arg.single)
+            {
+                out.push(tree.finding(
+                    Code::ShortFormAvailable,
+                    span.start,
+                    format!("{path} takes one item without the brackets of a list (S7)"),
+                    Some(invoke.head[0].span.start),
+                    Some(&path),
+                ));
+            }
+        }
+    });
+    // S9: a field of the output read through the result.
+    let outputs: Vec<(&str, &Operation)> = results(tree)
+        .into_iter()
+        .filter(|(_, invoke, _)| properties(invoke).any(|p| matches!(p, Property::Output(_))))
+        .map(|(name, _, op)| (name, op))
+        .collect();
+    expressions(tree, &mut |expr, place| {
+        let Expr::Field { base, name, .. } = expr else {
+            return;
+        };
+        let Expr::Field {
+            base: result,
+            name: output,
+            ..
+        } = base.as_ref()
+        else {
+            return;
+        };
+        let Expr::Name(result) = result.as_ref() else {
+            return;
+        };
+        let Some((_, op)) = outputs.iter().find(|(n, _)| *n == result.name) else {
+            return;
+        };
+        let field = name.name.as_str();
+        let of_result = field == "output"
+            || COMMON_FIELDS.contains(&field)
+            || op.result.iter().any(|f| f.name == field);
+        if output.name == "output" && !of_result {
+            out.push(tree.finding(
+                Code::ShortFormAvailable,
+                output.span.start,
+                format!(
+                    "{}.{field} reads the field {field} of the output: the result has no \
+                         field {field} (S9)",
+                    result.name
+                ),
+                place.owner,
+                place.property.as_deref(),
+            ));
+        }
+    });
+}
+
+/// `RCL7010`: the guard of a step is a constant.
+pub(crate) fn constant_guard(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    let mut check = |props: &mut dyn Iterator<Item = &Property>, owner: u32| {
+        for property in props {
+            if let Property::When { value, .. } = property
+                && constant(value)
+            {
+                out.push(tree.finding(
+                    Code::ConstantGuard,
+                    value.span().start,
+                    "the guard is a constant: every run takes the same decision".into(),
+                    Some(owner),
+                    Some("when"),
+                ));
+            }
+        }
+    };
+    tree.walk(&mut |node, _| match node {
+        Node::Invoke(invoke) => check(&mut properties(invoke), invoke.head[0].span.start),
+        Node::Group(group) => {
+            check(
+                &mut group.prefixes.iter().map(|p| &p.property).chain(
+                    group.parts.iter().filter_map(|part| match part {
+                        GroupPart::Property(p) => Some(p.as_ref()),
+                        _ => None,
+                    }),
+                ),
+                group.header.start,
+            )
+        }
+        Node::Binding(_) | Node::Match(_) | Node::Handler(_) => {}
+    });
+}
+
+/// `RCL7014`: an invocation names a deprecated operation, or binds a
+/// deprecated argument.
+pub(crate) fn deprecated(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    tree.walk(&mut |node, _| {
+        let Node::Invoke(invoke) = node else { return };
+        let Some(op) = tree.contracted(invoke) else {
+            return;
+        };
+        let start = invoke.head[0].span.start;
+        if op.deprecated {
+            out.push(tree.finding(
+                Code::Deprecated,
+                start,
+                format!("the operation {} is deprecated", op.name),
+                Some(start),
+                None,
+            ));
+        }
+        for (path, expr) in arguments(invoke, op, true) {
+            if op.arg(bare(&path)).is_some_and(|arg| arg.deprecated) {
+                out.push(tree.finding(
+                    Code::Deprecated,
+                    expr.span().start,
+                    format!("the argument {} of {} is deprecated", bare(&path), op.name),
+                    Some(start),
+                    Some(&path),
+                ));
+            }
+        }
+    });
+}

@@ -9,9 +9,11 @@
 //! A rule that needs the syntax reads the tree alone. No rule changes what
 //! the check accepts or what a run does, and no rule runs a command.
 
+mod check;
 mod nolint;
 mod rules;
 mod tree;
+mod visit;
 mod words;
 
 use std::collections::HashSet;
@@ -97,7 +99,7 @@ pub fn lint(
     let owners = owners(&parsed.file, contracts);
     let (_, failed) = validate(&owners, registry, &parsed.source);
     let mut findings = more;
-    let tree = tree::Tree::new(&parsed.file, &parsed.source);
+    let tree = tree::Tree::new(&parsed.file, &parsed.source, contracts);
     for rule in RULES.iter().filter(|rule| runs(rule.name())) {
         rule.find(&tree, &mut findings);
     }
