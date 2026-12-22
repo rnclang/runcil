@@ -247,6 +247,45 @@ fn fmt_rewrites_files_that_are_not_canonical() {
 }
 
 #[test]
+fn fmt_writes_canonical_property_commas() {
+    let temp = Temp::new("commas");
+    let path = temp.0.join("dir/commas.rcl");
+    fs::write(
+        &path,
+        "exec \"ls\" as listing readOnly: true workdir: \"/tmp\"\nmessage, \"x\"\n",
+    )
+    .expect("write a source");
+    // A comma after a bare head stands before a property, not an argument.
+    let (status, _, stderr) = runcil(&temp.0, &["fmt", "--check", "dir/commas.rcl"], "");
+    assert_eq!(status, 3);
+    assert!(
+        stderr.contains("commas.rcl:2:10: error RCL1101"),
+        "{stderr}"
+    );
+
+    fs::write(
+        &path,
+        "exec \"ls\" as listing readOnly: true workdir: \"/tmp\"\nmessage, text: \"x\"\n",
+    )
+    .expect("write a source");
+    let check = |temp: &Temp| runcil(&temp.0, &["fmt", "--check", "dir/commas.rcl"], "");
+    assert_eq!(
+        check(&temp),
+        (1, "dir/commas.rcl\n".to_owned(), String::new())
+    );
+    let (status, stdout, stderr) = runcil(&temp.0, &["fmt", "dir/commas.rcl"], "");
+    assert_eq!(
+        (status, stdout.as_str(), stderr.as_str()),
+        (0, "dir/commas.rcl\n", "")
+    );
+    assert_eq!(
+        fs::read_to_string(&path).expect("read"),
+        "exec \"ls\" as listing, readOnly: true, workdir: \"/tmp\"\nmessage text: \"x\"\n"
+    );
+    assert_eq!(check(&temp), (0, String::new(), String::new()));
+}
+
+#[test]
 fn build_preserves_its_source() {
     let temp = Temp::new("source");
     let input = temp.0.join("good.rcl");

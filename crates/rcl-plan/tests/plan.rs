@@ -213,7 +213,7 @@ fn message() -> Plan {
 /// values: unit: "app-$name"
 ///
 /// "Restarting $unit"
-/// exec "systemctl restart $unit" as restarted: when: restart
+/// exec "systemctl restart $unit" as restarted, when: restart
 ///
 /// exec ["hostname"] as host:
 ///     env:

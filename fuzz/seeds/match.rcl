@@ -2,7 +2,7 @@ match family as platform:
     "debian", 'ubuntu': message "apt"
     "redhat":
         "Refresh metadata"
-        exec "dnf makecache": when: refresh
+        exec "dnf makecache", when: refresh
     else:
         match version:
             -1, 0:

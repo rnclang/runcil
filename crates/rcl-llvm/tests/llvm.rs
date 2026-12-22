@@ -878,7 +878,7 @@ fn nullable_values_use_the_null_constructor_and_no_conversion() {
 #[test]
 fn repeated_operations_cannot_run_once_by_accident() {
     // Even a constant body that never reads the binding needs a loop.
-    let p = plan("message \"once\": each: n in [1, 2]\n");
+    let p = plan("message \"once\", each: n in [1, 2]\n");
     let err = generate(&p, &pack()).unwrap_err();
     assert!(err.to_string().contains("repeated operations"), "{err}");
 }

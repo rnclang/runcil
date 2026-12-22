@@ -1,0 +1,11 @@
+param enabled: bool = true
+
+deploy host: "web" release: "v1"
+deploy, host: "web", release: "v1"
+deploy "web" release: "v1"
+deploy as job host: "web"
+deploy when enabled host: "web"
+exec "echo $item" as listing when enabled, each: item in ["a", "b"] readOnly: true
+deploy a: enabled and: 1 or: 2
+match "linux":
+    "linux": deploy host: "web" release: "v1"

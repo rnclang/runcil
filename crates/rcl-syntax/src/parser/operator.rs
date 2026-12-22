@@ -10,7 +10,7 @@ impl Parser<'_> {
     pub(super) fn conditional(&mut self) -> R<Expr> {
         let mut expr = self.coalesce()?;
         let mut pending = Vec::new();
-        while self.is_word(self.peek(), "if") {
+        while self.is_word(self.peek(), "if") && !self.at_line_key() {
             self.enter()?;
             let keyword = self.bump().span;
             let condition = self.coalesce()?;
@@ -53,6 +53,9 @@ impl Parser<'_> {
     pub(super) fn test(&mut self) -> R<Expr> {
         let left = self.sum()?;
         let token = self.peek();
+        if self.at_line_key() {
+            return Ok(left);
+        }
         let op = match token.kind {
             Kind::Eq => BinOp::Eq,
             Kind::NotEq => BinOp::NotEq,

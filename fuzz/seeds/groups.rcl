@@ -10,7 +10,7 @@ group "Deploy $env" as deployment:
     steps:
         group "Check":
             steps:
-                exec "ready": notify: reload
+                exec "ready", notify: reload
 
         group "Deploy":
             steps:

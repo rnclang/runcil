@@ -48,7 +48,7 @@ values:
     port: 8080
 "Reading $host"
 # A comment line does not separate a caption from its step.
-fs.read "/etc/hosts" as hosts: when: port != 0, mode: "text"
+fs.read "/etc/hosts" as hosts, when: port != 0, mode: "text"
 http.get url as page:
     headers:
         Accept: "text/html"
@@ -101,7 +101,7 @@ fn tree_of_a_scenario() {
     assert!(matches!(&read.props[1], Property::Arg { name, .. } if name.name == "mode"));
     assert_eq!(
         text(&parsed, read.span),
-        r#"fs.read "/etc/hosts" as hosts: when: port != 0, mode: "text""#
+        r#"fs.read "/etc/hosts" as hosts, when: port != 0, mode: "text""#
     );
 
     assert!(!get.line);
@@ -322,13 +322,13 @@ fn header_guards_keep_when_contextual_and_use_the_property_tree() {
         ("message when - 1", Some("when - 1"), None),
         ("message when not in xs", Some("when not in xs"), None),
         ("message when when ok", Some("when"), Some("ok")),
-        ("exec when enabled: cmd: [\"true\"]", None, Some("enabled")),
+        ("exec when enabled, cmd: [\"true\"]", None, Some("enabled")),
         (
-            "exec when not blocked: cmd: [\"true\"]",
+            "exec when not blocked, cmd: [\"true\"]",
             None,
             Some("not blocked"),
         ),
-        ("exec as x when (ok): cmd: [\"true\"]", None, Some("(ok)")),
+        ("exec as x when (ok), cmd: [\"true\"]", None, Some("(ok)")),
         ("ops.check arg as x when flag", Some("arg"), Some("flag")),
         (
             "message a if p else b when q if r else s",
@@ -336,7 +336,7 @@ fn header_guards_keep_when_contextual_and_use_the_property_tree() {
             Some("q if r else s"),
         ),
         (
-            "message note when note has value: each: note in notes",
+            "message note when note has value, each: note in notes",
             Some("note"),
             Some("note has value"),
         ),
@@ -359,10 +359,180 @@ fn header_guards_keep_when_contextual_and_use_the_property_tree() {
     }
 }
 
+/// The primary argument, alias, header guard and property names of the only
+/// invocation of a source, separated by `|`, with `-` for a missing part.
+/// A final `| block` marks properties in a block.
+fn invocation_parts(p: &Parsed) -> String {
+    let [Item::Invoke(inv)] = &p.file.items[..] else {
+        panic!("{:?}", p.file.items)
+    };
+    let (guard, props) = match &inv.props[..] {
+        [Property::When { value, .. }, rest @ ..] if inv.header_guard => {
+            (Some(text(p, value.span())), rest)
+        }
+        props => (None, props),
+    };
+    let names: Vec<&str> = props
+        .iter()
+        .map(|prop| match prop {
+            Property::When { key, .. }
+            | Property::Description { key, .. }
+            | Property::Notify { key, .. } => text(p, *key),
+            Property::Each(each) => text(p, each.key),
+            Property::Output(output) => text(p, output.key),
+            Property::Fields { name, .. }
+            | Property::Limit { name, .. }
+            | Property::Arg { name, .. } => name.name.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let mut parts = format!(
+        "{} | {} | {} | {}",
+        inv.primary.as_ref().map_or("-", |arg| text(p, arg.span())),
+        inv.alias.as_ref().map_or("-", |alias| alias.name.as_str()),
+        guard.unwrap_or("-"),
+        names.join(" ")
+    );
+    if !inv.line {
+        parts.push_str(" | block");
+    }
+    parts
+}
+
+#[test]
+fn inline_properties_take_an_optional_comma() {
+    for (source, want) in [
+        (
+            "deploy host: server release: tag",
+            "- | - | - | host release",
+        ),
+        (
+            "deploy, host: server, release: tag",
+            "- | - | - | host release",
+        ),
+        (
+            "deploy ,host: server,release: tag",
+            "- | - | - | host release",
+        ),
+        ("deploy server release: tag", "server | - | - | release"),
+        ("deploy as job host: server", "- | job | - | host"),
+        ("deploy when enabled host: server", "- | - | enabled | host"),
+        ("deploy when host: server", "when | - | - | host"),
+        ("deploy when: enabled", "- | - | - | when"),
+        ("deploy when when host: server", "- | - | when | host"),
+        ("deploy when when x release: tag", "when | - | x | release"),
+        ("deploy server when: enabled", "server | - | - | when"),
+        ("deploy as: 42", "- | - | - | as"),
+        ("deploy server as: 42", "server | - | - | as"),
+        ("deploy as job as: 42", "- | job | - | as"),
+        (
+            "deploy config.server env.PATH: \"/bin\"",
+            "config.server | - | - | env",
+        ),
+        ("deploy host.name: x", "- | - | - | host"),
+        (
+            "app.deploy server env.PATH: \"/bin\"",
+            "server | - | - | env",
+        ),
+        (
+            "deploy host: a and b release: x",
+            "- | - | - | host release",
+        ),
+        (
+            "deploy a: b and: c or: d is: e as: f",
+            "- | - | - | a and or is as",
+        ),
+        (
+            "deploy arg: a if: b or: c and.option: d in: e",
+            "- | - | - | arg if or and in",
+        ),
+        ("deploy a: x has: y", "- | - | - | a has"),
+        (
+            "deploy host: resolve(name, region: region) release: tag",
+            "- | - | - | host release",
+        ),
+        (
+            "deploy host: list[i] notify: [a, b] concurrency: 2 each: i, x in xs",
+            "- | - | - | host notify concurrency each",
+        ),
+        (
+            "deploy host: {name: x, port: 1} release: [x for x in xs when x > 0]",
+            "- | - | - | host release",
+        ),
+        (
+            "deploy host: a if enabled else b release: tag",
+            "- | - | - | host release",
+        ),
+        (
+            "deploy status: input |> trim changed: result.changed",
+            "- | - | - | status changed",
+        ),
+        ("deploy list[i] release: tag", "list[i] | - | - | release"),
+        (
+            "deploy {host: srv, port: 80} release: tag",
+            "{host: srv, port: 80} | - | - | release",
+        ),
+        (
+            "deploy a |> upper release: tag",
+            "a |> upper | - | - | release",
+        ),
+        (
+            "deploy a if b else c release: tag",
+            "a if b else c | - | - | release",
+        ),
+        (
+            "exec \"ls\" as listing when on readOnly: true output: result.text",
+            "\"ls\" | listing | on | readOnly output",
+        ),
+        (
+            "deploy host:\n    release: tag",
+            "host | - | - | release | block",
+        ),
+    ] {
+        let p = parse("main.rcl", format!("{source}\n").as_bytes());
+        assert_eq!(p.diagnostics, [], "{source}");
+        assert_eq!(invocation_parts(&p), want, "{source}");
+    }
+}
+
+#[test]
+fn inline_properties_reject_glued_keys_and_misplaced_separators() {
+    for (source, at) in [
+        ("exec \"ls\"readOnly: true", (1, 10)),
+        ("deploy host: f(x)release: tag", (1, 18)),
+        ("deploy host: [\"a\"]release: tag", (1, 19)),
+        ("deploy when f(x)host: y", (1, 17)),
+        ("deploy host: server,, release: tag", (1, 21)),
+        ("deploy,, host: server", (1, 8)),
+        ("deploy host: server,", (1, 21)),
+        ("deploy host: x release:", (1, 24)),
+        ("exec \"ls\": readOnly: true", (1, 12)),
+        ("deploy as job: host: x", (1, 16)),
+        ("deploy server 1", (1, 15)),
+        // Function arguments, lists and records keep their commas, and a
+        // word inside them keeps its meaning as an operator.
+        ("deploy host: f(x y) release: tag", (1, 18)),
+        ("deploy host: [a b] release: tag", (1, 17)),
+        ("deploy host: {a: x b: y} release: tag", (1, 20)),
+        ("message f(a and: 1)", (1, 16)),
+        ("message \"$(a and: 1)\"", (1, 17)),
+        // The rule is one of invocations, not of other lines with colons.
+        ("values: a: b and: c", (1, 17)),
+        ("match os:\n    \"linux\": deploy x:\n", (2, 22)),
+    ] {
+        let p = parse("main.rcl", format!("{source}\n").as_bytes());
+        assert_eq!(
+            errors(&p).first(),
+            Some(&("RCL1101".to_owned(), at.0, at.1)),
+            "{source}"
+        );
+    }
+}
+
 #[test]
 fn short_forms_give_the_same_nodes() {
     let block = parse("a.rcl", b"exec \"a\":\n    when: b\n    workdir: \"/\"\n");
-    let line = parse("b.rcl", b"exec \"a\": when: b, workdir: \"/\"\n");
+    let line = parse("b.rcl", b"exec \"a\", when: b, workdir: \"/\"\n");
     assert_eq!(block.diagnostics, []);
     assert_eq!(line.diagnostics, []);
     let [Item::Invoke(block)] = &block.file.items[..] else {
@@ -402,7 +572,7 @@ fn errors_and_recovery() {
         (
             "three independent errors",
             "param p: string =\nfs.read \"a\": mode\nprint \"x\", 1\n",
-            &[("RCL1101", 1, 18), ("RCL1101", 2, 18), ("RCL1101", 3, 10)],
+            &[("RCL1101", 1, 18), ("RCL1101", 2, 14), ("RCL1101", 3, 12)],
         ),
         (
             "an error in a block, then a step",
@@ -412,7 +582,7 @@ fn errors_and_recovery() {
         (
             "a block after a broken head is skipped",
             "a b c:\n    d: 1 2\ne f\n",
-            &[("RCL1101", 1, 5)],
+            &[("RCL1101", 1, 7)],
         ),
         (
             "end of the file after as",
@@ -422,7 +592,7 @@ fn errors_and_recovery() {
         (
             "an error of the lexer stops no other",
             "a \"b\nc 1x\nd e f\n",
-            &[("RCL1004", 1, 3), ("RCL1003", 2, 3), ("RCL1101", 3, 5)],
+            &[("RCL1004", 1, 3), ("RCL1003", 2, 3), ("RCL1101", 3, 6)],
         ),
         (
             "parameters after a step",
@@ -441,13 +611,13 @@ fn errors_and_recovery() {
         ),
         (
             "a constraint before an error of the grammar on one line",
-            "a: when: b, when: c, d\n",
-            &[("RCL1201", 1, 13), ("RCL1101", 1, 23)],
+            "a when: b, when: c, d\n",
+            &[("RCL1201", 1, 12), ("RCL1101", 1, 22)],
         ),
         (
             "constraints and grammar together",
-            "a: when: b, when: c\nd: description: \"x\" +\n",
-            &[("RCL1201", 1, 13), ("RCL1101", 2, 22)],
+            "a when: b, when: c\nd description: \"x\" +\n",
+            &[("RCL1201", 1, 12), ("RCL1101", 2, 21)],
         ),
     ];
     for (name, source, want) in rows {
@@ -1127,7 +1297,7 @@ fn hooks_are_charged_against_the_nesting_limit() {
 
 #[test]
 fn repetition_and_notifications_retain_names_and_positions() {
-    let source = b"exec \"test\": concurrency: 2, each: k, v in labels, notify: [a, b,]\n";
+    let source = b"exec \"test\", concurrency: 2, each: k, v in labels, notify: [a, b,]\n";
     let p = parse("step.rcl", source);
     assert_eq!(p.diagnostics, []);
     let [Item::Invoke(step)] = &p.file.items[..] else {
@@ -1159,11 +1329,11 @@ fn repetition_and_notifications_retain_names_and_positions() {
 #[test]
 fn property_grammar_is_distinct_from_ordinary_arguments() {
     for source in [
-        "a: notify: []\n",
-        "a: notify: [a, true + 1]\n",
-        "a: sensitive: true\n",
-        "a: each: x, y, z in a\n",
-        "a: args.when: false\n",
+        "a notify: []\n",
+        "a notify: [a, true + 1]\n",
+        "a sensitive: true\n",
+        "a each: x, y, z in a\n",
+        "a args.when: false\n",
         "a:\n    policy: 3\n",
         "a:\n    outputs: true\n",
     ] {
@@ -1176,7 +1346,7 @@ fn property_grammar_is_distinct_from_ordinary_arguments() {
         ("maxFailures: 1", "RCL1202"),
         ("outputs.x: 1, output: 1", "RCL1203"),
     ] {
-        let p = parse("step.rcl", format!("a: {parts}\n").as_bytes());
+        let p = parse("step.rcl", format!("a {parts}\n").as_bytes());
         assert_eq!(p.diagnostics[0].code.to_string(), code, "{parts}");
     }
 }
@@ -1233,7 +1403,7 @@ fn match_values_respect_the_expression_depth_limit() {
 #[test]
 fn match_cases_keep_patterns_aliases_and_the_written_form() {
     let source = r#"match family as site:
-    - 1, true, 'red': exec "probe" as probe: when: ready
+    - 1, true, 'red': exec "probe" as probe, when: ready
     0:
         values: name: "Ada"
         message name
@@ -1420,7 +1590,7 @@ fn defaults_are_declarations_with_qualified_heads_and_dotted_entries() {
 #[test]
 fn nested_fields_on_one_line_suggest_a_dotted_key_in_the_enclosing_block() {
     for source in [
-        "deploy: config: server: 1\n",
+        "deploy config: server: 1\n",
         "deploy:\n    config: server: port: 1\n",
     ] {
         let parsed = parse("main.rcl", source.as_bytes());
@@ -1433,7 +1603,7 @@ fn nested_fields_on_one_line_suggest_a_dotted_key_in_the_enclosing_block() {
 
 #[test]
 fn dotted_arguments_group_adjacent_prefixes_at_each_level() {
-    let source = "deploy: config.web.host: 1, config.web.port: 2, config.db: 3\n";
+    let source = "deploy config.web.host: 1, config.web.port: 2, config.db: 3\n";
     let parsed = parse("keys.rcl", source.as_bytes());
     assert_eq!(errors(&parsed), []);
     let Item::Invoke(invoke) = &parsed.file.items[0] else {
@@ -1467,7 +1637,7 @@ fn dotted_arguments_group_adjacent_prefixes_at_each_level() {
             7,
         ),
         ("output:\n    a.b: 1\n    a: 2\n", "RCL1201", 3, 5),
-        ("deploy: x.a: 1, when: true, x.b: 2\n", "RCL1201", 1, 29),
+        ("deploy x.a: 1, when: true, x.b: 2\n", "RCL1201", 1, 28),
         ("output:\n    x: a.b: 1\n", "RCL1101", 2, 9),
     ] {
         let parsed = parse("keys.rcl", source.as_bytes());

@@ -48,7 +48,7 @@ JSON. The fixed format `%s` preserves backslashes and percent signs in
 ```rcl
 param raw: string = '{"releases":[{"name":"api","port":8080}]}'
 
-exec ["printf", "%s", raw] as response: readOnly: true
+exec ["printf", "%s", raw] as response, readOnly: true
 
 output: json.decode[string](response.text, at: "/releases/0/name")
 ```

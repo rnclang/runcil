@@ -108,25 +108,120 @@ fn header_guards_keep_comments_and_wrap_only_the_tail() {
     assert_eq!(format_ok(source), expected);
     assert_eq!(format_ok(expected), expected);
     let arg = "a".repeat(75);
-    let long = format!("exec \"{arg}\" as a when ok: workdir: \"app\"\n");
+    let long = format!("exec \"{arg}\" as a when ok, workdir: \"app\"\n");
     let wrapped = format!("exec \"{arg}\" as a when ok:\n    workdir: \"app\"\n");
     assert_eq!(format_ok(&long), wrapped);
     assert_eq!(format_ok(&wrapped), wrapped);
-    let property = "message \"ready\": when: enabled    # keep\n";
+    let property = "message \"ready\", when: enabled    # keep\n";
     assert_eq!(format_ok(property), property);
+}
+
+/// The tree of a source with its spans removed, to compare a source with
+/// its formatted text.
+fn tree(source: &str) -> String {
+    let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+    assert_eq!(parsed.diagnostics, [], "{source}");
+    let text = format!("{:?}", parsed.file);
+    let mut out = String::new();
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("Span {") {
+        out.push_str(&rest[..at]);
+        let end = rest[at..].find('}').expect("the end of a span");
+        rest = &rest[at + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn inline_properties_get_canonical_commas() {
+    let rows = [
+        (
+            "deploy host: server release: tag\n",
+            "deploy host: server, release: tag\n",
+        ),
+        (
+            "deploy, host: server , release: tag\n",
+            "deploy host: server, release: tag\n",
+        ),
+        ("deploy ,host: server\n", "deploy host: server\n"),
+        (
+            "deploy server release: tag\n",
+            "deploy server, release: tag\n",
+        ),
+        (
+            "deploy as job host: server\n",
+            "deploy as job, host: server\n",
+        ),
+        (
+            "deploy when enabled host: server\n",
+            "deploy when enabled, host: server\n",
+        ),
+        (
+            "exec \"ls\" as listing when enabled readOnly: true workdir: \"/tmp\"\n",
+            "exec \"ls\" as listing when enabled, readOnly: true, workdir: \"/tmp\"\n",
+        ),
+        (
+            "exec \"echo $server\" each: i, server in servers concurrency: 2\n",
+            "exec \"echo $server\", each: i, server in servers, concurrency: 2\n",
+        ),
+        ("deploy a: b and: c or: d\n", "deploy a: b, and: c, or: d\n"),
+        (
+            "deploy host: resolve(name,region: region) release: tag\n",
+            "deploy host: resolve(name, region: region), release: tag\n",
+        ),
+        (
+            "deploy host: server release: tag    # note\n",
+            "deploy host: server, release: tag    # note\n",
+        ),
+        (
+            "match os:\n    \"linux\": deploy host: server release: tag\n",
+            "match os:\n    \"linux\": deploy host: server, release: tag\n",
+        ),
+        (
+            "deploy server:\n    release: tag\n",
+            "deploy server:\n    release: tag\n",
+        ),
+    ];
+    for (source, want) in rows {
+        let once = format_ok(source);
+        assert_eq!(once, want, "{source}");
+        assert_eq!(format_ok(&once), once, "{source}: twice");
+        assert_eq!(tree(source), tree(&once), "{source}");
+    }
+    // Expanding keeps the order of the properties: four of them, or a line
+    // longer than 100 columns.
+    let arg = "a".repeat(70);
+    for (source, want) in [
+        (
+            "deploy a: 1 b: 2 c: 3 d: 4\n".to_owned(),
+            "deploy:\n    a: 1\n    b: 2\n    c: 3\n    d: 4\n".to_owned(),
+        ),
+        (
+            format!("exec \"{arg}\" host: server release: tag\n"),
+            format!("exec \"{arg}\":\n    host: server\n    release: tag\n"),
+        ),
+    ] {
+        assert_eq!(format_ok(&source), want, "{source}");
+        assert_eq!(format_ok(&want), want, "{source}: twice");
+    }
+    // The formatter does not repair a key glued to the value before it.
+    let errors = format("main.rcl", b"deploy host: f(x)release: tag\n").expect_err("an error");
+    assert_eq!(errors[0].code.to_string(), "RCL1101");
+    assert_eq!(errors[0].position.column, 18);
 }
 
 #[test]
 fn keep_layout_independently_for_each_block_and_optional_spelling() {
     for source in [
-        "exec \"git status\": readOnly: true\n",
+        "exec \"git status\", readOnly: true\n",
         "exec \"git status\":\n    readOnly: true\n",
         "target.exec \"git status\":\n    description: \"Check\"\n    readOnly: true\n",
         "import \"std/apt\" as apt\n",
         "defaults for exec:\n    readOnly: true\n",
         "values:\n    env: home: path\n    app:\n        name: program\n",
         "values: app: name, id: version\n",
-        "deploy \"app\": config.host: server, config.port: 22\n",
+        "deploy \"app\", config.host: server, config.port: 22\n",
         "deploy \"app\":\n    config.host: server    # Keep together.\n    config.port: 22\n",
         "deploy \"app\":\n    config:\n        host: server\n        details: port: 22, secure: true\n",
         "deploy \"app\":\n    config.host:\n        port: 22\n",
@@ -141,20 +236,26 @@ fn keep_layout_independently_for_each_block_and_optional_spelling() {
 
 #[test]
 fn keep_layout_counts_the_formatted_comment_and_each_dotted_key() {
-    for prefix in [
-        "exec \"x\": readOnly: true",
-        "values: x: 1",
-        "defaults for exec: readOnly: true",
+    for (prefix, block) in [
+        (
+            "exec \"x\", readOnly: true",
+            "exec \"x\":\n    readOnly: true",
+        ),
+        ("values: x: 1", "values:\n    x: 1"),
+        (
+            "defaults for exec: readOnly: true",
+            "defaults for exec:\n    readOnly: true",
+        ),
     ] {
         let extra = "a".repeat(100 - prefix.len() - 6);
         let line = format!("{prefix}    # {extra}\n");
         assert_eq!(format_ok(&line), line);
         let over = format!("{prefix} # {extra}x\n");
-        let wrapped = format!("{}    # {extra}x\n", prefix.replacen(": ", ":\n    ", 1));
+        let wrapped = format!("{block}    # {extra}x\n");
         assert_eq!(format_ok(&over), wrapped);
         assert_eq!(format_ok(&wrapped), wrapped);
     }
-    let long = "deploy: a.b: 1, a.c: 2, a.d: 3, a.e: 4\n";
+    let long = "deploy a.b: 1, a.c: 2, a.d: 3, a.e: 4\n";
     let block = "deploy:\n    a.b: 1\n    a.c: 2\n    a.d: 3\n    a.e: 4\n";
     assert_eq!(format_ok(long), block);
     assert_eq!(format_ok(block), block);
@@ -165,7 +266,7 @@ fn comments_are_kept() {
     let rows = [
         (
             "a comment inside an inline argument is printed once",
-            "ul:b:[#\n#e\n]\n\n##\nU#&\n",
+            "ul b:[#\n#e\n]\n\n##\nU#&\n",
             "ul:\n    b: [    #\n        #e\n    ]\n\n##\nU    #&\n",
         ),
         (
@@ -180,7 +281,7 @@ fn comments_are_kept() {
         ),
         (
             "a trailing comment follows the last property after expansion",
-            "ul: b:1,c:2,d:3,f:4 # end\n",
+            "ul b:1,c:2,d:3,f:4 # end\n",
             "ul:\n    b: 1\n    c: 2\n    d: 3\n    f: 4    # end\n",
         ),
         (
@@ -600,7 +701,7 @@ fn current_target_spelling_stays_in_heads_and_expressions() {
         "target.exec \"uptime\"\n",
         "target.fs.read file\n",
         "target.target.exec name\n",
-        "\"Caption\"\ntarget.exec cmd: when: ready    # now\n",
+        "\"Caption\"\ntarget.exec cmd, when: ready    # now\n",
         "target.exec target.cmd as check\n",
         "match x:\n    1: target.exec cmd\n",
         "other.target.exec cmd\n",
@@ -621,8 +722,8 @@ fn step_properties_keep_evaluation_order_and_ordinary_argument_names() {
             "exec \"test\":\n    each: key, value in labels\n    maxFailures: 1\n    notify: [a, b]\n",
         ),
         (
-            "exec \"test\": policy.timeout: 1m, outputs.id: 2\n",
-            "exec \"test\": policy.timeout: 1m, outputs.id: 2\n",
+            "exec \"test\", policy.timeout: 1m, outputs.id: 2\n",
+            "exec \"test\", policy.timeout: 1m, outputs.id: 2\n",
         ),
         (
             "exec \"a\":\n    args:\n        sensitive: 1\n    sensitive: false\n",
@@ -819,10 +920,7 @@ fn dotted_keys_keep_comments_quoted_names_and_grouped_prefixes() {
             "deploy:\n a.b:\n      rows: value\n       # nested\n",
             "deploy:\n    a.b:\n        rows: value\n        # nested\n",
         ),
-        (
-            "deploy: x.a.b: 1, x.a.c: 2\n",
-            "deploy: x.a.b: 1, x.a.c: 2\n",
-        ),
+        ("deploy x.a.b: 1, x.a.c: 2\n", "deploy x.a.b: 1, x.a.c: 2\n"),
         (
             "deploy:\n    x:\n        # comment\n        y: 1\n",
             "deploy:\n    x:\n        # comment\n        y: 1\n",

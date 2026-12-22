@@ -81,6 +81,18 @@ impl Parser<'_> {
             });
         }
         let open = self.expect(Kind::LParen, "\"(\" before arguments")?.span;
+        let (args, close) = self.nested(Self::call_args)?;
+        Ok(Call {
+            path,
+            types,
+            args,
+            parens: Some(open.to(close)),
+            span: start.to(close),
+        })
+    }
+
+    /// `Args? ")"`, after the opening parenthesis.
+    fn call_args(&mut self) -> R<(Vec<CallArg>, Span)> {
         let mut args = Vec::new();
         let mut named = false;
         let mut misplaced = false;
@@ -111,12 +123,6 @@ impl Parser<'_> {
             self.bump();
         }
         let close = self.expect(Kind::RParen, "\",\" or \")\"")?.span;
-        Ok(Call {
-            path,
-            types,
-            args,
-            parens: Some(open.to(close)),
-            span: start.to(close),
-        })
+        Ok((args, close))
     }
 }
