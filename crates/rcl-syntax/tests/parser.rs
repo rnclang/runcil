@@ -1779,3 +1779,43 @@ fn block_list_allows_nested_elements_and_rejects_bad_indents() {
     let parsed = parse("deep.rcl", deep.as_bytes());
     assert!(errors(&parsed).iter().any(|e| e.0 == "RCL1102"));
 }
+
+#[test]
+fn a_marker_stands_before_another_name_and_is_a_name_alone() {
+    use rcl_syntax::ast::{Decl, MarkerKind, ParamEntry};
+    let source = "primary param single names: list[string]\nparam utf8: bool\n\
+                  params:\n    command validate: list[string] = []\n    primary: int = 1\n";
+    let parsed = parse("main.rcl", source.as_bytes());
+    assert!(errors(&parsed).is_empty(), "{:?}", errors(&parsed));
+    let params: Vec<_> = parsed
+        .file
+        .declarations
+        .iter()
+        .filter_map(|d| match d {
+            Decl::Params(p) => Some(&p.entries),
+            _ => None,
+        })
+        .flatten()
+        .map(|e| match e {
+            ParamEntry::Named(p) => (
+                p.name.name.as_str(),
+                p.marker.map(|m| (m.kind, text(&parsed, m.span))),
+            ),
+            ParamEntry::Embed(..) => panic!("an embed"),
+        })
+        .collect();
+    assert_eq!(
+        params,
+        [
+            ("names", Some((MarkerKind::Single, "single"))),
+            ("utf8", None),
+            ("validate", Some((MarkerKind::Command, "command"))),
+            ("primary", None),
+        ]
+    );
+    let template = parse(
+        "main.rcl",
+        b"template t:\n    param single names: list[string]\n    text: \"x\"\n",
+    );
+    assert_eq!(errors(&template), [("RCL1101".to_owned(), 2, 18)]);
+}

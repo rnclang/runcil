@@ -109,6 +109,25 @@ from `--args-file`. Use the file for nested collections.
 The program's `--help` shows each parameter's type, documentation and
 default expression as written, including parentheses and named arguments.
 
+## Mark a parameter of a module
+
+A marker before the name lets an invocation of the module write one more
+form of the argument: `single` takes one element for a list, `command`
+takes a string literal as the words of a command line, and `utf8` takes a
+string as its UTF-8 bytes.
+
+```rcl
+primary param single packages: list[string]
+param command validate: list[string] = []
+param utf8 config: bytes? = null
+```
+
+`check` reports a marker before a parameter of another type (`RCL2301`),
+`fmt` keeps it, and `doc` shows it as `marker`. The command line and the
+argument file read the value by its type, with or without a marker.
+runcil does not check invocations of modules yet, so the other forms
+take effect once it does.
+
 ## Read a map entry
 
 For a literal key, `labels.region` and `labels["region"]` read the same

@@ -67,6 +67,8 @@ pub struct CheckCase {
     pub source: String,
     /// The other files of the project, in their original order.
     pub files: Vec<(String, String)>,
+    /// Files of standard packages, by their paths below `std/`.
+    pub std: Vec<(String, String)>,
     /// Additional contracts for the checker.
     pub contracts: Vec<Contract>,
     /// The profile of the case, if it has one.
@@ -99,6 +101,7 @@ pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
                 "name",
                 "source",
                 "files",
+                "std",
                 "contracts",
                 "profile",
                 "target",
@@ -129,6 +132,7 @@ pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
             name,
             source,
             files,
+            std: std_files(case)?,
             contracts,
             profile,
             target,
@@ -278,6 +282,21 @@ fn target(node: &Node) -> Result<Target, String> {
     })
 }
 
+/// The files of standard packages of a case, by their paths below `std/`.
+fn std_files(case: &Node) -> Result<Vec<(String, String)>, String> {
+    match case.get("std") {
+        None => Ok(Vec::new()),
+        Some(Node::Map(files)) => files
+            .iter()
+            .map(|(file, value)| {
+                let content = value.as_str().ok_or("expected file contents")?;
+                Ok((file.clone(), content.to_owned()))
+            })
+            .collect(),
+        Some(_) => Err("expected a mapping of std files".into()),
+    }
+}
+
 fn project(case: &Node) -> Result<(String, Vec<(String, String)>), String> {
     match (case.get("source"), case.get("files")) {
         (Some(_), None) => Ok((text(case, "source")?, vec![])),
@@ -309,6 +328,8 @@ pub struct ToolCase {
     pub argv: Vec<String>,
     /// The name and contents of an argument file, if any.
     pub args_file: Option<(String, String)>,
+    /// The name and contents of an inventory file, if any.
+    pub inventory: Option<(String, String)>,
     /// The expected arguments or exit status.
     pub result: ToolResult,
 }
@@ -327,7 +348,15 @@ pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
     cases(path, |name, case| {
         keys(
             case,
-            &["name", "source", "argv", "argsFile", "args", "status"],
+            &[
+                "name",
+                "source",
+                "argv",
+                "argsFile",
+                "inventory",
+                "args",
+                "status",
+            ],
         )?;
         let source = text(case, "source")?;
         let argv = case
@@ -357,6 +386,13 @@ pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
                 Some((file, text(f, "text")?))
             }
         };
+        let inventory = match case.get("inventory") {
+            None => None,
+            Some(f) => {
+                keys(f, &["name", "text"])?;
+                Some((text(f, "name")?, text(f, "text")?))
+            }
+        };
         let result = match (case.get("args"), case.get("status")) {
             (Some(args @ Node::Map(_)), None) => ToolResult::Arguments(args.clone()),
             (None, Some(Node::Scalar(s))) if s == "0" || s == "2" => {
@@ -369,6 +405,7 @@ pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
             source,
             argv,
             args_file,
+            inventory,
             result,
         })
     })

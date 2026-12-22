@@ -91,6 +91,8 @@ pub struct Param {
     pub group: Option<Span>,
     /// The `primary` keyword, when present.
     pub primary: Option<Span>,
+    /// The marker before the name, when present.
+    pub marker: Option<Marker>,
     /// The name of the parameter.
     pub name: Ident,
     /// The written type, absent when the default supplies it.
@@ -99,6 +101,48 @@ pub struct Param {
     pub default: Option<Expr>,
     /// From the first word of the declaration or entry to the type or default.
     pub span: Span,
+}
+
+/// A marker of a parameter: one more form of its argument that an
+/// invocation can write (language.md, section 6.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Marker {
+    /// Which marker.
+    pub kind: MarkerKind,
+    /// The word of the marker.
+    pub span: Span,
+}
+
+/// The three markers of a parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkerKind {
+    /// A list parameter also takes one element.
+    Single,
+    /// A list of strings also takes a string literal, read as a command line.
+    Command,
+    /// A bytes parameter also takes a string, as its UTF-8 bytes.
+    Utf8,
+}
+
+impl MarkerKind {
+    /// The marker that the word `word` writes.
+    pub fn from_word(word: &str) -> Option<MarkerKind> {
+        match word {
+            "single" => Some(MarkerKind::Single),
+            "command" => Some(MarkerKind::Command),
+            "utf8" => Some(MarkerKind::Utf8),
+            _ => None,
+        }
+    }
+
+    /// The word that writes the marker.
+    pub fn word(self) -> &'static str {
+        match self {
+            MarkerKind::Single => "single",
+            MarkerKind::Command => "command",
+            MarkerKind::Utf8 => "utf8",
+        }
+    }
 }
 
 /// A statement of the sequence of steps.

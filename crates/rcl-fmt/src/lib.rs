@@ -484,7 +484,11 @@ impl Printer<'_> {
         } else {
             ("param ", 0)
         };
-        let mut line = format!("{primary}{prefix}{}", param.name.name);
+        let marker = param
+            .marker
+            .map(|m| format!("{} ", m.kind.word()))
+            .unwrap_or_default();
+        let mut line = format!("{primary}{prefix}{marker}{}", param.name.name);
         if let Some(ty) = &param.ty {
             line.push_str(": ");
             line.push_str(&ty.to_string());

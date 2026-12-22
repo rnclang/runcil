@@ -104,6 +104,8 @@ pub enum Change {
     Unknown,
     /// The operation determines the value for each call.
     Computed,
+    /// Every success changes the target.
+    Always,
 }
 
 /// How to read an argument written as a string literal.
@@ -184,6 +186,9 @@ pub struct Argument {
     /// Whether a linter advises against binding the argument. It changes
     /// nothing else.
     pub deprecated: bool,
+    /// Whether only a module of `std/` can bind the argument (language.md,
+    /// section 13.16).
+    pub std: bool,
 }
 
 /// What a target provides.
@@ -193,6 +198,9 @@ pub struct Profile {
     pub name: String,
     /// What the target provides of each contract.
     pub contracts: Vec<Provided>,
+    /// The operations of the prelude that are modules and that the target
+    /// provides, by their names in `std/prelude/package.yaml`.
+    pub prelude: Vec<String>,
 }
 
 /// What a target provides of one contract.
@@ -221,6 +229,8 @@ impl Profile {
                     operations: c.operations.iter().map(|o| o.name.clone()).collect(),
                 })
                 .collect(),
+            // runcil does not load the modules of the prelude yet.
+            prelude: Vec::new(),
         }
     }
 
@@ -246,7 +256,11 @@ impl Profile {
     ///
     /// If the tree is not a profile of format 1.
     pub fn from_node(node: &Node) -> Result<Profile, Error> {
-        keys(node, "a profile", &["profile", "name", "contracts"])?;
+        keys(
+            node,
+            "a profile",
+            &["profile", "name", "contracts", "prelude"],
+        )?;
         if text_of(node, "profile")? != "1" {
             return Err(Error("a profile has the format 1".to_owned()));
         }
@@ -260,7 +274,12 @@ impl Profile {
                 operations: names(part.get("operations"))?,
             });
         }
-        Ok(Profile { name, contracts })
+        let prelude = names(node.get("prelude"))?;
+        Ok(Profile {
+            name,
+            contracts,
+            prelude,
+        })
     }
 
     /// Reads a profile from its text.
@@ -453,11 +472,12 @@ fn operation(
     keys(decl, name, &allowed)?;
     let changed = match text_of(decl, "changed")? {
         "false" => Change::Never,
+        "true" => Change::Always,
         "null" => Change::Unknown,
         "computed" => Change::Computed,
         _ => {
             return Err(Error(format!(
-                "{name}.changed must be false, null or computed"
+                "{name}.changed must be false, true, null or computed"
             )));
         }
     };
@@ -492,6 +512,7 @@ fn operation(
             "literal",
             "utf8",
             "deprecated",
+            "std",
         ];
         keys(decl, arg, &allowed)?;
         let at = |key: &str| format!("{name}.{arg}.{key}");
@@ -557,6 +578,7 @@ fn operation(
             literal,
             utf8,
             deprecated: flag(decl, "deprecated")?,
+            std: flag(decl, "std")?,
         });
     }
     let mut result = Vec::new();

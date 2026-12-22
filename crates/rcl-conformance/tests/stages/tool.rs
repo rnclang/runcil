@@ -65,6 +65,9 @@ impl Runner {
     }
 
     pub fn check(&self, case: &ToolCase) -> Option<String> {
+        if case.inventory.is_some() {
+            return Some("inventories are not supported".into());
+        }
         let path = self.work.join("case");
         fs::create_dir(&path).expect("a new scenario directory");
         let main = format!("{}\noutput: args\n", case.source);

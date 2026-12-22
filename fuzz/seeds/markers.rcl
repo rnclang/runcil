@@ -1,0 +1,9 @@
+## The packages to install.
+primary param single packages: list[string]
+
+params:
+    command validate: list[string] = []
+    utf8 config: bytes? = null
+    single: bool = false
+
+message "ready"

@@ -5446,3 +5446,25 @@ fn template_references_in_defaults_and_tests_obey_their_own_scope() {
         );
     }
 }
+
+/// A marker fits the type of its parameter, written or given by the
+/// default, or its nullable form (language.md, section 6.7).
+#[test]
+fn a_marker_needs_the_type_of_its_table() {
+    let fits = "param single names: list[int]? = null\nparam command check = [\"true\"]\n\
+                param utf8 key: bytes? = null\n\nmessage \"ready\"\n";
+    assert!(check_all(fits).is_ok(), "{:?}", check_all(fits).err());
+    for (source, column) in [
+        ("param single name = \"web\"\n", 7),
+        ("param command ports: list[int]\n", 7),
+        ("params:\n    primary utf8 keys: list[bytes]\n", 13),
+    ] {
+        let errors = check_all(&format!("{source}\nmessage \"ready\"\n")).unwrap_err();
+        let first = &errors[0];
+        assert_eq!(
+            (first.code.to_string(), first.position.column),
+            ("RCL2301".to_owned(), column),
+            "{source}"
+        );
+    }
+}

@@ -71,6 +71,9 @@ pub(super) struct Parameter {
     pub required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub positional: Option<bool>,
+    /// The marker of a scenario parameter: `single`, `command` or `utf8`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker: Option<&'static str>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub default: Option<DefaultValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,6 +91,23 @@ pub(super) enum DefaultValue {
 pub(super) struct Output {
     #[serde(rename = "type")]
     pub ty: String,
+}
+
+/// The word of the marker of the scenario parameter `name`, if it has one.
+fn marker(file: &rcl_syntax::ast::File, name: &str) -> Option<&'static str> {
+    use rcl_syntax::ast::{Decl, ParamEntry};
+    file.declarations
+        .iter()
+        .filter_map(|decl| match decl {
+            Decl::Params(params) => Some(&params.entries),
+            _ => None,
+        })
+        .flatten()
+        .find_map(|entry| match entry {
+            ParamEntry::Named(param) if param.name.name == name => param.marker,
+            _ => None,
+        })
+        .map(|marker| marker.kind.word())
 }
 
 impl Document {
@@ -126,6 +146,7 @@ impl Selection {
                     ty: plan.public_type(&var.ty)?,
                     required: opt.default_text.is_none(),
                     positional: Some(opt.primary),
+                    marker: marker(&source.file, &var.name),
                     default: opt.default_text.as_ref().map(|text| {
                         if show_defaults && checked.literal_defaults.contains(&opt.param) {
                             DefaultValue::DefaultSource(text.clone())
@@ -225,6 +246,7 @@ impl Selection {
                         },
                         required: p.default.is_none(),
                         positional: None,
+                        marker: None,
                         default: p
                             .default
                             .as_ref()

@@ -152,6 +152,9 @@ fn syntax(case: &SyntaxCase) -> Option<String> {
 }
 
 fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
+    if !case.std.is_empty() {
+        return Some("packages of std/ are not supported".into());
+    }
     let mut contracts = standard.to_vec();
     contracts.extend_from_slice(&case.contracts);
     let profile = case
