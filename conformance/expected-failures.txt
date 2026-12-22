@@ -115,17 +115,11 @@ check/targets.yaml	a module on the target, through sudo, on local and on a decla
 check/targets.yaml	on with a value that is no session
 check/targets.yaml	on with ssh, which needs settings
 check/targets.yaml	the target and sudo in using and in via
-lint/nolint.yaml	exec.read gives readOnly
 lint/rules.yaml	a list with one element for a parameter with the marker single
 lint/rules.yaml	a secret on standard input
-lint/rules.yaml	an entry keeps one owner quiet and not its neighbor
 lint/rules.yaml	an exposed secret in a command line
 lint/rules.yaml	an operation of local in a group with on
 lint/rules.yaml	an operation of local outside a group with on
-lint/rules.yaml	read-only processes that only read
-lint/rules.yaml	read-only processes that run an action that changes a machine
-lint/rules.yaml	readOnly from defaults
-lint/rules.yaml	suspicious-read-only at the level error
 lint/rules.yaml	tries with a delay of the step and of defaults
 syntax/markers.yaml	a marker on a secret
 syntax/prefix-properties.yaml	the argument as before the owner
