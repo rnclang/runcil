@@ -122,9 +122,10 @@ pub fn check_project(
     let mut templates = Vec::new();
     let mut imported_types = Vec::new();
     let mut selected = None;
+    let folding = crate::Folding::from_env();
     for i in schedule.ready {
         let parsed = &modules[i].parsed;
-        let mut checker = Checker::new(parsed, contracts, profile);
+        let mut checker = Checker::new(parsed, contracts, profile, folding);
         let imports = aliases[i]
             .iter()
             .map(|(alias, &target)| (alias.clone(), Rc::clone(&exports[target])))

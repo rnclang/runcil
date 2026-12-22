@@ -946,6 +946,32 @@ the subject. All arms must return the same type.
 A match **step** can be parsed and formatted. Checking and running steps
 of this form are still in development.
 
+## Inspect constant folding
+
+`runcil build --emit=plan` shows the checked expressions used by the
+native backend. For this scenario the binding holds the integer `3`.
+The expression that reads `port` runs when the program starts.
+
+```rcl
+param port = 8000
+
+values:
+    offset: 1 + 2
+output: port + offset
+```
+
+To compare both evaluation paths in a test, build the same source twice.
+
+```sh
+runcil build --emit=plan -o folded.json main.rcl
+RUNCIL_FOLD=off runcil build --emit=plan -o computed.json main.rcl
+```
+
+The second plan retains the addition. Both builds check constants for
+errors, including in arguments and guards. An unused branch within a
+constant expression stays lazy. Calls that need a record layout still
+run in the generated program.
+
 ## Check language conformance
 
 Build a host kit and a runtime pack as described in [Packs and kits](AGENTS.md#packs-and-kits).

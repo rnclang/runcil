@@ -259,7 +259,7 @@ impl Checker<'_> {
         let mut params = Vec::new();
         for i in binding.ready {
             let source = &sources[i];
-            let default = if source.infer {
+            let mut default = if source.infer {
                 inferred[i].take()
             } else if let (Some(value), Some(ty)) = (&source.inherited, &source.ty) {
                 Some(expr::default_expr(value, ty, &self.pos(source.name.span)))
@@ -268,7 +268,7 @@ impl Checker<'_> {
                     .default
                     .and_then(|d| self.value(d, Place::Default, source.ty.as_ref()))
             };
-            if let Some(default) = &default {
+            if let Some(default) = &mut default {
                 self.constant(default);
             }
             if let Some(var) = vars[i] {

@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 3bbc4df45991. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 9d26c26452d7. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::io::Write;
@@ -37,10 +37,15 @@ fn pack_with(edit: impl Fn(&mut serde_json::Value)) -> Pack {
 }
 
 fn plan(source: &str) -> Plan {
+    plan_with_folding(source, rcl_check::Folding::On)
+}
+
+fn plan_with_folding(source: &str, folding: rcl_check::Folding) -> Plan {
     let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
     let contracts = rcl_contract::spec();
-    rcl_check::check(&parsed, &contracts, &Profile::all(&contracts))
+    rcl_check::check_with_folding(&parsed, &contracts, &Profile::all(&contracts), folding)
         .unwrap_or_else(|d| panic!("{source:?}: {d:?}"))
+        .plan
 }
 
 /// `llvm-as` of the Rust toolchain (the component `llvm-tools`).
@@ -862,10 +867,12 @@ fn a_presence_test_evaluates_its_operand_once() {
 #[test]
 fn nullable_values_use_the_null_constructor_and_no_conversion() {
     let source = "param n: int? = null\n\noutput: [n, null, 2 + 3]\n";
-    let ir = generate(&plan(source), &pack()).unwrap();
-    assert_eq!(ir.matches("call void @rcl_v_null(").count(), 2);
-    assert_eq!(ir.matches("call i32 @rcl_int_add(").count(), 1);
-    assemble(&llvm_as(), "nullable", &ir).expect("a module with nulls");
+    for (mode, additions) in [(rcl_check::Folding::On, 0), (rcl_check::Folding::Off, 1)] {
+        let ir = generate(&plan_with_folding(source, mode), &pack()).unwrap();
+        assert_eq!(ir.matches("call void @rcl_v_null(").count(), 2);
+        assert_eq!(ir.matches("call i32 @rcl_int_add(").count(), additions);
+        assemble(&llvm_as(), "nullable", &ir).expect("a module with nulls");
+    }
 }
 
 #[test]

@@ -918,6 +918,24 @@ impl<'a> Gen<'a> {
                 let s = format!("@{}", self.strings.get(value));
                 self.call(body, "rcl_v_str", &[&s, &len(value).to_string(), dest])?;
             }
+            ExprKind::Missing => {
+                self.call(body, "rcl_v_drop", &[dest])?;
+            }
+            ExprKind::Bytes { value } => {
+                let bytes = format!("@{}", self.strings.bytes(value));
+                self.call(
+                    body,
+                    "rcl_v_bytes",
+                    &[&bytes, &value.len().to_string(), dest],
+                )?;
+            }
+            ExprKind::Datetime { seconds, nanos } => {
+                self.call(
+                    body,
+                    "rcl_v_datetime",
+                    &[&seconds.to_string(), &nanos.to_string(), dest],
+                )?;
+            }
             ExprKind::Null => {
                 self.call(body, "rcl_v_null", &[dest])?;
             }

@@ -44,7 +44,7 @@ struct Parameter {
 
 impl<'a> Checker<'a> {
     fn isolated(&self, parsed: &'a Parsed) -> Self {
-        let mut checker = Self::new(parsed, self.contracts, self.profile);
+        let mut checker = Self::new(parsed, self.contracts, self.profile, self.folding);
         checker.catalog = Rc::clone(&self.catalog);
         checker.isolated = true;
         checker.record_names.clone_from(&self.record_names);
@@ -436,8 +436,8 @@ impl<'a> Checker<'a> {
             } else {
                 self.value(default, Place::Default, sig.params[i].ty.as_ref())
             };
-            if let Some(value) = value {
-                self.constant(&value);
+            if let Some(mut value) = value {
+                self.constant(&mut value);
                 bindings.push(Entry { var, value });
             }
         }
@@ -456,12 +456,12 @@ impl<'a> Checker<'a> {
             let body = external.body.as_ref()?;
             self.source = &external.source;
             self.file = external.source.name().into();
-            let body = self.value(
+            let mut body = self.value(
                 &ast::Expr::Str(Box::new(body.clone())),
                 Place::End,
                 Some(&Type::String),
             )?;
-            self.constant(&body);
+            self.constant(&mut body);
             return Some((bindings, body));
         }
         if t.body.key.name != "text" {
@@ -485,8 +485,8 @@ impl<'a> Checker<'a> {
             );
             return None;
         };
-        let result = self.value(expr, Place::End, Some(expected))?;
-        self.constant(&result);
+        let mut result = self.value(expr, Place::End, Some(expected))?;
+        self.constant(&mut result);
         Some(result)
     }
 }

@@ -5,6 +5,9 @@ use rcl_diag::{Code, Diagnostic, Position};
 use rcl_plan::{BinaryOp, Expr, ExprKind, MatchPattern, PresenceTest, Type};
 use rcl_value::{EvalError, Pos, func, ops, value};
 
+mod materialize;
+
+pub use materialize::literal_expr;
 pub use rcl_value::Value;
 pub use rcl_value::value::{parse_duration, parse_float};
 
@@ -71,6 +74,9 @@ pub fn literal(value: &Value) -> Option<rcl_plan::Constant> {
 pub fn is_constant(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Null
+        | ExprKind::Missing
+        | ExprKind::Bytes { .. }
+        | ExprKind::Datetime { .. }
         | ExprKind::String { .. }
         | ExprKind::Int { .. }
         | ExprKind::Float { .. }
@@ -82,8 +88,7 @@ pub fn is_constant(expr: &Expr) -> bool {
         | ExprKind::Var { .. }
         | ExprKind::Field { .. }
         | ExprKind::Render { .. }
-        | ExprKind::Collect { .. }
-        | ExprKind::Block { .. } => false,
+        | ExprKind::Collect { .. } => false,
         ExprKind::Conditional {
             condition,
             value,
@@ -108,7 +113,9 @@ pub fn is_constant(expr: &Expr) -> bool {
         | ExprKind::Not { operand }
         | ExprKind::Neg { operand } => is_constant(operand),
         ExprKind::Binary { left, right, .. } => is_constant(left) && is_constant(right),
-        ExprKind::List { items } | ExprKind::Text { parts: items } => items.iter().all(is_constant),
+        ExprKind::List { items }
+        | ExprKind::Text { parts: items }
+        | ExprKind::Block { parts: items, .. } => items.iter().all(is_constant),
         ExprKind::Map { entries } => entries
             .iter()
             .all(|e| is_constant(&e.key) && is_constant(&e.value)),
@@ -148,6 +155,11 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
     let report = |e| diagnostic(expr, e);
     Ok(match &expr.kind {
         ExprKind::Null => Value::NULL,
+        ExprKind::Missing => Value::MISSING,
+        ExprKind::Bytes { value } => Value::bytes(value.clone()),
+        ExprKind::Datetime { seconds, nanos } => {
+            Value::datetime(*seconds, *nanos).expect("a validated datetime literal")
+        }
         ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => evaluate(value)?,
         ExprKind::String { value } => Value::str(value),
         ExprKind::Int { value } => Value::int(*value),
@@ -170,8 +182,7 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         | ExprKind::Var { .. }
         | ExprKind::Field { .. }
         | ExprKind::Render { .. }
-        | ExprKind::Collect { .. }
-        | ExprKind::Block { .. } => {
+        | ExprKind::Collect { .. } => {
             unreachable!("a name or render is not constant")
         }
         ExprKind::Conditional {
@@ -337,6 +348,19 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         }
         ExprKind::List { items } => {
             Value::list(items.iter().map(evaluate).collect::<Result<_, _>>()?)
+        }
+        ExprKind::Block { parts, fragments } => {
+            let mut out = rcl_value::text::Block::default();
+            let mut rows = fragments.iter().peekable();
+            for (i, part) in parts.iter().enumerate() {
+                let item = evaluate(part)?;
+                if let Some(row) = rows.next_if(|row| row.index as usize == i) {
+                    out.fragments(&row.indent, &item, None, row.line_feed);
+                } else {
+                    out.scalar(&item);
+                }
+            }
+            out.finish()
         }
         ExprKind::Text { parts } => {
             ops::str_build(&parts.iter().map(evaluate).collect::<Result<Vec<_>, _>>()?)

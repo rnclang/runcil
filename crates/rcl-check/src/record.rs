@@ -64,7 +64,7 @@ impl<'a> Checker<'a> {
     }
 
     fn field_default(&mut self, source: &ast::Expr, ty: &Type) -> Option<rcl_plan::Constant> {
-        let value = self.value(source, Place::FieldDefault, Some(ty))?;
+        let mut value = self.value(source, Place::FieldDefault, Some(ty))?;
         if !rcl_fold::is_constant(&value) {
             self.error(
                 Code::NotConstant,
@@ -73,7 +73,7 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        let folded = self.constant(&value)?;
+        let folded = self.constant(&mut value)?;
         let default = rcl_fold::literal(&folded);
         if default.is_none() {
             self.error(

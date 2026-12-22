@@ -10,10 +10,18 @@ impl Checker<'_> {
     /// Evaluates every constant expression of `expr` that is not part of a
     /// larger one, and reports the first error of each. It gives the value
     /// of `expr` if it is constant.
-    pub(crate) fn constant(&mut self, expr: &Expr) -> Option<Value> {
+    pub(crate) fn constant(&mut self, expr: &mut Expr) -> Option<Value> {
         if is_constant(expr) {
             return match eval(expr) {
-                Ok(value) => value,
+                Ok(value) => {
+                    if self.folding == crate::Folding::On
+                        && let Some(data) = &value
+                        && let Some(literal) = rcl_fold::literal_expr(data, &expr.ty, &expr.at)
+                    {
+                        *expr = literal;
+                    }
+                    value
+                }
                 Err(mut diag) => {
                     // The offset orders diagnostics; find it from the line
                     // and the column.
@@ -23,7 +31,7 @@ impl Checker<'_> {
                 }
             };
         }
-        match &expr.kind {
+        match &mut expr.kind {
             ExprKind::Narrow { value: operand, .. }
             | ExprKind::Widen { value: operand }
             | ExprKind::Parse { text: operand }
@@ -48,12 +56,12 @@ impl Checker<'_> {
             ExprKind::Match { subject, arms, .. } => {
                 self.constant(subject);
                 for arm in arms {
-                    self.constant(&arm.value);
+                    self.constant(&mut arm.value);
                 }
             }
             ExprKind::Render { args, .. } => {
                 for arg in args {
-                    self.constant(&arg.value);
+                    self.constant(&mut arg.value);
                 }
             }
             ExprKind::Field { base, .. } => {
@@ -70,8 +78,8 @@ impl Checker<'_> {
             }
             ExprKind::Map { entries } => {
                 for entry in entries {
-                    self.constant(&entry.key);
-                    self.constant(&entry.value);
+                    self.constant(&mut entry.key);
+                    self.constant(&mut entry.value);
                 }
             }
             ExprKind::Collect {
@@ -92,7 +100,7 @@ impl Checker<'_> {
             }
             ExprKind::Command { words } => {
                 for word in words {
-                    self.constant(&word.value);
+                    self.constant(&mut word.value);
                 }
             }
             ExprKind::Resource { .. }
@@ -100,6 +108,9 @@ impl Checker<'_> {
             | ExprKind::Int { .. }
             | ExprKind::Float { .. }
             | ExprKind::Duration { .. }
+            | ExprKind::Missing
+            | ExprKind::Datetime { .. }
+            | ExprKind::Bytes { .. }
             | ExprKind::Null
             | ExprKind::Bool { .. }
             | ExprKind::Var { .. } => {}

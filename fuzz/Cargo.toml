@@ -3,6 +3,7 @@
 #     cargo +nightly fuzz run lex
 #     cargo +nightly fuzz run parse
 #     cargo +nightly fuzz run format
+#     cargo +nightly fuzz run fold
 #
 # The directory is a workspace of its own, so that the nightly-only
 # dependencies stay out of the main workspace.
@@ -18,8 +19,12 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
+rcl-check = { path = "../crates/rcl-check" }
+rcl-contract = { path = "../crates/rcl-contract" }
 rcl-diag = { path = "../crates/rcl-diag" }
 rcl-fmt = { path = "../crates/rcl-fmt" }
+rcl-fold = { path = "../crates/rcl-fold" }
+rcl-plan = { path = "../crates/rcl-plan" }
 rcl-syntax = { path = "../crates/rcl-syntax" }
 
 [[bin]]
@@ -39,6 +44,13 @@ bench = false
 [[bin]]
 name = "format"
 path = "fuzz_targets/format.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fold"
+path = "fuzz_targets/fold.rs"
 test = false
 doc = false
 bench = false

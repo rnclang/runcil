@@ -2706,6 +2706,59 @@ for result in present absent negative too-high; do
 done
 
 # Resolve defaults after dependencies and keep caller inputs separate.
+cat >folded.rcl <<'EOF'
+param fallback = 7
+param enabled = true
+values:
+    n: 1 + 2
+    whenBuilt: parse[datetime]("1969-12-31T23:59:59.999999999Z")
+    raw: hex.decode("00ff80")
+    missingItem: first(drop([42], 1))
+    data: json.decode('{"list":[null,1,"x"],"map":{"v":2}}')
+    span: 2s + 1ns
+    fraction: 3.0 / 2.0
+output:
+    n
+    instant: "$(whenBuilt)"
+    raw: hex.encode(raw)
+    absent: missingItem
+    chosen: missingItem ?? fallback
+    data
+    span: "$(span)"
+    fraction
+    projected: [n + x for x in reverse([1, 2])]
+    skipped: fallback if enabled else parse[int]("18")
+EOF
+printf '%s\n' '{}' >folded-0.json
+printf '%s\n' '{"fallback":11,"enabled":false}' >folded-1.json
+offline "$runcil" fmt --check folded.rcl
+for mode in merged objects; do
+    offline "$runcil" build --link "$mode" -o "folded-$mode" folded.rcl
+    capture "folded-0-$mode" "./folded-$mode" --args-file folded-0.json
+    test "$(cat "folded-0-$mode.status")" = 0
+    test "$(cat "folded-0-$mode.out")" = '{"n":3,"instant":"1969-12-31T23:59:59.999999999Z","raw":"00ff80","chosen":7,"data":{"list":[null,1,"x"],"map":{"v":2}},"span":"2s1ns","fraction":1.5,"projected":[5,4],"skipped":7}'
+    capture "folded-1-$mode" "./folded-$mode" --args-file folded-1.json
+    test "$(cat "folded-1-$mode.status")" = 0
+    test "$(cat "folded-1-$mode.out")" = '{"n":3,"instant":"1969-12-31T23:59:59.999999999Z","raw":"00ff80","chosen":11,"data":{"list":[null,1,"x"],"map":{"v":2}},"span":"2s1ns","fraction":1.5,"projected":[5,4],"skipped":18}'
+done
+for result in 0 1; do
+    compare "folded-$result-merged" "folded-$result-objects"
+done
+
+# The lookup and condition must have identical observable results with
+# constant evaluation left to the native program. Share the build cache.
+for mode in merged objects; do
+    env -i PATH="$work/path" RUNCIL_OFFLINE=1 RUNCIL_CACHE="$work/cache" RUNCIL_FOLD=off "$runcil" build --link "$mode" -o "computed-$mode" folded.rcl
+    for result in 0 1; do
+        capture "computed-$result-$mode" "./computed-$mode" --args-file "folded-$result.json"
+        compare "folded-$result-$mode" "computed-$result-$mode"
+    done
+    if cmp -s "folded-$mode" "computed-$mode"; then
+        echo "folding switch reused the same artifact" >&2
+        exit 1
+    fi
+done
+
 cat >literals.rcl <<'EOF'
 param name = "web"
 param ports = [80, 443]

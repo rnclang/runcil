@@ -469,6 +469,21 @@ pub struct Expr {
 pub enum ExprKind {
     /// An explicit null, distinct from an absent binding.
     Null,
+    /// The absent result of a constant lookup. Keep its declared
+    /// value type for any later presence check or fallback.
+    Missing,
+    /// The result of a constant binary conversion. No UTF-8 is required.
+    Bytes {
+        /// The exact octets, including embedded zeros.
+        value: Vec<u8>,
+    },
+    /// A UTC instant computed during checking.
+    Datetime {
+        /// Whole seconds since the Unix epoch, rounded down.
+        seconds: i64,
+        /// Fraction of that second in nanoseconds.
+        nanos: u32,
+    },
     /// A reference known to be present, non-null or of a tested type in its branch.
     /// A change of record layout requires a view of the tested fields.
     Narrow {
@@ -1375,6 +1390,23 @@ impl<'a> Validator<'a> {
         self.ty(&expr.ty)?;
         self.pos(&expr.at)?;
         match &expr.kind {
+            ExprKind::Missing => Ok(()),
+            ExprKind::Bytes { .. } => {
+                if expr.ty != Type::Bytes {
+                    fail!("{} has an invalid bytes literal", expr.at);
+                }
+                Ok(())
+            }
+            ExprKind::Datetime { seconds, nanos } => {
+                // UTC years 0001 through 9999, as in Value::datetime.
+                if expr.ty != Type::Datetime
+                    || !(-62_135_596_800..=253_402_300_799).contains(seconds)
+                    || *nanos >= 1_000_000_000
+                {
+                    fail!("{} has an invalid datetime literal", expr.at);
+                }
+                Ok(())
+            }
             ExprKind::Null => {
                 if expr.ty != Type::Null {
                     fail!("{} gives a null literal the type {}", expr.at, expr.ty);
@@ -1426,7 +1458,16 @@ impl<'a> Validator<'a> {
                 }
                 Ok(())
             }
-            ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => Ok(()),
+            ExprKind::String { .. } if expr.ty == Type::String => Ok(()),
+            ExprKind::Int { .. } if expr.ty == Type::Int => Ok(()),
+            ExprKind::Bool { .. } if expr.ty == Type::Bool => Ok(()),
+            ExprKind::String { .. } | ExprKind::Int { .. } | ExprKind::Bool { .. } => {
+                fail!(
+                    "{} has a literal of the wrong type for {}",
+                    expr.at,
+                    expr.ty
+                )
+            }
             ExprKind::Var { var } => {
                 let value = self.var(*var)?;
                 if matches!(value.kind, VarKind::Collect | VarKind::Each) && !scope.contains(var) {

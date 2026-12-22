@@ -192,7 +192,7 @@ impl<'a> Checker<'a> {
         item: usize,
         alias: Option<VarId>,
         defaults: &ArgumentDefaults,
-        each: Option<Each>,
+        mut each: Option<Each>,
     ) -> Option<Operation> {
         let operation = inv.operation_head();
         let (op, read) = self.resolve(operation, true)?;
@@ -221,14 +221,18 @@ impl<'a> Checker<'a> {
         }
 
         let place = Place::Item(item);
+        if let Some(each) = &mut each {
+            self.constant(&mut each.source);
+        }
         // A trailing when also protects the primary argument and caption.
         let guard = if let Some(Property::When { value, .. }) = inv
             .props
             .iter()
             .find(|p| matches!(p, Property::When { .. }))
         {
-            let test = self.value(value, place, Some(&Type::Bool))?;
+            let mut test = self.value(value, place, Some(&Type::Bool))?;
             self.assume(&test, true);
+            self.constant(&mut test);
             Some(test)
         } else {
             None
@@ -339,6 +343,9 @@ impl<'a> Checker<'a> {
             }
         }
 
+        if let Some(text) = &mut description {
+            self.constant(text);
+        }
         let plain = self.result_type(op, None);
         let mut output = None;
         let mut output_type = None;
@@ -359,7 +366,7 @@ impl<'a> Checker<'a> {
                 var: None,
             });
             output = self.value(&out.value, Place::Output(item), declared.as_ref());
-            if let Some(value) = &output {
+            if let Some(value) = &mut output {
                 self.constant(value);
                 output_type = Some(value.ty.clone());
             } else {
@@ -430,7 +437,7 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        let value = match (value, &ty) {
+        let mut value = match (value, &ty) {
             (ArgValue::Expr(ast::Expr::Str(s)), _) if arg.literal == Some(Literal::Command) => {
                 self.command(s, place)?
             }
@@ -439,7 +446,7 @@ impl<'a> Checker<'a> {
             (ArgValue::Fields(fields), _) => self.map(fields, &ty, place)?,
             (ArgValue::Expr(expr), _) => self.value(expr, place, Some(&ty))?,
         };
-        if let Some(constant) = self.constant(&value) {
+        if let Some(constant) = self.constant(&mut value) {
             if path_condition(op, &arg.name)
                 && constant
                     .as_str()
