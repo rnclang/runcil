@@ -2471,7 +2471,7 @@ type Box:
 param row: Data
 param source: Source
 param view: View = row
-param target: Target = source
+param goal: Target = source
 param data: any = source
 param rows: list[any] = [row]
 
@@ -2484,7 +2484,7 @@ output:
     view: view
     count: view.count
     name: view.name
-    target: target
+    target: goal
     nested: data.rows.prod[0].name
     first: rows[0].count
     box: box

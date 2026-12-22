@@ -147,7 +147,7 @@ fn tree_of_a_scenario() {
 fn required_and_configured_sessions_keep_their_types_and_settings() {
     use rcl_syntax::ast::Decl;
 
-    let source = "session remote: net.host\nsessions:\n    here: local\n    admin: sudo: via: remote\n    db: ssh\n        host: \"db\"\n        port: 22\n";
+    let source = "session remote: net.host\nsessions:\n    here: local\n    admin: sudo via: remote\n    db: ssh\n        host: \"db\"\n        port: 22\n";
     let p = parse("main.rcl", source.as_bytes());
     assert_eq!(errors(&p), []);
     let [Decl::Session(required), Decl::Sessions(head, entries)] = &p.file.declarations[..] else {

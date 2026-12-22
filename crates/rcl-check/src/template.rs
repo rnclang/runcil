@@ -185,16 +185,8 @@ impl<'a> Checker<'a> {
                     import.span,
                     "checking imports needs the project loader",
                 ),
-                Decl::Session(s) => self.error(
-                    Code::NotSupported,
-                    s.header,
-                    "required sessions are not supported yet",
-                ),
-                Decl::Sessions(head, _) => self.error(
-                    Code::NotSupported,
-                    *head,
-                    "configured sessions are not supported yet",
-                ),
+                // The scenario checks its sessions after its names.
+                Decl::Session(_) | Decl::Sessions(..) => {}
                 Decl::Record(_) | Decl::Params(_) => {}
                 Decl::Resources(_) | Decl::Test(_) | Decl::Defaults(_) | Decl::Handler(_) => {}
             }

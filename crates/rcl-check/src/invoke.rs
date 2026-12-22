@@ -11,6 +11,7 @@ use rcl_plan::{
 };
 use rcl_syntax::ast::{self, ArgValue, Key, Property};
 
+use crate::session::Session;
 use crate::{Checker, Place, step};
 use rcl_fold::{self as consts, Value};
 
@@ -210,19 +211,36 @@ impl<'a> Checker<'a> {
         mut each: Option<Each>,
         limits: Option<step::Limits>,
     ) -> Option<Operation> {
-        let operation = inv.operation_head();
+        let mut operation = inv.operation_head();
+        // A session before the head names the target of the step.
+        let mut session = None;
+        let mut target = None;
+        if self.names_session(operation) {
+            session = Some(self.named_session(&operation[0])?);
+            target = Some(&operation[0]);
+            operation = &operation[1..];
+        }
         let (op, read) = self.resolve(operation, true)?;
         let head = operation[0].span;
         let mut failed = limits.is_none();
 
-        if let Some(lacking) = self.lacking(op) {
+        if let Some(session) = &session {
+            let interface = op.interface.as_ref().or(op.receiver.as_ref());
+            if !interface.is_some_and(|i| session.implements.contains(i)) {
+                self.error(
+                    Code::UnknownCommand,
+                    head,
+                    format!("the session has no operation {}", op.name),
+                );
+                return None;
+            }
+        }
+        if let Some(lacking) = self.lacking(op, session.as_ref()) {
+            let profile = self.context(op, session.as_ref()).name.clone();
             self.error(
                 Code::NotSupported,
                 head,
-                format!(
-                    "the profile {} does not provide {lacking}",
-                    self.context(op).name
-                ),
+                format!("the profile {profile} does not provide {lacking}"),
             );
             failed = true;
         }
@@ -449,6 +467,7 @@ impl<'a> Checker<'a> {
         Some(Operation {
             contract: format!("{}/{}", op.contract, op.name),
             at: self.pos(head),
+            target: target.map(|id| id.name.clone()),
             result_type: result_type?,
             name: alias,
             result: tried.var,
@@ -469,29 +488,26 @@ impl<'a> Checker<'a> {
     /// target if the operation needs a session, and that of the program
     /// otherwise (language.md, section 12.12). The target of an entry file
     /// is the session `local` unless a tool binds one (`--os`).
-    fn context(&self, op: &Contracted) -> &'a rcl_contract::Profile {
+    fn context(&self, op: &Contracted, session: Option<&Session<'a>>) -> &'a rcl_contract::Profile {
         let profiles: &'a rcl_contract::Profiles = self.profiles;
         if op.interface.is_none() && op.receiver.is_none() {
             return &profiles.program;
         }
-        profiles
-            .target
-            .as_deref()
-            .and_then(|name| profiles.named(name))
-            .unwrap_or(&profiles.program)
+        session.map_or_else(|| self.target_profile(), |s| s.profile)
     }
 
     /// What the profile of an invocation of `op` lacks, if anything: the
     /// operation, or the session type of the target `local`, which the
     /// profile of the program provides (profiles/README.md, "The check").
-    fn lacking(&self, op: &Contracted) -> Option<String> {
-        let profile = self.context(op);
+    fn lacking(&self, op: &Contracted, session: Option<&Session<'a>>) -> Option<String> {
+        let profile = self.context(op, session);
         if !profile.has_operation(&op.contract, &op.name) {
             return Some(op.name.clone());
         }
         let interface = op.interface.as_ref().or(op.receiver.as_ref())?;
-        if self.profiles.target.is_some() {
-            // A session that a tool binds needs no session type.
+        if self.profiles.target.is_some() || session.is_some() {
+            // A session that a tool binds needs no session type, and a
+            // named session was checked where it is declared.
             return None;
         }
         let contracts: &'a [Contract] = self.contracts;
@@ -777,7 +793,7 @@ impl<'a> Checker<'a> {
 
     /// Tests a constant value against `enum`, `minimum`, `maximum` and
     /// `minItems` of its argument.
-    fn limits(&mut self, arg: &Argument, value: &Value, at: Span) -> Option<()> {
+    pub(crate) fn limits(&mut self, arg: &Argument, value: &Value, at: Span) -> Option<()> {
         let outside = if let Some(s) = value.as_str() {
             !arg.one_of.is_empty() && !arg.one_of.iter().any(|allowed| allowed == s)
         } else if let Some(n) = value.as_int() {
@@ -806,7 +822,7 @@ impl<'a> Checker<'a> {
     /// A type of a contract. A record type of the contract gets the name of
     /// the contract before its own, such as `core/Error`, and enters the
     /// plan.
-    fn contract_type(&mut self, text: &str) -> Option<Type> {
+    pub(crate) fn contract_type(&mut self, text: &str) -> Option<Type> {
         let ty: Type = text.parse().ok()?;
         Some(self.qualify(ty))
     }

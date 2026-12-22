@@ -4,7 +4,7 @@ sessions:
     here: local
     admin: sudo
         via: target
-    db: ssh: host: "db", port: 22
+    db: ssh host: "db", port: 22
     # Retain this session's settings.
     service: sudo    # service user
         via: db

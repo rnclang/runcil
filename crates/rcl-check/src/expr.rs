@@ -1617,6 +1617,14 @@ impl Checker<'_> {
                 var(Type::Record(record), id)
             }
             name => {
+                if self.sessions.contains_key(name) || name == "target" {
+                    self.error(
+                        Code::ResourceEscape,
+                        id.span,
+                        format!("the session {name} is no data"),
+                    );
+                    return None;
+                }
                 let Some(decl) = self.names.get(name).copied() else {
                     if !self.isolated && self.bound.contains(name) {
                         self.error(

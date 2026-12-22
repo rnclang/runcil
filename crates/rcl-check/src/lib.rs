@@ -27,6 +27,7 @@ mod project;
 mod record;
 mod resource;
 mod select;
+mod session;
 mod step;
 mod stream;
 mod template;
@@ -223,6 +224,8 @@ struct Checker<'a> {
     /// Expanding one declaration can require instances of others.
     expanding: Vec<&'a str>,
     names: HashMap<String, Decl>,
+    /// The sessions that a step can name, by their names.
+    sessions: HashMap<String, session::Session<'a>>,
     /// The parameters in the order of their declarations.
     params: Vec<VarId>,
     /// Which parameters have a default.
@@ -289,6 +292,7 @@ impl<'a> Checker<'a> {
             type_arguments: HashMap::new(),
             expanding: Vec::new(),
             names: HashMap::new(),
+            sessions: HashMap::new(),
             params: Vec::new(),
             defaults: Vec::new(),
             args_var: None,
@@ -350,6 +354,21 @@ impl<'a> Checker<'a> {
         item: usize,
         guarded: bool,
     ) -> Option<VarId> {
+        if !self.isolated && session::RESERVED.contains(&id.name.as_str()) {
+            // A template names no session. In a scenario the name stays
+            // declared, so that a read before it is RCL2009; in an inner
+            // scope it is RCL2007.
+            let code = if self.levels.len() == 1 {
+                Code::DuplicateDeclaration
+            } else {
+                Code::Shadowing
+            };
+            self.error(
+                code,
+                id.span,
+                format!("{} is the name of a session of the prelude", id.name),
+            );
+        }
         let level = self.levels.len() - 1;
         let existing = self.names.get(&id.name).copied();
         let predeclared = PREDECLARED.contains(&id.name.as_str());
@@ -437,6 +456,7 @@ impl<'a> Checker<'a> {
         let item_vars = self.declare_parts(&parts);
 
         let params = self.parameters(sources, &param_vars);
+        self.session_declarations(&file.declarations);
 
         let defaults = self.argument_defaults(file.declarations.iter().filter_map(|d| match d {
             ast::Decl::Defaults(block) => Some(block),

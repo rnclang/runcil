@@ -1166,14 +1166,79 @@ output: [prefix, host, owner, tags[0]]
 }
 
 #[test]
-fn unsupported_session_declarations_are_never_silently_discarded() {
-    for source in ["session target: host\n", "sessions:\n    here: local\n"] {
-        let errors = check_all(source).unwrap_err();
-        assert_eq!(errors.len(), 1);
-        let d = &errors[0];
-        assert_eq!(d.code.to_string(), "RCL2104");
-        assert_eq!((d.position.line, d.position.column), (1, 1));
+fn sessions_are_checked_where_they_are_declared_and_named() {
+    let web = "sessions:\n    web: ssh host: \"a\", user: \"b\", agent: true";
+    // The source, and the code, line and column of its first error.
+    type Row = (String, Option<(&'static str, u32, u32)>);
+    let rows: Vec<Row> = vec![
+        (
+            "sessions:\n    here: local\n\nhere.exec \"id\"\n".into(),
+            None,
+        ),
+        (
+            format!("{web}\n    root: sudo via: web\n\nroot.exec \"id\"\n"),
+            None,
+        ),
+        ("session target: host\n".into(), Some(("RCL2006", 1, 9))),
+        (format!("{web}\n    web: local\n"), Some(("RCL2006", 3, 5))),
+        (
+            "sessions:\n    x: nothing\n".into(),
+            Some(("RCL2005", 2, 8)),
+        ),
+        (format!("{web}, colour: 1\n"), Some(("RCL2202", 2, 49))),
+        (format!("{web}, port: 0\n"), Some(("RCL4005", 2, 55))),
+        (format!("{web}, os: \"plan9\"\n"), Some(("RCL4005", 2, 53))),
+        (
+            "sessions:\n    web: ssh host: \"a\", agent: true\n".into(),
+            Some(("RCL2203", 2, 5)),
+        ),
+        (
+            "sessions:\n    web: ssh host: \"a\", user: \"b\"\n".into(),
+            Some(("RCL2203", 2, 5)),
+        ),
+        (
+            "sessions:\n    admin: sudo via: here\n    here: local\n".into(),
+            Some(("RCL2009", 2, 22)),
+        ),
+        (
+            format!("{web}\n\nweb.message \"x\"\n"),
+            Some(("RCL2004", 4, 5)),
+        ),
+        (format!("{web}\n\nmessage web\n"), Some(("RCL2402", 4, 9))),
+        ("message target\n".into(), Some(("RCL2402", 1, 9))),
+        ("ssh.exec \"id\"\n".into(), Some(("RCL2203", 1, 1))),
+        ("values: sudo: 1\n".into(), Some(("RCL2006", 1, 9))),
+    ];
+    for (source, want) in rows {
+        match (check_all(&source), want) {
+            (Ok(_), None) => {}
+            (Err(errors), Some((code, line, column))) => {
+                let d = &errors[0];
+                assert_eq!(
+                    (
+                        d.code.to_string().as_str(),
+                        d.position.line,
+                        d.position.column
+                    ),
+                    (code, line, column),
+                    "{source}: {d}"
+                );
+            }
+            (got, want) => panic!("{source}: got {:?}, want {want:?}", got.err()),
+        }
     }
+    let plan = check_all(&format!("{web}\n\nweb.exec \"id\"\nexec \"id\"\n")).unwrap();
+    let targets: Vec<_> = plan
+        .scenario
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            rcl_plan::Step::Operation(op) => Some(op.target.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(targets, [Some("web"), None]);
+    round_trip("a step on a session", &plan);
 }
 
 #[test]
@@ -5862,9 +5927,9 @@ group "Check" as check:
     policy:
         allowFail: true
     values:
-        target: "/opt/app"
+        dir: "/opt/app"
     steps:
-        exec ["test", "-d", target] as probe
+        exec ["test", "-d", dir] as probe
     output: probe.exitCode
 
 match family as installed:

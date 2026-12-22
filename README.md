@@ -731,6 +731,39 @@ host with that system, as a run over an inventory does. `--os` selects no
 source; `--target` still does. An operation that the profile lacks is the
 error `RCL2104` at its name.
 
+## Name the machine of a step
+
+A `sessions` block declares the machines that a scenario works on. A step
+names its session before its head; a step without one works on the machine
+that runs the program.
+
+```rcl
+sessions:
+    web: ssh
+        host: "web01"
+        user: "deploy"
+        agent: true
+    root: sudo via: web
+
+exec "uptime"
+web.exec "uptime"
+root.file "/etc/motd", content: "managed\n"
+```
+
+Each session has the profile of its machine: an `ssh` session has `linux`
+unless its constant setting `os` names another profile, `sudo` has the
+profile of the session of `via`, and `local` that of the program. So
+`root.file` is checked with `linux` even in a program for macOS. The check
+reports a setting that the type does not have, a missing setting, a
+session that a setting names before it is declared, and a session where a
+value is needed. `local` and `sudo` stand for a session without a
+declaration, as in `sudo.exec "id"`.
+
+`build` and `run` stop at a step on another session for now: the runtime
+does not open sessions yet. `local.exec` runs on this machine. They refuse
+an entry scenario with a required session, `session backup: host`, with
+the status 2: only a module call binds one.
+
 ## Give a step a title
 
 `title` says what a step does, and the progress on standard error shows

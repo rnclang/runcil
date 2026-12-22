@@ -48,12 +48,10 @@ impl Parser<'_> {
         self.expect(Kind::Colon, "a colon before the session type")?;
         let ty = self.type_name()?;
         let header = keyword.unwrap_or(name.span).to(ty.span);
-        let settings = if keyword.is_none() && self.peek().kind == Kind::Colon {
-            self.bump();
+        // The settings stand on the line of the type or in a block below.
+        let settings = if keyword.is_none() && self.peek().kind == Kind::Ident {
             let fields = self.field_block(false)?;
-            if fields.line {
-                self.expect(Kind::Newline, "the end of the session settings")?;
-            }
+            self.expect(Kind::Newline, "the end of the session settings")?;
             Some(fields)
         } else if keyword.is_none()
             && self.peek().kind == Kind::Newline

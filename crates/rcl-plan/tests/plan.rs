@@ -80,6 +80,7 @@ fn op(contract: &str, pos: Pos, result_type: &str) -> Operation {
     Operation {
         contract: contract.to_owned(),
         at: pos,
+        target: None,
         result_type: Type::Record(result_type.to_owned()),
         name: None,
         result: None,

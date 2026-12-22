@@ -476,7 +476,7 @@ fn session_settings_keep_comments_and_their_written_layout() {
 
 sessions:
     here: local
-    admin: sudo: via: target
+    admin: sudo via: target
     db: ssh
         host: "db"
         port: 22

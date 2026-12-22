@@ -596,6 +596,10 @@ pub struct Operation {
     pub contract: String,
     /// The first word of the head.
     pub at: Pos,
+    /// The session that the step names before its head, which is its
+    /// target. Without it, the step works on the target of its scenario.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     /// The record type of a single result, with the field `output` if the
     /// operation has an output.
     pub result_type: Type,

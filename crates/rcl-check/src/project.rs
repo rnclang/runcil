@@ -115,7 +115,9 @@ pub fn check_project_with(
                     "the import is part of a cycle",
                 ));
             }
-            if names.insert(import.alias.name.clone(), target).is_some() {
+            if crate::session::RESERVED.contains(&import.alias.name.as_str())
+                || names.insert(import.alias.name.clone(), target).is_some()
+            {
                 diags.push(module.problem(
                     Code::DuplicateDeclaration,
                     import.alias.span.start,
