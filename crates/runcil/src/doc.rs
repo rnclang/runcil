@@ -23,6 +23,7 @@ enum Format {
 struct Options<'a> {
     project: rcl_project::Options,
     target: Option<rcl_contract::Target>,
+    os: Option<String>,
     paths: Vec<&'a str>,
     format: Format,
     output: Option<&'a str>,
@@ -66,6 +67,7 @@ fn options<'a>(args: &[&'a str]) -> Result<Options<'a>, Failure> {
             }
             "-o" => options.output = Some(value()?),
             "--target" => options.target = Some(source::target_option(value()?)?),
+            "--os" => options.os = Some(source::os_option(value()?)?),
             k if source::PROJECT_OPTIONS.contains(&k) => {
                 source::project_option(&mut options.project, k, value()?)?
             }
@@ -87,7 +89,7 @@ pub fn doc(args: &[&str]) -> Result<u8, Failure> {
     let named = source::named(&options.paths);
     let target = source::target_or_host(options.target, "doc")?;
     let contracts = rcl_contract::spec();
-    let profile = source::profile_of(target.os())?;
+    let profiles = source::profiles_of(&target, options.os.clone())?;
     let mut selected = false;
     let mut selection = model::Selection::default();
     let mut root: Option<PathBuf> = None;
@@ -104,7 +106,7 @@ pub fn doc(args: &[&str]) -> Result<u8, Failure> {
             named,
             &options.project,
             &contracts,
-            &profile,
+            &profiles,
         )? {
             source::Entry::Valid(valid) => *valid,
             source::Entry::Invalid => {

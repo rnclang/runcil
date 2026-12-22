@@ -1,6 +1,6 @@
 //! Tests of the contracts and profiles of the specification.
 
-use rcl_contract::{Change, Contract, Limit, Literal, Profile};
+use rcl_contract::{Change, Contract, Limit, Literal, Profile, Profiles, SessionProfile};
 
 #[test]
 fn the_contracts_of_the_specification_load() {
@@ -81,6 +81,73 @@ fn the_profiles_of_the_specification_load() {
     assert!(!linux.has_operation("other", "exec"));
     let all = Profile::all(&rcl_contract::spec());
     assert!(all.has_operation("core", "message"));
+}
+
+#[test]
+fn every_session_type_says_where_its_profile_comes_from() {
+    let contracts = rcl_contract::spec();
+    let session = |name: &str| {
+        contracts
+            .iter()
+            .flat_map(|c| &c.sessions)
+            .find(|s| s.name == name)
+            .map(|s| s.profile.clone())
+    };
+    assert_eq!(session("local"), Some(SessionProfile::Build));
+    assert_eq!(session("sudo"), Some(SessionProfile::Session("via".into())));
+    assert_eq!(session("ssh"), Some(SessionProfile::Argument("os".into())));
+    let linux = rcl_contract::profile("linux").unwrap();
+    assert_eq!(linux.kernel.as_deref(), Some("Linux"));
+    let profiles = Profiles::spec("darwin").unwrap();
+    assert_eq!(profiles.program.name, "darwin");
+    assert_eq!(
+        profiles.named("linux").map(|p| p.name.as_str()),
+        Some("linux")
+    );
+    assert!(profiles.named("windows").is_none());
+
+    let contract = |session: &str| {
+        format!("contract: 1\nname: x\nsessions:\n  remote:\n    implements: [host]\n{session}")
+    };
+    let os = "    arguments:\n      via: {type: \"session[host]\"}\n      os: {type: string, default: a, enum: [a, b]}\n";
+    let rows = [
+        ("    profile: build\n", Ok(SessionProfile::Build)),
+        (
+            &format!("    profile: {{session: via}}\n{os}"),
+            Ok(SessionProfile::Session("via".into())),
+        ),
+        (
+            &format!("    profile: {{argument: os}}\n{os}"),
+            Ok(SessionProfile::Argument("os".into())),
+        ),
+        ("", Err("the key profile is missing")),
+        ("    profile: other\n", Err("must be build")),
+        (
+            &format!("    profile: {{session: os}}\n{os}"),
+            Err("cannot take"),
+        ),
+        (
+            &format!("    profile: {{argument: via}}\n{os}"),
+            Err("cannot take"),
+        ),
+        (
+            &format!("    profile: {{argument: host}}\n{os}"),
+            Err("no setting"),
+        ),
+        (
+            "    profile: {argument: os}\n    arguments:\n      os: {type: string, default: a}\n",
+            Err("cannot take"),
+        ),
+    ];
+    for (session, want) in rows {
+        let text = contract(session);
+        let got = Contract::parse(&text).map(|c| c.sessions[0].profile.clone());
+        match (got, want) {
+            (Ok(got), Ok(want)) => assert_eq!(got, want, "{text}"),
+            (Err(err), Err(want)) => assert!(err.0.contains(want), "{text}: {err}"),
+            (got, want) => panic!("{text}: got {got:?}, want {want:?}"),
+        }
+    }
 }
 
 #[test]

@@ -215,23 +215,14 @@ impl<'a> Checker<'a> {
         let head = operation[0].span;
         let mut failed = limits.is_none();
 
-        let provided = match &op.interface {
-            None => true,
-            Some(interface) => {
-                let default = self
-                    .contracts
-                    .iter()
-                    .find(|c| c.name == op.contract)
-                    .and_then(|c| c.interface(interface))
-                    .and_then(|i| i.default.clone());
-                default.is_some_and(|s| self.profile.has_session(&op.contract, &s))
-            }
-        };
-        if !self.profile.has_operation(&op.contract, &op.name) || !provided {
+        if let Some(lacking) = self.lacking(op) {
             self.error(
                 Code::NotSupported,
                 head,
-                format!("the target does not provide {}", op.name),
+                format!(
+                    "the profile {} does not provide {lacking}",
+                    self.context(op).name
+                ),
             );
             failed = true;
         }
@@ -472,6 +463,49 @@ impl<'a> Checker<'a> {
             notify,
             hooks,
         })
+    }
+
+    /// The profile that an invocation of `op` is checked with: that of its
+    /// target if the operation needs a session, and that of the program
+    /// otherwise (language.md, section 12.12). The target of an entry file
+    /// is the session `local` unless a tool binds one (`--os`).
+    fn context(&self, op: &Contracted) -> &'a rcl_contract::Profile {
+        let profiles: &'a rcl_contract::Profiles = self.profiles;
+        if op.interface.is_none() && op.receiver.is_none() {
+            return &profiles.program;
+        }
+        profiles
+            .target
+            .as_deref()
+            .and_then(|name| profiles.named(name))
+            .unwrap_or(&profiles.program)
+    }
+
+    /// What the profile of an invocation of `op` lacks, if anything: the
+    /// operation, or the session type of the target `local`, which the
+    /// profile of the program provides (profiles/README.md, "The check").
+    fn lacking(&self, op: &Contracted) -> Option<String> {
+        let profile = self.context(op);
+        if !profile.has_operation(&op.contract, &op.name) {
+            return Some(op.name.clone());
+        }
+        let interface = op.interface.as_ref().or(op.receiver.as_ref())?;
+        if self.profiles.target.is_some() {
+            // A session that a tool binds needs no session type.
+            return None;
+        }
+        let contracts: &'a [Contract] = self.contracts;
+        let local = contracts
+            .iter()
+            .find_map(|c| c.interface(interface))
+            .and_then(|i| i.default.as_deref());
+        let provided = local.is_some_and(|name| {
+            contracts
+                .iter()
+                .filter(|c| c.sessions.iter().any(|s| s.name == name))
+                .any(|c| profile.has_session(&c.name, name))
+        });
+        (!provided).then(|| format!("the session type {}", local.unwrap_or(interface)))
     }
 
     /// Binds the argument `name` of `op` to `value`: in the block, on the

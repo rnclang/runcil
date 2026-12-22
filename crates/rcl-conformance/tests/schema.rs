@@ -127,6 +127,57 @@ fn contracts_can_reuse_a_list_and_project_errors_keep_their_file() {
 }
 
 #[test]
+fn a_check_case_names_the_profiles_of_its_sessions() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("profiles-{}.yaml", std::process::id()));
+    let profile = "{profile: 1, name: small, kernel: Linux, contracts: {}}";
+    let target = "target: {os: linux, arch: amd64}";
+    let rows = [
+        (
+            format!("{target}, profiles: {{small: {profile}}}, os: small"),
+            Ok((1, Some("small"))),
+        ),
+        (format!("{target}, profiles: {{}}"), Ok((0, None))),
+        (
+            format!("{target}, os: linux"),
+            Err("a case with os has profiles"),
+        ),
+        ("profiles: {}".to_owned(), Err("has target and no profile")),
+        (
+            format!("{target}, profile: {profile}, profiles: {{}}"),
+            Err("has target and no profile"),
+        ),
+        (
+            format!("{target}, profiles: [{profile}]"),
+            Err("profiles by their names"),
+        ),
+        (
+            format!("{target}, profiles: {{}}, os: [linux]"),
+            Err("the name of a profile"),
+        ),
+    ];
+    for (fields, want) in rows {
+        fs::write(
+            &path,
+            format!("cases: [{{name: x, source: a, ok: true, {fields}}}]"),
+        )
+        .unwrap();
+        let got = check_cases(&path).map(|cases| {
+            let case = &cases[0];
+            (case.profiles.as_ref().map_or(0, Vec::len), case.os.clone())
+        });
+        match (got, want) {
+            (Ok(got), Ok((count, os))) => {
+                assert_eq!(got, (count, os.map(str::to_owned)), "{fields}")
+            }
+            (Err(err), Err(want)) => assert!(err.contains(want), "{fields}: {err}"),
+            (got, want) => panic!("{fields}: got {got:?}, want {want:?}"),
+        }
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn an_expanded_alias_has_the_same_depth_limit_as_inline_data() {
     let nested = |n: usize| format!("{}x{}", "[".repeat(n), "]".repeat(n));
     let tree = nested(127);

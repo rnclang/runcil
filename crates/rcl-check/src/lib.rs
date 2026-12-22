@@ -32,14 +32,14 @@ mod stream;
 mod template;
 
 pub use invoke::complete_operation;
-pub use project::{Module, check_project};
+pub use project::{Module, check_project, check_project_with};
 pub use select::{Selection, select};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rcl_contract::{Contract, Profile};
+use rcl_contract::{Contract, Profile, Profiles};
 use rcl_diag::{Code, Diagnostic, Source, Span};
 use rcl_plan::{
     CliOption, Entry, Level, Plan, Pos, Presence, RecordType, Scenario, Type, Values, VarId,
@@ -125,7 +125,8 @@ pub fn check_with_folding(
     if !parsed.diagnostics.is_empty() {
         return Err(parsed.diagnostics.clone());
     }
-    let mut checker = Checker::new(parsed, contracts, profile, folding);
+    let profiles = Profiles::single(profile.clone());
+    let mut checker = Checker::new(parsed, contracts, &profiles, folding);
     let external = HashMap::new();
     let (templates, tests, parameters) =
         checker.declarations(parsed, HashMap::new(), 0, &[], &external);
@@ -201,7 +202,8 @@ struct Checker<'a> {
     source: &'a Source,
     file: Arc<str>,
     contracts: &'a [Contract],
-    profile: &'a Profile,
+    /// The profile of the program and those of the sessions.
+    profiles: &'a Profiles,
     diags: Vec<Diagnostic>,
     vars: Vec<Variable>,
     /// The type of each variable, or `None` while it is unknown or after an
@@ -266,7 +268,7 @@ impl<'a> Checker<'a> {
     fn new(
         parsed: &'a Parsed,
         contracts: &'a [Contract],
-        profile: &'a Profile,
+        profiles: &'a Profiles,
         folding: Folding,
     ) -> Checker<'a> {
         Checker {
@@ -275,7 +277,7 @@ impl<'a> Checker<'a> {
             source: &parsed.source,
             file: parsed.source.name().into(),
             contracts,
-            profile,
+            profiles,
             diags: Vec::new(),
             vars: Vec::new(),
             var_types: Vec::new(),

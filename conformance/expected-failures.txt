@@ -91,9 +91,53 @@ check/modules.yaml	type that a module does not export
 check/modules.yaml	type through two modules
 check/modules.yaml	types of two modules with one structure
 check/modules.yaml	unknown argument of a module
+check/packages.yaml	a locked version that the range does not accept
+check/packages.yaml	a module of a package that leaves the directory of the package
+check/packages.yaml	a package from a directory of the project
+check/packages.yaml	a package from git with the digest of the lock file
+check/packages.yaml	a package in a project without runcil.yaml
+check/packages.yaml	a package that runcil.yaml does not name
+check/packages.yaml	a package that the package that imports it does not name
+check/packages.yaml	a package that was not fetched
+check/packages.yaml	a package whose files do not have the digest of the lock file
+check/packages.yaml	a standard package that the language does not have
+check/packages.yaml	code that is not Runcil in a package that allow.native does not name
+check/packages.yaml	code that is not Runcil in a package that allow.native names
 check/prefix-properties.yaml	prefix arguments of a module
 check/processes.yaml	a script cannot insert a value after a here-document operator
 check/processes.yaml	a variable cannot be the whole script
+check/profiles.yaml	a build condition does not look at the session of a step
+check/profiles.yaml	a constant expression names the profile
+check/profiles.yaml	a declared sudo on a machine whose profile lacks it
+check/profiles.yaml	a module is valid for the profile of each invocation
+check/profiles.yaml	a module on a session whose profile lacks its operation
+check/profiles.yaml	a module on the target of the entry scenario has the profile of the program
+check/profiles.yaml	a program whose profile lacks ssh
+check/profiles.yaml	a required session has the profile of the session that is bound
+check/profiles.yaml	a required session of an entry file has the profile of the target
+check/profiles.yaml	a session whose setting os names another profile
+check/profiles.yaml	a session with os darwin in a program for Linux
+check/profiles.yaml	a step over ssh has the profile linux in a program for macOS
+check/profiles.yaml	an operation with the receiver host has the profile of its target
+check/profiles.yaml	an operation without an interface needs the profile of the program
+check/profiles.yaml	an ssh session through another one keeps the profile of its own setting
+check/profiles.yaml	local keeps the profile of the program in such a file
+check/profiles.yaml	local keeps the profile of the program on another target
+check/profiles.yaml	on gives the steps of a group the profile of its session
+check/profiles.yaml	package and service on a Linux machine in a program for macOS
+check/profiles.yaml	package on a Mac behind a session
+check/profiles.yaml	package on the Mac that runs the program
+check/profiles.yaml	ssh is a session type of the profile of the program
+check/profiles.yaml	sudo has the profile of the session that it works through
+check/profiles.yaml	sudo is a session type of the profile of the session that it works through
+check/profiles.yaml	sudo without a declaration has the profile of the target
+check/profiles.yaml	sudo without a declaration on a machine whose profile lacks it
+check/profiles.yaml	the profile of a case holds for the program and for every session
+check/profiles.yaml	the same file without a profile for its target
+check/profiles.yaml	the same module with a required session of another profile
+check/profiles.yaml	the setting os is a constant expression
+check/profiles.yaml	the setting os names no profile
+check/profiles.yaml	the target of an entry file with the profile linux
 check/secrets.yaml	a field that run does not have
 check/secrets.yaml	a name in using that the module does not declare
 check/secrets.yaml	a parameter named run
@@ -222,6 +266,10 @@ syntax/sessions.yaml	a group with sessions and on
 syntax/sessions.yaml	a required session and a sessions block are declarations of one kind
 syntax/sessions.yaml	on given twice
 syntax/sessions.yaml	settings on the line of the type and in a block
+tool/history.yaml	history with a directory after an equals sign
+tool/history.yaml	history with a directory as the next argument
+tool/history.yaml	no-history
+tool/history.yaml	no-history with a primary parameter
 tool/inventory.yaml	a group with an exclusion
 tool/inventory.yaml	a host without keys and without defaults
 tool/inventory.yaml	a key that the file does not define

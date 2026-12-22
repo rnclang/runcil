@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 
 use rcl_conformance::{CheckCase, Expected, LintCase, SyntaxCase, check_cases, syntax_cases};
-use rcl_contract::{Contract, Profile};
+use rcl_contract::{Contract, Profile, Profiles};
 use rcl_diag::Diagnostic;
 
 const FAILURES: &str = include_str!("../../../../conformance/expected-failures.txt");
@@ -157,10 +157,6 @@ fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
     }
     let mut contracts = standard.to_vec();
     contracts.extend_from_slice(&case.contracts);
-    let profile = case
-        .profile
-        .clone()
-        .unwrap_or_else(|| Profile::all(&contracts));
     // A case without a target has the same result for every target.
     let target = match &case.target {
         Some(t) => match rcl_contract::Target::new(&t.os, &t.arch) {
@@ -168,6 +164,31 @@ fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
             None => return Some(format!("{}/{} is not a build target", t.os, t.arch)),
         },
         None => rcl_contract::Target::new("linux", "amd64").expect("a build target"),
+    };
+    let profiles = if let Some(named) = &case.profiles {
+        // A name that the case does not give has the profile of the
+        // specification.
+        let mut named = named.clone();
+        for profile in rcl_contract::profiles() {
+            if !named.iter().any(|p| p.name == profile.name) {
+                named.push(profile);
+            }
+        }
+        let Some(program) = named.iter().find(|p| p.name == target.os()).cloned() else {
+            return Some(format!("no profile for {}", target.os()));
+        };
+        Profiles {
+            program,
+            named,
+            fallback: None,
+            target: case.os.clone(),
+        }
+    } else {
+        let profile = case
+            .profile
+            .clone()
+            .unwrap_or_else(|| Profile::all(&contracts));
+        Profiles::single(profile)
     };
     let project = match rcl_project::Project::memory(
         &case.source,
@@ -178,7 +199,7 @@ fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
         Ok(project) => project,
         Err(error) => return Some(format!("cannot load the project: {error}")),
     };
-    let got = project.check(&contracts, &profile);
+    let got = project.check_profiles(&contracts, &profiles);
     // The generator and the runtime read every plan that the checker
     // accepts, so an accepted case must give a valid plan.
     if let Ok(checked) = &got
@@ -226,7 +247,7 @@ fn lint(case: &LintCase, standard: &[Contract]) -> Option<String> {
         Ok(project) => project,
         Err(error) => return Some(format!("cannot load the project: {error}")),
     };
-    let result = project.check_with(&contracts, &profile, &registry);
+    let result = project.check_with(&contracts, &Profiles::single(profile), &registry);
     let error = result.as_ref().err().and_then(|d| d.first());
     if let Some(reason) = diagnostic(case.error.as_ref(), error) {
         return Some(reason);

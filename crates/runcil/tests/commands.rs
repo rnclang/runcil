@@ -797,6 +797,38 @@ fn check_doc_and_build_select_the_source_for_the_build_target() {
 }
 
 #[test]
+fn check_test_and_doc_take_the_profile_of_the_target() {
+    let temp = Temp::new("os");
+    fs::write(temp.0.join("site.rcl"), "exec \"uptime\"\n").expect("write a source");
+    let rows: [(&[&str], i32); 8] = [
+        (&["check", "--os=linux", "site.rcl"], 0),
+        (
+            &[
+                "check",
+                "--os",
+                "darwin",
+                "--target=linux/amd64",
+                "site.rcl",
+            ],
+            0,
+        ),
+        (&["doc", "--os=linux", "site.rcl"], 0),
+        (&["test", "--os", "darwin", "site.rcl"], 0),
+        (&["check", "--os=windows", "site.rcl"], 2),
+        (&["check", "--os=Linux", "site.rcl"], 2),
+        (&["doc", "--os=", "site.rcl"], 2),
+        (&["test", "--os=solaris", "site.rcl"], 2),
+    ];
+    for (args, want) in rows {
+        let (status, _, err) = runcil(&temp.0, args, "");
+        assert_eq!(status, want, "{args:?}: {err}");
+        if want == 2 {
+            assert!(err.contains("--os"), "{args:?}: {err}");
+        }
+    }
+}
+
+#[test]
 fn test_checks_its_options_and_all_sources_before_it_needs_a_kit() {
     let temp = Temp::new("test");
     let dir = temp.0.join("dir");

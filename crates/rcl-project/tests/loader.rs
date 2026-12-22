@@ -269,3 +269,115 @@ output: "$(render(lib.pair).size) $(render(label))"
     unique.dedup();
     assert_eq!(names, unique);
 }
+
+/// Profiles in which a Mac lacks `file` and `http.check`, a Linux machine
+/// has them, and `small` lacks `message`. Without `local`, no profile
+/// provides the session type `local`.
+fn profiles(program: &str, target: Option<&str>, local: bool) -> rcl_contract::Profiles {
+    let profile = |name: &str, core: &str, net: &str| {
+        let sessions = if local { "[local]" } else { "[]" };
+        Profile::parse(&format!(
+            "profile: 1\nname: {name}\nkernel: K\ncontracts:\n  core:\n    sessions: {sessions}\n    operations: [{core}]\n  net:\n    operations: [{net}]\n"
+        ))
+        .unwrap()
+    };
+    let named = vec![
+        profile("darwin", "message, exec", ""),
+        profile("linux", "message, exec, file", "http.check"),
+        profile("small", "exec, file", ""),
+    ];
+    rcl_contract::Profiles {
+        program: named.iter().find(|p| p.name == program).unwrap().clone(),
+        named,
+        fallback: None,
+        target: target.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_step_is_checked_with_the_profile_of_its_target() {
+    let file = "file \"/etc/motd\", content: \"managed\\n\"\n";
+    let receiver = "http.check \"http://localhost/health\"\n";
+    let rows = [
+        // The target of an entry file is local, with the profile of the
+        // program, unless a tool binds one.
+        (
+            file,
+            "darwin",
+            None,
+            true,
+            Some((1, 1, "darwin does not provide file")),
+        ),
+        (file, "linux", None, true, None),
+        (file, "darwin", Some("linux"), true, None),
+        (
+            file,
+            "linux",
+            Some("darwin"),
+            true,
+            Some((1, 1, "darwin does not provide file")),
+        ),
+        // An operation that needs no session has the profile of the program.
+        (
+            "message \"hi\"\n",
+            "small",
+            Some("linux"),
+            true,
+            Some((1, 1, "small does not provide message")),
+        ),
+        ("message \"hi\"\n", "linux", Some("small"), true, None),
+        // An operation with the receiver host needs a session.
+        (
+            receiver,
+            "darwin",
+            None,
+            true,
+            Some((1, 1, "darwin does not provide http.check")),
+        ),
+        (receiver, "darwin", Some("linux"), true, None),
+        (
+            receiver,
+            "linux",
+            Some("darwin"),
+            true,
+            Some((1, 1, "http.check")),
+        ),
+        // local is a session type of the profile of the program. A target
+        // that a tool binds needs none.
+        (
+            "exec \"id\"\n",
+            "linux",
+            None,
+            false,
+            Some((1, 1, "the session type local")),
+        ),
+        ("exec \"id\"\n", "linux", Some("linux"), false, None),
+        (
+            "target.file \"/a\", content: \"\"\n",
+            "darwin",
+            None,
+            true,
+            Some((1, 8, "file")),
+        ),
+    ];
+    let contracts = rcl_contract::spec();
+    for (source, program, target, local, want) in rows {
+        let project = Project::memory(source, &[], &linux(), Limits::default()).unwrap();
+        let got = project.check_profiles(&contracts, &profiles(program, target, local));
+        let row = format!("{source:?} in {program} on {target:?}");
+        match (got, want) {
+            (Ok(_), None) => {}
+            (Err(errors), Some((line, column, text))) => {
+                let first = &errors[0];
+                assert_eq!(first.code, Code::NotSupported, "{row}: {first}");
+                assert_eq!(
+                    (first.position.line, first.position.column),
+                    (line, column),
+                    "{row}"
+                );
+                assert!(first.message.contains(text), "{row}: {first}");
+            }
+            (got, want) => panic!("{row}: got {:?}, want {want:?}", got.err()),
+        }
+    }
+}
