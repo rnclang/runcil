@@ -214,6 +214,7 @@ fn summary(prop: &Property) -> String {
         Property::Notify { .. } => "notify".into(),
         Property::Sensitive { .. } => "sensitive".into(),
         Property::Output(_) => "output".into(),
+        Property::Forward(_) => "forward".into(),
         Property::Hook { kind, .. } => kind.text().into(),
     }
 }

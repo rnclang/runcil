@@ -13,7 +13,7 @@ mod selection;
 use rcl_diag::{Diagnostic, Span};
 use rcl_syntax::Comment;
 use rcl_syntax::ast::{
-    ArgValue, Binding, Call, Expr, Field, Fields, File, Invoke, Item, Key, Output, Param,
+    ArgValue, Binding, Call, Expr, Field, Fields, File, Forward, Invoke, Item, Key, Output, Param,
     Predicate, Property, Values,
 };
 
@@ -542,6 +542,9 @@ impl Printer<'_> {
     }
 
     fn output(&mut self, output: &Output, indent: usize) -> String {
+        if output.fields {
+            return self.after("outputs:", &output.value, indent);
+        }
         match &output.ty {
             Some(ty) => self.after(&format!("output: {ty} ="), &output.value, indent),
             None => self.after("output:", &output.value, indent),
@@ -643,7 +646,7 @@ impl Printer<'_> {
             Property::Limit { name, value } => {
                 Some(self.after(&format!("{}:", name.name), value, indent))
             }
-            Property::Hook { .. } | Property::Sensitive { .. } => None,
+            Property::Hook { .. } | Property::Sensitive { .. } | Property::Forward(_) => None,
             Property::Notify {
                 names, bracketed, ..
             } => {
@@ -681,6 +684,10 @@ impl Printer<'_> {
             }
             Property::Output(output) => {
                 let line = self.output(output, indent);
+                self.unit(indent, span.start, span.end, &line);
+            }
+            Property::Forward(fwd) => {
+                let line = self.forward(fwd);
                 self.unit(indent, span.start, span.end, &line);
             }
             Property::Fields { name, fields }
@@ -769,19 +776,26 @@ impl Printer<'_> {
             let at = fields
                 .fields
                 .partition_point(|field| field.span.start < fwd.span.start);
-            let mut line = format!("forward {}", self.expr(&fwd.source));
-            if let Some(span) = fwd.brackets {
-                line.push_str(if fwd.except { " except " } else { " only " });
-                let parts = fwd
-                    .names
-                    .iter()
-                    .map(|name| (name.span, name.name.clone()))
-                    .collect();
-                line.push_str(&self.bracketed(span, '[', ']', parts));
-            }
+            let line = self.forward(fwd);
             lines.insert(at, line);
         }
         lines
+    }
+
+    /// `forward source` with its filter, in a construction or in the block
+    /// of an invocation.
+    fn forward(&mut self, fwd: &Forward) -> String {
+        let mut line = format!("forward {}", self.expr(&fwd.source));
+        if let Some(span) = fwd.brackets {
+            line.push_str(if fwd.except { " except " } else { " only " });
+            let parts = fwd
+                .names
+                .iter()
+                .map(|name| (name.span, name.name.clone()))
+                .collect();
+            line.push_str(&self.bracketed(span, '[', ']', parts));
+        }
+        line
     }
 
     /// Preserve the bare or quoted spelling of each key.

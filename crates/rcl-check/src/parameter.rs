@@ -23,6 +23,8 @@ pub(super) struct Source<'a> {
     pub marker: Option<ast::Marker>,
     /// Help is taken from the original field, even for nested embeds.
     pub doc_at: Span,
+    /// The file of the declaration, of `doc_at` and of `default`.
+    pub file: &'a rcl_syntax::Parsed,
     pub default: Option<&'a ast::Expr>,
     /// Field defaults have already been checked in the record's scope.
     pub inherited: Option<Constant>,
@@ -101,20 +103,30 @@ impl<'a> Checker<'a> {
                 let embed = match entry {
                     ParamEntry::Embed(_, embed) => embed,
                     ParamEntry::Named(param) => {
+                        // A type that contains itself has its diagnostic.
+                        let cyclic = self.cyclic_params.contains(&param.name.span.start);
                         sources.push(Source {
                             name: param.name.clone(),
-                            ty: param.ty.as_ref().and_then(|ty| self.type_name(ty)),
+                            ty: param
+                                .ty
+                                .as_ref()
+                                .filter(|_| !cyclic)
+                                .and_then(|ty| self.type_name(ty)),
                             infer: param.ty.is_none(),
                             primary: param.primary.is_some(),
                             marker: param.marker,
                             // The documentation stands before the directives.
                             doc_at: param.directives.first().map_or(param.name.span, |d| d.span),
+                            file: self.parsed,
                             default: param.default.as_ref(),
                             inherited: None,
                         });
                         continue;
                     }
                 };
+                if self.cyclic_params.contains(&embed.ty.span.start) {
+                    continue;
+                }
                 let Some(ty) = self.type_name(&embed.ty) else {
                     continue;
                 };
@@ -141,7 +153,8 @@ impl<'a> Checker<'a> {
                     );
                     continue;
                 }
-                for (field, origin) in record.fields.iter().zip(&self.record_origins[&name]) {
+                let origins = self.record_origins.get(&name).cloned().unwrap_or_default();
+                for (field, origin) in record.fields.iter().zip(origins) {
                     sources.push(Source {
                         name: ast::Ident {
                             name: field.name.clone(),
@@ -152,8 +165,9 @@ impl<'a> Checker<'a> {
                         primary: false,
                         // embed takes no marker over (language.md, section 6.7).
                         marker: None,
-                        doc_at: origin.name.span,
-                        default: origin.default.as_ref(),
+                        doc_at: origin.doc_at,
+                        file: origin.file,
+                        default: origin.default,
                         inherited: field.default.clone(),
                     });
                 }

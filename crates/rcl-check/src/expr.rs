@@ -305,7 +305,7 @@ impl Checker<'_> {
         })
     }
 
-    fn assignable(&self, source: &Type, target: &Type) -> bool {
+    pub(crate) fn assignable(&self, source: &Type, target: &Type) -> bool {
         source.widens_to(target) || source.assignable_to(target, |name| self.records.get(name))
     }
 
@@ -1626,7 +1626,13 @@ impl Checker<'_> {
                     return None;
                 }
                 let Some(decl) = self.names.get(name).copied() else {
-                    if !self.isolated && self.bound.contains(name) {
+                    if self.imports.contains_key(name) {
+                        self.error(
+                            Code::NotVisible,
+                            id.span,
+                            format!("{name} is the alias of a module and not a value"),
+                        );
+                    } else if !self.isolated && self.bound.contains(name) {
                         self.error(
                             Code::NotVisible,
                             id.span,
@@ -1650,7 +1656,7 @@ impl Checker<'_> {
                     return None;
                 }
                 let Some(ty) = self.var_types[decl.var as usize].clone() else {
-                    if self.diags.is_empty() {
+                    if self.diags.is_empty() && !self.silenced {
                         self.error(
                             Code::NotVisible,
                             id.span,
@@ -1667,30 +1673,7 @@ impl Checker<'_> {
     /// The variable of a predeclared record, `args` or `params`, and the
     /// name of its record type.
     pub(super) fn record_var(&mut self, name: &str) -> (String, u32) {
-        // The value names args and params do not reserve lowercase type names.
-        let layout = match name {
-            "args" if self.record_names.contains_key(name) => "Args",
-            "params" if self.record_names.contains_key(name) => "Params",
-            _ => name,
-        };
-        let fields = self
-            .params
-            .iter()
-            .zip(&self.defaults)
-            .map(|(&p, &default)| rcl_plan::Field {
-                name: self.vars[p as usize].name.clone(),
-                ty: self.vars[p as usize].ty.clone(),
-                optional: name == "args" && default,
-                default: None,
-            })
-            .collect();
-        self.records.insert(
-            layout.to_owned(),
-            rcl_plan::RecordType {
-                name: layout.to_owned(),
-                fields,
-            },
-        );
+        let layout = self.predeclared_layout(name);
         let existing = if name == "args" {
             self.args_var
         } else {
@@ -1703,14 +1686,54 @@ impl Checker<'_> {
             } else {
                 VarKind::Params
             };
-            self.new_var(name, kind, Some(Type::Record(layout.to_owned())), at)
+            self.new_var(name, kind, Some(Type::Record(layout.clone())), at)
         });
         if name == "args" {
             self.args_var = Some(id);
         } else {
             self.params_var = Some(id);
         }
-        (layout.to_owned(), id)
+        (layout, id)
+    }
+
+    /// The record type of `args` or `params`: the types `Args` and
+    /// `Params` of the module (language.md, section 6.5). A module other
+    /// than the entry gives it a name of its own in the plan.
+    pub(crate) fn predeclared_layout(&mut self, name: &str) -> String {
+        let layout = self.predeclared_name(name);
+        let fields = self
+            .params
+            .iter()
+            .zip(&self.defaults)
+            .map(|(&p, &default)| rcl_plan::Field {
+                name: self.vars[p as usize].name.clone(),
+                ty: self.vars[p as usize].ty.clone(),
+                optional: name == "args" && default,
+                default: None,
+            })
+            .collect();
+        self.records.insert(
+            layout.clone(),
+            rcl_plan::RecordType {
+                name: layout.clone(),
+                fields,
+            },
+        );
+        layout
+    }
+
+    /// The name in the plan of the record type of `args` or `params`.
+    pub(crate) fn predeclared_name(&self, name: &str) -> String {
+        // The value names args and params do not reserve lowercase type names.
+        let base = match name {
+            "args" if self.record_names.contains_key(name) => "Args",
+            "params" if self.record_names.contains_key(name) => "Params",
+            _ => name,
+        };
+        match self.catalog.module {
+            0 => base.to_owned(),
+            module => format!("module.{module}.{base}"),
+        }
     }
 
     /// `base.name`.

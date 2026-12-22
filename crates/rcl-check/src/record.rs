@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use rcl_diag::{Code, Span};
 use rcl_plan::{Field, RecordType, Type};
-use rcl_syntax::ast::{self, Decl, Member};
+use rcl_syntax::ast::{self, Decl, Member, ParamEntry};
 
 use crate::{Checker, Place, order::order};
 
@@ -39,28 +39,101 @@ impl<'a> Checker<'a> {
             self.record_names.insert(name.clone(), id);
         }
 
-        let mut reads = Vec::with_capacity(sources.len());
-        for source in &sources {
+        // A record type and a parameter can contain each other through the
+        // types Args and Params of the module (language.md, section
+        // 13.13). The nodes stand in the order of the source, so that a
+        // cycle is reported at its first declaration.
+        let mut nodes: Vec<(u32, Node<'s>)> = sources
+            .iter()
+            .enumerate()
+            .map(|(i, source)| (source.name.span.start, Node::Record(i)))
+            .collect();
+        for decl in &file.declarations {
+            let Decl::Params(block) = decl else { continue };
+            for entry in &block.entries {
+                match entry {
+                    ParamEntry::Named(param) => {
+                        if let Some(ty) = &param.ty {
+                            let node = Node::Param(param.name.span, &param.name.name, ty);
+                            nodes.push((param.name.span.start, node));
+                        }
+                    }
+                    ParamEntry::Embed(_, embed) => {
+                        let node = Node::Param(embed.ty.span, &embed.ty.name, &embed.ty);
+                        nodes.push((embed.ty.span.start, node));
+                    }
+                }
+            }
+        }
+        nodes.sort_by_key(|(at, _)| *at);
+        let generated = nodes.len();
+        let mut names: HashMap<&str, usize> = HashMap::new();
+        for (index, (_, node)) in nodes.iter().enumerate() {
+            if let Node::Record(i) = node {
+                names.insert(sources[*i].name.name.as_str(), index);
+            }
+        }
+        names.insert("Args", generated);
+        names.insert("Params", generated + 1);
+        let mut reads = Vec::with_capacity(generated + 2);
+        for (_, node) in &nodes {
             let mut deps = Vec::new();
-            for member in &source.members {
-                let ty = match member {
-                    Member::Field(f) => &f.ty,
-                    Member::Embed(e) => &e.ty,
-                };
-                dependencies(ty, &source.formals, &indices, &mut deps);
+            match node {
+                Node::Record(i) => {
+                    let source = sources[*i];
+                    for member in &source.members {
+                        let ty = match member {
+                            Member::Field(f) => &f.ty,
+                            Member::Embed(e) => &e.ty,
+                        };
+                        dependencies(ty, &source.formals, &names, &mut deps);
+                    }
+                }
+                Node::Param(_, _, ty) => dependencies(ty, &[], &names, &mut deps),
             }
             reads.push(deps);
         }
+        let params: Vec<_> = (0..generated)
+            .filter(|&i| matches!(nodes[i].1, Node::Param(..)))
+            .collect();
+        reads.push(params.clone());
+        reads.push(params);
         let schedule = order(&reads);
-        for i in schedule.cycles {
-            let name = &sources[i].name;
-            self.error(
-                Code::DependencyCycle,
-                name.span,
-                format!("the record type {} depends on itself", name.name),
-            );
+        for &i in &schedule.cycles {
+            match &nodes[i].1 {
+                Node::Record(r) => {
+                    let name = &sources[*r].name;
+                    self.error(
+                        Code::DependencyCycle,
+                        name.span,
+                        format!("the record type {} depends on itself", name.name),
+                    );
+                }
+                Node::Param(at, name, _) => self.error(
+                    Code::DependencyCycle,
+                    *at,
+                    format!("the type of the parameter {name} contains itself"),
+                ),
+            }
         }
-        schedule.ready.into_iter().map(|i| sources[i]).collect()
+        for (i, (_, node)) in nodes.iter().enumerate() {
+            if let Node::Param(at, ..) = node
+                && schedule
+                    .cycles
+                    .iter()
+                    .any(|&c| schedule.component[c] == schedule.component[i])
+            {
+                self.cyclic_params.insert(at.start);
+            }
+        }
+        schedule
+            .ready
+            .into_iter()
+            .filter_map(|i| match nodes.get(i)?.1 {
+                Node::Record(r) => Some(sources[r]),
+                Node::Param(..) => None,
+            })
+            .collect()
     }
 
     fn field_default(&mut self, source: &ast::Expr, ty: &Type) -> Option<rcl_plan::Constant> {
@@ -299,7 +372,11 @@ impl<'a> Checker<'a> {
                         .as_ref()
                         .and_then(|expr| self.field_default(expr, &ty));
                     if unique {
-                        sources.push(f.as_ref());
+                        sources.push(crate::module::Origin {
+                            file: self.parsed,
+                            doc_at: f.name.span,
+                            default: f.default.as_ref(),
+                        });
                         fields.push(Field {
                             name: f.name.name.clone(),
                             ty,
@@ -317,9 +394,22 @@ impl<'a> Checker<'a> {
                         continue;
                     };
                     let Some(declared) = self.records.get(&name) else {
+                        // Args and Params of the module have no fields yet.
+                        if [
+                            self.predeclared_name("args"),
+                            self.predeclared_name("params"),
+                        ]
+                        .contains(&name)
+                        {
+                            self.error(
+                                Code::NotSupported,
+                                embed.ty.span,
+                                "a record type cannot embed the parameters of its module yet",
+                            );
+                        }
                         continue;
                     };
-                    let origins = self.record_origins[&name].clone();
+                    let origins = self.record_origins.get(&name).cloned().unwrap_or_default();
                     for (field, origin) in declared.fields.clone().into_iter().zip(origins) {
                         if self.unique_field(&mut seen, &field.name, embed.ty.span) {
                             sources.push(origin);
@@ -349,6 +439,15 @@ impl<'a> Checker<'a> {
         );
         false
     }
+}
+
+/// A declaration whose type can name a record type of its file.
+enum Node<'s> {
+    /// A record type, by its index.
+    Record(usize),
+    /// A parameter with a written type, or an embed of a parameter block:
+    /// its name or embedded type, and the type.
+    Param(Span, &'s str, &'s ast::TypeRef),
 }
 
 fn dependencies(

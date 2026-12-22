@@ -246,6 +246,12 @@ impl<'a> Gen<'a> {
                     )));
                 }
             };
+            if op.module.is_some() {
+                return Err(Error(format!(
+                    "{}: native execution of module invocations is not supported yet",
+                    op.at
+                )));
+            }
             if op.each.is_some() {
                 return Err(Error(format!(
                     "{}: native execution of repeated operations is not supported yet",

@@ -110,7 +110,7 @@ records! {
     CaseHead { patterns, span }
     Pattern { minus, literal }
     Each { key, names, items }
-    Output { key, ty, value, span }
+    Output { key, ty, value, span; keep fields }
     Fields { forward, fields, span; layout line, dotted }
     Forward { source, names, brackets, span; keep except }
     Field { key, value, span }
@@ -203,6 +203,7 @@ impl Normalize for Property {
                 value.normalize(source);
             }
             Self::Output(output) => output.normalize(source),
+            Self::Forward(forward) => forward.normalize(source),
             Self::Arg { name, value } => {
                 name.normalize(source);
                 value.normalize(source);

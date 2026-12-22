@@ -1,0 +1,364 @@
+//! Modules: what a module gives the files that import it (language.md,
+//! section 13.13), the types that a qualified name or a generated name
+//! stands for, and the module that the head of an invocation names
+//! (sections 13.3 and 13.10).
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use rcl_contract::{Argument, Change, Literal, Operation as Contracted};
+use rcl_diag::{Code, Span};
+use rcl_plan::{ModuleId, Scenario, Type};
+use rcl_syntax::{
+    Parsed,
+    ast::{self, MarkerKind},
+};
+
+use crate::{Checker, parameter};
+
+/// The declaration of a field of a record type, or of a parameter for the
+/// types `Args` and `Params` of its module. A parameter block that embeds
+/// the type takes its documentation and its default from here.
+#[derive(Clone, Copy)]
+pub(crate) struct Origin<'a> {
+    /// The file of the declaration.
+    pub file: &'a Parsed,
+    /// Where the documentation of the declaration is looked up.
+    pub doc_at: Span,
+    /// The default, as written. Only a constant default is taken over from
+    /// another file.
+    pub default: Option<&'a ast::Expr>,
+}
+
+/// The names that the types of a file can use: its own record types and the
+/// modules that it imports. A generic type of a module is expanded in the
+/// scope of its own file.
+#[derive(Clone)]
+pub(crate) struct Scope<'a> {
+    pub parsed: &'a Parsed,
+    /// The record types that the file declares, by their names in the plan.
+    pub records: HashMap<String, String>,
+    pub generics: HashMap<String, &'a ast::Record>,
+    pub imports: HashMap<String, Rc<Interface<'a>>>,
+}
+
+/// What a module exports through the alias of an import.
+pub(crate) struct Interface<'a> {
+    /// The declared types.
+    pub scope: Scope<'a>,
+    /// Whether the module has an error of the check. It then has no
+    /// contract, and a use of it gives no second diagnostic (values.md,
+    /// section 18).
+    pub failed: bool,
+    /// The record types `Args` and `Params`, by their names in the plan.
+    pub args: String,
+    pub params: String,
+    /// The type `Output`, if the module declares an output.
+    pub output: Option<Type>,
+    /// The scenario, if the module has one: its parameters as the
+    /// arguments of a contract, and its identifier in the plan.
+    pub scenario: Option<(Contracted, ModuleId)>,
+}
+
+/// The module that the head of an invocation names.
+pub(crate) enum Head<'a> {
+    /// The head names no module.
+    Operation,
+    /// The scenario of an imported module.
+    Module(Rc<Interface<'a>>),
+}
+
+/// Whether a file has a scenario: a step or an output (language.md, section
+/// 13.1).
+pub(crate) fn has_scenario(file: &ast::File) -> bool {
+    file.output.is_some()
+        || file
+            .items
+            .iter()
+            .any(|item| !matches!(item, ast::Item::Values(_)))
+}
+
+impl<'a> Checker<'a> {
+    /// What this module exports, after its check. `id` is its identifier
+    /// in the plan if it has a scenario.
+    pub(crate) fn interface(
+        &mut self,
+        file: &ast::File,
+        sources: &[parameter::Source<'a>],
+        scenario: &Scenario,
+        id: Option<ModuleId>,
+    ) -> Interface<'a> {
+        let failed = !self.diags.is_empty();
+        let args = self.predeclared_layout("args");
+        let params = self.predeclared_layout("params");
+        // `Params` brings the constant defaults of the parameters
+        // (language.md, section 6.5).
+        let mut origins = Vec::new();
+        let mut arguments = Vec::new();
+        let mut primary = None;
+        for (index, (&var, source)) in self.params.iter().zip(sources).enumerate() {
+            let default = scenario
+                .params
+                .iter()
+                .find(|p| p.var == var)
+                .and_then(|p| p.default.as_ref())
+                .filter(|value| rcl_fold::is_constant(value))
+                .and_then(|value| rcl_fold::eval(value).ok().flatten())
+                .and_then(|value| rcl_fold::literal(&value));
+            if let Some(record) = self.records.get_mut(&params)
+                && let Some(field) = record.fields.get_mut(index)
+            {
+                field.default.clone_from(&default);
+            }
+            origins.push(Origin {
+                file: source.file,
+                doc_at: source.doc_at,
+                default: source.default.filter(|_| default.is_some()),
+            });
+            if source.primary {
+                primary = Some(source.name.name.clone());
+            }
+            let marker = source.marker.map(|m| m.kind);
+            arguments.push(Argument {
+                name: source.name.name.clone(),
+                ty: self.vars[var as usize].ty.to_string(),
+                required: !self.defaults[index],
+                one_of: Vec::new(),
+                minimum: None,
+                maximum: None,
+                min_items: None,
+                single: marker == Some(MarkerKind::Single),
+                literal: (marker == Some(MarkerKind::Command)).then_some(Literal::Command),
+                utf8: marker == Some(MarkerKind::Utf8),
+                deprecated: false,
+                std: false,
+                // The module evaluates its own defaults.
+                default: None,
+            });
+        }
+        self.record_origins.insert(args.clone(), origins.clone());
+        self.record_origins.insert(params.clone(), origins);
+        let contract = id.filter(|_| has_scenario(file)).map(|id| {
+            let operation = Contracted {
+                contract: String::new(),
+                name: self.file.to_string(),
+                interface: None,
+                receiver: None,
+                form_of: None,
+                changed: Change::Computed,
+                timeout: None,
+                primary,
+                args: arguments,
+                result: Vec::new(),
+                deprecated: false,
+            };
+            (operation, id)
+        });
+        Interface {
+            scope: Scope {
+                parsed: self.parsed,
+                records: self.record_names.clone(),
+                generics: self.generics.clone(),
+                imports: self.imports.clone(),
+            },
+            failed,
+            args,
+            params,
+            output: scenario.output.as_ref().map(|value| value.ty.clone()),
+            scenario: contract,
+        }
+    }
+
+    /// Whether the head names the scenario of an imported module. A part
+    /// after the alias is `RCL2004`, because a module exports no operation
+    /// (language.md, section 12.9). `None` after an error, also after one
+    /// in the module itself, which needs no second diagnostic.
+    pub(crate) fn module_head(&mut self, head: &[ast::Ident]) -> Option<Head<'a>> {
+        let Some(module) = self.imports.get(&head[0].name).cloned() else {
+            return Some(Head::Operation);
+        };
+        if let Some(part) = head.get(1) {
+            self.error(
+                Code::UnknownCommand,
+                part.span,
+                format!("the module {} exports no operation", head[0].name),
+            );
+            return None;
+        }
+        if module.failed {
+            self.silenced = true;
+            return None;
+        }
+        if module.scenario.is_none() {
+            self.error(
+                Code::NoEntryPoint,
+                head[0].span,
+                format!(
+                    "the module {} has no scenario: it has no step and no output",
+                    head[0].name
+                ),
+            );
+            return None;
+        }
+        Some(Head::Module(module))
+    }
+
+    /// A record type `Args` or `Params` of this module, named by `base`
+    /// (language.md, section 13.13). Before the parameters have their
+    /// types, as in a field of a record type, the name stands for the
+    /// record type that they give later.
+    pub(crate) fn generated_type(&mut self, base: &str) -> Type {
+        let name = base.to_lowercase();
+        if self.params_declared {
+            return Type::Record(self.predeclared_layout(&name));
+        }
+        self.generated_later = true;
+        Type::Record(self.predeclared_name(&name))
+    }
+
+    /// After the parameters: the record types `Args` and `Params` that a
+    /// record type named before, and the declarations of their fields.
+    pub(crate) fn declare_generated(&mut self, sources: &[parameter::Source<'a>]) {
+        self.params_declared = true;
+        if self.generated_later {
+            self.predeclared_layout("args");
+            self.predeclared_layout("params");
+        }
+        let origins: Vec<_> = sources
+            .iter()
+            .map(|source| Origin {
+                file: source.file,
+                doc_at: source.doc_at,
+                default: source.default,
+            })
+            .collect();
+        for name in ["args", "params"] {
+            let layout = self.predeclared_name(name);
+            self.record_origins.insert(layout, origins.clone());
+        }
+    }
+
+    /// A type that a module exports, written as `alias.Name`, with type
+    /// arguments for a generic type (language.md, section 13.13).
+    pub(crate) fn imported_type(&mut self, id: &ast::TypeRef) -> Option<Type> {
+        let parts = self.type_parts(id);
+        let (alias, _) = &parts[0];
+        let Some(module) = self.imports.get(alias).cloned() else {
+            self.error(
+                Code::UnknownType,
+                id.name_span,
+                format!("no type has the name {}", id.name),
+            );
+            return None;
+        };
+        if module.failed {
+            self.silenced = true;
+            return None;
+        }
+        let (name, at) = &parts[1];
+        if parts.len() > 2 {
+            self.error(
+                Code::UnknownType,
+                *at,
+                format!("the module {alias} exports no module {name}"),
+            );
+            return None;
+        }
+        let generic = module.scope.generics.get(name).copied();
+        let ty = match name.as_str() {
+            "Args" => Some(Type::Record(module.args.clone())),
+            "Params" => Some(Type::Record(module.params.clone())),
+            "Output" => module.output.clone(),
+            _ if generic.is_some() => None,
+            _ => module.scope.records.get(name).cloned().map(Type::Record),
+        };
+        if ty.is_none() && generic.is_none() {
+            self.error(
+                Code::UnknownType,
+                *at,
+                format!("the module {alias} exports no type {name}"),
+            );
+            return None;
+        }
+        let expected = generic.map_or(0, |g| g.formals.len());
+        if let Some(arg) = id.args.get(expected) {
+            self.error(
+                Code::InvalidTypeArguments,
+                arg.span,
+                format!("too many type arguments for {}", id.name),
+            );
+            return None;
+        }
+        if id.args.len() < expected {
+            self.error(
+                Code::InvalidTypeArguments,
+                id.name_span,
+                format!("the type {} needs {expected} type arguments", id.name),
+            );
+            return None;
+        }
+        let ty = match (ty, generic) {
+            (Some(ty), _) => ty,
+            (None, Some(record)) => {
+                // The arguments belong to this file, the body of the type
+                // to its module.
+                let args: Vec<_> = id.args.iter().map(|arg| self.type_name(arg)).collect();
+                let args = args.into_iter().collect::<Option<Vec<_>>>()?;
+                self.in_scope(&module.scope, |checker| {
+                    checker.instance(record, args, id.name_span)
+                })?
+            }
+            (None, None) => return None,
+        };
+        Some(if id.nullable && !matches!(ty, Type::Nullable(_)) {
+            Type::nullable(ty)
+        } else {
+            ty
+        })
+    }
+
+    /// Runs `check` with the names of the types of another file.
+    fn in_scope<T>(&mut self, scope: &Scope<'a>, check: impl FnOnce(&mut Self) -> T) -> T {
+        let records = std::mem::replace(&mut self.record_names, scope.records.clone());
+        let generics = std::mem::replace(&mut self.generics, scope.generics.clone());
+        let imports = std::mem::replace(&mut self.imports, scope.imports.clone());
+        let source = std::mem::replace(&mut self.module_source, &scope.parsed.source);
+        let parsed = std::mem::replace(&mut self.parsed, scope.parsed);
+        let out = check(self);
+        self.record_names = records;
+        self.generics = generics;
+        self.imports = imports;
+        self.module_source = source;
+        self.parsed = parsed;
+        out
+    }
+
+    /// The parts of a qualified type name with their positions. Spaces can
+    /// stand around the dots.
+    fn type_parts(&self, id: &ast::TypeRef) -> Vec<(String, Span)> {
+        let text = self.source.text();
+        let span = id.name_span;
+        let mut parts = Vec::new();
+        let mut start = None;
+        let end = (span.end as usize).min(text.len());
+        for (i, c) in text[span.start as usize..end].char_indices() {
+            let at = span.start + u32::try_from(i).unwrap_or(0);
+            if c.is_alphanumeric() || c == '_' {
+                start.get_or_insert(at);
+            } else if let Some(first) = start.take() {
+                parts.push(Span::new(first, at));
+            }
+        }
+        if let Some(first) = start {
+            parts.push(Span::new(first, span.end));
+        }
+        let names: Vec<_> = id.name.split('.').collect();
+        if parts.len() != names.len() {
+            return names
+                .into_iter()
+                .map(|name| (name.to_owned(), span))
+                .collect();
+        }
+        names.into_iter().map(str::to_owned).zip(parts).collect()
+    }
+}

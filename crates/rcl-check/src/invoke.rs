@@ -12,7 +12,7 @@ use rcl_plan::{
 use rcl_syntax::ast::{self, ArgValue, Key, Property};
 
 use crate::session::Session;
-use crate::{Checker, Place, step};
+use crate::{Checker, Place, module, step};
 use rcl_fold::{self as consts, Value};
 
 /// Checked at declaration time, copied after an invocation's own arguments.
@@ -220,30 +220,56 @@ impl<'a> Checker<'a> {
             target = Some(&operation[0]);
             operation = &operation[1..];
         }
-        let (op, read) = self.resolve(operation, true)?;
         let head = operation[0].span;
         let mut failed = limits.is_none();
-
-        if let Some(session) = &session {
-            let interface = op.interface.as_ref().or(op.receiver.as_ref());
-            if !interface.is_some_and(|i| session.implements.contains(i)) {
+        // The head names an imported module or an operation (language.md,
+        // section 13.10).
+        let module = match self.module_head(operation)? {
+            module::Head::Module(module) => Some(module),
+            module::Head::Operation => None,
+        };
+        let (op, read, invoked) = match &module {
+            Some(_) if session.is_some() => {
                 self.error(
-                    Code::UnknownCommand,
+                    Code::NotSupported,
                     head,
-                    format!("the session has no operation {}", op.name),
+                    "a module invocation on a session is not supported yet",
                 );
                 return None;
             }
-        }
-        if let Some(lacking) = self.lacking(op, session.as_ref()) {
-            let profile = self.context(op, session.as_ref()).name.clone();
-            self.error(
-                Code::NotSupported,
-                head,
-                format!("the profile {profile} does not provide {lacking}"),
-            );
-            failed = true;
-        }
+            Some(module) => {
+                let (contract, id) = module.scenario.as_ref()?;
+                let invoked = rcl_plan::Invoked {
+                    module: *id,
+                    name: operation[0].name.clone(),
+                };
+                (contract, None, Some(invoked))
+            }
+            None => {
+                let (op, read) = self.resolve(operation, true)?;
+                if let Some(session) = &session {
+                    let interface = op.interface.as_ref().or(op.receiver.as_ref());
+                    if !interface.is_some_and(|i| session.implements.contains(i)) {
+                        self.error(
+                            Code::UnknownCommand,
+                            head,
+                            format!("the session has no operation {}", op.name),
+                        );
+                        return None;
+                    }
+                }
+                if let Some(lacking) = self.lacking(op, session.as_ref()) {
+                    let profile = self.context(op, session.as_ref()).name.clone();
+                    self.error(
+                        Code::NotSupported,
+                        head,
+                        format!("the profile {profile} does not provide {lacking}"),
+                    );
+                    failed = true;
+                }
+                (op, read, None)
+            }
+        };
 
         let place = Place::Item(item);
         if let Some(each) = &mut each {
@@ -269,8 +295,15 @@ impl<'a> Checker<'a> {
         let mut policies = Vec::new();
         let mut notify = Vec::new();
         let mut hooks = Vec::new();
+        let mut forward = None;
         // `result` of a try: in `changedWhen`, `failedWhen` and the output.
-        let plain = self.result_type(op, None);
+        // The result of a module invocation holds the output of the module
+        // (language.md, section 13.14).
+        let module_output = module.as_ref().and_then(|m| m.output.clone());
+        let plain = match &module {
+            Some(_) => self.sequence_type(module_output.as_ref()),
+            None => self.result_type(op, None),
+        };
         let output_key = props.iter().find_map(|p| match p {
             Property::Output(out) => Some(out.key),
             Property::Fields { name, .. } if name.name == "outputs" => Some(name.span),
@@ -338,7 +371,9 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Property::Fields { name, fields } if name.name == "policy" => {
-                    match self.policies(fields, false, place, alias, &mut tried) {
+                    // A module invocation has only `timeout` and `allowFail`
+                    // (language.md, section 13.12).
+                    match self.policies(fields, module.is_some(), place, alias, &mut tried) {
                         Some(checked) => policies.extend(checked),
                         None => failed = true,
                     }
@@ -360,10 +395,16 @@ impl<'a> Checker<'a> {
                     failed = true;
                 }
                 Property::Output(out) => output_prop = Some(out),
+                Property::Forward(fwd) => forward = Some(fwd),
                 Property::Arg { name, value } => {
                     failed |= !self.bind_argument(op, name, value, place, &mut bound, &mut args);
                 }
             }
+        }
+        // An explicit binding wins over `forward`, wherever it stands
+        // (language.md, section 18.7).
+        if let Some(fwd) = forward {
+            failed |= !self.forward_arguments(op, fwd, place, &mut bound, &mut args);
         }
         // Each default is one entry, even an entire environment map.
         // Clone the expression so the program evaluates it for every use.
@@ -390,7 +431,7 @@ impl<'a> Checker<'a> {
             self.constant(text);
         }
         let mut output = None;
-        let mut output_type = None;
+        let mut output_type: Option<Type> = None;
         if let Some(out) = output_prop {
             let declared = match &out.ty {
                 Some(name) => match self.type_name(name) {
@@ -424,10 +465,10 @@ impl<'a> Checker<'a> {
                 failed = true;
             }
         }
-        let result_type = if output_prop.is_some() || outputs_prop.is_some() {
-            self.result_type(op, output_type.as_ref())
-        } else {
-            plain
+        let result_type = match &module {
+            _ if output_prop.is_none() && outputs_prop.is_none() => plain,
+            Some(_) => self.sequence_type(output_type.as_ref()),
+            None => self.result_type(op, output_type.as_ref()),
         };
         // A repeated operation would publish a list of streams
         // (network.md, section 10.3).
@@ -441,6 +482,11 @@ impl<'a> Checker<'a> {
                 format!("{} with each cannot publish a stream", op.name),
             );
             return None;
+        }
+        // The items of a repeated module invocation are the outputs of the
+        // module, unless the invocation has its own.
+        if output_type.is_none() {
+            output_type = module_output;
         }
         if let (Some(alias), Some(ty)) = (alias, &result_type) {
             let published = if each.is_some() {
@@ -465,7 +511,11 @@ impl<'a> Checker<'a> {
         }
         let limits = limits?;
         Some(Operation {
-            contract: format!("{}/{}", op.contract, op.name),
+            contract: match invoked {
+                Some(_) => String::new(),
+                None => format!("{}/{}", op.contract, op.name),
+            },
+            module: invoked,
             at: self.pos(head),
             target: target.map(|id| id.name.clone()),
             result_type: result_type?,
@@ -522,6 +572,66 @@ impl<'a> Checker<'a> {
                 .any(|c| profile.has_session(&c.name, name))
         });
         (!provided).then(|| format!("the session type {}", local.unwrap_or(interface)))
+    }
+
+    /// The arguments that `forward` gives: each argument that the
+    /// invocation does not bind gets the field of the source with its
+    /// name, by the type of the argument (language.md, sections 6.7 and
+    /// 18.7). A field that can be missing leaves an argument that is not
+    /// required unbound. False after an error.
+    fn forward_arguments<'b>(
+        &mut self,
+        op: &'b Contracted,
+        fwd: &ast::Forward,
+        place: Place,
+        bound: &mut Vec<&'b str>,
+        args: &mut Vec<Arg>,
+    ) -> bool {
+        let indices = op
+            .args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| (arg.name.as_str(), i))
+            .collect();
+        let Some(selected) = self.select_fields(fwd, &indices, place) else {
+            // A source with an error binds nothing that could be missing.
+            bound.extend(op.args.iter().map(|arg| arg.name.as_str()));
+            return false;
+        };
+        let span = fwd.source.span();
+        let mut ok = true;
+        for (i, value) in selected {
+            let arg = &op.args[i];
+            if bound.contains(&arg.name.as_str()) {
+                continue;
+            }
+            bound.push(&arg.name);
+            let Some(ty) = self.contract_type(&arg.ty) else {
+                ok = false;
+                continue;
+            };
+            // Report the wrong type before a missing or null value.
+            let value = if value.ty != Type::Null
+                && !self.assignable(crate::expr::required(&value.ty), &ty)
+            {
+                self.fits(span, value, Some(&ty))
+            } else if arg.required {
+                self.require_present(value, span)
+                    .and_then(|value| self.fits(span, value, Some(&ty)))
+            } else {
+                self.fits(span, value, Some(&ty))
+            };
+            let Some(value) = value else {
+                ok = false;
+                continue;
+            };
+            args.push(Arg {
+                name: arg.name.clone(),
+                at: self.pos(span),
+                value,
+            });
+        }
+        ok
     }
 
     /// Binds the argument `name` of `op` to `value`: in the block, on the
@@ -588,16 +698,32 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        let mut value = match (value, &ty) {
+        // A marker of a parameter accepts its form also for the nullable
+        // form of its type, and null as it is (language.md, section 6.7).
+        let nullable = matches!(ty, Type::Nullable(_));
+        let base = crate::expr::required(&ty).clone();
+        let mut value = match (value, &base) {
+            (ArgValue::Expr(expr @ ast::Expr::Null(_)), _) if nullable => {
+                self.value(expr, place, Some(&ty))?
+            }
             (ArgValue::Expr(ast::Expr::Str(s)), _) if arg.literal == Some(Literal::Command) => {
                 self.command(s, place)?
             }
             (ArgValue::Expr(expr), Type::Bytes) if arg.utf8 => self.utf8_input(expr, place)?,
             (ArgValue::Expr(expr), Type::Stream) => self.stream_input(expr, place)?,
-            (_, Type::List(item)) if arg.single => self.list_or_item(value, place, &ty, item)?,
+            (_, Type::List(item)) if arg.single => self.list_or_item(value, place, &base, item)?,
             (ArgValue::Fields(fields), _) => self.map(fields, &ty, place)?,
+            // A value that can be missing leaves an argument that is not
+            // required unbound (language.md, section 5.7).
+            (ArgValue::Expr(expr), _) if !arg.required => {
+                let value = self.optional(expr, place, Some(&ty))?;
+                self.fits(expr.span(), value, Some(&ty))?
+            }
             (ArgValue::Expr(expr), _) => self.value(expr, place, Some(&ty))?,
         };
+        if nullable {
+            value = self.fits(start, value, Some(&ty))?;
+        }
         if let Some(constant) = self.constant(&mut value) {
             if path_condition(op, &arg.name)
                 && constant

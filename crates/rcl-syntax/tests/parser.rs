@@ -559,6 +559,7 @@ fn short_forms_give_the_same_nodes() {
                 Property::When { .. } => "when".to_owned(),
                 Property::Title { .. } => "title".to_owned(),
                 Property::Output(_) => "output".to_owned(),
+                Property::Forward(_) => "forward".to_owned(),
                 Property::Hook { kind, .. } => kind.text().to_owned(),
                 Property::Each(_) => "each".to_owned(),
                 Property::Notify { .. } => "notify".to_owned(),

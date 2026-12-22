@@ -516,7 +516,7 @@ impl<'a> Parser<'a> {
                         "params" | "type" | "defaults" | "resources" | "template" | "test"
                         | "handler" | "match" => Owner::Build,
                         "group" => Owner::Group,
-                        "session" | "sessions" | "values" | "output" => Owner::Nothing,
+                        "session" | "sessions" | "values" | "output" | "outputs" => Owner::Nothing,
                         _ if starts_invoke => Owner::Invoke,
                         _ => Owner::Nothing,
                     };
@@ -614,12 +614,27 @@ impl<'a> Parser<'a> {
                             phase = 2;
                             self.output().map(|o| output = Some(o))
                         }
+                        "outputs" if phase < 2 && self.nth(1).kind == Kind::Colon => {
+                            phase = 2;
+                            self.outputs().map(|o| output = Some(o))
+                        }
                         _ if starts_invoke => {
                             phase = 1;
                             self.invoke(false, prefixes).map(|mut i| {
                                 i.directives = directives;
                                 items.push(Item::Invoke(Box::new(i)));
                             })
+                        }
+                        // `embed` keeps its meaning only in a type and in a
+                        // parameter block (language.md, section 3.3).
+                        word if phase < 2 && (word == "embed" || RESERVED.contains(&word)) => {
+                            let position = self.source.position(token.span.start);
+                            self.report(
+                                Code::ReservedName,
+                                position,
+                                format!("{word:?} is a reserved word"),
+                            );
+                            Err(Stop)
                         }
                         _ => Err(self.unexpected(token, statement)),
                     };
@@ -879,6 +894,21 @@ impl<'a> Parser<'a> {
         Ok(output)
     }
 
+    /// `outputs:` and a block of fields: the output record of a scenario
+    /// (language.md, section 13.8).
+    fn outputs(&mut self) -> R<Output> {
+        let Property::Fields { name, fields } = self.field_property(false)? else {
+            unreachable!("field_property gives a block of fields");
+        };
+        Ok(Output {
+            key: name.span,
+            fields: true,
+            ty: None,
+            span: name.span.to(fields.span),
+            value: Expr::Fields(Box::new(fields)),
+        })
+    }
+
     /// `output: value`, with a type if `typed`, without the end of the line.
     fn output_value(&mut self, typed: bool) -> R<Output> {
         let key = self.bump().span;
@@ -899,6 +929,7 @@ impl<'a> Parser<'a> {
         let value = self.value_expr(typed)?;
         Ok(Output {
             key,
+            fields: false,
             span: key.to(value.span()),
             ty,
             value,
@@ -1066,6 +1097,13 @@ impl<'a> Parser<'a> {
                 return self.hook(crate::ast::Hook::OnFailure);
             }
             "output" => Property::Output(self.output_value(true)?),
+            // `forward` stands only in a block (language.md, section 18.5).
+            "forward" if self.nth(1).kind == Kind::Ident => {
+                let depth = self.depth;
+                let forward = self.forward();
+                self.depth = depth;
+                return Ok(Property::Forward(forward?));
+            }
             "each" | "concurrency" | "maxFailures" | "sensitive" | "notify" => self.control()?,
             "policy" | "args" | "outputs" => return self.field_property(false),
             word if PROPERTY_WORDS.contains(&word) => {
