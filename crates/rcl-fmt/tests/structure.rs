@@ -63,13 +63,6 @@ fn a_comment_after_any_token_keeps_the_structure() {
             .iter()
             .filter(|t| !matches!(t.kind, Kind::Newline | Kind::Eof))
             .map(|t| t.span.end as usize)
-            // Two comments around a comma become one: rnclang/runcil#387.
-            .filter(|end| {
-                let rest = source[*end..].lines().next().unwrap_or_default();
-                let line = *end..=*end + rest.len();
-                let mut comments = case.comments.iter();
-                !comments.any(|c| line.contains(&(c.span.start as usize)))
-            })
             .collect::<Vec<_>>();
         ends.dedup();
         for at in ends {

@@ -1199,6 +1199,8 @@ impl<'a> Printer<'a> {
         let mut next = self.comments.partition_point(|c| c.span.start < start);
         let mut out = open.to_string();
         let mut prev = start;
+        // Whether the last printed line ends with a comment.
+        let mut commented = false;
         // The extra empty element visits comments before the closing bracket.
         for (item, text) in parts
             .into_iter()
@@ -1213,7 +1215,9 @@ impl<'a> Printer<'a> {
                     // A nested expression is responsible for this comment.
                     continue;
                 }
-                if c.own_line {
+                // The comma of an element moves before the comment after the
+                // element. A comment after that comma needs its own line.
+                if c.own_line || commented {
                     if prev != start
                         && self
                             .src(Span::new(prev, c.span.start))
@@ -1230,8 +1234,10 @@ impl<'a> Printer<'a> {
                 out.push_str(self.src(c.span).trim_end());
                 self.embedded.insert(c.span.start);
                 prev = c.span.end;
+                commented = true;
             }
             out.push('\n');
+            commented = false;
             if item.start == end {
                 break;
             }
