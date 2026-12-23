@@ -3,25 +3,41 @@
 //!
 //! Comments are never lost or moved. A comment line keeps its place, with
 //! the indentation of its block. A comment at the end of a line stays at the
-//! end of that line. Lists and calls print their own comments. A line
+//! end of that line. Brackets and pipelines print their own comments. A line
 //! with a comment elsewhere inside an expression retains its source text.
+//!
+//! A block prints each of its entries on its own. The rest is a string, in
+//! which `\0` marks the record literals: the lexer accepts no `\0`. The
+//! marks say which literals a line holds that is too wide, and nothing
+//! prints them.
 
 mod decl;
 mod prefix;
 mod selection;
 
 use rcl_diag::{Diagnostic, Span};
-use rcl_syntax::Comment;
 use rcl_syntax::ast::{
-    ArgValue, Binding, Call, Expr, Field, Fields, File, Forward, Invoke, Item, Key, Output, Param,
-    Predicate, Property, Values,
+    ArgValue, Body, Call, Collect, Construct, Elements, Expr, Field, Fields, File, Forward, Invoke,
+    Item, Key, Output, Param, Predicate, Property, Values,
 };
+use rcl_syntax::{Comment, Kind};
 
 /// The widest line that a short form may make, in characters.
 pub const MAX_WIDTH: usize = 100;
 
 /// The indentation of one level of blocks.
 const INDENT: usize = 4;
+
+/// Where a value stands, which decides the forms that it can take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    /// After a key.
+    Key,
+    /// After `output` or `outputs`, whose fields never share the line.
+    Output,
+    /// After a list dash, where no typed block stands.
+    Dash,
+}
 
 /// Formats the file `name` with the content `bytes`. A file with a syntax
 /// error is not formatted: the result is its diagnostics.
@@ -33,7 +49,7 @@ pub fn format(name: &str, bytes: &[u8]) -> Result<String, Vec<Diagnostic>> {
     let mut literal_ends = Vec::new();
     let mut kept_ends = Vec::new();
     for token in &parsed.tokens {
-        if let rcl_syntax::Kind::Block(literal) = &token.kind {
+        if let Kind::Block(literal) = &token.kind {
             let marker = literal.block.marker;
             if parsed.source.text()[marker.start as usize..marker.end as usize].ends_with('+') {
                 kept_ends.push(token.span.end);
@@ -57,7 +73,8 @@ pub fn format(name: &str, bytes: &[u8]) -> Result<String, Vec<Diagnostic>> {
         kept_ends: &kept_ends,
         next: 0,
         embedded: std::collections::BTreeSet::new(),
-        expanded: std::collections::BTreeMap::new(),
+        open: std::collections::BTreeSet::new(),
+        dash: false,
         prev_end: None,
         out: String::new(),
     };
@@ -76,11 +93,14 @@ struct Printer<'a> {
     kept_ends: &'a [u32],
     /// The first comment that is not printed yet.
     next: usize,
-    /// Offsets of comments printed as part of lists and calls.
+    /// Offsets of comments printed as part of brackets and pipelines.
     embedded: std::collections::BTreeSet<u32>,
-    /// Singleton field names to expand even inside a block whose
-    /// interior comments require preserving the original lines.
-    expanded: std::collections::BTreeMap<u32, u32>,
+    /// The braces that go over several lines because their line would be
+    /// too wide.
+    open: std::collections::BTreeSet<u32>,
+    /// Whether the next line starts with a list dash, two columns before
+    /// its indentation.
+    dash: bool,
     /// The end of the source that was printed last.
     prev_end: Option<u32>,
     out: String,
@@ -122,17 +142,44 @@ fn block_property(prop: &Property) -> bool {
     }
 }
 
-fn is_block(expr: &Expr) -> bool {
-    matches!(expr, Expr::Str(s) if s.block.is_some())
-        || matches!(expr, Expr::Collect(c) if !c.comprehension)
-        || matches!(
-            expr,
-            Expr::Match(_) | Expr::Fields(_) | Expr::Construct { .. } | Expr::Elements { .. }
-        )
+/// The guard on the header of an invocation, and its other properties.
+fn guard(invoke: &Invoke) -> (Option<&Expr>, &[Property]) {
+    match invoke.props.as_slice() {
+        [Property::When { value, .. }, rest @ ..] if invoke.header_guard => (Some(value), rest),
+        props => (None, props),
+    }
 }
 
-impl Printer<'_> {
-    fn src(&self, span: Span) -> &str {
+fn is_block(expr: &Expr) -> bool {
+    match expr {
+        Expr::Str(s) => s.block.is_some(),
+        Expr::Collect(c) => !c.comprehension,
+        Expr::Construct(c) => !matches!(c.body, Body::Braces(_)),
+        Expr::Match(_) | Expr::Fields(_) | Expr::Elements(_) => true,
+        _ => false,
+    }
+}
+
+/// Where the first token of a value stands. The directives of the first
+/// element of a list stand before its dash.
+fn first_token(value: &Expr) -> u32 {
+    match value {
+        Expr::Elements(block) => block
+            .items
+            .first()
+            .and_then(|element| element.directives.first())
+            .map_or(block.span.start, |directive| directive.span.start),
+        _ => value.span().start,
+    }
+}
+
+/// The text of a line without the marks of its record literals.
+fn unmarked(line: &str) -> String {
+    line.split('\0').step_by(2).collect()
+}
+
+impl<'a> Printer<'a> {
+    fn src(&self, span: Span) -> &'a str {
         &self.text[span.start as usize..span.end as usize]
     }
 
@@ -164,7 +211,12 @@ impl Printer<'_> {
     }
 
     fn put(&mut self, indent: usize, line: &str) {
+        let dash = std::mem::take(&mut self.dash);
+        let indent = if dash { indent - 2 } else { indent };
         self.out.extend(std::iter::repeat_n(' ', indent));
+        if dash {
+            self.out.push_str("- ");
+        }
         self.out.push_str(line);
     }
 
@@ -219,26 +271,7 @@ impl Printer<'_> {
     fn unit_with(&mut self, indent: usize, start: u32, end: u32, line: &str, suffix: &str) {
         self.comments_before(start, indent);
         self.blank_before(start);
-        let mut after =
-            self.next + self.comments[self.next..].partition_point(|c| c.span.start < end);
-        // A multiline expression can contain a list item or a record whose
-        // last comment lies beyond the final token. Keep that comment with
-        // its block, just like a comment between two expressions.
-        let mut end = end;
-        if line.contains('\n') {
-            let column = self.column(start);
-            let mut through = end;
-            for (i, c) in self.comments.iter().enumerate().skip(after) {
-                if !self.after_block(c, through, column) {
-                    break;
-                }
-                through = c.span.end;
-                if c.own_line {
-                    end = through;
-                    after = i + 1;
-                }
-            }
-        }
+        let after = self.next + self.comments[self.next..].partition_point(|c| c.span.start < end);
         if self.comments[self.next..after]
             .iter()
             .any(|c| !self.embedded.contains(&c.span.start))
@@ -253,12 +286,17 @@ impl Printer<'_> {
             let mut offset = start;
             // A key expanded from a dotted path can start after other
             // tokens. Its children are indented relative to the physical
-            // line, even when their column precedes the final key.
+            // line, even when their column precedes the final key. The
+            // first field of an element stands after the dash.
             let prefix = self.text[..start as usize]
                 .rsplit('\n')
                 .next()
                 .unwrap_or("");
-            let source_indent = prefix.bytes().take_while(|b| *b == b' ').count();
+            let mut rest = prefix.trim_start_matches(' ');
+            while let Some(after) = rest.strip_prefix("- ") {
+                rest = after.trim_start_matches(' ');
+            }
+            let source_indent = prefix.len() - rest.len();
             for (i, raw) in text.split_inclusive('\n').enumerate() {
                 let part = raw.trim_end_matches(['\r', '\n']);
                 let line_start = offset;
@@ -274,16 +312,6 @@ impl Printer<'_> {
                 } else {
                     part.trim_end()
                 };
-                let expanded;
-                let part =
-                    if let Some((&from, &to)) = self.expanded.range(line_start..line_end).next() {
-                        let end = (to - line_start) as usize;
-                        let name = &part[(from - line_start) as usize..end];
-                        expanded = format!("{}: {name}{}", &part[..end], &part[end..]);
-                        &expanded
-                    } else {
-                        part
-                    };
                 if i > 0 {
                     self.out.push('\n');
                 }
@@ -300,7 +328,7 @@ impl Printer<'_> {
                 }
             }
         } else {
-            for (i, part) in line.split('\n').enumerate() {
+            for (i, part) in unmarked(line).split('\n').enumerate() {
                 if i > 0 {
                     self.out.push('\n');
                 }
@@ -312,79 +340,130 @@ impl Printer<'_> {
         self.next = after;
         self.out.push_str(suffix);
         self.prev_end = Some(end);
-        if let Some(c) = self.comments.get(self.next)
-            && !c.own_line
-            // A block head ends before its colon. If another token follows
-            // on the same line, the comment belongs to that later unit.
-            && !self.text[end as usize..c.span.start as usize].contains('\n')
-            && matches!(self.text[end as usize..c.span.start as usize].trim(), "" | ":")
-        {
-            let text = self.src(c.span).trim_end().to_owned();
+        if let Some(c) = self.trailing(end) {
             self.out.push_str("    ");
-            self.out.push_str(&text);
+            self.out.push_str(self.src(c.span).trim_end());
             self.prev_end = Some(c.span.end);
             self.next += 1;
         }
         self.out.push('\n');
     }
 
-    /// Whether the next comment after `end` belongs to the block that ends
-    /// there: a comment line indented further than `head_col`, or a comment
-    /// at the end of the last line, with nothing but space before it.
-    fn after_block(&self, c: &Comment, end: u32, head_col: u32) -> bool {
-        let gap = &self.text[end as usize..c.span.start as usize];
-        if !gap.trim().is_empty() {
-            return false;
-        }
-        if c.own_line {
-            self.column(c.span.start) > head_col
-        } else {
-            !gap.contains('\n')
-        }
+    /// Prints the `head` of a block, whose colon or equals sign stands after
+    /// `span`. A comment inside brackets of the head keeps its source text,
+    /// which ends before that mark.
+    fn block_head(&mut self, indent: usize, span: Span, head: &str) {
+        let line = [" =", ":"]
+            .iter()
+            .find_map(|mark| head.strip_suffix(mark))
+            .unwrap_or(head);
+        self.unit_with(indent, span.start, span.end, line, &head[line.len()..]);
     }
 
-    /// Whether a statement with a block holds a comment: between `start`
-    /// and `end`, or after it, indented for its block. `line` says if the
-    /// block is on the line of its head in the source; then a comment after
-    /// it is not in it.
-    fn has_comment(&self, start: u32, end: u32, line: bool, head_col: u32) -> bool {
-        for c in &self.comments[self.next..] {
-            if c.span.start < start {
-                continue;
-            }
-            if c.span.start < end {
-                return true;
-            }
-            return !line && self.after_block(c, end, head_col);
-        }
-        false
+    /// The comment at the end of the line of a unit that ends at `end`. A
+    /// unit can end before the colon, the opening brace or the comma after
+    /// it. If another token follows on the same line, the comment belongs to
+    /// that later unit.
+    fn trailing(&self, end: u32) -> Option<&'a Comment> {
+        let next = self.comments.partition_point(|c| c.span.start < end);
+        self.comments.get(next).filter(|c| {
+            let gap = &self.text[end as usize..c.span.start as usize];
+            !c.own_line && gap.chars().all(|c| " ]:=,{".contains(c))
+        })
     }
 
     /// Prints the comment lines that close a block whose head is at
-    /// `head_col`.
+    /// `head_col`: those that are indented further.
     fn block_end(&mut self, head_col: u32, indent: usize) {
         while let Some(c) = self.comments.get(self.next) {
             let prev = self.prev_end.unwrap_or(0);
-            if !c.own_line || !self.after_block(c, prev, head_col) {
+            let gap = &self.text[prev as usize..c.span.start as usize];
+            if !c.own_line || !gap.trim().is_empty() || self.column(c.span.start) <= head_col {
                 break;
             }
             self.comment_line(indent, c);
         }
     }
 
-    /// Measure the printed line, including the canonical gap before a
-    /// trailing comment. The source can use a different number of spaces.
-    fn fits(&self, indent: usize, line: &str, end: u32) -> bool {
-        if line.contains('\n') {
-            return false;
+    /// Whether `text`, for the source that ends at `end`, can stand on the
+    /// line of its head: only braces over several lines break it, and no
+    /// line is too wide. The width counts the canonical gap before a
+    /// comment, whatever the source has.
+    fn fits(&self, indent: usize, text: &str, end: u32) -> bool {
+        let mut braces = Vec::new();
+        for (i, line) in text.split('\n').enumerate() {
+            if i > 0 && !braces.contains(&"") {
+                return false;
+            }
+            for mark in line.split('\0').skip(1).step_by(2) {
+                if mark == "}" {
+                    braces.pop();
+                } else {
+                    braces.push(mark);
+                }
+            }
         }
-        let next = self.comments.partition_point(|c| c.span.start < end);
-        let suffix = self
-            .comments
-            .get(next)
-            .filter(|c| !c.own_line && self.after_block(c, end, 0))
-            .map_or(0, |c| 4 + self.src(c.span).trim_end().chars().count());
-        indent + line.chars().count() + suffix <= MAX_WIDTH
+        self.wide(indent, text, end).is_none()
+    }
+
+    /// The braces that must open because a line of `text` is too wide: those
+    /// that are written on one line, and that no others of the line hold.
+    /// `None` if every line fits.
+    fn wide(&self, indent: usize, text: &str, end: u32) -> Option<Vec<u32>> {
+        let mut found = None;
+        let mut lines = text.split('\n').peekable();
+        while let Some(line) = lines.next() {
+            let mut width = indent + unmarked(line).chars().count();
+            if lines.peek().is_none()
+                && let Some(c) = self.trailing(end)
+            {
+                width += INDENT + self.src(c.span).trim_end().chars().count();
+            }
+            if width <= MAX_WIDTH {
+                continue;
+            }
+            let found = found.get_or_insert_with(Vec::new);
+            let mut depth = 0;
+            for mark in line.split('\0').skip(1).step_by(2) {
+                if mark == "}" {
+                    depth = usize::saturating_sub(depth, 1);
+                    continue;
+                }
+                // Braces that are open or empty have no number.
+                if depth == 0
+                    && let Ok(start) = mark.parse()
+                {
+                    found.push(start);
+                }
+                depth += 1;
+            }
+        }
+        found
+    }
+
+    /// The text of `compose` for the source that ends at `end`, with the
+    /// braces of its lines opened from the outside in until every line fits
+    /// or holds no more of them (format.md, section 6).
+    fn settle(&mut self, indent: usize, end: u32, compose: &dyn Fn(&mut Self) -> String) -> String {
+        loop {
+            let text = compose(self);
+            match self.wide(indent, &text, end) {
+                Some(braces) if !braces.is_empty() => self.open.extend(braces),
+                _ => return text,
+            }
+        }
+    }
+
+    /// `text` if it can stand on one line with its head. A comment between
+    /// brackets is a part of the text. One elsewhere needs a block.
+    fn one_line(&self, indent: usize, start: u32, end: u32, text: String) -> Option<String> {
+        let from = self.comments.partition_point(|c| c.span.start < start);
+        let to = self.comments.partition_point(|c| c.span.start < end);
+        (self.comments[from..to]
+            .iter()
+            .all(|c| self.embedded.contains(&c.span.start))
+            && self.fits(indent, &text, end))
+        .then_some(text)
     }
 
     // ---- Statements -----------------------------------------------------
@@ -394,6 +473,12 @@ impl Printer<'_> {
         self.declarations(&file.declarations);
         self.statements(&file.items, file.output.as_ref(), 0);
         self.comments_before(self.text.len() as u32 + 1, 0);
+        // The empty line that separates a documentation comment from the
+        // code after it does not end the file. An empty line at the end of
+        // a literal is data.
+        if self.can_separate() && self.out.ends_with("\n\n") {
+            self.out.pop();
+        }
     }
 
     fn suite(&mut self, head: &str, body: &rcl_syntax::ast::Suite, indent: usize) {
@@ -435,8 +520,8 @@ impl Printer<'_> {
             previous_block = block;
         }
         if let Some(output) = output {
-            let line = self.output(output, indent);
-            self.unit(indent, output.span.start, output.span.end, &line);
+            self.attached(&output.directives, &[], indent);
+            self.output(output, indent);
         }
     }
 
@@ -445,16 +530,19 @@ impl Printer<'_> {
         self.attached(&group.directives, &group.prefixes, indent);
         // The title stays where the author wrote it (format.md, section
         // 9.1). One space separates the words of the head.
-        let mut head = "group".to_owned();
-        if let Some(title) = &group.title {
-            head.push(' ');
-            head.push_str(&self.expr(title));
-        }
-        if let Some(alias) = &group.alias {
-            head.push_str(" as ");
-            head.push_str(&alias.name);
-        }
-        head.push(':');
+        let head = self.settle(indent, group.header.end, &|p| {
+            let mut head = "group".to_owned();
+            if let Some(title) = &group.title {
+                head.push(' ');
+                head.push_str(&p.expr(title));
+            }
+            if let Some(alias) = &group.alias {
+                head.push_str(" as ");
+                head.push_str(&alias.name);
+            }
+            head.push(':');
+            head
+        });
         self.unit(indent, group.header.start, group.header.end, &head);
         let inner = indent + INDENT;
         for part in &group.parts {
@@ -494,76 +582,58 @@ impl Printer<'_> {
             line.push_str(&ty.to_string());
         }
         if let Some(default) = &param.default {
-            line.push_str(" = ");
-            line.push_str(&self.expr(default));
+            line = self.settle(base + indent, param.span.end, &|p| {
+                format!("{line} = {}", p.expr(default))
+            });
         }
         self.unit(base + indent, param.span.start, param.span.end, &line);
     }
 
     fn values(&mut self, values: &Values, indent: usize) {
-        let start = values.span.start;
-        let head_end = start + "values".len() as u32;
-        let head_col = self.column(start);
-        let bindings: Vec<String> = values
-            .bindings
-            .iter()
-            .map(|b| self.binding(b, indent + INDENT))
-            .collect();
-        let line = format!("values: {}", bindings.join(", "));
+        let Span { start, end } = values.span;
         if values.line
-            && (1..=3).contains(&bindings.len())
+            && (1..=3).contains(&values.bindings.len())
             && !values.bindings.iter().any(|b| is_block(&b.value))
-            && !self.has_comment(start, values.span.end, values.line, head_col)
-            && self.fits(indent, &line, values.span.end)
         {
-            self.unit(indent, start, values.span.end, &line);
-            return;
-        }
-        self.unit(indent, start, head_end, "values:");
-        for (binding, line) in values.bindings.iter().zip(&bindings) {
-            self.attached(&binding.directives, &[], indent + INDENT);
-            if let Expr::Fields(fields) = &binding.value {
-                let name = &binding.name;
-                self.fields(&name.name, name.span, fields, indent + INDENT);
-            } else {
-                self.unit(indent + INDENT, binding.span.start, binding.span.end, line);
+            let bindings: Vec<_> = values
+                .bindings
+                .iter()
+                .map(|b| format!("{}: {}", b.name.name, self.expr(&b.value)))
+                .collect();
+            let line = format!("values: {}", bindings.join(", "));
+            if let Some(line) = self.one_line(indent, start, end, line) {
+                self.unit(indent, start, end, &line);
+                return;
             }
         }
-        self.block_end(head_col, indent + INDENT);
-    }
-
-    fn binding(&mut self, binding: &Binding, indent: usize) -> String {
-        self.named(
-            &binding.name.name,
-            binding.name.span,
-            &binding.value,
-            indent,
-        )
-    }
-
-    fn output(&mut self, output: &Output, indent: usize) -> String {
-        if output.fields {
-            return self.after("outputs:", &output.value, indent);
+        self.unit(indent, start, start + "values".len() as u32, "values:");
+        for binding in &values.bindings {
+            self.attached(&binding.directives, &[], indent + INDENT);
+            let name = &binding.name;
+            let head = format!("{}:", name.name);
+            self.entry(indent + INDENT, &head, name.span, &binding.value, Slot::Key);
         }
+        self.block_end(self.column(start), indent + INDENT);
+    }
+
+    /// An output as an entry of a block. Whether a block stands below it.
+    fn output(&mut self, output: &Output, indent: usize) -> bool {
+        let (head, end) = Self::output_head(output);
+        let span = Span::new(output.span.start, end);
+        self.entry(indent, &head, span, &output.value, Slot::Output)
+    }
+
+    /// The text before the value of an output, and its end in the source.
+    fn output_head(output: &Output) -> (String, u32) {
         match &output.ty {
-            Some(ty) => self.after(&format!("output: {ty} ="), &output.value, indent),
-            None => self.after("output:", &output.value, indent),
+            Some(ty) => (format!("output: {ty} ="), ty.span.end),
+            None if output.fields => ("outputs:".into(), output.key.end),
+            None => ("output:".into(), output.key.end),
         }
     }
 
-    fn invoke(&mut self, invoke: &Invoke, indent: usize) -> bool {
-        let head_start = invoke.head[0].span.start;
-        let (guard, properties) = match invoke.props.as_slice() {
-            [Property::When { value, .. }, rest @ ..] if invoke.header_guard => (Some(value), rest),
-            props => (None, props),
-        };
-        let head_end = match (&invoke.alias, &invoke.primary) {
-            (Some(alias), _) => alias.span.end,
-            (None, Some(primary)) => primary.span().end,
-            (None, None) => invoke.head[invoke.head.len() - 1].span.end,
-        };
-        let head_end = guard.map_or(head_end, |value| value.span().end);
-        let head_col = self.column(head_start);
+    /// The head of an invocation, through its guard.
+    fn head(&mut self, invoke: &Invoke) -> String {
         let mut head = decl::names(&invoke.head, ".");
         if let Some(primary) = &invoke.primary {
             head.push(' ');
@@ -573,42 +643,63 @@ impl Printer<'_> {
             head.push_str(" as ");
             head.push_str(&alias.name);
         }
-        if let Some(value) = guard {
+        if let (Some(value), _) = guard(invoke) {
             head.push_str(" when ");
             head.push_str(&self.expr(value));
         }
+        head
+    }
 
+    /// An invocation as one line, unless its properties need a block.
+    fn compact(&mut self, invoke: &Invoke) -> Option<String> {
+        let head = self.head(invoke);
+        let (guard, properties) = guard(invoke);
+        if properties.is_empty() {
+            return Some(head);
+        }
+        let parts = invoke.line.then(|| self.line_parts(properties)).flatten()?;
+        // A space after a bare operation name, a comma after an argument,
+        // alias or guard (format.md, section 9.2).
+        let bare = invoke.primary.is_none() && invoke.alias.is_none() && guard.is_none();
+        let separator = if bare { " " } else { ", " };
+        Some(format!("{head}{separator}{parts}"))
+    }
+
+    fn invoke(&mut self, invoke: &Invoke, indent: usize) -> bool {
         // A prefix property with a block below its line makes the step a
         // block (format.md, section 2).
         let prefix_block = self.attached(&invoke.directives, &invoke.prefixes, indent);
+        let start = invoke.head[0].span.start;
+        let end = invoke.span.end;
+        let (guard, properties) = guard(invoke);
         if properties.is_empty() {
-            self.unit(indent, head_start, invoke.span.end, &head);
+            let line = self.settle(indent, end, &|p| p.head(invoke));
+            self.unit(indent, start, end, &line);
             return prefix_block;
         }
-        if invoke.line
-            && !self.has_comment(head_start, invoke.span.end, true, head_col)
-            && let Some(parts) = self.line_parts(properties, indent + INDENT)
+        if let Some(line) = self.compact(invoke)
+            && let Some(line) = self.one_line(indent, start, end, line)
         {
-            // A space after a bare operation name, a comma after an
-            // argument, alias or guard (format.md, section 9.2).
-            let bare = invoke.primary.is_none() && invoke.alias.is_none() && guard.is_none();
-            let separator = if bare { " " } else { ", " };
-            let line = format!("{head}{separator}{parts}");
-            if self.fits(indent, &line, invoke.span.end) {
-                self.unit(indent, head_start, invoke.span.end, &line);
-                return prefix_block;
-            }
+            self.unit(indent, start, end, &line);
+            return prefix_block;
         }
-        self.unit_with(indent, head_start, head_end, &head, ":");
+        let end = match (guard, &invoke.alias, &invoke.primary) {
+            (Some(value), ..) => value.span().end,
+            (_, Some(alias), _) => alias.span.end,
+            (_, _, Some(primary)) => primary.span().end,
+            _ => invoke.head[invoke.head.len() - 1].span.end,
+        };
+        let head = self.settle(indent, end, &|p| format!("{}:", p.head(invoke)));
+        self.block_head(indent, Span::new(start, end), &head);
         for prop in properties {
             self.part(prop, indent + INDENT);
         }
-        self.block_end(head_col, indent + INDENT);
+        self.block_end(self.column(start), indent + INDENT);
         true
     }
 
     /// Count the written properties before grouping shared dotted prefixes.
-    fn line_parts(&mut self, props: &[Property], indent: usize) -> Option<String> {
+    fn line_parts(&mut self, props: &[Property]) -> Option<String> {
         if props.len() > 3 || props.iter().any(block_property) {
             return None;
         }
@@ -623,55 +714,56 @@ impl Printer<'_> {
                     if !fields.dotted {
                         return None;
                     }
-                    for (path, span, value) in paths(&name.name, fields) {
+                    for (path, _, value) in paths(&name.name, fields) {
                         if is_block(value) {
                             return None;
                         }
-                        parts.push(self.named(&path, span, value, indent));
+                        parts.push(format!("{path}: {}", self.expr(value)));
                     }
                 }
-                _ => parts.push(self.line_part(prop, indent)?),
+                _ => parts.push(self.line_part(prop)?),
             }
         }
         (parts.len() <= 3).then(|| parts.join(", "))
     }
 
-    fn line_part(&mut self, prop: &Property, indent: usize) -> Option<String> {
-        match prop {
-            Property::Each(each) => Some(self.after(
-                &format!("each: {} in", decl::names(&each.names, ", ")),
+    fn line_part(&mut self, prop: &Property) -> Option<String> {
+        let (head, value) = match prop {
+            Property::Each(each) => (
+                format!("each: {} in", decl::names(&each.names, ", ")),
                 &each.items,
-                indent,
-            )),
-            Property::Limit { name, value } => {
-                Some(self.after(&format!("{}:", name.name), value, indent))
+            ),
+            Property::Limit { name, value }
+            | Property::Arg {
+                name,
+                value: ArgValue::Expr(value),
+            } => (format!("{}:", name.name), value),
+            Property::Sensitive { value, .. } => ("sensitive:".into(), value),
+            Property::When { value, .. } => ("when:".into(), value),
+            Property::Title { value, .. } => ("title:".into(), value),
+            Property::Output(output) if output.ty.is_none() => {
+                (Self::output_head(output).0, &output.value)
             }
-            Property::Sensitive { value, .. } => Some(self.after("sensitive:", value, indent)),
-            Property::Hook { .. } | Property::Forward(_) => None,
             Property::Notify {
                 names, bracketed, ..
             } => {
                 let list = decl::names(names, ", ");
-                Some(if *bracketed {
+                return Some(if *bracketed {
                     format!("notify: [{list}]")
                 } else {
                     format!("notify: {list}")
-                })
+                });
             }
-            Property::When { value, .. } => Some(format!("when: {}", self.expr(value))),
-            Property::Title { value, .. } => Some(format!("title: {}", self.expr(value))),
-            Property::Output(output) if output.ty.is_none() => Some(self.output(output, indent)),
-            Property::Output(_) => None,
-            Property::Arg {
-                name,
-                value: ArgValue::Expr(value),
-            } => Some(self.after(&format!("{}:", name.name), value, indent)),
-            Property::Fields { .. }
+            Property::Output(_)
+            | Property::Hook { .. }
+            | Property::Forward(_)
+            | Property::Fields { .. }
             | Property::Arg {
                 value: ArgValue::Fields(_),
                 ..
-            } => None,
-        }
+            } => return None,
+        };
+        Some(format!("{head} {}", self.expr(value)))
     }
 
     /// A property in the block of an invocation.
@@ -680,22 +772,26 @@ impl Printer<'_> {
         match prop {
             Property::Hook { kind, body } => self.suite(kind.text(), body, indent),
             Property::Output(output) => {
-                let line = self.output(output, indent);
-                self.unit(indent, span.start, span.end, &line);
+                self.output(output, indent);
             }
-            Property::Forward(fwd) => {
-                let line = self.forward(fwd);
-                self.unit(indent, span.start, span.end, &line);
-            }
+            Property::Forward(fwd) => self.forward(fwd, indent),
             Property::Fields { name, fields }
             | Property::Arg {
                 name,
                 value: ArgValue::Fields(fields),
             } => {
-                self.fields(&name.name, name.span, fields, indent);
+                self.fields(indent, &name.name, name.span, fields);
+            }
+            Property::Arg {
+                name,
+                value: ArgValue::Expr(value),
+            } => {
+                let head = format!("{}:", name.name);
+                self.entry(indent, &head, name.span, value, Slot::Key);
             }
             _ => {
-                let line = self.line_part(prop, indent).unwrap_or_default();
+                let line =
+                    self.settle(indent, span.end, &|p| p.line_part(prop).unwrap_or_default());
                 self.unit(indent, span.start, span.end, &line);
             }
         }
@@ -711,77 +807,309 @@ impl Printer<'_> {
         self.tokens[first].span.to(leaf)
     }
 
-    /// Print paths in source order without collapsing a nested block.
-    fn fields(&mut self, name: &str, name_span: Span, fields: &Fields, indent: usize) {
-        if fields.dotted {
-            for (path, span, value) in paths(name, fields) {
-                let span = self.path_span(&path, span);
-                if let Expr::Fields(nested) = value {
-                    self.fields(&path, span, nested, indent);
-                } else {
-                    let line = self.named(&path, span, value, indent);
-                    self.unit(indent, span.start, value.span().end, &line);
+    /// The word or the dash that opens the value at `start`, with nothing
+    /// but a colon and a line break between them.
+    fn opener(&self, start: u32) -> Span {
+        let i = self.tokens.partition_point(|t| t.span.start < start);
+        self.tokens[..i]
+            .iter()
+            .rev()
+            .find(|t| t.span.start < t.span.end && !matches!(self.src(t.span).trim(), "" | ":"))
+            .expect("a value has a token before it")
+            .span
+    }
+
+    // ---- Blocks ---------------------------------------------------------
+
+    /// Prints the entry `head value` of a block, where `span` is the head in
+    /// the source without its colon. Whether a block stands below its line.
+    fn entry(&mut self, indent: usize, head: &str, span: Span, value: &Expr, slot: Slot) -> bool {
+        let column = self.column(span.start);
+        match value {
+            Expr::Fields(fields) => return self.field_block(indent, head, span, fields, slot),
+            Expr::Elements(block) => {
+                self.block_head(indent, span, head);
+                self.elements(block, indent);
+            }
+            Expr::Match(value) => {
+                let end = value.subject.span().end;
+                let line = self.settle(indent, end, &|p| {
+                    format!("{head} match {}", p.expr(&value.subject))
+                });
+                self.unit(indent, span.start, end, &line);
+                for arm in &value.arms {
+                    let head = self.case_head(&arm.head);
+                    let span = arm.head.span;
+                    self.entry(indent + INDENT, &head, span, &arm.value, Slot::Key);
                 }
             }
-            return;
-        }
-        let head_col = self.column(name_span.start);
-        if self.compact_fields(name_span, fields) {
-            let lines = self.field_lines(fields, indent + INDENT);
-            let line = format!("{name}: {}", lines.join(", "));
-            if self.fits(indent, &line, fields.span.end) {
-                let end = fields.span.end.max(name_span.end);
-                self.unit(indent, name_span.start, end, &line);
-                return;
+            Expr::Collect(collect) if !collect.comprehension => {
+                let line = format!("{head} collect");
+                self.unit(indent, span.start, collect.marker.end, &line);
+                self.collect(collect, indent + INDENT);
             }
-        }
-        self.unit(indent, name_span.start, name_span.end, &format!("{name}:"));
-        self.field_body(head_col, fields, indent);
-    }
-
-    fn field_body(&mut self, head_col: u32, fields: &Fields, indent: usize) {
-        for field in &fields.fields {
-            if let Key::Name(id) = &field.key
-                && let Expr::Fields(inner) = &field.value
+            Expr::Construct(construct)
+                if self.typed_block(indent, head, value, construct, slot) =>
             {
-                self.fields(&id.name, id.span, inner, indent + INDENT);
-            } else {
-                let line = self.field(
-                    field,
-                    indent + INDENT,
-                    fields.fields.len() != 1 || fields.forward.is_some(),
-                );
-                self.unit(indent + INDENT, field.span.start, field.span.end, &line);
+                self.construct(indent, head, span.start, construct);
+                if matches!(construct.body, Body::Braces(_)) {
+                    // A comment line after the braces was not in them.
+                    return true;
+                }
+            }
+            _ => {
+                let end = value.span().end;
+                let line = self.settle(indent, end, &|p| format!("{head} {}", p.expr(value)));
+                self.unit(indent, span.start, end, &line);
+                return is_block(value);
             }
         }
-        self.block_end(head_col, indent + INDENT);
+        self.block_end(column, indent + INDENT);
+        true
     }
 
-    fn field_lines(&mut self, fields: &Fields, indent: usize) -> Vec<String> {
-        let mut lines: Vec<_> = fields
-            .fields
-            .iter()
-            .map(|field| {
-                self.field(
-                    field,
-                    indent,
-                    fields.fields.len() != 1 || fields.forward.is_some(),
-                )
-            })
-            .collect();
-        if let Some(fwd) = &fields.forward {
-            let at = fields
-                .fields
-                .partition_point(|field| field.span.start < fwd.span.start);
-            let line = self.forward(fwd);
-            lines.insert(at, line);
+    /// Whether a typed record is printed as a block: a typed block always,
+    /// and braces with a field if they go over several lines where a typed
+    /// block can stand (format.md, section 9.13).
+    fn typed_block(
+        &mut self,
+        indent: usize,
+        head: &str,
+        value: &Expr,
+        construct: &Construct,
+        slot: Slot,
+    ) -> bool {
+        let Body::Braces(fields) = &construct.body else {
+            return true;
+        };
+        if slot == Slot::Dash
+            || fields.fields.is_empty()
+            || construct.ty.name == "map"
+            || self.continues(fields.span)
+        {
+            return false;
         }
-        lines
+        if !self.opens(fields.span, fields.fields[0].span.start) {
+            self.settle(indent, value.span().end, &|p| {
+                format!("{head} {}", p.expr(value))
+            });
+        }
+        self.opens(fields.span, fields.fields[0].span.start)
     }
 
-    /// `forward source` with its filter, in a construction or in the block
-    /// of an invocation.
-    fn forward(&mut self, fwd: &Forward) -> String {
+    /// Whether a comment stands inside the expression of a field of `braces`
+    /// and in no other brackets, as in `port: 1 +  # why` with the operand
+    /// below. The comment keeps the line break, and an expression in a block
+    /// cannot go on after one.
+    fn continues(&self, braces: Span) -> bool {
+        let first = self
+            .comments
+            .partition_point(|c| c.span.start < braces.start);
+        let mut comments = self.comments[first..].iter().peekable();
+        let first = self.tokens.partition_point(|t| t.span.start < braces.start);
+        let (mut depth, mut between) = (0, false);
+        for token in &self.tokens[first..] {
+            while comments
+                .next_if(|c| c.span.start < token.span.start)
+                .is_some()
+            {
+                if depth == 1 && !between {
+                    return true;
+                }
+            }
+            if token.span.start >= braces.end {
+                break;
+            }
+            match token.kind {
+                Kind::LParen | Kind::LBracket | Kind::LBrace => depth += 1,
+                Kind::RParen | Kind::RBracket | Kind::RBrace => depth -= 1,
+                _ => {}
+            }
+            between = matches!(token.kind, Kind::LBrace | Kind::Comma);
+        }
+        false
+    }
+
+    fn construct(&mut self, indent: usize, head: &str, start: u32, construct: &Construct) {
+        let span = Span::new(start, construct.ty.span.end);
+        self.block_head(indent, span, &format!("{head} {}:", construct.ty));
+        let inner = indent + INDENT;
+        match &construct.body {
+            Body::Fields(fields) => self.entries(fields, inner),
+            Body::Elements(block) => self.elements(block, indent),
+            Body::Braces(fields) => {
+                // The empty lines after the opening brace and before the
+                // closing one go with the braces.
+                let first = fields.fields[0].span.start;
+                self.prev_end = Some(match self.comments.get(self.next) {
+                    Some(c) => first.min(c.span.start),
+                    None => first,
+                });
+                self.entries(fields, inner);
+                let end = fields.span.end;
+                self.comments_before(end, inner);
+                self.prev_end = Some(end);
+                if let Some(c) = self.trailing(end) {
+                    self.put(inner, self.src(c.span).trim_end());
+                    self.out.push_str(if c.doc { "\n\n" } else { "\n" });
+                    self.prev_end = Some(c.span.end);
+                    self.next += 1;
+                }
+            }
+        }
+    }
+
+    /// The parts of `collect` in the order of the source.
+    fn collect(&mut self, collect: &Collect, indent: usize) {
+        // The formatter reads no tree with a syntax error, so each and item
+        // are there.
+        let (Some(each), Some(item)) = (&collect.each, collect.item.as_deref()) else {
+            unreachable!("a collect block without each or item is a syntax error")
+        };
+        let names = decl::names(&each.names, ", ");
+        let mut parts = vec![(each.key, format!("each: {names} in"), &each.items)];
+        if let Some((key, value)) = &collect.when {
+            parts.push((*key, "when:".into(), value));
+        }
+        if let Some((key, value)) = &collect.key {
+            parts.push((*key, "key:".into(), value));
+        }
+        parts.sort_by_key(|(key, ..)| key.start);
+        let span = self.opener(match item {
+            ArgValue::Expr(value) => first_token(value),
+            ArgValue::Fields(fields) => fields.span.start,
+        });
+        let after = parts.partition_point(|(key, ..)| key.start < span.start);
+        for (i, (key, head, value)) in parts.iter().enumerate() {
+            if i == after {
+                self.item(item, span, indent);
+            }
+            let end = value.span().end;
+            let line = self.settle(indent, end, &|p| format!("{head} {}", p.expr(value)));
+            self.unit(indent, key.start, end, &line);
+        }
+        if after == parts.len() {
+            self.item(item, span, indent);
+        }
+    }
+
+    fn item(&mut self, item: &ArgValue, span: Span, indent: usize) {
+        match item {
+            ArgValue::Expr(value) => self.entry(indent, "item:", span, value, Slot::Key),
+            ArgValue::Fields(fields) => self.field_block(indent, "item:", span, fields, Slot::Key),
+        };
+    }
+
+    /// The elements of a list below a line at `indent`.
+    fn elements(&mut self, block: &Elements, indent: usize) {
+        let indent = indent + INDENT;
+        for element in &block.items {
+            self.attached(&element.directives, &[], indent);
+            let value = &element.value;
+            let start = value.span().start;
+            let dash = self.opener(first_token(value));
+            match value {
+                // A bare name after the dash is a scalar. Keep an initial
+                // shorthand entry on the next line.
+                Expr::Fields(fields)
+                    if fields.fields.len() == 1 || !fields.fields[0].shorthand() =>
+                {
+                    self.comments_before(start, indent);
+                    self.blank_before(dash.start);
+                    self.prev_end = Some(start);
+                    self.dash = true;
+                    self.entries(fields, indent + 2);
+                    self.block_end(self.column(start) - 1, indent + 2);
+                }
+                _ => {
+                    self.entry(indent, "-", dash, value, Slot::Dash);
+                }
+            }
+        }
+    }
+
+    /// The properties of a name: a block of fields, or its dotted keys in
+    /// source order without collapsing a nested block. Whether a block
+    /// stands below a line.
+    fn fields(&mut self, indent: usize, name: &str, span: Span, fields: &Fields) -> bool {
+        if !fields.dotted {
+            return self.field_block(indent, &format!("{name}:"), span, fields, Slot::Key);
+        }
+        let mut block = false;
+        for (path, span, value) in paths(name, fields) {
+            let span = self.path_span(&path, span);
+            block |= self.entry(indent, &format!("{path}:"), span, value, Slot::Key);
+        }
+        block
+    }
+
+    /// A block of fields below `head`, or on its line where the source has
+    /// it there and it fits (format.md, section 9.3).
+    fn field_block(
+        &mut self,
+        indent: usize,
+        head: &str,
+        span: Span,
+        fields: &Fields,
+        slot: Slot,
+    ) -> bool {
+        let compact = slot == Slot::Key
+            && fields.line
+            && !fields.dotted
+            && (1..=3).contains(&fields.fields.len())
+            && !fields.fields.iter().any(|field| is_block(&field.value));
+        if compact {
+            let line = format!("{head} {}", self.line_fields(fields));
+            let end = fields.span.end.max(span.end);
+            if let Some(line) = self.one_line(indent, span.start, end, line) {
+                self.unit(indent, span.start, end, &line);
+                return false;
+            }
+        }
+        self.block_head(indent, span, head);
+        self.entries(fields, indent + INDENT);
+        self.block_end(self.column(span.start), indent + INDENT);
+        true
+    }
+
+    /// The fields of a block, each with its lines, and `forward` in its
+    /// place between them.
+    fn entries(&mut self, fields: &Fields, indent: usize) {
+        let forward = fields.forward.as_ref();
+        let at = forward.map(|fwd| {
+            fields
+                .fields
+                .partition_point(|field| field.span.start < fwd.span.start)
+        });
+        // One name alone is a value and not a field.
+        let single = fields.fields.len() == 1 && forward.is_none();
+        for (i, field) in fields.fields.iter().enumerate() {
+            if let Some(fwd) = forward.filter(|_| at == Some(i)) {
+                self.forward(fwd, indent);
+            }
+            let key = self.key(field);
+            let span = field.key.span();
+            match &field.value {
+                _ if field.shorthand() => {
+                    let line = if single { format!("{key}: {key}") } else { key };
+                    self.unit(indent, span.start, span.end, &line);
+                }
+                Expr::Fields(inner) => {
+                    self.fields(indent, &key, span, inner);
+                }
+                value => {
+                    self.entry(indent, &format!("{key}:"), span, value, Slot::Key);
+                }
+            }
+        }
+        if let Some(fwd) = forward.filter(|_| at == Some(fields.fields.len())) {
+            self.forward(fwd, indent);
+        }
+    }
+
+    /// `forward source` with its filter, in a typed block or in the block of
+    /// an invocation.
+    fn forward(&mut self, fwd: &Forward, indent: usize) {
         let mut line = format!("forward {}", self.expr(&fwd.source));
         if let Some(span) = fwd.brackets {
             line.push_str(if fwd.except { " except " } else { " only " });
@@ -792,72 +1120,47 @@ impl Printer<'_> {
                 .collect();
             line.push_str(&self.bracketed(span, '[', ']', parts));
         }
-        line
+        self.unit(indent, fwd.span.start, fwd.span.end, &line);
     }
 
     /// Preserve the bare or quoted spelling of each key.
-    fn field(&mut self, field: &Field, indent: usize, shorthand: bool) -> String {
-        let key = match &field.key {
+    fn key(&self, field: &Field) -> String {
+        match &field.key {
             Key::Name(id) => id.name.clone(),
             Key::Str(s) => self.src(s.span).to_owned(),
-        };
+        }
+    }
+
+    /// Fields on one line.
+    fn line_fields(&mut self, fields: &Fields) -> String {
+        let fields: Vec<_> = fields.fields.iter().map(|f| self.line_field(f)).collect();
+        fields.join(", ")
+    }
+
+    /// A field on a line or between braces, where shorthand stays.
+    fn line_field(&mut self, field: &Field) -> String {
+        let key = self.key(field);
         if field.shorthand() {
-            if shorthand {
-                return key;
-            }
-            self.expanded.insert(field.span.start, field.span.end);
-        }
-        let span = field.key.span();
-        if let Expr::Fields(fields) = &field.value
-            && fields.dotted
-        {
-            return paths(&key, fields)
-                .into_iter()
-                .map(|(path, span, value)| self.named(&path, span, value, indent))
-                .collect::<Vec<_>>()
-                .join("\n");
-        }
-        self.named(&key, span, &field.value, indent)
-    }
-
-    fn compact_fields(&self, head: Span, fields: &Fields) -> bool {
-        fields.line
-            && !fields.dotted
-            && (1..=3).contains(&fields.fields.len())
-            && !fields.fields.iter().any(|field| is_block(&field.value))
-            && !self.has_comment(
-                head.start,
-                fields.span.end,
-                fields.line,
-                self.column(head.start),
-            )
-    }
-
-    /// Nested fields may share the line of their key, never the line of
-    /// the enclosing values block.
-    fn named(&mut self, key: &str, span: Span, value: &Expr, indent: usize) -> String {
-        if let Expr::Fields(fields) = value
-            && self.compact_fields(span, fields)
-        {
-            let entries = self.field_lines(fields, indent + INDENT);
-            let line = format!("{key}: {}", entries.join(", "));
-            if self.fits(indent, &line, fields.span.end) {
-                return line;
-            }
-        }
-        self.after(&format!("{key}:"), value, indent)
-    }
-
-    fn after(&mut self, head: &str, value: &Expr, indent: usize) -> String {
-        let separator = if matches!(value, Expr::Fields(_) | Expr::Elements { .. }) {
-            ""
+            key
         } else {
-            " "
-        };
-        format!("{head}{separator}{}", self.expr_at(value, indent))
+            format!("{key}: {}", self.expr(&field.value))
+        }
     }
 
     // ---- Expressions ----------------------------------------------------
+
+    /// Whether brackets go over several lines: a line break follows the
+    /// opening one, which `first` is the first part after, they hold a
+    /// comment, or their line would be too wide.
+    fn opens(&self, span: Span, first: u32) -> bool {
+        let next = self.comments.partition_point(|c| c.span.start < span.start);
+        self.open.contains(&span.start)
+            || self
+                .comments
+                .get(next)
+                .is_some_and(|c| c.span.start < span.end)
+            || self.src(Span::new(span.start, first)).contains('\n')
+    }
 
     /// A list and a call put one element on each line when the opening
     /// bracket is followed by a line break or the contents have comments.
@@ -868,29 +1171,26 @@ impl Printer<'_> {
         close: char,
         parts: Vec<(Span, String)>,
     ) -> String {
-        self.bracketed_parts(span, open, close, parts, true)
+        self.bracketed_parts(span, open, close, parts, (", ", ","))
     }
 
+    /// Prints `parts` with the first of `separators` between two of them on
+    /// one line, or with the second after each on a line of its own.
     fn bracketed_parts(
         &mut self,
         span: Span,
         open: char,
         close: char,
         parts: Vec<(Span, String)>,
-        commas: bool,
+        separators: (&str, &str),
     ) -> String {
         let start = span.start + 1;
         let end = span.end - 1;
-        let first = parts.first().map_or(end, |p| p.0.start);
-        let mut next = self.comments.partition_point(|c| c.span.start < start);
-        let has_comments = self.comments.get(next).is_some_and(|c| c.span.start < end);
-        if !has_comments && !self.src(Span::new(start, first)).contains('\n') {
+        if !self.opens(span, parts.first().map_or(end, |p| p.0.start)) {
             let items: Vec<_> = parts.into_iter().map(|(_, text)| text).collect();
-            return format!(
-                "{open}{}{close}",
-                items.join(if commas { ", " } else { " " })
-            );
+            return format!("{open}{}{close}", items.join(separators.0));
         }
+        let mut next = self.comments.partition_point(|c| c.span.start < start);
         let mut out = open.to_string();
         let mut prev = start;
         // The extra empty element visits comments before the closing bracket.
@@ -934,13 +1234,30 @@ impl Printer<'_> {
             }
             out.push_str("    ");
             out.push_str(&text.replace('\n', "\n    "));
-            if commas {
-                out.push(',');
-            }
+            out.push_str(separators.1);
             prev = item.end;
         }
         out.push(close);
         out
+    }
+
+    /// A record literal between marks: `\0start\0` before braces with a
+    /// field on one line, `\0\0` before other ones, and `\0}\0` after them.
+    fn braces(&mut self, fields: &Fields) -> String {
+        let span = fields.span;
+        let parts: Vec<_> = fields
+            .fields
+            .iter()
+            .map(|field| (field.span, self.line_field(field)))
+            .collect();
+        let first = parts.first().map_or(span.end, |p| p.0.start);
+        let mark = if parts.is_empty() || self.opens(span, first) {
+            String::new()
+        } else {
+            span.start.to_string()
+        };
+        let text = self.bracketed_parts(span, '{', '}', parts, (", ", ""));
+        format!("\0{mark}\0{text}\0}}\0")
     }
 
     fn call(&mut self, call: &Call) -> String {
@@ -999,13 +1316,9 @@ impl Printer<'_> {
         out.push_str("\n    ");
     }
 
+    /// An expression as text. A line break in it is followed by the
+    /// indentation relative to the line where the expression starts.
     fn expr(&mut self, expr: &Expr) -> String {
-        self.expr_at(expr, 0)
-    }
-
-    /// The width of a block depends on its printed indentation. Using the
-    /// source column would let a second format choose a different layout.
-    fn expr_at(&mut self, expr: &Expr, indent: usize) -> String {
         match expr {
             Expr::Int(span)
             | Expr::Float(span)
@@ -1057,26 +1370,13 @@ impl Printer<'_> {
                 out
             }
             Expr::Field { base, name, .. } => format!("{}.{}", self.expr(base), name.name),
-            Expr::Record(fields) => {
-                let parts = fields
-                    .fields
-                    .iter()
-                    .map(|field| (field.span, self.field(field, indent, true)))
-                    .collect();
-                self.bracketed(fields.span, '{', '}', parts)
-            }
-            Expr::Fields(fields) | Expr::Construct { fields, .. } => {
-                let mut out = match expr {
-                    Expr::Construct { ty, .. } => ty.to_string(),
-                    _ => String::new(),
+            Expr::Record(fields) => self.braces(fields),
+            Expr::Construct(construct) => {
+                let Body::Braces(fields) = &construct.body else {
+                    unreachable!("a typed block is an entry of a block")
                 };
-                for line in self.field_lines(fields, indent + INDENT) {
-                    out.push_str("\n    ");
-                    out.push_str(&line.replace('\n', "\n    "));
-                }
-                out
+                format!("{} {}", construct.ty, self.braces(fields))
             }
-            Expr::Match(value) => self.match_value(value, indent),
             Expr::Collect(c) if c.comprehension => {
                 let (Some(each), Some(ArgValue::Expr(item))) = (&c.each, c.item.as_deref()) else {
                     unreachable!("a comprehension has each and an expression")
@@ -1094,89 +1394,10 @@ impl Printer<'_> {
                         format!("when {}", self.expr(test)),
                     ));
                 }
-                self.bracketed_parts(c.span, '[', ']', parts, false)
+                self.bracketed_parts(c.span, '[', ']', parts, (" ", ""))
             }
-            Expr::Collect(collect) => {
-                // The formatter reads no tree with a syntax error, so each
-                // and item are there.
-                let (Some(each), Some(item)) = (&collect.each, collect.item.as_deref()) else {
-                    unreachable!("a collect block without each or item is a syntax error")
-                };
-                let names = each
-                    .names
-                    .iter()
-                    .map(|n| n.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let mut out = format!(
-                    "collect\n    each: {names} in {}",
-                    self.expr(&each.items).replace('\n', "\n    ")
-                );
-                if let Some((_, when)) = &collect.when {
-                    out.push_str(&format!(
-                        "\n    when: {}",
-                        self.expr(when).replace('\n', "\n    ")
-                    ));
-                }
-                if let Some((_, key)) = &collect.key {
-                    out.push_str(&format!(
-                        "\n    key: {}",
-                        self.expr(key).replace('\n', "\n    ")
-                    ));
-                }
-                match item {
-                    ArgValue::Expr(item) => out.push_str(&format!(
-                        "\n    {}",
-                        self.after("item:", item, indent + INDENT)
-                            .replace('\n', "\n    ")
-                    )),
-                    ArgValue::Fields(fields) => {
-                        let lines = self.field_lines(fields, indent + 2 * INDENT);
-                        let line = format!("item: {}", lines.join(", "));
-                        let fits = self.compact_fields(collect.marker, fields)
-                            && self.fits(indent + INDENT, &line, fields.span.end);
-                        if fits {
-                            out.push_str("\n    ");
-                            out.push_str(&line);
-                        } else {
-                            out.push_str("\n    item:");
-                            for line in lines {
-                                out.push_str("\n        ");
-                                out.push_str(&line.replace('\n', "\n        "));
-                            }
-                        }
-                    }
-                }
-                out
-            }
-            Expr::Elements { items, .. } => {
-                let mut out = String::new();
-                for item in items {
-                    out.push_str("\n    -");
-                    if let Expr::Fields(fields) = item {
-                        // A bare name after the dash is a scalar. Keep
-                        // an initial shorthand entry on the next line.
-                        if fields.fields.len() > 1 && fields.fields[0].shorthand() {
-                            for line in self.field_lines(fields, indent + 2 * INDENT) {
-                                out.push_str("\n        ");
-                                out.push_str(&line.replace('\n', "\n        "));
-                            }
-                            continue;
-                        }
-                        let lines = self.field_lines(fields, indent + INDENT + 2);
-                        for (i, line) in lines.into_iter().enumerate() {
-                            out.push_str(if i == 0 { " " } else { "\n      " });
-                            out.push_str(&line.replace('\n', "\n      "));
-                        }
-                    } else {
-                        if !matches!(item, Expr::Elements { .. }) {
-                            out.push(' ');
-                        }
-                        let line = self.expr_at(item, indent + INDENT);
-                        out.push_str(&line.replace('\n', "\n    "));
-                    }
-                }
-                out
+            Expr::Collect(_) | Expr::Match(_) | Expr::Fields(_) | Expr::Elements(_) => {
+                unreachable!("a block is an entry of a block")
             }
             Expr::List { items, span } => {
                 let items = items.iter().map(|e| (e.span(), self.expr(e))).collect();

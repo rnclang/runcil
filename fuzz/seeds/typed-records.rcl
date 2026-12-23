@@ -1,0 +1,35 @@
+type Server:
+    host: string
+    disk: Disk = Disk {size: 1}
+
+values:
+    web: Server {    # public
+        host: "a",
+        disk: Disk {
+            size: 2
+        }
+        # last
+    }    # checked
+    servers: list[Server]:
+        - host: "db"
+        @nolint(misleading-type-reference): "The key is a name of the format"
+        - Server: {a: 1, b: [2, {c: 3 +
+            4}]}
+        - Server {host: "c"
+            disk: Disk {}
+        }
+    ports: map[int]:
+        http: 80
+    one: lib.Page[int] {
+        item
+    }
+
+@[server]: Server {
+    host: "a"
+}
+deploy when ready, more: {a: 1, b}
+
+@nolint(short-form): "One record"
+output: Server = Server:
+    forward web only [host]
+    disk.size: 3

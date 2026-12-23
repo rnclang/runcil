@@ -281,17 +281,15 @@ impl Checker<'_> {
             })
             .map(|record| record.fields.clone())
             .unwrap_or_default();
-        let elements = match ungroup(value) {
-            ast::Expr::List { items, .. } | ast::Expr::Elements { items, .. } => Some(items),
-            _ => None,
-        };
+        let elements = ungroup(value).elements();
         let mut names = Vec::new();
         for (index, name) in constant.as_list().unwrap_or_default().iter().enumerate() {
             let name = name.as_str().unwrap_or_default();
             if !(fields.iter().any(|f| f.name == name) || output && name == "output") {
                 let at = elements
+                    .as_ref()
                     .and_then(|items| items.get(index))
-                    .map_or(value.span(), ast::Expr::span);
+                    .map_or(value.span(), |item| item.span());
                 self.error(
                     Code::UnknownField,
                     at,
@@ -465,22 +463,28 @@ fn disclosed(sink: Sink, written: Written<'_>, value: &Expr) -> Span {
     let fields = match written {
         Written::At(span) => return span,
         Written::Fields(fields) => fields,
-        Written::Expr(expr) => match ungroup(expr) {
-            ast::Expr::List { items, .. } | ast::Expr::Elements { items, .. } => {
-                if let ExprKind::List { items: values } = &value.kind
-                    && values.len() == items.len()
-                    && let Some((item, _)) = items
-                        .iter()
-                        .zip(values)
-                        .find(|(_, v)| !accepts(sink, v.level))
-                {
-                    return item.span();
-                }
-                return expr.span();
+        Written::Expr(expr) => {
+            let inner = ungroup(expr);
+            if let Some(items) = inner.elements()
+                && let ExprKind::List { items: values } = &value.kind
+                && values.len() == items.len()
+                && let Some((item, _)) = items
+                    .iter()
+                    .zip(values)
+                    .find(|(_, v)| !accepts(sink, v.level))
+            {
+                return item.span();
             }
-            ast::Expr::Fields(fields) | ast::Expr::Record(fields) => fields,
-            _ => return expr.span(),
-        },
+            let fields = match inner {
+                ast::Expr::Fields(fields) | ast::Expr::Record(fields) => Some(&**fields),
+                ast::Expr::Construct(construct) => construct.fields(),
+                _ => None,
+            };
+            let Some(fields) = fields else {
+                return expr.span();
+            };
+            fields
+        }
     };
     let levels: Vec<Level> = match &value.kind {
         ExprKind::Map { entries } => entries.iter().map(|e| e.value.level).collect(),

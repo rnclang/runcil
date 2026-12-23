@@ -14,15 +14,17 @@ use std::collections::HashSet;
 
 use rcl_contract::Contract;
 use rcl_diag::{Code, Diagnostic, Source, Span};
+use rcl_syntax::Parsed;
 use rcl_syntax::ast::{
-    ArgValue, Decl, Directive, DirectiveKind, Expr, Fields, File, GroupPart, Invoke, Item, Key,
-    ParamEntry, Property, Values,
+    ArgValue, Decl, Directive, DirectiveKind, Expr, Fields, GroupPart, Invoke, Item, Key, Output,
+    ParamEntry, Property, TemplatePart, Values,
 };
 
+use crate::tree::Tree;
+use crate::visit::{Part, each, elements, roots};
 use crate::{Finding, Registry, UNUSED};
 
-/// What an owner is. An import, a parameter and a binding have no
-/// properties.
+/// What an owner is. Only an invocation and a group have properties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// An import.
@@ -35,6 +37,14 @@ pub enum Kind {
     Invoke,
     /// A group.
     Group,
+    /// The output of a file or of a case.
+    Output,
+    /// An element of a list block. No advice is about an element, but an
+    /// entry of its directives matches the advice from its start to `end`.
+    Element {
+        /// The end of its value.
+        end: u32,
+    },
 }
 
 /// An owner of advice and of lint directives.
@@ -42,7 +52,8 @@ pub enum Kind {
 pub struct Owner {
     /// What it is.
     pub kind: Kind,
-    /// Its first token after its directives and prefix properties.
+    /// Its first token after its directives and prefix properties. For an
+    /// element, that is the first token after the dash.
     pub start: u32,
     /// The canonical path of each property that the source gives, with
     /// the first token of its value. A block gives its own path too.
@@ -67,8 +78,10 @@ impl Owner {
 }
 
 /// The owners of a selected file, at any depth: a step of a group, of a
-/// hook, of a handler or of a case is an owner of its own.
-pub fn owners(file: &File, contracts: &[Contract]) -> Vec<Owner> {
+/// hook, of a handler or of a case is an owner of its own. The elements of
+/// list blocks come last, and only those with a `@nolint`.
+pub fn owners(parsed: &Parsed, contracts: &[Contract]) -> Vec<Owner> {
+    let file = &parsed.file;
     let mut walk = Walk {
         contracts,
         owners: Vec::new(),
@@ -92,11 +105,34 @@ pub fn owners(file: &File, contracts: &[Contract]) -> Vec<Owner> {
                 }
             }
             Decl::Handler(handler) => walk.items(&handler.body.items),
+            Decl::Template(template) => {
+                for part in &template.parts {
+                    if let TemplatePart::Values(values) = part {
+                        walk.values(values);
+                    }
+                }
+            }
             _ => {}
         }
     }
     walk.items(&file.items);
-    walk.owners
+    walk.output(file.output.as_ref());
+    let mut owners = walk.owners;
+    let tree = Tree::new(file, &parsed.source, contracts);
+    roots(&tree, &mut |root, _| {
+        let Part::Expr(root) = root else { return };
+        each(root, &mut |part| {
+            let Part::Expr(expr) = part else { return };
+            for element in elements(expr).iter().flat_map(|e| &e.items) {
+                if !element.directives.is_empty() {
+                    let span = element.value.span();
+                    let kind = Kind::Element { end: span.end };
+                    owners.push(Owner::new(kind, span.start, &element.directives));
+                }
+            }
+        });
+    });
+    owners
 }
 
 struct Walk<'c> {
@@ -142,6 +178,7 @@ impl Walk<'_> {
                 Item::Match(step) => {
                     for case in &step.cases {
                         self.items(&case.items);
+                        self.output(case.output.as_ref());
                     }
                 }
             }
@@ -154,6 +191,16 @@ impl Walk<'_> {
                 Kind::Binding,
                 binding.name.span.start,
                 &binding.directives,
+            ));
+        }
+    }
+
+    fn output(&mut self, output: Option<&Output>) {
+        if let Some(output) = output {
+            self.owners.push(Owner::new(
+                Kind::Output,
+                output.span.start,
+                &output.directives,
             ));
         }
     }
@@ -297,7 +344,8 @@ pub fn validate(
 /// What advice at `line` and `column` of `source` is about, by the rule of
 /// the conformance suite for the rules of a case: the owner that starts
 /// there as a whole, or the property of an owner whose value starts there.
-/// Returns the first token of the owner and the path of the property.
+/// Returns the first token of the owner and the path of the property. No
+/// advice is about an element.
 pub fn locate(
     owners: &[Owner],
     source: &Source,
@@ -310,6 +358,7 @@ pub fn locate(
     };
     owners
         .iter()
+        .filter(|owner| !matches!(owner.kind, Kind::Element { .. }))
         .find_map(|owner| {
             if same(owner.start) {
                 return Some((Some(owner.start), None));
@@ -321,6 +370,58 @@ pub fn locate(
                 .map(|(path, _)| (Some(owner.start), Some(path.clone())))
         })
         .unwrap_or((None, None))
+}
+
+/// The entry of `owner` that matches `finding`, as the indexes of the
+/// directive and of its symbol. An entry with the selector of the property
+/// matches before an entry without a selector.
+fn entry(owner: &Owner, failed: &HashSet<usize>, finding: &Finding) -> Option<(usize, usize)> {
+    let entries = || {
+        owner
+            .directives
+            .iter()
+            .enumerate()
+            .filter(|(d, _)| !failed.contains(d))
+            .flat_map(|(d, directive)| {
+                let symbols = directive.args.iter().flat_map(|a| &a.symbols);
+                symbols
+                    .enumerate()
+                    .filter(|(_, symbol)| symbol.name == finding.rule)
+                    .map(move |(s, _)| (d, s, directive.selector.as_ref()))
+            })
+    };
+    finding
+        .property
+        .as_ref()
+        .and_then(|path| {
+            entries().find(|(_, _, selector)| selector.is_some_and(|x| x.path() == *path))
+        })
+        .or_else(|| entries().find(|(_, _, selector)| selector.is_none()))
+        .map(|(d, s, _)| (d, s))
+}
+
+/// The owners whose entries can match `finding`, in the order in which
+/// they are asked: the elements around its position from the inside out,
+/// then the owner that it is about.
+fn candidates(owners: &[Owner], finding: &Finding, source: &Source) -> Vec<usize> {
+    let at = (finding.at.line, finding.at.column);
+    let position = |offset: u32| {
+        let p = source.position(offset);
+        (p.line, p.column)
+    };
+    let mut found: Vec<usize> = (0..owners.len())
+        .filter(|&i| match owners[i].kind {
+            Kind::Element { end } => (position(owners[i].start)..position(end)).contains(&at),
+            _ => false,
+        })
+        .collect();
+    found.sort_by_key(|&i| std::cmp::Reverse(owners[i].start));
+    found.extend(finding.owner.and_then(|start| {
+        owners
+            .iter()
+            .position(|o| o.start == start && !matches!(o.kind, Kind::Element { .. }))
+    }));
+    found
 }
 
 /// Matches `findings` to the entries of the directives of `owners`, and
@@ -348,33 +449,9 @@ pub fn suppress(
         .collect();
     let mut advice = Vec::new();
     for finding in findings {
-        let owner = finding
-            .owner
-            .and_then(|start| owners.iter().position(|o| o.start == start));
-        let matched = owner.and_then(|i| {
-            // An entry with the selector of the property matches before
-            // an entry without a selector.
-            let entries = owners[i]
-                .directives
-                .iter()
-                .enumerate()
-                .filter(|(d, _)| !failed[i].contains(d))
-                .flat_map(|(d, directive)| {
-                    directive
-                        .args
-                        .iter()
-                        .flat_map(|a| a.symbols.iter().enumerate())
-                        .filter(|(_, symbol)| symbol.name == finding.rule)
-                        .map(move |(s, _)| (d, s, directive.selector.as_ref().map(|x| x.path())))
-                })
-                .collect::<Vec<_>>();
-            let path = finding.property.as_deref();
-            entries
-                .iter()
-                .find(|(_, _, selector)| path.is_some() && selector.as_deref() == path)
-                .or_else(|| entries.iter().find(|(_, _, selector)| selector.is_none()))
-                .map(|(d, s, _)| (i, *d, *s))
-        });
+        let matched = candidates(owners, finding, source)
+            .into_iter()
+            .find_map(|i| entry(&owners[i], &failed[i], finding).map(|(d, s)| (i, d, s)));
         match matched {
             Some((i, d, s)) => used[i][d][s] = true,
             None => advice.push(finding.clone()),

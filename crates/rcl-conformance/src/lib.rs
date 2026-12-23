@@ -11,7 +11,7 @@ mod tests;
 pub mod yaml;
 
 pub use run::{RunCase, RunEnd, RunError, run_cases};
-pub use tests::{DocCase, FailedTest, TestCase, doc_cases, test_cases};
+pub use tests::{DocCase, FailedTest, HistoryCase, TestCase, doc_cases, history_cases, test_cases};
 
 use rcl_contract::{Contract, Profile};
 use yaml::Node;
@@ -507,6 +507,11 @@ pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
 /// The name and the source of every single-file case of a file of any stage.
 pub fn sources(path: &Path) -> Result<Vec<(String, String)>, String> {
     cases(path, |name, case| Ok((name, text(case, "source")?)))
+}
+
+/// The names of the cases of a file of any stage.
+pub fn names(path: &Path) -> Result<Vec<String>, String> {
+    cases(path, |name, _| Ok(name))
 }
 
 fn cases<T>(

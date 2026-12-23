@@ -2,10 +2,10 @@ session target: host
 
 sessions:
     here: local
-    admin: sudo
+    admin: sudo:
         via: target
     db: ssh host: "db", port: 22
     # Retain this session's settings.
-    service: sudo    # service user
+    service: sudo:    # service user
         via: db
         user: "worker"    # local account

@@ -1,6 +1,6 @@
 //! Patterns, case ordering and the two forms of a match step body.
 
-use super::{Parser, R};
+use super::{Parser, Place, R};
 use crate::ast::{Arm, Case, CaseHead, Expr, Item, MatchStep, MatchValue, Pattern};
 use crate::token::Kind;
 use rcl_diag::Span;
@@ -12,7 +12,7 @@ impl Parser<'_> {
         self.expect(Kind::Newline, "a line break before the first match arm")?;
         self.enter()?;
         let arms = self.cases(subject.span().end, |p, head| {
-            let value = p.value_expr(true)?;
+            let value = p.value_expr(Place::Block)?;
             if !value.ends_line() {
                 p.expect(Kind::Newline, "the end of the match arm")?;
             }

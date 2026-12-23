@@ -165,10 +165,12 @@ fn starts(tokens: &[rcl_syntax::Token]) -> Vec<u32> {
     tokens
         .iter()
         .filter(|t| {
-            !matches!(
-                t.kind,
-                Kind::Newline | Kind::Indent | Kind::Dedent | Kind::Eof
-            )
+            // The comma that a line break stands for in braces is empty.
+            t.span.start < t.span.end
+                && !matches!(
+                    t.kind,
+                    Kind::Newline | Kind::Indent | Kind::Dedent | Kind::Eof
+                )
         })
         .map(|t| t.span.start)
         .collect()

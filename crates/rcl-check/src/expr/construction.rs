@@ -1,5 +1,5 @@
-//! Construction of a declared record, including implicit construction when
-//! a block has an expected record type.
+//! Typed record literals and typed blocks, and the construction of a
+//! declared record, also when a block has an expected record type.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,6 +11,57 @@ use super::{required, widen};
 use crate::{Checker, Place};
 
 impl Checker<'_> {
+    /// A typed record literal or a typed block (language.md, section 4.4).
+    /// The type decides the value, whatever type its place expects.
+    pub(super) fn construct(&mut self, construct: &ast::Construct, place: Place) -> Option<Expr> {
+        let at = construct.ty.span;
+        let declared = self.type_name(&construct.ty)?;
+        let message = match (&construct.body, &declared) {
+            (ast::Body::Braces(fields) | ast::Body::Fields(fields), Type::Record(name)) => {
+                return self.construct_record(name, fields, place, at);
+            }
+            (ast::Body::Braces(_), Type::Map(_)) => return self.map_in_braces(at),
+            (ast::Body::Fields(fields), Type::Map(_)) if fields.forward.is_none() => {
+                let mut value = self.map(fields, &declared, place)?;
+                value.at = self.pos(at);
+                return Some(value);
+            }
+            (ast::Body::Elements(block), Type::List(_)) => {
+                return self.list(block.values(), at, place, Some(&declared));
+            }
+            (ast::Body::Braces(_), _) => {
+                format!("braces after a type need a record type, not {declared}")
+            }
+            (ast::Body::Fields(fields), _) if fields.forward.is_some() => {
+                format!("forward needs a record type, not {declared}")
+            }
+            (ast::Body::Fields(_), Type::List(_)) => {
+                format!("{declared} takes a block of elements, each after a dash")
+            }
+            (ast::Body::Fields(_), _) => {
+                format!("a block of fields needs a record type or a map type, not {declared}")
+            }
+            (ast::Body::Elements(_), _) => {
+                format!("a block of elements needs a list type, not {declared}")
+            }
+        };
+        self.error(Code::TypeMismatch, at, message);
+        None
+    }
+
+    /// Braces hold the fields of a record and never the entries of a map,
+    /// with a type before them and without one (language.md, sections 4.4
+    /// and 11.2). `at` is the type, or the braces without one.
+    pub(super) fn map_in_braces(&mut self, at: Span) -> Option<Expr> {
+        self.error(
+            Code::TypeMismatch,
+            at,
+            "braces hold the fields of a record and never the entries of a map: \
+             write the entries in a block, or call emptyMap() for an empty map",
+        );
+        None
+    }
+
     pub(super) fn construct_record(
         &mut self,
         name: &str,

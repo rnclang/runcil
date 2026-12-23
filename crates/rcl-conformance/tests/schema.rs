@@ -1,6 +1,6 @@
 //! The harness rejects broken data before comparing implementation results.
 
-use rcl_conformance::{check_cases, syntax_cases, tool_cases, yaml};
+use rcl_conformance::{check_cases, history_cases, syntax_cases, tool_cases, yaml};
 use std::{fs, path::Path};
 
 fn check<T>(path: &Path, read: fn(&Path) -> Result<Vec<T>, String>, rows: &[(&str, &str)]) {
@@ -93,6 +93,36 @@ fn invalid_cases_do_not_become_known_failures() {
             (
                 "cases: [{name: x, source: a, argv: [], status: 2, argsFile: {name: ../x, text: x}}]",
                 "invalid argument file",
+            ),
+        ],
+    );
+    check(
+        &path,
+        history_cases,
+        &[
+            (
+                "cases: [{name: x, files: {}, argv: [], status: 0}]",
+                "the status 0 with runs",
+            ),
+            (
+                "cases: [{name: x, files: {}, argv: [], status: 2, runs: []}]",
+                "the status 0 with runs",
+            ),
+            (
+                "cases: [{name: x, files: {}, argv: [], status: 1}]",
+                "the status 0 with runs",
+            ),
+            (
+                "cases: [{name: x, files: {}, argv: [[]], status: 2}]",
+                "a string in argv",
+            ),
+            (
+                "cases: [{name: x, files: {}, argv: [], status: 0, runs: a}]",
+                "a list of runs",
+            ),
+            (
+                "cases: [{name: x, files: {}, argv: [], status: 2, stdout: x}]",
+                "unknown key",
             ),
         ],
     );

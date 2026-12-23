@@ -1,4 +1,5 @@
-//! Projects of the built-in test and documentation commands.
+//! Projects of the built-in test and documentation commands, and the record
+//! directories of the history command.
 
 use std::path::Path;
 
@@ -157,6 +158,55 @@ pub fn doc_cases(path: &Path) -> Result<Vec<DocCase>, String> {
     })
 }
 
+/// A directory with the records of runs, and what `runcil history` shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryCase {
+    /// Case name within the file.
+    pub name: String,
+    /// The records and other files, by their paths and contents.
+    pub files: Vec<(String, String)>,
+    /// Arguments after `history`.
+    pub argv: Vec<String>,
+    /// The ids of the runs that the command shows, in their order, for the
+    /// status 0. `None` for the status 2.
+    pub runs: Option<Vec<String>>,
+}
+
+/// Reads a file of cases of the stage `history`.
+pub fn history_cases(path: &Path) -> Result<Vec<HistoryCase>, String> {
+    cases(path, |name, case| {
+        keys(case, &["name", "files", "argv", "status", "runs"])?;
+        let runs = case
+            .get("runs")
+            .map(|_| strings(case, "runs"))
+            .transpose()?;
+        match case.get("status") {
+            Some(Node::Scalar(s)) if s == "0" && runs.is_some() => {}
+            Some(Node::Scalar(s)) if s == "2" && runs.is_none() => {}
+            _ => return Err("expected the status 0 with runs, or the status 2".into()),
+        }
+        Ok(HistoryCase {
+            name,
+            files: files(case)?,
+            argv: strings(case, "argv")?,
+            runs,
+        })
+    })
+}
+
+fn strings(case: &Node, key: &str) -> Result<Vec<String>, String> {
+    case.get(key)
+        .and_then(Node::as_seq)
+        .ok_or_else(|| format!("expected a list of {key}"))?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("expected a string in {key}"))
+        })
+        .collect()
+}
+
 struct Project {
     files: Vec<(String, String)>,
     paths: Vec<String>,
@@ -164,7 +214,8 @@ struct Project {
     error: Option<Expected>,
 }
 
-fn project(case: &Node) -> Result<Project, String> {
+/// The files of a case, by paths that stay in its directory.
+fn files(case: &Node) -> Result<Vec<(String, String)>, String> {
     let Some(Node::Map(entries)) = case.get("files") else {
         return Err("expected a mapping of project files".into());
     };
@@ -184,6 +235,11 @@ fn project(case: &Node) -> Result<Project, String> {
             value.as_str().ok_or("expected file contents")?.to_owned(),
         ));
     }
+    Ok(files)
+}
+
+fn project(case: &Node) -> Result<Project, String> {
+    let files = files(case)?;
     let paths = case
         .get("paths")
         .and_then(Node::as_seq)
@@ -206,7 +262,7 @@ fn project(case: &Node) -> Result<Project, String> {
         return Err("only status 3 needs a check diagnostic".into());
     }
     if let Some(error) = &error
-        && !names.contains(error.file.as_str())
+        && !files.iter().any(|(name, _)| *name == error.file)
     {
         return Err(format!("unknown project file {:?}", error.file));
     }

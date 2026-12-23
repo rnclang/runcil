@@ -2,7 +2,7 @@
 //! recovery and limits.
 
 use rcl_diag::Span;
-use rcl_syntax::ast::{ArgValue, Expr, Item, Key, Piece, Property};
+use rcl_syntax::ast::{ArgValue, Body, Expr, Item, Key, Piece, Property};
 use rcl_syntax::parser::MAX_DEPTH;
 use rcl_syntax::{Parsed, parse};
 
@@ -147,7 +147,7 @@ fn tree_of_a_scenario() {
 fn required_and_configured_sessions_keep_their_types_and_settings() {
     use rcl_syntax::ast::Decl;
 
-    let source = "session remote: net.host\nsessions:\n    here: local\n    admin: sudo via: remote\n    db: ssh\n        host: \"db\"\n        port: 22\n";
+    let source = "session remote: net.host\nsessions:\n    here: local\n    admin: sudo via: remote\n    db: ssh:\n        host: \"db\"\n        port: 22\n";
     let p = parse("main.rcl", source.as_bytes());
     assert_eq!(errors(&p), []);
     let [Decl::Session(required), Decl::Sessions(head, entries)] = &p.file.declarations[..] else {
@@ -176,6 +176,10 @@ fn session_errors_point_at_the_missing_type_or_unexpected_settings() {
         ("session remote:\n", (1, 16)),
         ("primary session target: host\n", (1, 9)),
         ("session target: host: via: here\n", (1, 21)),
+        // A block of settings needs the colon, and settings on the line of
+        // the type have none.
+        ("sessions:\n    web: ssh: host: \"a\"\n", (2, 15)),
+        ("session web: ssh:\n    host: \"a\"\n", (1, 17)),
     ] {
         let p = parse("main.rcl", source.as_bytes());
         assert_eq!(errors(&p)[0], ("RCL1101".into(), at.0, at.1), "{source}");
@@ -324,13 +328,12 @@ fn nested_group_suites_share_the_depth_limit() {
 }
 
 #[test]
-fn header_guards_keep_when_contextual_and_use_the_property_tree() {
+fn header_guards_start_at_the_word_when_and_use_the_property_tree() {
     for (source, argument, guard) in [
-        ("message when", Some("when"), None),
-        ("message when[0]", Some("when[0]"), None),
-        ("message when - 1", Some("when - 1"), None),
-        ("message when not in xs", Some("when not in xs"), None),
-        ("message when when ok", Some("when"), Some("ok")),
+        ("message when ok", None, Some("ok")),
+        ("message when[0] == x", None, Some("[0] == x")),
+        ("message when - 1 < x", None, Some("- 1 < x")),
+        ("message when (ok)", None, Some("(ok)")),
         ("exec when enabled, cmd: [\"true\"]", None, Some("enabled")),
         (
             "exec when not blocked, cmd: [\"true\"]",
@@ -426,10 +429,7 @@ fn inline_properties_take_an_optional_comma() {
         ("deploy server release: tag", "server | - | - | release"),
         ("deploy as job host: server", "- | job | - | host"),
         ("deploy when enabled host: server", "- | - | enabled | host"),
-        ("deploy when host: server", "when | - | - | host"),
         ("deploy when: enabled", "- | - | - | when"),
-        ("deploy when when host: server", "- | - | when | host"),
-        ("deploy when when x release: tag", "when | - | x | release"),
         ("deploy server when: enabled", "server | - | - | when"),
         ("deploy as: 42", "- | - | - | as"),
         ("deploy server as: 42", "server | - | - | as"),
@@ -511,6 +511,11 @@ fn inline_properties_reject_glued_keys_and_misplaced_separators() {
         ("deploy host: f(x)release: tag", (1, 18)),
         ("deploy host: [\"a\"]release: tag", (1, 19)),
         ("deploy when f(x)host: y", (1, 17)),
+        ("deploy when", (1, 12)),
+        ("deploy when host: server", (1, 19)),
+        ("deploy when:", (1, 13)),
+        ("deploy when when host: server", (1, 13)),
+        ("deploy when not in xs", (1, 17)),
         ("deploy host: server,, release: tag", (1, 21)),
         ("deploy,, host: server", (1, 8)),
         ("deploy host: server,", (1, 21)),
@@ -608,9 +613,9 @@ fn the_error_stands_at_the_first_token_that_cannot_continue() {
             ("RCL1101", 1, 14),
         ),
         (
-            "a dotted when is the primary argument",
+            "when starts a guard and is no dotted key",
             "exec when.x: 1\n",
-            ("RCL1101", 1, 14),
+            ("RCL1101", 1, 10),
         ),
         (
             "a key of a block of fields in the block",
@@ -706,8 +711,8 @@ fn policy_and_args_in_defaults_take_a_block_of_fields() {
             &[("RCL1202", 2, 11)],
         ),
         (
-            "a typed construction",
-            "defaults for exec:\n    args: Server\n        host: \"a\"\n",
+            "a typed block",
+            "defaults for exec:\n    args: Server:\n        host: \"a\"\n",
             &[("RCL1202", 2, 11)],
         ),
         (
@@ -1329,15 +1334,15 @@ fn a_collect_block_that_misses_a_part_stays_in_the_tree() {
             [("RCL1202".into(), line, column)],
             "{name}"
         );
-        let Expr::Elements { items, span } = &parsed.file.output.as_ref().unwrap().value else {
+        let Expr::Elements(block) = &parsed.file.output.as_ref().unwrap().value else {
             panic!("{name}: a list")
         };
-        let Some(Expr::Collect(collect)) = items.last() else {
-            panic!("{name}: the collect element is gone: {items:?}")
+        let Some(Expr::Collect(collect)) = block.values().last() else {
+            panic!("{name}: the collect element is gone: {block:?}")
         };
         assert_eq!(collect.each.is_some(), each, "{name}");
         assert_eq!(collect.item.is_some(), item, "{name}");
-        assert_eq!(span.end as usize, source.trim_end().len(), "{name}");
+        assert_eq!(block.span.end as usize, source.trim_end().len(), "{name}");
     }
 
     // An entry of defaults keeps its value too.
@@ -1395,6 +1400,125 @@ fn collect_requires_each_and_item_and_rejects_repeated_parts() {
     assert_eq!(errors(&parsed)[0].0, "RCL1201");
 }
 
+/// The form of a typed record, its type and the text of its fields or
+/// elements. Fields have braces or not.
+fn construct(p: &Parsed, value: &Expr) -> String {
+    let Expr::Construct(construct) = value else {
+        return format!("no typed record: {value:?}");
+    };
+    let fields = |f: &rcl_syntax::ast::Fields| {
+        let keys: Vec<_> = f.fields.iter().map(|f| text(p, f.key.span())).collect();
+        keys.join(" ")
+    };
+    let (form, body) = match &construct.body {
+        Body::Braces(f) => ("braces", fields(f)),
+        Body::Fields(f) => ("fields", fields(f)),
+        Body::Elements(list) => ("elements", list.items.len().to_string()),
+    };
+    format!("{form} | {} | {body}", construct.ty)
+}
+
+#[test]
+fn a_typed_record_keeps_its_type_and_its_form() {
+    for (source, want) in [
+        ("output: Server {}\n", "braces | Server | "),
+        (
+            "output: Server {host, port: 1}\n",
+            "braces | Server | host port",
+        ),
+        (
+            "output: Server {\n    host\n    port: 1\n}\n",
+            "braces | Server | host port",
+        ),
+        (
+            "output: lib.Page[int] {a: 1}\n",
+            "braces | lib.Page[int] | a",
+        ),
+        ("output: map[int] {a: 1}\n", "braces | map[int] | a"),
+        (
+            "output: Server:\n    host\n    port: 1\n",
+            "fields | Server | host port",
+        ),
+        (
+            "output: list[Server]:\n    - host: 1\n    - 2\n",
+            "elements | list[Server] | 2",
+        ),
+        (
+            "output: Page = Server:\n    host: 1\n",
+            "fields | Server | host",
+        ),
+    ] {
+        let p = parse("main.rcl", source.as_bytes());
+        assert_eq!(errors(&p), [], "{source}");
+        let output = p.file.output.as_ref().unwrap();
+        assert_eq!(construct(&p, &output.value), want, "{source}");
+    }
+}
+
+#[test]
+fn a_name_and_a_colon_after_a_key_or_a_dash_are_a_field() {
+    // The parser reads each value the same whether a type has the name.
+    for types in ["", "type Server:\n    host: int\n"] {
+        for (source, line) in [
+            ("values: web: Server: 80\n", true),
+            ("values:\n    web: Server: 80\n", true),
+            ("values:\n    web:\n        Server: 80\n", false),
+        ] {
+            let source = format!("{types}{source}");
+            let p = parse("main.rcl", source.as_bytes());
+            if source.contains("values: web") {
+                // A line holds one level of fields.
+                assert_eq!(errors(&p)[0].0, "RCL1101", "{source}");
+                continue;
+            }
+            assert_eq!(errors(&p), [], "{source}");
+            let Some(Item::Values(block)) = p.file.items.last() else {
+                panic!("{source}")
+            };
+            let Expr::Fields(fields) = &block.bindings[0].value else {
+                panic!("{source}")
+            };
+            assert_eq!(fields.line, line, "{source}");
+            assert_eq!(text(&p, fields.fields[0].key.span()), "Server");
+        }
+        for element in [
+            "- Server: \"foo\"",
+            "- Server:\n          host: 1",
+            "- Server: {host: 1}",
+        ] {
+            let source = format!("{types}output:\n    {element}\n");
+            let p = parse("main.rcl", source.as_bytes());
+            assert_eq!(errors(&p), [], "{source}");
+            let list = p.file.output.as_ref().unwrap().value.elements().unwrap();
+            let Some(Expr::Fields(fields)) = list.first() else {
+                panic!("{source}")
+            };
+            assert_eq!(text(&p, fields.fields[0].key.span()), "Server");
+        }
+    }
+}
+
+#[test]
+fn directives_before_elements_and_outputs_belong_to_them() {
+    let source = "match os:\n    1:\n        @nolint(a): \"x\"\n        output: 1\n    else:\n        output: 2\n@nolint(b): \"x\"\n@nolint(c): \"x\"\noutput: list[int]:\n    - 1\n    @nolint(d): \"x\"\n    @nolint(e): \"x\"\n    - 2\n";
+    let p = parse("main.rcl", source.as_bytes());
+    assert_eq!(errors(&p), []);
+    let output = p.file.output.as_ref().unwrap();
+    assert_eq!(output.directives.len(), 2);
+    let Expr::Construct(typed) = &output.value else {
+        panic!("{:?}", output.value)
+    };
+    let Body::Elements(list) = &typed.body else {
+        panic!("{:?}", typed.body)
+    };
+    let counts: Vec<_> = list.items.iter().map(|e| e.directives.len()).collect();
+    assert_eq!(counts, [0, 2]);
+    assert_eq!(
+        text(&p, list.span),
+        "- 1\n    @nolint(d): \"x\"\n    @nolint(e): \"x\"\n    - 2"
+    );
+}
+
 #[test]
 fn collect_can_be_nested_in_an_item_and_record_field() {
     let nested = "values:\n    nested: collect\n        each: row in rows\n        item: collect\n            each: value in row\n            item: value\n";
@@ -1404,14 +1528,37 @@ fn collect_can_be_nested_in_an_item_and_record_field() {
 }
 
 #[test]
-fn collect_can_still_name_a_variable_without_a_block() {
-    let source = "param collect: int = 1\noutput: collect\n";
-    let parsed = parse("main.rcl", source.as_bytes());
+fn the_words_of_a_collection_name_fields_and_no_values() {
+    for word in ["when", "for", "each", "collect"] {
+        for (source, error) in [
+            (format!("output: {{{word}: 1}}\n"), None),
+            (format!("output:\n    {word}: 1\n"), None),
+            (format!("output: result.{word}\n"), None),
+            (format!("type T:\n    {word}: int\n"), None),
+            (
+                format!("param {word}: int = 1\n"),
+                Some(("RCL1205".to_owned(), 1, 7)),
+            ),
+            (
+                format!("values: {word}: 1\n"),
+                Some(("RCL1205".to_owned(), 1, 9)),
+            ),
+            (
+                format!("output: 1 + {word}\n"),
+                Some(("RCL1101".to_owned(), 1, 13)),
+            ),
+            // After a key, the word can be a key of its own.
+            (
+                format!("output: {word} + 1\n"),
+                Some(("RCL1101".to_owned(), 1, 10 + word.len() as u32)),
+            ),
+        ] {
+            let parsed = parse("main.rcl", source.as_bytes());
+            assert_eq!(errors(&parsed).first(), error.as_ref(), "{source}");
+        }
+    }
+    let parsed = parse("main.rcl", b"param new = 1\noutput: new\n");
     assert_eq!(errors(&parsed), []);
-    let Expr::Name(name) = &parsed.file.output.as_ref().unwrap().value else {
-        panic!("a variable reference")
-    };
-    assert_eq!(name.name, "collect");
 }
 
 #[test]
@@ -1591,7 +1738,7 @@ output: selected
     assert_eq!(text(&parsed, value.subject.span()), "tree.match");
     assert_eq!(value.arms.len(), 2);
     assert_eq!(value.arms[0].head.patterns.len(), 2);
-    assert!(matches!(value.arms[0].value, Expr::Elements { .. }));
+    assert!(matches!(value.arms[0].value, Expr::Elements(_)));
     let Expr::Match(inner) = &value.arms[1].value else {
         panic!("nested match")
     };
@@ -1852,9 +1999,9 @@ fn dotted_arguments_group_adjacent_prefixes_at_each_level() {
         ),
         ("output:\n    a.b: 1\n    a: 2\n", "RCL1201", 3, 5),
         ("deploy x.a: 1, when: true, x.b: 2\n", "RCL1201", 1, 28),
-        // A dotted name on a line is a member access, which no colon
-        // follows (language.md, section 39.4).
-        ("output:\n    x: a.b: 1\n", "RCL1101", 2, 11),
+        // A dotted name on a line is a member access or a type (language.md,
+        // sections 11.2 and 39.4), and the block of a type is not on its line.
+        ("output:\n    x: a.b: 1\n", "RCL1101", 2, 13),
     ] {
         let parsed = parse("keys.rcl", source.as_bytes());
         assert_eq!(
@@ -1873,15 +2020,16 @@ fn dotted_arguments_group_adjacent_prefixes_at_each_level() {
 fn forward_keeps_dotted_sources_filters_and_the_directive_span() {
     for filter in ["", " only [host, port,]", " except [host, port]"] {
         let directive = format!("forward config.server{filter}");
-        let source = format!("values:\n    x: Target\n        {directive}\n        forward: 3\n");
+        let source = format!("values:\n    x: Target:\n        {directive}\n        forward: 3\n");
         let p = parse("f.rcl", source.as_bytes());
         assert_eq!(errors(&p), []);
         let Item::Values(block) = &p.file.items[0] else {
             panic!()
         };
-        let Expr::Construct { fields, .. } = &block.bindings[0].value else {
+        let Expr::Construct(construct) = &block.bindings[0].value else {
             panic!()
         };
+        let fields = construct.fields().unwrap();
         assert_eq!(fields.fields.len(), 1);
         let fwd = fields.forward.as_ref().unwrap();
         assert_eq!(text(&p, fwd.span), directive);
@@ -1900,20 +2048,20 @@ fn forward_keeps_dotted_sources_filters_and_the_directive_span() {
         "forward x except y",
         "forward a.b.",
     ] {
-        let source = format!("values:\n    x: T\n        {line}\n");
+        let source = format!("values:\n    x: T:\n        {line}\n");
         assert_eq!(
             errors(&parse("f.rcl", source.as_bytes()))[0].0,
             "RCL1101",
             "{line}"
         );
     }
-    let source = "values:\n    x: T\n        forward a\n        forward b\n";
+    let source = "values:\n    x: T:\n        forward a\n        forward b\n";
     assert_eq!(
         errors(&parse("f.rcl", source.as_bytes())),
         [("RCL1201".into(), 4, 9)]
     );
     let deep = format!(
-        "values:\n    x: T\n        forward {}item\n",
+        "values:\n    x: T:\n        forward {}item\n",
         "a.".repeat(MAX_DEPTH + 1)
     );
     assert!(
@@ -1925,16 +2073,19 @@ fn forward_keeps_dotted_sources_filters_and_the_directive_span() {
 
 #[test]
 fn typed_blocks_need_an_indent_and_preserve_index_expressions() {
-    let source = "values:\n    a: map[int]\n        x: 1\n    b: map[int]\noutput: map[int] = a\n";
+    let source = "values:\n    a: map[int]:\n        x: 1\n    b: map[int]\noutput: map[int] = a\n";
     let parsed = parse("maps.rcl", source.as_bytes());
     assert_eq!(errors(&parsed), []);
     let Item::Values(block) = &parsed.file.items[0] else {
         panic!("values")
     };
-    let Expr::Construct { ty, fields } = &block.bindings[0].value else {
-        panic!("constructor")
+    let Expr::Construct(construct) = &block.bindings[0].value else {
+        panic!("a typed block")
     };
-    assert_eq!(ty.to_string(), "map[int]");
+    assert_eq!(construct.ty.to_string(), "map[int]");
+    let Body::Fields(fields) = &construct.body else {
+        panic!("fields")
+    };
     assert_eq!(fields.fields.len(), 1);
     assert!(!fields.line);
     assert!(matches!(block.bindings[1].value, Expr::Index { .. }));
@@ -1942,9 +2093,9 @@ fn typed_blocks_need_an_indent_and_preserve_index_expressions() {
     assert_eq!(output.ty.as_ref().unwrap().to_string(), "map[int]");
     assert!(matches!(output.value, Expr::Name(_)));
 
-    let mut source = String::from("output: map[string]\n");
+    let mut source = String::from("output: map[string]:\n");
     for i in 1..=MAX_DEPTH + 1 {
-        source.push_str(&format!("{}name: map[string]\n", " ".repeat(i)));
+        source.push_str(&format!("{}name: map[string]:\n", " ".repeat(i)));
     }
     let parsed = parse("deep.rcl", source.as_bytes());
     assert!(errors(&parsed).iter().any(|e| e.0 == "RCL1102"));
@@ -1955,15 +2106,15 @@ fn block_list_allows_nested_elements_and_rejects_bad_indents() {
     let source = "output:\n    -\n        - 1\n        - 2\n    - [3]\n";
     let parsed = parse("list.rcl", source.as_bytes());
     assert_eq!(errors(&parsed), []);
-    let Expr::Elements { items, span } = &parsed.file.output.as_ref().unwrap().value else {
+    let Expr::Elements(block) = &parsed.file.output.as_ref().unwrap().value else {
         panic!("list")
     };
     assert_eq!(
-        text(&parsed, *span),
+        text(&parsed, block.span),
         source.trim_end().strip_prefix("output:\n    ").unwrap()
     );
-    assert!(matches!(items[0], Expr::Elements { .. }));
-    assert!(matches!(items[1], Expr::List { .. }));
+    assert!(matches!(block.items[0].value, Expr::Elements(_)));
+    assert!(matches!(block.items[1].value, Expr::List { .. }));
 
     for source in [
         "output:\n    - name: 1\n     other: 2\n",

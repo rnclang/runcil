@@ -1018,11 +1018,13 @@ impl<'a> Checker<'a> {
                 // Give an empty list its type and diagnose a bad element at
                 // its own span. Infer nonempty nested lists before choosing
                 // between the argument type and the element type.
+                let elements = inner.elements();
                 let hint = match inner {
-                    ast::Expr::List { items, .. } | ast::Expr::Elements { items, .. }
-                        if !matches!(item, Type::List(_))
+                    _ if elements.is_some_and(|items| {
+                        !matches!(item, Type::List(_))
                             || items.is_empty()
-                            || items.iter().any(crate::expr::is_empty_list) =>
+                            || items.into_iter().any(crate::expr::is_empty_list)
+                    }) =>
                     {
                         Some(ty)
                     }

@@ -7,7 +7,7 @@ use rcl_syntax::ast::{
     SectionPart, Template, TemplatePart,
 };
 
-use super::{INDENT, Printer};
+use super::{INDENT, Printer, Slot, is_block};
 
 pub(super) fn names(ids: &[Ident], separator: &str) -> String {
     ids.iter()
@@ -40,8 +40,9 @@ impl Printer<'_> {
                     let mark = if field.optional.is_some() { "?" } else { "" };
                     let mut line = format!("{}{mark}: {}", field.name.name, field.ty);
                     if let Some(value) = &field.default {
-                        line.push_str(" = ");
-                        line.push_str(&self.expr(value));
+                        line = self.settle(INDENT, field.span.end, &|p| {
+                            format!("{line} = {}", p.expr(value))
+                        });
                     }
                     self.unit(INDENT, field.span.start, field.span.end, &line);
                 }
@@ -118,20 +119,26 @@ impl Printer<'_> {
                     for s in entries {
                         let head = format!("{}: {}", s.name.name, s.ty);
                         let span = s.header;
-                        if let Some(fields) = &s.settings
-                            && self.compact_fields(span, fields)
+                        let Some(fields) = &s.settings else {
+                            self.unit(INDENT, span.start, span.end, &head);
+                            continue;
+                        };
+                        // A colon stands before a block, and none before
+                        // settings on the line (format.md, section 9.5).
+                        if fields.line
+                            && fields.fields.len() <= 3
+                            && !fields.fields.iter().any(|field| is_block(&field.value))
                         {
-                            let parts = self.field_lines(fields, INDENT * 2);
-                            let line = format!("{head} {}", parts.join(", "));
-                            if self.fits(INDENT, &line, fields.span.end) {
-                                self.unit(INDENT, span.start, fields.span.end, &line);
+                            let line = format!("{head} {}", self.line_fields(fields));
+                            let end = fields.span.end;
+                            if let Some(line) = self.one_line(INDENT, span.start, end, line) {
+                                self.unit(INDENT, span.start, end, &line);
                                 continue;
                             }
                         }
-                        self.unit(INDENT, span.start, span.end, &head);
-                        if let Some(fields) = &s.settings {
-                            self.field_body(self.column(span.start), fields, INDENT);
-                        }
+                        self.unit(INDENT, span.start, span.end, &format!("{head}:"));
+                        self.entries(fields, 2 * INDENT);
+                        self.block_end(self.column(span.start), 2 * INDENT);
                     }
                     self.block_end(self.column(head.start), INDENT);
                 }
@@ -186,33 +193,29 @@ impl Printer<'_> {
         let header = defaults.header;
         let entries = &defaults.entries;
         let end = entries.last().map_or(header.end, |e| e.span().end);
-        let column = self.column(header.start);
         if defaults.line
-            && !self.has_comment(header.start, end, true, column)
-            && let Some(parts) = self.line_parts(entries, indent + INDENT)
+            && let Some(parts) = self.line_parts(entries)
+            && let Some(line) = self.one_line(indent, header.start, end, format!("{head} {parts}"))
         {
-            let line = format!("{head} {parts}");
-            if self.fits(indent, &line, end) {
-                self.unit(indent, header.start, end, &line);
-                return;
-            }
+            self.unit(indent, header.start, end, &line);
+            return;
         }
         self.unit(indent, header.start, header.end, &head);
         for entry in entries {
             self.part(entry, indent + INDENT);
         }
-        self.block_end(column, indent + INDENT);
+        self.block_end(self.column(header.start), indent + INDENT);
     }
 
     fn named_value(&mut self, part: &NamedValue, indent: usize) {
         let key = &part.key;
         match &part.value {
-            ArgValue::Fields(fields) => self.fields(&key.name, key.span, fields, indent),
-            ArgValue::Expr(expr) => {
-                let line = self.after(&format!("{}:", key.name), expr, indent);
-                self.unit(indent, key.span.start, expr.span().end, &line);
+            ArgValue::Fields(fields) => self.fields(indent, &key.name, key.span, fields),
+            ArgValue::Expr(value) => {
+                let head = format!("{}:", key.name);
+                self.entry(indent, &head, key.span, value, Slot::Key)
             }
-        }
+        };
     }
 
     fn template(&mut self, template: &Template) {
@@ -249,8 +252,9 @@ impl Printer<'_> {
                 SectionPart::When(key, value) => (*key, value, "when:".into()),
                 SectionPart::Separator(key, value) => (*key, value, "separator:".into()),
             };
-            let line = format!("{prefix} {}", self.expr(value));
-            self.unit(2 * INDENT, key.start, value.span().end, &line);
+            let end = value.span().end;
+            let line = self.settle(2 * INDENT, end, &|p| format!("{prefix} {}", p.expr(value)));
+            self.unit(2 * INDENT, key.start, end, &line);
         }
         self.named_value(&section.text, 2 * INDENT);
         self.block_end(self.column(start), 2 * INDENT);

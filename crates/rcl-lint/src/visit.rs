@@ -5,8 +5,8 @@
 use std::collections::HashSet;
 
 use rcl_syntax::ast::{
-    ArgValue, Decl, Expr, Fields, GroupPart, Ident, Item, Key, Member, ParamEntry, Piece,
-    Predicate, Property, SectionPart, Str, TemplatePart, TypeRef,
+    ArgValue, Body, Decl, Elements, Expr, Fields, GroupPart, Ident, Item, Key, Member, ParamEntry,
+    Piece, Predicate, Property, SectionPart, Str, TemplatePart, TypeRef,
 };
 
 use crate::tree::Tree;
@@ -43,6 +43,20 @@ impl Place {
 pub(crate) enum Part<'a> {
     Expr(&'a Expr),
     Name(&'a Ident),
+    /// The block of a property. Its values are parts of their own.
+    Block(&'a Fields),
+}
+
+/// The elements of a list block, also of a typed one.
+pub(crate) fn elements(expr: &Expr) -> Option<&Elements> {
+    match expr {
+        Expr::Elements(block) => Some(block),
+        Expr::Construct(construct) => match &construct.body {
+            Body::Elements(block) => Some(block),
+            Body::Braces(_) | Body::Fields(_) => None,
+        },
+        _ => None,
+    }
 }
 
 /// Calls `f` with the insertions of a string: `$name`, and the
@@ -97,7 +111,8 @@ pub(crate) fn roots<'a>(tree: &Tree<'a>, f: &mut dyn FnMut(Part<'a>, &Place)) {
                         }
                         TemplatePart::Values(values) => {
                             for binding in &values.bindings {
-                                f(Part::Expr(&binding.value), &none);
+                                let place = Place::owner(binding.name.span.start);
+                                f(Part::Expr(&binding.value), &place);
                             }
                         }
                         TemplatePart::Section(section) => {
@@ -140,7 +155,7 @@ pub(crate) fn roots<'a>(tree: &Tree<'a>, f: &mut dyn FnMut(Part<'a>, &Place)) {
     }
     items(tree, &tree.file.items, f);
     if let Some(output) = &tree.file.output {
-        f(Part::Expr(&output.value), &none);
+        f(Part::Expr(&output.value), &Place::owner(output.span.start));
     }
 }
 
@@ -205,7 +220,7 @@ fn items<'a>(tree: &Tree<'a>, list: &'a [Item], f: &mut dyn FnMut(Part<'a>, &Pla
                 for case in &step.cases {
                     items(tree, &case.items, f);
                     if let Some(output) = &case.output {
-                        f(Part::Expr(&output.value), &Place::default());
+                        f(Part::Expr(&output.value), &Place::owner(output.span.start));
                     }
                 }
             }
@@ -250,6 +265,7 @@ fn arg_value<'a>(value: &'a ArgValue, place: &Place, f: &mut dyn FnMut(Part<'a>,
 /// The values of a block of fields, with the path of each key below the
 /// path of `place`.
 fn fields<'a>(block: &'a Fields, place: &Place, f: &mut dyn FnMut(Part<'a>, &Place)) {
+    f(Part::Block(block), place);
     if let Some(forward) = &block.forward {
         f(Part::Expr(&forward.source), place);
     }
@@ -285,7 +301,7 @@ pub(crate) fn each<'a>(expr: &'a Expr, f: &mut dyn FnMut(Part<'a>)) {
         | Expr::Name(_) => {}
         Expr::Str(s) => insertions(s, &mut |part| match part {
             Part::Expr(inner) => each(inner, f),
-            Part::Name(_) => f(part),
+            Part::Name(_) | Part::Block(_) => f(part),
         }),
         Expr::Call(call) => {
             for arg in &call.args {
@@ -315,17 +331,17 @@ pub(crate) fn each<'a>(expr: &'a Expr, f: &mut dyn FnMut(Part<'a>)) {
             }
         }
         Expr::Fields(block) | Expr::Record(block) => each_field(block, f),
-        Expr::Construct { fields: block, .. } => each_field(block, f),
+        Expr::Construct(construct) => match &construct.body {
+            Body::Braces(block) | Body::Fields(block) => each_field(block, f),
+            Body::Elements(block) => block.values().for_each(|item| each(item, f)),
+        },
         Expr::Index { base, index, .. } => {
             each(base, f);
             each(index, f);
         }
         Expr::Field { base, .. } => each(base, f),
-        Expr::Elements { items, .. } | Expr::List { items, .. } => {
-            for item in items {
-                each(item, f);
-            }
-        }
+        Expr::Elements(block) => block.values().for_each(|item| each(item, f)),
+        Expr::List { items, .. } => items.iter().for_each(|item| each(item, f)),
         Expr::Paren { inner, .. } => each(inner, f),
         Expr::Not { operand, .. } | Expr::Negative { operand, .. } => each(operand, f),
         Expr::Test { operand, .. } => each(operand, f),
@@ -362,7 +378,7 @@ fn each_field<'a>(block: &'a Fields, f: &mut dyn FnMut(Part<'a>)) {
         if let Key::Str(s) = &field.key {
             insertions(s, &mut |part| match part {
                 Part::Expr(inner) => each(inner, f),
-                Part::Name(_) => f(part),
+                Part::Name(_) | Part::Block(_) => f(part),
             });
         }
         each(&field.value, f);
@@ -378,7 +394,7 @@ pub(crate) fn uses<'a>(tree: &Tree<'a>) -> HashSet<&'a str> {
         Part::Name(id) | Part::Expr(Expr::Name(id)) => {
             names.insert(id.name.as_str());
         }
-        Part::Expr(Expr::Construct { ty, .. }) => types(ty, names),
+        Part::Expr(Expr::Construct(construct)) => types(&construct.ty, names),
         Part::Expr(Expr::Call(call)) => {
             for t in &call.types {
                 types(t, names);
@@ -396,11 +412,11 @@ pub(crate) fn uses<'a>(tree: &Tree<'a>) -> HashSet<&'a str> {
                 types(t, names);
             }
         }
-        Part::Expr(_) => {}
+        Part::Expr(_) | Part::Block(_) => {}
     };
     roots(tree, &mut |root, _| match root {
         Part::Expr(expr) => each(expr, &mut |part| read(part, &mut names)),
-        Part::Name(_) => read(root, &mut names),
+        Part::Name(_) | Part::Block(_) => read(root, &mut names),
     });
     for decl in &tree.file.declarations {
         match decl {

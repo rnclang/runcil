@@ -29,6 +29,8 @@ check/profiles.yaml	on gives the steps of a group the profile of its session
 check/profiles.yaml	package and service on a Linux machine in a program for macOS
 check/profiles.yaml	package on a Mac behind a session
 check/profiles.yaml	package on the Mac that runs the program
+check/profiles.yaml	sudo in on of a group has the profile of the target around the group
+check/profiles.yaml	sudo in the sessions block of a group has the profile of the target around the group
 check/profiles.yaml	sudo without a declaration has the profile of the target
 check/profiles.yaml	the same module with a required session of another profile
 check/secrets.yaml	a field that run does not have
@@ -45,7 +47,9 @@ check/targets.yaml	a group on sudo and on the target
 check/targets.yaml	a module on the target, through sudo, on local and on a declared session
 check/targets.yaml	on with a value that is no session
 check/targets.yaml	on with ssh, which needs settings
+check/targets.yaml	sudo without a declaration in via of a session of a group
 check/targets.yaml	the target and sudo in using and in via
+history/command-line.yaml	newest record where the directory without --history does not exist
 lint/rules.yaml	a list with one element for a parameter with the marker single
 lint/rules.yaml	a secret on standard input
 lint/rules.yaml	an exposed secret in a command line
@@ -98,6 +102,8 @@ run/inventory.yaml	with --max-failures 2 the two other hosts run	rnclang/runcil#
 run/markers.yaml	an operation of a package takes one item from defaults and from its line	rnclang/runcil#37
 run/modules.yaml	defaults of embedded parameters	rnclang/runcil#370
 run/modules.yaml	defaults of parameters that are embedded twice	rnclang/runcil#370
+run/network-answers.yaml	a colon in the user name of a URL is an invalid argument	rnclang/runtime#187
+run/network-answers.yaml	expect accepts a redirection that is not followed	rnclang/rnclang#310
 run/network-tries.yaml	a machine that does not forward the connection fails the run	rnclang/runcil#38
 run/network-tries.yaml	a machine that does not forward the connection is not tried again	rnclang/runcil#38
 run/network.yaml	a body whose session cannot be opened did not start the request	rnclang/runcil#38
@@ -140,6 +146,15 @@ run/recovery.yaml	no backup and no change when a stream has the same content	rnc
 run/secrets.yaml	a dry run asks the question	rnclang/runcil#34
 run/secrets.yaml	a dry run of random.string reads a file that exists	rnclang/runcil#34
 run/secrets.yaml	a dry run of random.string writes no file that does not exist	rnclang/runcil#34
+run/session-lifetime.yaml	a cancellation after the operation was sent gives unknown	rnclang/runcil#38
+run/session-lifetime.yaml	a cancellation while the session opens gives notStarted	rnclang/runcil#38
+run/session-lifetime.yaml	a deadline while the session opens gives notStarted	rnclang/runcil#38
+run/session-lifetime.yaml	a hook on a session whose settings failed works on no machine	rnclang/runcil#38
+run/session-lifetime.yaml	a setting of a session at the top of a module fails the binding of the invocation	rnclang/runcil#38
+run/session-lifetime.yaml	on sudo is the session of the sequence that holds the group	rnclang/runcil#38
+run/session-lifetime.yaml	sudo in the sessions block of a group outlives the group	rnclang/runcil#38
+run/session-lifetime.yaml	sudo in via counts as declared just before the session that names it	rnclang/runcil#38
+run/session-lifetime.yaml	the events of a session without a declaration name its type	rnclang/runcil#38
 run/sessions.yaml	canceled run closes its sessions	rnclang/runcil#38
 run/sessions.yaml	connection lost while a process runs	rnclang/runcil#38
 run/sessions.yaml	lost connection and a process with readOnly	rnclang/runcil#38
@@ -235,6 +250,7 @@ run/targets.yaml	sudo in a group works through the target of the group	rnclang/r
 run/targets.yaml	sudo is one session for a sequence of steps	rnclang/runcil#38
 run/targets.yaml	the target in the sessions of a group is the target around the group	rnclang/runcil#38
 run/titles.yaml	a title that cannot be evaluated fails the step before it starts	rnclang/rnclang#288
+syntax/sessions.yaml	a block of settings in a group
 syntax/sessions.yaml	a group with sessions and on
 syntax/sessions.yaml	on given twice
 tool/inventory.yaml	a group with an exclusion

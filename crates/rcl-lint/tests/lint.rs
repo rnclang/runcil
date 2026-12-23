@@ -9,7 +9,7 @@ use rcl_lint::{Finding, Kind, Registry, locate, owners, suppress, validate};
 fn paths(source: &str) -> Vec<(Kind, Vec<String>)> {
     let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-    owners(&parsed.file, &rcl_contract::spec())
+    owners(&parsed, &rcl_contract::spec())
         .into_iter()
         .map(|o| (o.kind, o.properties.into_iter().map(|(p, _)| p).collect()))
         .collect()
@@ -66,7 +66,7 @@ fn short_forms_give_the_paths_of_their_expanded_forms() {
 fn advice(source: &str, rules: &[&str], findings: &[(&str, u32, u32)]) -> Vec<(String, u32, u32)> {
     let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
     let registry = Registry::with(rules.iter().map(|r| (*r).to_owned()));
-    let owners = owners(&parsed.file, &rcl_contract::spec());
+    let owners = owners(&parsed, &rcl_contract::spec());
     let (errors, failed) = validate(&owners, &registry, &parsed.source);
     assert!(errors.is_empty(), "{errors:?}");
     let findings: Vec<_> = findings
@@ -128,7 +128,7 @@ fn a_directive_names_registered_rules_and_given_properties() {
     let source = "@nolint(missing-title, unused-nolint, RCL7016)[env.HOME]: \"Reason\"\n\
                   @[env.PATH]: \"/bin\"\nexec \"make\"\n";
     let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
-    let owners = owners(&parsed.file, &rcl_contract::spec());
+    let owners = owners(&parsed, &rcl_contract::spec());
     let (errors, failed) = validate(&owners, &Registry::standard(), &parsed.source);
     let at: Vec<_> = errors
         .iter()
@@ -143,4 +143,83 @@ fn a_directive_names_registered_rules_and_given_properties() {
         ]
     );
     assert!(failed[0].contains(&0));
+}
+
+#[test]
+fn an_entry_of_an_element_matches_the_advice_inside_it() {
+    // Each row: a source, the advice of rule-a and rule-b, and the advice
+    // that is reported.
+    type At<'a> = &'a [(&'a str, u32, u32)];
+    let rows: &[(&str, &str, At, At)] = &[
+        (
+            "every line of the element, and nothing after it",
+            "exec \"a\":\n    rows:\n        @nolint(rule-a): \"Reason\"\n        - x: 1\n          y: 2\n        - z: 3\n",
+            &[("rule-a", 4, 11), ("rule-a", 5, 14), ("rule-a", 6, 11)],
+            &[("rule-a", 6, 11)],
+        ),
+        (
+            "only the rules that it names",
+            "values:\n    rows:\n        @nolint(rule-a): \"Reason\"\n        - x: 1\n",
+            &[("rule-b", 4, 11)],
+            &[("unused-nolint", 3, 17), ("rule-b", 4, 11)],
+        ),
+        (
+            "an element before the selector of its property",
+            "@nolint(rule-a)[rows]: \"Property\"\nexec \"a\":\n    rows:\n        @nolint(rule-a): \"Element\"\n        - x: 1\n",
+            &[("rule-a", 5, 11)],
+            &[("unused-nolint", 1, 9)],
+        ),
+        (
+            "the inner of two elements, and the outer one without it",
+            "output:\n    @nolint(rule-a, rule-b): \"Outer\"\n    - rows:\n          @nolint(rule-a): \"Inner\"\n          - x: 1\n",
+            &[("rule-a", 5, 13), ("rule-b", 5, 13)],
+            &[("unused-nolint", 2, 13)],
+        ),
+        (
+            "the element of a typed list and of a value in a match",
+            "output: match x\n    1: list[any]:\n        @nolint(rule-a): \"Reason\"\n        - 1\n    else:\n        @nolint(rule-a): \"Reason\"\n        - 2\n",
+            &[("rule-a", 4, 11), ("rule-a", 7, 11)],
+            &[],
+        ),
+        (
+            "the output of a case and of the file",
+            "match x:\n    1:\n        @nolint(rule-a): \"Case\"\n        output: 1\n    else:\n        output: 2\n@nolint(rule-b): \"File\"\noutput: 3\n",
+            &[("rule-a", 4, 9), ("rule-a", 6, 9), ("rule-b", 8, 1)],
+            &[("rule-a", 6, 9)],
+        ),
+        (
+            "a binding of a template",
+            "template t:\n    values:\n        @nolint(rule-a): \"Reason\"\n        x: 1\n    text: \"$x\"\n",
+            &[("rule-a", 4, 9)],
+            &[],
+        ),
+    ];
+    for (name, source, found, want) in rows {
+        let want: Vec<_> = want
+            .iter()
+            .map(|&(rule, line, column)| (rule.to_owned(), line, column))
+            .collect();
+        assert_eq!(advice(source, &["rule-a", "rule-b"], found), want, "{name}");
+    }
+}
+
+#[test]
+fn an_element_and_an_output_take_no_selector() {
+    let source = "output:\n    @nolint(camel-case)[x.y]: \"Reason\"\n    - x.y: 1\n";
+    for source in [
+        source.to_owned(),
+        format!("@nolint(camel-case)[x]: \"Reason\"\n{source}"),
+    ] {
+        let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let owners = owners(&parsed, &rcl_contract::spec());
+        let (errors, _) = validate(&owners, &Registry::standard(), &parsed.source);
+        let selectors = source.matches("@nolint").count();
+        assert_eq!(errors.len(), selectors, "{errors:?}");
+        for error in errors {
+            assert_eq!(error.code.to_string(), "RCL2010");
+            let rest = &source[error.position.offset as usize..];
+            assert!(rest.starts_with('x'), "{rest}");
+        }
+    }
 }

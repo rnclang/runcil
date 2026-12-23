@@ -2,7 +2,7 @@
 //! their owner (language.md, sections 3.6 and 39.12, and chapter 40).
 
 use super::dotted::nest;
-use super::{Kind, PROPERTY_WORDS, Parser, R, Stop, Token};
+use super::{Kind, PROPERTY_WORDS, Parser, Place, R, Stop, Token};
 use crate::ast::{
     Directive, DirectiveKind, Expr, Hook, Prefix, Property, Selector, Symbol, Symbols,
 };
@@ -20,6 +20,8 @@ pub(super) enum Owner {
     Group,
     /// An invocation: every directive and every prefix property.
     Invoke,
+    /// The output of a file or of a case: `@nolint`.
+    Output,
     /// Any other construct takes nothing.
     Nothing,
 }
@@ -75,6 +77,22 @@ impl Parser<'_> {
         Ok(chain)
     }
 
+    /// Reads the directives before the dash of a list element. An element
+    /// takes `@nolint` and nothing else (language.md, section 40.2).
+    pub(super) fn element_directives(&mut self) -> R<Vec<Directive>> {
+        let mut directives = Vec::new();
+        while self.peek().kind == Kind::At {
+            let at = self.peek().span;
+            if !self.is_word(self.nth(1), "nolint") {
+                return Err(self.unexpected(self.nth(1), "\"nolint\" before a list element"));
+            }
+            directives.push(self.directive(false)?);
+            self.attached(at);
+        }
+        self.unique_entries(&directives);
+        Ok(directives)
+    }
+
     /// Reports an empty line or a comment line after the prefix at `at`:
     /// the next prefix or the owner starts on the line after its last line
     /// (`RCL1202`, language.md, section 3.6).
@@ -104,6 +122,7 @@ impl Parser<'_> {
         let directives = chain.directives.iter().all(|d| match owner {
             Owner::Directives | Owner::Group | Owner::Invoke => true,
             Owner::Build => d.kind == DirectiveKind::Build,
+            Owner::Output => d.kind == DirectiveKind::NoLint,
             Owner::Nothing => false,
         });
         let prefixes = chain.prefixes.iter().all(|p| match owner {
@@ -403,28 +422,21 @@ impl Parser<'_> {
         {
             return Err(self.unexpected(at, wanted));
         }
-        let value = nest(path, self.value_expr(true)?);
+        let place = if fields && path.is_empty() {
+            Place::Fields
+        } else {
+            Place::Block
+        };
+        let value = nest(path, self.value_expr(place)?);
         if fields {
             if !value.ends_line() {
                 self.expect(Kind::Newline, "the end of the line")?;
             }
-            return match value {
-                Expr::Fields(fields) => Ok((
-                    brackets,
-                    Property::Fields {
-                        name,
-                        fields: *fields,
-                    },
-                )),
-                expr => {
-                    self.issue(
-                        Code::UnexpectedToken,
-                        expr.span(),
-                        "expected a block of fields",
-                    );
-                    Err(Stop)
-                }
+            let Expr::Fields(fields) = value else {
+                unreachable!("a block of fields or a dotted key gives fields");
             };
+            let fields = *fields;
+            return Ok((brackets, Property::Fields { name, fields }));
         }
         let value = self.finish_argument(value)?;
         Ok((brackets, Property::Arg { name, value }))

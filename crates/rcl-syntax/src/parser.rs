@@ -21,9 +21,9 @@ use prefix::{Chain, Owner};
 use rcl_diag::{Code, Diagnostic, Position, Source, Span};
 
 use crate::ast::{
-    ArgValue, BinOp, Binding, Decl, Directive, Expr, Field, Fields, File, Ident, Invoke, Item, Key,
-    Marker, MarkerKind, Output, Param, ParamEntry, Params, Piece, Prefix, Property, Str, TypeRef,
-    Values,
+    ArgValue, BinOp, Binding, Body, Construct, Decl, Directive, Element, Elements, Expr, Field,
+    Fields, File, Ident, Invoke, Item, Key, Marker, MarkerKind, Output, Param, ParamEntry, Params,
+    Piece, Prefix, Property, Str, TypeRef, Values,
 };
 use crate::lexer::{Lexed, lex, lex_template};
 use crate::token::{Comment, Kind, StrLit, StrPart, Token};
@@ -49,10 +49,11 @@ pub struct Parsed {
 /// `RCL1102`. values.md, section 18, asks for at least 64 levels.
 pub const MAX_DEPTH: usize = 128;
 
-/// Words that cannot stand as a name in an expression (`VarWord`).
-const VAR_WORDS: [&str; 15] = [
+/// Words that cannot stand as a name in an expression, as the head of an
+/// invocation or as a type (`VarWord`).
+const VAR_WORDS: [&str; 19] = [
     "true", "false", "null", "as", "not", "and", "or", "if", "else", "is", "has", "in", "missing",
-    "present", "match",
+    "present", "match", "when", "for", "each", "collect",
 ];
 
 /// Words that cannot start the head of an invocation (`RootWord`).
@@ -87,9 +88,6 @@ const ROOT_WORDS: [&str; 24] = [
 pub(crate) fn head_word(word: &str) -> bool {
     !VAR_WORDS.contains(&word) && !ROOT_WORDS.contains(&word)
 }
-
-/// Words that cannot be a type (`TypeWord`).
-const TYPE_WORDS: [&str; 4] = ["collect", "missing", "present", "null"];
 
 /// Words that cannot be the name of an argument (`PropertyWord`).
 const PROPERTY_WORDS: [&str; 13] = [
@@ -151,6 +149,26 @@ pub fn parse(name: &str, bytes: &[u8]) -> Parsed {
         comments: lexed.comments,
         file,
         diagnostics,
+    }
+}
+
+/// Where a value stands, which decides the forms that it can have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Inside a line: an expression.
+    Line,
+    /// After `policy`, `args`, `outputs` or `using`: a block of fields.
+    Fields,
+    /// After a list dash: an expression or a block (`Element`).
+    Element,
+    /// After a key in a block: also a typed block (`Value`).
+    Block,
+}
+
+impl Place {
+    /// The place after a key: inside a line or in a block.
+    fn after_key(line: bool) -> Self {
+        if line { Place::Line } else { Place::Block }
     }
 }
 
@@ -301,6 +319,10 @@ impl<'a> Parser<'a> {
         if token.kind != Kind::Error {
             let found = match &token.kind {
                 Kind::Ident => format!("{:?}", self.text(token.span)),
+                // The comma that a line break between braces makes.
+                Kind::Comma if token.span.start == token.span.end => {
+                    Kind::Newline.describe().to_owned()
+                }
                 kind => kind.describe().to_owned(),
             };
             let position = self.position_of(token);
@@ -431,10 +453,21 @@ impl<'a> Parser<'a> {
     fn unexpected_indent(&mut self) {
         let token = self.peek();
         let position = self.position_of(token);
+        // After a type, such as in `web: Server`, the colon is missing.
+        let named = self.pos >= 2
+            && matches!(
+                self.tokens[self.pos - 2].kind,
+                Kind::Ident | Kind::RBracket | Kind::Question
+            );
         self.report(
             Code::InvalidIndentation,
             position,
-            "the line is indented further, but no block starts here",
+            if named {
+                "the line is indented further, but no block starts here: \
+                 a colon at the end of the line before opens a block"
+            } else {
+                "the line is indented further, but no block starts here"
+            },
         );
         self.skip_block();
     }
@@ -527,7 +560,8 @@ impl<'a> Parser<'a> {
                         "params" | "type" | "defaults" | "resources" | "template" | "test"
                         | "handler" | "match" => Owner::Build,
                         "group" => Owner::Group,
-                        "session" | "sessions" | "values" | "output" | "outputs" => Owner::Nothing,
+                        "output" | "outputs" => Owner::Output,
+                        "session" | "sessions" | "values" => Owner::Nothing,
                         _ if starts_invoke => Owner::Invoke,
                         _ => Owner::Nothing,
                     };
@@ -627,7 +661,10 @@ impl<'a> Parser<'a> {
                         }
                         "output" if phase < 2 => {
                             phase = 2;
-                            self.output().map(|o| output = Some(o))
+                            self.output().map(|mut o| {
+                                o.directives = directives;
+                                output = Some(o);
+                            })
                         }
                         // `outputs` starts no invocation (`RootWord`), so the
                         // token after it is the first that cannot continue,
@@ -635,7 +672,10 @@ impl<'a> Parser<'a> {
                         "outputs" if phase < 2 => {
                             phase = 2;
                             if self.nth(1).kind == Kind::Colon {
-                                self.outputs().map(|o| output = Some(o))
+                                self.outputs().map(|mut o| {
+                                    o.directives = directives;
+                                    output = Some(o);
+                                })
                             } else {
                                 Err(self.unexpected(self.nth(1), "\":\" after outputs"))
                             }
@@ -851,8 +891,7 @@ impl<'a> Parser<'a> {
 
     /// Whether `token` can be a type: `TID`.
     fn is_type(&self, token: &Token) -> bool {
-        let word = self.text(token.span);
-        token.kind == Kind::Ident && !VAR_WORDS.contains(&word) && !TYPE_WORDS.contains(&word)
+        token.kind == Kind::Ident && !VAR_WORDS.contains(&self.text(token.span))
     }
 
     /// `Values = "values" ":" Bindings`.
@@ -864,7 +903,7 @@ impl<'a> Parser<'a> {
             let bindings = self
                 .block(colon, |p| {
                     let chain = p.prefixes(false)?;
-                    let mut binding = p.binding(true)?;
+                    let mut binding = p.binding(Place::Block)?;
                     binding.directives = chain.directives;
                     if !binding.value.ends_line() {
                         p.expect(Kind::Newline, "the end of the line")?;
@@ -879,10 +918,10 @@ impl<'a> Parser<'a> {
                 span: start.to(end),
             });
         }
-        let mut bindings = vec![self.binding(false)?];
+        let mut bindings = vec![self.binding(Place::Line)?];
         while self.peek().kind == Kind::Comma {
             self.bump();
-            bindings.push(self.binding(false)?);
+            bindings.push(self.binding(Place::Line)?);
         }
         self.expect(Kind::Newline, "\",\" or the end of the line")?;
         let end = bindings.last().map_or(start, |b| b.span);
@@ -894,11 +933,11 @@ impl<'a> Parser<'a> {
     }
 
     /// `Binding` or `LineBinding`, without the end of the line.
-    fn binding(&mut self, allow_block: bool) -> R<Binding> {
+    fn binding(&mut self, place: Place) -> R<Binding> {
         let name = self.expect_ident("the name of a value")?;
         self.declared(&name);
         self.expect(Kind::Colon, "\":\" after the name of a value")?;
-        let value = self.value_expr(allow_block)?;
+        let value = self.value_expr(place)?;
         Ok(Binding {
             directives: Vec::new(),
             span: name.span.to(value.span()),
@@ -923,6 +962,7 @@ impl<'a> Parser<'a> {
             unreachable!("field_property gives a block of fields");
         };
         Ok(Output {
+            directives: Vec::new(),
             key: name.span,
             fields: true,
             ty: None,
@@ -948,8 +988,9 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let value = self.value_expr(typed)?;
+        let value = self.value_expr(Place::after_key(!typed))?;
         Ok(Output {
+            directives: Vec::new(),
             key,
             fields: false,
             span: key.to(value.span()),
@@ -970,24 +1011,6 @@ impl<'a> Parser<'a> {
         Ok(Some(name))
     }
 
-    /// With no alias or argument yet, preserve an expression named `when`
-    /// wherever a call, index, subtraction or comparison can follow it. A
-    /// property after `when` makes `when` the primary argument.
-    fn starts_bare_guard(&self) -> bool {
-        let condition = |i| {
-            self.starts_expr(self.nth(i))
-                && !(self.is_word(self.nth(i), "not") && self.is_word(self.nth(i + 1), "in"))
-                && !self.starts_line_key(i)
-        };
-        self.is_word(self.peek(), "when")
-            && condition(1)
-            && !matches!(
-                self.nth(1).kind,
-                Kind::LParen | Kind::LBracket | Kind::Minus
-            )
-            && !(self.is_word(self.nth(1), "when") && condition(2))
-    }
-
     /// `Invoke = Header Tail`, including the header of an inline case, which
     /// takes no block.
     fn invoke(&mut self, line_only: bool, prefixes: Vec<Prefix>) -> R<Invoke> {
@@ -1005,7 +1028,7 @@ impl<'a> Parser<'a> {
             head.push(self.expect_ident("the name of an operation after \".\"")?);
         }
         let mut primary = None;
-        if self.starts_expr(self.peek()) && !self.starts_line_key(0) && !self.starts_bare_guard() {
+        if self.starts_expr(self.peek()) && !self.starts_line_key(0) {
             let token = self.peek();
             if token.span.start == self.last_end {
                 return Err(self.unexpected(
@@ -1021,11 +1044,13 @@ impl<'a> Parser<'a> {
             self.step_alias()?
         };
         let mut props = Vec::new();
-        if self.is_word(self.peek(), "when") && !self.starts_line_key(0) {
+        // No value has the name `when`: with a colon after it, it is a key.
+        let guards = |p: &Self| p.is_word(p.peek(), "when") && p.nth(1).kind != Kind::Colon;
+        if guards(self) {
             let key = self.bump().span;
             let value = self.expr()?;
             props.push(Property::When { key, value });
-            if self.is_word(self.peek(), "when") && !self.starts_line_key(0) {
+            if guards(self) {
                 self.issue(Code::Repeated, self.peek().span, "when is given twice");
                 return Err(Stop);
             }
@@ -1142,7 +1167,7 @@ impl<'a> Parser<'a> {
     /// A value after the colon of an argument or declaration part, including
     /// its newline or the end of its block of fields.
     fn arg_value(&mut self) -> R<ArgValue> {
-        let value = self.value_expr(true)?;
+        let value = self.value_expr(Place::Block)?;
         self.finish_argument(value)
     }
 
@@ -1170,10 +1195,10 @@ impl<'a> Parser<'a> {
         let start = self.last_end;
         let line = self.peek().kind != Kind::Newline;
         let mut fields = if line {
-            let mut fields = vec![self.field(false)?];
+            let mut fields = vec![self.field(Place::Line)?];
             while self.peek().kind == Kind::Comma {
                 self.bump();
-                fields.push(self.field(false)?);
+                fields.push(self.field(Place::Line)?);
             }
             fields
         } else {
@@ -1182,7 +1207,7 @@ impl<'a> Parser<'a> {
                 if typed && p.is_word(p.peek(), "forward") && p.nth(1).kind == Kind::Ident {
                     let at = p.peek().span;
                     if forward.is_some() {
-                        p.issue(Code::Repeated, at, "a construction permits one forward");
+                        p.issue(Code::Repeated, at, "a typed block takes one forward");
                     }
                     let depth = p.depth;
                     let result = p.forward();
@@ -1190,7 +1215,7 @@ impl<'a> Parser<'a> {
                     forward.get_or_insert(Box::new(result?));
                     return Ok(None);
                 }
-                let field = p.record_entry(true)?;
+                let field = p.record_entry(Place::Block)?;
                 if !field.value.ends_line() {
                     p.expect(Kind::Newline, "the end of the line")?;
                 }
@@ -1219,7 +1244,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// A qualified record source and the optional filter of a construction.
+    /// A qualified record source and its optional filter.
     fn forward(&mut self) -> R<crate::ast::Forward> {
         let start = self.bump().span;
         let mut source = Expr::Name(self.expect_ident("a record name")?);
@@ -1307,7 +1332,8 @@ impl<'a> Parser<'a> {
     fn argument(&mut self, line: bool) -> R<Property> {
         let token = self.bump();
         let name = self.ident(token);
-        let expr = self.key_value(true, !line, "\":\" after the name of an argument")?;
+        let place = Place::after_key(line);
+        let expr = self.key_value(true, place, "\":\" after the name of an argument")?;
         let value = if line {
             match expr {
                 Expr::Fields(fields) => ArgValue::Fields(*fields),
@@ -1369,9 +1395,9 @@ impl<'a> Parser<'a> {
 
     /// Only complete entries can omit the value. In particular a
     /// bare expression after a colon or dash stays a scalar.
-    fn record_entry(&mut self, block: bool) -> R<Field> {
+    fn record_entry(&mut self, place: Place) -> R<Field> {
         let token = self.peek();
-        let ends_entry = if block {
+        let ends_entry = if place == Place::Block {
             self.nth(1).kind == Kind::Newline
         } else {
             matches!(self.nth(1).kind, Kind::RBrace | Kind::Comma)
@@ -1385,33 +1411,34 @@ impl<'a> Parser<'a> {
                 value: Expr::Name(id),
             });
         }
-        self.field(block)
+        self.field(place)
     }
 
-    fn record_literal(&mut self) -> R<Expr> {
+    /// `RecordLiteral`. The span of the fields is the span of the braces.
+    fn braces(&mut self) -> R<Fields> {
         let open = self.bump().span;
         let mut fields = Vec::new();
         while self.peek().kind != Kind::RBrace {
-            fields.push(self.record_entry(false)?);
+            fields.push(self.record_entry(Place::Line)?);
             if self.peek().kind != Kind::Comma {
                 break;
             }
             self.bump();
         }
         let close = self.expect(Kind::RBrace, "\",\" or \"}\"")?.span;
-        Ok(Expr::Record(Box::new(Fields {
+        Ok(Fields {
             forward: None,
             dotted: false,
             fields,
             line: true,
             span: open.to(close),
-        })))
+        })
     }
 
     /// `Field = Key ":" Expr`, without the end of the line, with
     /// `Key = ID | STR | RAW`. Whether a string key may insert values
     /// depends on the expected type of the block, so the checker decides it.
-    fn field(&mut self, allow_block: bool) -> R<Field> {
+    fn field(&mut self, place: Place) -> R<Field> {
         let token = self.peek();
         let key = match &token.kind {
             Kind::Ident => {
@@ -1424,11 +1451,8 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(self.unexpected(token, "a key")),
         };
-        let value = self.key_value(
-            allow_block && matches!(key, Key::Name(_)),
-            allow_block,
-            "\":\" after a key",
-        )?;
+        let dots = place == Place::Block && matches!(key, Key::Name(_));
+        let value = self.key_value(dots, place, "\":\" after a key")?;
         Ok(Field {
             span: key.span().to(value.span()),
             key,
@@ -1436,64 +1460,101 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// One dash per element. A compact record starts with a synthetic
-    /// newline and indent, so both styles use the regular field parser.
-    fn elements(&mut self) -> R<Expr> {
+    /// Whether the end of the line at hand opens a block of elements. A
+    /// directive in a block after a key belongs to an element.
+    fn starts_elements(&self) -> bool {
+        self.peek().kind == Kind::Newline
+            && self.nth(1).kind == Kind::Indent
+            && matches!(self.nth(2).kind, Kind::Dash | Kind::At)
+    }
+
+    /// `Elements = NL IN (NoLint* DASH Element)+ OUT`. A compact record
+    /// starts with a synthetic newline and indent, so both styles use the
+    /// regular field parser.
+    fn elements(&mut self) -> R<Elements> {
         self.enter()?;
         let colon = self.last_end;
         self.bump();
-        let start = self.nth(1).span;
+        let mut start = None;
         let items = self
             .block(colon, |p| {
-                p.expect(Kind::Dash, "a dash before the list element")?;
-                let value = p.value_expr(true)?;
+                let directives = p.element_directives()?;
+                let dash = p.expect(Kind::Dash, "a dash before the list element")?.span;
+                start.get_or_insert(dash);
+                let value = p.value_expr(Place::Element)?;
                 if !value.ends_line() {
                     p.expect(Kind::Newline, "the end of the element")?;
                 }
-                Ok(value)
+                Ok(Element { directives, value })
             })
             .unwrap_or_default();
         self.depth -= 1;
-        let span = items.last().map_or(start, |item| start.to(item.span()));
-        Ok(Expr::Elements { items, span })
+        let start = start.unwrap_or(Span::new(colon, colon));
+        let span = items.last().map_or(start, |e| start.to(e.value.span()));
+        Ok(Elements { items, span })
     }
 
-    /// A block is always the entire value. It is never an operand.
-    fn value_expr(&mut self, allow_block: bool) -> R<Expr> {
-        if allow_block
-            && self.peek().kind == Kind::Newline
-            && self.nth(1).kind == Kind::Indent
-            && self.nth(2).kind == Kind::Dash
-        {
-            return self.elements();
+    /// The value at `place`. A block is always the entire value. It is
+    /// never an operand.
+    fn value_expr(&mut self, place: Place) -> R<Expr> {
+        match place {
+            Place::Line => return self.expr(),
+            Place::Fields => return Ok(Expr::Fields(Box::new(self.field_block(false)?))),
+            Place::Element => {}
+            Place::Block => {
+                if let Some(construct) = self.typed_block()? {
+                    return Ok(construct);
+                }
+            }
         }
-        if allow_block && (self.peek().kind == Kind::Newline || self.starts_field()) {
+        if self.starts_elements() {
+            return Ok(Expr::Elements(self.elements()?));
+        }
+        if self.peek().kind == Kind::Newline || self.starts_field() {
             return Ok(Expr::Fields(Box::new(self.field_block(false)?)));
         }
-        if allow_block && matches!(self.peek().kind, Kind::Block(_)) {
+        if matches!(self.peek().kind, Kind::Block(_)) {
             let token = self.bump();
             return Ok(Expr::Str(Box::new(self.string(token)?)));
         }
-        if allow_block && self.is_word(self.peek(), "match") {
+        if self.is_word(self.peek(), "match") {
             return self.match_value();
         }
-        if allow_block
-            && self.is_word(self.peek(), "collect")
-            && self.nth(1).kind == Kind::Newline
-            && self.nth(2).kind == Kind::Indent
-        {
+        if self.is_word(self.peek(), "collect") {
             return self.collect_value();
         }
-        if allow_block
-            && let Some(ty) =
-                self.type_if(|p| p.peek().kind == Kind::Newline && p.nth(1).kind == Kind::Indent)
-        {
-            return Ok(Expr::Construct {
-                ty: Box::new(ty),
-                fields: Box::new(self.field_block(true)?),
-            });
+        // Every word can be a key here, so the token after a word that is
+        // no value is the first that cannot continue.
+        if self.peek().kind == Kind::Ident && !self.starts_expr(self.peek()) {
+            self.bump();
+            return Err(self.unexpected(self.peek(), "\":\" after a key"));
         }
         self.expr()
+    }
+
+    /// `TypedBlock = Type ":" (NL IN (Forward | Field)+ OUT | Elements)`.
+    /// `None` and nothing read if no type and colon stand at hand. A single
+    /// name and a colon are the key of a field, unless the colon ends the
+    /// line (language.md, section 4.4).
+    fn typed_block(&mut self) -> R<Option<Expr>> {
+        if self.starts_field() && self.nth(2).kind != Kind::Newline {
+            return Ok(None);
+        }
+        let Some(ty) = self.type_if(|p| p.peek().kind == Kind::Colon) else {
+            return Ok(None);
+        };
+        self.bump();
+        if self.peek().kind != Kind::Newline {
+            return Err(
+                self.unexpected(self.peek(), "the end of the line after a type and a colon")
+            );
+        }
+        let body = if self.starts_elements() {
+            Body::Elements(self.elements()?)
+        } else {
+            Body::Fields(self.field_block(true)?)
+        };
+        Ok(Some(Expr::Construct(Box::new(Construct { ty, body }))))
     }
 
     // ---- Expressions ----------------------------------------------------
@@ -1609,8 +1670,13 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Each field or index after an atom is one level of nesting.
+    /// `Postfix | TypedRecord`. Each field or index after an atom is one
+    /// level of nesting. None follows the braces of a typed record.
     fn postfix(&mut self) -> R<Expr> {
+        if let Some(ty) = self.type_if(|p| p.peek().kind == Kind::LBrace) {
+            let body = Body::Braces(self.nested(Self::braces)?);
+            return Ok(Expr::Construct(Box::new(Construct { ty, body })));
+        }
         let mut expr = self.atom()?;
         let depth = self.depth;
         let result = self.fields(&mut expr);
@@ -1690,7 +1756,7 @@ impl<'a> Parser<'a> {
                     span: open.to(close),
                 })
             }),
-            Kind::LBrace => self.nested(Self::record_literal),
+            Kind::LBrace => Ok(Expr::Record(Box::new(self.nested(Self::braces)?))),
             Kind::LBracket => self.nested(Self::list),
             _ => Err(self.unexpected(token, "a value")),
         }

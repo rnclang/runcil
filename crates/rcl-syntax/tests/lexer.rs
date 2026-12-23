@@ -298,7 +298,7 @@ fn bytes_that_are_not_utf8() {
 
 #[test]
 fn block_list_marks_only_a_separated_leading_dash() {
-    let source = b"output:\n    - -1\n    - f(a: 2)\n    - (x): 3\n      y: 4\n    -5\n";
+    let source = b"output:\n    - -1\n    - f(a: 2)\n    - x: 3\n      y: 4\n    -5\n";
     let lexed = lex("elements.rcl", source);
     assert_eq!(lexed.diagnostics, []);
     let kinds: Vec<_> = lexed.tokens.into_iter().map(|t| t.kind).collect();
@@ -307,8 +307,46 @@ fn block_list_marks_only_a_separated_leading_dash() {
         kinds,
         [
             Ident, Colon, Newline, Indent, Dash, Minus, Int, Newline, Dash, Ident, LParen, Ident,
-            Colon, Int, RParen, Newline, Dash, Newline, Indent, LParen, Ident, RParen, Colon, Int,
-            Newline, Ident, Colon, Int, Newline, Dedent, Minus, Int, Newline, Dedent, Eof,
+            Colon, Int, RParen, Newline, Dash, Newline, Indent, Ident, Colon, Int, Newline, Ident,
+            Colon, Int, Newline, Dedent, Minus, Int, Newline, Dedent, Eof,
         ]
     );
+}
+
+#[test]
+fn a_line_break_in_braces_ends_a_field() {
+    // Each row: a source, and the line and the column of each comma that
+    // the source does not write.
+    for (source, want) in [
+        ("x {\n    a: 1\n    b: 2\n}\n", &[(2, 9), (3, 9)][..]),
+        // A line without a token, an opening brace and a written comma end
+        // nothing.
+        ("x {\n\n    # note\n    a: 1,\n    b: 2, # end\n}\n", &[]),
+        ("x {a: 1\n}\n", &[(1, 8)]),
+        ("x {a: 1 # note\n, b: 2}\n", &[(1, 8)]),
+        // The value goes on after an operator at the end of the line.
+        ("x {\n    a: 1 +\n        2\n}\n", &[(3, 10)]),
+        ("x {\n    a:\n        1\n}\n", &[(2, 7), (3, 10)]),
+        (
+            "x {\n    a: b if c\n        else d\n}\n",
+            &[(2, 14), (3, 15)],
+        ),
+        // Only the innermost bracket counts.
+        ("x {a: [\n    1\n]\n}\n", &[(3, 2)]),
+        ("x [\n    {a: 1\n    }\n]\n", &[(2, 10)]),
+        ("x (1\n    + 2)\n", &[]),
+    ] {
+        let lexed = lex("braces.rcl", source.as_bytes());
+        assert_eq!(lexed.diagnostics, [], "{source}");
+        let commas: Vec<_> = lexed
+            .tokens
+            .iter()
+            .filter(|t| t.kind == Kind::Comma && t.span.start == t.span.end)
+            .map(|t| {
+                let at = lexed.source.position(t.span.start);
+                (at.line, at.column)
+            })
+            .collect();
+        assert_eq!(commas, want, "{source}");
+    }
 }

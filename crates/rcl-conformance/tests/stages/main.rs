@@ -1,5 +1,6 @@
-//! The syntax, check, evaluate, run, tool, doc and test stages of the pinned
-//! specification. Each stage owns its part of the list of expected failures.
+//! The stages of the pinned specification that this repository runs: syntax,
+//! check, evaluate, run, lint, tool, test, doc and history. Each stage owns
+//! its part of the list of expected failures.
 
 mod evaluate;
 mod program;
@@ -10,7 +11,7 @@ mod world;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use rcl_conformance::{CheckCase, Expected, LintCase, SyntaxCase, check_cases, syntax_cases};
@@ -45,7 +46,15 @@ impl Results {
             assert!(
                 matches!(
                     part,
-                    "syntax" | "check" | "evaluate" | "run" | "lint" | "tool" | "test" | "doc"
+                    "syntax"
+                        | "check"
+                        | "evaluate"
+                        | "run"
+                        | "lint"
+                        | "tool"
+                        | "test"
+                        | "doc"
+                        | "history"
                 ),
                 "unknown stage in {line:?}"
             );
@@ -130,6 +139,18 @@ impl Results {
     }
 }
 
+/// The files with the cases of a stage.
+fn case_files(part: &str) -> Vec<PathBuf> {
+    let dir = rcl_spec::dir().join("conformance").join(part);
+    let mut files = fs::read_dir(&dir)
+        .expect("a stage directory")
+        .map(|entry| entry.expect("a case file").path())
+        .filter(|p| p.extension().is_some_and(|s| s == "yaml"))
+        .collect::<Vec<_>>();
+    files.sort();
+    files
+}
+
 /// Runs every case of a stage on its own.
 fn stage<T>(
     part: &str,
@@ -154,15 +175,8 @@ fn stage_files<T>(
     read: fn(&Path) -> Result<Vec<T>, String>,
     mut run: impl FnMut(&str, &[T]) -> Vec<(String, Outcome)>,
 ) {
-    let dir = rcl_spec::dir().join("conformance").join(part);
-    let mut files = fs::read_dir(&dir)
-        .expect("a stage directory")
-        .map(|entry| entry.expect("a case file").path())
-        .filter(|p| p.extension().is_some_and(|s| s == "yaml"))
-        .collect::<Vec<_>>();
-    files.sort();
     let mut results = Results::new(part, FAILURES);
-    for path in files {
+    for path in case_files(part) {
         let file = format!("{part}/{}", path.file_name().unwrap().to_str().unwrap());
         let cases = read(&path).unwrap_or_else(|e| panic!("{e}"));
         assert!(!cases.is_empty(), "empty case file {file}");
@@ -321,7 +335,7 @@ fn lint(case: &LintCase, standard: &[Contract]) -> Option<String> {
             }
             _ => rcl_lint::runs(name, level(name), checked),
         };
-        let owners = rcl_lint::owners(&parsed.file, &contracts);
+        let owners = rcl_lint::owners(parsed, &contracts);
         let findings: Vec<Finding> = case
             .rules
             .iter()
@@ -430,6 +444,29 @@ fn test_projects_of_the_specification() {
     stage("test", rcl_conformance::test_cases, |case| {
         (&case.name, cli.project(case))
     });
+}
+
+#[test]
+fn history_cases_of_the_specification() {
+    let cli = tool::Runner::new("history");
+    stage("history", rcl_conformance::history_cases, |case| {
+        (&case.name, cli.history(case))
+    });
+}
+
+/// runcil has no command `convert` yet (rnclang/runcil#58). The test fails
+/// when it has one, so the change that adds the command runs the cases.
+#[test]
+fn convert_cases_are_not_supported() {
+    let count: usize = case_files("convert")
+        .iter()
+        .map(|path| rcl_conformance::names(path).unwrap().len())
+        .sum();
+    println!("convert: {count} cases, not supported: rnclang/runcil#58");
+    assert!(
+        !tool::Runner::new("convert").has("convert"),
+        "runcil has the command convert: run its cases as a stage"
+    );
 }
 
 #[test]

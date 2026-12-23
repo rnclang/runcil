@@ -64,19 +64,28 @@ impl Parser<'_> {
         self.expect(Kind::Colon, "a colon before the session type")?;
         let ty = self.type_name()?;
         let header = keyword.unwrap_or(name.span).to(ty.span);
-        // The settings stand on the line of the type or in a block below.
-        let settings = if keyword.is_none() && self.peek().kind == Kind::Ident {
-            let fields = self.field_block(false)?;
-            self.expect(Kind::Newline, "the end of the session settings")?;
-            Some(fields)
-        } else if keyword.is_none()
-            && self.peek().kind == Kind::Newline
-            && self.nth(1).kind == Kind::Indent
-        {
-            Some(self.field_block(false)?)
-        } else {
-            self.expect(Kind::Newline, "the end of the session declaration")?;
-            None
+        // The settings stand on the line of the type, or in a block after a
+        // colon. A required session has none.
+        let settings = match self.peek().kind {
+            Kind::Colon if keyword.is_none() => {
+                self.bump();
+                if self.peek().kind != Kind::Newline {
+                    return Err(self.unexpected(
+                        self.peek(),
+                        "the end of the line after the colon (settings on the line of the type stand without a colon)",
+                    ));
+                }
+                Some(self.field_block(false)?)
+            }
+            Kind::Ident | Kind::Str(_) | Kind::Raw(_) if keyword.is_none() => {
+                let fields = self.field_block(false)?;
+                self.expect(Kind::Newline, "the end of the session settings")?;
+                Some(fields)
+            }
+            _ => {
+                self.expect(Kind::Newline, "the end of the session declaration")?;
+                None
+            }
         };
         Ok(Session {
             name,
@@ -447,7 +456,7 @@ impl Parser<'_> {
         let mut when = None;
         let mut key = None;
         let mut item = None;
-        self.block(marker.end, |p| {
+        let lines = self.block(marker.end, |p| {
             let token = p.peek();
             let word = p.text(token.span);
             if !matches!(word, "each" | "when" | "key" | "item") {
@@ -492,8 +501,8 @@ impl Parser<'_> {
             Ok(())
         });
         // The tree keeps a block that misses a part, so that it holds every
-        // token of the source.
-        if each.is_none() || item.is_none() {
+        // token of the source. A block without lines has its own error.
+        if lines.is_some() && (each.is_none() || item.is_none()) {
             self.issue(Code::MissingPart, marker, "collect needs each and item");
         }
         Ok(Expr::Collect(Box::new(Collect {

@@ -524,7 +524,8 @@ pub(crate) fn camel_case(tree: &Tree<'_>, out: &mut Vec<Finding>) {
                         TemplatePart::Param(param) => check(&param.name, Case::Lower, None),
                         TemplatePart::Values(values) => {
                             for binding in &values.bindings {
-                                check(&binding.name, Case::Lower, None);
+                                let owner = Some(binding.name.span.start);
+                                check(&binding.name, Case::Lower, owner);
                             }
                         }
                         TemplatePart::Section(section) => {

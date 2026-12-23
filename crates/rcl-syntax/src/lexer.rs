@@ -2,7 +2,8 @@
 //! diagnostics of the lexical grammar (language.md, chapters 3, 10 and 33).
 //!
 //! It makes the tokens `NL`, `IN` and `OUT` from the indentation, ignores
-//! line breaks inside brackets, and keeps comments beside the tokens. Where
+//! line breaks inside brackets, except that a line break between braces ends
+//! a field with a comma, and keeps comments beside the tokens. Where
 //! it cannot make a token, it reports a diagnostic and puts a token of the
 //! kind [`Kind::Error`] there, so that the parser stays silent at that place.
 
@@ -147,6 +148,30 @@ fn is_letter(b: u8) -> bool {
 
 fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// The words that need a right operand. After a dot they are the names of
+/// fields.
+const OPERATOR_WORDS: [&str; 8] = ["and", "or", "not", "in", "is", "if", "else", "has"];
+
+/// Whether `kind` is an operator that needs a right operand.
+fn is_operator(kind: &Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Plus
+            | Kind::Minus
+            | Kind::Star
+            | Kind::Slash
+            | Kind::Percent
+            | Kind::Eq
+            | Kind::NotEq
+            | Kind::Lt
+            | Kind::Le
+            | Kind::Gt
+            | Kind::Ge
+            | Kind::QuestionQuestion
+            | Kind::PipeGt
+    )
 }
 
 impl Lexer<'_> {
@@ -310,6 +335,9 @@ impl Lexer<'_> {
                     if self.brackets.is_empty() {
                         break;
                     }
+                    if physical_has_token {
+                        self.end_field();
+                    }
                     self.line_break();
                     physical_has_token = false;
                     // Indentation has no meaning inside brackets, but it is
@@ -396,21 +424,57 @@ impl Lexer<'_> {
         }
     }
 
+    /// Puts a comma without text after the last token of a line that ends
+    /// between braces: the line break ends a field (language.md, section
+    /// 33.14, rule 5). It ends none after the opening brace, after a comma
+    /// and after an operator that needs a right operand.
+    fn end_field(&mut self) {
+        if self.brackets.last().is_none_or(|(open, _)| *open != b'{') {
+            return;
+        }
+        let [.., before, last] = self.tokens.as_slice() else {
+            return;
+        };
+        let word = &self.bytes[last.span.start as usize..last.span.end as usize];
+        let operator = is_operator(&last.kind)
+            || last.kind == Kind::Ident
+                && before.kind != Kind::Dot
+                && OPERATOR_WORDS.iter().any(|w| w.as_bytes() == word);
+        if operator || matches!(last.kind, Kind::LBrace | Kind::Comma) {
+            return;
+        }
+        let end = last.span.end as usize;
+        self.push(Kind::Comma, end, end);
+    }
+
     /// Treat the first key in `- name: value` as the start of an indented
     /// block (language.md, section 11.3). Wait for a colon outside brackets
     /// so a call with named arguments is still an ordinary list element.
+    /// The colon follows the key: `- map[int]:` starts no block of fields
+    /// (section 33.14, rule 12).
     fn list_field(&mut self, first: usize) {
-        let [dash, key, ..] = &self.tokens[first..] else {
+        let [dash, key, rest @ ..] = &self.tokens[first..] else {
             return;
         };
         // A signed numeric case such as `- 1: message "one"` cannot start
-        // a record. Only insert a block for tokens that can start a key.
-        if dash.kind != Kind::Dash
-            || !matches!(
-                key.kind,
-                Kind::Ident | Kind::Str(_) | Kind::Raw(_) | Kind::LParen
-            )
-        {
+        // a record. Only insert a block for tokens that can start a key: a
+        // name, a dotted name or a string.
+        let is_key = match key.kind {
+            Kind::Str(_) | Kind::Raw(_) => rest.is_empty(),
+            Kind::Ident => {
+                let mut end = key.span.end;
+                rest.chunks(2).all(|pair| match pair {
+                    [dot, name] => {
+                        let adjacent = dot.span.start == end && name.span.start == dot.span.end;
+                        end = name.span.end;
+                        dot.kind == Kind::Dot && name.kind == Kind::Ident && adjacent
+                    }
+                    _ => false,
+                })
+            }
+            _ => false,
+        };
+        if dash.kind != Kind::Dash || !is_key {
             return;
         }
         let end = dash.span.end;

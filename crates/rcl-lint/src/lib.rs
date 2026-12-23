@@ -14,6 +14,7 @@ mod nolint;
 mod read_only;
 mod rules;
 mod tree;
+mod type_reference;
 mod visit;
 mod words;
 
@@ -97,7 +98,7 @@ pub fn lint(
     runs: &dyn Fn(&str) -> bool,
     more: Vec<Finding>,
 ) -> Vec<Finding> {
-    let owners = owners(&parsed.file, contracts);
+    let owners = owners(parsed, contracts);
     let (_, failed) = validate(&owners, registry, &parsed.source);
     let mut findings = more;
     let tree = tree::Tree::new(&parsed.file, &parsed.source, contracts);
