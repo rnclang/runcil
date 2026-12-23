@@ -9,6 +9,7 @@ use rcl_diag::{Code, Span};
 use rcl_plan::{Arg, BinaryOp, Bound, Expr, ExprKind, Level, Type, VarId, VarKind};
 use rcl_syntax::ast;
 
+use crate::profile::Machine;
 use crate::{
     Checker, Place,
     expr::{is_empty_list, ungroup},
@@ -112,7 +113,7 @@ fn unwrapped(mut expr: &Expr) -> &Expr {
     expr
 }
 
-impl Checker<'_> {
+impl<'a> Checker<'a> {
     /// `secret name: T`: a name of the scenario whose value is sensitive.
     /// `T` is `string` or `bytes` (secrets.md, section 1).
     pub(crate) fn secret(&mut self, secret: &ast::Secret) -> Option<VarId> {
@@ -376,7 +377,7 @@ impl Checker<'_> {
         fields: &ast::Fields,
         place: Place,
         using: &mut Vec<Arg>,
-        sessions: &mut Vec<Bound>,
+        sessions: &mut Vec<(Bound, Machine<'a>)>,
         named: &mut Vec<String>,
     ) -> bool {
         let mut ok = true;
@@ -395,11 +396,14 @@ impl Checker<'_> {
             if let Some((_, ty)) = required {
                 named.push(key.clone());
                 match self.bound_session(&field.value, ty) {
-                    Some(session) => sessions.push(Bound {
-                        name: key,
-                        session: session.id,
-                        at: self.pos(field.value.span()),
-                    }),
+                    Some(session) => {
+                        let bound = Bound {
+                            name: key,
+                            session: session.id,
+                            at: self.pos(field.value.span()),
+                        };
+                        sessions.push((bound, session.machine));
+                    }
                     None => ok = false,
                 }
                 continue;

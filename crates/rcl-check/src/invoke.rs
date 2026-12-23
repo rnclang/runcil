@@ -12,9 +12,10 @@ use rcl_plan::{
 };
 use rcl_syntax::ast::{self, ArgValue, Key, Property};
 
+use crate::profile::{Machine, Need};
 use crate::script::is_script;
 use crate::secret::{Shape, Written};
-use crate::session::{HOST, Target};
+use crate::session::HOST;
 use crate::{Checker, Place, module, step};
 use rcl_fold::{self as consts, Value};
 
@@ -333,10 +334,7 @@ impl<'a> Checker<'a> {
         let head = inv.head[0].span;
         let name = operation[0].span;
         let around = self.target();
-        let target = session.as_ref().map_or(around, |s| Target {
-            profile: s.profile,
-            named: true,
-        });
+        let target = session.as_ref().map_or(around, |s| s.machine);
         let mut failed = limits.is_none();
         // The head names an imported module or an operation (language.md,
         // section 13.10).
@@ -368,14 +366,9 @@ impl<'a> Checker<'a> {
                     Some((name, timeout, once, listed)) => {
                         // Such an operation needs a session, so it has the
                         // profile of its target.
-                        let profile = target.profile;
-                        if listed && !profile.prelude.contains(&name) {
-                            self.error(
-                                Code::NotSupported,
-                                operation[0].span,
-                                format!("the profile {} does not provide {name}", profile.name),
-                            );
-                            failed = true;
+                        if listed {
+                            let need = Need::Prelude(name.clone());
+                            failed |= !self.need(target, operation[0].span, need);
                         }
                         // The manifest gives a valid duration: the tests of
                         // rcl-contract read it.
@@ -420,20 +413,7 @@ impl<'a> Checker<'a> {
                         return None;
                     }
                 }
-                // A profile lists an operation of the prelude only with the
-                // operations that its module reaches (std/README.md, "The
-                // check"), so the invocation alone is checked against it.
-                if let Some(lacking) = self.lacking(op, target)
-                    && !self.prelude_body
-                {
-                    let profile = &self.context(op, target).name;
-                    self.error(
-                        Code::NotSupported,
-                        name,
-                        format!("the profile {profile} does not provide {lacking}"),
-                    );
-                    failed = true;
-                }
+                failed |= !self.provided(op, target, name);
                 (op, read, None)
             }
         };
@@ -631,13 +611,20 @@ impl<'a> Checker<'a> {
                 }
             }
             // The plan has them in the order of the module.
-            sessions.sort_by_key(|bound: &rcl_plan::Bound| {
+            sessions.sort_by_key(|(bound, _): &(rcl_plan::Bound, Machine<'a>)| {
                 module
                     .sessions
                     .iter()
                     .position(|(name, _)| *name == bound.name)
             });
+            if let Some((_, id)) = &module.scenario
+                && sessions.len() == module.sessions.len()
+            {
+                let bound = sessions.iter().map(|(_, machine)| *machine);
+                self.give(*id, std::iter::once(target).chain(bound).collect());
+            }
         }
+        let sessions = sessions.into_iter().map(|(bound, _)| bound).collect();
         // The levels of the fields of the result (secrets.md, section 3).
         // A module invocation has the output of the module.
         let has_output = output_prop.is_some() || outputs_prop.is_some() || module_output.is_some();
@@ -811,44 +798,29 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// The profile that an invocation of `op` is checked with: that of its
-    /// target if the operation needs a session, and that of the program
-    /// otherwise (language.md, section 12.12). The target of an entry file
-    /// is the session `local` unless a tool binds one (`--os`).
-    fn context(&self, op: &Contracted, target: Target<'a>) -> &'a rcl_contract::Profile {
-        let profiles: &'a rcl_contract::Profiles = self.profiles;
-        if op.interface.is_none() && op.receiver.is_none() {
-            return &profiles.program;
-        }
-        target.profile
-    }
-
-    /// What the profile of an invocation of `op` lacks, if anything: the
-    /// operation, or the session type of the target `local`, which the
-    /// profile of the program provides (profiles/README.md, "The check").
-    fn lacking(&self, op: &Contracted, target: Target<'a>) -> Option<String> {
-        let profile = self.context(op, target);
-        if !profile.has_operation(&op.contract, &op.name) {
-            return Some(op.name.clone());
-        }
-        let interface = op.interface.as_ref().or(op.receiver.as_ref())?;
-        if target.named {
-            // A session that a tool binds needs no session type, and a
-            // named session was checked where it is declared.
-            return None;
-        }
+    /// Whether the profile of an invocation of `op` at `name` provides it:
+    /// that of its target if the operation needs a session, and that of the
+    /// program otherwise (language.md, section 12.12). Reports it if not.
+    fn provided(&mut self, op: &Contracted, target: Machine<'a>, name: Span) -> bool {
+        let need = Need::Operation(op.contract.clone(), op.name.clone());
+        let Some(interface) = op.interface.as_ref().or(op.receiver.as_ref()) else {
+            let profiles: &'a rcl_contract::Profiles = self.profiles;
+            return self.need(Machine::session(&profiles.program), name, need);
+        };
+        // The target of an entry file is the session `local` unless a tool
+        // binds one (`--os`).
         let contracts: &'a [Contract] = self.contracts;
         let local = contracts
             .iter()
             .find_map(|c| c.interface(interface))
-            .and_then(|i| i.default.as_deref());
-        let provided = local.is_some_and(|name| {
-            contracts
-                .iter()
-                .filter(|c| c.sessions.iter().any(|s| s.name == name))
-                .any(|c| profile.has_session(&c.name, name))
-        });
-        (!provided).then(|| format!("the session type {}", local.unwrap_or(interface)))
+            .and_then(|i| i.default.as_deref())
+            .unwrap_or(interface);
+        let contract = contracts
+            .iter()
+            .find(|c| c.sessions.iter().any(|s| s.name == local))
+            .map_or("", |c| c.name.as_str());
+        let session = Need::Unnamed(contract.to_owned(), local.to_owned());
+        self.need(target, name, need) && self.need(target, name, session)
     }
 
     /// The arguments that `forward` gives: each argument that the

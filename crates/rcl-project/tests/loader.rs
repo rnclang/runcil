@@ -274,19 +274,23 @@ output: "$(render(lib.pair).size) $(render(label))"
 }
 
 /// Profiles in which a Mac lacks `file` and `http.check`, a Linux machine
-/// has them, and `small` lacks `message`. Without `local`, no profile
-/// provides the session type `local`.
+/// has them, and `small` lacks `message` and `sudo`. Without `local`, no
+/// profile provides the session types `local` and `sudo`.
 fn profiles(program: &str, target: Option<&str>, local: bool) -> rcl_contract::Profiles {
     let profile = |name: &str, core: &str, net: &str| {
-        let sessions = if local { "[local]" } else { "[]" };
+        let sessions = match name {
+            _ if !local => "",
+            "small" => "local",
+            _ => "local, sudo",
+        };
         Profile::parse(&format!(
-            "profile: 1\nname: {name}\nkernel: K\ncontracts:\n  core:\n    sessions: {sessions}\n    operations: [{core}]\n  net:\n    operations: [{net}]\n"
+            "profile: 1\nname: {name}\nkernel: K\ncontracts:\n  core:\n    sessions: [{sessions}]\n    operations: [{core}]\n  ssh:\n    sessions: [ssh]\n  net:\n    operations: [{net}]\n"
         ))
         .unwrap()
     };
     let named = vec![
-        profile("darwin", "message, exec", ""),
-        profile("linux", "message, exec, file", "http.check"),
+        profile("darwin", "message, exec, fail", ""),
+        profile("linux", "message, exec, fail, file", "http.check"),
         profile("small", "exec, file", ""),
     ];
     rcl_contract::Profiles {
@@ -792,6 +796,133 @@ fn a_step_is_checked_with_the_profile_of_its_target() {
             (got, want) => panic!("{row}: got {:?}, want {want:?}", got.err()),
         }
     }
+}
+
+/// The steps of the entry, the modules `a.rcl` and `b.rcl`, and the place of
+/// the only error.
+type ModuleRow<'a> = (&'a str, &'a str, &'a str, Option<(&'a str, u32, u32)>);
+
+#[test]
+fn a_module_is_checked_with_the_profile_of_each_invocation() {
+    let head = "import \"./a.rcl\"\n\nsessions:\n    web: ssh host: \"w\", user: \"u\", agent: true\n    mac: ssh host: \"m\", user: \"u\", agent: true, os: \"darwin\"\n\n";
+    let file = "file \"/a\", content: \"\"\n";
+    let stored = "session store: host\n\nstore.file \"/a\", content: \"\"\n";
+    let through = "import \"./b.rcl\"\n\nb\n";
+    let on_store = "import \"./b.rcl\"\n\nsession store: host\n\nstore.b\n";
+    let second = "session first: host\nsession second: host\n\nsecond.file \"/a\", content: \"\"\n";
+    let as_root = "import \"./b.rcl\"\n\nb:\n    using:\n        store: sudo\n";
+    let group = "session store: host\n\ngroup \"g\":\n    on: store\n    steps:\n        file \"/a\", content: \"\"\n";
+    let on_program = "import \"./b.rcl\"\n\nlocal.b\n";
+    let packaged = "import \"std/apt\"\n\napt.key \"docker\":\n    key: \"k\"\n";
+    // Each row: the steps of the entry in a program for macOS, the modules
+    // a.rcl and b.rcl, and the only error.
+    let rows: [ModuleRow; 22] = [
+        ("web.a\n", file, file, None),
+        ("web.a\nmac.a\nmac.a\n", file, file, Some(("a.rcl", 1, 1))),
+        ("a\n", file, file, Some(("a.rcl", 1, 1))),
+        (
+            "group \"g\":\n    on: web\n    steps:\n        a\n",
+            file,
+            file,
+            None,
+        ),
+        // A module of a standard package is checked like one of the scenario.
+        ("web.a\n", packaged, file, None),
+        ("mac.a\n", packaged, file, Some(("std/apt/key.rcl", 19, 1))),
+        // A module that nothing invokes gets no profile.
+        ("exec \"id\"\n", file, file, None),
+        // The profile reaches the modules that a module invokes.
+        ("web.a\n", through, file, None),
+        ("mac.a\n", through, file, Some(("b.rcl", 1, 1))),
+        ("mac.a\n", through, stored, Some(("a.rcl", 3, 1))),
+        (
+            "web.a:\n    using:\n        store: mac\n",
+            on_store,
+            file,
+            Some(("b.rcl", 1, 1)),
+        ),
+        (
+            "mac.a:\n    using:\n        store: web\n",
+            on_store,
+            file,
+            None,
+        ),
+        (
+            "a:\n    using:\n        second: mac\n        first: web\n",
+            second,
+            file,
+            Some(("a.rcl", 4, 8)),
+        ),
+        (
+            "a:\n    using:\n        second: web\n        first: mac\n",
+            second,
+            file,
+            None,
+        ),
+        // target is that of the scope around the invocation, and not the
+        // session before the head.
+        (
+            "web.a:\n    using:\n        store: target\n",
+            stored,
+            file,
+            Some(("a.rcl", 3, 7)),
+        ),
+        (
+            "group \"g\":\n    on: web\n    steps:\n        mac.a:\n            using:\n                store: target\n",
+            stored,
+            file,
+            None,
+        ),
+        (
+            "a:\n    using:\n        store: mac\n",
+            group,
+            file,
+            Some(("a.rcl", 6, 9)),
+        ),
+        // sudo works through the target of the module.
+        ("web.a\n", as_root, stored, None),
+        ("mac.a\n", as_root, stored, Some(("b.rcl", 3, 7))),
+        ("web.a\n", "sudo.exec \"id\"\n", file, None),
+        // A step on local has the profile of the program everywhere.
+        (
+            "web.a\n",
+            "local.file \"/a\", content: \"\"\n",
+            file,
+            Some(("a.rcl", 1, 7)),
+        ),
+        ("exec \"id\"\n", on_program, file, Some(("b.rcl", 1, 1))),
+    ];
+    let contracts = rcl_contract::spec();
+    let errors = |steps: &str, a: &str, b: &str, target: Option<&str>| {
+        let entry = format!("{head}{steps}");
+        let files = [("a.rcl", a), ("b.rcl", b)].map(|(n, s)| (n.to_owned(), s.to_owned()));
+        let project = Project::memory(&entry, &files, &linux(), Limits::default()).unwrap();
+        project
+            .check_profiles(&contracts, &profiles("darwin", target, true))
+            .err()
+            .unwrap_or_default()
+    };
+    let places = |errors: &[Diagnostic]| -> Vec<(String, u32, u32)> {
+        errors
+            .iter()
+            .map(|d| {
+                let at = &d.position;
+                (at.file.to_string(), at.line, at.column)
+            })
+            .collect()
+    };
+    for (steps, a, b, want) in rows {
+        let errors = errors(steps, a, b, None);
+        let want = want.map(|(file, line, column)| (file.to_owned(), line, column));
+        assert_eq!(
+            places(&errors),
+            Vec::from_iter(want),
+            "{steps}{a}{b}: {errors:?}"
+        );
+    }
+    // A tool can bind the target of the entry to a machine without sudo.
+    let errors = errors("a\n", "sudo.exec \"id\"\n", file, Some("small"));
+    assert_eq!(places(&errors), [("a.rcl".to_owned(), 1, 1)], "{errors:?}");
 }
 
 #[test]

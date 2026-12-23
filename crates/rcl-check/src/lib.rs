@@ -25,6 +25,7 @@ mod module;
 mod order;
 mod parameter;
 mod prelude;
+mod profile;
 mod project;
 mod record;
 mod resource;
@@ -297,6 +298,8 @@ struct Checker<'a> {
     /// Whether the file is the entry scenario, whose parameters are the
     /// options of the program.
     entry: bool,
+    /// What the file needs of the machines that its invocations give it.
+    uses: profile::Uses<'a>,
     calls: Vec<rcl_plan::TemplateId>,
     template_refs: HashMap<String, HashSet<String>>,
     /// Facts valid only in the enclosing guarded branches.
@@ -372,6 +375,7 @@ impl<'a> Checker<'a> {
             scope: 0,
             isolated: false,
             entry: true,
+            uses: profile::Uses::default(),
             calls: Vec::new(),
             template_refs: HashMap::new(),
             facts: Vec::new(),

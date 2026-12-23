@@ -16,8 +16,8 @@ use rcl_plan::{
 use rcl_syntax::ast::{self, GroupPart, Hook, Item, Property};
 
 use crate::invoke::ArgumentDefaults;
+use crate::profile::Machine;
 use crate::secret::{Shape, Written};
-use crate::session::Target;
 use crate::{Binding, Checker, Decl, Place};
 
 /// A sequence that is open. Its names are in [`Checker::names`] until it
@@ -39,7 +39,7 @@ pub(crate) struct Level<'a> {
     /// they use without a declaration. A case of a `match` step has none,
     /// nor has a group before its steps: both belong to the sequence
     /// around (sessions.md, sections 1.1 and 1.2).
-    pub(crate) target: Option<Target<'a>>,
+    pub(crate) target: Option<Machine<'a>>,
 }
 
 /// What the checker knows about a handler while it checks a file.
@@ -296,7 +296,7 @@ impl<'a> Checker<'a> {
         parts: &[Part<'_>],
         at: usize,
         parallel: bool,
-        target: Option<Target<'a>>,
+        target: Option<Machine<'a>>,
     ) -> Vec<Vec<Option<VarId>>> {
         self.levels.push(Level {
             at,
@@ -330,7 +330,7 @@ impl<'a> Checker<'a> {
         header: Span,
         parts: &[Part<'_>],
         at: usize,
-        target: Option<Target<'a>>,
+        target: Option<Machine<'a>>,
         defaults: &ArgumentDefaults,
         after: impl FnOnce(&mut Self) -> T,
     ) -> (Sequence, T) {
@@ -651,7 +651,7 @@ impl<'a> Checker<'a> {
         &mut self,
         hooks: &[(Hook, &ast::Suite)],
         item: usize,
-        target: Target<'a>,
+        target: Machine<'a>,
         result: &Type,
         shape: &crate::secret::Shape,
         head: Span,
@@ -851,10 +851,7 @@ impl<'a> Checker<'a> {
             let at = self.pos(on.value.span());
             // `on: target` changes nothing.
             session.id.map(|id| {
-                target = Target {
-                    profile: session.profile,
-                    named: true,
-                };
+                target = session.machine;
                 On { session: id, at }
             })
         });

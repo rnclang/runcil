@@ -917,6 +917,11 @@ archive "/var/lib/app":
         backup: storage
 ```
 
+A module is checked with the profile of each machine that its invocations
+give it. An operation that one of these profiles lacks is `RCL2104` in the
+file of the module, so a module that uses `package` passes until something
+invokes it on a Mac.
+
 `build` and `run` refuse an entry scenario with such a declaration with the
 status 2, because only a caller binds the session.
 
