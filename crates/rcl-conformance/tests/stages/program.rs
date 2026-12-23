@@ -1,0 +1,315 @@
+//! Programs that hold the cases of a file (conformance/README.md of the
+//! specification, section "Built programs"). A case runs as a user runs a
+//! scenario: as a built program, in a process of its own.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::{env, fs};
+
+use rcl_conformance::yaml::Node;
+use rcl_contract::{Contract, Profile, Target};
+use rcl_llvm::{Case, LinkMode, Pack, Stop, Tools};
+use rcl_plan::{Plan, ResourceStore};
+use rcl_toolchain::Toolchain;
+use serde_json::Value;
+
+/// How a case of a stage ended.
+pub enum Outcome {
+    Passed,
+    /// Why the result is not that of the case.
+    Failed(String),
+    /// This machine starts no program of the target of the case.
+    OtherTarget,
+}
+
+impl From<Option<String>> for Outcome {
+    fn from(mismatch: Option<String>) -> Self {
+        mismatch.map_or(Outcome::Passed, Outcome::Failed)
+    }
+}
+
+/// The parts of a case that its program is built from: the entry file, the
+/// other files and the target.
+pub type Source<'a> = (
+    &'a str,
+    &'a [(String, String)],
+    Option<&'a rcl_conformance::Target>,
+);
+
+/// Builds one program for the cases of a file with one target, and runs
+/// each case. The outcomes have the order of the cases.
+pub fn run_file<T>(
+    programs: &Programs,
+    file: &str,
+    cases: &[T],
+    source: impl Fn(&T) -> Source<'_>,
+    run: impl Fn(&Program, usize, &T) -> Option<String>,
+) -> Vec<Outcome> {
+    let mut outcomes: Vec<Outcome> = cases.iter().map(|_| Outcome::OtherTarget).collect();
+    for target in &programs.targets() {
+        let mut places = Vec::new();
+        let mut checked = Vec::new();
+        for (place, case) in cases.iter().enumerate() {
+            let (entry, files, wanted) = source(case);
+            if programs.target(wanted).as_ref() != Some(target) {
+                continue;
+            }
+            match programs.check(entry, files, target) {
+                Ok(case) => {
+                    places.push(place);
+                    checked.push(case);
+                }
+                Err(e) => outcomes[place] = Outcome::Failed(e),
+            }
+        }
+        if checked.is_empty() {
+            continue;
+        }
+        let program = programs.build(file, target, &checked);
+        for (index, place) in places.into_iter().enumerate() {
+            outcomes[place] = match &program {
+                Ok(program) => run(program, index, &cases[place]).into(),
+                Err(e) => Outcome::Failed(format!("the program was not built: {e}")),
+            };
+        }
+    }
+    outcomes
+}
+
+/// A checked case that the generator can write.
+pub struct Checked {
+    /// The plan of the case.
+    pub plan: Plan,
+    store: ResourceStore,
+}
+
+/// Builds the programs of a stage and starts them.
+pub struct Programs {
+    toolchain: Toolchain,
+    contracts: Vec<Contract>,
+    /// The targets whose programs this machine starts.
+    targets: Vec<Target>,
+    host: Target,
+    work: PathBuf,
+}
+
+impl Programs {
+    /// The kit and the packs come from `RUNCIL_TOOLCHAIN`, as for `runcil`.
+    /// `RUN` names the targets whose programs this machine starts, such as
+    /// `linux/amd64 linux/arm64`. Without it, there is only the target of
+    /// this machine.
+    pub fn new(stage: &str) -> Self {
+        let host = Target::host().expect("a machine that is a build target");
+        let targets = match env::var("RUN") {
+            Ok(names) => names
+                .split_whitespace()
+                .map(|n| Target::parse(n).unwrap_or_else(|| panic!("RUN: {n} is no build target")))
+                .collect(),
+            Err(_) => vec![host],
+        };
+        let work =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{stage}-{}", std::process::id()));
+        fs::create_dir(&work).expect("a new directory for the programs");
+        Self {
+            toolchain: Toolchain::from_env(&work.join("cache"), false)
+                .expect("the packs and the kit"),
+            contracts: rcl_contract::spec(),
+            targets,
+            host,
+            work,
+        }
+    }
+
+    /// The target of this machine.
+    pub fn host(&self) -> Target {
+        self.host
+    }
+
+    /// The target of this machine, and the others whose programs it starts.
+    fn targets(&self) -> Vec<Target> {
+        let mut targets = vec![self.host];
+        targets.extend(self.targets.iter().filter(|t| **t != self.host));
+        targets
+    }
+
+    /// The target of the program of a case, or `None` if this machine does
+    /// not start programs of that target. A case without a target runs on
+    /// the target of this machine.
+    fn target(&self, target: Option<&rcl_conformance::Target>) -> Option<Target> {
+        let Some(target) = target else {
+            return Some(self.host);
+        };
+        self.targets
+            .iter()
+            .find(|t| t.os() == target.os && t.arch() == target.arch)
+            .copied()
+    }
+
+    /// Checks a case for `target`. The error says why no program can hold
+    /// it: the check rejects it, or the generator does not know a part of
+    /// its plan.
+    pub fn check(
+        &self,
+        source: &str,
+        files: &[(String, String)],
+        target: &Target,
+    ) -> Result<Checked, String> {
+        let limits = rcl_project::Limits::default();
+        let project = rcl_project::Project::memory(source, files, target, limits)
+            .map_err(|e| format!("cannot load the project: {e}"))?;
+        let plan = project
+            .check(&self.contracts, &Profile::all(&self.contracts))
+            .map_err(|d| format!("the check failed: {} at {}", d[0].code, d[0].position))?
+            .plan;
+        let store = project.into_resources();
+        let checked = Checked { plan, store };
+        // One case that the generator refuses must not stop the program of
+        // the others.
+        rcl_llvm::generate_with_resources(&checked.plan, &self.pack(target)?, &checked.store)
+            .map_err(|e| e.to_string())?;
+        Ok(checked)
+    }
+
+    fn pack(&self, target: &Target) -> Result<Pack, String> {
+        let part = self
+            .toolchain
+            .pack(toolchain_target(target))
+            .map_err(|e| e.0)?;
+        Pack::load(&part.dir).map_err(|e| e.0)
+    }
+
+    /// Builds the program of `cases` for `target` with one link. Its cases
+    /// have the numbers of their places in `cases`.
+    pub fn build(&self, name: &str, target: &Target, cases: &[Checked]) -> Result<Program, String> {
+        let parts = self
+            .toolchain
+            .resolve(toolchain_target(target))
+            .map_err(|e| e.0)?;
+        let program = |name| {
+            parts
+                .kit
+                .program(name)
+                .ok_or(format!("the kit has no {name}"))
+        };
+        let tools = Tools {
+            llvm_as: program("llvm-as")?,
+            lld: program("lld")?,
+        };
+        let pack = Pack::load(&parts.pack.dir).map_err(|e| e.0)?;
+        let cases: Vec<Case<'_>> = cases
+            .iter()
+            .map(|c| Case {
+                plan: &c.plan,
+                store: &c.store,
+            })
+            .collect();
+        let ir = rcl_llvm::generate_cases(&cases, &pack).map_err(|e| e.0)?;
+        let dir = self
+            .work
+            .join(format!("{name}-{}-{}", target.os(), target.arch()));
+        fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = rcl_llvm::build(&ir, &pack, &tools, LinkMode::Objects, Stop::Program, &dir)
+            .map_err(|e| e.0)?;
+        let emulator =
+            (*target != self.host && target.to_string() == "linux/arm64").then_some("qemu-aarch64");
+        Ok(Program { path, emulator })
+    }
+}
+
+impl Drop for Programs {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.work);
+    }
+}
+
+fn toolchain_target(target: &Target) -> rcl_toolchain::Target {
+    rcl_toolchain::Target::parse(&target.to_string()).expect("a target of the packs")
+}
+
+/// A program of cases.
+pub struct Program {
+    path: PathBuf,
+    /// The program that starts it on a machine with another architecture.
+    emulator: Option<&'static str>,
+}
+
+impl Program {
+    /// Starts the case `index` with `args` and waits for its end.
+    pub fn run(&self, index: usize, args: &Value) -> Result<Output, String> {
+        let mut command = match self.emulator {
+            Some(emulator) => {
+                let mut command = Command::new(emulator);
+                command.arg(&self.path);
+                command
+            }
+            None => Command::new(&self.path),
+        };
+        let mut child = command
+            .args(["--events", "json"])
+            .env_remove("RUNCIL_WORLD")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("the program did not start: {e}"))?;
+        let request = serde_json::json!({"case": index, "args": args}).to_string();
+        // A program that ends early closes its input. Its status says why.
+        let _ = child
+            .stdin
+            .take()
+            .expect("a piped input")
+            .write_all(request.as_bytes());
+        child.wait_with_output().map_err(|e| e.to_string())
+    }
+}
+
+/// The error of the event `end`: its code and its position.
+pub fn error(output: &Output) -> Option<(String, String)> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let end = stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["event"] == "end")?;
+    let error = &end["error"];
+    Some((
+        error["code"].as_str()?.to_owned(),
+        error["at"].as_str()?.to_owned(),
+    ))
+}
+
+/// The output of the scenario in the notation of values.md, section 16. A
+/// scenario without an output writes nothing.
+pub fn value(output: &Output) -> Result<Value, String> {
+    if output.stdout.is_empty() {
+        return Ok(serde_json::json!({"$missing": true}));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text
+        .strip_suffix('\n')
+        .filter(|line| !line.contains('\n'))
+        .ok_or_else(|| format!("expected one line of output, got {text:?}"))?;
+    serde_json::from_str(line).map_err(|e| format!("{e} in the output {line:?}"))
+}
+
+/// A value of a case as the JSON of the same notation.
+pub fn notation(node: &Node) -> Value {
+    match node {
+        Node::Text(text) => Value::from(text.as_str()),
+        Node::Scalar(text) => match text.as_str() {
+            "" | "~" | "null" => Value::Null,
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            _ => text
+                .parse::<i64>()
+                .map_or_else(|_| Value::from(text.as_str()), Value::from),
+        },
+        Node::Seq(items) => items.iter().map(notation).collect(),
+        Node::Map(entries) => Value::Object(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), notation(value)))
+                .collect(),
+        ),
+    }
+}

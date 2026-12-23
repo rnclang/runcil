@@ -529,9 +529,9 @@ pub struct Param {
     /// The default. Without one, the parameter is required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Expr>,
-    /// The parameters whose values the default reads, as indexes into
-    /// [`Scenario::params`], in ascending order. A parameter without a
-    /// default reads none.
+    /// The parameters whose values the default reads, as indexes into the
+    /// parameters of the same scenario or template, in ascending order. A
+    /// parameter without a default reads none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<u32>,
 }
@@ -696,8 +696,13 @@ pub struct Template {
     pub at: Pos,
     /// The local variables, indexed from zero for each template.
     pub variables: Vec<Variable>,
-    /// The defaults, then the values, each in dependency order. A
-    /// parameter with no binding is required.
+    /// The parameters, which are the first variables, in the order of
+    /// their declarations. The arguments are bound first, then the defaults
+    /// of the other parameters in the order of the list, each after the
+    /// defaults of the unbound parameters that it reads.
+    pub params: Vec<Param>,
+    /// The values and the texts of the sections, each after those that it
+    /// reads.
     pub bindings: Vec<Entry>,
     /// The result after the bindings are evaluated.
     pub body: Expr,
@@ -706,10 +711,7 @@ pub struct Template {
 impl Template {
     /// Number of leading slots that accept arguments.
     pub fn param_count(&self) -> usize {
-        self.variables
-            .iter()
-            .take_while(|v| v.kind == VarKind::Param)
-            .count()
+        self.params.len()
     }
 }
 
@@ -741,7 +743,7 @@ pub struct TemplateTest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
-    /// The variable. A template can also bind a parameter default.
+    /// The variable.
     pub var: VarId,
     /// The value.
     pub value: Expr,
@@ -1808,25 +1810,7 @@ impl<'a> Validator<'a> {
                 fail!("the secret {secret} is invalid");
             }
         }
-        let mut defaults = BTreeSet::new();
-        for (index, param) in scenario.params.iter().enumerate() {
-            self.var_of(param.var, VarKind::Param)?;
-            if let Some(default) = &param.default {
-                defaults.insert(param.var);
-                self.expr(default)?;
-            }
-            let ordered = param.reads.windows(2).all(|w| w[0] < w[1]);
-            let inside = param
-                .reads
-                .iter()
-                .all(|&r| (r as usize) < scenario.params.len() && r as usize != index);
-            if !ordered || !inside || (param.default.is_none() && !param.reads.is_empty()) {
-                fail!(
-                    "the parameter {} reads invalid parameters",
-                    self.var(param.var)?.name
-                );
-            }
-        }
+        let defaults = self.params(&scenario.params)?;
         let mut handlers = BTreeSet::new();
         collect_handlers(&scenario.steps, &scenario.handlers, &mut handlers)?;
         self.handlers = handlers;
@@ -1838,6 +1822,31 @@ impl<'a> Validator<'a> {
         }
         if let Some(output) = &scenario.output {
             self.expr(output)?;
+        }
+        Ok(defaults)
+    }
+
+    /// Checks the parameters of a scenario or a template, and gives those
+    /// with a default.
+    fn params(&self, params: &[Param]) -> Result<BTreeSet<VarId>, Error> {
+        let mut defaults = BTreeSet::new();
+        for (index, param) in params.iter().enumerate() {
+            self.var_of(param.var, VarKind::Param)?;
+            if let Some(default) = &param.default {
+                defaults.insert(param.var);
+                self.expr(default)?;
+            }
+            let ordered = param.reads.windows(2).all(|w| w[0] < w[1]);
+            let inside = param
+                .reads
+                .iter()
+                .all(|&r| (r as usize) < params.len() && r as usize != index);
+            if !ordered || !inside || (param.default.is_none() && !param.reads.is_empty()) {
+                fail!(
+                    "the parameter {} reads invalid parameters",
+                    self.var(param.var)?.name
+                );
+            }
         }
         Ok(defaults)
     }
@@ -1860,13 +1869,28 @@ impl<'a> Validator<'a> {
             self.pos(&var.at)?;
             locals |= var.kind != VarKind::Param;
         }
-        let mut values = false;
+        let slots = template.variables.iter().take(template.param_count());
+        let count = |kind| template.variables.iter().filter(|v| v.kind == kind).count();
+        if count(VarKind::Param) != template.param_count()
+            || !slots
+                .map(|v| v.id)
+                .eq(template.params.iter().map(|p| p.var))
+        {
+            fail!("{} has invalid template parameters", template.at);
+        }
+        self.params(&template.params)?;
+        for param in &template.params {
+            if let Some(default) = &param.default
+                && default.ty != self.var(param.var)?.ty
+            {
+                fail!("{} has an invalid template default", default.at);
+            }
+        }
         for entry in &template.bindings {
             let var = self.var(entry.var)?;
             if !initialized.insert(entry.var)
                 || entry.value.ty != var.ty
-                || !matches!(var.kind, VarKind::Param | VarKind::Value)
-                || (values && var.kind == VarKind::Param)
+                || var.kind != VarKind::Value
             {
                 fail!(
                     "{} has an invalid template binding for {}",
@@ -1875,7 +1899,6 @@ impl<'a> Validator<'a> {
                 );
             }
             self.expr(&entry.value)?;
-            values |= var.kind == VarKind::Value;
         }
         for var in &template.variables {
             if var.kind == VarKind::Value && !initialized.contains(&var.id) {
@@ -1911,10 +1934,10 @@ impl<'a> Validator<'a> {
             }
             self.expr_in(&arg.value, scope)?;
         }
-        supplied.extend(template.bindings.iter().map(|b| b.var));
-        for var in template.variables.iter().take(template.param_count()) {
-            if !supplied.contains(&var.id) {
-                fail!("{} has no argument for {}", expr.at, var.name);
+        for param in &template.params {
+            if param.default.is_none() && !supplied.contains(&param.var) {
+                let name = &template.variables[param.var as usize].name;
+                fail!("{} has no argument for {name}", expr.at);
             }
         }
         Ok(())

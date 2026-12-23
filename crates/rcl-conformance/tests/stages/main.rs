@@ -1,6 +1,9 @@
-//! The syntax, check, tool, doc and test stages of the pinned specification.
-//! Each stage owns its part of the list of expected failures.
+//! The syntax, check, evaluate, tool, doc and test stages of the pinned
+//! specification. Each stage owns its part of the list of expected failures.
 
+mod evaluate;
+mod program;
+mod random;
 mod tool;
 
 use std::collections::BTreeSet;
@@ -11,6 +14,8 @@ use rcl_conformance::{CheckCase, Expected, LintCase, SyntaxCase, check_cases, sy
 use rcl_contract::{Contract, Profile, Profiles};
 use rcl_diag::Diagnostic;
 
+use program::{Outcome, Programs};
+
 const FAILURES: &str = include_str!("../../../../conformance/expected-failures.txt");
 
 struct Results {
@@ -18,6 +23,7 @@ struct Results {
     problems: Vec<String>,
     total: usize,
     failed: usize,
+    other_target: usize,
 }
 
 impl Results {
@@ -32,7 +38,10 @@ impl Results {
                 .expect("a path and name separated by a tab");
             let (part, path) = file.split_once('/').expect("a stage and file");
             assert!(
-                matches!(part, "syntax" | "check" | "lint" | "tool" | "test" | "doc"),
+                matches!(
+                    part,
+                    "syntax" | "check" | "evaluate" | "lint" | "tool" | "test" | "doc"
+                ),
                 "unknown stage in {line:?}"
             );
             assert!(
@@ -54,13 +63,22 @@ impl Results {
             problems: vec![],
             total: 0,
             failed: 0,
+            other_target: 0,
         }
     }
 
-    fn observe(&mut self, file: &str, name: &str, mismatch: Option<String>) {
+    fn observe(&mut self, file: &str, name: &str, outcome: Outcome) {
         let id = format!("{file}\t{name}");
         self.total += 1;
         let known = self.pending.remove(&id);
+        let mismatch = match outcome {
+            Outcome::Passed => None,
+            Outcome::Failed(reason) => Some(reason),
+            Outcome::OtherTarget => {
+                self.other_target += 1;
+                return;
+            }
+        };
         if mismatch.is_some() {
             self.failed += 1;
         }
@@ -82,10 +100,11 @@ impl Results {
         }
         assert!(self.total > 0, "{stage} has no cases");
         println!(
-            "{stage}: {} cases, {} passed, {} failed",
+            "{stage}: {} cases, {} passed, {} failed, {} for a target of another machine",
             self.total,
-            self.total - self.failed,
-            self.failed
+            self.total - self.failed - self.other_target,
+            self.failed,
+            self.other_target
         );
         assert!(
             self.problems.is_empty(),
@@ -96,10 +115,29 @@ impl Results {
     }
 }
 
+/// Runs every case of a stage on its own.
 fn stage<T>(
     part: &str,
     read: fn(&Path) -> Result<Vec<T>, String>,
     mut check: impl FnMut(&T) -> (&str, Option<String>),
+) {
+    stage_files(part, read, |_, cases| {
+        cases
+            .iter()
+            .map(|case| {
+                let (name, mismatch) = check(case);
+                (name.to_owned(), mismatch.into())
+            })
+            .collect()
+    });
+}
+
+/// Runs the cases of a stage by their files. `run` gets the name of a file
+/// without its extension, and gives the name and the outcome of each case.
+fn stage_files<T>(
+    part: &str,
+    read: fn(&Path) -> Result<Vec<T>, String>,
+    mut run: impl FnMut(&str, &[T]) -> Vec<(String, Outcome)>,
 ) {
     let dir = rcl_spec::dir().join("conformance").join(part);
     let mut files = fs::read_dir(&dir)
@@ -113,9 +151,9 @@ fn stage<T>(
         let file = format!("{part}/{}", path.file_name().unwrap().to_str().unwrap());
         let cases = read(&path).unwrap_or_else(|e| panic!("{e}"));
         assert!(!cases.is_empty(), "empty case file {file}");
-        for case in &cases {
-            let (name, mismatch) = check(case);
-            results.observe(&file, name, mismatch);
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        for (name, outcome) in run(stem, &cases) {
+            results.observe(&file, &name, outcome);
         }
     }
     results.finish(part);
@@ -321,6 +359,30 @@ fn lint_cases_of_the_specification() {
 }
 
 #[test]
+fn evaluate_cases_of_the_specification() {
+    let programs = Programs::new("evaluate");
+    stage_files(
+        "evaluate",
+        rcl_conformance::evaluate_cases,
+        |file, cases| {
+            let names = cases.iter().map(|case| case.name.clone());
+            names.zip(evaluate::file(&programs, file, cases)).collect()
+        },
+    );
+}
+
+/// The nightly job sets `RCL_SEED`, so that every run has new expressions.
+/// The seed of a failed run gives the same expressions again.
+#[test]
+#[ignore = "the nightly job runs it"]
+fn random_expressions_have_the_kinds_of_their_types() {
+    let seed = std::env::var("RCL_SEED").map_or(1, |s| s.parse().expect("RCL_SEED is a number"));
+    println!("RCL_SEED={seed}");
+    let programs = Programs::new("random");
+    random::check(&programs, seed, 1000);
+}
+
+#[test]
 fn tool_cases_of_the_specification() {
     let cli = tool::Runner::new("tool");
     stage("tool", rcl_conformance::tool_cases, |case| {
@@ -350,11 +412,11 @@ fn a_new_failure_an_unexpected_pass_and_a_removed_case_all_fail_the_suite() {
         "syntax",
         "syntax/file.yaml\told\nsyntax/file.yaml\tremoved\n",
     );
-    results.observe("syntax/file.yaml", "old", None);
+    results.observe("syntax/file.yaml", "old", Outcome::Passed);
     results.observe(
         "syntax/file.yaml",
         "new",
-        Some("expected acceptance, got an error".into()),
+        Outcome::Failed("expected acceptance, got an error".into()),
     );
     assert_eq!(results.problems.len(), 2);
     assert!(results.pending.contains("syntax/file.yaml\tremoved"));

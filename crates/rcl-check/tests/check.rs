@@ -5763,9 +5763,13 @@ output: render(calc, third: 3, second: 4)
     assert_eq!(p.variables.len(), 1);
     assert_eq!(t.variables.len(), 5);
     assert_eq!(
-        t.bindings.iter().map(|b| b.var).collect::<Vec<_>>(),
-        [1, 0, 4, 3]
+        t.params
+            .iter()
+            .map(|p| (p.var, p.default.is_some(), p.reads.as_slice()))
+            .collect::<Vec<_>>(),
+        [(0, true, &[1][..]), (1, true, &[]), (2, false, &[])]
     );
+    assert_eq!(t.bindings.iter().map(|b| b.var).collect::<Vec<_>>(), [4, 3]);
     let output = p.scenario.output.as_ref().unwrap();
     let ExprKind::Render { target, args } = &output.kind else {
         panic!("{output:?}")
@@ -5773,7 +5777,7 @@ output: render(calc, third: 3, second: 4)
     assert_eq!(target, &t.id);
     assert_eq!(args.iter().map(|arg| arg.slot).collect::<Vec<_>>(), [2, 1]);
     let mut broken = p.clone();
-    broken.templates[0].bindings[0].var = 4;
+    broken.templates[0].params[0].var = 4;
     assert!(broken.validate().is_err());
     let mut broken = p.clone();
     broken.templates.clear();
@@ -6299,5 +6303,33 @@ fn a_script_is_a_literal_or_a_constant_expression() {
                 "{source}"
             ),
         }
+    }
+}
+
+/// language.md, section 4.11: an integer literal next to `in` gets the type
+/// of the elements, also when they are literals.
+#[test]
+fn an_integer_literal_gets_the_element_type_of_a_literal_list() {
+    for source in [
+        "output: 1 in [1.0]\n",
+        "output: 1 not in [1.5, 2]\n",
+        "param x: float\noutput: 1 in [x]\n",
+        "output: 1.0 in [1, 2]\n",
+        "output: 1 in []\n",
+    ] {
+        let plan = check_all(source).unwrap_or_else(|d| panic!("{source:?}: {d:?}"));
+        assert_eq!(plan.scenario.output.unwrap().ty, Type::Bool, "{source}");
+    }
+    // Another element gets the type of the literal, and does not fit it.
+    for (source, code, column) in [
+        ("output: 1 in [\"a\"]\n", "RCL2301", 15),
+        ("output: 1 in [2, \"a\"]\n", "RCL2301", 18),
+        ("output: 1 in [null]\n", "RCL2304", 15),
+        ("output: 1 in [[]]\n", "RCL2301", 15),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source}");
+        assert_eq!(errors[0].code.to_string(), code, "{source}");
+        assert_eq!(errors[0].position.column, column, "{source}");
     }
 }

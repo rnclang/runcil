@@ -1,8 +1,8 @@
 target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
 target triple = "arm64-apple-macosx11.0.0"
 
-; The functions and the operations of the runtime, interface 1. Written by
-; `cargo xtask pack` from rt.bc.
+; The functions, the operations and the session types of the runtime,
+; interface 1. Written by `cargo xtask pack` from rt.bc.
 declare void @rcl_abi_1()
 declare i32 @rcl_any_field(ptr, i32, ptr, ptr, ptr)
 declare i32 @rcl_any_index(ptr, i32, ptr, ptr, ptr)
@@ -116,6 +116,8 @@ declare void @rcl_rec_get(ptr, i64, ptr)
 declare void @rcl_rec_new(ptr, ptr, ptr)
 declare i32 @rcl_render(ptr, i32, ptr, ptr, ptr)
 declare i32 @rcl_run(i32, ptr, ptr)
+declare i32 @rcl_run_case(i32, ptr, ptr, i64)
+declare void @rcl_run_record(ptr, ptr)
 declare i32 @rcl_run_tests(ptr, i64, ptr, i64)
 declare i32 @rcl_str_build(ptr, i32, ptr, i64, ptr)
 declare void @rcl_str_concat(ptr, ptr, ptr)
@@ -130,27 +132,39 @@ declare void @rcl_v_int(i64, ptr)
 declare void @rcl_v_null(ptr)
 declare void @rcl_v_str(ptr, i64, ptr)
 declare i32 @rcl_v_truth(ptr)
+@rcl_op_directory = external constant <{ ptr, ptr }>
 @rcl_op_exec = external constant <{ ptr, ptr }>
 @rcl_op_fail = external constant <{ ptr, ptr }>
+@rcl_op_file = external constant <{ ptr, ptr }>
+@rcl_op_fs_bytes = external constant <{ ptr, ptr }>
+@rcl_op_fs_list = external constant <{ ptr, ptr }>
+@rcl_op_fs_read = external constant <{ ptr, ptr }>
+@rcl_op_fs_stat = external constant <{ ptr, ptr }>
+@rcl_op_link = external constant <{ ptr, ptr }>
 @rcl_op_message = external constant <{ ptr, ptr }>
 @rcl_op_probe = external constant <{ ptr, ptr }>
+@rcl_op_prompt = external constant <{ ptr, ptr }>
+@rcl_op_prompt_secret = external constant <{ ptr, ptr }>
+@rcl_op_random_string = external constant <{ ptr, ptr }>
 @rcl_op_sleep = external constant <{ ptr, ptr }>
+@rcl_session_local = external constant <{ ptr, ptr }>
+@rcl_session_sudo = external constant <{ ptr, ptr }>
 
 @s.0 = private unnamed_addr constant [1 x i8] c"x"
 @s.1 = private unnamed_addr constant [1 x i8] c"y"
 @s.2 = private unnamed_addr constant [8 x i8] c"main.rcl"
 
-@steps.2 = private unnamed_addr constant [3 x { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64 }] [
-  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64 } { i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, ptr @e.0, i64 0 },
-  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64 } { i64 0, i64 0, i64 1, i64 1, i64 0, i64 0, i64 0, i64 0, ptr @e.1, i64 0 },
-  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64 } { i64 0, i64 0, i64 2, i64 2, i64 0, i64 0, i64 0, i64 0, ptr @e.2, i64 0 }
+@steps.2 = private unnamed_addr constant [3 x { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64 }] [
+  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64 } { i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, ptr @e.0, i64 0, i64 0, i64 0, i64 0 },
+  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64 } { i64 0, i64 0, i64 1, i64 1, i64 0, i64 0, i64 0, i64 0, ptr @e.1, i64 0, i64 0, i64 0, i64 0 },
+  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64 } { i64 0, i64 0, i64 2, i64 2, i64 0, i64 0, i64 0, i64 0, ptr @e.2, i64 0, i64 0, i64 0, i64 0 }
 ]
 @positions = private unnamed_addr constant [3 x { ptr, i64, i64, i64 }] [
   { ptr, i64, i64, i64 } { ptr @s.2, i64 8, i64 2, i64 5 },
   { ptr, i64, i64, i64 } { ptr @s.2, i64 8, i64 3, i64 5 },
   { ptr, i64, i64, i64 } { ptr @s.2, i64 8, i64 4, i64 5 }
 ]
-@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64 } { ptr @positions, i64 3, ptr null, i64 0, i64 3, ptr @steps.2, i64 3, ptr @e.3, ptr null, i64 0 }
+@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64, i64, i64 } { ptr @positions, i64 3, ptr null, i64 0, i64 3, ptr @steps.2, i64 3, ptr @e.3, ptr null, i64 0, i64 0, i64 0 }
 
 define internal i32 @e.0(ptr %ctx, ptr %frame, ptr %out) {
 entry:

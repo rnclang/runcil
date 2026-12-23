@@ -34,12 +34,7 @@ pub fn generate_tests(files: &[TestFile<'_>], pack: &Pack) -> Result<String, Err
     let mut tests = Vec::new();
     for (index, file) in files.iter().enumerate() {
         if index != 0 {
-            file.plan
-                .validate()
-                .map_err(|e| Error(format!("invalid plan: {e}")))?;
-            g.plan = file.plan;
-            g.store = file.store;
-            g.templates = file.plan.templates.iter().map(|t| (&t.id, t)).collect();
+            g.next_plan(file.plan, file.store)?;
         }
         file.plan
             .validate_tests(file.tests)
@@ -47,7 +42,6 @@ pub fn generate_tests(files: &[TestFile<'_>], pack: &Pack) -> Result<String, Err
         // A logical module name belongs to its own project. LLVM globals
         // use unique numbers across the entire program.
         g.prefix = file.prefix;
-        g.template_ids.clear();
         let start = g.pending.len();
         for test in file.tests {
             tests.push(g.test(test)?);

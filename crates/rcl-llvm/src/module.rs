@@ -1,10 +1,12 @@
 //! The generator: a plan and a pack give the text of a module.
 
+mod cases;
 mod resource;
 mod steps;
 mod suite;
 mod template;
 
+pub use cases::{Case, generate_cases};
 pub use suite::{TestFile, generate_tests};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,32 +43,10 @@ pub fn generate_with_resources(
     store: &ResourceStore,
 ) -> Result<String, Error> {
     let mut g = generator(plan, pack, store)?;
-    g.results()?;
-    let entry = g.scenario(&plan.scenario, &plan.variables, "", "params")?;
-    g.module_tables()?;
-    g.template_tables(0)?;
+    let entry = g.entry("")?;
     let positions = positions(&mut g)?;
-    let program = g.row(
-        "rcl_program",
-        &[
-            ("positions", positions.0),
-            ("position_count", Word::Int(positions.1)),
-            ("params", entry.params.0),
-            ("param_count", Word::Int(entry.params.1)),
-            ("slots", Word::Int(entry.slots)),
-            ("steps", entry.steps.0),
-            ("step_count", Word::Int(entry.steps.1)),
-            ("output", entry.output),
-            ("handlers", entry.handlers.0),
-            ("handler_count", Word::Int(entry.handlers.1)),
-        ],
-    )?;
-    let _ = writeln!(
-        g.tables,
-        "@program = private unnamed_addr constant {} {}",
-        program.0, program.1
-    );
-    let main = g.main()?;
+    g.program("program", entry, &positions)?;
+    let main = g.main("rcl_run", &["%argc", "%argv", "@program"])?;
 
     Ok(finish(g, &main))
 }
@@ -98,10 +78,12 @@ fn generator<'a>(
         tables: String::new(),
         vars: &plan.variables,
         frames: Vec::new(),
+        case: String::new(),
         scope: String::new(),
         results: BTreeMap::new(),
         parameter_slots: BTreeMap::new(),
         types: BTreeMap::new(),
+        type_count: 0,
         key_arrays: 0,
         block_arrays: 0,
         templates: plan.templates.iter().map(|t| (&t.id, t)).collect(),
@@ -179,8 +161,11 @@ struct Gen<'a> {
     /// of `collect` (design/runtime.md, section 13.3). Each gives the slots
     /// of the variables that it holds.
     frames: Vec<BTreeMap<VarId, u64>>,
+    /// Tells the globals of one case of a program of cases from those of
+    /// another: empty for every other program.
+    case: String,
     /// Tells the globals of the predeclared records of one scenario from
-    /// those of another: empty for the entry scenario.
+    /// those of another: `case` for the entry scenario.
     scope: String,
     /// The fields of every record type of a result in the order of the
     /// pack, by the name of the type: those of an operation, `sequence` or
@@ -189,8 +174,11 @@ struct Gen<'a> {
     /// Slots in field order for each of the predeclared records of the
     /// scenario or the module being written.
     parameter_slots: BTreeMap<VarId, Vec<u64>>,
-    /// The global that describes each parameter type for binding.
+    /// The global that describes each type of the plan. Two plans can give
+    /// one name to different records.
     types: BTreeMap<Type, String>,
+    /// The number of these globals in the module.
+    type_count: usize,
     /// The number of arrays of positions of keys of maps.
     key_arrays: usize,
     /// Number of emitted arrays of block fragment rows.
@@ -216,6 +204,66 @@ struct Gen<'a> {
 type Row = Vec<(&'static str, Word)>;
 
 impl<'a> Gen<'a> {
+    /// Goes on with another plan of the same module. What names a part of a
+    /// plan starts anew, and the numbers of the globals go on.
+    fn next_plan(&mut self, plan: &'a Plan, store: &'a ResourceStore) -> Result<(), Error> {
+        plan.validate()
+            .map_err(|e| Error(format!("the plan is not valid: {e}")))?;
+        self.plan = plan;
+        self.store = store;
+        self.vars = &plan.variables;
+        self.templates = plan.templates.iter().map(|t| (&t.id, t)).collect();
+        self.template_ids.clear();
+        self.types.clear();
+        self.results.clear();
+        self.modules.clear();
+        self.module_seqs.clear();
+        self.module_queue.clear();
+        Ok(())
+    }
+
+    /// Writes the tables of the entry scenario of the plan, with those of
+    /// its modules and templates. `case` starts the names of its globals.
+    fn entry(&mut self, case: &str) -> Result<steps::Tables, Error> {
+        let plan: &'a Plan = self.plan;
+        case.clone_into(&mut self.case);
+        let templates = self.pending.len();
+        self.results()?;
+        let entry = self.scenario(&plan.scenario, &plan.variables, None)?;
+        self.module_tables()?;
+        self.template_tables(templates)?;
+        Ok(entry)
+    }
+
+    /// The constant `rcl_program` of an entry scenario.
+    fn program(
+        &mut self,
+        name: &str,
+        entry: steps::Tables,
+        positions: &(Word, u64),
+    ) -> Result<(), Error> {
+        let (ty, value) = self.row(
+            "rcl_program",
+            &[
+                ("positions", positions.0.clone()),
+                ("position_count", Word::Int(positions.1)),
+                ("params", entry.params.0),
+                ("param_count", Word::Int(entry.params.1)),
+                ("slots", Word::Int(entry.slots)),
+                ("steps", entry.steps.0),
+                ("step_count", Word::Int(entry.steps.1)),
+                ("output", entry.output),
+                ("handlers", entry.handlers.0),
+                ("handler_count", Word::Int(entry.handlers.1)),
+            ],
+        )?;
+        let _ = writeln!(
+            self.tables,
+            "@{name} = private unnamed_addr constant {ty} {value}"
+        );
+        Ok(())
+    }
+
     /// The error for a name that the pack does not know.
     fn unknown(&self, what: &str) -> Error {
         Error(format!(
@@ -411,7 +459,8 @@ impl<'a> Gen<'a> {
     }
 
     fn emit_type(&mut self, ty: &Type) -> Result<(), Error> {
-        let name = format!("type.{}", self.types.len());
+        let name = format!("type.{}", self.type_count);
+        self.type_count += 1;
         let mut record = Word::Null;
         let mut members = Word::Null;
         let (kind, inner) = match ty {
@@ -481,13 +530,13 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
-    /// `main`, which calls `rcl_abi_1` and `rcl_run`.
-    fn main(&self) -> Result<String, Error> {
+    /// `main`, which calls `rcl_abi_1` and `run` with `args`.
+    fn main(&self, run: &str, args: &[&str]) -> Result<String, Error> {
         let mut body = Body::new();
         self.call(&mut body, &format!("rcl_abi_{INTERFACE}"), &[])?;
         let status = self
-            .call(&mut body, "rcl_run", &["%argc", "%argv", "@program"])?
-            .ok_or_else(|| self.unknown("rcl_run with a result"))?;
+            .call(&mut body, run, args)?
+            .ok_or_else(|| self.unknown(&format!("{run} with a result")))?;
         Ok(body.finish_main(&status))
     }
 
@@ -1070,9 +1119,7 @@ impl<'a> Gen<'a> {
                 let when = when.map_or("null".to_owned(), |s| format!("@{s}"));
                 let key_cb = key_cb.map_or("null".to_owned(), |s| format!("@{s}"));
                 let item_cb = format!("@{item_cb}");
-                let pos = self
-                    .pos(key.as_ref().map_or(&expr.at, |e| &e.at))
-                    .to_string();
+                let pos = self.pos(&expr.at).to_string();
                 self.call_checked(
                     body,
                     "rcl_collect",

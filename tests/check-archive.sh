@@ -298,7 +298,7 @@ for mode in merged objects; do
     capture "collect-duplicate-$mode" "./collect-duplicate-$mode"
     test "$(cat "collect-duplicate-$mode.status")" = 1
     test ! -s "collect-duplicate-$mode.out"
-    grep -Fq 'RCL4007 DuplicateKey at collect-duplicate.rcl:3:10' "collect-duplicate-$mode.log"
+    grep -Fq 'RCL4007 DuplicateKey at collect-duplicate.rcl:1:9' "collect-duplicate-$mode.log"
 done
 for source in collect collect-map records empty-list empty-map collect-duplicate; do
     compare "$source-merged" "$source-objects"
