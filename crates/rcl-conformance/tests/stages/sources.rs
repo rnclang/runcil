@@ -1,0 +1,276 @@
+//! The sources of secrets of `runcil run` (secrets.md, section 8), from
+//! `runcil.yaml` to the machine that a scenario works on.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+
+use super::tool::Runner;
+use super::trace::{all_output, detach, trace};
+
+/// Reads each secret of a manifest into a file, and shows the arguments and
+/// the environment of the program itself.
+const KEPT: &str = r#"param to: string
+
+secret variable: string
+secret path: string
+secret program: string
+secret raw: bytes
+
+file "$to/variable", content: variable
+file "$to/path", content: path
+file "$to/program", content: program
+file "$to/raw", content: raw
+
+exec ["sh", "-c", "ps -ww -o args= -p $$PPID >\"$$0/arguments\"; env >\"$$0/environment\"", to]
+"#;
+
+/// The manifest for [`KEPT`]. A command that must not start leaves a file.
+const MANIFEST: &str = r#"language: 1
+
+secrets:
+  variable:
+    env: SOME_VARIABLE
+  path:
+    file: keys/deploy
+  program:
+    command: [./keys/show, "a b"]
+  raw:
+    command: ["sh", "-c", "echo zq7Walk9Error >&2; cat; printf 'zq7Walk9\\000Raw\\n'"]
+  undeclared:
+    command: ["sh", "-c", "touch started"]
+"#;
+
+/// A program that gives a secret of one line, made of its argument and its
+/// working directory.
+const SHOW: &str = "#!/bin/sh\necho \"zq7Walk9Program $1 $(cat keys/deploy)\"\n";
+
+/// Writes a project whose scenario stands below the root of the manifest.
+fn project(cli: &Runner, dir: &str, main: &str, manifest: &str) -> PathBuf {
+    let files = [
+        ("runcil.yaml", manifest),
+        ("scenarios/main.rcl", main),
+        ("keys/deploy", "zq7Walk9Path\r\n"),
+        ("keys/show", SHOW),
+    ];
+    let files = files.map(|(name, text)| (name.to_owned(), text.to_owned()));
+    let root = cli.write_project(dir, &files);
+    let mode = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(root.join("keys/show"), mode).unwrap();
+    root
+}
+
+/// `runcil run main.rcl` in the directory of the scenario, without a
+/// terminal.
+fn run(cli: &Runner, root: &Path, args: &[&str], variables: &[(&str, &str)]) -> Output {
+    let mut command = cli.command(&root.join("scenarios"));
+    command
+        .args(["run", "--link", "objects", "main.rcl"])
+        .args(args)
+        .envs(variables.iter().copied())
+        .stdin(Stdio::null());
+    detach(&mut command);
+    command.output().expect("runcil run")
+}
+
+/// The errors of `runcil`, without its warnings about `RUNCIL_TOOLCHAIN`.
+fn errors(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| !line.starts_with("runcil: warning: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn run_takes_a_secret_from_every_source_of_the_manifest() {
+    let cli = Runner::new("manifest");
+    let root = project(&cli, "sources", KEPT, MANIFEST);
+    let to = format!("--to={}", root.display());
+    let variables = [("SOME_VARIABLE", "zq7Walk9Variable")];
+    let output = run(&cli, &root, &["--events=json", &to], &variables);
+    let text = all_output(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert_eq!(trace(&text), None);
+    let read = |name: &str| {
+        let bytes = fs::read(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+        String::from_utf8(bytes).unwrap()
+    };
+    assert_eq!(read("variable"), "zq7Walk9Variable");
+    assert_eq!(read("path"), "zq7Walk9Path");
+    // The command runs in the root and gets its argument as one word.
+    assert_eq!(read("program"), "zq7Walk9Program a b zq7Walk9Path");
+    assert_eq!(read("raw"), "zq7Walk9\0Raw\n");
+    assert!(!root.join("started").exists());
+
+    let arguments = read("arguments");
+    assert!(arguments.contains("--secret-fd program="), "{arguments}");
+    assert!(arguments.contains("--secret-env variable=SOME_VARIABLE"));
+    assert_eq!(trace(&arguments), None);
+    // Only the variable that the person set holds a value.
+    let environment = read("environment");
+    assert!(environment.contains("PATH="), "{environment}");
+    let rest: Vec<_> = environment
+        .lines()
+        .filter(|line| !line.starts_with("SOME_VARIABLE="))
+        .collect();
+    assert_eq!(trace(&rest.join("\n")), None);
+}
+
+#[test]
+fn an_option_wins_over_the_manifest_and_the_manifest_over_a_variable() {
+    let main = r#"param to: string
+
+secret option: string
+secret entry: string
+secret variable: string
+
+file "$to/option", content: option
+file "$to/entry", content: entry
+file "$to/variable", content: variable
+"#;
+    let manifest = r#"language: 1
+
+secrets:
+  option:
+    command: ["sh", "-c", "touch started; echo manifest"]
+  entry:
+    command: [echo, manifest]
+"#;
+    let cli = Runner::new("order");
+    let root = project(&cli, "order", main, manifest);
+    let to = format!("--to={}", root.display());
+    let variables = [
+        ("GIVEN", "option"),
+        ("RUNCIL_SECRET_option", "variable"),
+        ("RUNCIL_SECRET_entry", "variable"),
+        ("RUNCIL_SECRET_variable", "variable"),
+    ];
+    let args = [to.as_str(), "--secret-env=option=GIVEN"];
+    let output = run(&cli, &root, &args, &variables);
+    assert_eq!(output.status.code(), Some(0), "{}", all_output(&output));
+    for (name, value) in [
+        ("option", "option"),
+        ("entry", "manifest"),
+        ("variable", "variable"),
+    ] {
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), value);
+    }
+    assert!(!root.join("started").exists());
+
+    // The help needs no secret. The value of an option is no option.
+    let output = run(&cli, &root, &["--help"], &variables);
+    assert_eq!(output.status.code(), Some(0), "{}", all_output(&output));
+    assert!(!root.join("started").exists());
+    let output = run(&cli, &root, &["--to", "--help"], &variables);
+    assert_ne!(output.status.code(), Some(0));
+    assert!(root.join("started").exists(), "{}", all_output(&output));
+}
+
+#[test]
+fn every_secret_that_cannot_be_obtained_is_reported() {
+    let main = r#"param to: string
+
+secret fails: string
+secret absent: string
+secret large: string
+secret variable: string
+secret file: string
+secret option: string
+secret none: string
+secret fine: string
+
+file "$to/ran", content: "$fails$absent$large$variable$file$option$none$fine"
+"#;
+    let manifest = r#"language: 1
+
+secrets:
+  fails:
+    command: ["sh", "-c", "echo zq7Walk9; echo zq7Walk9 >&2; exit 3", zq7Walk9]
+  absent:
+    command: [no-such-program-zq]
+  large:
+    command: ["sh", "-c", "yes zq7Walk9"]
+  variable:
+    env: NO_SUCH_VARIABLE
+  file:
+    file: no-such-file
+  fine:
+    command: [echo, zq7Walk9]
+"#;
+    let cli = Runner::new("unobtained");
+    let root = project(&cli, "unobtained", main, manifest);
+    let to = format!("--to={}", root.display());
+    let args = [to.as_str(), "--secret-env", "option=NO_SUCH_OPTION"];
+    let output = run(&cli, &root, &args, &[]);
+    let text = all_output(&output);
+    assert_eq!(output.status.code(), Some(2), "{text}");
+    assert_eq!(trace(&text), None);
+    let lines = errors(&output);
+    let want = [
+        ("fails", "the command sh failed: exit status: 3"),
+        ("absent", "the command no-such-program-zq did not start"),
+        ("large", "larger than 16 KiB"),
+        ("variable", "the variable NO_SUCH_VARIABLE is not set"),
+        ("file", "no-such-file cannot be read"),
+        ("option", "the variable NO_SUCH_OPTION is not set"),
+        ("none", "no source gives it"),
+    ];
+    assert_eq!(lines.len(), want.len(), "{lines:#?}");
+    for (line, (name, why)) in lines.iter().zip(want) {
+        assert!(
+            line.starts_with(&format!("runcil: the secret {name}: ")),
+            "{line}"
+        );
+        assert!(line.contains(why), "{line}");
+    }
+    assert!(!root.join("ran").exists());
+}
+
+#[test]
+fn a_run_over_an_inventory_takes_the_secrets_of_the_scenario() {
+    // The names of the wrapper are free for the scenario, and `password` is
+    // one of them.
+    let main = r#"param quick = false
+
+secret password: string
+secret token: string
+secret fails: string
+
+message "Not $quick", when: password + token + fails == ""
+"#;
+    let manifest = r#"language: 1
+
+secrets:
+  password:
+    command: ["sh", "-c", "touch password; echo zq7Walk9"]
+  token:
+    command: ["sh", "-c", "touch token; echo zq7Walk9"]
+  fails:
+    command: ["sh", "-c", "exit 3"]
+"#;
+    let cli = Runner::new("hosts");
+    let root = project(&cli, "hosts", main, manifest);
+    fs::write(root.join("scenarios/hosts.yaml"), "hosts: {web01: {}}\n").unwrap();
+    // The value of the option after a flag belongs to the option, and no
+    // host is contacted when a secret is missing.
+    let output = cli
+        .command(&root.join("scenarios"))
+        .args(["run", "--link", "objects", "--inventory=hosts.yaml"])
+        .args(["--ask-password", "main.rcl", "--quick"])
+        .args(["--secret-env", "token=GIVEN"])
+        .env("GIVEN", "zq7Walk9")
+        .stdin(Stdio::null())
+        .output()
+        .expect("runcil run");
+    let text = all_output(&output);
+    assert_eq!(output.status.code(), Some(2), "{text}");
+    assert_eq!(trace(&text), None);
+    assert_eq!(
+        errors(&output),
+        ["runcil: the secret fails: the command sh failed: exit status: 3"]
+    );
+    assert!(root.join("password").exists());
+    assert!(!root.join("token").exists());
+}

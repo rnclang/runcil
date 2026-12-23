@@ -27,28 +27,14 @@ pub fn project_option(
         options.root = Some(PathBuf::from(value));
         return Ok(());
     }
-    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
-    let unit = match &value[digits..] {
-        "" | "B" => 1,
-        "KiB" => 1 << 10,
-        "MiB" => 1 << 20,
-        "GiB" => 1 << 30,
-        "TiB" => 1 << 40,
-        _ => 0,
-    };
-    let bytes = value[..digits]
-        .parse::<u64>()
-        .ok()
-        .and_then(|n| n.checked_mul(unit))
-        .filter(|&n| n != 0)
-        .ok_or_else(|| {
-            Failure::Usage(format!(
-                "{name} needs a positive size in B, KiB, MiB, GiB or TiB"
-            ))
-        })?;
+    let bytes = rcl_project::parse_size(value).ok_or_else(|| {
+        Failure::Usage(format!(
+            "{name} needs a positive size in B, KiB, MiB, GiB or TiB"
+        ))
+    })?;
     match name {
-        "--max-file-size" => options.limits.file = bytes,
-        "--max-project-size" => options.limits.project = bytes,
+        "--max-file-size" => options.max_file_size = Some(bytes),
+        "--max-project-size" => options.max_project_size = Some(bytes),
         _ => return Err(Failure::Usage(format!("unknown option {name}"))),
     }
     Ok(())
@@ -300,6 +286,32 @@ fn io(e: std::io::Error) -> Failure {
     Failure::Error(format!("standard output: {e}"))
 }
 
+/// Loads the project of the entry `path`. The errors of its manifest are
+/// printed here, each with its place in the file (project.md, section 1).
+pub fn load(
+    path: &Path,
+    target: &Target,
+    options: &rcl_project::Options,
+) -> Result<rcl_project::Project, Failure> {
+    rcl_project::Project::load(path, target, options).map_err(|e| not_loaded(path, e))
+}
+
+/// The failure of a project that cannot be loaded.
+fn not_loaded(path: &Path, error: rcl_project::LoadError) -> Failure {
+    use rcl_project::LoadError;
+    match error {
+        LoadError::Entry(error) => unreadable(path, &error),
+        LoadError::Unreadable(path, error) => unreadable(&relative(&path), &error),
+        LoadError::Manifest(path, errors) => {
+            let path = relative(&path);
+            for error in errors {
+                eprintln!("{}:{error}", path.display());
+            }
+            Failure::Refused
+        }
+    }
+}
+
 /// A checked program and the directory that anchors its file names.
 pub struct Input {
     pub checked: rcl_check::Checked,
@@ -309,6 +321,7 @@ pub struct Input {
     /// The wrapper of a run over an inventory, which is the scenario of
     /// `checked` then.
     pub wrapper: Option<Wrapper>,
+    pub manifest: rcl_project::Manifest,
 }
 
 /// Check an entry with its imports for `target`, with its profile. `login`
@@ -322,7 +335,7 @@ pub fn checked_plan(
     login: Option<&Login>,
 ) -> Result<Option<Input>, Failure> {
     let contracts = rcl_contract::spec();
-    let project = Project::load(path, target, options).map_err(|e| unreadable(path, &e))?;
+    let project = load(path, target, options)?;
     let login = login.filter(|_| !project.takes_inventory());
     // The steps of a scenario in the wrapper work on the hosts, and they
     // have one profile (inventory.md, section 5.5).
@@ -354,7 +367,7 @@ pub fn checked_plan(
     let entry = checked.plan;
     let wrapper = Wrapper::new(&entry, login);
     let project =
-        Project::wrapped(path, &wrapper, target, options).map_err(|e| unreadable(path, &e))?;
+        Project::wrapped(path, &wrapper, target, options).map_err(|e| not_loaded(path, e))?;
     let mut checked = project
         .check_profiles(&contracts, &profiles_of(target, None)?)
         .map_err(|diags| {
@@ -377,6 +390,7 @@ impl From<(rcl_project::Project, rcl_check::Checked)> for Input {
         Input {
             checked,
             root: project.root().to_path_buf(),
+            manifest: project.manifest().clone(),
             store: project.into_resources(),
             wrapper: None,
         }
@@ -405,8 +419,7 @@ pub fn entry(
     contracts: &[rcl_contract::Contract],
     profiles: &rcl_contract::Profiles,
 ) -> Result<Entry, Failure> {
-    let project =
-        rcl_project::Project::load(path, target, options).map_err(|e| unreadable(path, &e))?;
+    let project = load(path, target, options)?;
     if project.excluded() && !named {
         return Ok(Entry::LeftOut);
     }

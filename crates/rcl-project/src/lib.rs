@@ -8,8 +8,10 @@
 mod manifest;
 mod path;
 mod wrapper;
+mod yaml;
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +22,7 @@ use rcl_diag::{Code, Diagnostic, Source};
 use rcl_plan::{Resource, ResourceStore};
 use rcl_syntax::ast::Decl;
 
-pub use manifest::{MANIFEST, ManifestError, lint_levels};
+pub use manifest::{MANIFEST, Manifest, ManifestError, SecretSource, parse_size};
 pub use wrapper::{Login, WRAPPER, Wrapper};
 
 /// Limits on the bytes read from a project (values.md, section 18).
@@ -46,14 +48,72 @@ impl Default for Limits {
 pub struct Options {
     /// Use this root instead of searching for the nearest manifest.
     pub root: Option<PathBuf>,
-    /// Maximum sizes of the inputs.
-    pub limits: Limits,
+    /// The largest size of one file, in bytes. It wins over the limit of
+    /// the manifest, which wins over [`Limits::default`].
+    pub max_file_size: Option<u64>,
+    /// The largest size of all files together, in the same order.
+    pub max_project_size: Option<u64>,
+}
+
+impl Options {
+    /// The limits of a project with this manifest (tool.md, section
+    /// "Limits of size").
+    fn limits(&self, manifest: &Manifest) -> Limits {
+        let default = Limits::default();
+        let first = |option: Option<u64>, manifest| option.or(manifest);
+        Limits {
+            file: first(self.max_file_size, manifest.max_file_size).unwrap_or(default.file),
+            project: first(self.max_project_size, manifest.max_project_size)
+                .unwrap_or(default.project),
+        }
+    }
+}
+
+/// Why a project cannot be loaded.
+#[derive(Debug)]
+pub enum LoadError {
+    /// The entry file cannot be read, or it is above a limit of size.
+    Entry(io::Error),
+    /// The manifest at this path cannot be read.
+    Unreadable(PathBuf, io::Error),
+    /// The manifest at this path has errors.
+    Manifest(PathBuf, Vec<ManifestError>),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Entry(error) => write!(f, "{error}"),
+            Self::Unreadable(path, error) => write!(f, "{}: {error}", path.display()),
+            Self::Manifest(path, errors) => {
+                for (i, error) in errors.iter().enumerate() {
+                    let line = if i == 0 { "" } else { "\n" };
+                    write!(f, "{line}{}:{error}", path.display())?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+/// The manifest at `path`, or the default one if the file does not exist.
+fn read_manifest(path: &Path) -> Result<Manifest, LoadError> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            Manifest::parse(&bytes).map_err(|errors| LoadError::Manifest(path.into(), errors))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Manifest::default()),
+        Err(e) => Err(LoadError::Unreadable(path.into(), e)),
+    }
 }
 
 /// A parsed project with an entry at index zero. A module is loaded once
 /// per logical name, regardless of how many paths reach it.
 pub struct Project {
     root: PathBuf,
+    manifest: Manifest,
     modules: Vec<Module>,
     /// Whether the target excludes the entry file by `@unit.build`.
     excluded: bool,
@@ -69,15 +129,8 @@ impl Project {
     ///
     /// An unreadable or oversized entry is an input error. A problem in an
     /// import is reported at its path by [Project::check].
-    pub fn load(entry: &Path, target: &Target, options: &Options) -> io::Result<Self> {
-        let (root, name) = path::root(entry, options.root.as_deref())?;
-        Self::read(
-            root.clone(),
-            name,
-            None,
-            Reader::new(Files::Disk(root), options.limits),
-            target,
-        )
+    pub fn load(entry: &Path, target: &Target, options: &Options) -> Result<Self, LoadError> {
+        Self::open(entry, None, target, options)
     }
 
     /// Loads the project of `entry` with `wrapper` as its entry file.
@@ -90,15 +143,28 @@ impl Project {
         wrapper: &Wrapper,
         target: &Target,
         options: &Options,
-    ) -> io::Result<Self> {
-        let (root, _) = path::root(entry, options.root.as_deref())?;
-        Self::read(
-            root.clone(),
-            WRAPPER.into(),
-            Some(&wrapper.source),
-            Reader::new(Files::Disk(root), options.limits),
-            target,
-        )
+    ) -> Result<Self, LoadError> {
+        Self::open(entry, Some(wrapper), target, options)
+    }
+
+    fn open(
+        entry: &Path,
+        wrapper: Option<&Wrapper>,
+        target: &Target,
+        options: &Options,
+    ) -> Result<Self, LoadError> {
+        let (root, name) = path::root(entry, options.root.as_deref()).map_err(LoadError::Entry)?;
+        let manifest = read_manifest(&root.join(MANIFEST))?;
+        let reader = Reader::new(Files::Disk(root.clone()), options.limits(&manifest));
+        let (name, source) = match wrapper {
+            Some(wrapper) => (WRAPPER.into(), Some(wrapper.source.as_str())),
+            None => (name, None),
+        };
+        let project = Self::read(root, name, source, reader, target).map_err(LoadError::Entry)?;
+        Ok(Self {
+            manifest,
+            ..project
+        })
     }
 
     /// Load the project of a conformance case, rooted at `main.rcl`.
@@ -319,6 +385,7 @@ impl Project {
         }
         Ok(Self {
             root,
+            manifest: Manifest::default(),
             modules,
             excluded,
             assets: loaded,
@@ -358,6 +425,12 @@ impl Project {
     /// The physical root on disk, or an empty path for a memory project.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The manifest of the project, or the default one for a project
+    /// without `runcil.yaml`.
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
     }
 
     /// The logical name that appears in the plan for the entry file.

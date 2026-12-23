@@ -6,7 +6,9 @@ mod evaluate;
 mod program;
 mod random;
 mod run;
+mod sources;
 mod tool;
+mod trace;
 mod unknown;
 mod world;
 
