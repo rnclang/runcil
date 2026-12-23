@@ -56,10 +56,15 @@ pub fn write(out: &Path, files: &Files) -> Result<()> {
     tar.into_inner()
         .and_then(|f| f.sync_all())
         .map_err(|e| format!("{}: {e}", tar_path.display()))?;
+    compress(&tar_path, out)
+}
+
+/// Compresses the file `from` into `out` at the fixed level and removes it.
+pub fn compress(from: &Path, out: &Path) -> Result<()> {
     crate::run(
         Command::new("zstd")
             .args(["-q", ZSTD_LEVEL, "-f", "--rm"])
-            .arg(&tar_path)
+            .arg(from)
             .arg("-o")
             .arg(out),
     )?;

@@ -389,6 +389,7 @@ dependencies = [
  "rcl-project",
  "rcl-syntax",
  "rcl-toolchain",
+ "ruzstd",
  "serde",
  "serde_json",
  "similar",

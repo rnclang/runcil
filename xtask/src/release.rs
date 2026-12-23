@@ -14,7 +14,7 @@ use std::process::Command;
 use rcl_toolchain::{Kind, Lock, Part, Target, Toolchain};
 
 use crate::archive::{self, Files};
-use crate::{Result, remove};
+use crate::{Result, licenses, remove};
 
 /// The version of `runcil`, which every crate of the workspace has.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -27,14 +27,15 @@ pub fn release(root: &Path, target: &str, tag: Option<&str>) -> Result<()> {
     let target = Target::parse(target).map_err(|e| e.0)?;
     let spec_dir = std::env::var_os("RUNCIL_SPEC_DIR");
     let parts = parts(root, target, tag, spec_dir.as_deref())?;
-    let built = build(root, target)?;
+    let licenses = licenses::collect(root, target, &parts)?;
+    let built = build(root, target, &licenses)?;
 
     let out = root.join("target/release-files");
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let binary = out.join(name(target));
     fs::copy(&built, &binary).map_err(|e| format!("{}: {e}", binary.display()))?;
     let archive = out.join(format!("{}.tar.zst", name(target)));
-    archive::write(&archive, &files(target, &binary, &parts)?)?;
+    archive::write(&archive, &files(target, &binary, &licenses, &parts)?)?;
     for file in [&binary, &archive] {
         let size = fs::metadata(file).map_or(0, |m| m.len());
         println!("{size:>12}  {}", file.display());
@@ -104,16 +105,23 @@ fn parts(
     Ok(parts)
 }
 
-/// Builds `runcil` for `target`. The Rust target is that of the pack: a
-/// Linux binary is static, with musl.
-fn build(root: &Path, target: Target) -> Result<PathBuf> {
+/// Builds `runcil` for `target`, with the license texts in it for
+/// `runcil licenses --self`. The Rust target is that of the pack: a Linux
+/// binary is static, with musl.
+fn build(root: &Path, target: Target, licenses: &Files) -> Result<PathBuf> {
     let dir = root.join("target");
+    let text = dir.join(format!("{}.licenses", name(target)));
+    let compressed = text.with_extension("licenses.zst");
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    fs::write(&text, licenses::text(licenses)?).map_err(|e| format!("{}: {e}", text.display()))?;
+    archive::compress(&text, &compressed)?;
     let status = Command::new("cargo")
         .args(["build", "--locked", "--release", "--package", "runcil"])
         .args(["--target", target.rust()])
         .arg("--target-dir")
         .arg(&dir)
         .env("RUNCIL_RELEASE", "1")
+        .env("RUNCIL_LICENSES", &compressed)
         .current_dir(root)
         .status()
         .map_err(|e| format!("cannot start cargo: {e}"))?;
@@ -123,11 +131,16 @@ fn build(root: &Path, target: Target) -> Result<PathBuf> {
     Ok(dir.join(target.rust()).join("release/runcil"))
 }
 
-/// The files of the full archive: `bin/runcil`, and each part in
+/// The files of the full archive: `bin/runcil`, its license as `LICENSE`,
+/// the license texts of what it holds in `licenses/`, and each part in
 /// `lib/runcil/<digest>/`, all in one directory.
-fn files(target: Target, binary: &Path, parts: &[Part]) -> Result<Files> {
+fn files(target: Target, binary: &Path, licenses: &Files, parts: &[Part]) -> Result<Files> {
     let top = name(target);
     let mut files = Files::from([(format!("{top}/bin/runcil"), binary.to_path_buf())]);
+    for (name, path) in licenses {
+        let dir = if name == "LICENSE" { "" } else { "licenses/" };
+        files.insert(format!("{top}/{dir}{name}"), path.clone());
+    }
     for part in parts {
         let prefix = format!("{top}/lib/runcil/{}/", part.digest);
         files.extend(archive::tree(&part.dir, &prefix)?);
@@ -149,7 +162,10 @@ mod tests {
         let root = &fixture.0;
         let target = Target::parse("linux/arm64").expect("a target");
         let parts = parts(root, target, None, None).expect("the parts");
-        let files = files(target, Path::new("runcil"), &parts).expect("the files");
+        let licenses = ["LICENSE", "crates/ureq-3/LICENSE-MIT"]
+            .map(|name| (name.to_owned(), PathBuf::from(name)));
+        let files =
+            files(target, Path::new("runcil"), &licenses.into(), &parts).expect("the files");
 
         let text = fs::read_to_string(root.join("toolchain.lock")).expect("read the lock");
         let lock = Lock::parse(&text).expect("a lock");
@@ -162,6 +178,8 @@ mod tests {
             .collect();
         assert_eq!(want.len(), 5);
         want.push(format!("{top}/bin/runcil"));
+        want.push(format!("{top}/LICENSE"));
+        want.push(format!("{top}/licenses/crates/ureq-3/LICENSE-MIT"));
         want.sort();
         assert_eq!(files.into_keys().collect::<Vec<_>>(), want);
     }
