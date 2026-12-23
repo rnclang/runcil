@@ -5,6 +5,11 @@
 //! reference to the variable `rcl_n` in the place of insertion `n`. The
 //! reference fits the quotes of the shell around the insertion, so that the
 //! value is never split into words or read as a pattern.
+//!
+//! In some places a shell evaluates the text of a value again: arithmetic,
+//! an index, the name of a variable. A value that is not an `int` could run
+//! a command there, so the rule names these places and the checker refuses
+//! the insertion.
 
 use std::collections::BTreeSet;
 
@@ -35,23 +40,35 @@ impl Checker<'_> {
     pub(crate) fn script(&mut self, s: &Str, place: Place) -> Option<Expr> {
         // An insertion without a place does not hide the errors of the
         // values.
-        let text = match prepare(s) {
-            Ok(text) => Some(text),
-            Err(error) => {
-                self.error(Code::MisplacedInsertion, error.at, error.message);
-                None
-            }
-        };
-        let mut items = vec![self.text(s.span, text.clone().unwrap_or_default())];
-        let mut failed = text.is_none();
+        let mut failed = false;
+        let script = prepare(s).unwrap_or_else(|error| {
+            self.error(Code::MisplacedInsertion, error.at, error.message);
+            failed = true;
+            Script::default()
+        });
+        let mut items = vec![self.text(s.span, script.text)];
+        let mut insertions = script.insertions.into_iter();
         for piece in &s.pieces {
             if !matches!(piece, Piece::Name(_) | Piece::Insert { .. }) {
                 continue;
             }
+            let evaluated = insertions.next();
             let Some(mut value) = self.insertion(piece, place, false) else {
                 failed = true;
                 continue;
             };
+            // A shell runs a command that stands in a text that it
+            // evaluates. The text of an `int` is a number.
+            if value.ty != Type::Int
+                && let Some(Insertion {
+                    at,
+                    evaluated: Some(evaluated),
+                }) = evaluated
+            {
+                self.error(Code::MisplacedInsertion, at, evaluated.message());
+                failed = true;
+                continue;
+            }
             if !failed && !self.sink(Sink::Expose, Written::At(inserted(piece)), &mut value) {
                 failed = true;
                 continue;
@@ -240,22 +257,86 @@ pub(crate) struct Misplaced {
     pub message: &'static str,
 }
 
-/// The text of a script with its references. The variables are the
-/// insertions of the literal in their order, from `rcl_1`.
-pub(crate) fn prepare(literal: &Str) -> Result<String, Misplaced> {
+/// A script as the shell receives it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Script {
+    /// The text with its references.
+    pub text: String,
+    /// The insertions of the literal in their order. Their variables count
+    /// from `rcl_1`.
+    pub insertions: Vec<Insertion>,
+}
+
+/// An insertion of a script.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Insertion {
+    /// The dollar sign.
+    pub at: Span,
+    /// The place, if a shell evaluates the text of the value there. Only an
+    /// `int` can stand in it.
+    pub evaluated: Option<Evaluated>,
+}
+
+/// A place where a shell evaluates the text of a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Evaluated {
+    /// `$((...))`, `((...))` and `$[...]`.
+    Arithmetic,
+    /// The offset or the length of `${name:offset:length}`.
+    Offset,
+    /// The index of an array.
+    Index,
+    /// An operand of `-eq`, `-ne`, `-lt`, `-le`, `-gt` or `-ge` in `[[`.
+    Comparison,
+    /// An argument of `let`, `declare -i`, `declare -a` and the like.
+    Argument,
+    /// The name of a variable that a command of the shell sets or tests.
+    Name,
+    /// The word after `>&` or `<&`.
+    Descriptor,
+}
+
+impl Evaluated {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Arithmetic => {
+                "a shell evaluates the text of a value in arithmetic, so only an int can stand here. Convert a string first, such as $(parse[int](text)). A subshell after a parenthesis needs a space between the two"
+            }
+            Self::Offset => {
+                "a shell evaluates the offset and the length of an expansion as arithmetic, so only an int can stand here"
+            }
+            Self::Index => "a shell evaluates the index of an array, so only an int can stand here",
+            Self::Comparison => {
+                "[[ evaluates the operands of a comparison of numbers as arithmetic, so only an int can stand here"
+            }
+            Self::Argument => {
+                "the shell evaluates this argument of the command, so only an int can stand here"
+            }
+            Self::Name => {
+                "the shell evaluates the name of a variable that can hold an index, so only an int can stand here"
+            }
+            Self::Descriptor => {
+                "a shell can evaluate the word after >& or <& a second time, so only an int can stand here"
+            }
+        }
+    }
+}
+
+/// The text of a script with its references, and the places of its
+/// insertions.
+pub(crate) fn prepare(literal: &Str) -> Result<Script, Misplaced> {
     let items = items(literal)?;
     let mut rule = Rule {
-        text: String::new(),
+        script: Script::default(),
         stack: vec![Context::Plain(Words::command())],
         here_document: false,
         word_start: true,
-        insertions: 0,
     };
     let mut i = 0;
     while i < items.len() {
         i += rule.step(&items[i..])?;
     }
-    Ok(rule.text)
+    Ok(rule.script)
 }
 
 /// One unit of the text after its escapes.
@@ -302,21 +383,125 @@ enum Context {
     Double,
     Comment,
     /// `${...}`, with the quotes around it.
-    Expansion(Quoting),
+    Expansion(Quoting, Part),
+    /// Arithmetic up to this character: `)` for `$((...))` and `((...))`,
+    /// `]` for `$[...]`. A quote has no meaning there.
+    Arithmetic(char),
+}
+
+/// The part of a parameter expansion that the rule reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// Before the first character. A special parameter such as `@`, and the
+    /// `#` and `!` before a name, are one character here.
+    Start,
+    Name,
+    /// The index of an array, with the number of its open brackets.
+    Index(usize),
+    /// After the `:` of `${name:offset:length}`.
+    Offset,
+    /// After an operator such as `:-` or `%`.
+    Word,
+}
+
+impl Part {
+    /// The part after the character `c`, with the character that follows.
+    fn after(self, c: char, next: Option<char>) -> Self {
+        match (self, c) {
+            (Self::Start, _) => Self::Name,
+            (Self::Name, '[') => Self::Index(1),
+            (Self::Name, ':') if !matches!(next, Some('-' | '=' | '?' | '+')) => Self::Offset,
+            (Self::Name, '@' | '*' | '_') => Self::Name,
+            (Self::Name, _) if c.is_alphanumeric() => Self::Name,
+            (Self::Name, _) => Self::Word,
+            (Self::Index(open), '[') => Self::Index(open + 1),
+            (Self::Index(1), ']') => Self::Name,
+            (Self::Index(open), ']') => Self::Index(open - 1),
+            _ => self,
+        }
+    }
 }
 
 /// The words of a `plain` context, as far as the reserved words of `case`
-/// need them.
+/// and the places that a shell evaluates need them.
 struct Words {
     /// The next word is the first word of a command.
     command: bool,
+    /// The words of the command so far are assignments, or `command` or
+    /// `builtin`, so the next word can be its name.
+    prefix: bool,
+    /// The words are the elements of `name=(...)`.
+    array: bool,
     /// The current word, if one has started.
     word: Option<String>,
     /// The current word has only characters that are not quoted, escaped
     /// or inserted, so it can be a reserved word.
     literal: bool,
+    /// The current word has an `=`, also between quotes.
+    equals: bool,
+    /// The current word is the target of a redirection.
+    redirect: Option<Redirect>,
+    /// What the command does with its arguments.
+    builtin: Builtin,
+    /// The word before the current one makes the shell evaluate it.
+    operand: Option<Evaluated>,
+    /// The insertions of the current word.
+    inserted: Vec<usize>,
+    /// The insertions of the word before the current one.
+    before: Vec<usize>,
+    /// The insertions that turned out to be operands of a comparison.
+    compared: Vec<usize>,
     /// The open `case` commands, the innermost last.
     cases: Vec<Case>,
+}
+
+/// The target of a redirection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Redirect {
+    File,
+    /// After `>&` or `<&`.
+    Descriptor,
+}
+
+/// The commands of a shell that evaluate their arguments.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Builtin {
+    /// Every other command.
+    Other,
+    /// Evaluates every argument: `let`.
+    Let,
+    /// Takes names of variables: `read` and `unset`.
+    Names,
+    /// `declare`, `typeset` and `local`: takes names, each with a value that
+    /// it evaluates after some options.
+    Declare {
+        values: bool,
+        /// `-i` holds for the elements of an array as well.
+        integer: bool,
+    },
+    /// Takes the name of a variable after `-v`: `printf`, `test` and `[`.
+    Variable,
+    /// `[[`, up to its `]]`.
+    Brackets,
+    /// `function`, up to the `{` of the body.
+    Function,
+}
+
+impl Builtin {
+    fn of(name: &str) -> Self {
+        match name {
+            "let" => Self::Let,
+            "read" | "unset" => Self::Names,
+            "declare" | "typeset" | "local" => Self::Declare {
+                values: false,
+                integer: false,
+            },
+            "printf" | "test" | "[" => Self::Variable,
+            "[[" => Self::Brackets,
+            "function" => Self::Function,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// Where a `case` command stands.
@@ -333,22 +518,59 @@ enum Case {
 }
 
 /// Words after which another command starts.
-const COMMAND_WORDS: [&str; 9] = [
-    "if", "then", "else", "elif", "do", "while", "until", "!", "{",
+const COMMAND_WORDS: [&str; 10] = [
+    "if", "then", "else", "elif", "do", "while", "until", "!", "{", "time",
 ];
 
 impl Words {
+    /// The words of commands.
     fn command() -> Self {
         Self {
             command: true,
+            prefix: false,
+            array: false,
             word: None,
             literal: true,
+            equals: false,
+            redirect: None,
+            builtin: Builtin::Other,
+            operand: None,
+            inserted: Vec::new(),
+            before: Vec::new(),
+            compared: Vec::new(),
             cases: Vec::new(),
         }
     }
 
+    /// The words after a `(` that stands in these words.
+    fn nested(&self) -> Self {
+        let mut words = Self::command();
+        if self.builtin == Builtin::Brackets {
+            words.builtin = Builtin::Brackets;
+        } else if self.word.is_some() {
+            words.command = false;
+            words.array = true;
+            if matches!(self.builtin, Builtin::Declare { integer: true, .. }) {
+                words.builtin = Builtin::Let;
+            }
+        }
+        words
+    }
+
+    /// The next word starts a command, but in `[[` and in an array.
+    fn start(&mut self) {
+        if self.builtin == Builtin::Brackets || self.array {
+            return;
+        }
+        self.command = true;
+        self.prefix = false;
+        self.builtin = Builtin::Other;
+        self.operand = None;
+    }
+
     /// A character of the current word, or the start of one.
     fn char(&mut self, c: char) {
+        self.equals |= c == '=';
         self.word.get_or_insert_with(String::new).push(c);
     }
 
@@ -364,6 +586,25 @@ impl Words {
             return;
         };
         let literal = std::mem::replace(&mut self.literal, true);
+        let inserted = std::mem::take(&mut self.inserted);
+        self.equals = false;
+        if self.redirect.take().is_some() {
+            return;
+        }
+        if self.builtin == Builtin::Brackets {
+            self.operand = None;
+            match word.as_str() {
+                "]]" => self.builtin = Builtin::Other,
+                "-v" => self.operand = Some(Evaluated::Name),
+                "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" => {
+                    self.compared.append(&mut self.before);
+                    self.operand = Some(Evaluated::Comparison);
+                }
+                _ => {}
+            }
+            self.before = inserted;
+            return;
+        }
         let reserved = |name: &str| literal && word == name;
         let case = self.cases.last().copied();
         match case {
@@ -381,13 +622,69 @@ impl Words {
             Some(Case::Body) if self.command && reserved("esac") => {
                 self.cases.pop();
             }
-            _ => {
-                // Only a word in the place of a command opens another one.
-                self.command = self.command && COMMAND_WORDS.iter().any(|w| reserved(w));
-                return;
+            // Only a word in the place of a command opens another one.
+            _ if self.command && COMMAND_WORDS.iter().any(|w| reserved(w)) => return,
+            _ if self.command || self.prefix => {
+                self.prefix = assignment(&word) || reserved("command") || reserved("builtin");
+                if !self.prefix {
+                    self.builtin = Builtin::of(&word);
+                }
             }
+            _ if self.builtin == Builtin::Function && reserved("{") => return self.start(),
+            _ => self.argument(&word),
         }
         self.command = false;
+    }
+
+    /// An argument of the command has ended.
+    fn argument(&mut self, word: &str) {
+        self.operand = None;
+        match &mut self.builtin {
+            Builtin::Variable if word == "-v" => self.operand = Some(Evaluated::Name),
+            Builtin::Declare { values, integer } if word.starts_with('-') => {
+                // The value of an array or of a reference to a variable is
+                // evaluated as well.
+                *values |= word.contains(['i', 'a', 'A', 'n']);
+                *integer |= word.contains('i');
+            }
+            _ => {}
+        }
+    }
+
+    /// How the shell evaluates an insertion that stands here.
+    fn evaluated(&self) -> Option<Evaluated> {
+        match self.redirect {
+            Some(Redirect::File) => return None,
+            Some(Redirect::Descriptor) => return Some(Evaluated::Descriptor),
+            None => {}
+        }
+        if !matches!(self.cases.last(), None | Some(Case::Body)) {
+            return None;
+        }
+        if self.index() {
+            return Some(Evaluated::Index);
+        }
+        self.operand.or(match self.builtin {
+            Builtin::Let | Builtin::Declare { values: true, .. } => Some(Evaluated::Argument),
+            Builtin::Names => Some(Evaluated::Name),
+            Builtin::Declare { .. } if !self.equals => Some(Evaluated::Name),
+            _ => None,
+        })
+    }
+
+    /// Whether the current word is in the index of an assignment, such as
+    /// `name[index]=value`, or `[index]=value` in an array.
+    fn index(&self) -> bool {
+        let Some(word) = &self.word else {
+            return false;
+        };
+        let name = word.find('[').map(|end| &word[..end]);
+        let assigns = if self.array {
+            name == Some("")
+        } else {
+            (self.command || self.prefix) && name.is_some_and(is_name)
+        };
+        assigns && word.matches('[').count() > word.matches(']').count()
     }
 
     fn set(&mut self, case: Case) {
@@ -404,15 +701,33 @@ impl Words {
     }
 }
 
+fn is_number(text: &str) -> bool {
+    text.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Whether the text is the name of a variable of the shell.
+fn is_name(text: &str) -> bool {
+    !text.is_empty()
+        && !text.starts_with(|c: char| c.is_ascii_digit())
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether a word is an assignment, such as `name=value`, `name+=value` or
+/// `name[index]=value`.
+fn assignment(word: &str) -> bool {
+    let end = word.find(['=', '[']).unwrap_or(0);
+    let name = &word[..end];
+    word.contains('=') && is_name(name.strip_suffix('+').unwrap_or(name))
+}
+
 struct Rule {
-    text: String,
+    script: Script,
     /// The open contexts. The last one is the current context.
     stack: Vec<Context>,
     /// `<<` stood in the context `plain`.
     here_document: bool,
     /// A `#` here starts a word.
     word_start: bool,
-    insertions: usize,
 }
 
 impl Rule {
@@ -426,27 +741,70 @@ impl Rule {
             }
             Item::Char(c) => c,
         };
-        let next = match items.get(1) {
-            Some(Item::Char(d)) => Some(*d),
+        let char_at = |n: usize| match items.get(n) {
+            Some(Item::Char(c)) => Some(*c),
             _ => None,
         };
-        let escapes = matches!(
+        let next = char_at(1);
+        // Single quotes and comments give a backslash and a dollar sign no
+        // meaning.
+        let expands = !matches!(
             self.stack.last(),
-            Some(Context::Plain(_) | Context::Double | Context::Expansion(_))
+            Some(Context::Single | Context::Comment) | None
         );
-        if c == '\\' && escapes {
+        if c == '\\' && expands {
             return self.escape(items);
         }
-        let taken = match self.stack.last_mut().expect("the plain context stays") {
+        let opened = if c == '$' && expands {
+            self.dollar(next, char_at(2))
+        } else {
+            None
+        };
+        let taken = match opened {
+            Some(taken) => taken,
+            None => self.char(c, next),
+        };
+        // A pair such as `${` or `<<` takes the next characters as well.
+        let mut last = c;
+        self.script.text.push(c);
+        for more in (1..taken).filter_map(char_at) {
+            self.script.text.push(more);
+            last = more;
+        }
+        self.word_start = last.is_whitespace() || ";&|()<>".contains(last);
+        Ok(taken)
+    }
+
+    /// A character that is no escape and opens no expansion, with the one
+    /// after it. Gives the number of characters taken.
+    fn char(&mut self, c: char, next: Option<char>) -> usize {
+        match self.stack.last_mut().expect("the plain context stays") {
             Context::Plain(words) => {
-                match Self::plain(words, c, next, self.word_start, &mut self.here_document) {
+                let step = Self::plain(words, c, next, self.word_start, &mut self.here_document);
+                for n in words.compared.drain(..) {
+                    self.script.insertions[n]
+                        .evaluated
+                        .get_or_insert(Evaluated::Comparison);
+                }
+                match step {
                     Plain::Push(context, taken) => {
                         self.stack.push(context);
                         taken
                     }
+                    Plain::Arithmetic => {
+                        self.arithmetic();
+                        2
+                    }
                     Plain::Pop => {
                         if self.stack.len() > 1 {
                             self.stack.pop();
+                        }
+                        // After a subshell and after the `()` of a function
+                        // a command can start.
+                        if let Some(Context::Plain(words)) = self.stack.last_mut()
+                            && words.word.is_none()
+                        {
+                            words.start();
                         }
                         1
                     }
@@ -457,6 +815,7 @@ impl Rule {
                 if c == '\'' {
                     self.stack.pop();
                 }
+                self.quoted(c);
                 1
             }
             Context::Comment => {
@@ -465,51 +824,92 @@ impl Rule {
                 }
                 1
             }
-            Context::Double => match (c, next) {
-                ('"', _) => {
+            Context::Double => {
+                if c == '"' {
                     self.stack.pop();
-                    1
                 }
-                ('$', Some('{')) => self.open(Context::Expansion(Quoting::Double)),
-                ('$', Some('(')) => self.open(Context::Plain(Words::command())),
-                _ => 1,
-            },
-            Context::Expansion(quoting) => {
-                let quoting = *quoting;
-                match (c, next) {
-                    ('}', _) => {
-                        self.stack.pop();
-                        1
-                    }
-                    ('$', Some('{')) => self.open(Context::Expansion(quoting)),
-                    ('$', Some('(')) => self.open(Context::Plain(Words::command())),
-                    ('"', _) => {
-                        self.stack.push(Context::Double);
-                        1
-                    }
-                    ('\'', _) if quoting == Quoting::Plain => {
-                        self.stack.push(Context::Single);
-                        1
-                    }
-                    _ => 1,
-                }
+                self.quoted(c);
+                1
             }
-        };
-        // A pair such as `${` or `<<` takes the next character as well.
-        let mut last = c;
-        self.text.push(c);
-        if let (2, Some(second)) = (taken, next) {
-            self.text.push(second);
-            last = second;
+            Context::Expansion(quoting, part) => {
+                match c {
+                    '}' => {
+                        self.stack.pop();
+                    }
+                    '"' => self.stack.push(Context::Double),
+                    '\'' if *quoting == Quoting::Plain => self.stack.push(Context::Single),
+                    _ => *part = part.after(c, next),
+                }
+                1
+            }
+            Context::Arithmetic(close) => {
+                let close = *close;
+                if c == close {
+                    self.stack.pop();
+                } else if (c, close) == ('(', ')') || (c, close) == ('[', ']') {
+                    self.stack.push(Context::Arithmetic(close));
+                }
+                1
+            }
         }
-        self.word_start = last.is_whitespace() || ";&|()<>".contains(last);
-        Ok(taken)
     }
 
-    /// The two characters of a pair that opens a context.
-    fn open(&mut self, context: Context) -> usize {
-        self.stack.push(context);
-        2
+    /// A character between quotes: an `=` ends the name in an argument of
+    /// `declare`.
+    fn quoted(&mut self, c: char) {
+        if c != '=' {
+            return;
+        }
+        let around = self
+            .stack
+            .iter_mut()
+            .rev()
+            .find(|context| !matches!(context, Context::Single | Context::Double));
+        if let Some(Context::Plain(words)) = around {
+            words.equals = true;
+        }
+    }
+
+    /// The contexts that a dollar sign and the characters after it open, in
+    /// the number of characters that they take.
+    fn dollar(&mut self, next: Option<char>, third: Option<char>) -> Option<usize> {
+        if !matches!(next, Some('{' | '(' | '[')) {
+            return None;
+        }
+        let quoting = match self.stack.last_mut() {
+            Some(Context::Plain(words)) => {
+                words.part();
+                Quoting::Plain
+            }
+            Some(Context::Expansion(quoting, _)) => *quoting,
+            _ => Quoting::Double,
+        };
+        match (next, third) {
+            (Some('{'), _) => {
+                self.stack.push(Context::Expansion(quoting, Part::Start));
+                Some(2)
+            }
+            (Some('['), _) => {
+                self.stack.push(Context::Arithmetic(']'));
+                Some(2)
+            }
+            (_, Some('(')) => {
+                self.arithmetic();
+                Some(3)
+            }
+            _ => {
+                self.stack.push(Context::Plain(Words::command()));
+                Some(2)
+            }
+        }
+    }
+
+    /// The two parentheses of arithmetic. Each one is closed on its own, so
+    /// a subshell in a subshell without a space ends where the shell ends
+    /// it.
+    fn arithmetic(&mut self) {
+        self.stack.push(Context::Plain(Words::command()));
+        self.stack.push(Context::Arithmetic(')'));
     }
 
     /// A backslash and the character after it are passed over.
@@ -517,7 +917,7 @@ impl Rule {
         if let Some(Context::Plain(words)) = self.stack.last_mut() {
             words.part();
         }
-        self.text.push('\\');
+        self.script.text.push('\\');
         self.word_start = false;
         match items.get(1) {
             Some(Item::Insertion(at)) => Err(Misplaced {
@@ -525,7 +925,7 @@ impl Rule {
                 message: "the backslash before this insertion would take the first character of its reference",
             }),
             Some(Item::Char(c)) => {
-                self.text.push(*c);
+                self.script.text.push(*c);
                 Ok(2)
             }
             None => Ok(1),
@@ -539,22 +939,49 @@ impl Rule {
                 message: "a script cannot insert a value after a here-document operator. Give the value through env",
             });
         }
-        let name = variable(self.insertions);
-        self.insertions += 1;
+        let n = self.script.insertions.len();
+        let evaluated = self.evaluated(n);
+        self.script.insertions.push(Insertion { at, evaluated });
+        let name = variable(n);
         let reference = match self.stack.last_mut().expect("the plain context stays") {
             Context::Plain(words) => {
                 words.part();
                 format!("\"${{{name}}}\"")
             }
-            Context::Expansion(Quoting::Plain) => format!("\"${{{name}}}\""),
-            Context::Double | Context::Comment | Context::Expansion(Quoting::Double) => {
+            // The shell puts the value into the text of the arithmetic. The
+            // parentheses keep a minus before the insertion apart from the
+            // one of a negative number: `--` is an operator.
+            Context::Arithmetic(_) => format!("(${{{name}}})"),
+            Context::Expansion(Quoting::Plain, Part::Start | Part::Name | Part::Word) => {
+                format!("\"${{{name}}}\"")
+            }
+            Context::Double | Context::Comment | Context::Expansion(..) => {
                 format!("${{{name}}}")
             }
             Context::Single => format!("'\"${{{name}}}\"'"),
         };
-        self.text.push_str(&reference);
+        self.script.text.push_str(&reference);
         self.word_start = false;
         Ok(())
+    }
+
+    /// How a shell evaluates insertion `n`, which stands here. Quotes and
+    /// the word of an expansion pass their value on to what is around them.
+    fn evaluated(&mut self, n: usize) -> Option<Evaluated> {
+        for context in self.stack.iter_mut().rev() {
+            match context {
+                Context::Arithmetic(_) => return Some(Evaluated::Arithmetic),
+                Context::Expansion(_, Part::Index(_)) => return Some(Evaluated::Index),
+                Context::Expansion(_, Part::Offset) => return Some(Evaluated::Offset),
+                Context::Plain(words) => {
+                    words.inserted.push(n);
+                    return words.evaluated();
+                }
+                Context::Comment => return None,
+                Context::Single | Context::Double | Context::Expansion(..) => {}
+            }
+        }
+        None
     }
 
     /// A character in the context `plain`.
@@ -574,30 +1001,28 @@ impl Rule {
                 words.part();
                 Plain::Push(Context::Double, 1)
             }
-            ('$', Some('{')) => {
-                words.part();
-                Plain::Push(Context::Expansion(Quoting::Plain), 2)
-            }
-            ('$', Some('(')) => {
-                words.part();
-                Plain::Push(Context::Plain(Words::command()), 2)
-            }
             ('#', _) if word_start => Plain::Push(Context::Comment, 1),
+            ('(', _) if words.word.as_ref().is_some_and(|w| w.ends_with('=')) => {
+                Plain::Push(Context::Plain(words.nested()), 1)
+            }
             ('(', _) => {
                 words.end();
+                words.redirect = None;
                 if words.pattern() == Some(false) {
                     // The optional `(` of a pattern belongs to it.
                     words.set(Case::Pattern { started: true });
                     Plain::Taken(1)
+                } else if next == Some('(') && words.builtin != Builtin::Brackets {
+                    Plain::Arithmetic
                 } else {
-                    Plain::Push(Context::Plain(Words::command()), 1)
+                    Plain::Push(Context::Plain(words.nested()), 1)
                 }
             }
             (')', _) => {
                 words.end();
                 if words.pattern().is_some() {
                     words.set(Case::Body);
-                    words.command = true;
+                    words.start();
                     Plain::Taken(1)
                 } else {
                     Plain::Pop
@@ -613,27 +1038,40 @@ impl Rule {
                 if words.cases.last() == Some(&Case::Body) {
                     words.set(Case::Pattern { started: false });
                 }
-                words.command = true;
+                words.start();
                 Plain::Taken(2)
+            }
+            // The rest of an operator such as `>&` or `>|`.
+            ('&' | '|', _) if words.redirect.is_some() && words.word.is_none() => {
+                if c == '&' {
+                    words.redirect = Some(Redirect::Descriptor);
+                }
+                Plain::Taken(1)
             }
             (';' | '&' | '\n', _) => {
                 words.end();
-                words.command = true;
+                words.start();
                 Plain::Taken(1)
             }
             ('|', _) => {
                 words.end();
                 // `|` separates the alternatives of a pattern.
                 if words.pattern().is_none() {
-                    words.command = true;
+                    words.start();
                 }
                 Plain::Taken(1)
             }
             ('<' | '>', _) => {
+                // The number of a descriptor, as in `2>`, is no word.
+                if words.literal && words.word.as_ref().is_some_and(|w| is_number(w)) {
+                    words.word = None;
+                }
                 words.end();
+                words.redirect = Some(Redirect::File);
                 Plain::Taken(1)
             }
-            (c, _) if c.is_whitespace() => {
+            // An index can hold spaces.
+            (c, _) if c.is_whitespace() && !words.index() => {
                 words.end();
                 Plain::Taken(1)
             }
@@ -647,8 +1085,10 @@ impl Rule {
 
 /// What a character in the context `plain` does to the list of contexts.
 enum Plain {
-    /// Open a context. The pair `${` or `$(` takes two characters.
+    /// Open a context.
     Push(Context, usize),
+    /// `((` opens arithmetic.
+    Arithmetic,
     /// `)` closes the current context, unless it is the only one.
     Pop,
     /// The number of characters taken, with no change of context.
