@@ -258,7 +258,8 @@ pub(crate) fn properties(invoke: &Invoke) -> impl Iterator<Item = &Property> {
 }
 
 /// The value of the property with the canonical path `path`, such as
-/// `policy.attempts`, in any layout.
+/// `policy.attempts`, in any layout. The name of an argument also finds its
+/// entry in `args` (language.md, section 12.9).
 pub(crate) fn value<'p>(
     properties: impl IntoIterator<Item = &'p Property>,
     path: &str,
@@ -267,6 +268,15 @@ pub(crate) fn value<'p>(
         .split_once('.')
         .map_or((path, None), |(a, b)| (a, Some(b)));
     properties.into_iter().find_map(|property| match property {
+        Property::Arg {
+            name,
+            value: ArgValue::Fields(fields),
+        }
+        | Property::Fields { name, fields }
+            if name.name == "args" && rest.is_none() =>
+        {
+            field(fields, path)
+        }
         Property::Arg { name, value } if name.name == first => match (value, rest) {
             (ArgValue::Expr(expr), None) => Some(expr),
             (ArgValue::Expr(Expr::Fields(fields)), Some(rest)) => field(fields, rest),
