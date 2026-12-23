@@ -21,6 +21,7 @@ fn replace_parts(expr: &mut Expr, value: &Value, records: &Records) {
         ExprKind::Record {
             fields,
             field_indices,
+            ..
         } => {
             let record = value.as_record().expect("the value of a record");
             for (i, field) in fields.iter_mut().enumerate() {
@@ -116,6 +117,7 @@ pub fn literal_expr(value: &Value, ty: &Type, at: &Pos, records: &Records) -> Op
         let kind = ExprKind::Record {
             fields,
             field_indices,
+            apart: false,
         };
         node(inner.clone(), kind)
     } else {

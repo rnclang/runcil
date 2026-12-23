@@ -15,6 +15,7 @@ use rcl_plan::{
 };
 use rcl_syntax::ast::{self, GroupPart, Hook, Item, Property};
 
+use crate::expr::judge_apart;
 use crate::invoke::Defaults;
 use crate::profile::Machine;
 use crate::secret::{Shape, Written};
@@ -718,9 +719,9 @@ impl<'a> Checker<'a> {
         Some(Some(checked))
     }
 
-    /// The output of a group or of a case, after its steps. Its value must be
-    /// present (language.md, section 16.5).
-    fn sequence_output(&mut self, out: &ast::Output) -> Option<Expr> {
+    /// The output of a scenario, a group or a case, after its steps. Its value
+    /// must be present (language.md, section 16.5).
+    pub(crate) fn sequence_output(&mut self, out: &ast::Output) -> Option<Expr> {
         let mut value = match &out.ty {
             Some(name) => {
                 let ty = self.type_name(name)?;
@@ -728,6 +729,9 @@ impl<'a> Checker<'a> {
             }
             None => self.inferred_output(&out.value, Place::End)?,
         };
+        if out.fields {
+            judge_apart(&mut value);
+        }
         self.constant(&mut value);
         Some(value)
     }

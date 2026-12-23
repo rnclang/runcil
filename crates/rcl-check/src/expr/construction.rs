@@ -149,6 +149,7 @@ impl Checker<'_> {
             kind: ExprKind::Record {
                 fields,
                 field_indices,
+                apart: false,
             },
         })
     }
@@ -299,6 +300,7 @@ pub(crate) fn default_expr(
             let kind = ExprKind::Record {
                 fields,
                 field_indices,
+                apart: false,
             };
             (ty.clone(), kind)
         }

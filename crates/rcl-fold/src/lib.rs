@@ -192,6 +192,7 @@ fn evaluate(expr: &Expr, records: &Records, budget: &Budget) -> Result<Value, Di
         ExprKind::Record {
             fields,
             field_indices,
+            ..
         } => {
             let layout = record::layout(&expr.ty, records).expect("a checked record type");
             let mut values = vec![Value::MISSING; layout.len()];

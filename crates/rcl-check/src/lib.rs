@@ -690,15 +690,7 @@ impl<'a> Checker<'a> {
         self.handler_cycles();
 
         let output = file.output.as_ref().and_then(|out| {
-            let ty = match &out.ty {
-                Some(name) => Some(self.type_name(name)?),
-                None => None,
-            };
-            let mut value = match &ty {
-                Some(ty) => self.value(&out.value, Place::End, Some(ty))?,
-                None => self.inferred_output(&out.value, Place::End)?,
-            };
-            self.constant(&mut value);
+            let mut value = self.sequence_output(out)?;
             // A tool prints the output of the entry scenario: a public sink
             // (secrets.md, section 4). The output of a module passes its
             // level on to the caller.

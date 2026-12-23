@@ -141,7 +141,7 @@ const MODULES: [(&str, &str, &str); 3] = [
     ),
 ];
 
-const GOLDEN: [(&str, &str); 21] = [
+const GOLDEN: [(&str, &str); 22] = [
     (
         "sessions",
         "import \"./archive.rcl\"\n\nparam server: string\nsecret pass: string\n\nsessions:\n    web: ssh:\n        host: server\n        user: \"deploy\"\n        password: pass\n    root: sudo via: web\n\nroot.exec \"systemctl restart app\"\n\ngroup \"As the app\":\n    values:\n        user: \"app\"\n\n    sessions:\n        app: sudo via: root, user: user\n\n    on: app\n\n    steps:\n        exec \"id -un\"\n\nsudo.archive \"/var/lib/app\":\n    using:\n        backup: web\n\narchive \"/etc/app\":\n    using:\n        backup: target\n",
@@ -225,6 +225,11 @@ const GOLDEN: [(&str, &str); 21] = [
     (
         "output",
         "exec \"nproc\" as cpus:\n    output: result\n\nmessage \"Status \" + cpus.output.status\n\noutput: cpus.output.outcome + cpus.stdout\n",
+    ),
+    // An entry that a dry run does not know leaves the others known.
+    (
+        "outputs",
+        "exec \"nproc\" as cpus\n\noutputs:\n    name: \"web\"\n    count: cpus.text\n",
     ),
 ];
 

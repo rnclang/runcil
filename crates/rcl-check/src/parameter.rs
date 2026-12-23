@@ -488,6 +488,7 @@ impl Checker<'_> {
                 expr.kind = ExprKind::Record {
                     fields,
                     field_indices: Vec::new(),
+                    apart: false,
                 };
                 return Some(());
             }

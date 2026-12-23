@@ -120,10 +120,6 @@ pub(crate) fn before(budget: &Budget, function: &str, args: &[Value]) -> Result<
             let groups = func::regex::Pattern::new(text(1)).map_or(0, |p| p.groups()) as u64;
             matched(budget, args, groups + 1, ELEMENT * (groups + 2))?
         }
-        // An alias copies the text of its anchor (rnclang/runtime#273).
-        "yaml.decode" if text(0).contains('&') => {
-            len(text(0)).saturating_mul(text(0).matches('*').count() as u64)
-        }
         "json" => {
             let indent = args.get(1).and_then(Value::as_int).unwrap_or(0);
             json_size(&args[0], u64::try_from(indent).unwrap_or(0).min(16))
