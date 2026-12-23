@@ -309,12 +309,13 @@ dependencies = [
  "rcl-plan",
  "rcl-syntax",
  "saphyr-parser",
+ "serde_json",
 ]
 
 [[package]]
 name = "rcl-spec"
 version = "0.0.0"
-source = "git+https://github.com/rnclang/runtime?rev=4939b50b48ac8fa03f241cb3bbf90159a9cf2e43#4939b50b48ac8fa03f241cb3bbf90159a9cf2e43"
+source = "git+https://github.com/rnclang/runtime?rev=819c7f24e14e13c3928057d4cbaacd8c2c3e5fb7#819c7f24e14e13c3928057d4cbaacd8c2c3e5fb7"
 dependencies = [
  "sha2",
 ]
@@ -344,7 +345,7 @@ dependencies = [
 [[package]]
 name = "rcl-value"
 version = "0.0.0"
-source = "git+https://github.com/rnclang/runtime?rev=4939b50b48ac8fa03f241cb3bbf90159a9cf2e43#4939b50b48ac8fa03f241cb3bbf90159a9cf2e43"
+source = "git+https://github.com/rnclang/runtime?rev=819c7f24e14e13c3928057d4cbaacd8c2c3e5fb7#819c7f24e14e13c3928057d4cbaacd8c2c3e5fb7"
 dependencies = [
  "regex-lite",
  "saphyr-parser",

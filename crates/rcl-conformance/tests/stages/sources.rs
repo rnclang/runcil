@@ -1,13 +1,76 @@
 //! The sources of secrets of `runcil run` (secrets.md, section 8), from
-//! `runcil.yaml` to the machine that a scenario works on.
+//! `runcil.yaml` and the command line to the machine that a scenario works on.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::thread;
 
 use super::tool::Runner;
 use super::trace::{all_output, detach, trace};
+
+/// Writes every secret into a file, and ends with a process that shows one
+/// and fails.
+const MAIN: &str = r#"param to: string
+
+secret variable: string
+secret path: string
+secret descriptor: bytes
+secret person: string
+
+file "$to/variable", content: variable
+file "$to/path", content: path
+file "$to/descriptor", content: descriptor
+file "$to/person", content: person
+
+exec ["sh", "-c", "cat; cat >&2; exit 3"], stdin: person
+"#;
+
+/// The descriptor of `--secret-fd`.
+const DESCRIPTOR: RawFd = 7;
+
+#[test]
+fn run_takes_a_secret_from_every_option_and_from_the_terminal() {
+    let cli = Runner::new("sources");
+    let root = cli.write_project(
+        "project",
+        &[
+            ("main.rcl".into(), MAIN.into()),
+            // One line feed at the end is not part of the value.
+            ("kept".into(), "zq7Walk9Path\n\n".into()),
+        ],
+    );
+    let records = root.join("records");
+    let mut command = cli.command(&root);
+    command
+        .args(["run", "--link", "objects", "main.rcl", "--verbose"])
+        .arg(format!("--to={}", root.display()))
+        .args(["--secret-env", "variable=SOME_VARIABLE"])
+        .args(["--secret-file", "path=kept"])
+        .args(["--secret-fd", &format!("descriptor={DESCRIPTOR}")])
+        .env("SOME_VARIABLE", "zq7Walk9Variable")
+        .env("RUNCIL_HISTORY", &records);
+    let (output, screen) = on_terminal(command, b"zq7Walk9\0Descriptor\n", "zq7Walk9Person");
+    let text = all_output(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}\n{screen}");
+    for (name, value) in [
+        ("variable", "zq7Walk9Variable"),
+        ("path", "zq7Walk9Path\n"),
+        ("descriptor", "zq7Walk9\0Descriptor\n"),
+        ("person", "zq7Walk9Person"),
+    ] {
+        let got = fs::read(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+        assert_eq!(String::from_utf8_lossy(&got), value, "{name}");
+    }
+    assert_eq!(trace(&text), None);
+    assert!(screen.contains("person"), "{screen}");
+    assert_eq!(trace(&screen), None);
+    no_record_shows_a_secret(&records);
+}
 
 /// Reads each secret of a manifest into a file, and shows the arguments and
 /// the environment of the program itself.
@@ -273,4 +336,89 @@ secrets:
     );
     assert!(root.join("password").exists());
     assert!(!root.join("token").exists());
+}
+
+/// Looks for a secret in the record of the one run in `records`.
+fn no_record_shows_a_secret(records: &Path) {
+    let files: Vec<_> = fs::read_dir(records)
+        .expect("the directory of the records")
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let record = String::from_utf8(fs::read(&files[0]).unwrap()).unwrap();
+    assert!(record.contains("\"RCL5101\""), "{record}");
+    assert_eq!(trace(&record), None);
+}
+
+/// Runs `command` on a new terminal, where a person types `line` after the
+/// question, with `bytes` to read from [`DESCRIPTOR`]. Gives what the command
+/// wrote and what the terminal showed.
+fn on_terminal(mut command: Command, bytes: &[u8], line: &str) -> (Output, String) {
+    let (mut terminal, line_end) = open_terminal();
+    let (reader, mut writer) = io::pipe().expect("a pipe");
+    let (tty, read) = (line_end.as_raw_fd(), reader.as_raw_fd());
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: the closure runs in the child between fork and exec and calls
+    // only setsid(2), ioctl(2) and dup2(2), which are async-signal-safe.
+    // Both descriptors stay open until the child has started.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() < 0
+                || libc::ioctl(tty, libc::TIOCSCTTY as _, 0) < 0
+                || libc::dup2(read, DESCRIPTOR) < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn().expect("the command starts");
+    drop(reader);
+    writer.write_all(bytes).unwrap();
+    drop(writer);
+    let line = format!("{line}\n");
+    let person = thread::spawn(move || {
+        let mut shown = Vec::new();
+        let mut buffer = [0; 256];
+        // The read ends with an error on Linux and with nothing on macOS
+        // when the last program closed the terminal.
+        while let Ok(count @ 1..) = terminal.read(&mut buffer) {
+            if shown.is_empty() {
+                terminal.write_all(line.as_bytes()).unwrap();
+            }
+            shown.extend_from_slice(&buffer[..count]);
+        }
+        String::from_utf8_lossy(&shown).into_owned()
+    });
+    let output = child.wait_with_output().expect("the command ends");
+    drop(line_end);
+    (output, person.join().expect("the terminal ends"))
+}
+
+/// A new terminal: the end of the person and the end of the programs.
+fn open_terminal() -> (File, File) {
+    let (mut person, mut programs) = (0, 0);
+    // SAFETY: openpty(3) writes two descriptors. The name, the settings and
+    // the size are null, so it reads and writes nothing else.
+    let status = unsafe {
+        libc::openpty(
+            &raw mut person,
+            &raw mut programs,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, 0, "openpty: {}", io::Error::last_os_error());
+    for end in [person, programs] {
+        // A program that another test starts must not keep the terminal open.
+        // SAFETY: fcntl(2) changes only a flag of the descriptor.
+        let status = unsafe { libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC) };
+        assert_eq!(status, 0, "fcntl: {}", io::Error::last_os_error());
+    }
+    // SAFETY: openpty gave both descriptors, and nothing else owns them.
+    unsafe { (File::from_raw_fd(person), File::from_raw_fd(programs)) }
 }

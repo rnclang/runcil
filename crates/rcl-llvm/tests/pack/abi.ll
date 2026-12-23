@@ -1,5 +1,4 @@
-; The functions, the operations and the session types of the runtime,
-; interface 1. Written by `cargo xtask pack` from rt.bc.
+; The functions and the data symbols of the runtime, interface 1. Written by `cargo xtask pack` from rt.bc.
 declare void @rcl_abi_1()
 declare i32 @rcl_any_field(ptr, i32, ptr, ptr, ptr)
 declare i32 @rcl_any_index(ptr, i32, ptr, ptr, ptr)
@@ -156,6 +155,7 @@ declare i32 @rcl_v_truth(ptr)
 @rcl_op_random_string = external constant <{ ptr, ptr }>
 @rcl_op_reboot = external constant <{ ptr, ptr }>
 @rcl_op_sleep = external constant <{ ptr, ptr }>
+@rcl_selection = external constant <{ ptr, ptr }>
 @rcl_session_local = external constant <{ ptr, ptr }>
 @rcl_session_ssh = external constant <{ ptr, ptr }>
 @rcl_session_sudo = external constant <{ ptr, ptr }>

@@ -54,6 +54,7 @@
 
 mod constant;
 mod function;
+mod level;
 mod public_type;
 mod resource;
 mod session;
@@ -1655,7 +1656,8 @@ impl Plan {
     /// every type names a record type of the plan; that every field that an
     /// expression reads exists at its index with its name; that every
     /// option of the command line names a parameter, and no option occurs
-    /// twice.
+    /// twice; that no expression and no variable has a lower level than the
+    /// parts of its value (`secrets.md`, sections 2 and 3).
     ///
     /// It does not check the types of expressions against each other. That
     /// is the work of the checker.
@@ -1664,7 +1666,8 @@ impl Plan {
     ///
     /// The first problem that it finds.
     pub fn validate(&self) -> Result<(), Error> {
-        Validator::new(self)?.plan()
+        Validator::new(self)?.plan()?;
+        level::check(self)
     }
 
     /// Check the expressions of the selected tests in an empty frame.

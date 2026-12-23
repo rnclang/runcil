@@ -25,8 +25,6 @@ lint/rules.yaml	an operation of local outside a group with on
 lint/rules.yaml	tries with a delay of the step and of defaults
 run/dry-run-operations.yaml	probe and exec.read are performed and sh is left out	rnclang/rnclang#317
 run/execution.yaml	map in ascending order of its keys	rnclang/rnclang#288
-run/fail-code.yaml	an operation of std fails with the code of fail	rnclang/runtime#219
-run/fail-code.yaml	the error of fail with a code has the name of the code	rnclang/runtime#219
 run/inventory.yaml	a limit with a group and an exclusion	rnclang/rnclang#319
 run/inventory.yaml	a parameter of the type Host receives the host	rnclang/rnclang#288
 run/network-answers.yaml	expect accepts a redirection that is not followed	rnclang/rnclang#310
@@ -34,7 +32,6 @@ run/pending-handlers.yaml	handler of a failed run is pending	rnclang/rnclang#288
 run/profiles.yaml	a host that the limit does not select is not verified	rnclang/rnclang#319
 run/reboot.yaml	the machine comes back with its old boot id	rnclang/rnclang#288
 run/reboot.yaml	the machine does not come back	rnclang/rnclang#288
-run/recovery.yaml	lost connection before the backup leaves the file unchanged	rnclang/runtime#255
 run/short-forms.yaml	dotted key and nested block	rnclang/rnclang#288
 run/std-systemd-openssh.yaml	systemd.unit fails when systemctl fails, after it wrote the file	rnclang/rnclang#316
 run/std-systemd-openssh.yaml	systemd.unit removes a unit file and reloads systemd	rnclang/rnclang#316

@@ -6,6 +6,7 @@ mod evaluate;
 mod program;
 mod random;
 mod run;
+mod secrets;
 mod sources;
 mod tool;
 mod trace;
@@ -455,6 +456,11 @@ fn run_cases_of_the_examples() {
     );
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert!(passed > 0, "no example has run cases");
+}
+
+#[test]
+fn no_output_of_a_program_shows_a_secret() {
+    secrets::walk();
 }
 
 /// The nightly job sets `RCL_SEED`, so that every run has new expressions.

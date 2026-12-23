@@ -5,7 +5,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
@@ -205,20 +205,28 @@ impl<'a> World<'a> {
         Ok(answer)
     }
 
-    /// Answers the requests until the program ends. Then every entry of the
-    /// script must have answered a call.
-    fn serve(mut self, requests: impl Read, mut answers: impl Write) -> Result<(), String> {
-        for line in BufReader::new(requests).lines() {
-            let line = line.map_err(|e| e.to_string())?;
-            let request = serde_json::from_str(&line).map_err(|e| format!("{e} in {line:?}"))?;
-            let answer = self.answer(&request)?;
-            writeln!(answers, "{answer}").map_err(|e| format!("cannot answer {line}: {e}"))?;
-        }
+    /// Every entry of the script must have answered a call.
+    fn end(&self) -> Result<(), String> {
         match self.entries.iter().find(|entry| !entry.used) {
             Some(entry) => Err(format!("no call used the entry of world {}", entry.call)),
             None => Ok(()),
         }
     }
+}
+
+/// Answers the requests of a program until it ends.
+fn serve(
+    requests: impl Read,
+    mut answers: impl Write,
+    mut answer: impl FnMut(&Value) -> Result<Value, String>,
+) -> Result<(), String> {
+    for line in BufReader::new(requests).lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        let request = serde_json::from_str(&line).map_err(|e| format!("{e} in {line:?}"))?;
+        let answer = answer(&request)?;
+        writeln!(answers, "{answer}").map_err(|e| format!("cannot answer {line}: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Whether a call has every argument of `want`, or a session every setting.
@@ -245,11 +253,8 @@ pub fn run(
     index: usize,
     case: &RunCase,
 ) -> Result<(Output, Result<(), String>), String> {
-    let world = World::new(case)?;
-    let pipe = || io::pipe().map_err(|e| e.to_string());
-    let ((requests, requests_w), (answers_r, answers)) = (pipe()?, pipe()?);
-    let (r, w) = (answers_r.as_raw_fd(), requests_w.as_raw_fd());
-    let mut command = program.command();
+    let mut world = World::new(case)?;
+    let mut command = program.command("json");
     let options = match &case.inventory {
         Some((name, text)) => {
             let dir = program.directory(index)?;
@@ -261,7 +266,24 @@ pub fn run(
     };
     command
         .args(case.dry_run.then_some("--dry-run"))
-        .args(options)
+        .args(options);
+    let request = json!({"case": index, "args": notation(&case.args)});
+    let (output, served) = scripted(command, &request, |request| world.answer(request))?;
+    Ok((output, served.and_then(|()| world.end())))
+}
+
+/// Starts a program of cases on the machines of the harness and waits for
+/// its end. `answer` answers its requests. The second result is the error
+/// with which `answer` stopped, if it did.
+pub fn scripted(
+    mut command: Command,
+    case: &Value,
+    answer: impl FnMut(&Value) -> Result<Value, String> + Send,
+) -> Result<(Output, Result<(), String>), String> {
+    let pipe = || io::pipe().map_err(|e| e.to_string());
+    let ((requests, requests_w), (answers_r, answers)) = (pipe()?, pipe()?);
+    let (r, w) = (answers_r.as_raw_fd(), requests_w.as_raw_fd());
+    command
         .env("RUNCIL_WORLD", "fd:3,4")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -285,10 +307,9 @@ pub fn run(
         .map_err(|e| format!("the program did not start: {e}"))?;
     // The requests end when only the program had their writing end.
     drop((answers_r, requests_w));
-    let request = json!({"case": index, "args": notation(&case.args)}).to_string();
     thread::scope(|scope| {
-        let served = scope.spawn(move || world.serve(requests, answers));
-        let output = wait(child, &request)?;
+        let served = scope.spawn(move || serve(requests, answers, answer));
+        let output = wait(child, &case.to_string())?;
         Ok((output, served.join().expect("the harness ends")))
     })
 }
