@@ -614,7 +614,7 @@ impl<'a> Checker<'a> {
             };
             let mut value = match &ty {
                 Some(ty) => self.value(&out.value, Place::End, Some(ty))?,
-                None => self.inferred_output(&out.value)?,
+                None => self.inferred_output(&out.value, Place::End)?,
             };
             self.constant(&mut value);
             // A tool prints the output of the entry scenario: a public sink

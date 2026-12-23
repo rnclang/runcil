@@ -14,20 +14,22 @@ use rcl_syntax::{
     ast::{self, MarkerKind},
 };
 
+use crate::parameter::Computed;
 use crate::{Checker, parameter};
 
 /// The declaration of a field of a record type, or of a parameter for the
 /// types `Args` and `Params` of its module. A parameter block that embeds
 /// the type takes its documentation and its default from here.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Origin<'a> {
     /// The file of the declaration.
     pub file: &'a Parsed,
     /// Where the documentation of the declaration is looked up.
     pub doc_at: Span,
-    /// The default, as written. Only a constant default is taken over from
-    /// another file.
+    /// The default, as written.
     pub default: Option<&'a ast::Expr>,
+    /// The default of a parameter of a module that is not constant.
+    pub computed: Option<Rc<Computed>>,
 }
 
 /// The names that the types of a file can use: its own record types and the
@@ -118,16 +120,15 @@ impl<'a> Checker<'a> {
         let failed = !self.diags.is_empty();
         let args = self.predeclared_layout("args");
         let params = self.predeclared_layout("params");
-        // `Params` brings the constant defaults of the parameters
-        // (language.md, section 6.5).
+        // `Params` brings the defaults of the parameters (language.md,
+        // section 6.2). A field of a record type holds a constant one, and
+        // the declaration of the field the others.
         let mut origins = Vec::new();
         let mut arguments = Vec::new();
         let mut primary = None;
         for (index, (&var, source)) in self.params.iter().zip(sources).enumerate() {
-            let default = scenario
-                .params
-                .iter()
-                .find(|p| p.var == var)
+            let param = scenario.params.iter().find(|p| p.var == var);
+            let default = param
                 .and_then(|p| p.default.as_ref())
                 .filter(|value| rcl_fold::is_constant(value))
                 .and_then(|value| rcl_fold::eval(value).ok().flatten())
@@ -137,10 +138,14 @@ impl<'a> Checker<'a> {
             {
                 field.default.clone_from(&default);
             }
+            let computed = param
+                .filter(|_| default.is_none())
+                .and_then(|p| Computed::new(p, &scenario.params, &self.vars));
             origins.push(Origin {
                 file: source.file,
                 doc_at: source.doc_at,
-                default: source.default.filter(|_| default.is_some()),
+                default: source.default,
+                computed: computed.map(Rc::new),
             });
             if source.primary {
                 primary = Some(source.name.name.clone());
@@ -332,6 +337,7 @@ impl<'a> Checker<'a> {
                 file: source.file,
                 doc_at: source.doc_at,
                 default: source.default,
+                computed: None,
             })
             .collect();
         for name in ["args", "params"] {

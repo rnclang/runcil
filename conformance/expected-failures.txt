@@ -32,12 +32,9 @@ run/fail-code.yaml	an operation of std fails with the code of fail	rnclang/runti
 run/fail-code.yaml	the error of fail with a code has the name of the code	rnclang/runtime#219
 run/inventory.yaml	a limit with a group and an exclusion	rnclang/rnclang#319
 run/inventory.yaml	a parameter of the type Host receives the host	rnclang/rnclang#288
-run/modules.yaml	defaults of embedded parameters	rnclang/runcil#370
-run/modules.yaml	defaults of parameters that are embedded twice	rnclang/runcil#370
 run/network-answers.yaml	expect accepts a redirection that is not followed	rnclang/rnclang#310
 run/network.yaml	a request that only reads is left out if an argument is unknown	rnclang/runtime#207
 run/pending-handlers.yaml	handler of a failed run is pending	rnclang/rnclang#288
-run/prefix-properties.yaml	an output before the call reads its result	rnclang/runcil#370
 run/profiles.yaml	a host that the limit does not select is not verified	rnclang/rnclang#319
 run/reboot.yaml	the machine comes back with its old boot id	rnclang/rnclang#288
 run/reboot.yaml	the machine does not come back	rnclang/rnclang#288

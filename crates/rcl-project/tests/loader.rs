@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rcl_check::Checked;
 use rcl_contract::Profile;
 use rcl_diag::{Code, Diagnostic};
-use rcl_plan::{SessionKind, Step};
+use rcl_plan::{Expr, ExprKind, Param, Pos, SessionKind, Step, Type};
 use rcl_project::{Limits, Project};
 
 fn check(entry: &str, files: &[(&str, &str)]) -> Result<Checked, Vec<Diagnostic>> {
@@ -1228,4 +1228,80 @@ fn an_operation_of_the_prelude_works_on_the_session_of_its_step() {
             }
         }
     }
+}
+
+/// The parameters of the entry scenario, all at one position: a default
+/// stays at its place in the module.
+fn params(checked: &Checked) -> Vec<Param> {
+    fn place(expr: &mut Expr) {
+        expr.at = Pos::new("main.rcl", 1, 1);
+        expr.children_mut().into_iter().for_each(place);
+    }
+    checked.plan.validate().unwrap();
+    let mut params = checked.plan.scenario.params.clone();
+    params
+        .iter_mut()
+        .filter_map(|p| p.default.as_mut())
+        .for_each(place);
+    params
+}
+
+/// A parameter block takes the defaults of the module over, also those that
+/// read other parameters (language.md, sections 6.2 and 6.5).
+#[test]
+fn an_embedded_default_reads_the_parameters_of_the_block() {
+    let wrapped = "import \"./db.rcl\" as db\n\nparams:\n    embed db.Params\n    host: string = \"main\"\n\noutput: url\n";
+    let twice = [
+        "import \"./mid.rcl\" as mid\n\nparams:\n    embed mid.Params\n    host: string = \"main\"\n\noutput: url\n",
+        "import \"./db.rcl\" as db\n\nparams:\n    embed db.Params\n\nmessage \"mid\"\n",
+    ];
+    for (name, defaults) in [
+        (
+            "a value and an argument",
+            "param url: string = \"http://$server:$port\"\nparam port: int = 80 if args.server is missing else 8080\nparam server: string = \"db\"\n",
+        ),
+        (
+            "a chain with an inferred type",
+            "param url = \"http://$server\"\nparam server = \"$name.local\"\nparam name: string\n",
+        ),
+        (
+            "a collection",
+            "param url: list[string] = [\"$name.$domain\" for name in names when name != domain]\nparam names: list[string]\nparam domain: string = args[\"domain\"] ?? \"local\"\n",
+        ),
+        ("a constant", "param url: string = \"http://\" + \"db\"\n"),
+    ] {
+        let module = format!("{defaults}\nmessage \"x\"\n");
+        let direct = format!("{defaults}param host: string = \"main\"\n\noutput: url\n");
+        let want = params(&check(&direct, &[]).unwrap_or_else(|d| panic!("{name}: {d:?}")));
+        let once = check(wrapped, &[("db.rcl", &module)]);
+        assert_eq!(params(&once.unwrap()), want, "{name}");
+        let files = [("mid.rcl", twice[1]), ("db.rcl", module.as_str())];
+        assert_eq!(params(&check(twice[0], &files).unwrap()), want, "{name}");
+    }
+}
+
+#[test]
+fn an_embedded_default_keeps_the_scope_of_its_module() {
+    let entry = "import \"./lib.rcl\" as lib\n\ntype Server:\n    other: int\n\nparams:\n    embed lib.Params\n    extra: int = 1\n\noutput: [text, count, server.name]\n";
+    let module = "type Server:\n    name: string\n\nparam count: string = json(args)\nparam name: string = \"db\"\nparam text: string = render(greeting, name: name)\nparam server: Server = {name: name}\n\ntemplate greeting:\n    param name: string\n    text: \"Hello, $name\"\n\nmessage text\n";
+    let checked = check(entry, &[("lib.rcl", module)]).unwrap();
+    checked.plan.validate().unwrap();
+    // The record args of the module has no field for a parameter of the block.
+    let count = checked.plan.scenario.params[0].default.as_ref().unwrap();
+    assert_eq!(&*count.at.file, "lib.rcl");
+    let ExprKind::Call { args, .. } = &count.kind else {
+        panic!("a call: {count:?}")
+    };
+    let given = &args[0];
+    assert_eq!(given.ty, Type::Record("module.1.args".into()));
+    assert_eq!(given.children().len(), 4);
+}
+
+#[test]
+fn a_parameter_that_the_block_declares_again_is_one_error() {
+    let entry = "import \"./db.rcl\" as db\n\nparams:\n    embed db.Params\n    server: string\n\nmessage url\n";
+    let module = "param url: string = \"http://$server:$(args.server ?? \"none\")\"\nparam server: string = \"db\"\n\nmessage url\n";
+    let errors = check(entry, &[("db.rcl", module)]).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, Code::DuplicateDeclaration);
 }

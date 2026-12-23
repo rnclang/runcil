@@ -660,8 +660,12 @@ impl<'a> Checker<'a> {
                 },
                 None => None,
             };
-            output = self.with_try(&mut tried, |checker| {
-                checker.value(&out.value, Place::Output(item), declared.as_ref())
+            // Without a type the output has that of its value, also a
+            // nullable one, as the output of a scenario.
+            let place = Place::Output(item);
+            output = self.with_try(&mut tried, |checker| match &declared {
+                Some(ty) => checker.value(&out.value, place, Some(ty)),
+                None => checker.inferred_output(&out.value, place),
             });
             if let Some(value) = &mut output {
                 self.constant(value);

@@ -61,8 +61,8 @@ impl Checker<'_> {
 
     /// Offer a null fallback for a direct dynamic lookup only when
     /// the scenario leaves the output type open.
-    pub(crate) fn inferred_output(&mut self, source: &ast::Expr) -> Option<Expr> {
-        let value = self.optional(source, Place::End, None)?;
+    pub(crate) fn inferred_output(&mut self, source: &ast::Expr, place: Place) -> Option<Expr> {
+        let value = self.optional(source, place, None)?;
         let span = super::ungroup(source).span();
         if matches!(
             value.kind,

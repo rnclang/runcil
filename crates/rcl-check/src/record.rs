@@ -376,6 +376,7 @@ impl<'a> Checker<'a> {
                             file: self.parsed,
                             doc_at: f.name.span,
                             default: f.default.as_ref(),
+                            computed: None,
                         });
                         fields.push(Field {
                             name: f.name.name.clone(),

@@ -3461,6 +3461,32 @@ fn a_probe_is_a_form_of_exec() {
     assert_eq!(op.form, None);
 }
 
+/// The output of a step without a type has the type of its value, also a
+/// nullable one.
+#[test]
+fn an_output_of_a_step_can_be_null() {
+    let int = Type::nullable(Type::Int);
+    for (source, ty) in [
+        (
+            "exec.read \"id\" as a:\n    output: result.exitCode\n",
+            &int,
+        ),
+        ("@[output]: result.exitCode\nexec.read \"id\" as a\n", &int),
+        ("exec.read \"id\" as a, output: result.exitCode\n", &int),
+        (
+            "exec.read \"id\" as a:\n    output: int? = result.exitCode\n",
+            &int,
+        ),
+    ] {
+        let source = format!("{source}\noutput: a.output\n");
+        let plan = check_all(&source).unwrap_or_else(|d| panic!("{source}: {d:?}"));
+        round_trip(&source, &plan);
+        assert_eq!(&plan.scenario.output.as_ref().unwrap().ty, ty, "{source}");
+    }
+    let typed = "exec.read \"id\" as a:\n    output: int = result.exitCode\n";
+    assert_eq!(check_all(typed).unwrap_err()[0].code.to_string(), "RCL2304");
+}
+
 #[test]
 fn exec_read_reports_the_second_binding_and_preserves_exec_fields() {
     for (source, code, line, col) in [
