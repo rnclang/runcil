@@ -22,8 +22,8 @@ use rcl_diag::{Code, Diagnostic, Position, Source, Span};
 
 use crate::ast::{
     ArgValue, BinOp, Binding, Body, Construct, Decl, Directive, Element, Elements, Expr, Field,
-    Fields, File, Ident, Invoke, Item, Key, Marker, MarkerKind, Output, Param, ParamEntry, Params,
-    Piece, Prefix, Property, Str, TypeRef, Values,
+    Fields, File, Forward, Ident, Invoke, Item, Key, Marker, MarkerKind, Output, Param, ParamEntry,
+    Params, Piece, Prefix, Property, Str, TypeRef, Values,
 };
 use crate::lexer::{Lexed, lex, lex_template};
 use crate::token::{Comment, Kind, StrLit, StrPart, Token};
@@ -1031,7 +1031,7 @@ impl<'a> Parser<'a> {
             head.push(self.expect_ident("the name of an operation after \".\"")?);
         }
         let mut primary = None;
-        if self.starts_expr(self.peek()) && !self.starts_line_key(0) {
+        if self.starts_expr(self.peek()) && !self.starts_line_key(0) && !self.starts_forward() {
             let token = self.peek();
             if token.span.start == self.last_end {
                 return Err(self.unexpected(
@@ -1147,13 +1147,7 @@ impl<'a> Parser<'a> {
                 return self.hook(crate::ast::Hook::OnFailure);
             }
             "output" => Property::Output(self.output_value(true)?),
-            // `forward` stands only in a block (language.md, section 18.5).
-            "forward" if self.nth(1).kind == Kind::Ident => {
-                let depth = self.depth;
-                let forward = self.forward();
-                self.depth = depth;
-                return Ok(Property::Forward(forward?));
-            }
+            "forward" if self.starts_forward() => Property::Forward(self.forward(false)?),
             "each" | "concurrency" | "maxFailures" | "sensitive" | "notify" => self.control()?,
             "policy" | "args" | "outputs" | "using" => return self.field_property(false),
             word if PROPERTY_WORDS.contains(&word) => {
@@ -1207,15 +1201,9 @@ impl<'a> Parser<'a> {
         } else {
             self.bump();
             self.block(start, |p| {
-                if typed && p.is_word(p.peek(), "forward") && p.nth(1).kind == Kind::Ident {
-                    let at = p.peek().span;
-                    if forward.is_some() {
-                        p.issue(Code::Repeated, at, "a typed block takes one forward");
-                    }
-                    let depth = p.depth;
-                    let result = p.forward();
-                    p.depth = depth;
-                    forward.get_or_insert(Box::new(result?));
+                if typed && p.starts_forward() {
+                    p.record_forward(&mut forward)?;
+                    p.expect(Kind::Newline, "the end of the line")?;
                     return Ok(None);
                 }
                 let field = p.record_entry(Place::Block)?;
@@ -1247,8 +1235,38 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// A qualified record source and its optional filter.
-    fn forward(&mut self) -> R<crate::ast::Forward> {
+    /// Whether the tokens at hand start the directive `forward`: the word
+    /// and a name after it (language.md, section 18.5). In every other use
+    /// `forward` is a name.
+    fn starts_forward(&self) -> bool {
+        let source = self.nth(1);
+        self.is_word(self.peek(), "forward")
+            && source.kind == Kind::Ident
+            && !VAR_WORDS.contains(&self.text(source.span))
+    }
+
+    /// The `forward` of a typed record, which takes one.
+    fn record_forward(&mut self, forward: &mut Option<Box<Forward>>) -> R<()> {
+        if forward.is_some() {
+            let at = self.peek().span;
+            self.issue(Code::Repeated, at, "a typed record takes one forward");
+        }
+        let found = self.forward(false)?;
+        forward.get_or_insert(Box::new(found));
+        Ok(())
+    }
+
+    /// `ForwardPart`: a qualified record source and its optional filter.
+    /// On the line of an invocation, `only` and `except` can also be the
+    /// name of the next argument.
+    fn forward(&mut self, line: bool) -> R<Forward> {
+        let depth = self.depth;
+        let forward = self.forward_inner(line);
+        self.depth = depth;
+        forward
+    }
+
+    fn forward_inner(&mut self, line: bool) -> R<Forward> {
         let start = self.bump().span;
         let mut source = Expr::Name(self.expect_ident("a record name")?);
         while self.peek().kind == Kind::Dot {
@@ -1263,7 +1281,8 @@ impl<'a> Parser<'a> {
         }
         let mut names = Vec::new();
         let except = self.is_word(self.peek(), "except");
-        let brackets = if except || self.is_word(self.peek(), "only") {
+        let argument = line && matches!(self.nth(1).kind, Kind::Colon | Kind::Dot);
+        let brackets = if !argument && (except || self.is_word(self.peek(), "only")) {
             self.bump();
             let open = self.expect(Kind::LBracket, "a list of field names")?.span;
             loop {
@@ -1284,8 +1303,7 @@ impl<'a> Parser<'a> {
             None
         };
         let span = Span::new(start.start, self.last_end);
-        self.expect(Kind::Newline, "the end of the line")?;
-        Ok(crate::ast::Forward {
+        Ok(Forward {
             source,
             brackets,
             names,
@@ -1324,6 +1342,7 @@ impl<'a> Parser<'a> {
             "output" => Ok(Property::Output(self.output_value(false)?)),
             "each" | "concurrency" | "maxFailures" | "notify" | "sensitive" => self.control(),
             "policy" | "outputs" | "args" | "using" => self.field_property(true),
+            "forward" if self.starts_forward() => Ok(Property::Forward(self.forward(true)?)),
             word if PROPERTY_WORDS.contains(&word) => {
                 Err(self.unexpected(token, "the name of an argument"))
             }
@@ -1417,12 +1436,18 @@ impl<'a> Parser<'a> {
         self.field(place)
     }
 
-    /// `RecordLiteral`. The span of the fields is the span of the braces.
-    fn braces(&mut self) -> R<Fields> {
+    /// `RecordLiteral`, or the braces of a `TypedRecord`, which take a
+    /// `forward`. The span of the fields is the span of the braces.
+    fn braces(&mut self, typed: bool) -> R<Fields> {
         let open = self.bump().span;
         let mut fields = Vec::new();
+        let mut forward = None;
         while self.peek().kind != Kind::RBrace {
-            fields.push(self.record_entry(Place::Line)?);
+            if typed && self.starts_forward() {
+                self.record_forward(&mut forward)?;
+            } else {
+                fields.push(self.record_entry(Place::Line)?);
+            }
             if self.peek().kind != Kind::Comma {
                 break;
             }
@@ -1430,7 +1455,7 @@ impl<'a> Parser<'a> {
         }
         let close = self.expect(Kind::RBrace, "\",\" or \"}\"")?.span;
         Ok(Fields {
-            forward: None,
+            forward,
             dotted: false,
             fields,
             line: true,
@@ -1677,7 +1702,7 @@ impl<'a> Parser<'a> {
     /// level of nesting. None follows the braces of a typed record.
     fn postfix(&mut self) -> R<Expr> {
         if let Some(ty) = self.type_if(|p| p.peek().kind == Kind::LBrace) {
-            let body = Body::Braces(self.nested(Self::braces)?);
+            let body = Body::Braces(self.nested(|p| p.braces(true))?);
             return Ok(Expr::Construct(Box::new(Construct { ty, body })));
         }
         let mut expr = self.atom()?;
@@ -1759,7 +1784,7 @@ impl<'a> Parser<'a> {
                     span: open.to(close),
                 })
             }),
-            Kind::LBrace => Ok(Expr::Record(Box::new(self.nested(Self::braces)?))),
+            Kind::LBrace => Ok(Expr::Record(Box::new(self.nested(|p| p.braces(false))?))),
             Kind::LBracket => self.nested(Self::list),
             _ => Err(self.unexpected(token, "a value")),
         }

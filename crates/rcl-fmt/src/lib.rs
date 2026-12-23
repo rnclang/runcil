@@ -225,6 +225,13 @@ fn in_braces(value: &Expr) -> Option<&Fields> {
     }
 }
 
+/// Where the first entry between braces starts, a field or `forward`.
+fn first_entry(fields: &Fields) -> Option<u32> {
+    let field = fields.fields.first().map(|field| field.span.start);
+    let forward = fields.forward.as_ref().map(|fwd| fwd.span.start);
+    field.into_iter().chain(forward).min()
+}
+
 /// The start of a line on which an expression goes on after a comment. The
 /// field around the expression gives the line its indentation.
 const CONTINUED: &str = "\0>\0";
@@ -826,9 +833,9 @@ impl<'a> Printer<'a> {
                     format!("notify: {list}")
                 });
             }
+            Property::Forward(fwd) => return Some(self.forward_text(fwd)),
             Property::Output(_)
             | Property::Hook { .. }
-            | Property::Forward(_)
             | Property::Fields { .. }
             | Property::Arg {
                 value: ArgValue::Fields(_),
@@ -967,30 +974,33 @@ impl<'a> Printer<'a> {
         let Some(fields) = in_braces(value) else {
             return false;
         };
-        if slot == Slot::Dash || fields.fields.is_empty() || self.continues(fields.span) {
+        let Some(first) = first_entry(fields).filter(|_| slot != Slot::Dash) else {
+            return false;
+        };
+        if self.continues(fields.span) {
             return false;
         }
-        if !self.opens(fields.span, fields.fields[0].span.start) {
+        if !self.opens(fields.span, first) {
             self.settle(indent, value.span().end, &|p| {
                 format!("{head} {}", p.expr(value))
             });
         }
-        self.opens(fields.span, fields.fields[0].span.start)
+        self.opens(fields.span, first)
     }
 
     /// Whether the block in the place of the braces, with its fields at
     /// `indent`, would end with a comment line.
     fn ends_with_comment(&mut self, fields: &Fields, indent: usize) -> bool {
         let end = fields.span.end;
-        let Some(last) = fields.fields.last() else {
+        let last = fields.fields.last();
+        let forward = fields.forward.as_ref().map(|fwd| fwd.span.end);
+        let Some(last_end) = last.map(|field| field.span.end).max(forward) else {
             return false;
         };
         if self.trailing(end).is_some() {
             return true;
         }
-        let after = self
-            .comments
-            .partition_point(|c| c.span.start < last.span.end);
+        let after = self.comments.partition_point(|c| c.span.start < last_end);
         if self.comments[after..]
             .iter()
             .take_while(|c| c.span.start < end)
@@ -998,6 +1008,9 @@ impl<'a> Printer<'a> {
         {
             return true;
         }
+        let Some(last) = last.filter(|field| field.span.end == last_end) else {
+            return false;
+        };
         let head = format!("{}:", self.key(last));
         self.could_go(indent, &head, &last.value, Slot::Key)
             && in_braces(&last.value)
@@ -1053,7 +1066,7 @@ impl<'a> Printer<'a> {
     fn opened(&mut self, fields: &Fields, indent: usize) {
         // The empty lines after the opening brace and before the closing one
         // go with the braces.
-        let first = fields.fields[0].span.start;
+        let first = first_entry(fields).unwrap_or(fields.span.end);
         self.prev_end = Some(match self.comments.get(self.next) {
             Some(c) => first.min(c.span.start),
             None => first,
@@ -1226,9 +1239,15 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// `forward source` with its filter, in a typed block or in the block of
-    /// an invocation.
+    /// `forward` on a line of a typed block or of the block of an
+    /// invocation.
     fn forward(&mut self, fwd: &Forward, indent: usize) {
+        let line = self.forward_text(fwd);
+        self.unit(indent, fwd.span.start, fwd.span.end, &line);
+    }
+
+    /// `forward source` with its filter.
+    fn forward_text(&mut self, fwd: &Forward) -> String {
         let mut line = format!("forward {}", self.expr(&fwd.source));
         if let Some(span) = fwd.brackets {
             line.push_str(if fwd.except { " except " } else { " only " });
@@ -1239,7 +1258,7 @@ impl<'a> Printer<'a> {
                 .collect();
             line.push_str(&self.bracketed(span, '[', ']', parts));
         }
-        self.unit(indent, fwd.span.start, fwd.span.end, &line);
+        line
     }
 
     /// Preserve the bare or quoted spelling of each key.
@@ -1454,18 +1473,23 @@ impl<'a> Printer<'a> {
     fn braces(&mut self, fields: &Fields) -> String {
         let span = fields.span;
         let comments = self.comments.partition_point(|c| c.span.start < span.start);
-        if fields.fields.is_empty()
+        if first_entry(fields).is_none()
             && self.comments[comments..]
                 .first()
                 .is_none_or(|c| c.span.start >= span.end)
         {
             return "\0\0{}\0}\0".to_owned();
         }
-        let parts: Vec<_> = fields
+        let mut parts: Vec<_> = fields
             .fields
             .iter()
             .map(|field| (field.span, self.braces_field(field)))
             .collect();
+        if let Some(fwd) = &fields.forward {
+            let text = self.within(false, |p| p.forward_text(fwd));
+            let at = parts.partition_point(|(span, _)| span.start < fwd.span.start);
+            parts.insert(at, (fwd.span, text));
+        }
         let first = parts.first().map_or(span.end, |p| p.0.start);
         let mark = if parts.is_empty() || self.opens(span, first) {
             String::new()

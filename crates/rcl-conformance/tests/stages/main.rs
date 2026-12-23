@@ -3,6 +3,7 @@
 //! its part of the list of expected failures.
 
 mod evaluate;
+mod guarded;
 mod mutated;
 mod program;
 mod random;
@@ -17,13 +18,16 @@ mod world;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rcl_conformance::{CheckCase, Expected, LintCase, SyntaxCase, check_cases, syntax_cases};
 use rcl_contract::{Contract, Profile, Profiles};
 use rcl_diag::Diagnostic;
 
 use program::{Outcome, Programs};
+
+#[global_allocator]
+static ALLOCATOR: guarded::Counting = guarded::Counting;
 
 const FAILURES: &str = include_str!("../../../../conformance/expected-failures.txt");
 
@@ -374,20 +378,77 @@ fn syntax_cases_of_the_specification() {
     stage("syntax", syntax_cases, |case| (&case.name, syntax(case)));
 }
 
+/// The cases of the stage `check` in the order of its files.
+fn all_check_cases() -> Vec<CheckCase> {
+    let read = |path: &PathBuf| check_cases(path).unwrap_or_else(|e| panic!("{e}"));
+    case_files("check").iter().flat_map(read).collect()
+}
+
 #[test]
 fn check_cases_of_the_specification() {
-    // A case can nest calls and types. The frames of a build without
-    // optimization are large, and the stack of a test is small.
-    let thread = std::thread::Builder::new().stack_size(64 << 20);
-    let stage = thread.spawn(|| {
-        let contracts = rcl_contract::spec();
-        stage("check", check_cases, |case| {
-            (&case.name, check(case, &contracts))
-        });
+    let limits = guarded::Limits {
+        mebibytes: 2048,
+        time: Duration::from_secs(60),
+    };
+    let count = all_check_cases().len();
+    let mut outcomes = guarded::run("check_worker", count, limits).into_iter();
+    stage_files("check", check_cases, |_, cases| {
+        let names = cases.iter().map(|case| case.name.clone());
+        names.zip(&mut outcomes).collect()
     });
-    if let Err(problems) = stage.expect("a thread").join() {
-        std::panic::resume_unwind(problems);
-    }
+}
+
+#[test]
+fn check_worker() {
+    let contracts = rcl_contract::spec();
+    guarded::worker(all_check_cases, |case| check(case, &contracts));
+}
+
+/// A case without an end is one failed case, and the next one has its
+/// result.
+#[test]
+fn a_case_over_a_limit_fails_alone() {
+    let limits = guarded::Limits {
+        mebibytes: 256,
+        time: Duration::from_secs(5),
+    };
+    let reasons =
+        guarded::run("limited_worker", 5, limits)
+            .into_iter()
+            .map(|outcome| match outcome {
+                Outcome::Passed => None,
+                Outcome::Failed(reason) => Some(reason),
+                Outcome::OtherTarget => unreachable!("a check has no other target"),
+            });
+    assert_eq!(
+        reasons.collect::<Vec<_>>(),
+        [
+            None,
+            Some("the case needs more than 256 MiB".to_owned()),
+            Some("the case takes more than 5s".to_owned()),
+            Some("the process of the case ended with exit status: 3".to_owned()),
+            Some("a mismatch".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn limited_worker() {
+    let cases = || vec!["pass", "memory", "time", "end", "mismatch"];
+    guarded::worker(cases, |case| match *case {
+        "pass" => None,
+        "memory" => {
+            let mut taken = Vec::new();
+            loop {
+                taken.push(vec![1_u8; 1 << 20]);
+            }
+        }
+        "time" => loop {
+            std::thread::sleep(Duration::from_secs(1));
+        },
+        "end" => std::process::exit(3),
+        reason => Some(format!("a {reason}")),
+    });
 }
 
 #[test]

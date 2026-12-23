@@ -582,8 +582,9 @@ pub enum Property {
     },
     /// `output: value` or `output: type = value`.
     Output(Output),
-    /// `forward source`, in the block of a module invocation: arguments
-    /// from the fields of a record (language.md, section 18).
+    /// `forward source`, in the block or on the line of a module
+    /// invocation: arguments from the fields of a record (language.md,
+    /// section 18.5).
     Forward(Forward),
     /// `name: value`, an argument of the operation.
     Arg {
@@ -701,8 +702,7 @@ pub enum Body {
     /// `T {…}`, a typed record literal, which is a part of an expression.
     /// The span of the fields is the span of the braces.
     Braces(Fields),
-    /// `T:` and a block of fields or entries. Only this form can hold
-    /// `forward`.
+    /// `T:` and a block of fields or entries.
     Fields(Fields),
     /// `T:` and a block of list elements.
     Elements(Elements),

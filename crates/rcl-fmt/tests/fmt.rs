@@ -950,6 +950,27 @@ fn forward_keeps_its_place_and_distinguishes_a_field_with_the_same_name() {
             "values:\n    x: T:\n        forward config.server only [\n          tag,port,\n        ]\n",
             "values:\n    x: T:\n        forward config.server only [\n            tag,\n            port,\n        ]\n",
         ),
+        (
+            "deploy \"web\",forward  params only [ a ],when: ready\n",
+            "deploy \"web\", forward params only [a], when: ready\n",
+        ),
+        (
+            "deploy, forward params only [\n  a,  # why\n  b\n], c: 1\n",
+            "deploy:\n    forward params only [\n        a,    # why\n        b,\n    ]\n    c: 1\n",
+        ),
+        // Braces take a forward as they take a field, in its place.
+        (
+            "output: f(T {port: 1,forward  s except [ a ], tag})\n",
+            "output: f(T {port: 1, forward s except [a], tag})\n",
+        ),
+        (
+            "values:\n    x: T {\n        tag\n        forward s  # low priority\n    }\n",
+            "values:\n    x: T:\n        tag\n        forward s    # low priority\n",
+        ),
+        (
+            "output: f(T {\n    # settings\n    forward s only [\n    a,\n    ]\n})\n",
+            "output: f(\n    T {\n        # settings\n        forward s only [\n            a,\n        ]\n    },\n)\n",
+        ),
     ] {
         let formatted = format_ok(source);
         assert_eq!(formatted, expected);
