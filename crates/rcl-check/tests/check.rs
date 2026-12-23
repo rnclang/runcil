@@ -7486,3 +7486,34 @@ fn a_type_takes_the_form_that_builds_its_values() {
         assert!(errors[0].message.contains(message), "{source}: {errors:?}");
     }
 }
+
+/// The message gives the list with `never` as the reason only where one
+/// stands before the step or around it.
+#[test]
+fn a_read_of_a_step_on_request_gives_the_reason() {
+    let gate = "a list of tags before it or around it holds never";
+    let inside = "everything that it holds is on request";
+    for (source, message) in [
+        (
+            "@tags(never, debug)\nexec [\"a\"] as x\n\nmessage x.stdout\n",
+            gate,
+        ),
+        (
+            "@tags(never, debug)\ngroup \"G\" as x:\n    steps:\n        values:\n            a: \"a\"\n    output: a\n\nmessage x.output\n",
+            gate,
+        ),
+        (
+            "group \"G\" as x:\n    steps:\n        @tags(never, debug)\n        message \"a\"\n    output: \"a\"\n\nmessage x.output\n",
+            inside,
+        ),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(errors[0].code, rcl_diag::Code::UnselectedRead, "{source}");
+        assert!(errors[0].message.contains(message), "{source}: {errors:?}");
+    }
+    // No operation in the group, and no list before it.
+    let source = "group \"G\" as x:\n    steps:\n        values:\n            a: \"a\"\n    output: a\n\n\
+                  message x.output\n\n@tags(never, wipe)\nmessage \"wipe\"\n";
+    check_all(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+}

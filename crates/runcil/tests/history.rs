@@ -170,6 +170,31 @@ run-wed                               2026-12-23T08:00:00Z         1000    build
 }
 
 #[test]
+fn the_record_of_a_partial_run_shows_its_selection() {
+    let rows = [
+        ("", ""),
+        (r#""tags":["config"],"#, "tags     --tags=config\n"),
+        (r#""skipTags":["reboot"],"#, "tags     --skip-tags=reboot\n"),
+        (
+            r#""tags":["patch","security"],"skipTags":["reboot"],"#,
+            "tags     --tags=patch,security --skip-tags=reboot\n",
+        ),
+    ];
+    for (fields, want) in rows {
+        let first = start("run-tue", "2026-12-22T08:00:00.1Z")
+            .replace("\"user\"", &format!("{fields}\"user\""));
+        let record = first + STEP + &end("2026-12-22T08:00:01.0Z", 1);
+        let path = "records/20261222T080000Z-run-tue.jsonl";
+        let temp = Temp::new("selection", &[(path, &record)]);
+        let (status, stdout, stderr) = history(&temp.0, &["--history=records", "run-tue"], &[]);
+        assert_eq!((status, stderr.as_str()), (0, ""), "{fields}");
+        let (_, shown) = stdout.split_once(DIGEST).expect("the digest of the entry");
+        let (shown, _) = shown.split_once("step ").expect("the line of the step");
+        assert_eq!(shown, format!("\n{want}"), "{fields}");
+    }
+}
+
+#[test]
 fn a_failure_inside_an_operation_shows_its_place() {
     let error = r#""error":{"code":"RCL5101","message":"install failed","inside":"std/fixture/install.rcl:5:1""#;
     let step = STEP

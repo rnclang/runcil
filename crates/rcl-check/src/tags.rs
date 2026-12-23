@@ -145,6 +145,40 @@ struct Refusal<'p> {
     at: &'p Pos,
     /// The step that is left out.
     step: &'p Pos,
+    why: Why,
+}
+
+/// Why a run without options leaves a step out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// A list with `never` stands before it or around it.
+    OnRequest,
+    /// Everything that it holds is on request.
+    Empty,
+}
+
+/// What the steps of a sequence hold, at any depth, outside of hooks and
+/// handlers.
+#[derive(Clone, Copy, Default)]
+struct Held {
+    /// Whether they hold an operation.
+    operation: bool,
+    /// Whether the run performs or enters one of them.
+    selected: bool,
+}
+
+impl Held {
+    fn add(&mut self, other: Held) {
+        self.operation |= other.operation;
+        self.selected |= other.selected;
+    }
+
+    /// Whether the run enters what holds the steps. `closed` says whether a
+    /// gate around them is closed. Without an operation, the tags of the
+    /// step itself decide (execution.md, section 11.2).
+    fn entered(self, closed: bool) -> bool {
+        self.selected || !self.operation && !closed
+    }
 }
 
 /// What binds a name.
@@ -163,8 +197,10 @@ struct Names<'p> {
     sessions: HashMap<SessionId, &'p Session>,
     settings: HashMap<SessionId, &'p Settings>,
     /// The steps that are left out, by their addresses in the plan.
-    left: HashSet<*const Step>,
+    left: Left,
 }
+
+type Left = HashMap<*const Step, Why>;
 
 impl<'p> Names<'p> {
     fn new(scenario: &'p Scenario, variables: &'p [Variable]) -> Self {
@@ -175,7 +211,7 @@ impl<'p> Names<'p> {
             handlers: HashMap::new(),
             sessions: scenario.sessions.iter().map(|s| (s.id, s)).collect(),
             settings: HashMap::new(),
-            left: HashSet::new(),
+            left: HashMap::new(),
         };
         names.steps(&scenario.steps);
         names.scope(&scenario.handlers);
@@ -223,9 +259,13 @@ impl<'p> Names<'p> {
 /// leaves a step out, and the reads of the steps that such a run performs.
 struct Selection<'p> {
     plan: &'p Plan,
-    /// The scenario of each module that a run enters, and whether it holds a
-    /// selected operation.
-    modules: HashMap<ModuleId, (Names<'p>, bool)>,
+    /// The scenario of each invoked module, and what it holds. `selected`
+    /// says whether a run enters it below no closed gate.
+    modules: HashMap<ModuleId, (Names<'p>, Held)>,
+    /// The modules that the run enters, and those of them whose reads were
+    /// not followed yet.
+    entered: HashSet<ModuleId>,
+    open: Vec<ModuleId>,
     refusals: Vec<Refusal<'p>>,
     /// The names of a scenario that were followed from a position, so that a
     /// shared chain is followed once.
@@ -236,59 +276,78 @@ struct Selection<'p> {
 
 impl<'p> Selection<'p> {
     /// Marks the steps of a sequence that the run leaves out. `closed` says
-    /// whether a gate around it is closed. Returns whether it holds a
-    /// selected operation.
-    fn mark(&mut self, steps: &'p [Step], closed: bool, left: &mut HashSet<*const Step>) -> bool {
-        let mut holds = false;
+    /// whether a gate around it is closed.
+    fn mark(&mut self, steps: &'p [Step], closed: bool, left: &mut Left) -> Held {
+        let mut all = Held::default();
         for step in steps {
             let closed = closed || gate(step.tags());
-            let selected = match step {
+            let held = match step {
                 Step::Values(_) | Step::Session(_) => continue,
                 Step::Operation(op) => match &op.module {
-                    Some(invoked) if !invoked.operation => !closed && self.enters(invoked.module),
-                    _ => !closed,
+                    Some(invoked) if !invoked.operation => {
+                        let held = self.module(invoked.module);
+                        Held {
+                            selected: held.selected && !closed,
+                            ..held
+                        }
+                    }
+                    _ => Held {
+                        operation: true,
+                        selected: !closed,
+                    },
                 },
-                Step::Group(group) => self.mark(&group.steps.steps, closed, left),
+                Step::Group(group) => {
+                    let held = self.mark(&group.steps.steps, closed, left);
+                    Held {
+                        selected: held.entered(closed),
+                        ..held
+                    }
+                }
                 Step::Match(step) => {
                     let cases = step.cases.iter().map(|case| &case.steps);
-                    let mut any = false;
+                    let mut held = Held::default();
                     for sequence in cases.chain(&step.fallback) {
-                        any |= self.mark(&sequence.steps, closed, left);
+                        held.add(self.mark(&sequence.steps, closed, left));
                     }
-                    any
+                    Held {
+                        selected: held.entered(closed),
+                        ..held
+                    }
                 }
             };
-            if !selected {
-                left.insert(std::ptr::from_ref(step));
+            if !held.selected {
+                let why = if closed { Why::OnRequest } else { Why::Empty };
+                left.insert(std::ptr::from_ref(step), why);
             }
-            holds |= selected;
+            all.add(held);
         }
-        holds
+        all
     }
 
-    /// Whether the run enters the module below no closed gate.
-    fn enters(&mut self, id: ModuleId) -> bool {
-        if let Some((_, holds)) = self.modules.get(&id) {
-            return *holds;
+    /// What a module holds below no closed gate, and whether the run enters
+    /// it there.
+    fn module(&mut self, id: ModuleId) -> Held {
+        if let Some((_, held)) = self.modules.get(&id) {
+            return *held;
         }
         let module = &self.plan.modules[id as usize];
         let mut names = Names::new(&module.scenario, &module.variables);
-        let mut left = HashSet::new();
-        let holds = self.mark(
-            &module.scenario.steps,
-            gate(&module.scenario.tags),
-            &mut left,
-        );
-        names.left = left;
-        self.modules.insert(id, (names, holds));
-        holds
+        let closed = gate(&module.scenario.tags);
+        let held = self.mark(&module.scenario.steps, closed, &mut names.left);
+        let held = Held {
+            selected: held.entered(closed),
+            ..held
+        };
+        self.modules.insert(id, (names, held));
+        held
     }
 
     /// Follows the reads of the performed steps of a sequence, and of the
-    /// steps in them.
-    fn roots(&mut self, names: &Names<'p>, steps: &'p [Step]) {
+    /// steps in them. In a `whole` sequence, that of a hook or of a handler,
+    /// a module is performed as a whole, so nothing in it is left out.
+    fn roots(&mut self, names: &Names<'p>, steps: &'p [Step], whole: bool) {
         for step in steps {
-            if names.left.contains(&std::ptr::from_ref(step))
+            if names.left.contains_key(&std::ptr::from_ref(step))
                 || matches!(step, Step::Values(_) | Step::Session(_))
             {
                 continue;
@@ -298,6 +357,11 @@ impl<'p> Selection<'p> {
             }
             let hooks = match step {
                 Step::Operation(op) => {
+                    if let Some(invoked) = op.module.as_ref().filter(|m| !m.operation && !whole)
+                        && self.entered.insert(invoked.module)
+                    {
+                        self.open.push(invoked.module);
+                    }
                     let using = op.sessions.iter().filter_map(|bound| bound.session);
                     for id in op.target.into_iter().chain(using) {
                         self.session(names, id);
@@ -313,12 +377,12 @@ impl<'p> Selection<'p> {
                     if let Some(on) = &group.on {
                         self.session(names, on.session);
                     }
-                    self.roots(names, &group.steps.steps);
+                    self.roots(names, &group.steps.steps, whole);
                     &group.hooks
                 }
                 Step::Match(step) => {
                     for sequence in step.cases.iter().map(|c| &c.steps).chain(&step.fallback) {
-                        self.roots(names, &sequence.steps);
+                        self.roots(names, &sequence.steps, whole);
                     }
                     &None
                 }
@@ -338,7 +402,7 @@ impl<'p> Selection<'p> {
     fn whole(&mut self, names: &Names<'p>, sequence: &'p Sequence) {
         // A handler that several steps notify is followed once.
         if self.followed.insert(std::ptr::from_ref(sequence)) {
-            self.roots(names, &sequence.steps);
+            self.roots(names, &sequence.steps, true);
         }
     }
 
@@ -379,9 +443,12 @@ impl<'p> Selection<'p> {
             }
             Some(Binder::Step(step)) => *step,
         };
-        if names.left.contains(&std::ptr::from_ref(step)) {
-            self.refusals
-                .extend(step.at().map(|step| Refusal { at, step }));
+        if let Some(why) = names.left.get(&std::ptr::from_ref(step)) {
+            self.refusals.extend(step.at().map(|step| Refusal {
+                at,
+                step,
+                why: *why,
+            }));
             return;
         }
         if !read.output {
@@ -396,10 +463,10 @@ impl<'p> Selection<'p> {
             }
             Step::Operation(op) => {
                 if let Some(invoked) = op.module.as_ref().filter(|m| !m.operation)
-                    && let Some((names, holds)) = self.modules.remove(&invoked.module)
+                    && let Some((names, held)) = self.modules.remove(&invoked.module)
                 {
                     self.output(&names, at, names.scenario.output.as_ref());
-                    self.modules.insert(invoked.module, (names, holds));
+                    self.modules.insert(invoked.module, (names, held));
                 }
             }
             Step::Values(_) | Step::Session(_) => {}
@@ -437,40 +504,39 @@ pub(crate) fn unselected_read(
     let mut selection = Selection {
         plan,
         modules: HashMap::new(),
+        entered: HashSet::new(),
+        open: Vec::new(),
         refusals: Vec::new(),
         seen: HashSet::new(),
         followed: HashSet::new(),
     };
     let mut names = Names::new(&plan.scenario, &plan.variables);
-    let mut left = HashSet::new();
-    selection.mark(&plan.scenario.steps, gate(&plan.scenario.tags), &mut left);
-    names.left = left;
-    selection.roots(&names, &plan.scenario.steps);
-    let entered: Vec<ModuleId> = selection
-        .modules
-        .iter()
-        .filter(|(_, (_, holds))| *holds)
-        .map(|(id, _)| *id)
-        .collect();
-    for id in entered {
-        let Some((names, holds)) = selection.modules.remove(&id) else {
+    let closed = gate(&plan.scenario.tags);
+    selection.mark(&plan.scenario.steps, closed, &mut names.left);
+    selection.roots(&names, &plan.scenario.steps, false);
+    while let Some(id) = selection.open.pop() {
+        let Some((names, held)) = selection.modules.remove(&id) else {
             continue;
         };
-        selection.roots(&names, &names.scenario.steps);
-        selection.modules.insert(id, (names, holds));
+        selection.roots(&names, &names.scenario.steps, false);
+        selection.modules.insert(id, (names, held));
     }
     let first = selection.refusals.into_iter().min_by(|a, b| {
         let key = |r: &Refusal<'_>| (r.at.file.clone(), r.at.line, r.at.column);
         key(a).cmp(&key(b))
     })?;
     let step = first.step;
+    let why = match first.why {
+        Why::OnRequest => "a list of tags before it or around it holds never",
+        Why::Empty => "everything that it holds is on request",
+    };
     Some(
         Diagnostic::new(
             Code::UnselectedRead,
             position(first.at),
             format!(
                 "a run without --tags leaves out the step at {step}, whose result is read here: \
-                 its list of tags holds never"
+                 {why}"
             ),
         )
         .with_second(position(step), "the step that is left out"),
