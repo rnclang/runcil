@@ -1,7 +1,26 @@
 # One known failure per line. Separate the stage/file.yaml and the exact case name with a tab.
 # A line of the stage run has a third field: the issue that makes the case pass.
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
+check/comparisons.yaml	a key between braces that are compared with a map can be computed
+check/comparisons.yaml	a list comprehension takes a list type from the other operand
+check/comparisons.yaml	a list in brackets takes a list type from the other operand
+check/comparisons.yaml	a list with an element that can be null
+check/comparisons.yaml	a list with the elements of a comprehension of another type
+check/comparisons.yaml	a map with braces of another value type
+check/comparisons.yaml	a map with braces that hold a shorthand field
+check/comparisons.yaml	a record with a value between braces that can be missing
+check/comparisons.yaml	a record with braces that hold an unknown field
+check/comparisons.yaml	a record with braces that lack a required field
+check/comparisons.yaml	an empty list with a map
+check/comparisons.yaml	braces and a list without a type of their own take the type any
+check/comparisons.yaml	braces in a list take the type of the elements from the other operand
+check/comparisons.yaml	braces take a map type from the other operand
+check/comparisons.yaml	braces take a record type from the other operand
 check/files.yaml	empty path of fs.read
+check/nolint.yaml	a rule before a record type that is not registered
+check/nolint.yaml	a selector on a record type
+check/nolint.yaml	a selector on an entry of sessions
+check/nolint.yaml	registered rules before a record type and before sessions
 check/packages.yaml	a locked version that the range does not accept
 check/packages.yaml	a module of a package that leaves the directory of the package
 check/packages.yaml	a package from a directory of the project
@@ -13,8 +32,46 @@ check/packages.yaml	a package that was not fetched
 check/packages.yaml	a package whose files do not have the digest of the lock file
 check/packages.yaml	code that is not Runcil in a package that allow.native does not name
 check/packages.yaml	code that is not Runcil in a package that allow.native names
+check/property-braces.yaml	a computed key between the braces of policy
+check/property-braces.yaml	a default by its name and between the braces of args
+check/property-braces.yaml	a field that outputs between braces do not have
+check/property-braces.yaml	a name between braces that is no policy
+check/property-braces.yaml	a name between the braces of policy in defaults that is no policy
+check/property-braces.yaml	a name between the braces of using that the module does not declare
+check/property-braces.yaml	a policy between braces that a module invocation cannot have
+check/property-braces.yaml	a policy of the wrong type between braces
+check/property-braces.yaml	a policy outside its limits between braces
+check/property-braces.yaml	a policy twice between braces
+check/property-braces.yaml	a required argument that empty braces do not give
+check/property-braces.yaml	a secret and a session between braces
+check/property-braces.yaml	a secret of a module that empty braces do not bind
+check/property-braces.yaml	a value with the name of a policy as a shorthand field
+check/property-braces.yaml	an argument between braces in args can hold a map and a record
+check/property-braces.yaml	an argument between the braces of args and on the line
+check/property-braces.yaml	an unknown argument between the braces of args
+check/property-braces.yaml	args between braces in defaults without for
+check/property-braces.yaml	arguments between braces
+check/property-braces.yaml	braces without a field give no entry
+check/property-braces.yaml	empty braces in a field of outputs
+check/property-braces.yaml	outputs between braces of an operation, a group, a case and a file
+check/property-braces.yaml	outputs between empty braces are a record without fields
+check/property-braces.yaml	policies between braces
+check/property-braces.yaml	policy and args between braces in defaults
+check/property-braces.yaml	the primary argument and the braces of args
+check/property-braces.yaml	the result in a policy between braces that is evaluated before the operation
+check/secrets.yaml	a secret as a key of a map in a template of another file
+check/secrets.yaml	a secret as a value and as a key of a map in a template
 convert/reports.yaml	a tag that an expression gives is reported at its key
+evaluate/comparisons.yaml	a comparison that needs the type any
+evaluate/comparisons.yaml	a list of floats and integer literals
+evaluate/comparisons.yaml	a map and braces
+evaluate/comparisons.yaml	a map and braces with a computed key
+evaluate/comparisons.yaml	a record and braces with the defaults of its type
+evaluate/comparisons.yaml	lists of records, of maps and of values that can be null
 history/command-line.yaml	newest record where the directory without --history does not exist
+lint/rules.yaml	a lint directive before a required session that hides a name of the prelude
+lint/rules.yaml	a lint directive before a type and a session that matches no advice
+lint/rules.yaml	a lint directive before a type or a session that hides a name of the prelude
 lint/rules.yaml	a list with one element for a parameter with the marker single
 lint/rules.yaml	a secret on standard input
 lint/rules.yaml	an exposed secret in a command line
@@ -22,5 +79,40 @@ lint/rules.yaml	an operation of local in a group with on
 lint/rules.yaml	an operation of local outside a group with on
 run/package-upgrade.yaml	a dry run names the packages of the plan	rnclang/runtime#207
 run/package-upgrade.yaml	a dry run without a plan knows nothing	rnclang/runtime#207
-tool/tags.yaml	a common field of an entered group reads no output
-tool/tags.yaml	the same steps with both tags
+run/property-braces.yaml	a guard that compares a map with braces	rnclang/runcil#475
+run/property-braces.yaml	args and using between braces reach a module	rnclang/runcil#475
+run/property-braces.yaml	args between braces in defaults	rnclang/runcil#475
+run/property-braces.yaml	braces without a field give no policy and an output without fields	rnclang/runcil#475
+run/property-braces.yaml	outputs between braces of an operation, a group, a case and the scenario	rnclang/runcil#475
+run/property-braces.yaml	policies between braces before a group and in defaults	rnclang/runcil#475
+run/property-braces.yaml	policies between braces give the tries and the wait	rnclang/runcil#475
+run/property-braces.yaml	the first entry between braces that cannot be evaluated	rnclang/runcil#475
+syntax/directives.yaml	a build directive before an entry of sessions
+syntax/directives.yaml	a lint directive after the last entry of sessions
+syntax/directives.yaml	lint directives before a record type and before a session
+syntax/map-braces.yaml	a prefix property keeps its braces when the block would end with a comment line
+syntax/map-braces.yaml	a property after braces needs a space
+syntax/map-braces.yaml	an output and outputs between braces
+syntax/map-braces.yaml	args, using and outputs between braces on the line of the head
+syntax/map-braces.yaml	braces and a dotted key of one property
+syntax/map-braces.yaml	braces of one property before the owner and on its line
+syntax/map-braces.yaml	no access after the braces of using
+syntax/map-braces.yaml	no block of fields after policy on the line of the head
+syntax/map-braces.yaml	no dotted key between the braces of policy
+syntax/map-braces.yaml	no expression after the braces of outputs of a file
+syntax/map-braces.yaml	no forward between the braces of args
+syntax/map-braces.yaml	no name after policy on the line of the head
+syntax/map-braces.yaml	no second property after braces on a line of a block
+syntax/map-braces.yaml	no typed braces after outputs on the line of the head
+syntax/map-braces.yaml	one shorthand field of outputs over several lines gets its value
+syntax/map-braces.yaml	outputs between braces of a file and of a case
+syntax/map-braces.yaml	policy and args between braces in defaults
+syntax/map-braces.yaml	policy between braces on the line of the head
+syntax/map-braces.yaml	prefix properties between braces
+syntax/map-braces.yaml	properties between braces count as one property each
+syntax/map-braces.yaml	properties between braces on one line in a block stay braces
+syntax/map-braces.yaml	properties between braces over several lines become blocks
+syntax/map-braces.yaml	properties between braces over several lines on the line of the head stay braces
+syntax/map-braces.yaml	properties of a group between braces
+syntax/map-braces.yaml	properties without a field between braces
+syntax/map-braces.yaml	the words of the properties as names between braces

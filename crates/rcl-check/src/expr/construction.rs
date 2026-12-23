@@ -32,11 +32,13 @@ impl Checker<'_> {
                 let peers = Peers::default();
                 return self.list(block.values(), at, place, Some(&declared), &peers);
             }
+            (ast::Body::Braces(fields) | ast::Body::Fields(fields), _)
+                if fields.forward.is_some() =>
+            {
+                format!("forward needs a record type, not {declared}")
+            }
             (ast::Body::Braces(_), _) => {
                 format!("braces after a type need a record type or a map type, not {declared}")
-            }
-            (ast::Body::Fields(fields), _) if fields.forward.is_some() => {
-                format!("forward needs a record type, not {declared}")
             }
             (ast::Body::Fields(_), Type::List(_)) => {
                 format!("{declared} takes a block of elements, each after a dash")

@@ -2091,6 +2091,51 @@ fn forward_keeps_dotted_sources_filters_and_the_directive_span() {
     );
 }
 
+/// The words of the directive are names in every other place (language.md,
+/// appendix A.22).
+#[test]
+fn forward_on_a_line_and_between_braces_needs_a_name_after_it() {
+    let rows = [
+        ("deploy forward", ("forward", "")),
+        ("deploy forward params", ("", "forward params")),
+        (
+            "deploy forward, forward params",
+            ("forward", "forward params"),
+        ),
+        ("deploy forward when only[a]", ("forward", "")),
+        ("deploy forward a.b only: [c]", ("", "forward a.b")),
+        ("deploy forward a.b except.c: 1", ("", "forward a.b")),
+        (
+            "deploy forward only only [c]",
+            ("", "forward only only [c]"),
+        ),
+    ];
+    for (source, (primary, directive)) in rows {
+        let p = parse("f.rcl", format!("{source}\n").as_bytes());
+        assert_eq!(errors(&p), [], "{source}");
+        let Item::Invoke(invoke) = &p.file.items[0] else {
+            panic!("{source} is an invocation");
+        };
+        let argument = invoke.primary.as_ref().map_or("", |e| text(&p, e.span()));
+        assert_eq!(argument, primary, "{source}");
+        let forward = invoke.props.iter().find_map(|prop| match prop {
+            Property::Forward(forward) => Some(text(&p, forward.span)),
+            _ => None,
+        });
+        assert_eq!(forward.unwrap_or_default(), directive, "{source}");
+    }
+    let source = "output: T {forward, port: 1, forward a.b only [port]}\n";
+    let p = parse("f.rcl", source.as_bytes());
+    assert_eq!(errors(&p), []);
+    let Some(Expr::Construct(construct)) = p.file.output.as_ref().map(|o| &o.value) else {
+        panic!("a typed record");
+    };
+    let fields = construct.fields().unwrap();
+    assert_eq!(fields.fields.len(), 2);
+    let forward = fields.forward.as_ref().unwrap();
+    assert_eq!(text(&p, forward.span), "forward a.b only [port]");
+}
+
 #[test]
 fn typed_blocks_need_an_indent_and_preserve_index_expressions() {
     let source = "values:\n    a: map[int]:\n        x: 1\n    b: map[int]\noutput: map[int] = a\n";

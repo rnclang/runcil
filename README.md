@@ -587,6 +587,11 @@ the two ports are 80 and 443. A missing field uses the receiving
 default. An explicit `null` keeps its value if the field is nullable.
 The source can be a nested record such as `config.server`.
 
+Between the braces of a typed record, `forward` is one more entry:
+`Server {forward source except [region], port: 443}`. A module invocation
+takes it in its block or on its line:
+`deploy "web01", forward params only [release], host: server`.
+
 ## Build a record from local values
 
 A bare field reads the value with the same name. Mix it with explicit
