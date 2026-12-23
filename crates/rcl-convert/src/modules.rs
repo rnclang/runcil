@@ -895,6 +895,15 @@ fn command_words(p: &mut Play<'_>, template: &str, line: usize) -> Result<String
     for part in parts {
         match part {
             crate::value::Part::Text(text) => compact.push_str(&text),
+            // Ansible splits the command after it puts the values in: a
+            // known value that would split is put in before the split.
+            crate::value::Part::Name(name)
+                if p.known_text(&name).is_some_and(|t| {
+                    t.contains(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '\\'))
+                }) =>
+            {
+                compact.push_str(&p.known_text(&name).unwrap_or_default());
+            }
             crate::value::Part::Name(name) => {
                 compact.push_str("{{");
                 compact.push_str(&name);
@@ -908,7 +917,7 @@ fn command_words(p: &mut Play<'_>, template: &str, line: usize) -> Result<String
     }
     let mut out = Vec::new();
     for word in words {
-        out.push(p.string(&Arg::text(&word), line)?);
+        out.push(p.string(&Arg::string(&word), line)?);
     }
     Ok(format!("[{}]", out.join(", ")))
 }
@@ -920,7 +929,7 @@ fn script(raw: &str) -> String {
         format!("|{text}")
     } else {
         let one = text.trim_end_matches('\n');
-        if one.contains('\n') || one.contains('\'') {
+        if one.contains('\n') || one.contains('\'') || one.chars().any(char::is_control) {
             source::string(one)
         } else {
             format!("'{one}'")

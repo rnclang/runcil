@@ -86,6 +86,9 @@ pub struct State {
     vars: Vec<(String, Arg)>,
     item: Option<(String, Binding)>,
     tags: HashMap<String, String>,
+    /// The text of the values of the play that are literal strings, by
+    /// the name of the scenario.
+    literals: HashMap<String, String>,
     /// Variables of the play that are not converted yet: a value that reads
     /// one waits for it.
     pending: HashSet<String>,
@@ -415,6 +418,17 @@ impl<'a> Play<'a> {
             }
         }
         None
+    }
+
+    /// The text of `name` if it is a string that the input gives literally.
+    pub fn known_text(&self, name: &str) -> Option<String> {
+        match self.lookup(name)? {
+            Found::Value(arg) => match arg.scalar() {
+                Some(Scalar::Str(s)) => Some(s.clone()),
+                _ => None,
+            },
+            Found::Bound(b) => self.st.literals.get(&b.ident).cloned(),
+        }
     }
 
     /// The name of the scenario that `name` reads, declared as a parameter
@@ -1107,7 +1121,9 @@ impl<'a> Play<'a> {
         if until.is_some() || retries.is_some() {
             let tries = match &retries {
                 Some(r) => match r.scalar() {
-                    Some(Scalar::Int(n)) if *n >= 0 => n + 1,
+                    Some(Scalar::Int(n)) if *n >= 0 => n
+                        .checked_add(1)
+                        .ok_or("retries is too large to be converted")?,
                     _ => return Err("retries that is not a literal number is not converted".into()),
                 },
                 None => 4,
@@ -1626,6 +1642,26 @@ impl<'a> Play<'a> {
                 }
                 continue;
             }
+            // Ansible runs the notified handlers at the end of each section,
+            // the scenario once at its end.
+            let later = sections[i + 1..].iter().any(|k| {
+                node.get(k)
+                    .and_then(Node::items)
+                    .is_some_and(|l| !l.is_empty())
+            });
+            if later
+                && node.get("handlers").is_some()
+                && node.get(key).is_some_and(notifies)
+                && let Some((k, _)) = entries.iter().find(|(k, _)| k.text() == Some(key))
+            {
+                self.report(
+                    k.line,
+                    format!(
+                        "Ansible runs the notified handlers at the end of {key}, and the scenario only at its end: \
+                         the steps after {key} run before the handlers"
+                    ),
+                );
+            }
             let list = self.tasks(node.get(key), next, &inh);
             steps.extend(list);
         }
@@ -1782,6 +1818,11 @@ impl<'a> Play<'a> {
             Ok((value, ty)) => {
                 self.st.pending.remove(name);
                 let ident = self.fresh(name, line, "variable");
+                if let Some(text) = arg.literal_text()
+                    && matches!(arg.scalar(), Some(Scalar::Str(_)))
+                {
+                    self.st.literals.insert(ident.clone(), text.to_owned());
+                }
                 self.bind(name, ident.clone(), ty);
                 out.push((ident, value));
                 true
@@ -1884,6 +1925,16 @@ impl<'a> Play<'a> {
 }
 
 /// The variables of a task or a block.
+/// Whether a task of the list, or of a block in it, notifies a handler.
+fn notifies(list: &Node) -> bool {
+    list.items().unwrap_or_default().iter().any(|task| {
+        task.get("notify").is_some()
+            || ["block", "rescue", "always"]
+                .iter()
+                .any(|k| task.get(k).is_some_and(notifies))
+    })
+}
+
 /// Where the list under `key` of a block ends: at the next key of the block,
 /// or at `end`.
 fn list_end(node: &Node, key: &str, end: usize) -> usize {

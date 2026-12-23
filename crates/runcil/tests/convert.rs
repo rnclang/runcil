@@ -221,7 +221,7 @@ struct Row {
     lacks: &'static [&'static str],
 }
 
-const ROWS: [Row; 14] = [
+const ROWS: [Row; 21] = [
     Row {
         name: "text after a non-ASCII letter",
         files: &[(
@@ -364,6 +364,82 @@ const ROWS: [Row; 14] = [
         status: 0,
         has: &["\"0644\""],
         lacks: &["420"],
+    },
+    Row {
+        name: "a known value with a space in a command",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /usr/bin/printf '%s\\n' {{ words }}\n      vars:\n        words: one two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["\"one\", \"two\""],
+        lacks: &[],
+    },
+    Row {
+        name: "a word null in a command",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    x: value\n  tasks:\n    - command: /usr/bin/printf null {{ x }}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["\"null\""],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a carriage return in a script",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - shell:\n        cmd: \"printf x\\r\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["printf x"],
+        lacks: &["\r"],
+    },
+    Row {
+        name: "retries at the end of the integers",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/true\n      register: r\n      until: r is succeeded\n      retries: 9223372036854775807\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:3: not converted: retries is too large to be converted"],
+        lacks: &[],
+    },
+    Row {
+        name: "a handler notified in pre_tasks",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  pre_tasks:\n    - command: /bin/true\n      notify: done\n  tasks:\n    - command: /bin/true\n  handlers:\n    - name: done\n      command: /bin/true\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:2: not converted: Ansible runs the notified handlers at the end of pre_tasks",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a NUL in the name of a play",
+        files: &[("a.yml", "- name: \"A\\0B\"\n  hosts: all\n  tasks: []\n")],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["## A\\u{0}B"],
+        lacks: &["\0"],
+    },
+    Row {
+        name: "a template under the tag !!str",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    x: a\n  tasks:\n    - debug:\n        msg: !!str \"v{{ x }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["v$(x)"],
+        lacks: &["{{"],
     },
     Row {
         name: "two inputs that copy different files under one name",

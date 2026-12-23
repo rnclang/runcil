@@ -47,6 +47,15 @@ impl Arg {
         }
     }
 
+    /// The argument of a string that Ansible does not resolve as YAML, such
+    /// as a word of a command: a template if it has a part of Jinja2.
+    pub fn string(raw: &str) -> Arg {
+        Arg::Scalar {
+            value: value::text(raw),
+            raw: raw.to_owned(),
+        }
+    }
+
     /// The scalar, if the argument is one.
     pub fn scalar(&self) -> Option<&Scalar> {
         match self {

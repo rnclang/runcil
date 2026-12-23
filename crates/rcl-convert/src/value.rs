@@ -31,7 +31,8 @@ pub fn scalar(node: &Node) -> Option<Scalar> {
     match s.tag.as_deref() {
         Some("!vault") => return Some(Scalar::Vault),
         Some("!unsafe") => return Some(Scalar::Str(s.text.clone())),
-        Some("!!str" | "tag:yaml.org,2002:str") => return Some(Scalar::Str(s.text.clone())),
+        // Ansible still puts values into a string under !!str.
+        Some("!!str" | "tag:yaml.org,2002:str") => return Some(text(&s.text)),
         _ => {}
     }
     if !s.plain {

@@ -214,6 +214,20 @@ impl File {
     }
 }
 
+/// A line of a comment with its control characters other than a tab
+/// escaped: the lexer accepts no other in a comment.
+fn visible(line: &str) -> String {
+    line.chars()
+        .map(|c| {
+            if c.is_control() && c != '\t' {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 fn indent(out: &mut String, level: usize) {
     for _ in 0..level {
         out.push_str("    ");
@@ -223,7 +237,7 @@ fn indent(out: &mut String, level: usize) {
 fn doc_line(out: &mut String, level: usize, text: &str) {
     // A text from the input can have line breaks: every line is a comment.
     for line in text.split('\n') {
-        let line = line.trim_end();
+        let line = visible(line.trim_end());
         indent(out, level);
         if line.is_empty() {
             out.push_str("##\n");
@@ -239,7 +253,7 @@ fn comments(out: &mut String, level: usize, lines: &[String]) {
         if line.trim().is_empty() {
             out.push_str("#\n");
         } else {
-            let _ = writeln!(out, "# {}", line.trim_end());
+            let _ = writeln!(out, "# {}", visible(line.trim_end()));
         }
     }
 }

@@ -64,7 +64,7 @@ that exists already. Nothing is written then.
 | `delegate_to: localhost` | the session `local` before the step |
 | `block` without `rescue` and `always` | its tasks, with its keywords on each of them |
 | `block` with `rescue` or `always` | a `group` with `on failure` and `always`; with `rescue`, `policy: allowFail: true` |
-| `handlers` | `handler` declarations |
+| `handlers` | `handler` declarations. Ansible runs the notified handlers at the end of `pre_tasks`, `tasks` and `post_tasks`, a scenario once at its end: a section that notifies a handler and has another section after it is reported |
 
 A variable that the playbook does not define, such as one of the inventory,
 becomes a parameter, with a note. A value under `!vault` becomes a `secret`
@@ -94,7 +94,7 @@ does not name is reported.
 | `file` | `file`, `directory`, `link` | `path`, `state` (`file`, `directory`, `link`, `absent`), `owner`, `group`, `mode`, `src` of a link. `recurse`, `touch` and `hard` are reported |
 | `lineinfile` | `file.line` | `path`, `line`, `regexp` as `pattern`, `search_string` (escaped into `pattern`), `state`, `create`, `owner`, `group`, `mode`, `validate`, `insertafter: EOF`. Other places, `backrefs` and `backup` are reported |
 | `blockinfile` | `file.block` | `path`, `block`, `marker` (Ansible's marker is written out, so the blocks that Ansible wrote are found), `state`, `create`, `owner`, `group`, `mode`, `validate` |
-| `command` | `exec` | the command line, `cmd`, `argv`, `chdir` as `workdir`, `creates`, `removes`, `stdin`. A line with quotes or characters of a shell becomes a list of words |
+| `command` | `exec` | the command line, `cmd`, `argv`, `chdir` as `workdir`, `creates`, `removes`, `stdin`. A line with quotes or characters of a shell becomes a list of words. Ansible splits the line after it puts the values in: a value that the input gives as a literal string with a space or a quote is put in before the split, and a parameter or another value of the scenario stays one word |
 | `shell` | `sh` | the script, `cmd`, `chdir`, `executable` as `shell`. With `creates` or `removes` it becomes `exec ["/bin/sh", "-c", script]` |
 | `user` | `user` | `name`, `uid`, `group`, `groups`, `append`, `shell`, `home`, `system`, `state`. `create_home: no` and the password options are reported |
 | `group` | `user.group` | `name`, `gid`, `system`, `state` |
