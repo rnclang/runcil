@@ -1,0 +1,50 @@
+## Installs a web application on the machine of the program. This is the
+## local installer of design/runtime.md, section 10: processes, files,
+## templates, regular expressions, JSON, package, service and user.
+
+type Settings:
+    port: int
+    workers: int = 2
+    hosts: list[string] = []
+
+template config:
+    param settings: Settings
+
+    section servers:
+        each: host in settings.hosts
+        text: "server $host:$(settings.port);\n"
+
+    text: f|
+        workers $(settings.workers);
+        upstream app {
+            $[servers]
+        }
+
+## The settings of the application as JSON.
+param json: string = '{"port": 8080, "hosts": ["app01", "app02"]}'
+
+handler restart:
+    service.restart "nginx"
+
+values:
+    settings: json.decode[Settings](json)
+
+package ["nginx", "openssl"]
+
+user "app", system: true, home: "/srv/app"
+
+directory "/srv/app", owner: "app", mode: 0o750
+
+exec.read "nginx -v" as nginx:
+    output: regex.find(result.stderr, 'nginx/([0-9]+\.[0-9]+)') ?? ["", "unknown"]
+
+file "/etc/nginx/conf.d/app.conf":
+    content: render(config, settings)
+    validate: "nginx -t -c"
+    notify: restart
+
+file.line "/etc/hosts", line: "127.0.0.1 app.internal"
+
+service "nginx", state: "started", enabled: true
+
+output: {version: nginx.output[1], port: settings.port}

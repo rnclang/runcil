@@ -103,7 +103,8 @@ nothing into the cache.
 Both modes remove unreachable code. For example, a program without an
 `exec` step omits the `exec` operation. The local machine interface can
 still reference its process launcher. A program behaves the same in both
-modes.
+modes. [Measurements](measurements.md) has the sizes and the link times of
+sample programs.
 
 ## The toolchain
 
