@@ -1,0 +1,20 @@
+- name: Create the user
+  user:
+    name: "{{ app_user }}"
+    home: "{{ app_root }}"
+    shell: /bin/bash
+
+- name: Look for a release
+  import_tasks: release.yml
+
+- name: Fetch the release
+  get_url:
+    url: "https://releases.example.com/app-{{ app_version }}.tar.gz"
+    dest: "{{ app_root }}/app-{{ app_version }}.tar.gz"
+  when: not release_file.stat.exists
+
+- name: Write the unit
+  template:
+    src: app.service.j2
+    dest: /etc/systemd/system/app.service
+  notify: restart the application

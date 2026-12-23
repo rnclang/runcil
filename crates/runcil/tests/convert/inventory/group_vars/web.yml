@@ -1,0 +1,5 @@
+http_workers: 4
+http_port: 8080
+http_sites:
+  - {name: shop, root: /srv/shop}
+  - {name: blog, root: /srv/blog, cache: 10m}

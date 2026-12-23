@@ -44,7 +44,7 @@ fail "Not converted: the template app.conf.j2 is not in templates/ next to the p
 # - name: Use a role
 #   include_role:
 #     name: common
-fail "Not converted: include_role is not converted yet: convert the role or the file of tasks too (unsupported.yml:39)"
+fail "Not converted: the role common is not in roles/ next to the playbook: put it there and convert again (unsupported.yml:39)"
 
 file "/etc/app/token":
     title: "Write the token"
@@ -53,8 +53,6 @@ file "/etc/app/token":
 
 sh 'cat /etc/hostname | tr a-z A-Z' as upper:
     title: "Read a remote file"
-    policy:
-        changedWhen: true
 
 message lower(upper.text):
     title: "Compare with a filter"

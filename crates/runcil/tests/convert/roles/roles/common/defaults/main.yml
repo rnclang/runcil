@@ -1,0 +1,9 @@
+---
+# The packages of every machine.
+common_packages:
+  - curl
+  - vim
+
+# The time zone, as a path below /usr/share/zoneinfo.
+common_timezone: Etc/UTC
+common_motd: true

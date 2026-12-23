@@ -1,0 +1,6 @@
+# How many workers a host has.
+http_workers: 2
+http_port: 80
+http_user: www-data
+# The sites of the host.
+http_sites: []

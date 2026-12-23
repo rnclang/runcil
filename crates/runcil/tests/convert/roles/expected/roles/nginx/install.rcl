@@ -1,0 +1,14 @@
+## The tasks of install
+##
+## Converted from roles/nginx/tasks/install.yml.
+
+param nginx_package: string
+param nginx_log_dir: string
+param nginx_user: string
+
+package nginx_package:
+    title: "Install nginx"
+
+directory nginx_log_dir:
+    title: "Create the directory of the logs"
+    owner: nginx_user

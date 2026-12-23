@@ -1,0 +1,9 @@
+user {{ nginx_user }};
+worker_processes {{ nginx_workers }};
+{% for module in nginx_modules %}
+load_module modules/{{ module }}.so;
+{% endfor %}
+http {
+    access_log {{ nginx_access_log }};
+    include {{ nginx_conf_dir }}/conf.d/*.conf;
+}

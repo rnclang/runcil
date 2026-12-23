@@ -10,10 +10,12 @@
 
 mod args;
 mod expr;
+mod inventory;
 mod jinja;
 mod modules;
 mod options;
 mod play;
+mod roles;
 mod source;
 mod template;
 mod typed;
@@ -23,6 +25,8 @@ pub mod yaml;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+
+use roles::Project;
 
 /// The kind of a line of the report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,41 +87,150 @@ impl Conversion {
     }
 }
 
-/// Converts the playbooks that `paths` name.
+/// Converts the playbooks, the roles and the inventories that `paths` name.
 pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
-    let mut out = Conversion::default();
+    let project = Project::default();
+    let mut playbooks = Vec::new();
+    let mut inventories = Vec::new();
     for path in paths {
         let shown = path.to_string_lossy().into_owned();
+        project.read(&shown);
         if path.is_dir() {
-            return Err(Error(format!("{shown}: roles are not converted yet")));
+            continue;
         }
         let text = std::fs::read_to_string(path).map_err(|e| Error(format!("{shown}: {e}")))?;
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "playbook".to_owned());
+        if text.starts_with("#!") {
+            return Err(Error(format!(
+                "{shown}: a program that writes an inventory is not run: convert its output"
+            )));
+        }
+        if is_inventory(path, &text) {
+            inventories.push((path, text));
+        } else {
+            playbooks.push((path, text));
+        }
+    }
+    // The variables of an inventory decide which defaults of a role need a
+    // parameter, so they are read first.
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for (path, _) in &playbooks {
         let dir = path.parent().unwrap_or(Path::new("."));
-        playbook(&shown, &stem, dir, &text, &mut out)?;
+        if !dirs.iter().any(|d| d == dir) {
+            dirs.push(dir.to_path_buf());
+        }
     }
-    let mut names: Vec<&PathBuf> = out.files.iter().map(|(p, _)| p).collect();
-    names.sort();
-    if let Some(w) = names.windows(2).find(|w| w[0] == w[1]) {
-        return Err(Error(format!(
-            "two inputs give the file {}: convert them into different directories",
-            w[0].display()
-        )));
+    for (path, text) in &inventories {
+        inventory::convert(&project, path, text, &dirs)?;
     }
-    Ok(out)
+    for path in paths.iter().filter(|p| p.is_dir()) {
+        // One role stands at the top of the result, and next to other
+        // inputs each role has a directory.
+        let out = if paths.len() == 1 {
+            PathBuf::new()
+        } else {
+            roles::place(path)
+        };
+        roles::convert_role(&project, path, &out)?;
+    }
+    for (path, text) in &playbooks {
+        if inventories.is_empty() {
+            variable_files(&project, path);
+        }
+        playbook(&project, path, text, false)?;
+    }
+    project.finish()
 }
 
-/// Converts one playbook, the text of the file `shown`.
-pub fn playbook(
-    shown: &str,
-    stem: &str,
-    dir: &Path,
-    text: &str,
-    out: &mut Conversion,
-) -> Result<(), Error> {
+/// Notes that the variables next to a playbook belong to its inventory.
+fn variable_files(project: &Project, path: &Path) {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let found: Vec<&str> = ["group_vars", "host_vars"]
+        .into_iter()
+        .filter(|name| dir.join(name).is_dir())
+        .collect();
+    if !found.is_empty() {
+        project.report(&mut vec![Line {
+            file: path.to_string_lossy().into_owned(),
+            line: 1,
+            kind: Kind::Note,
+            text: format!(
+                "{} next to the playbook is not read: name the inventory in the same command, and its file gets the variables",
+                found.join(" and ")
+            ),
+        }]);
+    }
+}
+
+/// Whether a file is an inventory: a file of YAML that holds groups, or a
+/// file with another ending. A playbook is a list.
+fn is_inventory(path: &Path, text: &str) -> bool {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("yml" | "yaml" | "json") => inventory::holds_groups(text),
+        // A playbook can lack the ending.
+        None => !yaml::parse(text).is_ok_and(|doc| {
+            let plays = doc.items().unwrap_or_default();
+            plays.iter().any(|p| p.entries().is_some())
+        }),
+        Some(_) => true,
+    }
+}
+
+/// Whether an entry of a playbook imports another playbook.
+fn imports(node: &yaml::Node) -> bool {
+    node.get("import_playbook").is_some() || node.get("include").is_some()
+}
+
+/// Converts the playbook that `node` imports into scenarios of its own.
+fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Result<(), Error> {
+    let value = node.get("import_playbook").or(node.get("include"));
+    let name = value.and_then(yaml::Node::text).unwrap_or_default();
+    let mut line = Line {
+        file: shown.to_owned(),
+        line: node.line,
+        kind: Kind::NotConverted,
+        text: String::new(),
+    };
+    let other = node.entries().unwrap_or_default().iter().find(|(k, _)| {
+        let key = k.text().unwrap_or_default();
+        !matches!(key, "import_playbook" | "include" | "name")
+    });
+    let path = dir.join(name);
+    if let Some((key, _)) = other {
+        line.text = format!(
+            "{} on import_playbook is not converted: write it into the playbook {name}",
+            key.text().unwrap_or_default()
+        );
+    } else if name.contains("{{") {
+        line.text = "import_playbook with a computed name is not converted".to_owned();
+    } else if !path.is_file() {
+        line.text = format!("the playbook {name} is not next to this one");
+    } else {
+        line.kind = Kind::Note;
+        line.text = format!(
+            "the playbook {name} became scenarios of its own: run them in the order of this playbook"
+        );
+        project.report(&mut vec![line]);
+        let shown = path.to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(&path).map_err(|e| Error(format!("{shown}: {e}")))?;
+        return playbook(project, &path, &text, true);
+    }
+    project.report(&mut vec![line]);
+    Ok(())
+}
+
+/// Converts one playbook, the text of the file `path`. `imported` says that
+/// another playbook names it.
+fn playbook(project: &Project, path: &Path, text: &str, imported: bool) -> Result<(), Error> {
+    let shown = path.to_string_lossy();
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "playbook".to_owned());
+    let Some(stem) = project.playbook(path, &stem, imported) else {
+        return Ok(());
+    };
+    let dir = path.parent().unwrap_or(Path::new("."));
+    project.read(&shown);
     let doc = yaml::parse(text).map_err(|e| Error(format!("{shown}:{}: {}", e.line, e.message)))?;
     let Some(plays) = doc.items() else {
         return Err(Error(format!(
@@ -128,31 +241,19 @@ pub fn playbook(
     if let Some(bad) = plays.iter().find(|p| p.entries().is_none()) {
         return Err(Error(format!("{shown}:{}: a play is a mapping", bad.line)));
     }
-    let lines: Vec<&str> = text.lines().collect();
-    let total = lines.len() + 1;
-    let count = plays
-        .iter()
-        .filter(|p| p.get("import_playbook").is_none() && p.get("include").is_none())
-        .count();
+    let input = play::Input::new(&shown, text);
+    let total = input.lines.len() + 1;
+    let count = plays.iter().filter(|p| !imports(p)).count();
     let mut number = 0;
-    let mut report = Vec::new();
     for (i, node) in plays.iter().enumerate() {
-        let end = plays.get(i + 1).map_or(total, |n| n.line);
-        let mut play = play::Play::new(shown, dir, &lines);
-        let file = play.play(node, end);
-        report.append(&mut play.st.lines);
-        for (path, bytes) in play.st.resources.drain(..) {
-            match out.files.iter().find(|(p, _)| *p == path) {
-                None => out.files.push((path, bytes)),
-                Some((_, same)) if *same == bytes => {}
-                Some(_) => {
-                    return Err(Error(format!(
-                        "{shown}: two inputs copy different files as {}: convert them into different directories",
-                        path.display()
-                    )));
-                }
-            }
+        if imports(node) {
+            import(project, &shown, dir, node)?;
+            continue;
         }
+        let end = plays.get(i + 1).map_or(total, |n| n.line);
+        let mut play = play::Play::new(project, input.clone(), dir, Path::new(""));
+        let file = play.play(node, end);
+        project.report(&mut play.st.lines);
         let Some(file) = file else { continue };
         number += 1;
         let name = if count == 1 {
@@ -160,17 +261,10 @@ pub fn playbook(
         } else {
             format!("{stem}-{number}.rcl")
         };
-        let source = file.text();
-        let formatted = rcl_fmt::format(&name, source.as_bytes()).map_err(|diags| {
-            let first = diags.first().map(|d| d.to_string()).unwrap_or_default();
-            Error(format!(
-                "{shown}: the converter wrote source that does not parse ({first}); please report it:\n{source}"
-            ))
-        })?;
-        out.files
-            .push((PathBuf::from(name), formatted.into_bytes()));
+        for (path, bytes) in play.st.resources.drain(..) {
+            project.add(path, bytes)?;
+        }
+        project.write(Path::new(&name), &file)?;
     }
-    report.sort_by_key(|l| l.line);
-    out.report.append(&mut report);
     Ok(())
 }

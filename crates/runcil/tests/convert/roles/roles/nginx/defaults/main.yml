@@ -1,0 +1,13 @@
+---
+# The user of the workers.
+nginx_user: www-data
+nginx_workers: 4
+
+# The directory of the configuration.
+nginx_conf_dir: /etc/nginx
+nginx_log_dir: "/var/log/nginx"
+nginx_access_log: "{{ nginx_log_dir }}/access.log"
+
+# The sites: name, root and, for a cache, its duration.
+nginx_sites: []
+nginx_unused: 1

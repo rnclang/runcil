@@ -1,13 +1,18 @@
 # Converting Ansible playbooks
 
-`runcil convert` turns Ansible playbooks into Runcil scenarios. You run it
-once, read the result and then own it. It follows `spec/tool.md`, section
-"convert", of the specification.
+`runcil convert` turns Ansible playbooks, roles and inventories into Runcil
+scenarios, modules and inventory files. You run it once, read the result and then own it. It follows
+`spec/tool.md`, section "convert", of the specification.
 
 ```sh
 runcil convert site.yml -o converted
 runcil convert web.yml db.yml -o converted
+runcil convert roles/webserver -o modules/webserver
+runcil convert site.yml inventories/production/hosts -o converted
 ```
+
+A playbook brings the roles, the files of tasks and the playbooks that it
+names, so they need no path of their own.
 
 The command reads the input as data. It evaluates no expression, runs no
 program, connects to no machine and needs neither Ansible nor Python. It
@@ -49,6 +54,7 @@ Nothing of the result stays then, so the command can run again.
 | `name` of a task | `title` |
 | `when` | `when`; a list joins its conditions with `and` |
 | `loop`, `with_items`, `with_list` | `each: item in ...`; `with_items` flattens one level |
+| `loop_control` | `loop_var` names the variable of `each`. `label` is left out, because it only changes what Ansible prints. The other keys are reported |
 | `register: r` | the step is bound to `r` with `as`; a name that is set again becomes `r_2` |
 | `notify` | `notify`, with the handlers found by `name` and by `listen` |
 | `become: true` | the session `sudo` before every step on the host |
@@ -58,6 +64,7 @@ Nothing of the result stays then, so the command can run again.
 | `retries`, `delay`, `until` | `policy: attempts` (retries + 1, 4 without retries, as Ansible tries 3 times again), `delay` (5s by default) and `failedWhen` with the opposite condition |
 | `tags` of a task | `@tags(...)` before the step |
 | `tags` of a block | `@tags(...)` before the group, or before each step if the block becomes a list of steps |
+| `tags` of a role, an import or an include | `@tags(...)` before the invocation of the module |
 | `tags` of a play | `@unit.tags(...)` at the start of the file |
 | `vars` of a task or a block | the values are put into the arguments |
 | `vars` of a play | a `values` block. Ansible evaluates a value where it is used: where a task sets a variable that the value reads, the converter puts the value in there |
@@ -72,14 +79,15 @@ becomes a parameter, with a note. A value under `!vault` becomes a `secret`
 parameter and is reported. A name that is set inside a group cannot be read
 after it, and such a use is reported.
 
-These keywords are reported, because the language has nothing that means
-the same: `async` and `poll`, `run_once`, `serial`, `strategy`, `throttle`,
-`order`, `any_errors_fatal`, `max_fail_percentage`, `delegate_to` another
-host than `localhost`, `local_action`, `loop_control`, `no_log`,
-`vars_files`, `vars_prompt`, `remote_user`, `port`, `connection` other than
-`local` and `ssh`, `become_method` other than `sudo`, and the other loops
-`with_*`. `--forks` and `--max-failures` of a run over an inventory choose
-how the hosts run.
+This is every keyword of a play, a role, a block and a task:
+
+| | Keywords |
+|---|---|
+| Converted | `name`, `hosts` (named in the description), `vars`, `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `gather_facts` (a scenario reads the facts that it uses) |
+| In part, as the table above says | `handlers`, `listen`, `notify`, `loop_control`, `with_items` and `with_list`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
+| Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `run_once`, `serial`, `strategy`, `throttle`: `--forks` and `--max-failures` of a run over an inventory choose how the hosts run |
+| Reported: the inventory and the sessions say it | `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
+| Reported: write it by hand | `action`, `local_action`, `check_mode`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `no_log` (declare the values as secrets), `timeout`, `vars_files`, `vars_prompt`, and the other loops `with_*` |
 
 A name that `register` or `set_fact` gave wins over the `vars` of a task and a
 block, and these win over the variables of the play, as in Ansible.
@@ -112,6 +120,14 @@ the same symbol, the tags of `include_tasks` and `include_role`, which
 Ansible does not pass down, and `never` of a play in which a task has a tag
 of its own: that tag selects the task in Ansible, and here the play stays out.
 The step gets its other tags.
+
+The tags of a role, of `import_role` and of `import_tasks` stand before the
+invocation of the module and pass down to its steps. So do those of
+`include_role` and `include_tasks` if their `apply` has the same tags. A role
+is one module for every place that uses it, so these are reported at the place:
+a role with a task that has the tag `never`, under other tags, and a role with
+a task that has a tag of its own, under `never`. Ansible runs such a task for
+the tags of either place.
 
 ## Values
 
@@ -177,9 +193,90 @@ runs. Runcil does none of this, so such a path or word is reported.
 | `setup` | `facts` | without options |
 | `reboot` | `reboot` | without options |
 
-`apt_key` is reported: give the key to `apt.repository`. Roles,
-`include_role`, `import_role`, `include_tasks`, `import_tasks` and
-`import_playbook` are reported for now.
+`apt_key` is reported: give the key to `apt.repository`.
+
+## Roles
+
+A role becomes a directory with a module of the same name, and a play
+imports it and invokes it. As the only input, `runcil convert roles/web -o
+modules/web` writes the module to the top of the output directory; for a
+playbook it stands in `roles/web/`.
+
+| Part of the role | Runcil |
+|---|---|
+| `tasks/main.yml` | the steps of the module `web.rcl` |
+| `defaults/main.yml` | `param` declarations with defaults. The comment above a line becomes the documentation of the parameter. A default that no file of the role reads is left out, with a note |
+| `vars/main.yml` | a `values` block |
+| `handlers/main.yml` | `handler` declarations of the module |
+| `templates/`, `files/` | templates and resources of the module |
+| `dependencies` of `meta/main.yml` | invocations of these roles before the first step |
+| `description` of `meta/main.yml` | the summary of the module |
+
+`roles:`, `import_role` and `include_role` with a literal name become an
+invocation. The role is searched in `roles/` next to the playbook and next to
+the playbook itself, and for a role in its own `roles/` and next to it. A role
+that is not there, such as one of Ansible Galaxy, is reported.
+
+**Parameters.** If the play sets no variable of the role, its scenario takes
+all parameters of the module over with `embed web.Params` and `forward args`.
+Else it gives the module the variables that it has, and a note lists the
+defaults that stay inside. A variable that the role reads and does not define
+gets its type from the play; if nothing defines it, it becomes a parameter of
+the module and of the scenario. The default of a parameter reads only other
+parameters, so a default that reads a fact or a value of `vars/main.yml` is
+reported, and so is one that reads a variable which a task sets again.
+
+An empty list as the default does not say what it holds. The loops over it do:
+`item.name` gives its elements a field `name`, and `item.state |
+default('present')` an optional field `state`. The converter declares a type
+with these fields. A field that nothing gives a type is a string.
+
+**A module keeps its names.** These uses are reported where they stand,
+because Ansible shares the names of a role with the whole play:
+
+- a task reads a variable that a role set, with `register`, `set_fact` or its
+  `vars/main.yml`;
+- a role reads the result of a task of the play;
+- a task of the play reads the default of a role, and the play does not define
+  the variable. After the role, a default that the scenario took over is a
+  parameter like any other;
+- a variable is given to a role that also sets it;
+- a role and the play, or two roles, have different handlers with one name:
+  Ansible runs only the last one.
+
+**Order.** The handlers of a role run at the end of its module, and those of
+Ansible after the tasks of the play. A note says so where steps follow. Ansible
+runs a role once in a play for the same variables. The converter leaves the
+second entry out. It cannot leave out a role that two other roles depend on,
+and writes a note.
+
+`ignore_errors` and `environment` on a role are reported, and so are a task
+with `become: false` in a role that runs with `become`, `tasks_from` with
+another file than `main`, `apply` with anything but the tags of the include, a
+role with a computed name, and a directory such as `defaults/main/`. The
+plugins and the modules of a role are Python and are not read.
+
+## Files of tasks
+
+A file that `include_tasks` or `import_tasks` names becomes a module next to
+the scenario or the module of the role, and the task becomes its invocation.
+`loop` of an include becomes `each`. The tasks stand in the scenario itself
+where a module cannot do the same: a task notifies a handler, sets a variable
+that another file reads, reads the result of a step of the scenario, or has
+`become: false` under `become`, or the import has `environment` or
+`ignore_errors`. The same holds for a task with the tag `never` in an import
+with tags, and for a task with a tag in an import with `never`. An include with
+`loop` is reported then.
+
+An include with a computed name, such as `setup-{{ ansible_os_family }}.yml`,
+is reported: write one step with a condition for each file. On `include_tasks`
+and `include_role`, `become`, `environment` and `ignore_errors` are reported,
+because Ansible does not give them to the tasks of the file. `include_vars` is
+reported too.
+
+`import_playbook` converts the other playbook into scenarios of its own. A
+note says at which place of the order they run. `when`, `vars` and `tags` on it
+are reported.
 
 ## Expressions
 
@@ -286,3 +383,55 @@ file without marks of Jinja2 becomes a resource.
 - Every other tag, such as `set`, `macro`, `include` and `raw`, the variable
   `loop`, a loop over the items of a mapping, and a template that is not in
   the directory of the playbook make their task not converted.
+
+## Inventories
+
+An inventory in the INI or the YAML form becomes an inventory file of Runcil
+with the name of the input: `hosts` and `hosts.ini` give `hosts.yaml`. The
+files of `group_vars/` and `host_vars/` next to the inventory, and next to the
+playbooks of the same command, go into it. Name both in one command:
+
+```sh
+runcil convert site.yml production.ini -o converted
+runcil run --inventory converted/production.yaml --limit web converted/site.rcl
+```
+
+| Ansible | Runcil |
+|---|---|
+| A host, a range such as `web[01:10]` | An entry of `hosts` for each host |
+| `ansible_host`, `ansible_port`, `ansible_user` | `address`, `port`, `user`. A user or a port that every host has goes to `defaults` |
+| Groups and `children` | `groups` of the host: its own groups and all groups above them. If `all` has variables, it is a group too |
+| Variables of a group or a host | `vars` of the group or the host |
+
+A variable that an inventory sets decides about the parameters of the
+scenario. It gives the parameter its type, also for a list of mappings. A
+default of a role that the inventory sets becomes a parameter of the scenario,
+so that the run can give it.
+
+**Which value wins.** Ansible merges the variables of groups by the depth of
+the groups and `ansible_group_priority`, and files win over the inventory.
+Runcil merges groups by their names. Where that gives a host another value, the
+host gets the value of Ansible as its own.
+
+**Values of the INI form.** The converter reads them as Ansible does: a
+literal of Python is a value (`80`, `True`, `['a', 'b']`), and everything else
+is a text (`true`, `yes`, `0644`). That holds under `[group:vars]` too, though
+the documentation of Ansible says that values are strings there: the program
+reads literals. A comment after a literal is no part of it. What
+Python reads as a value without a form in YAML, such as the tuple `80,443`, is
+reported.
+
+These places are reported:
+
+- a value with an expression, such as `"{{ base }}/shop"`: an inventory holds
+  only data;
+- a value under a vault, and passwords such as `ansible_password`: declare a
+  secret in the scenario;
+- a name of a host or a group with other characters than letters, digits, `.`,
+  `-` and `_`, and a host with the name of a group;
+- the other variables `ansible_*` of the connection. A note says how a run
+  gets a key file, and that `ansible_python_interpreter` and the variables of
+  `become` are left out.
+
+A program that writes an inventory is not run, and a directory of inventories
+is not read: name each file.

@@ -1,0 +1,34 @@
+## Set up the accounts
+##
+## Converted from site.yml:1. Ansible ran the play on the hosts shop.
+
+type Admin:
+    name: string
+    uid: int
+    shell?: string
+
+param admins: list[Admin]
+param ntp_servers: list[string]
+param domain: string
+
+template timesyncd_conf:
+    param ntp_servers: list[string]
+    param domain: string
+
+    source: "./templates/timesyncd.conf.rclt"
+
+handler restart_timesyncd:
+    sudo.service.restart "systemd-timesyncd":
+        title: "restart timesyncd"
+
+sudo.user item.name:
+    title: "Create the administrators"
+    each: item in admins
+    uid: item.uid
+    shell: item.shell ?? "/bin/bash"
+
+sudo.file "/etc/systemd/timesyncd.conf":
+    title: "Write the servers of the time"
+    content: render(timesyncd_conf, ntp_servers: ntp_servers, domain: domain)
+    mode: 0o644
+    notify: restart_timesyncd
