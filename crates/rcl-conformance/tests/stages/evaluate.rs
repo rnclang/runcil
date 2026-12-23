@@ -3,7 +3,7 @@
 
 use rcl_conformance::{EvaluateCase, EvaluateResult};
 
-use super::program::{Outcome, Program, Programs, error, notation, run_file, value};
+use super::program::{Outcome, Program, Programs, Source, error, notation, run_file, value};
 
 /// Runs the cases of a file and gives the outcome of each, in their order.
 pub fn file(programs: &Programs, name: &str, cases: &[EvaluateCase]) -> Vec<Outcome> {
@@ -11,7 +11,12 @@ pub fn file(programs: &Programs, name: &str, cases: &[EvaluateCase]) -> Vec<Outc
         programs,
         name,
         cases,
-        |case| (&case.source, &case.files, case.target.as_ref()),
+        |case| Source {
+            entry: &case.source,
+            files: &case.files,
+            target: case.target.as_ref(),
+            ..Source::default()
+        },
         run,
     )
 }

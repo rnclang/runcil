@@ -7,6 +7,7 @@
 
 mod manifest;
 mod path;
+mod wrapper;
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -20,6 +21,7 @@ use rcl_plan::{Resource, ResourceStore};
 use rcl_syntax::ast::Decl;
 
 pub use manifest::{MANIFEST, ManifestError, lint_levels};
+pub use wrapper::{Login, WRAPPER, Wrapper};
 
 /// Limits on the bytes read from a project (values.md, section 18).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +74,28 @@ impl Project {
         Self::read(
             root.clone(),
             name,
+            None,
+            Reader::new(Files::Disk(root), options.limits),
+            target,
+        )
+    }
+
+    /// Loads the project of `entry` with `wrapper` as its entry file.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Project::load`].
+    pub fn wrapped(
+        entry: &Path,
+        wrapper: &Wrapper,
+        target: &Target,
+        options: &Options,
+    ) -> io::Result<Self> {
+        let (root, _) = path::root(entry, options.root.as_deref())?;
+        Self::read(
+            root.clone(),
+            WRAPPER.into(),
+            Some(&wrapper.source),
             Reader::new(Files::Disk(root), options.limits),
             target,
         )
@@ -88,6 +112,33 @@ impl Project {
         target: &Target,
         limits: Limits,
     ) -> io::Result<Self> {
+        Self::memory_from("main.rcl", None, entry, others, target, limits)
+    }
+
+    /// [`Project::memory`] with `wrapper` as its entry file.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Project::memory`].
+    pub fn wrapped_memory(
+        wrapper: &Wrapper,
+        entry: &str,
+        others: &[(String, String)],
+        target: &Target,
+        limits: Limits,
+    ) -> io::Result<Self> {
+        let source = Some(wrapper.source.as_str());
+        Self::memory_from(WRAPPER, source, entry, others, target, limits)
+    }
+
+    fn memory_from(
+        first: &str,
+        source: Option<&str>,
+        entry: &str,
+        others: &[(String, String)],
+        target: &Target,
+        limits: Limits,
+    ) -> io::Result<Self> {
         let mut files: HashMap<_, _> = others
             .iter()
             .map(|(name, contents)| (name.as_str(), contents.as_bytes()))
@@ -95,7 +146,8 @@ impl Project {
         files.insert("main.rcl", entry.as_bytes());
         Self::read(
             PathBuf::new(),
-            "main.rcl".into(),
+            first.into(),
+            source,
             Reader::new(Files::Memory(files), limits),
             target,
         )
@@ -104,10 +156,14 @@ impl Project {
     fn read(
         root: PathBuf,
         entry: String,
+        source: Option<&str>,
         mut reader: Reader<'_>,
         target: &Target,
     ) -> io::Result<Self> {
-        let bytes = reader.read(&entry).map_err(Problem::entry)?;
+        let bytes = match source {
+            Some(text) => text.as_bytes().to_vec(),
+            None => reader.read(&entry).map_err(Problem::entry)?,
+        };
         let mut problems = Vec::new();
         let (first, selected) = module(&entry, &bytes, target, &mut problems);
         let mut modules = vec![first];
@@ -307,6 +363,18 @@ impl Project {
     /// The logical name that appears in the plan for the entry file.
     pub fn entry(&self) -> &str {
         self.modules[0].parsed.source.name()
+    }
+
+    /// Whether the entry file has a parameter of the type `Inventory`,
+    /// which the options of the program bind (inventory.md, section 4). A
+    /// type of this name that the file declares is another one.
+    pub fn takes_inventory(&self) -> bool {
+        const NAME: &str = "Inventory";
+        let file = &self.entry_syntax().file;
+        let mut types = file.params().filter_map(|p| p.ty.as_ref());
+        let mut declarations = file.declarations.iter();
+        types.any(|ty| ty.name == NAME && !ty.nullable)
+            && !declarations.any(|d| matches!(d, Decl::Record(ty) if ty.name.name == NAME))
     }
 
     /// Syntax of the selected file, including its documentation blocks.

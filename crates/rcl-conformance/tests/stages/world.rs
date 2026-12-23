@@ -6,8 +6,8 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Output, Stdio};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{fs, thread};
 
 use rcl_conformance::RunCase;
 use rcl_value::value::{base64, format_duration, parse_duration};
@@ -250,9 +250,18 @@ pub fn run(
     let ((requests, requests_w), (answers_r, answers)) = (pipe()?, pipe()?);
     let (r, w) = (answers_r.as_raw_fd(), requests_w.as_raw_fd());
     let mut command = program.command();
+    let options = match &case.inventory {
+        Some((name, text)) => {
+            let dir = program.directory(index)?;
+            fs::write(dir.join(name), text).map_err(|e| format!("{name}: {e}"))?;
+            command.current_dir(dir);
+            super::run::login(&case.options).1
+        }
+        None => case.options.iter().map(String::as_str).collect(),
+    };
     command
         .args(case.dry_run.then_some("--dry-run"))
-        .args(&case.options)
+        .args(options)
         .env("RUNCIL_WORLD", "fd:3,4")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

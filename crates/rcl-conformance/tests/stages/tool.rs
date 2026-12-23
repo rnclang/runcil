@@ -66,14 +66,11 @@ impl Runner {
     }
 
     pub fn check(&self, case: &ToolCase) -> Option<String> {
-        if case.inventory.is_some() {
-            return Some("inventories are not supported".into());
-        }
         let path = self.work.join("case");
         fs::create_dir(&path).expect("a new scenario directory");
         let main = format!("{}\noutput: args\n", case.source);
         fs::write(path.join("main.rcl"), main).unwrap();
-        if let Some((name, content)) = &case.args_file {
+        for (name, content) in case.args_file.iter().chain(&case.inventory) {
             fs::write(path.join(name), content).unwrap();
         }
         let output = self

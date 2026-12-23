@@ -1443,7 +1443,16 @@ impl Checker<'_> {
                 _ => None,
             };
             let item = Box::new(match &**value {
-                ast::ArgValue::Expr(expr) => checker.value(expr, place, expected_item)?,
+                ast::ArgValue::Expr(expr) => {
+                    let item = checker.expr(expr, place, expected_item)?;
+                    // If nothing expects a type, the items have that of the
+                    // expression, as the elements of a list have: it can be
+                    // nullable. The literal null has no type.
+                    match expected_item {
+                        None if item.ty != Type::Null => item,
+                        _ => checker.fits(expr.span(), item, expected_item)?,
+                    }
+                }
                 ast::ArgValue::Fields(fields) => {
                     let item = checker.fields(fields, place, expected_item.map(required))?;
                     checker.fits(fields.span, item, expected_item)?

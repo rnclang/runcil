@@ -5,7 +5,7 @@
 use rcl_plan::{Plan, Type};
 use serde_json::{Value, json};
 
-use super::program::{Checked, Programs, error, value};
+use super::program::{Checked, Programs, Source, error, value};
 
 /// The declarations of every scenario. An expression reads them, so most of
 /// it is no constant and stays in the program.
@@ -331,7 +331,11 @@ pub fn check(programs: &Programs, seed: u64, count: usize) {
     let mut cases: Vec<Checked> = Vec::new();
     while cases.len() < count {
         let source = generator.scenario();
-        match programs.check(&source, &[], &host) {
+        let case = Source {
+            entry: &source,
+            ..Source::default()
+        };
+        match programs.check(&case, &host) {
             Ok(case) => {
                 sources.push(source);
                 cases.push(case);

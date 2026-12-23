@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use rcl_contract::Target;
 use rcl_diag::{Diagnostic, Severity, Source};
+use rcl_project::{Login, Project, Wrapper};
 
 use crate::{Failure, status};
 
@@ -305,41 +306,70 @@ pub struct Input {
     /// Resource contents captured by the same loader as the plan.
     pub store: rcl_plan::ResourceStore,
     pub root: PathBuf,
+    /// The wrapper of a run over an inventory, which is the scenario of
+    /// `checked` then.
+    pub wrapper: Option<Wrapper>,
 }
 
-/// Check an entry with its imports for `target`, with its profile.
+/// Check an entry with its imports for `target`, with its profile. `login`
+/// has the options of a run with `--inventory`: a scenario without a
+/// parameter of the type `Inventory` then runs through the wrapper of
+/// inventory.md, section 5.
 pub fn checked_plan(
     path: &Path,
     target: &Target,
     options: &rcl_project::Options,
+    login: Option<&Login>,
 ) -> Result<Option<Input>, Failure> {
-    let profiles = profiles_of(target, None)?;
-    match entry(
-        path,
-        target,
-        true,
-        options,
-        &rcl_contract::spec(),
-        &profiles,
-    )? {
-        Entry::Valid(valid) => {
-            // Nothing binds a session that the entry scenario requires, so
-            // it is an error of the arguments (sessions.md, section 3).
-            let declarations = &valid.0.entry_syntax().file.declarations;
-            let required = declarations.iter().find_map(|d| match d {
-                rcl_syntax::ast::Decl::Session(s) => Some(s.name.name.clone()),
-                _ => None,
-            });
-            if let Some(name) = required {
-                return Err(Failure::Usage(format!(
-                    "{}: the scenario requires the session {name}, which nothing binds",
-                    path.display()
-                )));
-            }
-            Ok(Some(Input::from(*valid)))
+    let contracts = rcl_contract::spec();
+    let project = Project::load(path, target, options).map_err(|e| unreadable(path, &e))?;
+    let login = login.filter(|_| !project.takes_inventory());
+    // The steps of a scenario in the wrapper work on the hosts, and they
+    // have one profile (inventory.md, section 5.5).
+    let os = login.map(|l| l.os.clone().unwrap_or_else(|| "linux".to_owned()));
+    let checked = match project.check_profiles(&contracts, &profiles_of(target, os)?) {
+        Ok(checked) => checked,
+        Err(diags) => {
+            report_project(&project, path, diags);
+            return Ok(None);
         }
-        Entry::Invalid | Entry::LeftOut => Ok(None),
+    };
+    // Nothing binds a session that the entry scenario requires, so it is an
+    // error of the arguments (sessions.md, section 3).
+    let declarations = &project.entry_syntax().file.declarations;
+    let required = declarations.iter().find_map(|d| match d {
+        rcl_syntax::ast::Decl::Session(s) => Some(s.name.name.clone()),
+        _ => None,
+    });
+    if let Some(name) = required {
+        return Err(Failure::Usage(format!(
+            "{}: the scenario requires the session {name}, which nothing binds",
+            path.display()
+        )));
     }
+    let Some(login) = login else {
+        return Ok(Some(Input::from((project, checked))));
+    };
+
+    let entry = checked.plan;
+    let wrapper = Wrapper::new(&entry, login);
+    let project =
+        Project::wrapped(path, &wrapper, target, options).map_err(|e| unreadable(path, &e))?;
+    let mut checked = project
+        .check_profiles(&contracts, &profiles_of(target, None)?)
+        .map_err(|diags| {
+            // The entry scenario passed the check, so this is an error of
+            // this program.
+            let lines: Vec<_> = diags.iter().map(ToString::to_string).collect();
+            Failure::Error(format!(
+                "the wrapper of the run over an inventory is wrong: {}",
+                lines.join("; ")
+            ))
+        })?;
+    wrapper.complete(&entry, &mut checked.plan);
+    let mut input = Input::from((project, checked));
+    input.wrapper = Some(wrapper);
+    Ok(Some(input))
 }
 
 impl From<(rcl_project::Project, rcl_check::Checked)> for Input {
@@ -348,6 +378,7 @@ impl From<(rcl_project::Project, rcl_check::Checked)> for Input {
             checked,
             root: project.root().to_path_buf(),
             store: project.into_resources(),
+            wrapper: None,
         }
     }
 }

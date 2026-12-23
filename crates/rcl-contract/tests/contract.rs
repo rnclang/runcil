@@ -300,3 +300,25 @@ fn a_default_has_the_type_of_its_argument() {
         assert_eq!(arg.default, Some(default), "{op}.{}", arg.name);
     }
 }
+
+#[test]
+fn a_field_of_a_record_has_a_default_of_its_type() {
+    let contracts = rcl_contract::spec();
+    let core = contracts.iter().find(|c| c.name == "core").unwrap();
+    let host = core.types.iter().find(|t| t.name == "Host").unwrap();
+    let defaults: Vec<_> = host
+        .fields
+        .iter()
+        .filter_map(|f| Some((f.name.as_str(), f.default.clone()?)))
+        .collect();
+    let expected = [
+        ("port", Value::Int(22)),
+        ("groups", Value::List(Vec::new())),
+        ("vars", Value::EmptyMap),
+    ];
+    assert_eq!(defaults, expected);
+
+    let contract =
+        "contract: 1\nname: x\ntypes:\n  T:\n    fields:\n      a: {type: int, default: x}\n";
+    assert!(Contract::parse(contract).is_err());
+}

@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use rcl_plan::{
-    Arg, Each, Expr, ExprKind, Form, Group, Handler, Hooks, Invoked, Level, Limit, MatchStep,
-    ModuleId, Operation, Plan, Pos, Scenario, Sequence, Session, SessionKind, Settings, Step, Type,
-    VarId, VarKind, Variable,
+    Arg, CliOption, Each, Expr, ExprKind, Form, Group, Handler, Hooks, Invoked, Level, Limit,
+    MatchStep, ModuleId, Operation, Origin, Plan, Pos, Scenario, Sequence, Session, SessionKind,
+    Settings, Step, Type, VarId, VarKind, Variable,
 };
 
 use super::{Error, Gen, Row, Word, len};
@@ -391,41 +391,96 @@ impl<'a> Gen<'a> {
     fn param(&mut self, param: &rcl_plan::Param, entry: bool) -> Result<Row, Error> {
         let plan = self.plan;
         let var = &self.vars[param.var as usize];
-        let mut row = vec![
-            ("name", Word::Ptr(self.strings.get(&var.name))),
-            ("name_len", Word::Int(len(&var.name))),
-            ("slot", Word::Int(self.frames[0][&param.var])),
-        ];
-        let mut primary = false;
+        let slot = self.frames[0][&param.var];
+        let mut row;
         if entry {
             let option = plan
                 .command_line
                 .iter()
                 .find(|o| o.param == param.var)
                 .ok_or_else(|| Error(format!("the parameter {} has no option", var.name)))?;
-            primary = option.primary;
-            let ty = plan.public_type(&var.ty).map_err(|why| Error(why.into()))?;
-            row.extend([
-                ("option", Word::Ptr(self.strings.get(&option.option))),
-                ("option_len", Word::Int(len(&option.option))),
-                ("type_ref", self.type_ref(&var.ty)?),
-                ("ty", Word::Ptr(self.strings.get(&ty))),
-                ("ty_len", Word::Int(len(&ty))),
-            ]);
-            if let Some(doc) = &option.doc {
-                row.push(("doc", Word::Ptr(self.strings.get(doc))));
-                row.push(("doc_len", Word::Int(len(doc))));
-            }
-            if let (Some(_), Some(text)) = (&param.default, &option.default_text) {
-                row.push(("default_text", Word::Ptr(self.strings.get(text))));
-                row.push(("default_len", Word::Int(len(text))));
-            }
+            row = self.option(option, var, slot)?;
+            row.extend(self.origin(param.var)?);
+        } else {
+            row = vec![
+                ("name", Word::Ptr(self.strings.get(&var.name))),
+                ("name_len", Word::Int(len(&var.name))),
+                ("slot", Word::Int(slot)),
+                ("primary", Word::Int(0)),
+            ];
         }
-        row.push(("primary", Word::Int(primary.into())));
         if let Some(default) = &param.default {
             row.push(("default", Word::Ptr(self.thunk(default)?)));
         }
         row.extend(self.reads(&param.reads));
+        Ok(row)
+    }
+
+    /// The parts of the row of a parameter that the command line reads.
+    fn option(&mut self, option: &CliOption, var: &Variable, slot: u64) -> Result<Row, Error> {
+        let ty = self.plan.public_type(&var.ty);
+        let ty = ty.map_err(|why| Error(why.into()))?;
+        let mut row = vec![
+            ("name", Word::Ptr(self.strings.get(&var.name))),
+            ("name_len", Word::Int(len(&var.name))),
+            ("slot", Word::Int(slot)),
+            ("option", Word::Ptr(self.strings.get(&option.option))),
+            ("option_len", Word::Int(len(&option.option))),
+            ("type_ref", self.type_ref(&var.ty)?),
+            ("ty", Word::Ptr(self.strings.get(&ty))),
+            ("ty_len", Word::Int(len(&ty))),
+            ("primary", Word::Int(option.primary.into())),
+        ];
+        if let Some(doc) = &option.doc {
+            row.push(("doc", Word::Ptr(self.strings.get(doc))));
+            row.push(("doc_len", Word::Int(len(doc))));
+        }
+        if let Some(text) = &option.default_text {
+            row.push(("default_text", Word::Ptr(self.strings.get(text))));
+            row.push(("default_len", Word::Int(len(text))));
+        }
+        Ok(row)
+    }
+
+    /// Where a parameter or a secret of the wrapper of a run over an
+    /// inventory gets its value. Nothing for one of a scenario.
+    fn origin(&mut self, var: VarId) -> Result<Row, Error> {
+        let plan = self.plan;
+        let Some(hosts) = &plan.hosts else {
+            return Ok(Row::new());
+        };
+        let Some(origin) = hosts.origins.get(&var) else {
+            return Ok(Row::new());
+        };
+        let name = match origin {
+            Origin::Default => "default",
+            Origin::Given => "given",
+            Origin::Forks => "forks",
+            Origin::MaxFailures => "maxFailures",
+            Origin::User => "user",
+            Origin::Prompt(_) => "prompt",
+        };
+        let code = self.pack.abi.param_origins.get(name).copied();
+        let code = code.ok_or_else(|| self.unknown(&format!("the parameter origin {name}")))?;
+        let mut row = vec![("origin", Word::Int(code))];
+        match origin {
+            Origin::Given => {
+                let variables = &plan.modules[hosts.module as usize].variables;
+                let mut rows = Vec::new();
+                for option in &hosts.command_line {
+                    rows.push(self.option(option, &variables[option.param as usize], 0)?);
+                }
+                let name = format!("{}params.given", self.case);
+                let (given, count) = self.array(&name, "rcl_param", &rows)?;
+                row.push(("given", given));
+                row.push(("given_count", Word::Int(count)));
+            }
+            Origin::Prompt(question) => {
+                row.push(("doc", Word::Ptr(self.strings.get(question))));
+                row.push(("doc_len", Word::Int(len(question))));
+            }
+            _ => {}
+        }
         Ok(row)
     }
 
@@ -450,6 +505,7 @@ impl<'a> Gen<'a> {
                 ("ty", Word::Ptr(self.strings.get(&ty))),
                 ("ty_len", Word::Int(len(&ty))),
             ]);
+            row.extend(self.origin(secret)?);
         }
         Ok(row)
     }

@@ -73,7 +73,7 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
             options.target.name()
         ))
     })?;
-    let Some(input) = checked_plan(&options.path, &target, &options.project)? else {
+    let Some(input) = checked_plan(&options.path, &target, &options.project, None)? else {
         return Ok(status::INVALID);
     };
     let output = options.output.clone().unwrap_or_else(|| {

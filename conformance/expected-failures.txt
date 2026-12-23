@@ -30,27 +30,15 @@ run/dry-run.yaml	read that fails after left-out work does not fail the dry run	r
 run/execution.yaml	map in ascending order of its keys	rnclang/rnclang#288
 run/fail-code.yaml	an operation of std fails with the code of fail	rnclang/runtime#219
 run/fail-code.yaml	the error of fail with a code has the name of the code	rnclang/runtime#219
-run/inventory.yaml	a failure on a host starts no further host	rnclang/runcil#39
-run/inventory.yaml	a limit with a group and an exclusion	rnclang/runcil#39
-run/inventory.yaml	a parameter from the values of a host and of its group	rnclang/runcil#39
-run/inventory.yaml	a parameter of the type Host receives the host	rnclang/runcil#39
-run/inventory.yaml	a scenario that loops over the selected hosts	rnclang/runcil#39
-run/inventory.yaml	a value of vars that does not fit is found before the first step	rnclang/runcil#39
-run/inventory.yaml	an option wins over the values of a host	rnclang/runcil#39
-run/inventory.yaml	hosts from a program	rnclang/runcil#39
-run/inventory.yaml	one of three hosts cannot be reached and no host changes	rnclang/runcil#39
-run/inventory.yaml	with --become every host works through sudo	rnclang/runcil#39
-run/inventory.yaml	with --max-failures 2 the two other hosts run	rnclang/runcil#39
+run/inventory.yaml	a limit with a group and an exclusion	rnclang/rnclang#319
+run/inventory.yaml	a parameter of the type Host receives the host	rnclang/rnclang#288
 run/modules.yaml	defaults of embedded parameters	rnclang/runcil#370
 run/modules.yaml	defaults of parameters that are embedded twice	rnclang/runcil#370
 run/network-answers.yaml	expect accepts a redirection that is not followed	rnclang/rnclang#310
 run/network.yaml	a request that only reads is left out if an argument is unknown	rnclang/runtime#207
 run/pending-handlers.yaml	handler of a failed run is pending	rnclang/rnclang#288
 run/prefix-properties.yaml	an output before the call reads its result	rnclang/runcil#370
-run/profiles.yaml	a host of another system fails the check and no host changes	rnclang/runcil#39
-run/profiles.yaml	a host that the limit does not select is not verified	rnclang/runcil#39
-run/profiles.yaml	with --os darwin a Linux host fails the check	rnclang/runcil#39
-run/profiles.yaml	with --os darwin the hosts are Macs	rnclang/runcil#39
+run/profiles.yaml	a host that the limit does not select is not verified	rnclang/rnclang#319
 run/reboot.yaml	the machine comes back with its old boot id	rnclang/rnclang#288
 run/reboot.yaml	the machine does not come back	rnclang/rnclang#288
 run/recovery.yaml	lost connection before the backup leaves the file unchanged	rnclang/runtime#255
@@ -61,15 +49,3 @@ run/std-systemd-openssh.yaml	systemd.unit with a name without a type of unit fai
 run/std-systemd-openssh.yaml	systemd.unit with an equal unit file does not reload systemd	rnclang/rnclang#316
 run/std-systemd-openssh.yaml	systemd.unit writes a new unit file and reloads systemd	rnclang/rnclang#316
 run/titles.yaml	a title that cannot be evaluated fails the step before it starts	rnclang/rnclang#288
-tool/inventory.yaml	a group with an exclusion
-tool/inventory.yaml	a host without keys and without defaults
-tool/inventory.yaml	a key that the file does not define
-tool/inventory.yaml	a limit with a name that the file does not have
-tool/inventory.yaml	a name of a host and of a group
-tool/inventory.yaml	a number where a string is expected
-tool/inventory.yaml	a port outside its range
-tool/inventory.yaml	an exclusion alone selects every other host
-tool/inventory.yaml	an exclusion wins over a selection
-tool/inventory.yaml	an inventory file in JSON
-tool/inventory.yaml	an option of the wrapper for a parameter of the type Inventory
-tool/inventory.yaml	hosts in the order of their names, with defaults and group values

@@ -106,6 +106,44 @@ pub struct Plan {
     /// The command line of the entry scenario: one entry for each parameter,
     /// in the order of the declarations.
     pub command_line: Vec<CliOption>,
+    /// What the wrapper of a run over an inventory adds to its program.
+    /// Every other scenario has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosts: Option<Hosts>,
+}
+
+/// The scenario that the wrapper of a run over an inventory runs on each
+/// host, and where the wrapper gets its values (inventory.md, section 5).
+/// The program of the wrapper has the command line of that scenario.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hosts {
+    /// The module of the scenario.
+    pub module: ModuleId,
+    /// The command line of the scenario. Each `param` is a variable of the
+    /// module.
+    pub command_line: Vec<CliOption>,
+    /// The parameters and the secrets of the wrapper that no option and no
+    /// source of a secret gives.
+    pub origins: BTreeMap<VarId, Origin>,
+}
+
+/// Where a parameter or a secret of the wrapper gets its value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Origin {
+    /// Its default.
+    Default,
+    /// The values that the command line gives to the scenario, as a map.
+    Given,
+    /// The option `--forks`.
+    Forks,
+    /// The option `--max-failures`.
+    MaxFailures,
+    /// The name of the user that runs the program.
+    User,
+    /// The answer to a question on the terminal.
+    Prompt(String),
 }
 
 /// The identifier of a [`Module`]: its index in [`Plan::modules`].
@@ -1800,6 +1838,32 @@ impl<'a> Validator<'a> {
             if !options.insert(&option.option) {
                 fail!("the option {:?} occurs twice", option.option);
             }
+        }
+        if let Some(hosts) = &plan.hosts {
+            self.hosts(hosts, &plan.modules)?;
+        }
+        Ok(())
+    }
+
+    /// The origins name parameters and secrets of the wrapper, and the
+    /// command line parameters of its module.
+    fn hosts(&mut self, hosts: &Hosts, modules: &'a [Module]) -> Result<(), Error> {
+        for (&var, origin) in &hosts.origins {
+            let kind = match origin {
+                Origin::Prompt(_) => VarKind::Secret,
+                _ => VarKind::Param,
+            };
+            self.var_of(var, kind)?;
+        }
+        let Some(module) = modules.get(hosts.module as usize) else {
+            fail!(
+                "the wrapper runs the module {}, which is not in the plan",
+                hosts.module
+            );
+        };
+        self.variables = &module.variables;
+        for option in &hosts.command_line {
+            self.var_of(option.param, VarKind::Param)?;
         }
         Ok(())
     }

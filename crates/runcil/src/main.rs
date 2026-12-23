@@ -221,11 +221,21 @@ The options of a program can also stand before the path: --args-file,
 --secret-fd, --inventory, --limit, --run-handlers, --history and
 --no-history.
 
-A run over an inventory without a parameter of the type Inventory takes
---forks, --max-failures, --user, --identity-file, --ask-password,
---verify known|new, --os linux|darwin, --become, --become-user and
---ask-become-password before the path. runcil cannot run such a wrapper
-yet.
+With --inventory, a scenario without a parameter of the type Inventory runs
+on every selected host, after a check that reaches all of them. Before the
+path, such a run takes:
+
+  --forks n                How many hosts at the same time (default 5)
+  --max-failures n         Start no further host after n failures (default 1)
+  --user name              The user to log in as
+  --identity-file path     A file with a private key for the login
+  --ask-password           Ask for the password of the login
+  --verify known|new       Refuse a host with an unknown key, or trust it at
+                           the first contact (default known)
+  --os linux|darwin        The system of the hosts (default linux)
+  --become                 Work through sudo
+  --become-user name       The user of sudo (default root)
+  --ask-become-password    Ask for the password of sudo
 ",
     ),
     (

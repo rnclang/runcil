@@ -77,6 +77,9 @@ pub struct Field {
     pub ty: String,
     /// Whether the field can be missing.
     pub optional: bool,
+    /// The value of a field that a record does not give, of the type of the
+    /// field.
+    pub default: Option<Value>,
     /// Whether a field of a result is sensitive (`sensitive`).
     pub sensitive: Option<Sensitive>,
 }
@@ -250,7 +253,8 @@ pub struct Argument {
     pub sensitive: Sink,
 }
 
-/// The default of an [`Argument`], in the types that the contracts use.
+/// The default of an [`Argument`] or of a [`Field`], in the types that the
+/// contracts use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     /// A truth value.
@@ -263,6 +267,8 @@ pub enum Value {
     String(String),
     /// A list with one type of element.
     List(Vec<Value>),
+    /// A map without entries.
+    EmptyMap,
 }
 
 impl Value {
@@ -291,7 +297,22 @@ impl Value {
                 let items = items.iter().map(|node| Value::of(node, item));
                 items.collect::<Option<_>>().map(Value::List)
             }
+            (_, Node::Map(entries)) if entries.is_empty() && ty.starts_with("map[") => {
+                Some(Value::EmptyMap)
+            }
             _ => None,
+        }
+    }
+
+    /// The key `default` of a declaration of the type `ty`. `name` is the
+    /// place of the declaration in an error.
+    fn default(decl: &Node, ty: &str, name: &str) -> Result<Option<Value>, Error> {
+        let Some(node) = decl.get("default") else {
+            return Ok(None);
+        };
+        match Value::of(node, ty) {
+            Some(value) => Ok(Some(value)),
+            None => Err(Error(format!("{name}.default is no value of type {ty}"))),
         }
     }
 }
@@ -849,13 +870,7 @@ fn argument(name: &str, arg: &str, decl: &Node) -> Result<Argument, Error> {
         utf8,
         deprecated: flag(decl, "deprecated")?,
         std: flag(decl, "std")?,
-        default: decl
-            .get("default")
-            .map(|node| {
-                Value::of(node, ty)
-                    .ok_or_else(|| Error(format!("{} is no value of type {ty}", at("default"))))
-            })
-            .transpose()?,
+        default: Value::default(decl, ty, &format!("{name}.{arg}"))?,
     })
 }
 
@@ -886,10 +901,12 @@ fn field_of(name: &str, decl: &Node, args: Option<&[Argument]>) -> Result<Field,
             )));
         }
     };
+    let ty = text_of(decl, "type")?;
     Ok(Field {
         name: name.to_owned(),
-        ty: text_of(decl, "type")?.to_owned(),
+        ty: ty.to_owned(),
         optional: flag(decl, "optional")?,
+        default: Value::default(decl, ty, name)?,
         sensitive,
     })
 }
