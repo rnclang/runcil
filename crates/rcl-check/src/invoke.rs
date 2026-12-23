@@ -76,10 +76,10 @@ impl<'a> Checker<'a> {
         let mut defaults = ArgumentDefaults::new();
         let mut seen = BTreeSet::new();
         for block in blocks {
-            let operations: Vec<_> = block
+            let operations: Vec<Contracted> = block
                 .operations
                 .iter()
-                .filter_map(|head| self.resolve(head, false).map(|(op, _)| op))
+                .filter_map(|head| self.default_target(head))
                 .collect();
             for entry in &block.entries {
                 let Property::Arg { name, value } = entry else {
@@ -135,16 +135,34 @@ impl<'a> Checker<'a> {
         defaults
     }
 
+    /// The operation that `defaults for` names: one of a contract, or one
+    /// that is a module, of the prelude or of a standard package, which
+    /// `defaults` names like an operation (language.md, section 13.16).
+    fn default_target(&mut self, head: &[ast::Ident]) -> Option<Contracted> {
+        let name = head
+            .iter()
+            .map(|id| id.name.as_str())
+            .collect::<Vec<_>>()
+            .join(".");
+        if self.packages.contains_key(&head[0].name) || self.prelude.contains_key(&name) {
+            let module::Head::Prelude(_, op) = self.module_head(head)? else {
+                return None;
+            };
+            return op.interface.scenario.as_ref().map(|(c, _)| c.clone());
+        }
+        self.resolve(head, false).map(|(op, _)| op.clone())
+    }
+
     /// One argument default for each operation of the list. An argument
     /// that one scope gives twice, by its name or through `args`, is
     /// `RCL2204` at the second.
     fn default_argument(
         &mut self,
-        operations: &[&'a Contracted],
+        operations: &[Contracted],
         name: &ast::Ident,
         value: &ArgValue,
         place: Place,
-        seen: &mut BTreeSet<(&'a str, &'a str)>,
+        seen: &mut BTreeSet<(String, String)>,
         defaults: &mut ArgumentDefaults,
     ) {
         for op in operations {
@@ -156,7 +174,7 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             };
-            if !seen.insert((&op.name, &arg.name)) {
+            if !seen.insert((op.name.clone(), arg.name.clone())) {
                 self.error(
                     Code::DuplicateBinding,
                     name.span,
@@ -296,7 +314,7 @@ impl<'a> Checker<'a> {
             module::Head::Module(module) => Some(module),
             module::Head::Prelude(name, op) => {
                 prelude_name = Some(name.clone());
-                prelude = Some((name, op.timeout, op.once));
+                prelude = Some((name, op.timeout, op.once, op.prelude));
                 Some(op.interface)
             }
             module::Head::Operation => None,
@@ -313,9 +331,9 @@ impl<'a> Checker<'a> {
             Some(module) => {
                 let (contract, id) = module.scenario.as_ref()?;
                 let invoked = match prelude {
-                    Some((name, timeout, once)) => {
+                    Some((name, timeout, once, listed)) => {
                         let profile = &self.profiles.program;
-                        if !profile.prelude.contains(&name) {
+                        if listed && !profile.prelude.contains(&name) {
                             self.error(
                                 Code::NotSupported,
                                 head,
@@ -974,6 +992,37 @@ impl<'a> Checker<'a> {
         }
         if literal.is_none() && !self.sink(arg.sensitive, Written::from(source), &mut value) {
             return None;
+        }
+        // The code of fail in a module of std/: a constant code of
+        // diagnostics.yaml in the range RCL4xxx or RCL5xxx (operations.md,
+        // section 5).
+        if arg.std && op.name == "fail" && arg.name == "code" {
+            let mut failed = false;
+            if let ArgValue::Expr(expr) = source
+                && !rcl_fold::is_constant(&value)
+                && let Some(at) = crate::expr::first_variable(expr)
+            {
+                self.error(Code::NotConstant, at, "the code of fail is a constant");
+                failed = true;
+            }
+            let mut folded = value.clone();
+            let code = self.constant(&mut folded);
+            let known = code.as_ref().and_then(|c| c.as_str()).and_then(|text| {
+                text.parse::<Code>()
+                    .ok()
+                    .filter(|_| text.starts_with("RCL4") || text.starts_with("RCL5"))
+            });
+            if !failed && known.is_none() {
+                self.error(
+                    Code::InvalidArgument,
+                    source.span(),
+                    "the code of fail is a code of diagnostics.yaml in the range RCL4xxx or RCL5xxx",
+                );
+                failed = true;
+            }
+            if failed {
+                return None;
+            }
         }
         if let Some(constant) = self.constant(&mut value) {
             if path_condition(op, &arg.name)

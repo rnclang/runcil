@@ -1,0 +1,129 @@
+# Run cases of main.rcl, in the format of the run cases of the
+# specification (conformance/README.md of rnclang/rnclang). Each case
+# holds the text of main.rcl as its source, and the test
+# run_cases_of_the_examples checks that both are equal: change them
+# together.
+cases:
+  # The key, the source file and both packages are missing.
+  - name: a new machine gets the repository and the packages
+    source: |
+      import "std/apt" as apt
+
+      ## The armored public key that signs the repository.
+      param key: string
+
+      apt.repository "https://download.docker.com/linux/ubuntu" as repository:
+          name: "docker"
+          suite: "noble"
+          components: ["stable"]
+          key: key
+
+      package ["docker-ce", "docker-ce-cli"] as installed:
+          refresh: true
+
+      outputs:
+          repository: repository.changed
+          installed: installed.output.installed
+    args: {key: "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQINBFit\n-----END PGP PUBLIC KEY BLOCK-----\n"}
+    world:
+      - machine: local
+        operation: file
+        args: {path: "/etc/apt/keyrings/docker.asc", content: {"$bytes": "LS0tLS1CRUdJTiBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCm1RSU5CRml0Ci0tLS0tRU5EIFBHUCBQVUJMSUMgS0VZIEJMT0NLLS0tLS0K"}, mode: 420}
+        result: {changed: true}
+      - machine: local
+        operation: file
+        args: {path: "/etc/apt/sources.list.d/docker.sources", content: "Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: noble\nComponents: stable\nSigned-By: /etc/apt/keyrings/docker.asc\n", mode: 420}
+        result: {changed: true}
+      - machine: local
+        operation: exec
+        args: {cmd: ["uname", "-s", "-n", "-r", "-m"]}
+        result: {exitCode: 0, stdout: "Linux web1 6.8.0-45-generic x86_64\n", stderr: ""}
+      - machine: local
+        operation: fs.stat
+        args: {path: "/etc/os-release"}
+        result: {output: {name: "os-release", path: "/etc/os-release", kind: "file", size: 64, modified: {"$datetime": "2026-01-01T00:00:00Z"}, permissions: 420}}
+      - machine: local
+        operation: fs.read
+        args: {path: "/etc/os-release"}
+        result: {output: "ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n"}
+      - machine: local
+        operation: exec
+        args: {cmd: ["dpkg-query", "--show", "--showformat=${db:Status-Status} ${Version}\\n", "docker-ce"]}
+        result: {exitCode: 1, stdout: "", stderr: ""}
+      - machine: local
+        operation: exec
+        args: {cmd: ["dpkg-query", "--show", "--showformat=${db:Status-Status} ${Version}\\n", "docker-ce-cli"]}
+        result: {exitCode: 1, stdout: "", stderr: ""}
+      - machine: local
+        operation: exec
+        args: {cmd: ["apt-get", "update", "-o", "DPkg::Lock::Timeout=300"], env: {"$map": {DEBIAN_FRONTEND: "noninteractive"}}}
+        result: {exitCode: 0, stdout: "", stderr: ""}
+      - machine: local
+        operation: exec
+        args: {cmd: ["apt-get", "install", "--yes", "-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "docker-ce", "docker-ce-cli"], env: {"$map": {DEBIAN_FRONTEND: "noninteractive"}}}
+        result: {exitCode: 0, stdout: "", stderr: ""}
+    status: success
+    output: {repository: true, installed: ["docker-ce", "docker-ce-cli"]}
+    calls:
+      - operation: apt.repository
+        args: {url: "https://download.docker.com/linux/ubuntu", name: "docker", suite: "noble", components: ["stable"]}
+      - operation: package
+        args: {names: ["docker-ce", "docker-ce-cli"], refresh: true}
+
+  # Everything is in place: no file is written and the index is not refreshed.
+  - name: a second run changes nothing
+    source: |
+      import "std/apt" as apt
+
+      ## The armored public key that signs the repository.
+      param key: string
+
+      apt.repository "https://download.docker.com/linux/ubuntu" as repository:
+          name: "docker"
+          suite: "noble"
+          components: ["stable"]
+          key: key
+
+      package ["docker-ce", "docker-ce-cli"] as installed:
+          refresh: true
+
+      outputs:
+          repository: repository.changed
+          installed: installed.output.installed
+    args: {key: "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQINBFit\n-----END PGP PUBLIC KEY BLOCK-----\n"}
+    world:
+      - machine: local
+        operation: file
+        args: {path: "/etc/apt/keyrings/docker.asc", content: {"$bytes": "LS0tLS1CRUdJTiBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCm1RSU5CRml0Ci0tLS0tRU5EIFBHUCBQVUJMSUMgS0VZIEJMT0NLLS0tLS0K"}, mode: 420}
+        result: {changed: false}
+      - machine: local
+        operation: file
+        args: {path: "/etc/apt/sources.list.d/docker.sources", content: "Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: noble\nComponents: stable\nSigned-By: /etc/apt/keyrings/docker.asc\n", mode: 420}
+        result: {changed: false}
+      - machine: local
+        operation: exec
+        args: {cmd: ["uname", "-s", "-n", "-r", "-m"]}
+        result: {exitCode: 0, stdout: "Linux web1 6.8.0-45-generic x86_64\n", stderr: ""}
+      - machine: local
+        operation: fs.stat
+        args: {path: "/etc/os-release"}
+        result: {output: {name: "os-release", path: "/etc/os-release", kind: "file", size: 64, modified: {"$datetime": "2026-01-01T00:00:00Z"}, permissions: 420}}
+      - machine: local
+        operation: fs.read
+        args: {path: "/etc/os-release"}
+        result: {output: "ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n"}
+      - machine: local
+        operation: exec
+        args: {cmd: ["dpkg-query", "--show", "--showformat=${db:Status-Status} ${Version}\\n", "docker-ce"]}
+        result: {exitCode: 0, stdout: "installed 5:27.3.1-1~ubuntu.24.04~noble\n", stderr: ""}
+      - machine: local
+        operation: exec
+        args: {cmd: ["dpkg-query", "--show", "--showformat=${db:Status-Status} ${Version}\\n", "docker-ce-cli"]}
+        result: {exitCode: 0, stdout: "installed 5:27.3.1-1~ubuntu.24.04~noble\n", stderr: ""}
+    status: success
+    output: {repository: false, installed: []}
+    calls:
+      - operation: apt.repository
+        args: {url: "https://download.docker.com/linux/ubuntu", name: "docker", suite: "noble", components: ["stable"]}
+      - operation: package
+        args: {names: ["docker-ce", "docker-ce-cli"], refresh: true}

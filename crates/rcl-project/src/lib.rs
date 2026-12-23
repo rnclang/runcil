@@ -8,7 +8,7 @@
 mod manifest;
 mod path;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -138,12 +138,83 @@ impl Project {
             let parsed = &modules[current].parsed;
             let mut next = Vec::new();
             let mut imports = Vec::new();
+            let mut packages = Vec::new();
             for decl in &parsed.file.declarations {
                 let Decl::Import(import) = decl else { continue };
                 let Some(path) = import.path.literal() else {
                     continue;
                 };
                 let at = parsed.source.position(import.path.span.start);
+                if let Some(name) = path.strip_prefix("std/") {
+                    // A standard package: the modules of the operations
+                    // that this file can invoke (std.md).
+                    let manifest = reader
+                        .read(&format!("std/{name}/package.yaml"))
+                        .ok()
+                        .filter(|_| name != "prelude" && !name.contains('/'))
+                        .and_then(|bytes| String::from_utf8(bytes).ok())
+                        .map(|text| rcl_contract::manifest::Manifest::parse(&text));
+                    let manifest = match manifest {
+                        Some(Ok(manifest)) => manifest,
+                        Some(Err(error)) => {
+                            problems.push(Diagnostic::new(
+                                Code::PackageNotAvailable,
+                                at,
+                                format!("the manifest of std/{name} is not valid: {}", error.0),
+                            ));
+                            continue;
+                        }
+                        None => {
+                            problems.push(Diagnostic::new(
+                                Code::PackageNotAvailable,
+                                at,
+                                format!("the language has no standard package {name}"),
+                            ));
+                            continue;
+                        }
+                    };
+                    let alias = &import.alias.name;
+                    let used: HashSet<&str> = rcl_check::invocation_heads(&parsed.file)
+                        .into_iter()
+                        .filter_map(|head| match head {
+                            [first, op] if first.name == *alias => Some(op.name.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    let mut operations = Vec::new();
+                    for op in manifest.operations {
+                        let index = if used.contains(op.name.as_str()) {
+                            let file = format!("std/{name}/{}", op.module);
+                            let loaded = match names.get(&file) {
+                                Some(&known) => Ok(known),
+                                None => reader.read(&file).map(|data| {
+                                    let index = modules.len() + next.len();
+                                    let (imported, selected) =
+                                        module(&file, &data, target, &mut problems);
+                                    next.push(imported);
+                                    kept.push(selected);
+                                    names.insert(file.clone(), index);
+                                    index
+                                }),
+                            };
+                            match loaded {
+                                Ok(index) => Some(index),
+                                Err(problem) => {
+                                    problems.push(problem.diagnostic(at.clone(), &file));
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        operations.push((op, index));
+                    }
+                    packages.push(rcl_check::Package {
+                        alias: alias.clone(),
+                        operations,
+                    });
+                    continue;
+                }
                 if !path.starts_with("./") && !path.starts_with("../") {
                     problems.push(Diagnostic::new(
                         Code::NotSupported,
@@ -183,6 +254,7 @@ impl Project {
             modules[current].resources = resources;
             modules[current].external = external;
             modules[current].imports = imports;
+            modules[current].packages = packages;
             modules.extend(next);
             current += 1;
         }
@@ -365,6 +437,7 @@ fn module(
         imports: Vec::new(),
         resources: Vec::new(),
         external: HashMap::new(),
+        packages: Vec::new(),
     };
     (module, selected)
 }

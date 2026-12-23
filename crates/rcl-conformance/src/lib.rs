@@ -160,11 +160,12 @@ pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
         if os.is_some() && profiles.is_none() {
             return Err("a case with os has profiles".into());
         }
+        let std = std_files(case)?;
         Ok(CheckCase {
             name,
             source,
-            files,
-            std: std_files(case)?,
+            files: with_std(files, &std),
+            std,
             contracts,
             profile,
             profiles,
@@ -314,6 +315,17 @@ fn target(node: &Node) -> Result<Target, String> {
         os: text(node, "os")?,
         arch: text(node, "arch")?,
     })
+}
+
+/// The files of a project with the files of standard packages of the case
+/// under `std/`, where the loader finds them beside those of the
+/// specification.
+fn with_std(mut files: Vec<(String, String)>, std: &[(String, String)]) -> Vec<(String, String)> {
+    files.extend(
+        std.iter()
+            .map(|(path, text)| (format!("std/{path}"), text.clone())),
+    );
+    files
 }
 
 /// The files of standard packages of a case, by their paths below `std/`.

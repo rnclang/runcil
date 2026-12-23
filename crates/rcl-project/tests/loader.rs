@@ -581,3 +581,107 @@ fn a_profile_without_an_operation_of_the_prelude_rejects_it() {
     assert_eq!(errors[0].code, Code::NotSupported);
     assert_eq!((errors[0].position.line, errors[0].position.column), (1, 1));
 }
+
+#[test]
+fn a_standard_package_loads_only_the_modules_that_the_file_uses() {
+    let entry = r#"import "std/apt"
+
+apt.key "docker":
+    key: "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQINBFit\n-----END PGP PUBLIC KEY BLOCK-----\n"
+"#;
+    let checked = check(entry, &[]).unwrap();
+    let plan = &checked.plan;
+    plan.validate().unwrap();
+    let files: Vec<_> = plan.modules.iter().map(|m| &*m.scenario.file).collect();
+    assert_eq!(files, ["std/apt/key.rcl"]);
+    let Some(rcl_plan::Step::Operation(op)) = plan.scenario.steps.first() else {
+        panic!("the first step is an operation");
+    };
+    let invoked = op.module.as_ref().expect("a module invocation");
+    assert_eq!(
+        (invoked.name.as_str(), invoked.operation),
+        ("apt.key", true)
+    );
+
+    // repository imports key.rcl of its own package.
+    let entry = "import \"std/apt\" as apt\n\napt.repository \"https://packages.example.com/apt\":\n    suite: \"stable\"\n";
+    let checked = check(entry, &[]).unwrap();
+    let mut files: Vec<_> = checked
+        .plan
+        .modules
+        .iter()
+        .map(|m| m.scenario.file.to_string())
+        .collect();
+    files.sort();
+    assert!(
+        files.contains(&"std/apt/repository.rcl".to_owned()),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn an_import_of_a_package_that_std_does_not_have_is_rcl2102() {
+    for entry in ["import \"std/nothing\"\n", "import \"std/prelude\"\n"] {
+        let errors = check(entry, &[]).unwrap_err();
+        assert_eq!(errors.len(), 1, "{entry}");
+        assert_eq!(errors[0].code, Code::PackageNotAvailable);
+        assert_eq!((errors[0].position.line, errors[0].position.column), (1, 8));
+    }
+}
+
+#[test]
+fn a_package_has_only_the_operations_of_its_manifest() {
+    let errors = check("import \"std/apt\"\n\napt.nothing \"x\"\n", &[]).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code, Code::UnknownCommand);
+    assert_eq!((errors[0].position.line, errors[0].position.column), (3, 5));
+}
+
+#[test]
+fn only_the_parameters_of_the_entry_are_options() {
+    // version is an option of the program, but not of a module.
+    let lib = "param version: string = \"1\"\nmessage \"$(version)\"\n";
+    check("import \"./lib.rcl\"\n\nlib\n", &[("lib.rcl", lib)]).unwrap();
+}
+
+#[test]
+fn the_plan_of_the_package_example_holds_the_modules_that_it_uses() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/packages/main.rcl"
+    );
+    let entry = std::fs::read_to_string(path).unwrap();
+    let checked = check(&entry, &[]).unwrap();
+    let mut files: Vec<_> = checked
+        .plan
+        .modules
+        .iter()
+        .map(|m| m.scenario.file.to_string())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "std/apt/key.rcl",
+            "std/apt/repository.rcl",
+            "std/prelude/facts.rcl",
+            "std/prelude/package.rcl"
+        ]
+    );
+}
+
+#[test]
+fn every_file_names_the_types_host_facts_and_os_release() {
+    // rnclang/rnclang#318: types of the prelude, like Host and Inventory.
+    let lib = "param info: HostFacts\n\noutput: info.os.id\n";
+    let entry = "import \"./lib.rcl\"\n\nfacts as machine\n\nlib as os:\n    info: machine.output\n\noutput: os.output\n";
+    check(entry, &[("lib.rcl", lib)]).unwrap();
+    // A type of the prelude with ? can be null.
+    for ty in ["Host", "OsRelease"] {
+        check(
+            &format!("param value: {ty}? = null\n\noutput: value\n"),
+            &[],
+        )
+        .unwrap();
+    }
+}

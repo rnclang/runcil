@@ -219,9 +219,6 @@ fn syntax(case: &SyntaxCase) -> Option<String> {
 }
 
 fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
-    if !case.std.is_empty() {
-        return Some("packages of std/ are not supported".into());
-    }
     let mut contracts = standard.to_vec();
     contracts.extend_from_slice(&case.contracts);
     // A case without a target has the same result for every target.
@@ -409,6 +406,51 @@ fn run_cases_of_the_specification() {
         names.zip(run::file(&programs, file, cases)).collect()
     });
     println!("run: {:.1} s", start.elapsed().as_secs_f64());
+}
+
+/// The examples of the repository with a file `cases.yaml`: run cases of
+/// the `main.rcl` next to it, which every case holds as its source. Every
+/// case passes.
+#[test]
+fn run_cases_of_the_examples() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let programs = Programs::new("examples", true);
+    let mut dirs = fs::read_dir(&root)
+        .expect("the directory examples")
+        .map(|entry| entry.expect("an example").path())
+        .filter(|dir| dir.join("cases.yaml").is_file())
+        .collect::<Vec<_>>();
+    dirs.sort();
+    let mut passed = 0;
+    let mut problems = Vec::new();
+    for dir in &dirs {
+        let name = dir.file_name().unwrap().to_str().unwrap();
+        let source = fs::read_to_string(dir.join("main.rcl")).expect("main.rcl of the example");
+        let cases =
+            rcl_conformance::run_cases(&dir.join("cases.yaml")).unwrap_or_else(|e| panic!("{e}"));
+        for case in &cases {
+            assert_eq!(
+                case.source, source,
+                "{name}: {} holds main.rcl as its source",
+                case.name
+            );
+        }
+        for (case, outcome) in cases.iter().zip(run::file(&programs, name, &cases)) {
+            match outcome {
+                Outcome::Passed => passed += 1,
+                Outcome::Failed(reason) => {
+                    problems.push(format!("{name}\t{}\t{reason}", case.name))
+                }
+                Outcome::OtherTarget => {}
+            }
+        }
+    }
+    println!(
+        "examples: {} directories, {passed} cases passed",
+        dirs.len()
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(passed > 0, "no example has run cases");
 }
 
 /// The nightly job sets `RCL_SEED`, so that every run has new expressions.

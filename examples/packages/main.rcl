@@ -1,0 +1,17 @@
+import "std/apt" as apt
+
+## The armored public key that signs the repository.
+param key: string
+
+apt.repository "https://download.docker.com/linux/ubuntu" as repository:
+    name: "docker"
+    suite: "noble"
+    components: ["stable"]
+    key: key
+
+package ["docker-ce", "docker-ce-cli"] as installed:
+    refresh: true
+
+outputs:
+    repository: repository.changed
+    installed: installed.output.installed

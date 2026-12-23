@@ -26,7 +26,7 @@ use yaml::Node;
 mod files {
     include!(concat!(env!("OUT_DIR"), "/contracts.rs"));
     include!(concat!(env!("OUT_DIR"), "/profiles.rs"));
-    include!(concat!(env!("OUT_DIR"), "/prelude.rs"));
+    include!(concat!(env!("OUT_DIR"), "/std.rs"));
 }
 
 /// An error in a contract file or a profile.

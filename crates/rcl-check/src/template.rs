@@ -183,6 +183,9 @@ impl<'a> Checker<'a> {
                     local.insert(name.clone(), self.signature(t));
                 }
                 Decl::Import(import) if self.catalog.imports.contains_key(&import.alias.name) => {}
+                // A standard package exports operations, which the project
+                // loader resolves.
+                Decl::Import(import) if crate::project::is_package(import) => {}
                 Decl::Import(import) => self.error(
                     Code::NotSupported,
                     import.span,
