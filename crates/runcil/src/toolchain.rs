@@ -1,12 +1,40 @@
 //! `runcil toolchain`: the packs and kits (design/architecture.md, sections
 //! 7.3 and 7.4).
 
-use std::path::PathBuf;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 
-use rcl_toolchain::{Entry, Kind, Part, Target, Toolchain};
+use rcl_toolchain::{Entry, Kind, Part, Progress, Target, Toolchain};
 
 use crate::print::{message, print};
 use crate::{Failure, status};
+
+/// The toolchain of this process, with the cache directory `cache`. With
+/// `show`, a download has a line on a terminal while it runs.
+pub fn open(cache: &Path, offline: bool, show: bool) -> Result<Toolchain, Failure> {
+    let mut toolchain = Toolchain::from_env(cache, offline)?;
+    if show && std::io::stderr().is_terminal() {
+        toolchain.network.progress = Some(|state| match state {
+            Some(state) => eprint!("\r\x1b[2K{}", downloading(&state)),
+            None => eprint!("\r\x1b[2K"),
+        });
+    }
+    Ok(toolchain)
+}
+
+/// The line of a download. It fits into 80 columns.
+fn downloading(state: &Progress<'_>) -> String {
+    let mb = |bytes: u64| bytes.div_ceil(1_000_000);
+    let mut line = format!("Downloading {}: {}", state.name, mb(state.done));
+    if let Some(total) = state.total {
+        line.push_str(&format!(" of {}", mb(total)));
+    }
+    line.push_str(" MB");
+    if state.attempt > 1 {
+        line.push_str(&format!(", attempt {}", state.attempt));
+    }
+    line
+}
 
 /// `runcil toolchain …`.
 pub fn toolchain(args: &[&str]) -> Result<u8, Failure> {
@@ -42,7 +70,7 @@ pub fn toolchain(args: &[&str]) -> Result<u8, Failure> {
         ));
     }
     let cache = rcl_cache::dir().map_err(Failure::Error)?;
-    let toolchain = Toolchain::from_env(&cache, offline)?;
+    let toolchain = open(&cache, offline, true)?;
     match *command {
         "list" => {
             let entries = toolchain.list()?;

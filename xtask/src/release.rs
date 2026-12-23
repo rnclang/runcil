@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rcl_toolchain::{Kind, Lock, Part, Target, Toolchain};
+use rcl_toolchain::{Kind, Lock, Network, Part, Target, Toolchain};
 
 use crate::archive::{self, Files};
 use crate::{Result, licenses, remove};
@@ -96,6 +96,7 @@ fn parts(
         release: None,
         cache,
         offline: false,
+        network: Network::default(),
     };
     let mut parts = vec![toolchain.kit_of(target).map_err(|e| e.0)?];
     for target in Target::all() {

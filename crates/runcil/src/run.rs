@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use rcl_llvm::{LinkMode, Stop};
-use rcl_toolchain::{Target, Toolchain};
+use rcl_toolchain::Target;
 
 use crate::build::{Toolset, link_mode, llvm, open_cache, parse_link};
 use crate::inventory;
@@ -121,6 +121,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         link: options.link,
         offline: options.offline,
         no_cache: options.no_cache,
+        progress: show,
     }
     .execute(
         &format!("runcil run {}", options.path),
@@ -142,6 +143,8 @@ pub struct Program {
     pub offline: bool,
     /// Use a fresh work directory even for a known module.
     pub no_cache: bool,
+    /// Show a download on a terminal.
+    pub progress: bool,
 }
 
 impl Program {
@@ -157,7 +160,7 @@ impl Program {
     ) -> Result<u8, Failure> {
         let dir = rcl_cache::dir().map_err(Failure::Error)?;
         let cache = open_cache(&dir)?;
-        let toolchain = Toolchain::from_env(&dir, self.offline)?;
+        let toolchain = crate::toolchain::open(&dir, self.offline, self.progress)?;
         let set = Toolset::resolve(&toolchain, self.target)?;
         let ir = emit(&set.pack).map_err(llvm)?;
         let build = |work: &Path| progress(show, || set.build(&ir, self.link, Stop::Program, work));

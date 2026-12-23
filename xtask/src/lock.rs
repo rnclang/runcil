@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use rcl_toolchain::{Archive, Kind, Lock, Part, Target, Toolchain};
+use rcl_toolchain::{Archive, Kind, Lock, Network, Part, Target, Toolchain};
 
 use crate::Result;
 
@@ -81,6 +81,7 @@ fn compare(root: &Path, mut lock: Lock, work: &Path) -> Result<Lock> {
         release: None,
         cache: work.to_path_buf(),
         offline: false,
+        network: Network::default(),
     };
     let mut parts = Vec::new();
     for target in Target::all() {

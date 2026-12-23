@@ -28,7 +28,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use sha2::Digest as _;
 
-pub use archive::{download, remove, sha256_file};
+pub use archive::{Network, Progress, download, remove, sha256_file};
 pub use lock::{Archive, HEADER, Kind, Lock};
 
 /// The text of `toolchain.lock` that this crate was built with.
@@ -356,7 +356,7 @@ pub enum Entry {
 }
 
 /// Where parts are looked for, and whether they may be downloaded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Toolchain {
     /// The archives that may be used.
     pub lock: Lock,
@@ -368,6 +368,8 @@ pub struct Toolchain {
     pub cache: PathBuf,
     /// Whether a download is forbidden.
     pub offline: bool,
+    /// The limits of a download, and who hears of its progress.
+    pub network: Network,
 }
 
 impl Toolchain {
@@ -401,6 +403,7 @@ impl Toolchain {
             release,
             cache: cache.join("toolchain"),
             offline,
+            network: Network::default(),
         })
     }
 
@@ -662,7 +665,7 @@ impl Toolchain {
         let work = self.work()?;
         let result = (|| {
             let file = work.join(&archive.name);
-            let digest = archive::download(&url, &file)?;
+            let digest = self.network.download(&url, &file)?;
             if digest != archive.digest {
                 return Err(Error(format!(
                     "the archive {url} has the digest {digest}, and toolchain.lock gives {}; \

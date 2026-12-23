@@ -106,6 +106,10 @@ downloads the kit and the pack before the first run needs them, and
 without a network, `runcil toolchain fetch --offline` names the files to copy
 and `runcil toolchain install` checks and unpacks them.
 
+A download that breaks off, or that brings no data for 30 seconds, starts
+again, twice at most. Then the command fails and names the address and the
+reason. `HTTPS_PROXY` and `NO_PROXY` name a proxy.
+
 ## On macOS
 
 The binaries are not notarized by Apple. A binary that `curl` downloaded, or

@@ -6,13 +6,14 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use rcl_toolchain::{Entry, Kind, Lock, Source, Target, Toolchain};
+use rcl_toolchain::{Entry, Kind, Lock, Network, Progress, Source, Target, Toolchain};
 use sha2::{Digest, Sha256};
 
 /// A directory for one test, removed at the end.
@@ -97,36 +98,47 @@ fn write_archives(dir: &Path) {
 
 /// Serves files at `http://127.0.0.1:<port>/<name>` and gives the address.
 fn serve(files: HashMap<String, Vec<u8>>) -> String {
+    answer(move |name, stream| {
+        let reply = match files.get(name) {
+            Some(body) => [&head(body.len()), &body[..]].concat(),
+            None => {
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            }
+        };
+        let _ = stream.write_all(&reply);
+    })
+}
+
+/// The first part of an answer with a file of `length` bytes.
+fn head(length: usize) -> Vec<u8> {
+    format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n").into_bytes()
+}
+
+/// Starts an HTTP server and gives its address. `reply` gets the name of
+/// each file that is asked for and the connection, in a thread of its own.
+/// The connection closes when it returns.
+fn answer(reply: impl Fn(&str, &mut TcpStream) + Send + Sync + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port");
     let address = format!("http://{}", listener.local_addr().expect("an address"));
-    let files = Arc::new(files);
+    let reply = Arc::new(reply);
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut reader = BufReader::new(stream.try_clone().expect("clone the stream"));
-            let mut request = String::new();
-            let _ = reader.read_line(&mut request);
-            loop {
-                let mut line = String::new();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) if line == "\r\n" => break,
-                    Ok(_) => {}
+        for mut stream in listener.incoming().flatten() {
+            let reply = Arc::clone(&reply);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone the stream"));
+                let mut request = String::new();
+                let _ = reader.read_line(&mut request);
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if line == "\r\n" => break,
+                        Ok(_) => {}
+                    }
                 }
-            }
-            let path = request.split(' ').nth(1).unwrap_or("/");
-            let reply = match files.get(path.trim_start_matches('/')) {
-                Some(body) => {
-                    let head = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    [head.as_bytes(), body].concat()
-                }
-                None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    .to_vec(),
-            };
-            let _ = stream.write_all(&reply);
+                let path = request.split(' ').nth(1).unwrap_or("/");
+                reply(path.trim_start_matches('/'), &mut stream);
+            });
         }
     });
     address
@@ -154,6 +166,7 @@ fn toolchain(lock: Lock, cache: &Path) -> Toolchain {
         release: None,
         cache: cache.join("toolchain"),
         offline: false,
+        network: Network::default(),
     }
 }
 
@@ -384,6 +397,192 @@ fn fetch_reads_a_file_address() {
         .collect();
     let parts = toolchain(lock, &cache.0).fetch(&all).expect("fetch");
     assert_eq!(parts.len(), 3);
+}
+
+/// What the server of a row does with a request, given its number from 0.
+type Reply = fn(usize, &[u8], &mut TcpStream);
+
+#[test]
+fn a_broken_download_starts_again_and_a_dead_one_ends() {
+    let archives = Temp::new("network-archives");
+    write_archives(&archives.0);
+    fn half(body: &[u8]) -> Vec<u8> {
+        [&head(body.len()), &body[..body.len() / 2]].concat()
+    }
+    fn full(body: &[u8]) -> Vec<u8> {
+        [&head(body.len()), body].concat()
+    }
+    fn status(line: &str) -> Vec<u8> {
+        format!("HTTP/1.1 {line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+    }
+
+    // Each row: the name, the limit for the time without data in
+    // milliseconds, the server, the number of requests that it gets, and a
+    // part of the message, or none if the download succeeds.
+    let rows: [(&str, u64, Reply, usize, Option<&str>); 7] = [
+        (
+            "an error of the server, then a cut answer, then the file",
+            20_000,
+            |n, body, to| {
+                let reply = match n {
+                    0 => status("503 Service Unavailable"),
+                    1 => half(body),
+                    _ => full(body),
+                };
+                let _ = to.write_all(&reply);
+            },
+            3,
+            None,
+        ),
+        (
+            "half of the file, and then nothing",
+            200,
+            |_, body, to| {
+                let _ = to.write_all(&half(body));
+                std::thread::sleep(Duration::from_millis(600));
+            },
+            3,
+            Some("the server sent nothing for 0.2 s (3 attempts)"),
+        ),
+        (
+            "no answer at all",
+            200,
+            |_, _, _| std::thread::sleep(Duration::from_millis(600)),
+            3,
+            Some("the server sent nothing for 0.2 s (3 attempts)"),
+        ),
+        (
+            "a slow server that goes on sending",
+            1_000,
+            |_, body, to| {
+                let _ = to.write_all(&head(body.len()));
+                for part in body.chunks(body.len().div_ceil(5)) {
+                    std::thread::sleep(Duration::from_millis(300));
+                    let _ = to.write_all(part);
+                }
+            },
+            1,
+            None,
+        ),
+        (
+            "no such file",
+            20_000,
+            |_, _, to| {
+                let _ = to.write_all(&status("404 Not Found"));
+            },
+            1,
+            Some("404"),
+        ),
+        (
+            "a size above the limit",
+            20_000,
+            |_, _, to| {
+                let _ = to.write_all(&head(100_001));
+            },
+            1,
+            Some("the file is larger than 100000 bytes"),
+        ),
+        (
+            "an answer without an end",
+            20_000,
+            |_, _, to| {
+                let _ = to.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                while to.write_all(&[0; 1000]).is_ok() {}
+            },
+            1,
+            Some("the file is larger than 100000 bytes"),
+        ),
+    ];
+    for (name, idle, reply, requests, message) in rows {
+        let files = read_files(&archives.0);
+        let count = Arc::new(AtomicUsize::new(0));
+        let address = {
+            let count = Arc::clone(&count);
+            answer(move |file, stream| {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                reply(n, &files[file], stream);
+            })
+        };
+        let cache = Temp::new("network-cache");
+        let mut toolchain = toolchain(lock_at(&archives.0, &address), &cache.0);
+        toolchain.network = Network {
+            idle: Duration::from_millis(idle),
+            pause: Duration::from_millis(1),
+            limit: 100_000,
+            progress: None,
+        };
+        let result = toolchain.pack(host());
+        match message {
+            None => {
+                let part = result.expect(name);
+                assert_eq!(part.verify(), Vec::<String>::new(), "{name}");
+            }
+            Some(message) => {
+                let err = result.expect_err(name);
+                assert!(err.0.contains(message), "{name}: {err}");
+                assert!(err.0.contains(&host().pack_archive()), "{name}: {err}");
+            }
+        }
+        assert_eq!(count.load(Ordering::SeqCst), requests, "{name}");
+        let tmp = fs::read_dir(cache.0.join("toolchain/tmp")).expect("tmp");
+        assert_eq!(tmp.count(), 0, "{name}");
+    }
+}
+
+#[test]
+fn a_host_without_an_address_fails_at_once() {
+    let archives = Temp::new("host-archives");
+    write_archives(&archives.0);
+    // A label has at most 63 characters, so no name server is asked.
+    let address = format!("http://{}.test", "a".repeat(64));
+    let cache = Temp::new("host-cache");
+    let mut toolchain = toolchain(lock_at(&archives.0, &address), &cache.0);
+    toolchain.network.pause = Duration::from_millis(1);
+    let err = toolchain.pack(host()).expect_err("no address");
+    assert!(err.0.ends_with(": host not found"), "{err}");
+}
+
+#[test]
+fn a_download_tells_its_progress() {
+    static STATES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    fn note(state: Option<Progress<'_>>) {
+        let text = state.map_or_else(
+            || "end".to_owned(),
+            |s| format!("{} {} {} {:?}", s.name, s.attempt, s.done, s.total),
+        );
+        STATES.lock().expect("the states").push(text);
+    }
+    let archives = Temp::new("progress-archives");
+    write_archives(&archives.0);
+    let files = read_files(&archives.0);
+    let pack = host().pack_archive();
+    let size = files[&pack].len();
+    let count = AtomicUsize::new(0);
+    let address = answer(move |file, stream| {
+        let body = &files[file];
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            return;
+        }
+        let _ = stream.write_all(&[&head(body.len()), &body[..]].concat());
+    });
+    let cache = Temp::new("progress-cache");
+    let mut toolchain = toolchain(lock_at(&archives.0, &address), &cache.0);
+    toolchain.network.pause = Duration::from_millis(1);
+    toolchain.network.progress = Some(note);
+    toolchain.pack(host()).expect("a pack");
+    let states = STATES.lock().expect("the states");
+    assert_eq!(
+        states[..3],
+        [
+            format!("{pack} 1 0 None"),
+            format!("{pack} 2 0 None"),
+            format!("{pack} 2 0 Some({size})"),
+        ]
+    );
+    assert_eq!(
+        states[states.len() - 2..],
+        [format!("{pack} 2 {size} Some({size})"), "end".to_owned()]
+    );
 }
 
 #[test]
