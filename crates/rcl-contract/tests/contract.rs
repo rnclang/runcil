@@ -322,3 +322,37 @@ fn a_field_of_a_record_has_a_default_of_its_type() {
         "contract: 1\nname: x\ntypes:\n  T:\n    fields:\n      a: {type: int, default: x}\n";
     assert!(Contract::parse(contract).is_err());
 }
+
+#[test]
+fn a_field_of_a_record_has_the_limits_of_its_type() {
+    let contracts = rcl_contract::spec();
+    let core = contracts.iter().find(|c| c.name == "core").unwrap();
+    let host = core.types.iter().find(|t| t.name == "Host").unwrap();
+    let limits: Vec<_> = host
+        .fields
+        .iter()
+        .filter_map(|f| Some((f.name.as_str(), f.minimum.clone()?, f.maximum.clone()?)))
+        .collect();
+    assert_eq!(limits, [("port", Limit::Int(1), Limit::Int(65535))]);
+
+    let field = |field: &str| {
+        let text =
+            format!("contract: 1\nname: x\ntypes:\n  T:\n    fields:\n      a: {{{field}}}\n");
+        Contract::parse(&text)
+    };
+    let contract = field("type: duration, minimum: {$duration: 0s}").unwrap();
+    let limit = &contract.types[0].fields[0];
+    assert_eq!(limit.minimum, Some(Limit::Duration("0s".into())));
+    assert_eq!(limit.maximum, None);
+    for (text, want) in [
+        ("type: int, minimum: low", "a.minimum is not an integer"),
+        (
+            "type: duration, maximum: {$duration: 3q}",
+            "a.maximum is not a duration",
+        ),
+        ("type: duration, maximum: 3", "a.maximum is not a mapping"),
+    ] {
+        let error = field(text).unwrap_err();
+        assert!(error.0.contains(want), "{text}: {error}");
+    }
+}

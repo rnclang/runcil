@@ -48,10 +48,8 @@ impl Checker<'_> {
                         .into_iter()
                         .zip(results.drain(start..))
                         .map(|((a, b), ty)| Field {
-                            name: a.name.clone(),
-                            ty,
                             optional: a.optional || b.optional,
-                            default: None,
+                            ..Field::new(a.name.clone(), ty)
                         })
                         .collect();
                     layouts.push(RecordType {

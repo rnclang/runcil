@@ -256,6 +256,28 @@ pub struct Field {
     /// A constant supplied for an omitted field when binding the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Constant>,
+    /// The smallest value of an `int` field, or of a `duration` field in
+    /// nanoseconds, that data can have. A record of the program is not
+    /// tested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<i64>,
+    /// The largest value, in the same form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<i64>,
+}
+
+impl Field {
+    /// A required field without a default and without limits.
+    pub fn new(name: impl Into<String>, ty: Type) -> Field {
+        Field {
+            name: name.into(),
+            ty,
+            optional: false,
+            default: None,
+            minimum: None,
+            maximum: None,
+        }
+    }
 }
 
 /// The identifier of a [`Variable`]: its index in [`Plan::variables`].

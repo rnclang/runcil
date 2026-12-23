@@ -170,12 +170,14 @@ pub struct HistoryCase {
     /// The ids of the runs that the command shows, in their order, for the
     /// status 0. `None` for the status 2.
     pub runs: Option<Vec<String>>,
+    /// Other texts that the command shows, at any place.
+    pub shows: Vec<String>,
 }
 
 /// Reads a file of cases of the stage `history`.
 pub fn history_cases(path: &Path) -> Result<Vec<HistoryCase>, String> {
     cases(path, |name, case| {
-        keys(case, &["name", "files", "argv", "status", "runs"])?;
+        keys(case, &["name", "files", "argv", "status", "runs", "shows"])?;
         let runs = case
             .get("runs")
             .map(|_| strings(case, "runs"))
@@ -185,11 +187,19 @@ pub fn history_cases(path: &Path) -> Result<Vec<HistoryCase>, String> {
             Some(Node::Scalar(s)) if s == "2" && runs.is_none() => {}
             _ => return Err("expected the status 0 with runs, or the status 2".into()),
         }
+        let shows = case
+            .get("shows")
+            .map(|_| strings(case, "shows"))
+            .transpose()?;
+        if shows.is_some() && runs.is_none() {
+            return Err("shows needs the status 0".into());
+        }
         Ok(HistoryCase {
             name,
             files: files(case)?,
             argv: strings(case, "argv")?,
             runs,
+            shows: shows.unwrap_or_default(),
         })
     })
 }

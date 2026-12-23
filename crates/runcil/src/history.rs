@@ -280,6 +280,8 @@ struct Error {
     code: String,
     message: Option<String>,
     at: Option<String>,
+    /// Where it happened inside an operation that is a module.
+    inside: Option<String>,
     #[serde(default)]
     frames: Vec<String>,
 }
@@ -506,6 +508,9 @@ fn failure(error: &Error) -> String {
     let mut out = error.code.clone();
     if let Some(at) = &error.at {
         out += &format!(" at {at}");
+    }
+    if let Some(inside) = &error.inside {
+        out += &format!(" inside {inside}");
     }
     if let Some(message) = &error.message {
         out += &format!(": {message}");

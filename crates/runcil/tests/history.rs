@@ -170,6 +170,41 @@ run-wed                               2026-12-23T08:00:00Z         1000    build
 }
 
 #[test]
+fn a_failure_inside_an_operation_shows_its_place() {
+    let error = r#""error":{"code":"RCL5101","message":"install failed","inside":"std/fixture/install.rcl:5:1""#;
+    let step = STEP
+        .replace("\"exec\"", "\"fixture.install\"")
+        .replace(
+            "\"success\",\"changed\":true",
+            "\"failed\",\"changed\":null",
+        )
+        .replace("}\n", &format!(",{error}}}}}\n"));
+    let end = end("2026-12-21T08:00:01Z", 0)
+        .replace(
+            "\"success\",\"exitStatus\":0",
+            "\"failed\",\"exitStatus\":1",
+        )
+        .replace("}}\n", &format!("}},{error},\"at\":\"app.rcl:1:1\"}}}}\n"));
+    let run = start("run-mon", "2026-12-21T08:00:00Z") + &step + &end;
+    let temp = Temp::new("inside", &[("d/20261221T080000Z-run-mon.jsonl", &run)]);
+    let (status, stdout, stderr) = history(&temp.0, &["--history=d", "--last"], &[]);
+    assert_eq!((status, stderr.as_str()), (0, ""));
+    let shown: Vec<_> = stdout
+        .lines()
+        .filter(|line| line.starts_with("step ") || line.starts_with("error "))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "step     2026-12-22T09:14:03.402117Z  failed  fixture.install at app.rcl:1:1 on local: \
+             RCL5101 inside std/fixture/install.rcl:5:1: install failed",
+            "error    RCL5101 at app.rcl:1:1 inside std/fixture/install.rcl:5:1: install failed",
+        ],
+        "{stdout}"
+    );
+}
+
+#[test]
 fn files_that_are_no_records_are_passed_over() {
     let run = start("run-mon", "2026-12-21T08:00:00Z") + &end("2026-12-21T08:00:01Z", 0);
     let version = start("v2", "2026-12-22T08:00:00Z").replace("\"version\":1", "\"version\":2");
