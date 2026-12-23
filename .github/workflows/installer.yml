@@ -1,0 +1,76 @@
+name: Installer
+
+# Runs install-runcil.sh to its end, as docs/install.md tells a new user.
+# tests/check-installer.sh in CI stops before the build.
+on:
+  schedule:
+    - cron: "53 3 * * *"
+  pull_request:
+    paths:
+      - install-runcil.sh
+      - tests/prepare-archive.sh
+      - .github/workflows/installer.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # On Linux the machine has only what docs/install.md names.
+  install:
+    name: Install from source (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debian
+            os: ubuntu-latest
+            container: debian:stable-slim
+          - name: macOS
+            os: macos-latest
+            container: ""
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install what the guide asks for (Debian)
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          apt-get install -y git build-essential curl ca-certificates tar gzip xz-utils zstd
+          curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install what the guide asks for (macOS)
+        if: runner.os == 'macOS'
+        run: command -v zstd || brew install zstd
+
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # The nightly run takes the revision that a new user gets. The others
+      # take the commit that they are about.
+      - name: Install as a new user
+        env:
+          REV: ${{ github.event_name != 'schedule' && (github.event.pull_request.head.sha || github.sha) || '' }}
+        run: bash install-runcil.sh ${REV:+--rev "$REV"} --prefix "$HOME/runcil"
+
+      - name: Use the commands of the guides
+        run: |
+          export PATH="$HOME/runcil/bin:$PATH"
+          cd examples
+          runcil version
+          runcil fmt --check hello.rcl
+          runcil lint hello.rcl
+          runcil check hello.rcl
+          runcil doc hello.rcl > "$HOME/hello.md"
+          runcil licenses > "$HOME/licenses.txt"
+          test "$(runcil run hello.rcl --name World)" = '"success"'
+          runcil toolchain verify
