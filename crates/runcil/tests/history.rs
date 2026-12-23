@@ -175,6 +175,7 @@ fn files_that_are_no_records_are_passed_over() {
     let version = start("v2", "2026-12-22T08:00:00Z").replace("\"version\":1", "\"version\":2");
     let cut = start("cut", "2026-12-22T08:00:00Z");
     let middle = start("mid", "2026-12-20T08:00:00Z") + "no JSON\n" + STEP;
+    let time = start("time", "yesterday") + &end("2026-12-22T08:00:01Z", 0);
     let long = format!("d/20261222T080000Z-{}.jsonl", "x".repeat(65));
     let temp = Temp::new(
         "passed-over",
@@ -196,9 +197,16 @@ fn files_that_are_no_records_are_passed_over() {
             ("d/20261222T080000Z-cut.jsonl", cut.trim_end()),
             ("d/20261222T080000Z-step.jsonl", STEP),
             ("d/20261222T080000Z-v2.jsonl", &version),
+            ("d/20261222T080000Z-time.jsonl", &time),
             ("d/20261222T080000Z-dir.jsonl/file", ""),
         ],
     );
+    // A pipe without a writer would block its reader.
+    let pipe = Command::new("mkfifo")
+        .arg(temp.0.join("d/20261222T080000Z-pipe.jsonl"))
+        .status()
+        .expect("start mkfifo");
+    assert!(pipe.success());
     let (status, stdout, stderr) = history(&temp.0, &["--history=d"], &[]);
     assert_eq!(status, 0, "{stderr}");
     let ids: Vec<_> = stdout
@@ -216,7 +224,7 @@ fn files_that_are_no_records_are_passed_over() {
         .collect();
     warned.sort_unstable();
     let over = |id: &str| format!("d/20261222T080000Z-{id}.jsonl is passed over");
-    let mut want = ["cut", "dir", "empty", "step", "text", "v2"]
+    let mut want = ["cut", "dir", "empty", "pipe", "step", "text", "time", "v2"]
         .map(over)
         .to_vec();
     want.push("line 2 of d/20261220T080000Z-mid.jsonl is left out".to_owned());

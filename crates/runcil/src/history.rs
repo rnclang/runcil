@@ -168,18 +168,21 @@ fn files(dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
 /// for a name of another form.
 fn run_id(name: &str) -> Option<&str> {
     let (time, id) = name.strip_suffix(".jsonl")?.split_once('-')?;
-    let form = time.len() == 16
-        && time.bytes().enumerate().all(|(i, b)| match i {
-            8 => b == b'T',
-            15 => b == b'Z',
-            _ => b.is_ascii_digit(),
-        });
     let valid = (1..=64).contains(&id.len())
         && !id.starts_with('-')
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    (form && valid).then_some(id)
+    (valid && has_form(time, "00000000T000000Z")).then_some(id)
+}
+
+/// Whether `text` has a digit where `form` has `0`, and is `form` elsewhere.
+fn has_form(text: &str, form: &str) -> bool {
+    text.len() == form.len()
+        && text.bytes().zip(form.bytes()).all(|(b, f)| match f {
+            b'0' => b.is_ascii_digit(),
+            _ => b == f,
+        })
 }
 
 /// The record of one run.
@@ -281,6 +284,10 @@ struct Error {
 /// Reads a record. The error says why its first line cannot be read. Another
 /// line that is not valid is left out with a warning.
 fn read(path: &Path) -> Result<Record, String> {
+    // Opening a pipe would wait for its writer.
+    if !fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
+        return Err("it is not a regular file".to_owned());
+    }
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
     // The program ended while it wrote a line without a line feed.
     let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
@@ -296,6 +303,9 @@ fn read(path: &Path) -> Result<Record, String> {
             "the version {} of its format is not known",
             start.version
         ));
+    }
+    if moment(&start.started).is_none() {
+        return Err("its start time is not valid".to_owned());
     }
     let mut record = Record {
         start,
@@ -347,10 +357,14 @@ impl Record {
 
 /// A time in UTC in a form that sorts: the seconds, then the fraction without
 /// the zeros at its end, because the number of its digits is not fixed.
-fn moment(time: &str) -> (&str, &str) {
-    let time = time.trim_end_matches('Z');
-    let (seconds, fraction) = time.split_once('.').unwrap_or((time, ""));
-    (seconds, fraction.trim_end_matches('0'))
+/// `None` if the text is no such time.
+fn moment(time: &str) -> Option<(&str, &str)> {
+    let time = time.strip_suffix('Z')?;
+    let (seconds, fraction) = time.split_once('.').unwrap_or((time, "0"));
+    let valid = has_form(seconds, "0000-00-00T00:00:00")
+        && !fraction.is_empty()
+        && fraction.bytes().all(|b| b.is_ascii_digit());
+    valid.then_some((seconds, fraction.trim_end_matches('0')))
 }
 
 /// One line for each record, in columns.
