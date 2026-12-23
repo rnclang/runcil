@@ -42,6 +42,11 @@ struct Machine {
     description: Value,
     /// The number of tries to open a session to it.
     tries: usize,
+    /// The place of its boot id in `boots`.
+    boot: usize,
+    /// Whether its system went down for a reboot and no session reached it
+    /// since then.
+    down: bool,
 }
 
 impl<'a> World<'a> {
@@ -58,6 +63,8 @@ impl<'a> World<'a> {
             name: name.clone(),
             description: notation(description),
             tries: 0,
+            boot: 0,
+            down: false,
         });
         Ok(Self {
             case,
@@ -98,9 +105,29 @@ impl<'a> World<'a> {
         }
     }
 
+    /// The machine whose system the machine of a session works on: itself,
+    /// or the one at the end of its `via`.
+    fn system(&mut self, name: &Value) -> Option<&mut Machine> {
+        let place = |name: &Value| self.machines.iter().position(|m| *name == *m.name);
+        let mut at = place(name)?;
+        while !self.machines[at].description["via"].is_null() {
+            at = place(&self.machines[at].description["via"])?;
+        }
+        self.machines.get_mut(at)
+    }
+
     /// The first unused entry with the machine, the operation and the
-    /// arguments of the call answers it.
+    /// arguments of the call answers it. A read of the boot id needs no
+    /// entry.
     fn call(&mut self, request: &Value) -> Result<Value, String> {
+        if request["operation"] == "bootId" {
+            let system = self.system(&request["machine"]);
+            let id = system.and_then(|s| s.description["boots"].get(s.boot));
+            return match id {
+                Some(id) => Ok(json!({"result": {"output": id}})),
+                None => Err(format!("no boot id answers {request}")),
+            };
+        }
         let entry = self.entries.iter_mut().find(|entry| {
             !entry.used
                 && entry.call["machine"] == request["machine"]
@@ -114,6 +141,11 @@ impl<'a> World<'a> {
             if let Some(value) = entry.call.get(key) {
                 answer.insert(key.to_owned(), value.clone());
             }
+        }
+        if request["operation"] == "reboot"
+            && let Some(system) = self.system(&request["machine"])
+        {
+            system.down = true;
         }
         Ok(answer.into())
     }
@@ -143,6 +175,14 @@ impl<'a> World<'a> {
         // A sudo reads no system.
         if is["type"] == "ssh" {
             answer["kernel"] = is.get("kernel").cloned().unwrap_or("Linux".into());
+        }
+        // The first session after a reboot meets the next start of the
+        // system, or the last one again if `boots` has no other.
+        if let Some(system) = self.system(&answer["machine"])
+            && std::mem::take(&mut system.down)
+            && system.description["boots"].get(system.boot + 1).is_some()
+        {
+            system.boot += 1;
         }
         Ok(answer)
     }

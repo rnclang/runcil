@@ -29,9 +29,7 @@ run/dry-run-operations.yaml	probe and exec.read are performed and sh is left out
 run/dry-run.yaml	handler that would run and handler that may run	rnclang/runtime#207
 run/dry-run.yaml	process is left out and a guard that reads its result is unknown	rnclang/runtime#207
 run/dry-run.yaml	read that fails after left-out work does not fail the dry run	rnclang/runtime#207
-run/events.yaml	a record that cannot be written is a warning event	rnclang/runtime#183
 run/execution.yaml	map in ascending order of its keys	rnclang/rnclang#288
-run/execution.yaml	unknown try before a try that changes nothing	rnclang/runtime#168
 run/fail-code.yaml	an operation of std fails with the code of fail	rnclang/runtime#219
 run/fail-code.yaml	the error of fail with a code has the name of the code	rnclang/runtime#219
 run/inventory.yaml	a failure on a host starts no further host	rnclang/runcil#39
@@ -47,7 +45,6 @@ run/inventory.yaml	with --become every host works through sudo	rnclang/runcil#39
 run/inventory.yaml	with --max-failures 2 the two other hosts run	rnclang/runcil#39
 run/modules.yaml	defaults of embedded parameters	rnclang/runcil#370
 run/modules.yaml	defaults of parameters that are embedded twice	rnclang/runcil#370
-run/network-answers.yaml	a colon in the user name of a URL is an invalid argument	rnclang/runtime#187
 run/network-answers.yaml	expect accepts a redirection that is not followed	rnclang/rnclang#310
 run/network.yaml	a request that only reads is left out if an argument is unknown	rnclang/runtime#207
 run/pending-handlers.yaml	handler of a failed run is pending	rnclang/rnclang#288
@@ -56,16 +53,10 @@ run/profiles.yaml	a host of another system fails the check and no host changes	r
 run/profiles.yaml	a host that the limit does not select is not verified	rnclang/runcil#39
 run/profiles.yaml	with --os darwin a Linux host fails the check	rnclang/runcil#39
 run/profiles.yaml	with --os darwin the hosts are Macs	rnclang/runcil#39
-run/reboot.yaml	a session through the target is opened again after the reboot	rnclang/runtime#62
-run/reboot.yaml	reboot of the machine of the program	rnclang/runtime#62
-run/reboot.yaml	reboot through sudo of the machine that the sudo works through	rnclang/runtime#62
-run/reboot.yaml	reboot through sudo on the machine of the program	rnclang/runtime#62
-run/reboot.yaml	the machine comes back with a new boot id	rnclang/runtime#62
-run/reboot.yaml	the machine comes back with its old boot id	rnclang/runtime#62
-run/reboot.yaml	the machine does not come back	rnclang/runtime#62
-run/sessions.yaml	lost connection and an operation with reconciliation	rnclang/runtime#168
+run/reboot.yaml	the machine comes back with its old boot id	rnclang/rnclang#288
+run/reboot.yaml	the machine does not come back	rnclang/rnclang#288
+run/recovery.yaml	lost connection before the backup leaves the file unchanged	rnclang/runtime#255
 run/short-forms.yaml	dotted key and nested block	rnclang/rnclang#288
-run/skip.yaml	check that fails fails the operation before the process	rnclang/runtime#168
 run/std-systemd-openssh.yaml	systemd.unit fails when systemctl fails, after it wrote the file	rnclang/rnclang#316
 run/std-systemd-openssh.yaml	systemd.unit removes a unit file and reloads systemd	rnclang/rnclang#316
 run/std-systemd-openssh.yaml	systemd.unit with a name without a type of unit fails before it writes	rnclang/rnclang#316

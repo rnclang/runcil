@@ -117,6 +117,7 @@ declare void @rcl_rec_new(ptr, ptr, ptr)
 declare i32 @rcl_render(ptr, i32, ptr, ptr, ptr)
 declare i32 @rcl_run(i32, ptr, ptr)
 declare i32 @rcl_run_case(i32, ptr, ptr, i64)
+declare i32 @rcl_run_inventory(i32, ptr, ptr)
 declare void @rcl_run_record(ptr, ptr)
 declare i32 @rcl_run_tests(ptr, i64, ptr, i64)
 declare i32 @rcl_str_build(ptr, i32, ptr, i64, ptr)
@@ -129,6 +130,7 @@ declare void @rcl_v_drop(ptr)
 declare void @rcl_v_duration(i64, ptr)
 declare void @rcl_v_float(i64, ptr)
 declare void @rcl_v_int(i64, ptr)
+declare i32 @rcl_v_known(ptr, ptr, i32)
 declare void @rcl_v_null(ptr)
 declare void @rcl_v_str(ptr, i64, ptr)
 declare i32 @rcl_v_truth(ptr)
@@ -155,6 +157,7 @@ declare i32 @rcl_v_truth(ptr)
 @rcl_op_prompt = external constant <{ ptr, ptr }>
 @rcl_op_prompt_secret = external constant <{ ptr, ptr }>
 @rcl_op_random_string = external constant <{ ptr, ptr }>
+@rcl_op_reboot = external constant <{ ptr, ptr }>
 @rcl_op_sleep = external constant <{ ptr, ptr }>
 @rcl_session_local = external constant <{ ptr, ptr }>
 @rcl_session_ssh = external constant <{ ptr, ptr }>
@@ -195,9 +198,9 @@ declare i32 @rcl_v_truth(ptr)
 @s.32 = private unnamed_addr constant [8 x i8] c"main.rcl"
 
 @type.0 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 7, ptr null, ptr null, ptr null }
-@params = private unnamed_addr constant [2 x { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 }] [
-  { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.0, i64 6, ptr @s.0, i64 6, ptr @type.0, ptr @s.1, i64 6, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 },
-  { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.2, i64 4, ptr null, i64 0, ptr @type.0, ptr @s.1, i64 6, i64 0, i64 0, i64 0, i64 0, i64 0, i64 1, i64 0, i64 0, i64 0, i64 1 }
+@params = private unnamed_addr constant [2 x { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 }] [
+  { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.0, i64 6, ptr @s.0, i64 6, ptr @type.0, ptr @s.1, i64 6, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 },
+  { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.2, i64 4, ptr null, i64 0, ptr @type.0, ptr @s.1, i64 6, i64 0, i64 0, i64 0, i64 0, i64 0, i64 1, i64 0, i64 0, i64 0, i64 1, i64 0, i64 0, i64 0 }
 ]
 @ses.1 = private constant [3 x { i64, ptr, i64, ptr, ptr, ptr, i64, ptr, i64 }] [
   { i64, ptr, i64, ptr, ptr, ptr, i64, ptr, i64 } { i64 0, ptr @s.3, i64 3, ptr @rcl_session_ssh, ptr null, ptr @s.4, i64 5, ptr @s.5, i64 5 },
@@ -261,8 +264,8 @@ declare i32 @rcl_v_truth(ptr)
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, ptr, i64, i64, i64 } { i64 1, ptr null, i64 16, i64 0, ptr @args.17, i64 1, ptr @props.18, i64 2, i64 0, ptr @module.16, i64 0, i64 0, i64 0 },
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, ptr, i64, i64, i64 } { i64 1, ptr null, i64 19, i64 0, ptr @args.19, i64 1, ptr @props.20, i64 1, i64 0, ptr @module.16, i64 0, i64 0, i64 0 }
 ]
-@params.m0 = private unnamed_addr constant [1 x { ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 }] [
-  { ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.23, i64 4, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
+@params.m0 = private unnamed_addr constant [1 x { ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 }] [
+  { ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.23, i64 4, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
 ]
 @ses.22 = private constant [1 x { i64, ptr, i64, i64, i64, i64, i64, i64, i64 }] [
   { i64, ptr, i64, i64, i64, i64, i64, i64, i64 } { i64 1, ptr @s.26, i64 6, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
