@@ -9,7 +9,7 @@ use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use rcl_llvm::LinkMode;
+use rcl_llvm::{LinkMode, Stop};
 use rcl_toolchain::{Target, Toolchain};
 
 use crate::build::{Toolset, link_mode, llvm, open_cache, parse_link};
@@ -158,7 +158,7 @@ impl Program {
         let toolchain = Toolchain::from_env(&dir, self.offline)?;
         let set = Toolset::resolve(&toolchain, self.target)?;
         let ir = emit(&set.pack).map_err(llvm)?;
-        let build = |work: &Path| progress(show, || set.link(&ir, self.link, work));
+        let build = |work: &Path| progress(show, || set.build(&ir, self.link, Stop::Program, work));
         let mut again = !self.no_cache;
         let mut sources = Some(sources);
         let mut secrets = Sources::default();

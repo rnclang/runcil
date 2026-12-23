@@ -276,6 +276,24 @@ impl Cache {
         Ok(Program { path, built: true })
     }
 
+    /// Gives `build` a new work directory and removes it afterward. If the
+    /// process is killed before that, a later trim removes it. Like
+    /// [`Cache::program`], it trims the cache once a day.
+    ///
+    /// # Errors
+    ///
+    /// The error of `build`, and a directory that cannot be made.
+    pub fn scratch<T, E: From<Error>>(
+        &self,
+        build: impl FnOnce(&Path) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let work = self.work()?;
+        let result = build(&work);
+        let _ = remove(&work);
+        let _ = self.trim_daily();
+        result
+    }
+
     /// A new, empty work directory in `work/`. The first trim after a day
     /// removes it.
     ///

@@ -1,8 +1,9 @@
 //! `runcil convert`: turns Ansible playbooks into Runcil source
 //! (`spec/tool.md`, section "convert").
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use crate::output::Set;
 use crate::{Failure, status};
 
 /// `runcil convert path... -o dir`.
@@ -53,23 +54,20 @@ pub fn convert(args: &[&str]) -> Result<u8, Failure> {
             output.join(path).display()
         )));
     }
+    // An error leaves nothing of the result, so the command can run again.
+    // It is no conversion that is incomplete, so its status is not 1.
+    let failed = |path: &Path, e| Failure::Input(format!("{}: {e}", path.display()));
+    let mut set = Set::new();
     // The directory exists afterward, also when no file is written.
-    std::fs::create_dir_all(&output)
-        .map_err(|e| Failure::Error(format!("{}: {e}", output.display())))?;
+    set.dir(&output).map_err(|e| failed(&output, e))?;
     for (path, bytes) in &conversion.files {
         let target = output.join(path);
         if let Some(dir) = target.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| Failure::Error(format!("{}: {e}", dir.display())))?;
+            set.dir(dir).map_err(|e| failed(dir, e))?;
         }
-        // create_new keeps a file that appeared after the check.
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
-            .map_err(|e| Failure::Error(format!("{}: {e}", target.display())))?;
+        set.file(&target, bytes).map_err(|e| failed(&target, e))?;
     }
+    set.keep();
     for line in &conversion.report {
         eprintln!("{line}");
     }

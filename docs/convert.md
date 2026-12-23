@@ -40,8 +40,9 @@ site.yml:20: note: the variable app_port became the parameter app_port
 
 The exit status is 0 if everything was converted, 1 if a line says `not
 converted`, and 2 for an error of the command line: a path that cannot be
-read, an input that is not YAML or not a playbook, or a file of the result
-that exists already. Nothing is written then.
+read, an input that is not YAML or not a playbook, a file of the result
+that exists already, or a result that cannot be written, as on a full disk.
+Nothing of the result stays then, so the command can run again.
 
 ## Keywords
 

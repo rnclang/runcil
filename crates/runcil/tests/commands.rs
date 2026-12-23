@@ -309,6 +309,200 @@ fn fmt_writes_canonical_property_commas() {
     assert_eq!(check(&temp), (0, String::new(), String::new()));
 }
 
+/// Starts `runcil` with `args` in `dir`, where no file can grow above a
+/// kilobyte. A write above the limit is an error, as on a full disk.
+fn runcil_with_little_space(dir: &Path, args: &[&str]) -> (i32, String) {
+    let out = Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_runcil"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("start sh");
+    (
+        out.status.code().expect("an exit status"),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Every path below `dir`, sorted, with the content of a file.
+fn tree(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).expect("read a directory") {
+        let path = entry.expect("an entry").path();
+        out.push((path.clone(), fs::read(&path).ok()));
+        if path.is_dir() && !path.is_symlink() {
+            out.extend(tree(&path));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn an_error_of_the_disk_leaves_every_file_as_it_was() {
+    let temp = Temp::new("full");
+    // The canonical text is longer than the source, as in most files.
+    let site = "message \"line\",when:1<2,title:\"a title\"\n".repeat(100);
+    fs::write(temp.0.join("site.rcl"), site).expect("a source");
+    fs::write(temp.0.join("site.plan.json"), "an old plan").expect("an old output");
+    let params: String = (0..20)
+        .map(|i| format!("# The name of the host with the number {i}.\nparam host{i}: string\n\n"))
+        .collect();
+    fs::write(temp.0.join("hosts.rcl"), params + "message \"hi\"\n").expect("a source");
+    let book = "- hosts: all\n  tasks:\n    - copy:\n        src: big\n        dest: /etc/big\n";
+    fs::write(temp.0.join("book.yml"), book).expect("a playbook");
+    fs::create_dir(temp.0.join("files")).expect("mkdir");
+    fs::write(temp.0.join("files/big"), "text\n".repeat(1000)).expect("a file");
+    let before = tree(&temp.0);
+
+    // Each row: the arguments, the status, and the path of the message.
+    let rows: [(&[&str], i32, &str); 5] = [
+        (&["fmt", "site.rcl"], 1, "site.rcl"),
+        (&["doc", "-o", "hosts.md", "hosts.rcl"], 2, "hosts.md"),
+        (&["build", "--emit=plan", "site.rcl"], 1, "site.plan.json"),
+        (&["build", "--emit=plan", "-o", "new", "site.rcl"], 1, "new"),
+        (&["convert", "book.yml", "-o", "a/b"], 2, "a/b/files/big"),
+    ];
+    for (args, status, path) in rows {
+        let (got, err) = runcil_with_little_space(&temp.0, args);
+        assert_eq!(got, status, "{args:?}: {err}");
+        let start = format!("runcil: {path}: File too large");
+        assert!(err.starts_with(&start), "{args:?}: {err}");
+        assert!(tree(&temp.0) == before, "{args:?} changed a file");
+    }
+
+    // The same commands work as soon as there is space.
+    assert_eq!(
+        runcil(&temp.0, &["fmt", "site.rcl"], "").1,
+        "site.rcl\n",
+        "the source is still there"
+    );
+    let (status, _, err) = runcil(&temp.0, &["convert", "book.yml", "-o", "a/b"], "");
+    assert_eq!(status, 0, "{err}");
+}
+
+#[test]
+fn fmt_keeps_what_belongs_to_a_file() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let temp = Temp::new("keep");
+    let path = |name: &str| temp.0.join(name);
+    let ugly = "message   \"hi\"\n";
+    let good = "message \"hi\"\n";
+    let read = |name: &str| fs::read_to_string(path(name)).expect("read");
+    let mode = |name: &str| fs::metadata(path(name)).expect("metadata").mode() & 0o777;
+    let chmod = |name: &str, mode: u32| {
+        fs::set_permissions(path(name), fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+
+    // A link stays, and the mode of the file does not become the usual one.
+    fs::create_dir(path("links")).expect("mkdir");
+    symlink("../dir/ugly.rcl", path("links/link.rcl")).expect("link");
+    chmod("dir/ugly.rcl", 0o640);
+    let (status, out, err) = runcil(&temp.0, &["fmt", "links"], "");
+    assert_eq!((status, out.as_str()), (0, "links/link.rcl\n"), "{err}");
+    assert!(path("links/link.rcl").is_symlink());
+    assert_eq!(read("dir/ugly.rcl"), good);
+    assert_eq!(mode("dir/ugly.rcl"), 0o640);
+
+    // Every name of a file with several names shows the new text.
+    fs::write(path("one.rcl"), ugly).expect("write");
+    fs::hard_link(path("one.rcl"), path("two.rcl")).expect("link");
+    assert_eq!(runcil(&temp.0, &["fmt", "one.rcl"], "").0, 0);
+    assert_eq!(read("two.rcl"), good);
+    assert_eq!(fs::metadata(path("one.rcl")).expect("metadata").nlink(), 2);
+
+    // A directory that takes no new file is named as the reason.
+    fs::create_dir(path("full")).expect("mkdir");
+    fs::write(path("full/ugly.rcl"), ugly).expect("write");
+    chmod("full", 0o555);
+    if fs::write(path("full/new"), "").is_err() {
+        let (status, _, err) = runcil(&temp.0, &["fmt", "full"], "");
+        assert_eq!(status, 1);
+        assert_eq!(
+            err,
+            "runcil: full/ugly.rcl: cannot make a new file next to it: \
+             Permission denied (os error 13)\n"
+        );
+        assert_eq!(read("full/ugly.rcl"), ugly);
+    }
+    chmod("full", 0o755);
+
+    // A file that nobody may write is not replaced. Root may write it.
+    fs::write(path("locked.rcl"), ugly).expect("write");
+    chmod("locked.rcl", 0o444);
+    let may_write = fs::OpenOptions::new().write(true).open(path("locked.rcl"));
+    let (status, _, err) = runcil(&temp.0, &["fmt", "locked.rcl"], "");
+    if may_write.is_err() {
+        assert_eq!(status, 1);
+        assert!(err.starts_with("runcil: locked.rcl: Permission"), "{err}");
+        assert_eq!(read("locked.rcl"), ugly);
+    }
+    assert_eq!(mode("locked.rcl"), 0o444);
+}
+
+#[test]
+fn build_replaces_the_file_of_its_output() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let temp = Temp::new("replace");
+    let path = |name: &str| temp.0.join(name);
+    let build = |output: &str| {
+        let args = ["build", "--emit=plan", "-o", output, "good.rcl"];
+        let (status, _, err) = runcil(&temp.0, &args, "");
+        (status, err)
+    };
+    fs::write(path("old"), "old").expect("write");
+    fs::set_permissions(path("old"), fs::Permissions::from_mode(0o600)).expect("chmod");
+    symlink("old", path("link")).expect("link");
+    assert_eq!(build("link").0, 0);
+    assert!(path("link").is_symlink());
+    let meta = fs::metadata(path("old")).expect("metadata");
+    assert_eq!(meta.mode() & 0o777, 0o600);
+    assert!(meta.len() > 3);
+
+    symlink("absent", path("dangling")).expect("link");
+    let (status, err) = build("dangling");
+    assert_eq!(status, 1);
+    assert_eq!(err, "runcil: dangling: the link points to no file\n");
+    assert!(path("dangling").is_symlink() && !path("absent").exists());
+}
+
+#[test]
+fn an_interrupted_fmt_leaves_whole_files_and_nothing_else() {
+    let temp = Temp::new("interrupt");
+    let dir = temp.0.join("many");
+    fs::create_dir(&dir).expect("mkdir");
+    let ugly = "message   \"hi\"\n";
+    for delay in [20, 60, 100, 140] {
+        for i in 0..100 {
+            fs::write(dir.join(format!("{i:03}.rcl")), ugly).expect("write");
+        }
+        let mut child = Command::new(env!("CARGO_BIN_EXE_runcil"))
+            .args(["fmt", "many"])
+            .current_dir(&temp.0)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start runcil");
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        let kill = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .stderr(Stdio::null())
+            .status();
+        kill.expect("start kill");
+        child.wait().expect("wait");
+        let files = tree(&dir);
+        assert_eq!(files.len(), 100);
+        for (path, text) in files {
+            let text = String::from_utf8(text.expect("a file")).expect("UTF-8");
+            assert!(
+                text == ugly || text == "message \"hi\"\n",
+                "{}: {text:?}",
+                path.display()
+            );
+        }
+    }
+}
+
 #[test]
 fn build_preserves_its_source() {
     let temp = Temp::new("source");
