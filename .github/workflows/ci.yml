@@ -49,8 +49,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Test
-        # The tool stage needs a native kit and pack. It runs in each kit job.
-        run: cargo test --workspace --all-features -- --skip tool_cases_of_the_specification --skip test_projects_of_the_specification
+        # These stages need a native kit and pack. They run in each kit job.
+        run: >-
+          cargo test --workspace --all-features --
+          --skip tool_cases_of_the_specification
+          --skip test_projects_of_the_specification
+          --skip evaluate_cases_of_the_specification
 
       # A new checkout has no rnclang/. Its build takes the files of the
       # specification from the cache of archives that the steps above filled,
@@ -174,7 +178,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 03bba59655dd5f217feef011be942a3e0b8ed395
+      RUNTIME_REVISION: 9d323bb42250d8acc282f33a99fc707baaa2f2c0
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}
@@ -214,6 +218,26 @@ jobs:
             . -> target
             runtime -> target
 
+      # ring in the runtime compiles C. A clang of LLVM builds for every
+      # target, and these flags spare it the headers of musl. ring sets them
+      # itself for arm64. The clang of Xcode has no headers for Linux at all.
+      - name: Choose a C compiler for the Linux packs
+        run: |
+          clang=clang
+          if [ "$RUNNER_OS" = macOS ]; then
+            llvm=$(find /opt/homebrew/opt -maxdepth 1 -name 'llvm*' | sort | tail -1)
+            if [ -z "$llvm" ]; then
+              brew install llvm
+              llvm=/opt/homebrew/opt/llvm
+            fi
+            clang="$llvm/bin/clang"
+          fi
+          "$clang" --version
+          {
+            echo "CC_x86_64_unknown_linux_musl=$clang -ffreestanding -nostdlibinc -DRING_CORE_NOSTDLIBINC=1"
+            echo "CC_aarch64_unknown_linux_musl=$clang"
+          } >> "$GITHUB_ENV"
+
       - name: Build the packs
         working-directory: runtime
         run: |
@@ -229,10 +253,27 @@ jobs:
           cargo xtask spec
           cargo build -p runcil
 
-      - name: Run every syntax, check and tool case
+      - name: Install user-mode emulation or Rosetta
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get install -y qemu-user
+          elif ! arch -x86_64 /usr/bin/true 2> /dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+
+      - name: Run every conformance case
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           cargo test --locked -p rcl-conformance -- --nocapture
+
+      # The checker evaluates constants with the same runtime functions as
+      # the program, so both runs must give the same results.
+      - name: Run the evaluate cases with folding off
+        env:
+          RUNCIL_FOLD: "off"
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          cargo test --locked -p rcl-conformance --test stages evaluate_cases -- --nocapture
 
       - name: runcil finds the packs and the kit in two directories
         run: |
@@ -244,14 +285,6 @@ jobs:
           grep -Eq "^kit +$HOST +RUNCIL_TOOLCHAIN +$PWD/target/kits/$HOST$" list.txt
           test "$(grep -c 'comes from RUNCIL_TOOLCHAIN and is not verified' warnings.txt)" = "$((packs + 1))"
           target/debug/runcil toolchain verify
-
-      - name: Install user-mode emulation or Rosetta
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get install -y qemu-user
-          elif ! arch -x86_64 /usr/bin/true 2> /dev/null; then
-            sudo softwareupdate --install-rosetta --agree-to-license
-          fi
 
       # The acceptance of runcil build: a program for every target in both
       # link modes, the same bytes from two builds, the expected file type,

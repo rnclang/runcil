@@ -1,11 +1,12 @@
 //! Write only the templates reached by the program being built.
 //! The queue keeps generation iterative even for a long chain of calls.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use rcl_plan::{TemplateArg, TemplateId};
 
-use super::{Body, Error, Gen, Word, len_of};
+use super::{Body, Error, Gen, Row, Word, len_of};
 
 impl Gen<'_> {
     /// Evaluate into the caller's temporaries in source order. The
@@ -40,6 +41,26 @@ impl Gen<'_> {
         self.call_checked(body, "rcl_render", &["%ctx", pos, &name, &pointer, dest])
     }
 
+    /// The fields `reads` and `read_count` of a row with a default: the
+    /// rows of the same array that the default reads.
+    pub(super) fn reads<T: std::fmt::Display>(&mut self, rows: &[T]) -> Row {
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let name = self.name("reads");
+        let words: Vec<String> = rows.iter().map(|r| format!("i64 {r}")).collect();
+        let _ = writeln!(
+            self.tables,
+            "@{name} = private unnamed_addr constant [{} x i64] [{}]",
+            words.len(),
+            words.join(", ")
+        );
+        vec![
+            ("reads", Word::Ptr(name)),
+            ("read_count", Word::Int(len_of(rows))),
+        ]
+    }
+
     /// The thunks for each template use local slots starting at zero.
     /// Their expressions can append templates to the same queue.
     pub(super) fn template_tables(&mut self, first: usize) -> Result<(), Error> {
@@ -56,7 +77,27 @@ impl Gen<'_> {
                     .map(|v| (v.id, u64::from(v.id)))
                     .collect(),
             ];
+            // The place of the default of each parameter among the rows.
+            let mut places = BTreeMap::new();
+            for (index, _) in (0u32..)
+                .zip(&template.params)
+                .filter(|(_, p)| p.default.is_some())
+            {
+                places.insert(index, places.len());
+            }
             let mut rows = Vec::new();
+            for param in &template.params {
+                let Some(default) = &param.default else {
+                    continue;
+                };
+                let mut row = vec![
+                    ("slot", Word::Int(param.var.into())),
+                    ("init", Word::Ptr(self.thunk(default)?)),
+                ];
+                let reads: Vec<_> = param.reads.iter().filter_map(|r| places.get(r)).collect();
+                row.extend(self.reads(&reads));
+                rows.push(row);
+            }
             for entry in &template.bindings {
                 rows.push(vec![
                     ("slot", Word::Int(entry.var.into())),

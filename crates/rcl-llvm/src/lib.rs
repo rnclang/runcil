@@ -11,6 +11,8 @@
 //! command-line table, and `main`, which calls `rcl_run`.
 //! [`generate_tests`] writes a separate program with the selected template
 //! tests and their dependencies. Its entry point calls `rcl_run_tests`.
+//! [`generate_cases`] writes the program that holds the conformance cases
+//! of a file. Its entry point calls `rcl_run_case`.
 //! It keeps the positions of map keys for diagnostics, joins the parts of
 //! a command that spreads lists, and uses the result layout of the pack
 //! for field reads, including fields reached through a step's output.
@@ -30,7 +32,9 @@ mod module;
 mod pack;
 
 pub use build::{BITCODE, IR, LinkMode, PROGRAM, Stop, Tools, build, link_args};
-pub use module::{TestFile, generate, generate_tests, generate_with_resources};
+pub use module::{
+    Case, TestFile, generate, generate_cases, generate_tests, generate_with_resources,
+};
 pub use pack::{Abi, Function, Link, Operation, Pack, Table, TableField};
 
 /// The commit of the specification that `spec.lock` of runcil pins.

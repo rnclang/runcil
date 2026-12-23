@@ -1338,8 +1338,25 @@ canonical formatting and diagnostics. The tool stage builds `runcil` and
 calls `runcil run --link objects` on each scenario with `output: args` to
 compare supplied arguments or the exit status. It needs a pack and kit
 for the host. To work on the parser without those tools, add
-`--skip tool_cases_of_the_specification --skip test_projects_of_the_specification`
+`--skip tool_cases_of_the_specification --skip test_projects_of_the_specification --skip evaluate_cases_of_the_specification`
 after the `--` separator.
+
+The `evaluate` stage builds one program for each case file and starts it
+once for each case, with the number of the case and its arguments on stdin.
+It compares the value on stdout or the error of the `end` event. A case
+that refuses to build fails alone. `RUN` names the targets whose programs
+this machine starts, such as `RUN="darwin/arm64 darwin/amd64"`. Without it,
+that is the host. A case for another target is counted and not run. With
+`RUNCIL_FOLD=off` the checker leaves every constant expression to the
+program, and the results must stay the same.
+
+Every night, 1,000 random expressions run in one program. The kind of each
+value must be the type that the checker gave the expression. `RCL_SEED`
+selects the expressions, and a failed run prints it.
+
+```sh
+RCL_SEED=1 cargo test -p rcl-conformance --test stages random_expressions -- --ignored --nocapture
+```
 
 The `test` stage runs `runcil test` in a fresh directory for each project.
 It checks the exit status, empty stdout, all reported failures and the

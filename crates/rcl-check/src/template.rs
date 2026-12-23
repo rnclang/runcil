@@ -3,12 +3,12 @@
 
 mod render;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use rcl_diag::Code;
 use rcl_plan::{
-    Entry, Expr, ExprKind, Level, Template, TemplateId, TemplateTest, Type, VarId, VarKind,
+    Entry, Expr, ExprKind, Level, Param, Template, TemplateId, TemplateTest, Type, VarId, VarKind,
 };
 use rcl_syntax::{
     Parsed,
@@ -249,13 +249,14 @@ impl<'a> Checker<'a> {
             checker.scope = index + 1;
             let signature = &self.catalog.local[&t.name.name];
             let at = checker.pos(t.name.span);
-            if let Some((bindings, body)) =
+            if let Some((params, bindings, body)) =
                 checker.template(t, signature, external.get(&t.name.name))
             {
                 templates.push(Template {
                     id: signature.id.clone(),
                     at,
                     variables: checker.vars,
+                    params,
                     bindings,
                     body,
                 });
@@ -352,8 +353,8 @@ impl<'a> Checker<'a> {
     fn infer_signature(&mut self, parsed: &'a Parsed, t: &ast::Template) {
         let mut checker = self.isolated(parsed);
         let sig = &self.catalog.local[&t.name.name];
-        let (params, slots, schedule) = checker.template_inputs(t, sig);
-        for i in schedule.ready {
+        let (params, slots, reads) = checker.template_inputs(t, sig);
+        for i in order(&reads).ready {
             let param = params[i];
             if param.ty.is_none()
                 && let (Some(var), Some(default)) = (slots[i], &param.default)
@@ -384,7 +385,7 @@ impl<'a> Checker<'a> {
     fn infer_result(&mut self, parsed: &'a Parsed, t: &ast::Template) -> bool {
         let mut checker = self.isolated(parsed);
         let sig = &self.catalog.local[&t.name.name];
-        let result = checker.template(t, sig, None).map(|(_, body)| body.ty);
+        let result = checker.template(t, sig, None).map(|(.., body)| body.ty);
         let known = result.is_some();
         self.record_origins.extend(checker.record_origins.drain());
         self.records.append(&mut checker.records);
@@ -398,6 +399,8 @@ impl<'a> Checker<'a> {
         known
     }
 
+    /// The parameters of a template, their variables, and the parameters
+    /// that each default reads.
     fn template_inputs<'t>(
         &mut self,
         t: &'t ast::Template,
@@ -405,7 +408,7 @@ impl<'a> Checker<'a> {
     ) -> (
         Vec<&'t ast::Param>,
         Vec<Option<rcl_plan::VarId>>,
-        crate::order::Order,
+        Vec<Vec<usize>>,
     ) {
         let params: Vec<_> = t
             .parts
@@ -436,7 +439,7 @@ impl<'a> Checker<'a> {
                     .unwrap_or_default()
             })
             .collect();
-        (params, slots, order(&reads))
+        (params, slots, reads)
     }
 
     fn template(
@@ -444,8 +447,9 @@ impl<'a> Checker<'a> {
         t: &ast::Template,
         sig: &Signature,
         external: Option<&'a rcl_syntax::TemplateFile>,
-    ) -> Option<(Vec<Entry>, Expr)> {
-        let (params, slots, schedule) = self.template_inputs(t, sig);
+    ) -> Option<(Vec<Param>, Vec<Entry>, Expr)> {
+        let (params, slots, reads) = self.template_inputs(t, sig);
+        let schedule = order(&reads);
         // Values and sections can depend on one another in either
         // direction. Declare all names before checking a default.
         let mut locals = Vec::new();
@@ -491,9 +495,11 @@ impl<'a> Checker<'a> {
                 format!("the default of {} depends on itself", name.name),
             );
         }
-        let mut bindings = Vec::new();
+        // Check the defaults in the order of evaluation, and keep them in
+        // the order of their declarations (language.md, section 22.7).
+        let mut defaults = vec![None; params.len()];
         for i in schedule.ready {
-            let (Some(var), Some(default)) = (slots[i], &params[i].default) else {
+            let (Some(_), Some(default)) = (slots[i], &params[i].default) else {
                 continue;
             };
             let value = if params[i].ty.is_none() && sig.params[i].ty.is_none() {
@@ -503,12 +509,24 @@ impl<'a> Checker<'a> {
             };
             if let Some(mut value) = value {
                 self.constant(&mut value);
-                bindings.push(Entry { var, value });
+                defaults[i] = Some(value);
             }
         }
-        if let Some(entries) = self.locals(&locals) {
-            bindings.extend(entries);
-        }
+        // A parameter without a variable has an error, and no plan.
+        let inputs = slots
+            .iter()
+            .zip(defaults)
+            .zip(reads)
+            .filter_map(|((var, default), reads)| {
+                let reads: BTreeSet<_> = reads.into_iter().map(|i| i as u32).collect();
+                Some(Param {
+                    var: (*var)?,
+                    default,
+                    reads: reads.into_iter().collect(),
+                })
+            })
+            .collect();
+        let bindings = self.locals(&locals).unwrap_or_default();
         if t.body.key.name == "source" {
             let Some(external) = external else {
                 self.error(
@@ -527,7 +545,7 @@ impl<'a> Checker<'a> {
                 Some(&Type::String),
             )?;
             self.constant(&mut body);
-            return Some((bindings, body));
+            return Some((inputs, bindings, body));
         }
         let body = match (t.body.key.name.as_str(), &t.result, &sig.result) {
             // The data has the result that its first check found, so that a
@@ -537,7 +555,7 @@ impl<'a> Checker<'a> {
             ("data", Some(_), None) => return None,
             _ => self.template_value(&t.body.value, &Type::String)?,
         };
-        Some((bindings, body))
+        Some((inputs, bindings, body))
     }
 
     /// Data without a declared type: it must have a type of its own and

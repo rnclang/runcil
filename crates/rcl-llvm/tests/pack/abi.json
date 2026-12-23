@@ -1262,6 +1262,24 @@
       "result": "i32"
     },
     {
+      "name": "rcl_run_case",
+      "params": [
+        "i32",
+        "ptr",
+        "ptr",
+        "i64"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_run_record",
+      "params": [
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
       "name": "rcl_run_tests",
       "params": [
         "ptr",
@@ -1384,6 +1402,7 @@
     "group": 2,
     "invocation": 1,
     "match": 3,
+    "session": 4,
     "value": 0
   },
   "operations": [
@@ -1410,10 +1429,10 @@
       "args": [
         "cmd",
         "env",
-        "workdir",
-        "readOnly",
-        "okCodes",
         "stdin",
+        "workdir",
+        "okCodes",
+        "readOnly",
         "creates",
         "removes"
       ],
@@ -1440,8 +1459,8 @@
       "args": [
         "cmd",
         "env",
-        "workdir",
         "stdin",
+        "workdir",
         "creates",
         "removes"
       ],
@@ -1503,6 +1522,219 @@
         "output"
       ],
       "symbol": "rcl_op_fail"
+    },
+    {
+      "args": [
+        "path"
+      ],
+      "name": "core/fs.read",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_fs_read"
+    },
+    {
+      "args": [
+        "path",
+        "limit"
+      ],
+      "name": "core/fs.bytes",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_fs_bytes"
+    },
+    {
+      "args": [
+        "path"
+      ],
+      "name": "core/fs.stat",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_fs_stat"
+    },
+    {
+      "args": [
+        "path",
+        "kind"
+      ],
+      "name": "core/fs.list",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_fs_list"
+    },
+    {
+      "args": [
+        "path",
+        "content",
+        "owner",
+        "group",
+        "mode",
+        "state",
+        "validate",
+        "backup"
+      ],
+      "name": "core/file",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_file"
+    },
+    {
+      "args": [
+        "path",
+        "owner",
+        "group",
+        "mode",
+        "state"
+      ],
+      "name": "core/directory",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_directory"
+    },
+    {
+      "args": [
+        "path",
+        "to"
+      ],
+      "name": "core/link",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_link"
+    },
+    {
+      "args": [
+        "text",
+        "default",
+        "allowEmpty"
+      ],
+      "name": "core/prompt",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_prompt"
+    },
+    {
+      "args": [
+        "text",
+        "default",
+        "confirm"
+      ],
+      "name": "core/prompt.secret",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_prompt_secret"
+    },
+    {
+      "args": [
+        "length",
+        "alphabet",
+        "path",
+        "owner",
+        "group",
+        "mode"
+      ],
+      "name": "core/random.string",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_random_string"
     }
   ],
   "properties": {
@@ -1513,6 +1745,7 @@
     "else": 14,
     "maxFailures": 18,
     "notify": 15,
+    "on": 19,
     "on failure": 10,
     "output": 2,
     "policy.allowFail": 6,
@@ -1523,7 +1756,9 @@
     "policy.timeout": 3,
     "steps": 9,
     "subject": 12,
+    "target": 20,
     "title": 1,
+    "using": 21,
     "when": 0
   },
   "results": {
@@ -1553,6 +1788,30 @@
       "output"
     ]
   },
+  "session_kinds": {
+    "managed": 0,
+    "required": 1,
+    "undeclared": 2
+  },
+  "sessions": [
+    {
+      "name": "core/local",
+      "settings": [],
+      "symbol": "rcl_session_local",
+      "via": null
+    },
+    {
+      "name": "core/sudo",
+      "settings": [
+        "via",
+        "user",
+        "password",
+        "connectTimeout"
+      ],
+      "symbol": "rcl_session_sudo",
+      "via": "via"
+    }
+  ],
   "step_frame": {
     "element": 1,
     "first": 0,
@@ -1597,9 +1856,38 @@
         {
           "name": "thunk",
           "optional": false
+        },
+        {
+          "name": "level",
+          "optional": true
+        },
+        {
+          "name": "parts",
+          "optional": true
+        },
+        {
+          "name": "part_count",
+          "optional": true
         }
       ],
       "name": "rcl_arg"
+    },
+    {
+      "fields": [
+        {
+          "name": "index",
+          "optional": false
+        },
+        {
+          "name": "key",
+          "optional": true
+        },
+        {
+          "name": "key_len",
+          "optional": true
+        }
+      ],
+      "name": "rcl_part"
     },
     {
       "fields": [
@@ -1617,6 +1905,14 @@
         },
         {
           "name": "seq",
+          "optional": true
+        },
+        {
+          "name": "level",
+          "optional": true
+        },
+        {
+          "name": "session",
           "optional": true
         }
       ],
@@ -1662,6 +1958,18 @@
         },
         {
           "name": "module",
+          "optional": true
+        },
+        {
+          "name": "level",
+          "optional": true
+        },
+        {
+          "name": "sensitive",
+          "optional": true
+        },
+        {
+          "name": "sensitive_count",
           "optional": true
         }
       ],
@@ -1732,6 +2040,10 @@
         {
           "name": "read_count",
           "optional": true
+        },
+        {
+          "name": "secret",
+          "optional": true
         }
       ],
       "name": "rcl_param"
@@ -1777,6 +2089,14 @@
         {
           "name": "handler_count",
           "optional": true
+        },
+        {
+          "name": "sessions",
+          "optional": true
+        },
+        {
+          "name": "session_count",
+          "optional": true
         }
       ],
       "name": "rcl_program"
@@ -1806,9 +2126,62 @@
         {
           "name": "output",
           "optional": true
+        },
+        {
+          "name": "output_level",
+          "optional": true
+        },
+        {
+          "name": "sessions",
+          "optional": true
+        },
+        {
+          "name": "session_count",
+          "optional": true
         }
       ],
       "name": "rcl_seq"
+    },
+    {
+      "fields": [
+        {
+          "name": "kind",
+          "optional": false
+        },
+        {
+          "name": "name",
+          "optional": false
+        },
+        {
+          "name": "name_len",
+          "optional": false
+        },
+        {
+          "name": "type",
+          "optional": true
+        },
+        {
+          "name": "via",
+          "optional": true
+        },
+        {
+          "name": "profile",
+          "optional": true
+        },
+        {
+          "name": "profile_len",
+          "optional": true
+        },
+        {
+          "name": "kernel",
+          "optional": true
+        },
+        {
+          "name": "kernel_len",
+          "optional": true
+        }
+      ],
+      "name": "rcl_session"
     },
     {
       "fields": [
@@ -1867,6 +2240,10 @@
         },
         {
           "name": "timeout",
+          "optional": true
+        },
+        {
+          "name": "once",
           "optional": true
         }
       ],
@@ -1978,6 +2355,14 @@
         {
           "name": "init",
           "optional": false
+        },
+        {
+          "name": "reads",
+          "optional": true
+        },
+        {
+          "name": "read_count",
+          "optional": true
         }
       ],
       "name": "rcl_binding"

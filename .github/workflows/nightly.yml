@@ -1,0 +1,76 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  random:
+    name: Random expressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HOST: x86_64-unknown-linux-gnu
+      TARGET: x86_64-unknown-linux-musl
+      # The C compiler for ring in the runtime, as in ci.yml.
+      CC_x86_64_unknown_linux_musl: clang -ffreestanding -nostdlibinc -DRING_CORE_NOSTDLIBINC=1
+      # Every run has new expressions. Set the number that a failed run
+      # prints to get its expressions again.
+      RCL_SEED: ${{ github.run_id }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # ci.yml holds the only copy of the revision.
+      - name: Read the revision of the runtime
+        id: runtime
+        run: |
+          revision=$(sed -n 's/^ *RUNTIME_REVISION: *//p' .github/workflows/ci.yml)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the runtime
+        uses: actions/checkout@v7
+        with:
+          repository: rnclang/runtime
+          ref: ${{ steps.runtime.outputs.revision }}
+          path: runtime
+
+      - name: Install the pinned toolchains
+        run: |
+          rustup toolchain install
+          cd runtime && rustup toolchain install
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            runtime -> target
+
+      - name: Build the pack
+        working-directory: runtime
+        run: |
+          cargo xtask spec
+          cargo xtask pack --target "$TARGET" > /dev/null
+
+      - name: Build the kit
+        run: |
+          cargo xtask spec
+          cargo xtask kit --host "$HOST" > /dev/null
+
+      - name: Compare the kinds of 1,000 random expressions with their types
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          cargo test --locked -p rcl-conformance --test stages random_expressions -- --ignored --nocapture

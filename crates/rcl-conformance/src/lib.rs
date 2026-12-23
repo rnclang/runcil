@@ -349,6 +349,65 @@ fn project(case: &Node) -> Result<(String, Vec<(String, String)>), String> {
     }
 }
 
+/// A case of the stage `evaluate` (conformance/README.md, section "Cases of
+/// the `evaluate` stage").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvaluateCase {
+    /// The name of the case.
+    pub name: String,
+    /// The text of `main.rcl`, which the check accepts.
+    pub source: String,
+    /// The other files of the project, by name.
+    pub files: Vec<(String, String)>,
+    /// The build target of the case, if it has one.
+    pub target: Option<Target>,
+    /// The supplied arguments, a mapping by name in the notation of
+    /// values.md, section 16.
+    pub args: Node,
+    /// How the evaluation ends.
+    pub result: EvaluateResult,
+}
+
+/// The two possible ends of an evaluate case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvaluateResult {
+    /// The output of the scenario, in the notation of the arguments.
+    Output(Node),
+    /// The error that ends the evaluation.
+    Error(Expected),
+}
+
+/// Reads a file of cases of the stage `evaluate`.
+pub fn evaluate_cases(path: &Path) -> Result<Vec<EvaluateCase>, String> {
+    cases(path, |name, case| {
+        keys(
+            case,
+            &[
+                "name", "source", "files", "args", "target", "output", "error",
+            ],
+        )?;
+        let (source, files) = project(case)?;
+        let args = match case.get("args") {
+            None => Node::Map(Vec::new()),
+            Some(args @ Node::Map(_)) => args.clone(),
+            Some(_) => return Err("expected a mapping of args".into()),
+        };
+        let result = match (case.get("output"), expected(case, true)?) {
+            (Some(output), None) => EvaluateResult::Output(output.clone()),
+            (None, Some(error)) => EvaluateResult::Error(error),
+            _ => return Err("expected either an output or an error".into()),
+        };
+        Ok(EvaluateCase {
+            name,
+            source,
+            files,
+            target: case.get("target").map(target).transpose()?,
+            args,
+            result,
+        })
+    })
+}
+
 /// A case of the stage `tool`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCase {

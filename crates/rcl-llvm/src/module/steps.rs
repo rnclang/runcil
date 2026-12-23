@@ -75,7 +75,7 @@ fn bind(steps: &[Step], frame: &mut BTreeMap<VarId, u64>) {
 
 impl<'a> Gen<'a> {
     /// A new name for a table, such as `seq.4`.
-    fn name(&mut self, kind: &str) -> String {
+    pub(super) fn name(&mut self, kind: &str) -> String {
         self.names += 1;
         format!("{kind}.{}", self.names)
     }
@@ -213,14 +213,13 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
-    /// Writes the tables of a scenario, the entry scenario if `scope` is
-    /// empty. Its parameters are the array `params_name`.
+    /// Writes the tables of the scenario of a module, or of the entry
+    /// scenario without one.
     pub(super) fn scenario(
         &mut self,
         scenario: &'a Scenario,
         vars: &'a [Variable],
-        scope: &str,
-        params_name: &str,
+        module: Option<ModuleId>,
     ) -> Result<Tables, Error> {
         // The runtime has no source of secrets and does not redact a value
         // yet.
@@ -231,7 +230,10 @@ impl<'a> Gen<'a> {
             )));
         }
         self.vars = vars;
-        self.scope = scope.to_owned();
+        self.scope = match module {
+            Some(id) => format!("{}m{id}.", self.case),
+            None => self.case.clone(),
+        };
         self.handlers.clear();
         self.parameter_slots.clear();
         let mut frame = BTreeMap::new();
@@ -245,9 +247,9 @@ impl<'a> Gen<'a> {
         self.parameter_types(scenario)?;
         let mut rows = Vec::new();
         for param in &scenario.params {
-            rows.push(self.param(param, scope.is_empty())?);
+            rows.push(self.param(param, module.is_none())?);
         }
-        let params = self.array(params_name, "rcl_param", &rows)?;
+        let params = self.array(&self.params_name(module), "rcl_param", &rows)?;
         let (steps, handlers, output) = self.parts(
             &scenario.steps,
             &scenario.handlers,
@@ -263,6 +265,15 @@ impl<'a> Gen<'a> {
         })
     }
 
+    /// The name of the array of the parameters of a module, or of the
+    /// entry scenario.
+    fn params_name(&self, module: Option<ModuleId>) -> String {
+        match module {
+            Some(id) => format!("{}params.m{id}", self.case),
+            None => format!("{}params", self.case),
+        }
+    }
+
     /// Writes the tables of every module that a step invokes, each once.
     pub(super) fn module_tables(&mut self) -> Result<(), Error> {
         let plan: &'a Plan = self.plan;
@@ -270,12 +281,7 @@ impl<'a> Gen<'a> {
         while let Some(&id) = self.module_queue.get(i) {
             let module = &plan.modules[id as usize];
             let seq = self.module_seqs[&id].clone();
-            let tables = self.scenario(
-                &module.scenario,
-                &module.variables,
-                &format!("m{id}."),
-                &format!("params.m{id}"),
-            )?;
+            let tables = self.scenario(&module.scenario, &module.variables, Some(id))?;
             self.seq_table(
                 &seq,
                 tables.slots,
@@ -362,18 +368,7 @@ impl<'a> Gen<'a> {
         if let Some(default) = &param.default {
             row.push(("default", Word::Ptr(self.thunk(default)?)));
         }
-        if !param.reads.is_empty() {
-            let name = self.name("reads");
-            let words: Vec<String> = param.reads.iter().map(|r| format!("i64 {r}")).collect();
-            let _ = writeln!(
-                self.tables,
-                "@{name} = private unnamed_addr constant [{} x i64] [{}]",
-                words.len(),
-                words.join(", ")
-            );
-            row.push(("reads", Word::Ptr(name)));
-            row.push(("read_count", Word::Int(len_of(&param.reads))));
-        }
+        row.extend(self.reads(&param.reads));
         Ok(row)
     }
 
@@ -808,7 +803,7 @@ impl<'a> Gen<'a> {
         let params = if module.scenario.params.is_empty() {
             Word::Null
         } else {
-            Word::Ptr(format!("params.m{}", invoked.module))
+            Word::Ptr(self.params_name(Some(invoked.module)))
         };
         let timeout = match &invoked.timeout {
             Some(expr) => Word::Ptr(self.thunk(expr)?),

@@ -999,10 +999,19 @@ impl Checker<'_> {
         right: &ast::Expr,
         place: Place,
     ) -> Option<Expr> {
-        // [] on the left needs the collection's element type. In the
-        // opposite direction a literal list gets the needle's type.
+        // [] and an integer literal on the left need the collection's
+        // element type. In the opposite direction a literal list gets the
+        // needle's type, unless its own elements are floats and the needle
+        // is an integer literal (language.md, section 4.11).
         let literal = ungroup(right);
-        let infer_needle = self.decimal(left) && !matches!(literal, ast::Expr::List { .. });
+        let infer_needle = self.decimal(left)
+            && (!matches!(literal, ast::Expr::List { .. })
+                || self
+                    .probe(|checker| checker.optional(right, place, None))
+                    .is_some_and(|list| match &list.ty {
+                        Type::List(item) => required(item) == &Type::Float,
+                        _ => false,
+                    }));
         let (needle, collection) = if infer_needle || is_empty_list(left) && !is_empty_list(right) {
             let collection = self.optional(right, place, None)?;
             let expected = match required(&collection.ty) {

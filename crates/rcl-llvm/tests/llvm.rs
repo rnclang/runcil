@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 03bba59655dd. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 9d323bb42250. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::io::Write;
@@ -799,6 +799,68 @@ output: "scenario output"
     assert!(generate_tests(&[], &pack).is_err());
 }
 
+/// The runtime follows the rows that a default reads, because the arguments
+/// of a call decide which defaults run (language.md, section 22.7).
+#[test]
+fn the_defaults_of_a_template_keep_their_order_and_name_what_they_read() {
+    let source = "template t:\n    param s: string\n    param a: string = s + b\n    param b: string = c\n    param c: string = \"c\"\n    text: \"$a\"\noutput: render(t, s: \"x\")\n";
+    let ir = generate(&plan(source), &pack()).expect("a program");
+    // The rows are a, b and c. The parameter s has no default and no row.
+    let reads: Vec<_> = ir.lines().filter(|l| l.starts_with("@reads.")).collect();
+    assert_eq!(reads.len(), 2, "{ir}");
+    for (line, row) in reads.iter().zip([1, 2]) {
+        assert!(line.ends_with(&format!("[1 x i64] [i64 {row}]")), "{line}");
+    }
+    let rows = ir
+        .lines()
+        .skip_while(|l| !l.starts_with("@bindings."))
+        .skip(1)
+        .take(3);
+    for (line, slot) in rows.zip([1, 2, 3]) {
+        assert!(line.contains(&format!("{{ i64 {slot}, ptr @e.")), "{line}");
+    }
+    assemble(&llvm_as(), "template-defaults", &ir).expect("the module assembles");
+}
+
+/// Two sources with one record name and different fields.
+const SERVERS: [&str; 2] = [
+    "type Server:\n    host: string\nparam server: Server\noutput: server.host\n",
+    "type Server:\n    port: int\n    host: string\nparam server: Server\noutput: server.port\n",
+];
+
+#[test]
+fn a_program_of_cases_has_one_table_of_programs() {
+    use rcl_llvm::{Case, generate_cases};
+
+    let pack = pack();
+    let store = rcl_plan::ResourceStore::default();
+    let plans: Vec<_> = SERVERS
+        .into_iter()
+        .chain(["template t:\n    text: \"x\"\noutput: render(t)\n"])
+        .map(plan)
+        .collect();
+    let cases: Vec<_> = plans
+        .iter()
+        .map(|plan| Case {
+            plan,
+            store: &store,
+        })
+        .collect();
+    let ir = generate_cases(&cases, &pack).expect("a program");
+    assert_eq!(ir, generate_cases(&cases, &pack).expect("the same program"));
+    assert_eq!(ir.matches("call i32 @rcl_run_case(").count(), 1);
+    assert!(!ir.contains("call i32 @rcl_run("));
+    assert!(ir.contains(
+        "@programs = private unnamed_addr constant [3 x ptr] \
+         [ptr @program.0, ptr @program.1, ptr @program.2]"
+    ));
+    // The records of the two plans have the same name and other fields.
+    let records = ir.lines().filter(|l| l.starts_with("@record."));
+    assert_eq!(records.count(), 2, "{ir}");
+    assemble(&llvm_as(), "cases", &ir).expect("the program assembles");
+    assert!(generate_cases(&[], &pack).is_err());
+}
+
 #[test]
 fn resources_require_the_exact_contents_and_text_requires_utf8() {
     use rcl_llvm::generate_with_resources;
@@ -1047,9 +1109,9 @@ fn an_operation_that_is_a_module_marks_its_row() {
     let ir = generate(&p, &pack()).expect("an operation that is a module");
     let rows: Vec<&str> = ir.lines().filter(|l| l.starts_with("@module.")).collect();
     assert_eq!(rows.len(), 2, "{ir}");
-    assert!(rows[0].ends_with(", i64 1, ptr @e.0 }"), "{}", rows[0]);
+    assert!(rows[0].contains(", i64 1, ptr @e.0, "), "{}", rows[0]);
     assert!(
-        rows[1].ends_with(", ptr @seq.2, i64 0, i64 0 }"),
+        rows[1].contains(", ptr @seq.2, i64 0, i64 0, "),
         "{}",
         rows[1]
     );
