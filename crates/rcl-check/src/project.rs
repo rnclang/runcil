@@ -382,7 +382,7 @@ pub fn check_project_with(
     // (inventory.md, section 7.4).
     if entry.parsed.source.name() != crate::WRAPPER
         && let Some(error) = crate::tags::unselected_read(&checked.plan, |at| {
-            let module = modules.iter().find(|m| m.parsed.source.name() == &*at.file);
+            let module = modules.iter().find(|m| m.parsed.source.holds(&at.file));
             crate::consts::position(&module.unwrap_or(&entry).parsed.source, at)
         })
     {

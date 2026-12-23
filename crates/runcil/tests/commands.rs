@@ -886,6 +886,27 @@ fn a_build_replaces_its_output_also_with_the_standard_library() {
     );
 }
 
+/// A file of the project and a module of `std/` can have the same path. A
+/// diagnostic shows the line of the file that it is in.
+#[test]
+fn a_diagnostic_shows_the_line_of_its_own_file() {
+    let dir = Temp::new("same-path");
+    let path = &dir.0;
+    fs::create_dir_all(path.join("std/apt")).unwrap();
+    fs::write(path.join("std/apt/key.rcl"), "output: mine\n").unwrap();
+    let imports = ["import \"std/apt\"", "import \"./std/apt/key.rcl\" as own"];
+    let steps = "\n\napt.key \"docker\":\n    key: \"k\"\nown\n";
+    for (first, second) in [(0, 1), (1, 0)] {
+        let main = format!("{}\n{}{steps}", imports[first], imports[second]);
+        fs::write(path.join("main.rcl"), main).unwrap();
+        let (status, _, err) = runcil(path, &["check", "main.rcl"], "");
+        assert_eq!(status, 3, "{err}");
+        let want = "std/apt/key.rcl:1:9: error RCL2001";
+        assert!(err.contains(want), "{err}");
+        assert!(err.contains("\n1 | output: mine\n"), "{err}");
+    }
+}
+
 /// A directory selects no file of a package (project.md, section 6).
 #[test]
 fn a_directory_leaves_out_the_packages_of_the_project() {
