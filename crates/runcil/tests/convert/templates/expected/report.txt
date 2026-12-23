@@ -1,0 +1,5 @@
+templates.yml:38: note: the variable chrony_allow became the parameter chrony_allow
+templates.yml:44: note: the variable db_user became the parameter db_user
+templates.yml:44: note: the variable db_host became the parameter db_host
+templates.yml:44: note: the variable db_port became the parameter db_port
+templates.yml:44: note: the variable region became the parameter region

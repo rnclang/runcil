@@ -1,7 +1,8 @@
 //! The arguments of a module call: a mapping of YAML, or the free form
 //! `key=value ...` of Ansible, with the line of each value.
 
-use crate::value::{self, Part, Scalar};
+use crate::typed::Part;
+use crate::value::{self, Scalar};
 use crate::yaml::{Kind, Node};
 
 /// A value of an argument.
@@ -354,11 +355,11 @@ fn unquote(v: &str) -> &str {
 pub fn shell_words(line: &[Part]) -> Option<Vec<Vec<Part>>> {
     enum Piece<'a> {
         Char(char),
-        Name(&'a str),
+        Insert(&'a Part),
     }
     let mut pieces = line.iter().flat_map(|part| match part {
         Part::Text(t) => t.chars().map(Piece::Char).collect::<Vec<_>>(),
-        Part::Name(n) => vec![Piece::Name(n)],
+        part => vec![Piece::Insert(part)],
     });
     let mut words = Vec::new();
     let mut word: Option<Vec<Part>> = None;
@@ -367,7 +368,7 @@ pub fn shell_words(line: &[Part]) -> Option<Vec<Vec<Part>>> {
         match (piece, parts.last_mut()) {
             (Piece::Char(c), Some(Part::Text(t))) => t.push(c),
             (Piece::Char(c), _) => parts.push(Part::Text(c.into())),
-            (Piece::Name(n), _) => parts.push(Part::Name(n.to_owned())),
+            (Piece::Insert(p), _) => parts.push(p.clone()),
         }
     };
     while let Some(piece) = pieces.next() {
@@ -413,8 +414,9 @@ pub fn plain_words(line: &str) -> Option<Vec<String>> {
     let words = shell_words(&[Part::Text(line.to_owned())])?;
     let text = |word: Vec<Part>| {
         word.into_iter()
-            .map(|p| match p {
-                Part::Text(t) | Part::Name(t) => t,
+            .filter_map(|p| match p {
+                Part::Text(t) => Some(t),
+                _ => None,
             })
             .collect()
     };
@@ -497,10 +499,16 @@ mod tests {
         );
         assert!(plain_words("echo 'open").is_none());
         assert!(plain_words("echo \\").is_none());
-        let line = value::parts("run '{{ a }} b' x{{ c }}").unwrap();
+        let words_of = |c: &str| Part::Words(c.into());
+        let line = [
+            Part::Text("run '".into()),
+            words_of("a"),
+            Part::Text(" b' x".into()),
+            words_of("c"),
+        ];
         let words = shell_words(&line).unwrap();
         assert_eq!(words.len(), 3);
-        assert_eq!(words[1], [Part::Name("a".into()), Part::Text(" b".into())]);
-        assert_eq!(words[2], [Part::Text("x".into()), Part::Name("c".into())]);
+        assert_eq!(words[1], [words_of("a"), Part::Text(" b".into())]);
+        assert_eq!(words[2], [Part::Text("x".into()), words_of("c")]);
     }
 }

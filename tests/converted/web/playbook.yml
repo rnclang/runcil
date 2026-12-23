@@ -1,0 +1,51 @@
+# Writes the configuration of a web server: templates with loops, conditions
+# and indented tags, and a handler that a change notifies.
+- name: Configure the web server
+  hosts: web
+  vars:
+    root: /srv/web
+    http_port: 8080
+    tls: true
+    sites:
+      - name: shop
+        domains: [shop.example.com, www.shop.example.com]
+        upstreams: [10.0.0.11, 10.0.0.12]
+      - name: blog
+        domains: [blog.example.com]
+        upstreams: [10.0.0.21]
+        cache: 10m
+  handlers:
+    - name: reload the server
+      shell: echo reloaded >> {{ root }}/reloads
+  tasks:
+    - name: Create the directories
+      file:
+        path: "{{ root }}/{{ item }}"
+        state: directory
+        mode: "0750"
+      loop: [conf.d, logs]
+
+    - name: Write the sites
+      template:
+        src: site.conf.j2
+        dest: "{{ root }}/conf.d/{{ item.name }}.conf"
+        mode: "0640"
+      loop: "{{ sites }}"
+      notify: reload the server
+
+    - name: Write the main configuration
+      template:
+        src: main.conf.j2
+        dest: "{{ root }}/main.conf"
+      notify: reload the server
+
+    - name: Check what the server would read
+      command: cat {{ root }}/main.conf
+      register: main
+      changed_when: false
+
+    - name: Write the number of its lines
+      copy:
+        dest: "{{ root }}/lines"
+        content: "{{ main.stdout_lines | length }}\n"
+      when: "'include' in main.stdout"

@@ -1,0 +1,11 @@
+workers 4
+{% if tls and http_port != 443 %}
+{% for site in sites %}
+certificate {{ site.domains | first }}
+{% endfor %}
+{% endif %}
+sites:{% for site in sites %} {{ site.name | upper }}{% endfor %}
+
+
+debug {{ not tls }}
+include {{ root }}/conf.d/*.conf

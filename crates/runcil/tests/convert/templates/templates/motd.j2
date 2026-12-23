@@ -1,0 +1,6 @@
+Welcome to {{ ansible_hostname }}{% if tls %} (TLS){% endif %}
+
+Servers: {% for b in backends %}{{ b.name }} {% endfor %}
+
+{# Written by the converter tests #}
+Cost: 5 $

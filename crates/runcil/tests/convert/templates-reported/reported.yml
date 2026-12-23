@@ -1,0 +1,42 @@
+- name: Templates that are not converted
+  hosts: all
+  vars:
+    users: [alice, bob]
+    limits:
+      soft: 1024
+  tasks:
+    - name: A macro
+      template:
+        src: macro.conf.j2
+        dest: /etc/macro.conf
+
+    - name: The index of a loop
+      template:
+        src: index.conf.j2
+        dest: /etc/index.conf
+
+    - name: The items of a mapping
+      template:
+        src: items.conf.j2
+        dest: /etc/items.conf
+
+    - name: Another host
+      template:
+        src: peers.conf.j2
+        dest: /etc/peers.conf
+
+    - name: Another file
+      template:
+        src: include.conf.j2
+        dest: /etc/include.conf
+
+    - name: A template that is not there
+      template:
+        src: missing.conf.j2
+        dest: /etc/missing.conf
+
+    - name: A template of the loop
+      template:
+        src: "{{ item }}.j2"
+        dest: "/etc/{{ item }}"
+      loop: "{{ users }}"

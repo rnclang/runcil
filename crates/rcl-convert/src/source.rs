@@ -11,6 +11,12 @@ pub enum Value {
     Expr(String),
     /// A text of several lines, written as a block literal.
     Text(String),
+    /// A text of several lines with insertions, written as a block literal
+    /// with `f`. Its dollar signs are written for that literal.
+    Insert(String),
+    /// A text of one line that is written on several, as a folded block, and
+    /// whether it has insertions.
+    Folded(String, bool),
     /// A block of fields below the key, such as `policy` or `env`.
     Block(Vec<Prop>),
 }
@@ -39,6 +45,8 @@ impl Prop {
 pub struct Step {
     /// Comment lines above the step, without `#`.
     pub comments: Vec<String>,
+    /// The symbols of `@tags` before the step.
+    pub tags: Vec<String>,
     /// The session before the head, such as `sudo`.
     pub session: Option<String>,
     /// The head, such as `package` or `apt.repository`.
@@ -80,6 +88,8 @@ impl Step {
 pub struct Group {
     /// Comment lines above the group.
     pub comments: Vec<String>,
+    /// The symbols of `@tags` before the group.
+    pub tags: Vec<String>,
     /// The title, an expression.
     pub title: String,
     /// The properties before `steps`.
@@ -120,6 +130,32 @@ pub struct Param {
     pub secret: bool,
 }
 
+/// A template with a file for its text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Template {
+    /// The name.
+    pub name: String,
+    /// The parameters: the name and the type.
+    pub params: Vec<(String, String)>,
+    /// The sections.
+    pub sections: Vec<Section>,
+    /// The path of the file.
+    pub source: String,
+}
+
+/// A section of a template.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    /// The name.
+    pub name: String,
+    /// The names and the list of `each`.
+    pub each: Option<String>,
+    /// The condition.
+    pub when: Option<String>,
+    /// The text.
+    pub text: Value,
+}
+
 /// A handler.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Handler {
@@ -131,15 +167,24 @@ pub struct Handler {
     pub steps: Vec<Item>,
 }
 
+/// A field of a record type: the name, the type and whether it is optional.
+pub type TypeField = (String, String, bool);
+
 /// A scenario file.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct File {
     /// The documentation of the file.
     pub doc: Vec<String>,
+    /// The symbols of `@unit.tags`.
+    pub tags: Vec<String>,
     /// Imports: the path and the alias.
     pub imports: Vec<(String, String)>,
     /// Parameters and secrets.
     pub params: Vec<Param>,
+    /// Record types: the name and the fields.
+    pub types: Vec<(String, Vec<TypeField>)>,
+    /// Templates.
+    pub templates: Vec<Template>,
     /// Resources: the name, `text` or `bytes`, and the path.
     pub resources: Vec<(String, String, String)>,
     /// Sessions of `sudo` as another user: the name and the user.
@@ -158,10 +203,21 @@ impl File {
             doc_line(&mut out, 0, line);
         }
         let mut sections: Vec<String> = Vec::new();
+        if !self.tags.is_empty() {
+            sections.push(format!("@unit.tags({})\n", self.tags.join(", ")));
+        }
         if !self.imports.is_empty() {
             let mut s = String::new();
             for (path, alias) in &self.imports {
                 let _ = writeln!(s, "import {} as {alias}", string(path));
+            }
+            sections.push(s);
+        }
+        for (name, fields) in &self.types {
+            let mut s = format!("type {name}:\n");
+            for (field, ty, optional) in fields {
+                let mark = if *optional { "?" } else { "" };
+                let _ = writeln!(s, "    {field}{mark}: {ty}");
             }
             sections.push(s);
         }
@@ -185,6 +241,32 @@ impl File {
             for (name, kind, path) in &self.resources {
                 let _ = writeln!(s, "    {name}: {kind} {}", string(path));
             }
+            sections.push(s);
+        }
+        for t in &self.templates {
+            let mut s = format!("template {}:\n", t.name);
+            for (name, ty) in &t.params {
+                let _ = writeln!(s, "    param {name}: {ty}");
+            }
+            for section in &t.sections {
+                let _ = writeln!(s, "\n    section {}:", section.name);
+                let mut entries = Vec::new();
+                if let Some(each) = &section.each {
+                    entries.push(Prop::expr("each", each.clone()));
+                }
+                if let Some(when) = &section.when {
+                    entries.push(Prop::expr("when", when.clone()));
+                }
+                entries.push(Prop {
+                    key: "text".into(),
+                    value: section.text.clone(),
+                });
+                props(&mut s, 2, &entries);
+            }
+            if !t.params.is_empty() || !t.sections.is_empty() {
+                s.push('\n');
+            }
+            let _ = writeln!(s, "    source: {}", string(&t.source));
             sections.push(s);
         }
         if !self.sessions.is_empty() {
@@ -260,7 +342,14 @@ fn comments(out: &mut String, level: usize, lines: &[String]) {
 
 fn items(out: &mut String, level: usize, list: &[Item]) {
     for (i, item) in list.iter().enumerate() {
-        if i > 0 && level == 0 {
+        // The formatter puts an empty line around a step with a block. One
+        // with tags gets it too.
+        let tagged = |item: &Item| matches!(item, Item::Step(s) if !s.tags.is_empty());
+        if i > 0
+            && (level == 0
+                || tagged(item) && !matches!(list[i - 1], Item::Comment(_))
+                || tagged(&list[i - 1]))
+        {
             out.push('\n');
         }
         match item {
@@ -287,8 +376,17 @@ fn items(out: &mut String, level: usize, list: &[Item]) {
     }
 }
 
+/// The directive `@tags`, which touches the step or the group below it.
+fn tags(out: &mut String, level: usize, tags: &[String]) {
+    if !tags.is_empty() {
+        indent(out, level);
+        let _ = writeln!(out, "@tags({})", tags.join(", "));
+    }
+}
+
 fn write_step(out: &mut String, level: usize, step: &Step) {
     comments(out, level, &step.comments);
+    tags(out, level, &step.tags);
     indent(out, level);
     if let Some(session) = &step.session {
         let _ = write!(out, "{session}.");
@@ -310,6 +408,7 @@ fn write_step(out: &mut String, level: usize, step: &Step) {
 
 fn write_group(out: &mut String, level: usize, group: &Group) {
     comments(out, level, &group.comments);
+    tags(out, level, &group.tags);
     indent(out, level);
     let _ = writeln!(out, "group {}:", group.title);
     props(out, level + 1, &group.props);
@@ -334,9 +433,22 @@ fn props(out: &mut String, level: usize, list: &[Prop]) {
             Value::Expr(e) => {
                 let _ = writeln!(out, "{}: {e}", p.key);
             }
-            Value::Text(t) => {
-                let (marker, body) = block_literal(t);
+            Value::Folded(text, inserts) => {
+                let marker = if *inserts { "f>-" } else { ">-" };
                 let _ = writeln!(out, "{}: {marker}", p.key);
+                for line in text.split('\n') {
+                    indent(out, level + 1);
+                    let _ = writeln!(out, "{line}");
+                }
+            }
+            Value::Text(t) | Value::Insert(t) => {
+                let (marker, body) = block_literal(t);
+                let mark = if matches!(p.value, Value::Insert(_)) {
+                    "f"
+                } else {
+                    ""
+                };
+                let _ = writeln!(out, "{}: {mark}{marker}", p.key);
                 for line in body.split('\n') {
                     if line.is_empty() {
                         out.push('\n');

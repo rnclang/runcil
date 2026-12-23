@@ -39,7 +39,7 @@ fail "Not converted: group_by is not converted: write the hosts and their groups
 #   template:
 #     src: app.conf.j2
 #     dest: /etc/app.conf
-fail "Not converted: the module template is not converted yet (unsupported.yml:34)"
+fail "Not converted: the template app.conf.j2 is not in templates/ next to the playbook (unsupported.yml:34)"
 
 # - name: Use a role
 #   include_role:
@@ -56,7 +56,5 @@ sh 'cat /etc/hostname | tr a-z A-Z' as upper:
     policy:
         changedWhen: true
 
-# - name: Compare with a filter
-#   debug:
-#     msg: "{{ upper.stdout | lower }}"
-fail "Not converted: the expression \"{{ upper.stdout | lower }}\" is not converted yet (unsupported.yml:53)"
+message lower(upper.text):
+    title: "Compare with a filter"

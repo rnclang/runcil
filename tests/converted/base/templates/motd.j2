@@ -1,0 +1,9 @@
+Welcome to {{ ansible_hostname }}{% if region is defined %} in {{ region }}{% endif %}.
+
+{% if motd_lines is defined %}
+{{ motd_lines }}
+{% elif contact | default('') %}
+Ask {{ contact }}.
+{% else %}
+Nobody answers here.
+{% endif %}

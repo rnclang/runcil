@@ -31,7 +31,7 @@ sudo.file "/etc/nginx/sites-available/default":
 
 sudo.file.line "/etc/nginx/ports.conf":
     title: "Set the port"
-    line: "listen $(http_port)"
+    line: "listen $http_port"
     pattern: "^listen "
     notify: restart_nginx
 
@@ -45,12 +45,9 @@ sudo.service "nginx":
     state: "started"
     enabled: true
 
-# - name: Wait for the page
-#   uri:
-#     url: http://localhost/
-#     status_code: 200
-#   register: page
-#   retries: 5
-#   delay: 2
-#   until: page.status == 200
-fail "Not converted: the condition \"page.status == 200\" is not converted yet (web.yml:55)"
+sudo.http.get "http://localhost/" as page:
+    title: "Wait for the page"
+    expect: 200
+    policy:
+        attempts: 6
+        delay: 2s

@@ -1,0 +1,6 @@
+755 /srv/app/config
+644 /srv/app/config/alice.user
+644 /srv/app/config/bob.user
+640 /srv/app/config/settings.ini
+644 /srv/app/lock
+644 /srv/app/migration

@@ -1,0 +1,20 @@
+# Ansible managed
+upstream app {
+    least_conn;
+    $[backends_lines]
+}
+
+server {
+    listen $(443 if tls else 80)$(" ssl" if tls else "");
+    server_name $server_name;
+
+    $[tls_lines]
+        $[other_lines]
+        $[access_log_lines]
+        $[other_lines_2]
+
+    location / {
+        proxy_pass http://app;
+        proxy_set_header Host $$host;
+    }
+}

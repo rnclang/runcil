@@ -1,0 +1,59 @@
+- name: Configure the web servers
+  hosts: web
+  become: true
+  vars:
+    http_port: 8080
+    server_name: shop.example.com
+    tls: true
+    access_log: false
+    backends:
+      - {name: app1, address: 10.0.0.11, weight: 3}
+      - {name: app2, address: 10.0.0.12}
+    time_servers: [0.pool.ntp.org, 1.pool.ntp.org]
+    app:
+      user: shop
+      workers: 4
+      environment:
+        - RAILS_ENV=production
+        - PORT=3000
+  handlers:
+    - name: reload nginx
+      service:
+        name: nginx
+        state: reloaded
+  tasks:
+    - name: Write the site
+      template:
+        src: site.conf.j2
+        dest: /etc/nginx/conf.d/{{ server_name }}.conf
+        owner: root
+        mode: "0644"
+      notify: reload nginx
+
+    - name: Write the unit of the application
+      template:
+        src: app.service.j2
+        dest: /etc/systemd/system/app.service
+
+    - name: Write the time servers
+      template:
+        src: chrony.conf.j2
+        dest: /etc/chrony/chrony.conf
+      when: ansible_os_family == "Debian"
+
+    - name: Write the settings of the application
+      template:
+        src: app.env.j2
+        dest: /srv/app/.env
+        mode: "0600"
+        validate: grep -q DATABASE_URL %s
+
+    - name: Write the greeting
+      ansible.builtin.template:
+        src: motd.j2
+        dest: /etc/motd
+
+    - name: Write a file without marks
+      template:
+        src: plain.conf.j2
+        dest: /etc/plain.conf

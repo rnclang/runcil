@@ -1,0 +1,3 @@
+Welcome to $hostname$(" (TLS)" if tls else "")
+Servers: $(join(["$(b.name) " for b in backends], ""))
+Cost: 5 $$

@@ -1,0 +1,12 @@
+[Unit]
+Description=The application of $(upper(app_user))
+After=network-online.target
+
+[Service]
+User=$app_user
+$[app_environment_lines]
+ExecStart=/srv/app/bin/server --workers $app_workers
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,63 @@
+- name: Deploy the shop
+  hosts: shop
+  become: true
+  tags: [shop]
+  handlers:
+    - name: restart shop
+      service:
+        name: shop
+        state: restarted
+      tags: [service]
+  tasks:
+    - name: Patch the system
+      apt:
+        name: openssl
+        state: latest
+      tags: [patch, security]
+
+    - name: Read the installed version
+      command: shop --version
+      register: version
+      changed_when: false
+      tags: always
+
+    - name: Deploy the release
+      tags: deploy
+      block:
+        - name: Unpack the release
+          command: tar -xzf /tmp/shop.tgz -C /srv/shop
+          notify: restart shop
+
+        - name: Write the settings
+          copy:
+            dest: /srv/shop/settings.ini
+            content: "[shop]\n"
+          tags: [settings, "stage:prod"]
+
+        - name: Roll the release back
+          command: shop rollback
+          tags: [never, rollback]
+
+    - name: Migrate the database
+      tags: [deploy, database]
+      block:
+        - name: Run the migrations
+          command: shop migrate
+      rescue:
+        - name: Undo the migrations
+          command: shop migrate --undo
+          tags: undo
+      always:
+        - name: Remove the lock
+          file:
+            path: /run/shop-migrate.lock
+            state: absent
+
+    - name: Collect a dump for support
+      tags: [never, debug]
+      block:
+        - name: Write the dump
+          command: shop dump /tmp/dump
+        - name: Pack the dump
+          command: gzip /tmp/dump
+          tags: pack

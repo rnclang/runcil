@@ -1,2 +1,1 @@
 scripts.yml:1: note: the environment of the play is given to exec and sh only
-scripts.yml:48: not converted: the tag never is not converted: Ansible runs the task only when a run selects one of its tags

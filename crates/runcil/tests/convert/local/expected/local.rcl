@@ -5,7 +5,7 @@
 param health_host: string
 param logs_missing: bool
 
-local.http.get "http://$(health_host)/healthz":
+local.http.get "http://$health_host/healthz":
     title: "Ask the health endpoint"
     expect: 200
 

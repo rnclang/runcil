@@ -1,0 +1,168 @@
+## Configure the web servers
+##
+## Converted from templates.yml:1. Ansible ran the play on the hosts web.
+
+type Backend:
+    name: string
+    address: string
+    weight?: int
+
+param chrony_allow: string? = null
+param db_user: string = "shop"
+param db_host: string
+param db_port: int = 5432
+param region: string? = null
+
+resources:
+    plain_conf: text "./files/plain.conf"
+
+template site_conf:
+    param backends: list[Backend]
+    param http_port: int
+    param tls: bool
+    param server_name: string
+    param access_log: bool
+
+    section backends_lines:
+        each: backend in backends
+        text: "server $(backend.address):$http_port$(" weight=$(backend.weight)" if backend.weight is present else "");"
+
+    section tls_lines:
+        when: tls
+        text: "    ssl_certificate /etc/ssl/$server_name.pem;\nssl_certificate_key /etc/ssl/$server_name.key;"
+
+    section other_lines:
+        when: not tls
+        text: "# Plain HTTP"
+
+    section access_log_lines:
+        when: access_log
+        text: "access_log /var/log/nginx/$server_name.log;"
+
+    section other_lines_2:
+        when: not access_log
+        text: "access_log off;"
+
+    source: "./templates/site.conf.rclt"
+
+template app_service:
+    param app_user: string
+    param app_environment: list[string]
+    param app_workers: int
+
+    section app_environment_lines:
+        each: line in app_environment
+        text: "Environment=$line"
+
+    source: "./templates/app.service.rclt"
+
+template chrony_conf:
+    param time_servers: list[string]
+    param chrony_allow: string?
+
+    section time_servers_lines:
+        each: server in time_servers
+        text: "server $server iburst"
+
+    section chrony_allow_lines:
+        when: chrony_allow has value
+        text: "allow $chrony_allow"
+
+    source: "./templates/chrony.conf.rclt"
+
+template app_env:
+    param db_user: string
+    param db_host: string
+    param db_port: int
+    param access_log: bool
+    param app_workers: int
+    param region: string?
+
+    section region_lines:
+        when: region has value and region != "eu"
+        text: "REGION=$region"
+
+    section region_lines_2:
+        when: not (region has value and region != "eu") and region has value
+        text: "REGION=europe"
+
+    section other_lines:
+        when: not (region has value and region != "eu") and region is null
+        text: "REGION=none"
+
+    source: "./templates/app.env.rclt"
+
+template motd:
+    param hostname: string
+    param tls: bool
+    param backends: list[Backend]
+
+    source: "./templates/motd.rclt"
+
+handler reload_nginx:
+    sudo.service.reload "nginx":
+        title: "reload nginx"
+
+facts as system
+
+values:
+    http_port: 8080
+    server_name: "shop.example.com"
+    tls: true
+    access_log: false
+    backends: [
+        Backend {name: "app1", address: "10.0.0.11", weight: 3},
+        Backend {name: "app2", address: "10.0.0.12"},
+    ]
+    time_servers: ["0.pool.ntp.org", "1.pool.ntp.org"]
+    app: {user: "shop", workers: 4, environment: ["RAILS_ENV=production", "PORT=3000"]}
+
+sudo.file "/etc/nginx/conf.d/$server_name.conf":
+    title: "Write the site"
+    content: render(
+        site_conf,
+        backends: backends,
+        http_port: http_port,
+        tls: tls,
+        server_name: server_name,
+        access_log: access_log,
+    )
+    owner: "root"
+    mode: 0o644
+    notify: reload_nginx
+
+sudo.file "/etc/systemd/system/app.service":
+    title: "Write the unit of the application"
+    content: render(
+        app_service,
+        app_user: app.user,
+        app_environment: app.environment,
+        app_workers: app.workers,
+    )
+
+sudo.file "/etc/chrony/chrony.conf":
+    title: "Write the time servers"
+    when: system.os.family == "debian"
+    content: render(chrony_conf, time_servers: time_servers, chrony_allow: chrony_allow)
+
+sudo.file "/srv/app/.env":
+    title: "Write the settings of the application"
+    content: render(
+        app_env,
+        db_user: db_user,
+        db_host: db_host,
+        db_port: db_port,
+        access_log: access_log,
+        app_workers: app.workers,
+        region: region,
+    )
+    mode: 0o600
+    validate: ["grep", "-q", "DATABASE_URL"]
+
+sudo.file "/etc/motd":
+    title: "Write the greeting"
+    content: render(motd, hostname: split(system.hostname, ".")[0], tls: tls, backends: backends)
+
+sudo.file "/etc/plain.conf":
+    title: "Write a file without marks"
+    content: resources.plain_conf

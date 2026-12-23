@@ -279,53 +279,6 @@ fn float_text(f: f64) -> String {
     format!("{mantissa}e{sign}{size:0>2}")
 }
 
-/// The name of a variable if `s` is exactly one Jinja2 expression that is
-/// a name, such as `{{ packages }}`. White space around it belongs to the
-/// string.
-pub fn single_name(s: &str) -> Option<&str> {
-    let inner = s.strip_prefix("{{")?.strip_suffix("}}")?.trim();
-    is_name(inner).then_some(inner)
-}
-
-/// A part of a template that inserts only names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Part {
-    /// Text that is kept as it is.
-    Text(String),
-    /// `{{ name }}`.
-    Name(String),
-}
-
-/// The parts of a template whose every expression is one name, or `None`
-/// for any other template.
-pub fn parts(s: &str) -> Option<Vec<Part>> {
-    if s.contains("{%") || s.contains("{#") {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut rest = s;
-    while let Some(at) = rest.find("{{") {
-        if at > 0 {
-            out.push(Part::Text(rest[..at].to_owned()));
-        }
-        let after = &rest[at + 2..];
-        let end = after.find("}}")?;
-        let name = after[..end].trim();
-        if !is_name(name) {
-            return None;
-        }
-        out.push(Part::Name(name.to_owned()));
-        rest = &after[end + 2..];
-    }
-    if !rest.is_empty() {
-        if rest.contains("}}") {
-            return None;
-        }
-        out.push(Part::Text(rest.to_owned()));
-    }
-    Some(out)
-}
-
 /// Whether `s` is a name of a variable: letters, digits and `_`, not
 /// starting with a digit.
 pub fn is_name(s: &str) -> bool {
@@ -339,22 +292,6 @@ pub fn is_name(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn templates_of_names_split_into_parts() {
-        assert_eq!(
-            parts("listen {{ port }}/tcp"),
-            Some(vec![
-                Part::Text("listen ".into()),
-                Part::Name("port".into()),
-                Part::Text("/tcp".into()),
-            ])
-        );
-        assert_eq!(parts("{{a}}{{ b }}").map(|p| p.len()), Some(2));
-        for other in ["{{ a | upper }}", "{% if a %}x{% endif %}", "{{ a", "a }}"] {
-            assert_eq!(parts(other), None, "{other}");
-        }
-    }
 
     #[test]
     fn plain_scalars_resolve_as_yaml_1_1() {
@@ -443,14 +380,5 @@ mod tests {
             let doc = crate::yaml::parse(text).unwrap();
             assert!(matches!(scalar(&doc), Some(Scalar::Other(_))), "{text}");
         }
-    }
-
-    #[test]
-    fn a_single_name_is_found() {
-        assert_eq!(single_name("{{ packages }}"), Some("packages"));
-        assert_eq!(single_name("{{x}}"), Some("x"));
-        assert_eq!(single_name("{{ x }}\n"), None);
-        assert_eq!(single_name("{{ a.b }}"), None);
-        assert_eq!(single_name("{{ a }} {{ b }}"), None);
     }
 }

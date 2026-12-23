@@ -2,12 +2,11 @@ unsupported.yml:3: not converted: serial is not converted: --forks and --max-fai
 unsupported.yml:4: not converted: strategy is not converted: --forks and --max-failures of the run choose how hosts run
 unsupported.yml:5: not converted: remote_user is not converted: the inventory and the sessions say how to reach a host
 unsupported.yml:7: not converted: the value of api_token is under !vault and is not converted: give it as the secret api_token
-unsupported.yml:10: not converted: the value of motd is not converted (a lookup is not converted: give the value as a parameter or a resource: "{{ lookup('file', 'motd.txt') }}"): give it as the parameter motd
+unsupported.yml:10: not converted: the value of motd is not converted (the lookup file is not converted: give the value as a parameter or a resource, in {{ lookup('file', 'motd.txt') }}): give it as the parameter motd
 unsupported.yml:12: not converted: async and poll are not converted: Runcil has no tasks in the background
 unsupported.yml:17: not converted: run_once is not converted: a run over an inventory runs every step on every host; move the step into a scenario of its own and run it with --limit on one host
 unsupported.yml:21: not converted: delegate_to another host than localhost is not converted: declare an ssh session for that host and write the step on it
 unsupported.yml:25: not converted: add_host is not converted: write the hosts and their groups into the inventory of the run
 unsupported.yml:30: not converted: group_by is not converted: write the hosts and their groups into the inventory of the run
-unsupported.yml:34: not converted: the module template is not converted yet
+unsupported.yml:34: not converted: the template app.conf.j2 is not in templates/ next to the playbook
 unsupported.yml:39: not converted: include_role is not converted yet: convert the role or the file of tasks too
-unsupported.yml:53: not converted: the expression "{{ upper.stdout | lower }}" is not converted yet

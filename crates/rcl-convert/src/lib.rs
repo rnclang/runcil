@@ -9,9 +9,15 @@
 //! the report. docs/convert.md lists what is converted and how.
 
 mod args;
+mod expr;
+mod jinja;
 mod modules;
+mod options;
 mod play;
 mod source;
+mod template;
+mod typed;
+mod uses;
 mod value;
 pub mod yaml;
 

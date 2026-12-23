@@ -1,0 +1,64 @@
+## Deploy the shop
+##
+## Converted from tags.yml:1. Ansible ran the play on the hosts shop.
+
+@unit.tags(shop)
+
+handler restart_shop:
+    sudo.service.restart "shop":
+        title: "restart shop"
+
+@tags(patch, security)
+sudo.package "openssl":
+    title: "Patch the system"
+    state: "latest"
+
+@tags(always)
+sudo.exec "shop --version" as version_var:
+    title: "Read the installed version"
+    policy:
+        changedWhen: false
+
+@tags(deploy)
+group "Deploy the release":
+    steps:
+        sudo.exec "tar -xzf /tmp/shop.tgz -C /srv/shop":
+            title: "Unpack the release"
+            policy:
+                changedWhen: true
+            notify: restart_shop
+
+        @tags(settings, stage_prod)
+        sudo.file "/srv/shop/settings.ini":
+            title: "Write the settings"
+            content: |
+                [shop]
+
+        @tags(never, rollback, deploy, shop)
+        sudo.exec "shop rollback":
+            title: "Roll the release back"
+
+@tags(deploy, database)
+group "Migrate the database":
+    policy:
+        allowFail: true
+    steps:
+        sudo.exec "shop migrate":
+            title: "Run the migrations"
+    on failure:
+        sudo.exec "shop migrate --undo":
+            title: "Undo the migrations"
+    always:
+        sudo.file "/run/shop-migrate.lock":
+            title: "Remove the lock"
+            state: "absent"
+
+group "Collect a dump for support":
+    steps:
+        @tags(never, debug, shop)
+        sudo.exec "shop dump /tmp/dump":
+            title: "Write the dump"
+
+        @tags(pack, never, debug, shop)
+        sudo.exec "gzip /tmp/dump":
+            title: "Pack the dump"
