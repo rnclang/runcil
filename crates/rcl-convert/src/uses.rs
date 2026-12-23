@@ -46,7 +46,7 @@ impl Uses {
 
 /// The type `a` with the fields that only `b` has. A field that one of them
 /// needs is needed.
-fn joined(a: &Ty, b: &Ty) -> Ty {
+pub fn joined(a: &Ty, b: &Ty) -> Ty {
     match (a, b) {
         (Ty::List(a), Ty::List(b)) => Ty::List(Box::new(joined(a, b))),
         (Ty::Str, r @ Ty::Record(_)) => r.clone(),

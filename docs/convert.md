@@ -1,13 +1,14 @@
 # Converting Ansible playbooks
 
-`runcil convert` turns Ansible playbooks and roles into Runcil scenarios and
-modules. You run it once, read the result and then own it. It follows
+`runcil convert` turns Ansible playbooks, roles and inventories into Runcil
+scenarios, modules and inventory files. You run it once, read the result and then own it. It follows
 `spec/tool.md`, section "convert", of the specification.
 
 ```sh
 runcil convert site.yml -o converted
 runcil convert web.yml db.yml -o converted
 runcil convert roles/webserver -o modules/webserver
+runcil convert site.yml inventories/production/hosts -o converted
 ```
 
 A playbook brings the roles, the files of tasks and the playbooks that it
@@ -382,3 +383,55 @@ file without marks of Jinja2 becomes a resource.
 - Every other tag, such as `set`, `macro`, `include` and `raw`, the variable
   `loop`, a loop over the items of a mapping, and a template that is not in
   the directory of the playbook make their task not converted.
+
+## Inventories
+
+An inventory in the INI or the YAML form becomes an inventory file of Runcil
+with the name of the input: `hosts` and `hosts.ini` give `hosts.yaml`. The
+files of `group_vars/` and `host_vars/` next to the inventory, and next to the
+playbooks of the same command, go into it. Name both in one command:
+
+```sh
+runcil convert site.yml production.ini -o converted
+runcil run --inventory converted/production.yaml --limit web converted/site.rcl
+```
+
+| Ansible | Runcil |
+|---|---|
+| A host, a range such as `web[01:10]` | An entry of `hosts` for each host |
+| `ansible_host`, `ansible_port`, `ansible_user` | `address`, `port`, `user`. A user or a port that every host has goes to `defaults` |
+| Groups and `children` | `groups` of the host: its own groups and all groups above them. If `all` has variables, it is a group too |
+| Variables of a group or a host | `vars` of the group or the host |
+
+A variable that an inventory sets decides about the parameters of the
+scenario. It gives the parameter its type, also for a list of mappings. A
+default of a role that the inventory sets becomes a parameter of the scenario,
+so that the run can give it.
+
+**Which value wins.** Ansible merges the variables of groups by the depth of
+the groups and `ansible_group_priority`, and files win over the inventory.
+Runcil merges groups by their names. Where that gives a host another value, the
+host gets the value of Ansible as its own.
+
+**Values of the INI form.** The converter reads them as Ansible does: a
+literal of Python is a value (`80`, `True`, `['a', 'b']`), and everything else
+is a text (`true`, `yes`, `0644`). That holds under `[group:vars]` too, though
+the documentation of Ansible says that values are strings there: the program
+reads literals. A comment after a literal is no part of it. What
+Python reads as a value without a form in YAML, such as the tuple `80,443`, is
+reported.
+
+These places are reported:
+
+- a value with an expression, such as `"{{ base }}/shop"`: an inventory holds
+  only data;
+- a value under a vault, and passwords such as `ansible_password`: declare a
+  secret in the scenario;
+- a name of a host or a group with other characters than letters, digits, `.`,
+  `-` and `_`, and a host with the name of a group;
+- the other variables `ansible_*` of the connection. A note says how a run
+  gets a key file, and that `ansible_python_interpreter` and the variables of
+  `become` are left out.
+
+A program that writes an inventory is not run, and a directory of inventories
+is not read: name each file.

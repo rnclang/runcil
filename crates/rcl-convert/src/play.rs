@@ -453,6 +453,17 @@ impl Input {
     }
 }
 
+/// The name of the parameter for a variable, if no other name of the file is
+/// the same.
+pub(crate) fn param_ident(name: &str) -> String {
+    let base = ident(name);
+    if RESERVED.contains(&base.as_str()) {
+        format!("{base}_var")
+    } else {
+        base
+    }
+}
+
 /// One play, one role or one file of tasks being converted: each becomes a
 /// file of the result.
 pub struct Play<'a> {
@@ -651,6 +662,7 @@ impl<'a> Play<'a> {
             ty: ty.clone(),
             default,
             nullable,
+            constant: false,
             give: Give::Value,
         });
         let binding = Binding {
@@ -2230,6 +2242,7 @@ impl<'a> Play<'a> {
             ty: Ty::Str,
             default: None,
             nullable: false,
+            constant: false,
             give: Give::Value,
         });
         self.bind(name, Binding::new(ident, Ty::Str));
@@ -2239,13 +2252,26 @@ impl<'a> Play<'a> {
     /// default and, for a list of mappings, also of what the caller has.
     fn default_of(&mut self, line: usize, name: &str, arg: &Arg, t: Typed) -> Result<(), Reason> {
         let ty = match self.hint(name) {
-            Some(hint) => t.ty.common(hint).unwrap_or_else(|| t.ty.clone()),
+            Some(hint) => t.ty.common(&hint).unwrap_or_else(|| t.ty.clone()),
             None => t.ty.clone(),
         };
+        let constant = names_read(arg).is_empty()
+            && match &t.ty {
+                Ty::List(item) => item.is_scalar(),
+                ty => ty.is_scalar(),
+            };
         let b = self.declare(name, ty, Some(t.code), false, line)?;
+        self.constant(constant);
         self.document(&b.ident, line);
         self.remember(&b.ident, arg, true);
         Ok(())
+    }
+
+    /// Says whether the default of the last parameter stands for itself.
+    fn constant(&mut self, constant: bool) {
+        if let Some(take) = self.st.takes.last_mut() {
+            take.constant = constant;
+        }
     }
 
     /// Gives a parameter the comment above the line of its default.
@@ -2278,9 +2304,10 @@ impl<'a> Play<'a> {
     /// Declares a parameter for an empty list of the play: the list does not
     /// say what its elements are, but a use can.
     fn empty_list(&mut self, line: usize, name: &str) -> Result<Binding, Reason> {
-        let used = self.uses.get(name).and_then(|u| u.ty.as_ref());
+        let used = self.uses.get(name).and_then(|u| u.ty.clone());
         let ty = match (self.hint(name), used) {
-            (Some(ty @ Ty::List(_)), _) | (_, Some(ty @ Ty::List(_))) => ty.clone(),
+            (Some(a @ Ty::List(_)), Some(b @ Ty::List(_))) => crate::uses::joined(&a, &b),
+            (Some(ty @ Ty::List(_)), _) | (_, Some(ty @ Ty::List(_))) => ty,
             _ => Ty::strings(),
         };
         let default = Some("[]".into());
@@ -2288,6 +2315,7 @@ impl<'a> Play<'a> {
             return self.parameter(name, ty, default, false, line);
         }
         let b = self.declare(name, ty, default, false, line)?;
+        self.constant(true);
         self.document(&b.ident, line);
         Ok(b)
     }

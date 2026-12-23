@@ -1,0 +1,3 @@
+[Time]
+NTP=$(join(ntp_servers, " "))
+# $domain

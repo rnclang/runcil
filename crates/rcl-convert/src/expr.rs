@@ -299,7 +299,12 @@ impl Play<'_> {
             }
             _ => {
                 let use_ = self.uses.get(name).cloned().unwrap_or_default();
-                let ty = use_.ty.as_ref().or(want).unwrap_or(&Ty::Str).clone();
+                let ty = match (self.project.inventory_type(name), &use_.ty) {
+                    (Some(Ty::Empty), _) => Ty::strings(),
+                    (Some(a), Some(b)) => crate::uses::joined(&a, b),
+                    (Some(ty), None) => ty,
+                    (None, ty) => ty.as_ref().or(want).unwrap_or(&Ty::Str).clone(),
+                };
                 let default = match use_.defaults.as_slice() {
                     [one] if literal(one) && !use_.tested => {
                         Some(self.expr(one, Some(&ty), line)?)
@@ -337,6 +342,7 @@ impl Play<'_> {
             ty: Ty::Any,
             default: None,
             nullable: false,
+            constant: false,
             give: Give::Host,
         });
         self.note(

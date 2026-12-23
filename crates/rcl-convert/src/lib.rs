@@ -10,6 +10,7 @@
 
 mod args;
 mod expr;
+mod inventory;
 mod jinja;
 mod modules;
 mod options;
@@ -86,26 +87,92 @@ impl Conversion {
     }
 }
 
-/// Converts the playbooks and the roles that `paths` name.
+/// Converts the playbooks, the roles and the inventories that `paths` name.
 pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
     let project = Project::default();
+    let mut playbooks = Vec::new();
+    let mut inventories = Vec::new();
     for path in paths {
         let shown = path.to_string_lossy().into_owned();
+        project.read(&shown);
         if path.is_dir() {
-            // One role stands at the top of the result, and next to other
-            // inputs each role has a directory.
-            let out = if paths.len() == 1 {
-                PathBuf::new()
-            } else {
-                roles::place(path)
-            };
-            roles::convert_role(&project, path, &out)?;
             continue;
         }
         let text = std::fs::read_to_string(path).map_err(|e| Error(format!("{shown}: {e}")))?;
-        playbook(&project, path, &text, false)?;
+        if text.starts_with("#!") {
+            return Err(Error(format!(
+                "{shown}: a program that writes an inventory is not run: convert its output"
+            )));
+        }
+        if is_inventory(path, &text) {
+            inventories.push((path, text));
+        } else {
+            playbooks.push((path, text));
+        }
+    }
+    // The variables of an inventory decide which defaults of a role need a
+    // parameter, so they are read first.
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for (path, _) in &playbooks {
+        let dir = path.parent().unwrap_or(Path::new("."));
+        if !dirs.iter().any(|d| d == dir) {
+            dirs.push(dir.to_path_buf());
+        }
+    }
+    for (path, text) in &inventories {
+        inventory::convert(&project, path, text, &dirs)?;
+    }
+    for path in paths.iter().filter(|p| p.is_dir()) {
+        // One role stands at the top of the result, and next to other
+        // inputs each role has a directory.
+        let out = if paths.len() == 1 {
+            PathBuf::new()
+        } else {
+            roles::place(path)
+        };
+        roles::convert_role(&project, path, &out)?;
+    }
+    for (path, text) in &playbooks {
+        if inventories.is_empty() {
+            variable_files(&project, path);
+        }
+        playbook(&project, path, text, false)?;
     }
     project.finish()
+}
+
+/// Notes that the variables next to a playbook belong to its inventory.
+fn variable_files(project: &Project, path: &Path) {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let found: Vec<&str> = ["group_vars", "host_vars"]
+        .into_iter()
+        .filter(|name| dir.join(name).is_dir())
+        .collect();
+    if !found.is_empty() {
+        project.report(&mut vec![Line {
+            file: path.to_string_lossy().into_owned(),
+            line: 1,
+            kind: Kind::Note,
+            text: format!(
+                "{} next to the playbook is not read: name the inventory in the same command, and its file gets the variables",
+                found.join(" and ")
+            ),
+        }]);
+    }
+}
+
+/// Whether a file is an inventory: a file of YAML that holds groups, or a
+/// file with another ending. A playbook is a list.
+fn is_inventory(path: &Path, text: &str) -> bool {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("yml" | "yaml" | "json") => inventory::holds_groups(text),
+        // A playbook can lack the ending.
+        None => !yaml::parse(text).is_ok_and(|doc| {
+            let plays = doc.items().unwrap_or_default();
+            plays.iter().any(|p| p.entries().is_some())
+        }),
+        Some(_) => true,
+    }
 }
 
 /// Whether an entry of a playbook imports another playbook.

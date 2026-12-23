@@ -5,6 +5,8 @@
 # People wrote the expected files after the documentation of Ansible: nothing
 # here runs Ansible.
 #
+# At the end a run reads the inventories that the tests of convert expect.
+#
 # usage: run-converted.sh runcil target
 #
 # runcil is the command, with RUNCIL_TOOLCHAIN set, and target the build
@@ -67,3 +69,18 @@ for case in "$cases"/*/; do
     count=$((count + 1))
 done
 [ "$count" -ge 3 ] || fail "three playbooks are expected, found $count"
+
+# A run reads the whole inventory before it selects a host. So a limit that
+# names nobody checks the file and contacts no machine.
+goldens=$(cd "$cases/../../crates/runcil/tests/convert" && pwd)
+echo 'message "Converted"' >"$work/site.rcl"
+for file in inventory/expected/hosts.yaml inventory-yaml/expected/production.yaml; do
+    status=0
+    "$runcil" run --inventory "$goldens/$file" --limit no-such-host "$work/site.rcl" \
+        >"$work/run" 2>&1 || status=$?
+    if [ "$status" -ne 2 ] || ! grep -q no-such-host "$work/run"; then
+        cat "$work/run" >&2
+        fail "$file: a run does not accept the inventory"
+    fi
+    echo "$file: a run reads the converted inventory"
+done

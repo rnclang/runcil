@@ -1,0 +1,12 @@
+- name: Write the configuration
+  template:
+    src: httpd.conf.j2
+    dest: /etc/httpd.conf
+    owner: "{{ http_user }}"
+    mode: "0640"
+- name: Create the roots
+  file:
+    path: "{{ item.root }}"
+    state: directory
+    mode: "0755"
+  loop: "{{ http_sites }}"

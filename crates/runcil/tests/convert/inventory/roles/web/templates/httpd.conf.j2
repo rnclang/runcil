@@ -1,0 +1,6 @@
+listen {{ http_port }}
+workers {{ http_workers }}
+{% for site in http_sites %}
+site {{ site.name }} {{ site.root }}{% if site.cache is defined %} cache {{ site.cache }}{% endif %}
+
+{% endfor %}

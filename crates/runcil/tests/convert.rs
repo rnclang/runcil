@@ -99,7 +99,7 @@ fn golden_cases() {
             .expect("a case")
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.ends_with(".yml") || n.ends_with(".yaml"))
+            .filter(|n| [".yml", ".yaml", ".ini"].iter().any(|e| n.ends_with(e)) || n == "hosts")
             .collect();
         if inputs.is_empty() {
             inputs = fs::read_dir(&case)
@@ -1915,6 +1915,110 @@ const ROWS: &[Row] = &[
         ],
         lacks: &["        web\n"],
     },
+    // Inventories.
+    Row {
+        name: "the order of the groups of Ansible",
+        files: &[
+            (
+                "hosts",
+                "[zoo]\nweb1\n[app:children]\nzoo\n[zoo:vars]\nlevel=1\nsize='a'\n[app:vars]\nlevel=2\n[bee]\nweb1\n[bee:vars]\nlevel=3\nrank=1\nansible_group_priority=5\n[tail]\nweb1\n[tail:vars]\nlevel=4\nrank=2\n",
+            ),
+            ("group_vars/app", "size: b\n"),
+            ("group_vars/tail", "ansible_group_priority: 9\n"),
+        ],
+        paths: &["hosts"],
+        status: 0,
+        has: &["web1: {groups: [app, bee, tail, zoo], vars: {rank: 1, size: b}}"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "hosts without a group",
+        files: &[
+            ("hosts.ini", "one:2200 user=x\ntwo\n[web]\nthree\n"),
+            ("group_vars/ungrouped.yml", "alone: true\n"),
+            ("group_vars/db.yml", "x: 1\n"),
+        ],
+        paths: &["hosts.ini"],
+        status: 0,
+        has: &[
+            "one: {port: 2200, vars: {alone: true, user: x}}",
+            "two: {vars: {alone: true}}",
+            "three: {groups: [web]}",
+            "group_vars/db.yml:1: note: the file is left out: no group of hosts.ini has the name db",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "values of an inventory that are no data",
+        files: &[(
+            "hosts.ini",
+            "[web]\na ansible_host={{ip}} ports=80,443\nb ansible_port=ssh ansible_password=x my-var=1 mode='0644' ok=1\n",
+        )],
+        paths: &["hosts.ini"],
+        status: 1,
+        has: &[
+            "hosts.ini:2: not converted: the value of ansible_host is not converted",
+            "hosts.ini:2: not converted: the value of ports is not converted: Python reads 80,443 as a tuple; write it in YAML",
+            "hosts.ini:3: not converted: the value of ansible_port is not converted: it is no number of a port",
+            "hosts.ini:3: not converted: ansible_password is not converted",
+            "hosts.ini:3: not converted: the value of my-var is not converted",
+            "b: {groups: [web], vars: {mode: \"0644\", ok: 1}}",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "an inventory of YAML without an ending",
+        files: &[(
+            "hosts",
+            "web:\n  hosts:\n    a:\n      ansible_user: 1000\n      ansible_port: \"2222\"\n    \"10.0.0.7\":\n",
+        )],
+        paths: &["hosts"],
+        status: 0,
+        has: &[
+            "a: {port: 2222, user: \"1000\", groups: [web]}",
+            "\"10.0.0.7\": {groups: [web]}",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a program that writes an inventory",
+        files: &[("hosts", "#!/bin/sh\necho {}\n")],
+        paths: &["hosts"],
+        status: 2,
+        has: &["hosts: a program that writes an inventory is not run"],
+        lacks: &[],
+    },
+    Row {
+        name: "an inventory gives the types and the defaults of a role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {more: 2}\n  roles: [web]\n  tasks:\n    - command: a {{ item.name }}\n      loop: \"{{ users }}\"\n",
+            ),
+            (
+                "roles/web/defaults/main.yml",
+                "port: 80\nurl: http://{{ port }}\nmore: 1\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: b {{ port }} {{ url }} {{ more }} {{ level }}\n",
+            ),
+            (
+                "hosts.yml",
+                "all:\n  vars:\n    port: 8080\n    url: http://a\n    level: 3\n    users: [{name: a, uid: 1}, {name: b, tags: [x]}]\n  hosts:\n    a:\n",
+            ),
+        ],
+        paths: &["a.yml", "hosts.yml"],
+        status: 1,
+        has: &[
+            "param port: int = 80",
+            "param level: int",
+            "tags?: list[string]",
+            "uid?: int",
+            "not converted: the inventory sets url, and its default in the role web reads other variables",
+        ],
+        lacks: &["port: 80, level"],
+    },
     // Playbooks of playbooks, and a role as the input.
     Row {
         name: "a playbook imports others",
@@ -1987,7 +2091,7 @@ fn small_playbooks() {
         let (status, report) = runcil(&dir, &args);
         let mut all: String = tree(&dir.join("out"))
             .into_iter()
-            .filter(|(p, _)| p.ends_with(".rcl"))
+            .filter(|(p, _)| p.ends_with(".rcl") || p.ends_with(".yaml"))
             .map(|(_, b)| String::from_utf8(b).expect("UTF-8"))
             .collect();
         all.push_str(&report);

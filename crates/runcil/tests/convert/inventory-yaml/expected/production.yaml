@@ -1,0 +1,22 @@
+# Converted from production.yml.
+hosts:
+  control-1: {user: admin, groups: [all, cluster, control]}
+  control-2: {user: admin, groups: [all, cluster, control]}
+  control-3: {user: admin, groups: [all, cluster, control]}
+  jump.example.com: {user: admin, groups: [all]}
+  old_1: {address: "192.0.2.7", user: root, groups: [all, legacy]}
+  worker-1:
+    user: admin
+    groups: [all, cluster, workers]
+    vars:
+      labels: {disk: ssd, zone: a}
+  worker-2:
+    user: admin
+    groups: [all, cluster, legacy, workers]
+    vars:
+      labels: {disk: hdd, zone: b}
+
+groups:
+  all: {vars: {region: eu-1}}
+  cluster: {vars: {log_level: info, version_var: "1.30"}}
+  control: {vars: {log_level: warn}}

@@ -107,6 +107,39 @@ impl Ty {
         }
     }
 
+    /// The type of a value that is data. `None` for a value without a type
+    /// of its own, such as null.
+    pub fn of(a: &crate::args::Arg) -> Option<Ty> {
+        use crate::args::Arg;
+        use crate::value::Scalar;
+        Some(match a {
+            Arg::Scalar { value, .. } => match value {
+                Scalar::Str(_) => Ty::Str,
+                Scalar::Int(_) => Ty::Int,
+                Scalar::Float(_) => Ty::Float,
+                Scalar::Bool(_) => Ty::Bool,
+                _ => return None,
+            },
+            Arg::List(items) => {
+                let mut types = items.iter().map(Ty::of);
+                let Some(first) = types.next() else {
+                    return Some(Ty::Empty);
+                };
+                Ty::List(Box::new(types.try_fold(first?, |a, b| a.common(&b?))?))
+            }
+            Arg::Map(entries) => {
+                let fields = entries.iter().map(|(name, v)| {
+                    Some(Field {
+                        name: crate::value::is_name(name).then(|| name.clone())?,
+                        ty: Ty::of(v)?,
+                        optional: false,
+                    })
+                });
+                Ty::Record(fields.collect::<Option<_>>()?)
+            }
+        })
+    }
+
     /// The type of a place that takes values of both types.
     pub fn common(&self, other: &Ty) -> Option<Ty> {
         match (self, other) {

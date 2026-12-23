@@ -1,0 +1,11 @@
+## Set up the web servers
+##
+## Converted from site.yml:23. Ansible ran the play on the hosts web.
+
+import "./roles/web/web.rcl" as web
+
+params:
+    embed web.Params
+
+sudo.web:
+    forward args

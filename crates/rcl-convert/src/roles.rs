@@ -40,6 +40,9 @@ struct Shared {
     playbooks: HashMap<PathBuf, String>,
     /// The tags by their symbols.
     tags: HashMap<String, String>,
+    /// The variables that the inventories of the input set. The type is that
+    /// of all their values, if they have one.
+    known: HashMap<String, Option<Ty>>,
     /// The first file that is not YAML.
     error: Option<Error>,
 }
@@ -139,6 +142,26 @@ impl Project {
         }
     }
 
+    /// Notes a variable that an inventory sets, with the type of the value.
+    pub fn set_by_inventory(&self, name: &str, ty: Option<Ty>) {
+        let known = &mut self.shared.borrow_mut().known;
+        let ty = match known.get(name) {
+            None => ty,
+            Some(before) => before.as_ref().zip(ty).and_then(|(a, b)| a.common(&b)),
+        };
+        known.insert(name.to_owned(), ty);
+    }
+
+    /// The type of the values that the inventories have for a variable.
+    pub fn inventory_type(&self, name: &str) -> Option<Ty> {
+        self.shared.borrow().known.get(name).cloned().flatten()
+    }
+
+    /// Whether an inventory of the input sets the variable.
+    fn in_inventory(&self, name: &str) -> bool {
+        self.shared.borrow().known.contains_key(name)
+    }
+
     /// Remembers the order of the files for the report.
     pub fn read(&self, shown: &str) {
         let mut shared = self.shared.borrow_mut();
@@ -224,6 +247,9 @@ pub struct Take {
     pub ty: Ty,
     /// The default of the module.
     pub default: Option<String>,
+    /// The default means the same in another file: it reads no parameter and
+    /// names no type.
+    pub constant: bool,
     /// The parameter can be null: the variable can be undefined.
     pub nullable: bool,
     /// How the caller gives it.
@@ -527,7 +553,7 @@ pub fn convert_role(project: &Project, dir: &Path, out: &Path) -> Result<(), Err
         .unwrap_or_else(|| "role".into());
     let Some(role) = Role::load(project, &name, dir) else {
         return Err(Error(format!(
-            "{shown}: the directory holds no role: it has no tasks, handlers, defaults, vars or meta"
+            "{shown}: the directory holds no role: it has no tasks, handlers, defaults, vars or meta. Name an inventory by its file"
         )));
     };
     module_of(project, &role, Outer::default(), out);
@@ -992,9 +1018,11 @@ impl Play<'_> {
         self.outer.foreign.get(name)
     }
 
-    /// The type that the caller of this module has for `name`.
-    pub(crate) fn hint(&self, name: &str) -> Option<&Ty> {
-        self.outer.hints.get(name).map(|h| &h.ty)
+    /// The type that the caller of this module or an inventory has for
+    /// `name`.
+    pub(crate) fn hint(&self, name: &str) -> Option<Ty> {
+        let outer = self.outer.hints.get(name).map(|h| h.ty.clone());
+        outer.or_else(|| self.project.inventory_type(name))
     }
 
     /// Declares a secret of the file.
@@ -1013,6 +1041,7 @@ impl Play<'_> {
             ty: Ty::Str,
             default: None,
             nullable: false,
+            constant: false,
             give: Give::Secret,
         });
         let binding = Binding::secret(ident);
@@ -1700,8 +1729,23 @@ impl Play<'_> {
         let mut forward = embed || !same.is_empty();
         let mut kept = Vec::new();
         for take in rest {
-            if take.default.is_some() && module.role {
-                kept.push(take.name.as_str());
+            if let Some(default) = take.default.as_ref().filter(|_| module.role) {
+                if !self.project.in_inventory(&take.name) {
+                    kept.push(take.name.as_str());
+                } else if take.constant {
+                    // `forward args` gives it only if the inventory has it.
+                    let default = Some(default.clone());
+                    self.parameter(&take.name, take.ty.clone(), default, false, line)?;
+                    forward = true;
+                } else {
+                    self.report(
+                        line,
+                        format!(
+                            "the inventory sets {}, and its default in the role {} reads other variables: declare a parameter for it and give it to the role",
+                            take.name, module.name
+                        ),
+                    );
+                }
                 continue;
             }
             let default = if take.nullable {
