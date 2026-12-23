@@ -106,7 +106,7 @@ fn output_level(output: Option<&Expr>) -> Level {
 /// their rows: the parameters, then the secrets.
 fn inputs(scenario: &Scenario) -> impl Iterator<Item = VarId> {
     let params = scenario.params.iter().map(|param| param.var);
-    params.chain(scenario.secrets.iter().copied())
+    params.chain(scenario.secrets.iter().map(|secret| secret.var))
 }
 
 /// Every step of `steps` and of the sequences and handlers inside them.
@@ -305,7 +305,7 @@ impl<'a> Gen<'a> {
         for param in &scenario.params {
             rows.push(self.param(param, module.is_none())?);
         }
-        for &secret in &scenario.secrets {
+        for secret in &scenario.secrets {
             rows.push(self.secret(secret, module.is_none())?);
         }
         let params = self.array(&self.params_name(module), "rcl_param", &rows)?;
@@ -431,10 +431,7 @@ impl<'a> Gen<'a> {
             ("ty_len", Word::Int(len(&ty))),
             ("primary", Word::Int(option.primary.into())),
         ];
-        if let Some(doc) = &option.doc {
-            row.push(("doc", Word::Ptr(self.strings.get(doc))));
-            row.push(("doc_len", Word::Int(len(doc))));
-        }
+        row.extend(self.doc(option.doc.as_deref()));
         if let Some(text) = &option.default_text {
             row.push(("default_text", Word::Ptr(self.strings.get(text))));
             row.push(("default_len", Word::Int(len(text))));
@@ -476,8 +473,7 @@ impl<'a> Gen<'a> {
                 row.push(("given_count", Word::Int(count)));
             }
             Origin::Prompt(question) => {
-                row.push(("doc", Word::Ptr(self.strings.get(question))));
-                row.push(("doc_len", Word::Int(len(question))));
+                row.extend(self.doc(Some(question)));
             }
             _ => {}
         }
@@ -485,13 +481,14 @@ impl<'a> Gen<'a> {
     }
 
     /// The row of a secret, which has a value before the first step. Only
-    /// the entry scenario has the type, which a source of a secret needs.
-    fn secret(&mut self, secret: VarId, entry: bool) -> Result<Row, Error> {
-        let var = &self.vars[secret as usize];
+    /// the entry scenario has the type, which a source of a secret needs,
+    /// and the text of the help.
+    fn secret(&mut self, secret: &rcl_plan::Secret, entry: bool) -> Result<Row, Error> {
+        let var = &self.vars[secret.var as usize];
         let mut row = vec![
             ("name", Word::Ptr(self.strings.get(&var.name))),
             ("name_len", Word::Int(len(&var.name))),
-            ("slot", Word::Int(self.frames[0][&secret])),
+            ("slot", Word::Int(self.frames[0][&secret.var])),
             ("primary", Word::Int(0)),
             ("secret", Word::Int(1)),
         ];
@@ -505,9 +502,20 @@ impl<'a> Gen<'a> {
                 ("ty", Word::Ptr(self.strings.get(&ty))),
                 ("ty_len", Word::Int(len(&ty))),
             ]);
-            row.extend(self.origin(secret)?);
+            row.extend(self.doc(secret.doc.as_deref()));
+            row.extend(self.origin(secret.var)?);
         }
         Ok(row)
+    }
+
+    /// The documentation comment of a parameter or a secret, if it has one.
+    fn doc(&mut self, doc: Option<&str>) -> Row {
+        doc.map_or_else(Vec::new, |doc| {
+            vec![
+                ("doc", Word::Ptr(self.strings.get(doc))),
+                ("doc_len", Word::Int(len(doc))),
+            ]
+        })
     }
 
     /// The row of an argument. A value that is not public has a level, and

@@ -207,7 +207,7 @@ impl<'a> Checker<'a> {
             secrets: self
                 .secrets
                 .iter()
-                .map(|&var| {
+                .map(|&rcl_plan::Secret { var, .. }| {
                     (
                         self.vars[var as usize].name.clone(),
                         self.var_types[var as usize].clone(),

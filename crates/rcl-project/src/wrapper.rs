@@ -6,7 +6,7 @@
 //! user of the login, are defaults of its parameters. The program gets the
 //! others from its command line and its surroundings ([`Origin`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use rcl_plan::{Hosts, Origin, Plan, Type};
@@ -118,7 +118,7 @@ impl Wrapper {
             .scenario
             .secrets
             .iter()
-            .map(|&id| &entry.variables[id as usize])
+            .map(|s| &entry.variables[s.var as usize])
             .map(|v| (v.name.as_str(), v.ty.source_name()))
             .collect();
         let params: Vec<(&str, &Type)> = entry
@@ -219,7 +219,8 @@ impl Wrapper {
     }
 
     /// Adds to the checked plan of the wrapper what its program needs:
-    /// the command line of `entry` and the origins of the values.
+    /// the command line of `entry`, the comments of its secrets and the
+    /// origins of the values.
     ///
     /// # Panics
     ///
@@ -242,8 +243,18 @@ impl Wrapper {
                 ..option.clone()
             }
         });
+        let docs: BTreeMap<&str, &str> = (entry.scenario.secrets.iter())
+            .filter_map(|s| {
+                let name = &entry.variables[s.var as usize].name;
+                Some((name.as_str(), s.doc.as_deref()?))
+            })
+            .collect();
+        for secret in &mut plan.scenario.secrets {
+            let name = plan.variables[secret.var as usize].name.as_str();
+            secret.doc = docs.get(name).map(|&doc| doc.to_owned());
+        }
         let inputs = (plan.scenario.params.iter().map(|p| p.var))
-            .chain(plan.scenario.secrets.iter().copied());
+            .chain(plan.scenario.secrets.iter().map(|s| s.var));
         let origins = inputs.filter_map(|var| {
             let name = &plan.variables[var as usize].name;
             let origin = self.origins.iter().find(|(n, _)| n == name)?;

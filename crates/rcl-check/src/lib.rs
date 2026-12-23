@@ -311,7 +311,7 @@ struct Checker<'a> {
     /// expression resets it for its parts.
     streams: stream::Streams,
     /// The secrets in the order of their declarations.
-    secrets: Vec<VarId>,
+    secrets: Vec<rcl_plan::Secret>,
     /// The levels of the fields of each result, by its variable.
     shapes: HashMap<VarId, secret::Shape>,
     /// The class of the sink that each insertion of the next string literal
@@ -531,9 +531,7 @@ impl<'a> Checker<'a> {
             .peekable();
         for param in sources {
             while let Some(secret) = secrets.next_if(|s| s.span.start < param.name.span.start) {
-                if let Some(var) = self.secret(secret) {
-                    self.secrets.push(var);
-                }
+                self.secret(secret);
             }
             let var = self.declare(&param.name, VarKind::Param, 0, false);
             if let Some(var) = var {
@@ -574,9 +572,7 @@ impl<'a> Checker<'a> {
             param_vars.push(var);
         }
         for secret in secrets {
-            if let Some(var) = self.secret(secret) {
-                self.secrets.push(var);
-            }
+            self.secret(secret);
         }
         self.bound = step::bound_names(&file.items);
         let parts = step::parts(&file.items);

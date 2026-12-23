@@ -57,7 +57,7 @@ impl Sources {
         let mut failed = HashMap::new();
         let secrets = scenario.secrets.iter();
         let names: Vec<&str> = secrets
-            .map(|&id| variables[id as usize].name.as_str())
+            .map(|secret| variables[secret.var as usize].name.as_str())
             .collect();
         for &name in &names {
             if line.secrets.contains_key(name) {
