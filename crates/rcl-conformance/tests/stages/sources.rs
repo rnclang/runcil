@@ -362,11 +362,15 @@ fn on_terminal(mut command: Command, bytes: &[u8], line: &str) -> (Output, Strin
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // SAFETY: the closure runs in the child between fork and exec and calls
-    // only setsid(2), ioctl(2) and dup2(2), which are async-signal-safe.
-    // Both descriptors stay open until the child has started.
+    // only setsid(2), ioctl(2), fcntl(2) and dup2(2), which are
+    // async-signal-safe. Both descriptors stay open until the child has
+    // started. The copy above 9 is for a reader that has the number
+    // DESCRIPTOR already: dup2 would leave it to close at exec.
     unsafe {
         command.pre_exec(move || {
-            if libc::setsid() < 0
+            let read = libc::fcntl(read, libc::F_DUPFD_CLOEXEC, 10);
+            if read < 0
+                || libc::setsid() < 0
                 || libc::ioctl(tty, libc::TIOCSCTTY as _, 0) < 0
                 || libc::dup2(read, DESCRIPTOR) < 0
             {
