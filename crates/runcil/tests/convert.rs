@@ -613,6 +613,43 @@ const ROWS: &[Row] = &[
         lacks: &["Run the handlers", "not converted"],
     },
     Row {
+        name: "flush_handlers in a block, behind it, and a later notification",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - name: Change it\n      block:\n        - command: a\n          notify: one\n        - meta: flush_handlers\n        - command: b\n          notify: one\n    - command: c\n    - meta: flush_handlers\n    - command: d\n      notify: one\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"a\":\n                            policy:\n                                changedWhen: true\n                            notify: one_3\n",
+            "exec \"b\":\n                    policy:\n                        changedWhen: true\n                    notify: one_2\n",
+            "exec \"d\":\n    policy:\n        changedWhen: true\n    notify: one\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "flush_handlers in a block with a condition",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - when: x == '1'\n      block:\n        - command: a\n          notify: one\n        - meta: flush_handlers\n        - command: b\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["            when: x == \"1\"\n", "    handler one:\n"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a handler that waits already and one that is defined later",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      notify: one\n    - command: b\n      notify: two\n    - command: c\n      notify: one\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:7: not converted: Ansible runs the handler one before two"],
+        lacks: &[],
+    },
+    Row {
         name: "flush_handlers in a file of tasks",
         files: &[
             (
@@ -689,6 +726,27 @@ const ROWS: &[Row] = &[
         status: 0,
         has: &["handler one:\n"],
         lacks: &["not converted", "note:"],
+    },
+    Row {
+        name: "a role that ends with flush_handlers under a condition",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [web]\n  tasks:\n    - command: after\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: b\n  notify: one\n- when: x == '1'\n  block:\n    - command: c\n    - meta: flush_handlers\n",
+            ),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: one\n  command: run one\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["note: the handlers of the roles run at the end of each role (web)"],
+        lacks: &["not converted"],
     },
     Row {
         name: "flush_handlers in a file with tags",
@@ -2091,6 +2149,54 @@ const ROWS: &[Row] = &[
         status: 0,
         has: &["param name: string\n", "exec \"serve $name_2 $name\""],
         lacks: &["not converted"],
+    },
+    Row {
+        name: "include_vars with its file under args in a file of tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars:\n    name: old\n  tasks:\n    - import_tasks: more.yml\n    - command: serve {{ name }}\n",
+            ),
+            (
+                "more.yml",
+                "- include_vars: {}\n  args:\n    file: site.yml\n- debug:\n    msg: hello\n",
+            ),
+            ("vars/site.yml", "name: new\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["    name_2: \"new\"\n", "exec \"serve $name_2\""],
+        lacks: &["not converted", "import"],
+    },
+    Row {
+        name: "a variable with the name of the fact in include_vars",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars:\n    ansible_os_family: Debian\n  tasks:\n    - include_vars: \"{{ ansible_os_family }}.yml\"\n",
+            ),
+            ("vars/Debian.yml", "name: a\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: a variable of the playbook has the name of the fact in include_vars",
+        ],
+        lacks: &["match"],
+    },
+    Row {
+        name: "every variable of include_vars was set before",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - set_fact:\n        name: one\n    - include_vars: \"{{ ansible_os_family }}.yml\"\n",
+            ),
+            ("vars/Debian.yml", "name: a\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:5: not converted: a task set every variable of include_vars before"],
+        lacks: &["match"],
     },
     Row {
         name: "include_vars with a tag",

@@ -154,6 +154,7 @@ impl Play<'_> {
                 let module = k.text().and_then(modules::short_name);
                 if module == Some("include_vars")
                     && let Ok(mut args) = Args::of("include_vars", v, modules::form("include_vars"))
+                    && n.get("args").is_none_or(|a| args.extend(a).is_ok())
                     && let Some(Ok(name)) = file_in(&mut args).map(|a| Name::of(&a))
                 {
                     out.extend(self.cases(&name).into_iter().map(|c| (c.input, c.vars)));
@@ -198,7 +199,13 @@ impl Play<'_> {
                 );
             }
             Name::Literal(_) => None,
-            Name::System { fact, .. } => Some(self.expr(fact, None, node.line)?.code),
+            Name::System { fact, .. } => {
+                let t = self.expr(fact, None, node.line)?;
+                if !matches!(t.ty, Ty::Family | Ty::Distribution) {
+                    return Err("a variable of the playbook has the name of the fact in include_vars, so the file does not depend on the system: write its name".into());
+                }
+                Some(t.code)
+            }
         };
         self.unused(&name, &cases, node.line);
         let mut waiting = self.included_names(&cases)?;
@@ -230,6 +237,9 @@ impl Play<'_> {
             }
             !wins
         });
+        if waiting.is_empty() && subject.is_some() {
+            return Err("a task set every variable of include_vars before, and those values win: what is left is the error on a system without a file, so write fail with a condition for it".into());
+        }
         let names = waiting.clone();
         let taken = self.st.takes.len();
         let out = self.included_values(node, waiting, &cases, subject.as_deref());

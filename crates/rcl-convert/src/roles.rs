@@ -1576,6 +1576,7 @@ impl Play<'_> {
             let c = self.cond(&Arg::of(w), node.line)?;
             inner.known.extend_from_slice(&c.yes);
             inner.when.push(c);
+            inner.conditional = true;
             let mut words = Vec::new();
             crate::play::condition_words(&Arg::of(w), &mut words);
             inner.reads.extend(self.reached(words));

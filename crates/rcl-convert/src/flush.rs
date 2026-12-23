@@ -59,7 +59,8 @@ fn targets(prop: &Prop) -> Vec<&str> {
     }
 }
 
-/// Gives the handlers in `names` their new names below `list`.
+/// Gives the handlers in `names` their new names below `list`. A group that
+/// declares a handler with the same name means its own.
 fn rename(list: &mut [Item], names: &HashMap<String, String>) {
     for item in list {
         match item {
@@ -77,11 +78,13 @@ fn rename(list: &mut [Item], names: &HashMap<String, String>) {
                 }
             }
             Item::Group(group) => {
+                let mut names = names.clone();
+                names.retain(|name, _| group.handlers.iter().all(|h| h.name != *name));
                 for list in [&mut group.steps, &mut group.on_failure, &mut group.always] {
-                    rename(list, names);
+                    rename(list, &names);
                 }
                 for handler in &mut group.handlers {
-                    rename(&mut handler.steps, names);
+                    rename(&mut handler.steps, &names);
                 }
             }
             Item::Values(..) | Item::Comment(_) => {}
@@ -154,6 +157,8 @@ impl Play<'_> {
                 ));
             }
         }
+        // The condition of a block around it needs no care: the tasks that
+        // notify the handlers of the group have the same one.
         if inh.handler {
             return Err("flush_handlers in a handler is not converted".into());
         }
@@ -163,7 +168,7 @@ impl Play<'_> {
         self.st.flushes = true;
         // The handlers of the file run there anyway.
         if inh.last {
-            self.st.flushed_last = true;
+            self.st.flushed_last = !inh.conditional;
             return Ok(());
         }
         if outside > 0 {
@@ -259,7 +264,8 @@ impl Play<'_> {
 
     /// Reports the handlers that Ansible runs before one that waits already.
     /// It runs them in the order of their definition, and a scenario in the
-    /// order in which they are notified.
+    /// order in which they are notified. A handler that an earlier step
+    /// notifies too is no exception: that step can change nothing.
     pub(crate) fn out_of_order(&mut self, notify: &[String], line: usize) {
         for new in notify {
             let place = self.handler_place(new);

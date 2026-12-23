@@ -214,6 +214,8 @@ pub(crate) struct Inherit {
     pub handler: bool,
     /// Nothing follows the task before the handlers of the file run.
     pub last: bool,
+    /// A block or a file of tasks around the task has a condition.
+    pub conditional: bool,
     pub env: Vec<(String, Arg)>,
     /// A block around the task gives an environment.
     block_env: bool,
@@ -1832,6 +1834,7 @@ impl<'a> Play<'a> {
             let c = self.cond(&Arg::of(w), node.line)?;
             inner.known.extend_from_slice(&c.yes);
             inner.when.push(c);
+            inner.conditional = true;
             let mut words = Vec::new();
             condition_words(&Arg::of(w), &mut words);
             inner.reads.extend(self.reached(words));

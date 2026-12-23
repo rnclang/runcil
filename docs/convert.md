@@ -270,8 +270,8 @@ exec "curl -fsS http://localhost:8080/health"
 - As the last task, and where no task before it notifies a handler,
   `flush_handlers` is left out.
 - In a block or a file of tasks it is reported if a task before the block or the
-  file notified a handler. So is `flush_handlers` with a condition or with the
-  tag `never`.
+  file notified a handler. So is `flush_handlers` with a `when` of its own or with
+  the tag `never`.
 - The group runs its handlers in every run. Ansible leaves `flush_handlers` out
   in a run with `--tags` that does not select it. A note says so in a playbook
   with tags.
