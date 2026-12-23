@@ -288,8 +288,9 @@ impl Program {
         Ok(dir)
     }
 
-    /// The command of a case, which reports its events as JSON.
-    pub fn command(&self) -> Command {
+    /// The command of a case, which reports its events as `events`, `json`
+    /// or `text`.
+    pub fn command(&self, events: &str) -> Command {
         let mut command = match self.emulator {
             Some(emulator) => {
                 let mut command = Command::new(emulator);
@@ -299,7 +300,7 @@ impl Program {
             None => Command::new(&self.path),
         };
         command
-            .args(["--events", "json"])
+            .args(["--events", events])
             .env("RUNCIL_HISTORY", "off")
             .env_remove("RUNCIL_WORLD");
         command
@@ -308,7 +309,7 @@ impl Program {
     /// Starts the case `index` with `args` and waits for its end.
     pub fn run(&self, index: usize, args: &Value, options: &[&str]) -> Result<Output, String> {
         let mut child = self
-            .command()
+            .command("json")
             .args(options)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

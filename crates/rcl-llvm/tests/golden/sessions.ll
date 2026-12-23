@@ -1,8 +1,7 @@
 target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
 target triple = "arm64-apple-macosx11.0.0"
 
-; The functions, the operations and the session types of the runtime,
-; interface 1. Written by `cargo xtask pack` from rt.bc.
+; The functions and the data symbols of the runtime, interface 1. Written by `cargo xtask pack` from rt.bc.
 declare void @rcl_abi_1()
 declare i32 @rcl_any_field(ptr, i32, ptr, ptr, ptr)
 declare i32 @rcl_any_index(ptr, i32, ptr, ptr, ptr)
@@ -159,6 +158,7 @@ declare i32 @rcl_v_truth(ptr)
 @rcl_op_random_string = external constant <{ ptr, ptr }>
 @rcl_op_reboot = external constant <{ ptr, ptr }>
 @rcl_op_sleep = external constant <{ ptr, ptr }>
+@rcl_selection = external constant <{ ptr, ptr }>
 @rcl_session_local = external constant <{ ptr, ptr }>
 @rcl_session_ssh = external constant <{ ptr, ptr }>
 @rcl_session_sudo = external constant <{ ptr, ptr }>
@@ -236,7 +236,7 @@ declare i32 @rcl_v_truth(ptr)
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { i64 4, ptr null, i64 11, i64 0, ptr @args.10, i64 1, ptr null, i64 0, ptr null, i64 0, i64 0, i64 0, i64 0 },
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 12, i64 0, ptr @args.11, i64 3, ptr null, i64 0, ptr null, i64 0, i64 0, i64 0, i64 0 }
 ]
-@seq.7 = private constant { i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64 } { i64 1, ptr @steps.13, i64 3, ptr null, i64 0, ptr null, i64 0, ptr @ses.8, i64 1 }
+@seq.7 = private constant { i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64 } { i64 1, ptr @steps.13, i64 3, ptr null, i64 0, ptr null, i64 0, ptr @ses.8, i64 1, i64 0 }
 @props.14 = private unnamed_addr constant [3 x { i64, i64, ptr, ptr, i64, ptr }] [
   { i64, i64, ptr, ptr, i64, ptr } { i64 1, i64 8, ptr @e.6, ptr null, i64 0, ptr null },
   { i64, i64, ptr, ptr, i64, ptr } { i64 19, i64 15, ptr null, ptr null, i64 0, ptr @ses.8 },
@@ -287,7 +287,7 @@ declare i32 @rcl_v_truth(ptr)
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 22, i64 0, ptr @args.24, i64 3, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 },
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 24, i64 0, ptr @args.26, i64 3, ptr @props.27, i64 1, i64 0, i64 0, i64 0, i64 0, i64 0 }
 ]
-@seq.15 = private constant { i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64 } { i64 1, ptr @steps.28, i64 2, ptr null, i64 0, ptr null, i64 0, ptr @ses.22, i64 1 }
+@seq.15 = private constant { i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64 } { i64 1, ptr @steps.28, i64 2, ptr null, i64 0, ptr null, i64 0, ptr @ses.22, i64 1, i64 0 }
 @positions = private unnamed_addr constant [26 x { ptr, i64, i64, i64 }] [
   { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 8, i64 15 },
   { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 9, i64 15 },
@@ -322,7 +322,7 @@ declare i32 @rcl_v_truth(ptr)
   { ptr, i64, ptr } { ptr @s.22, i64 11, ptr @digest.0 },
   { ptr, i64, ptr } { ptr @s.32, i64 8, ptr @digest.1 }
 ]
-@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64, ptr, i64, ptr, i64, ptr, i64 } { ptr @positions, i64 26, ptr @params, i64 2, i64 2, ptr @steps.21, i64 6, ptr null, ptr null, i64 0, ptr @ses.1, i64 3, ptr @s.32, i64 8, ptr @sources, i64 2 }
+@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64 } { ptr @positions, i64 26, ptr @params, i64 2, i64 2, ptr @steps.21, i64 6, ptr null, ptr null, i64 0, ptr @ses.1, i64 3, ptr @s.32, i64 8, ptr @sources, i64 2, i64 0, i64 0, i64 0, i64 0, i64 0 }
 
 define internal i32 @e.0(ptr %ctx, ptr %frame, ptr %out) {
 entry:

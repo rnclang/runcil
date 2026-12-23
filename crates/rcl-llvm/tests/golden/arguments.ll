@@ -1,8 +1,7 @@
 target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
 target triple = "arm64-apple-macosx11.0.0"
 
-; The functions, the operations and the session types of the runtime,
-; interface 1. Written by `cargo xtask pack` from rt.bc.
+; The functions and the data symbols of the runtime, interface 1. Written by `cargo xtask pack` from rt.bc.
 declare void @rcl_abi_1()
 declare i32 @rcl_any_field(ptr, i32, ptr, ptr, ptr)
 declare i32 @rcl_any_index(ptr, i32, ptr, ptr, ptr)
@@ -159,6 +158,7 @@ declare i32 @rcl_v_truth(ptr)
 @rcl_op_random_string = external constant <{ ptr, ptr }>
 @rcl_op_reboot = external constant <{ ptr, ptr }>
 @rcl_op_sleep = external constant <{ ptr, ptr }>
+@rcl_selection = external constant <{ ptr, ptr }>
 @rcl_session_local = external constant <{ ptr, ptr }>
 @rcl_session_ssh = external constant <{ ptr, ptr }>
 @rcl_session_sudo = external constant <{ ptr, ptr }>
@@ -207,7 +207,7 @@ declare i32 @rcl_v_truth(ptr)
 @sources = private unnamed_addr constant [1 x { ptr, i64, ptr }] [
   { ptr, i64, ptr } { ptr @s.8, i64 8, ptr @digest.0 }
 ]
-@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64, i64, i64, ptr, i64, ptr, i64 } { ptr @positions, i64 4, ptr @params, i64 2, i64 4, ptr @steps.4, i64 3, ptr @e.4, ptr null, i64 0, i64 0, i64 0, ptr @s.8, i64 8, ptr @sources, i64 1 }
+@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64 } { ptr @positions, i64 4, ptr @params, i64 2, i64 4, ptr @steps.4, i64 3, ptr @e.4, ptr null, i64 0, i64 0, i64 0, ptr @s.8, i64 8, ptr @sources, i64 1, i64 0, i64 0, i64 0, i64 0, i64 0 }
 
 define internal i32 @e.0(ptr %ctx, ptr %frame, ptr %out) {
 entry:

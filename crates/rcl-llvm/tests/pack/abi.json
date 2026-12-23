@@ -2444,6 +2444,26 @@
         {
           "name": "source_count",
           "optional": true
+        },
+        {
+          "name": "sel",
+          "optional": true
+        },
+        {
+          "name": "tags",
+          "optional": true
+        },
+        {
+          "name": "tag_count",
+          "optional": true
+        },
+        {
+          "name": "select",
+          "optional": true
+        },
+        {
+          "name": "selection",
+          "optional": true
         }
       ],
       "name": "rcl_program"
@@ -2501,6 +2521,10 @@
         },
         {
           "name": "session_count",
+          "optional": true
+        },
+        {
+          "name": "sel",
           "optional": true
         }
       ],
@@ -2633,6 +2657,86 @@
         }
       ],
       "name": "rcl_test"
+    },
+    {
+      "fields": [
+        {
+          "name": "name",
+          "optional": false
+        },
+        {
+          "name": "name_len",
+          "optional": false
+        }
+      ],
+      "name": "rcl_tag"
+    },
+    {
+      "fields": [
+        {
+          "name": "steps",
+          "optional": true
+        },
+        {
+          "name": "unit_tags",
+          "optional": true
+        },
+        {
+          "name": "unit_tag_count",
+          "optional": true
+        },
+        {
+          "name": "output_reads",
+          "optional": true
+        },
+        {
+          "name": "output_read_count",
+          "optional": true
+        }
+      ],
+      "name": "rcl_sel"
+    },
+    {
+      "fields": [
+        {
+          "name": "tags",
+          "optional": true
+        },
+        {
+          "name": "tag_count",
+          "optional": true
+        },
+        {
+          "name": "reads",
+          "optional": true
+        },
+        {
+          "name": "read_count",
+          "optional": true
+        },
+        {
+          "name": "read_only",
+          "optional": true
+        }
+      ],
+      "name": "rcl_sel_step"
+    },
+    {
+      "fields": [
+        {
+          "name": "step",
+          "optional": false
+        },
+        {
+          "name": "pos",
+          "optional": false
+        },
+        {
+          "name": "output",
+          "optional": true
+        }
+      ],
+      "name": "rcl_read"
     },
     {
       "fields": [

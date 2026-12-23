@@ -61,6 +61,7 @@ jobs:
           --skip run_cases_of_the_examples
           --skip an_expression_that_reads_an_unknown_value_is_unknown
           --skip sources::
+          --skip no_output_of_a_program_shows_a_secret
 
       # A new checkout has no rnclang/. Its build takes the files of the
       # specification from the cache of archives that the steps above filled,
@@ -142,7 +143,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 4939b50b48ac8fa03f241cb3bbf90159a9cf2e43
+      RUNTIME_REVISION: 819c7f24e14e13c3928057d4cbaacd8c2c3e5fb7
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}

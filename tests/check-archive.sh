@@ -3141,4 +3141,4 @@ offline "$runcil" build --target linux/amd64 -o message message.rcl
     echo "The cross build targets $other. The message program targets linux/amd64."
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 # The limit of design/runtime.md, section 10, for a program with one message.
-test "$(wc -c < message)" -le 1050000
+test "$(wc -c < message)" -le 1000000
