@@ -1039,6 +1039,23 @@ fn a_stream_of_a_value_passes_its_bytes() {
     );
 }
 
+/// A probe is an operation of its own in the pack, and `sh` is an `exec`
+/// (design/runtime.md, section 3.3).
+#[test]
+fn a_probe_has_its_own_operation_and_a_script_has_none() {
+    for (source, probes, processes) in [
+        ("probe \"id\" as account\noutput: account.ok\n", 1, 0),
+        ("param name: string\nsh \"echo $name\"\n", 0, 1),
+        ("exec.read \"id\"\n", 0, 1),
+    ] {
+        let ir = generate(&plan(source), &pack()).unwrap();
+        assemble(&llvm_as(), "forms", &ir).expect(source);
+        let steps = |symbol: &str| ir.matches(&format!("ptr {symbol},")).count();
+        let got = (steps("@rcl_op_probe"), steps("@rcl_op_exec"));
+        assert_eq!(got, (probes, processes), "{source}\n{ir}");
+    }
+}
+
 #[test]
 fn a_step_on_another_machine_never_runs_on_this_one() {
     let ir = generate(&plan("local.exec \"id\"\n"), &pack()).unwrap();

@@ -7,9 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use rcl_plan::{
-    Arg, BinaryOp, BlockFragment, CliOption, Entry, Expr, ExprKind, Field, Handler, Invoked, Level,
-    Limit, MapEntry, Module, Notify, Operation, Param, Plan, Policy, Pos, Presence, RecordType,
-    Resource, Scenario, Sequence, Step, Type, Values, VarId, VarKind, Variable, Word,
+    Arg, BinaryOp, BlockFragment, CliOption, Entry, Expr, ExprKind, Field, Form, Handler, Invoked,
+    Level, Limit, MapEntry, Module, Notify, Operation, Param, Plan, Policy, Pos, Presence,
+    RecordType, Resource, Scenario, Sequence, Step, Type, Values, VarId, VarKind, Variable, Word,
 };
 
 fn dir() -> PathBuf {
@@ -84,6 +84,7 @@ fn variable(id: VarId, name: &str, kind: VarKind, ty: Type, pos: Pos) -> Variabl
 fn op(contract: &str, pos: Pos, result_type: &str) -> Operation {
     Operation {
         contract: contract.to_owned(),
+        form: None,
         at: pos,
         target: None,
         result_type: Type::Record(result_type.to_owned()),
@@ -759,7 +760,7 @@ fn collect_shape_and_local_types_are_validated() {
 #[test]
 fn invalid_plans_are_refused() {
     type Change = fn(&mut Plan);
-    let rows: [(&str, Change, &str); 23] = [
+    let rows: [(&str, Change, &str); 27] = [
         ("another version", |p| p.version = 1, "version 1 is not 0"),
         (
             "a default that reads itself",
@@ -909,6 +910,38 @@ fn invalid_plans_are_refused() {
                 op.contract = "exec".into();
             },
             "\"exec\" is no name of an operation",
+        ),
+        (
+            "sh, which is an exec in the plan",
+            |p| operation(p).contract = "core/sh".into(),
+            "names core/sh, a form of core/exec",
+        ),
+        (
+            "probe without exec",
+            |p| operation(p).contract = "core/probe".into(),
+            "names core/probe, a form of core/exec",
+        ),
+        (
+            "a probe that is no exec",
+            |p| {
+                let op = operation(p);
+                op.contract = "core/message".into();
+                op.form = Some(Form::Probe);
+            },
+            "is no valid probe",
+        ),
+        (
+            "a probe with codes",
+            |p| {
+                let op = operation(p);
+                op.form = Some(Form::Probe);
+                op.args.push(Arg {
+                    name: "okCodes".into(),
+                    at: at(1, 1),
+                    value: int(at(1, 1), 0),
+                });
+            },
+            "is no valid probe",
         ),
         (
             "an invocation of an unknown module",
@@ -1075,6 +1108,14 @@ fn sequences_with_handlers_and_policies_are_validated() {
         let err = plan.validate().expect_err(case);
         assert!(err.0.contains(want), "{case}: {err}");
     }
+}
+
+/// The first operation of [`hello`], an `exec`.
+fn operation(plan: &mut Plan) -> &mut Operation {
+    let Some(Step::Operation(op)) = plan.scenario.steps.get_mut(1) else {
+        unreachable!("the second step is an operation");
+    };
+    op
 }
 
 /// The entries of the map of `env` in [`hello`].

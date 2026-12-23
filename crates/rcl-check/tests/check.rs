@@ -3251,6 +3251,171 @@ fn exec_read_matches_an_explicit_assertion_before_defaults() {
     }
 }
 
+/// `sh` is performed as an `exec`, and the plan holds that `exec`
+/// (operations.md, section 3.7).
+#[test]
+fn a_script_is_the_exec_of_its_shell() {
+    let rows = [
+        (
+            "a script without insertions",
+            "sh \"make && make install\" as built, readOnly: true, okCodes: [0, 2]\noutput: built.text\n",
+            "exec [\"sh\", \"-e\", \"-c\", \"make && make install\"] as built, readOnly: true, okCodes: [0, 2]\noutput: built.text\n",
+        ),
+        (
+            "a constant expression",
+            "sh \"echo a\" + \" b\"\n",
+            "exec [\"sh\", \"-e\", \"-c\", \"echo a b\"]\n",
+        ),
+        (
+            "the text of each value is a variable",
+            "param name: string\nparam pause: duration\nsh \"echo $name; sleep $pause $(1 + 2)\"\n",
+            "param name: string\nparam pause: duration\nexec [\"sh\", \"-e\", \"-c\", 'echo \"${rcl_1}\"; sleep \"${rcl_2}\" \"${rcl_3}\"']:\n    env: rcl_1: name, rcl_2: \"$pause\", rcl_3: \"3\"\n",
+        ),
+        (
+            "a variable replaces the entry with its name",
+            "param name: string\nsh \"echo $name\":\n    env: rcl_1: \"old\", LANG: \"C\"\n",
+            "param name: string\nexec [\"sh\", \"-e\", \"-c\", 'echo \"${rcl_1}\"']:\n    env: rcl_1: name, LANG: \"C\"\n",
+        ),
+        (
+            "the entries stand before the script",
+            "param name: string\nsh:\n    env: LANG: \"C\"\n    workdir: name\n    script: \"echo $name\"\n",
+            "param name: string\nexec:\n    env: LANG: \"C\", rcl_1: name\n    workdir: name\n    cmd: [\"sh\", \"-e\", \"-c\", 'echo \"${rcl_1}\"']\n",
+        ),
+        (
+            "the defaults of the file",
+            "param name: string\ndefaults for sh:\n    shell: \"bash\"\n    env: LANG: \"C\"\n\nsh \"echo $name\"\n",
+            "param name: string\nexec [\"bash\", \"-e\", \"-c\", 'echo \"${rcl_1}\"']:\n    env: rcl_1: name, LANG: \"C\"\n",
+        ),
+    ];
+    for (name, script, process) in rows {
+        let script = check_all(script).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+        let process = check_all(process).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+        round_trip(name, &script);
+        assert_eq!(
+            without_positions(&script),
+            without_positions(&process),
+            "{name}"
+        );
+    }
+}
+
+/// The variables of a script win over the entries with their names, also
+/// where the run computes the names.
+#[test]
+fn the_variables_of_a_script_join_a_computed_environment() {
+    let inputs = "param name: string\nparam vars: map[string] = emptyMap[string]()\nparam shell: string = \"\"\n";
+    for (source, indices, missing) in [
+        (
+            "sh:\n    env: vars\n    script: \"echo $name\"\n",
+            &[][..],
+            false,
+        ),
+        (
+            "sh:\n    env: \"$name\": \"x\"\n    script: \"echo $name\"\n",
+            &[],
+            false,
+        ),
+        ("sh \"echo $name\":\n    env: vars\n", &[1, 0], false),
+        (
+            "sh:\n    env: args.vars\n    script: \"echo $name\"\n    shell: args.shell\n",
+            &[],
+            true,
+        ),
+    ] {
+        let plan = check_all(&format!("{inputs}{source}")).unwrap_or_else(|d| panic!("{d:?}"));
+        round_trip(source, &plan);
+        let op = operation(&plan, 0);
+        let arg = |name: &str| &op.args.iter().find(|a| a.name == name).unwrap().value;
+        let ExprKind::Call {
+            function,
+            args,
+            argument_indices,
+        } = &arg("env").kind
+        else {
+            panic!("{source}: a call");
+        };
+        assert_eq!(
+            (function.as_str(), &argument_indices[..]),
+            ("merge", indices)
+        );
+        let (given, own) = if indices.is_empty() {
+            (&args[0], &args[1])
+        } else {
+            (&args[1], &args[0])
+        };
+        let ExprKind::Map { entries } = &own.kind else {
+            panic!("{source}: a map");
+        };
+        assert_eq!(entries.len(), 1, "{source}");
+        let ExprKind::List { items } = &arg("cmd").kind else {
+            panic!("{source}: a list");
+        };
+        // A value that is missing leaves the default of the argument.
+        for value in [given, &items[0]] {
+            let falls_back = matches!(
+                value.kind,
+                ExprKind::Binary {
+                    op: rcl_plan::BinaryOp::Default,
+                    ..
+                }
+            );
+            assert_eq!(falls_back, missing, "{source}: {value:?}");
+        }
+    }
+}
+
+/// A computed shell can be empty, and any other error of `cmd` is one of
+/// the script.
+#[test]
+fn the_command_of_a_script_has_the_place_of_what_can_fail() {
+    for (source, column) in [
+        ("sh \"echo\"\n", 4),
+        ("sh \"echo\", shell: \"bash\"\n", 4),
+        ("sh \"echo\", shell: params.shell\n", 19),
+    ] {
+        let plan = check_all(&format!("param shell: string\n{source}")).unwrap();
+        let Step::Operation(op) = &plan.scenario.steps[0] else {
+            panic!("an operation")
+        };
+        let cmd = op.args.iter().find(|a| a.name == "cmd").unwrap();
+        assert_eq!((cmd.at.line, cmd.at.column), (2, column), "{source}");
+    }
+}
+
+#[test]
+fn forward_gives_no_script() {
+    let source = "param script: string\nparam workdir: string\n";
+    let d = &check_all(&format!("{source}sh:\n    forward params\n")).unwrap_err()[0];
+    assert_eq!(d.code.to_string(), "RCL2208");
+    assert_eq!((d.position.line, d.position.column), (4, 13));
+    check_all(&format!("{source}sh \"make\":\n    forward params\n")).unwrap();
+}
+
+/// The engine accepts every exit code and adds `ok` for the form `probe`
+/// (operations.md, section 3.8).
+#[test]
+fn a_probe_is_a_form_of_exec() {
+    let source =
+        "probe \"id app\" as account, creates: \"/x\", when: true\noutput: account.ok ?? false\n";
+    let plan = check_all(source).unwrap();
+    round_trip("probe", &plan);
+    let Step::Operation(op) = &plan.scenario.steps[0] else {
+        panic!("an operation")
+    };
+    assert_eq!(op.contract, "core/exec");
+    assert_eq!(op.form, Some(rcl_plan::Form::Probe));
+    assert_eq!(op.result_type, Type::Record("core/probe.result".into()));
+    let args: Vec<&str> = op.args.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(args, ["cmd", "creates"]);
+    assert!(plan.to_json().contains("\"form\": \"probe\""));
+
+    let plan = check_all("exec.read \"id app\"\n").unwrap();
+    let Step::Operation(op) = &plan.scenario.steps[0] else {
+        panic!("an operation")
+    };
+    assert_eq!(op.form, None);
+}
+
 #[test]
 fn exec_read_reports_the_second_binding_and_preserves_exec_fields() {
     for (source, code, line, col) in [

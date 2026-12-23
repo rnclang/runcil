@@ -7,10 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use rcl_contract::{Argument, Contract, Limit, Literal, Operation as Contracted, Sink};
 use rcl_diag::{Code, Span};
 use rcl_plan::{
-    Arg, Each, Expr, ExprKind, Field, Level, MapEntry, Operation, RecordType, Type, VarId, VarKind,
+    Arg, Each, Expr, ExprKind, Field, Form, Level, MapEntry, Operation, RecordType, Type, VarId,
+    VarKind,
 };
 use rcl_syntax::ast::{self, ArgValue, Key, Property};
 
+use crate::script::is_script;
 use crate::secret::{Shape, Written};
 use crate::session::Session;
 use crate::{Checker, Place, module, step};
@@ -20,6 +22,9 @@ use rcl_fold::{self as consts, Value};
 pub(crate) type ArgumentDefaults = BTreeMap<String, Vec<Arg>>;
 
 const EXEC_READ: &str = "exec.read";
+
+/// The message of `RCL2208` for a script (language.md, section 12.11).
+const COMPUTED_SCRIPT: &str = "a script is a string literal or a constant expression. Use exec with a list to run a computed script";
 
 /// Section 3.6 of operations.md. An unrelated operation can use these
 /// names for arguments with different meanings.
@@ -688,11 +693,21 @@ impl<'a> Checker<'a> {
             }),
             _ => Vec::new(),
         };
+        // `sh` is the `exec` of its arguments, and `probe` a form of `exec`
+        // (operations.md, sections 3.7 and 3.8).
+        if is_script(op) {
+            args = self.script_exec(op, args);
+        }
         Some(Operation {
             contract: match invoked {
                 Some(_) => String::new(),
-                None => format!("{}/{}", op.contract, op.name),
+                None => format!(
+                    "{}/{}",
+                    op.contract,
+                    op.form_of.as_ref().unwrap_or(&op.name)
+                ),
             },
+            form: (op.contract == "core" && op.name == "probe").then_some(Form::Probe),
             module: invoked,
             at: self.pos(head),
             target: target.map(|id| id.name.clone()),
@@ -786,6 +801,11 @@ impl<'a> Checker<'a> {
                 continue;
             }
             bound.push(&arg.name);
+            if arg.literal == Some(Literal::Script) {
+                self.error(Code::NotConstant, span, COMPUTED_SCRIPT);
+                ok = false;
+                continue;
+            }
             let Some(ty) = self.contract_type(&arg.ty) else {
                 ok = false;
                 continue;
@@ -895,18 +915,7 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        // A script literal must place every insertion. Check its values as
-        // well, so that every error of the literal is reported.
         let source = value;
-        let script = arg.literal == Some(Literal::Script);
-        let mut misplaced = false;
-        if script
-            && let ArgValue::Expr(ast::Expr::Str(s)) = value
-            && let Err(error) = crate::script::prepare(s)
-        {
-            self.error(Code::MisplacedInsertion, error.at, error.message);
-            misplaced = true;
-        }
         // A marker of a parameter accepts its form also for the nullable
         // form of its type, and null as it is (language.md, section 6.7).
         let nullable = matches!(ty, Type::Nullable(_));
@@ -917,15 +926,15 @@ impl<'a> Checker<'a> {
             ArgValue::Expr(ast::Expr::Str(_)) => arg.literal,
             _ => None,
         };
-        if literal == Some(Literal::Script) {
-            self.insertions = Some(Sink::Expose);
-        }
         let checked = match (value, &base) {
             (ArgValue::Expr(expr @ ast::Expr::Null(_)), _) if nullable => {
                 self.value(expr, place, Some(&ty))
             }
             (ArgValue::Expr(ast::Expr::Str(s)), _) if literal == Some(Literal::Command) => {
                 self.command(s, place, arg.sensitive)
+            }
+            (ArgValue::Expr(ast::Expr::Str(s)), _) if literal == Some(Literal::Script) => {
+                self.script(s, place)
             }
             (ArgValue::Expr(expr), Type::Bytes) if arg.utf8 => self.utf8_input(expr, place),
             (ArgValue::Expr(expr), Type::Stream) => self.stream_input(expr, place),
@@ -938,30 +947,22 @@ impl<'a> Checker<'a> {
                 .and_then(|value| self.fits(expr.span(), value, Some(&ty))),
             (ArgValue::Expr(expr), _) => self.value(expr, place, Some(&ty)),
         };
-        self.insertions = None;
         let mut value = checked?;
         if nullable {
             value = self.fits(start, value, Some(&ty))?;
-        }
-        if misplaced {
-            return None;
         }
         // Another script is the text of a constant expression; a script
         // computed from values cannot be protected (language.md, 12.11).
         // Constant folding does not cover every constant expression, such
         // as a field of a record literal, so a name or a call of render in
         // the source decides (section 8.10).
-        if script
+        if arg.literal == Some(Literal::Script)
+            && literal.is_none()
             && let ArgValue::Expr(expr) = source
-            && !matches!(expr, ast::Expr::Str(_))
             && !rcl_fold::is_constant(&value)
             && let Some(at) = crate::expr::first_variable(expr)
         {
-            self.error(
-                Code::NotConstant,
-                at,
-                "a script is a string literal or a constant expression. Use exec with a list to run a computed script",
-            );
+            self.error(Code::NotConstant, at, COMPUTED_SCRIPT);
             return None;
         }
         if literal.is_none() && !self.sink(arg.sensitive, Written::from(source), &mut value) {
@@ -981,11 +982,7 @@ impl<'a> Checker<'a> {
                 return None;
             }
             // The shell of a script is a program (operations.md, section 3.7).
-            if op.contract == "core"
-                && op.name == "sh"
-                && arg.name == "shell"
-                && constant.as_str() == Some("")
-            {
+            if is_script(op) && arg.name == "shell" && constant.as_str() == Some("") {
                 self.error(
                     Code::InvalidArgument,
                     start,
@@ -1338,7 +1335,9 @@ impl<'a> Checker<'a> {
     /// type `output` if the invocation has an output. The common fields come
     /// from operations.md, section 1.1.
     fn result_type(&mut self, op: &Contracted, output: Option<&Type>) -> Option<Type> {
-        let base = format!("{}/{}.result", op.contract, op.name);
+        // The result of `sh` is that of its `exec`.
+        let named = if is_script(op) { "exec" } else { &op.name };
+        let base = format!("{}/{named}.result", op.contract);
         let name = match output {
             Some(ty) => format!("{base}({ty})"),
             None => base,
