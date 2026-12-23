@@ -147,12 +147,29 @@ exec ["echo", text] as echoed:
 output: echoed.text + "!"
 EOF
 
+cat >secret.rcl <<'EOF'
+## The token of the registry.
+secret token: string
+
+exec "id":
+    env: TOKEN: token
+EOF
+
 start() {
     case "$1" in
     linux/arm64) qemu-aarch64 "./$2" "${@:3}" ;;
     darwin/amd64) arch -x86_64 "./$2" "${@:3}" ;;
     *) "./$2" "${@:3}" ;;
     esac
+}
+
+# build TARGET SCENARIO MODE: set $program to the program, and build it once
+build() {
+    program="$2-${1/\//-}-$3"
+    if [ ! -e "$program" ]; then
+        "$runcil" build --target "$1" --link "$3" -o "$program" "$2.rcl" 2>build.err ||
+            { cat build.err; exit 1; }
+    fi
 }
 
 # expect TARGET SCENARIO OUTPUT [LINE OF STANDARD ERROR] -- ARGUMENTS
@@ -166,11 +183,7 @@ expect() {
     shift
     local mode program
     for mode in merged objects; do
-        program="$scenario-${target/\//-}-$mode"
-        if [ ! -e "$program" ]; then
-            "$runcil" build --target "$target" --link "$mode" -o "$program" "$scenario.rcl" 2>build.err ||
-                { cat build.err; exit 1; }
-        fi
+        build "$target" "$scenario" "$mode"
         rm -f marker
         start "$target" "$program" "$@" >out.txt 2>err.txt || { cat err.txt; exit 1; }
         if [ "$(cat out.txt)" != "$want" ]; then
@@ -181,6 +194,20 @@ expect() {
         if [ -n "$line" ] && ! grep -Eq "$line" err.txt; then
             echo "$program $*: no line $line in standard error"
             cat err.txt
+            exit 1
+        fi
+    done
+}
+
+# expect_help TARGET SCENARIO LINE
+expect_help() {
+    local mode program
+    for mode in merged objects; do
+        build "$1" "$2" "$mode"
+        start "$1" "$program" --help >out.txt
+        if ! grep -Fxq "$3" out.txt; then
+            echo "$program --help: no line $3"
+            cat out.txt
             exit 1
         fi
     done
@@ -201,6 +228,7 @@ for target in $RUN; do
     expect "$target" policies '{"attempts":0,"status":"skipped","changed":false,"checked":"failed"}' -- --skip
     expect "$target" modules '{"first":"[x]!","second":"[y]!","status":"success"}' '^ +restart$' --
     expect "$target" modules '{"first":"[x]!","second":"none","status":"skipped"}' '^ +done \[x\]$' -- --skip
+    expect_help "$target" secret '      The token of the registry.'
 done
 echo "Every kind of step runs"
 

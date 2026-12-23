@@ -169,6 +169,7 @@ from `--args-file`. Use the file for nested collections.
 
 The program's `--help` shows each parameter's type, documentation and
 default expression as written, including parentheses and named arguments.
+It shows the type and the documentation of each secret.
 
 ## Mark a parameter of a module
 

@@ -354,11 +354,11 @@ pub struct Scenario {
     /// that are not bound, and otherwise in this order (`language.md`,
     /// section 13.14).
     pub params: Vec<Param>,
-    /// The secrets, variables of the kind [`VarKind::Secret`], in the order
-    /// of their declarations. A program obtains the secrets of the entry in
-    /// this order before the first step (`secrets.md`, section 8).
+    /// The secrets, in the order of their declarations. A program obtains
+    /// the secrets of the entry in this order before the first step
+    /// (`secrets.md`, section 8).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub secrets: Vec<VarId>,
+    pub secrets: Vec<Secret>,
     /// The sequence of steps. They run in this order.
     pub steps: Vec<Step>,
     /// The handlers that the file declares, in the order of the
@@ -572,6 +572,18 @@ pub struct Param {
     /// parameter without a default reads none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<u32>,
+}
+
+/// A secret of a scenario.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Secret {
+    /// The variable of the secret, of the kind [`VarKind::Secret`].
+    pub var: VarId,
+    /// The documentation comment of a secret of the entry, for the help
+    /// text (`secrets.md`, section 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
 }
 
 /// A step of a sequence. In JSON a step is an object whose `kind` is
@@ -1900,12 +1912,10 @@ impl<'a> Validator<'a> {
         }
         session::validate(self.plan, scenario)?;
         let mut secrets = BTreeSet::new();
-        for &secret in &scenario.secrets {
-            self.var_of(secret, VarKind::Secret)?;
-            if !matches!(self.var(secret)?.ty, Type::String | Type::Bytes)
-                || !secrets.insert(secret)
-            {
-                fail!("the secret {secret} is invalid");
+        for &Secret { var, .. } in &scenario.secrets {
+            self.var_of(var, VarKind::Secret)?;
+            if !matches!(self.var(var)?.ty, Type::String | Type::Bytes) || !secrets.insert(var) {
+                fail!("the secret {var} is invalid");
             }
         }
         let defaults = self.params(&scenario.params)?;

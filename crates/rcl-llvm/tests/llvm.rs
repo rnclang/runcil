@@ -148,7 +148,7 @@ const GOLDEN: [(&str, &str); 21] = [
     ),
     (
         "secrets",
-        "import \"./login.rcl\" as login\n\nparam host: string\nsecret token: string\nsecret key: bytes\n\nvalues:\n    header: \"Bearer $token\"\n\nexec [\"curl\", \"-H\", expose(header), host] as answer:\n    env:\n        TOKEN: token\n        HOST: host\n\nlogin \"web\":\n    using:\n        password: token\n\nfile \"/etc/app/key\":\n    content: key\n    sensitive: true\n",
+        "import \"./login.rcl\" as login\n\nparam host: string\n## The token of the registry.\nsecret token: string\nsecret key: bytes\n\nvalues:\n    header: \"Bearer $token\"\n\nexec [\"curl\", \"-H\", expose(header), host] as answer:\n    env:\n        TOKEN: token\n        HOST: host\n\nlogin \"web\":\n    using:\n        password: token\n\nfile \"/etc/app/key\":\n    content: key\n    sensitive: true\n",
     ),
     (
         "group",

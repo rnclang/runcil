@@ -116,8 +116,10 @@ fn unwrapped(mut expr: &Expr) -> &Expr {
 impl<'a> Checker<'a> {
     /// `secret name: T`: a name of the scenario whose value is sensitive.
     /// `T` is `string` or `bytes` (secrets.md, section 1).
-    pub(crate) fn secret(&mut self, secret: &ast::Secret) -> Option<VarId> {
-        let var = self.declare(&secret.name, VarKind::Secret, 0, false)?;
+    pub(crate) fn secret(&mut self, secret: &ast::Secret) {
+        let Some(var) = self.declare(&secret.name, VarKind::Secret, 0, false) else {
+            return;
+        };
         self.vars[var as usize].level = Level::Sensitive;
         let ty = match (
             secret.ty.name.as_str(),
@@ -138,7 +140,13 @@ impl<'a> Checker<'a> {
         if let Some(ty) = ty {
             self.set_type(var, ty);
         }
-        Some(var)
+        // The documentation stands before the directives.
+        let declared = secret.directives.first().map_or(secret.span, |d| d.span);
+        let doc = self.entry.then(|| self.parsed.documentation(declared));
+        self.secrets.push(rcl_plan::Secret {
+            var,
+            doc: doc.flatten(),
+        });
     }
 
     /// Sets the level of every node of `expr`, its operands first, and

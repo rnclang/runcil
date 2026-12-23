@@ -12,6 +12,7 @@ param self: Host
 param h: list[string] = ["a"]
 
 secret password: string
+## The token of the registry.
 secret token: string
 
 exec ["login", user] as failed:
@@ -104,8 +105,11 @@ fn the_wrapper_says_where_its_values_come_from() {
     let defaults = ["names", "hostParams", "user2", "verify", "becomeUser"];
     assert_eq!(named(&Origin::Default), defaults);
     let secrets = plan.scenario.secrets.iter();
+    let docs: Vec<_> = secrets.clone().map(|s| s.doc.as_deref()).collect();
+    let token = Some("The token of the registry.");
+    assert_eq!(docs, [None, None, None, None, token]);
     let secrets: Vec<_> = secrets
-        .map(|s| (&*plan.variables[*s as usize].name, origins.get(s)))
+        .map(|s| (&*plan.variables[s.var as usize].name, origins.get(&s.var)))
         .collect();
     assert_eq!(secrets[0], ("identity", None));
     assert!(matches!(secrets[1], ("password2", Some(Origin::Prompt(_)))));

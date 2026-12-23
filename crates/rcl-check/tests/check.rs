@@ -3963,14 +3963,37 @@ fn the_plan_marks_sensitive_fields_and_levels() {
     }
 }
 
+/// The help of a program names the secrets with their documentation
+/// comments (secrets.md, section 7).
+#[test]
+fn the_plan_holds_the_documentation_of_a_secret() {
+    let source = "## The token of the registry.\n## It can only read.\nsecret token: string\nsecret plain: bytes\n\n## The key of the host.\n@build(os): \"linux\"\nsecret key: bytes\n\nmessage \"x\"\n";
+    let plan = check_all(source).unwrap();
+    round_trip(source, &plan);
+    let docs: Vec<_> = plan
+        .scenario
+        .secrets
+        .iter()
+        .map(|s| s.doc.as_deref())
+        .collect();
+    assert_eq!(
+        docs,
+        [
+            Some("The token of the registry.\nIt can only read."),
+            None,
+            Some("The key of the host."),
+        ]
+    );
+}
+
 #[test]
 fn the_plan_holds_secrets_without_values() {
     let source = "secret token: string\n\nexec \"x\":\n    env:\n        TOKEN: token\n\nexec [\"tool\", expose(token)]\n";
     let plan = check_all(source).unwrap();
-    let [secret] = plan.scenario.secrets[..] else {
+    let [secret] = &plan.scenario.secrets[..] else {
         panic!("one secret: {:?}", plan.scenario.secrets);
     };
-    let var = &plan.variables[secret as usize];
+    let var = &plan.variables[secret.var as usize];
     assert_eq!((var.kind, &var.ty), (VarKind::Secret, &Type::String));
     assert_eq!(var.level, rcl_plan::Level::Sensitive);
     let env = &operation(&plan, 0)
