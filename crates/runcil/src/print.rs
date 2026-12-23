@@ -23,6 +23,13 @@ pub fn print(text: &str) -> io::Result<()> {
     }
 }
 
+/// Replaces the line of the terminal at standard error with `text`, without
+/// a line feed. An empty text removes the line.
+pub fn progress(text: &str) {
+    let mut err = io::stderr().lock();
+    let _ = write!(err, "\r\x1b[2K{}", visible(text)).and_then(|()| err.flush());
+}
+
 /// Writes the message `text` and a line feed to standard error. There is no
 /// place to report an error of standard error.
 pub fn message(text: &str) {

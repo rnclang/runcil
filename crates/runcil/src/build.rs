@@ -91,7 +91,7 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         return Ok(status::OK);
     }
 
-    let dir = rcl_cache::dir().map_err(Failure::Error)?;
+    let dir = cache_dir()?;
     let toolchain = toolchain::open(&dir, options.offline, true)?;
     if options.emit == Emit::Ir {
         let part = toolchain.pack(options.target)?;
@@ -113,13 +113,21 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
     // Only a program goes into the cache.
     let bytes = if options.emit == Emit::Bin && !options.no_cache {
         let key = set.key(&ir, options.link);
-        let program = cache.program(&key, |work| set.build(&ir, options.link, stop, work))?;
-        read(&program.path)?
+        let (program, _held) = cache.hold(&key, |work| set.build(&ir, options.link, stop, work))?;
+        read(&program)?
     } else {
         cache.scratch(|work| read(&set.build(&ir, options.link, stop, work)?))?
     };
     write(&output, &bytes, options.emit == Emit::Bin)?;
     Ok(status::OK)
+}
+
+/// The cache directory. A command that takes a program or a part of the
+/// toolchain from it refuses one that another user can write.
+pub fn cache_dir() -> Result<PathBuf, Failure> {
+    let dir = rcl_cache::dir().map_err(Failure::Error)?;
+    rcl_cache::check(&dir)?;
+    Ok(dir)
 }
 
 /// Opens the build cache in the cache directory `dir`, with the size limit
@@ -227,7 +235,10 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
     let mut link = None;
     let mut offline = false;
     let mut no_cache = false;
-    let mut project = rcl_project::Options::default();
+    let mut project = rcl_project::Options {
+        only_own_manifest: true,
+        ..Default::default()
+    };
     let mut paths = Vec::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {

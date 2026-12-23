@@ -107,14 +107,12 @@ impl Sources {
         self.options.extend([option.into(), text]);
     }
 
-    /// Whether a program that replaces this process, or that this process
-    /// starts, gets the pipes.
-    pub fn pass(&self, pass: bool) -> io::Result<()> {
+    /// Lets the program that replaces this process have the pipes.
+    pub fn pass(&self) -> io::Result<()> {
         for pipe in &self.pipes {
-            let flags = if pass { 0 } else { libc::FD_CLOEXEC };
             // SAFETY: fcntl(2) with F_SETFD changes the flags of a
             // descriptor that `pipe` keeps open.
-            if unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFD, flags) } == -1 {
+            if unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFD, 0) } == -1 {
                 return Err(io::Error::last_os_error());
             }
         }

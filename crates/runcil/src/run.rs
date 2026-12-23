@@ -12,7 +12,7 @@ use std::time::Duration;
 use rcl_llvm::{LinkMode, Stop};
 use rcl_toolchain::Target;
 
-use crate::build::{Toolset, link_mode, llvm, open_cache, parse_link};
+use crate::build::{Toolset, cache_dir, link_mode, llvm, open_cache, parse_link};
 use crate::inventory;
 use crate::secrets::Sources;
 use crate::source::checked_plan;
@@ -158,45 +158,37 @@ impl Program {
         emit: impl FnOnce(&rcl_llvm::Pack) -> Result<String, rcl_llvm::Error>,
         sources: impl FnOnce() -> Result<Sources, Failure>,
     ) -> Result<u8, Failure> {
-        let dir = rcl_cache::dir().map_err(Failure::Error)?;
+        let dir = cache_dir()?;
         let cache = open_cache(&dir)?;
         let toolchain = crate::toolchain::open(&dir, self.offline, self.progress)?;
         let set = Toolset::resolve(&toolchain, self.target)?;
         let ir = emit(&set.pack).map_err(llvm)?;
         let build = |work: &Path| progress(show, || set.build(&ir, self.link, Stop::Program, work));
-        let mut again = !self.no_cache;
-        let mut sources = Some(sources);
-        let mut secrets = Sources::default();
-        loop {
-            let program = if self.no_cache {
-                build(&cache.work()?)?
-            } else {
-                let key = set.key(&ir, self.link);
-                cache.program(&key, |work| build(work))?.path
-            };
-            if let Some(sources) = sources.take() {
-                secrets = sources()?;
-            }
-            let pipes = |e| Failure::Error(format!("the pipe of a secret: {e}"));
-            secrets.pass(true).map_err(pipes)?;
-            let error = Command::new(&program)
-                .arg0(arg0)
-                .args(&secrets.options)
-                .args(args)
-                .exec();
-            // The tools of another build do not get the values.
-            secrets.pass(false).map_err(pipes)?;
-            // A trim can remove an entry between the lookup and the start.
-            // Build it once more in that case.
-            if error.kind() == std::io::ErrorKind::NotFound && again {
-                again = false;
-                continue;
-            }
-            return Err(Failure::Error(format!(
-                "{} did not start: {error}",
-                program.display()
-            )));
+        let key = set.key(&ir, self.link);
+        let mut program = if self.no_cache {
+            build(&cache.work()?)?
+        } else {
+            cache.program(&key, build)?.path
+        };
+        let secrets = sources()?;
+        // A command that gives a secret can take minutes, and a removal of
+        // the entry does not wait for it. So the lock comes after it.
+        let _held;
+        if !self.no_cache {
+            (program, _held) = cache.hold(&key, build)?;
         }
+        secrets
+            .pass()
+            .map_err(|e| Failure::Error(format!("the pipe of a secret: {e}")))?;
+        let error = Command::new(&program)
+            .arg0(arg0)
+            .args(&secrets.options)
+            .args(args)
+            .exec();
+        Err(Failure::Error(format!(
+            "{} did not start: {error}",
+            program.display()
+        )))
     }
 }
 
@@ -206,7 +198,10 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
     let mut link = None;
     let mut offline = false;
     let mut no_cache = false;
-    let mut project = rcl_project::Options::default();
+    let mut project = rcl_project::Options {
+        only_own_manifest: true,
+        ..Default::default()
+    };
     let mut program = Vec::new();
     let mut hosts = inventory::Options::default();
     let mut rest = args.iter().enumerate();

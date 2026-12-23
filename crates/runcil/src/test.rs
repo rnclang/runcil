@@ -20,7 +20,10 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
     let mut os = None;
     let mut offline = false;
     let mut no_cache = false;
-    let mut project = rcl_project::Options::default();
+    let mut project = rcl_project::Options {
+        only_own_manifest: true,
+        ..Default::default()
+    };
     let mut paths = Vec::new();
     let mut rest = args.iter().copied();
     while let Some(arg) = rest.next() {

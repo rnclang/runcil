@@ -170,6 +170,69 @@ fn a_program_is_built_once_and_published_as_its_entry() {
 }
 
 #[test]
+fn a_program_that_is_not_whole_is_built_again() {
+    let temp = Temp::new("whole");
+    let cache = Cache::open(&temp.0, u64::MAX).expect("open");
+    let key = key(1);
+    let get = || {
+        cache
+            .program(&key, |work| build(work, 10))
+            .expect("a program")
+    };
+    let program = get().path;
+    let used = cache.entry(&key).join(USED);
+    // What a crash of the system can leave: the file without its content,
+    // or with a part of it, or without the note of its size.
+    type Damage<'a> = &'a dyn Fn() -> std::io::Result<()>;
+    let write = |bytes: &[u8]| {
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        fs::write(&program, bytes)
+    };
+    let damages: [Damage; 5] = [
+        &|| write(b""),
+        &|| write(b"xxxx"),
+        &|| fs::remove_file(&program),
+        &|| fs::write(&used, ""),
+        &|| fs::remove_file(&used),
+    ];
+    for (i, damage) in damages.iter().enumerate() {
+        damage().expect("damage the entry");
+        assert_eq!(cache.get(&key), None, "damage {i}");
+        let again = get();
+        assert!(again.built, "damage {i}");
+        assert_eq!(again.path, program);
+        assert_eq!(fs::read(&program).expect("read"), b"xxxxxxxxxx");
+        assert!(!get().built, "damage {i}");
+    }
+}
+
+#[test]
+fn an_entry_stays_while_its_program_starts() {
+    let temp = Temp::new("hold");
+    let cache = Cache::open(&temp.0, 0).expect("open");
+    let key = key(1);
+    let (program, held) = cache.hold(&key, |work| build(work, 1)).expect("a build");
+    age(&cache.entry(&key).join(USED), 40 * DAY);
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for remove in [Cache::clean, Cache::trim] {
+            let (cache, send) = (&cache, send.clone());
+            scope.spawn(move || {
+                remove(cache).expect("remove the entry");
+                send.send(()).expect("send");
+            });
+        }
+        let early = receive.recv_timeout(Duration::from_millis(200));
+        assert!(early.is_err() && program.exists());
+        drop(held);
+        for _ in 0..2 {
+            receive.recv().expect("the end of the removal");
+        }
+    });
+    assert!(!program.exists());
+}
+
+#[test]
 fn a_failed_build_leaves_nothing() {
     let temp = Temp::new("failed");
     let cache = Cache::open(&temp.0, u64::MAX).expect("open");
@@ -348,24 +411,32 @@ fn clean_removes_every_entry() {
 fn a_directory_that_others_can_write_is_refused() {
     let temp = Temp::new("refused");
     // Each row: the directory whose mode changes, and the mode.
-    let rows = [("", 0o775), ("", 0o757), ("build", 0o770)];
+    let rows = [
+        ("", 0o775),
+        ("", 0o757),
+        ("build", 0o770),
+        ("toolchain", 0o707),
+    ];
     for (dir, mode) in rows {
         let cache = temp.0.join(format!("{dir}-{mode:o}"));
-        fs::create_dir_all(cache.join("build")).expect("mkdir");
         let changed = if dir.is_empty() {
             cache.clone()
         } else {
             cache.join(dir)
         };
+        fs::create_dir_all(&changed).expect("mkdir");
         fs::set_permissions(&changed, fs::Permissions::from_mode(mode)).expect("chmod");
-        let err = Cache::open(&cache, u64::MAX).expect_err("refused");
-        assert!(err.0.contains("chmod go-w"), "{dir} {mode:o}: {err}");
+        let err = rcl_cache::check(&cache).expect_err("refused");
+        assert_eq!(Cache::open(&cache, u64::MAX), Err(err.clone()));
         assert!(
             err.0.starts_with(&format!("{}: ", changed.display())),
             "{err}"
         );
+        // A change of the mode keeps what another user put there.
+        assert!(!err.0.contains("chmod"), "{err}");
     }
     let fine = temp.0.join("fine");
+    rcl_cache::check(&fine).expect("a directory that does not exist yet");
     fs::create_dir_all(&fine).expect("mkdir");
     fs::set_permissions(&fine, fs::Permissions::from_mode(0o755)).expect("chmod");
     Cache::open(&fine, u64::MAX).expect("a directory that only its owner can write");

@@ -446,12 +446,15 @@ fn an_interrupted_build_leaves_its_work_directory_only_to_the_trim() {
             assert!(child.try_wait().expect("wait").is_none(), "no build");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        // Ctrl-C goes to the whole group.
-        let kill = Command::new("kill")
-            .args(["-INT", "--", &format!("-{}", child.id())])
-            .status();
-        assert!(kill.expect("start kill").success());
+        let kill = |signal, process: &str| {
+            let status = Command::new("kill").args([signal, "--", process]).status();
+            assert!(status.expect("start kill").success());
+        };
+        // Ctrl-C goes to the whole group. If the tool ended first here,
+        // runcil could still say that the build failed.
+        kill("-INT", &child.id().to_string());
         assert_eq!(child.wait().expect("wait").code(), None);
+        kill("-TERM", &format!("-{}", child.id()));
         assert_eq!(fs::read_dir(&temp).expect("read").count(), 0, "{args:?}");
     }
 
@@ -490,6 +493,178 @@ fn a_failed_tool_is_the_reason_before_a_bug_of_runcil() {
         );
         assert!(lines.next().is_some_and(|l| l.contains("bug")), "{err}");
     }
+}
+
+#[test]
+fn a_program_that_lost_its_content_is_built_again() {
+    let world = World::new("lost");
+    let run = || world.runcil(&["run", "hello.rcl", "a"]);
+    assert_eq!(text(&run().stdout), "arg a\n");
+    let program = world.entries().remove(0);
+    let whole = fs::read(&program).expect("read");
+    // The program of an entry is read-only.
+    let damage = |content: &[u8]| {
+        fs::remove_file(&program).expect("remove");
+        executable(&program, &text(content));
+    };
+    for damaged in [&b""[..], &whole[..whole.len() / 2]] {
+        damage(damaged);
+        let out = run();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "arg a\n");
+
+        damage(damaged);
+        let out = world.runcil(&["build", "--link=objects", "-o", "copy", "hello.rcl"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(fs::read(world.dir.join("copy")).expect("read"), whole);
+    }
+}
+
+#[test]
+fn a_clean_of_the_cache_disturbs_no_run_and_no_build() {
+    let world = World::new("clean");
+    // macOS kills a program, or never starts it, if its file goes away
+    // while it starts for the first time. A script would not show it, so the
+    // program is a copy of runcil.
+    executable(
+        &world.dir.join("kits/host/bin/lld"),
+        &format!(
+            "#!/bin/sh\n/bin/cp '{}' program\n",
+            env!("CARGO_BIN_EXE_runcil")
+        ),
+    );
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let cleaner = scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let out = world.runcil(&["cache", "clean"]);
+                assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+            }
+        });
+        let runs: Vec<_> = (0..4)
+            .map(|_| {
+                let build = world.runcil(&["build", "--link=objects", "-o", "copy", "hello.rcl"]);
+                (build, world.runcil(&["run", "hello.rcl", "version"]))
+            })
+            .collect();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        cleaner.join().expect("clean");
+        for (build, run) in runs {
+            assert_eq!(build.status.code(), Some(0), "{}", text(&build.stderr));
+            assert_eq!(run.status.code(), Some(0), "{:?}", run.status);
+            assert!(text(&run.stdout).starts_with("runcil "));
+        }
+    });
+}
+
+#[test]
+fn a_cache_directory_that_others_can_write_is_used_by_no_command() {
+    let world = World::new("shared-cache");
+    for shared in ["cache", "cache/build", "cache/toolchain"] {
+        let dir = world.dir.join(shared);
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).expect("chmod");
+        for args in [
+            &["run", "hello.rcl"][..],
+            &["run", "--no-cache", "hello.rcl"],
+            &["build", "hello.rcl"],
+            &["build", "--no-cache", "hello.rcl"],
+            &["build", "--emit=llvm-bc", "hello.rcl"],
+            &["build", "--emit=llvm-ir", "hello.rcl"],
+            &["licenses"],
+            &["toolchain", "list"],
+            &["toolchain", "verify"],
+            &["cache", "trim"],
+        ] {
+            let out = world.runcil(args);
+            let err = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
+            let start = format!("runcil: {}: other users can write", dir.display());
+            assert!(err.starts_with(&start), "{args:?}: {err}");
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+    }
+    assert_eq!(world.calls(), "");
+}
+
+#[test]
+fn a_manifest_that_others_can_write_is_refused_before_its_commands_run() {
+    let world = World::new("shared-manifest");
+    let shared = world.dir.join("shared");
+    fs::create_dir_all(shared.join("me")).expect("mkdir");
+    fs::write(
+        shared.join("me/app.rcl"),
+        "secret token: string\n\nexec \"true\":\n    env:\n        TOKEN: token\n",
+    )
+    .expect("write");
+    let manifest = shared.join("runcil.yaml");
+    let ran = world.dir.join("ran");
+    let chmod = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    let text_of = format!(
+        "language: 1\nsecrets:\n  token:\n    command: [\"touch\", \"{}\"]\n",
+        ran.display()
+    );
+    let refused = |reason: &str| {
+        for args in [
+            &["run", "shared/me/app.rcl"][..],
+            &["run", "--project-root=shared", "shared/me/app.rcl"],
+            &["build", "--emit=plan", "shared/me/app.rcl"],
+            &["test", "shared/me/app.rcl"],
+        ] {
+            let out = world.runcil(args);
+            let err = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+            let start = format!("runcil: shared/runcil.yaml: {reason}, and a manifest");
+            assert!(err.starts_with(&start), "{args:?}: {err}");
+            assert_eq!(err.lines().count(), 1, "{err}");
+        }
+        // These run nothing, so they read every project.
+        for command in ["check", "lint"] {
+            let out = world.runcil(&[command, "shared/me/app.rcl"]);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        }
+        assert!(!ran.exists() && world.calls().is_empty());
+    };
+
+    fs::write(&manifest, &text_of).expect("write");
+    chmod(&manifest, 0o644);
+    chmod(&shared, 0o777);
+    refused("other users can write its directory");
+    chmod(&shared, 0o755);
+    chmod(&manifest, 0o646);
+    refused("other users can write it");
+
+    // A link hides nothing.
+    let elsewhere = world.dir.join("elsewhere");
+    fs::create_dir(&elsewhere).expect("mkdir");
+    fs::write(elsewhere.join("m.yaml"), &text_of).expect("write");
+    chmod(&elsewhere.join("m.yaml"), 0o644);
+    chmod(&elsewhere, 0o777);
+    fs::remove_file(&manifest).expect("remove");
+    std::os::unix::fs::symlink("../elsewhere/m.yaml", &manifest).expect("link");
+    refused("other users can write its directory");
+
+    // On many Linux systems each user has a group of the same name, and
+    // that group can write every new file.
+    chmod(&elsewhere, 0o755);
+    chmod(&elsewhere.join("m.yaml"), 0o664);
+    let id = |option: &str| {
+        let out = Command::new("id")
+            .args([option])
+            .output()
+            .expect("start id");
+        (text(&out.stdout), text(&out.stderr))
+    };
+    if id("-gn") != id("-un") {
+        refused("other users can write it");
+    }
+
+    chmod(&elsewhere.join("m.yaml"), 0o644);
+    let out = world.runcil(&["run", "shared/me/app.rcl"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(ran.exists());
 }
 
 #[test]

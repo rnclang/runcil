@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use rcl_toolchain::{Entry, Kind, Part, Progress, Target, Toolchain};
 
-use crate::print::{message, print};
+use crate::print::{message, print, progress};
 use crate::{Failure, status};
 
 /// The toolchain of this process, with the cache directory `cache`. With
@@ -15,8 +15,8 @@ pub fn open(cache: &Path, offline: bool, show: bool) -> Result<Toolchain, Failur
     let mut toolchain = Toolchain::from_env(cache, offline)?;
     if show && std::io::stderr().is_terminal() {
         toolchain.network.progress = Some(|state| match state {
-            Some(state) => eprint!("\r\x1b[2K{}", downloading(&state)),
-            None => eprint!("\r\x1b[2K"),
+            Some(state) => progress(&downloading(&state)),
+            None => progress(""),
         });
     }
     Ok(toolchain)
@@ -69,7 +69,7 @@ pub fn toolchain(args: &[&str]) -> Result<u8, Failure> {
             "toolchain fetch takes --target or --all, not both".to_owned(),
         ));
     }
-    let cache = rcl_cache::dir().map_err(Failure::Error)?;
+    let cache = crate::build::cache_dir()?;
     let toolchain = open(&cache, offline, true)?;
     match *command {
         "list" => {

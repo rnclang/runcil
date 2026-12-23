@@ -6,6 +6,7 @@ use std::io::{self, Read};
 
 use rcl_toolchain::Target;
 
+use crate::build::cache_dir;
 use crate::print::print;
 use crate::{Failure, status, toolchain};
 
@@ -34,7 +35,7 @@ pub fn licenses(args: &[&str]) -> Result<u8, Failure> {
             )));
         }
     };
-    let cache = rcl_cache::dir().map_err(Failure::Error)?;
+    let cache = cache_dir()?;
     let pack = toolchain::open(&cache, false, true)?.pack(target)?;
     toolchain::warn(std::iter::once(&pack));
 
