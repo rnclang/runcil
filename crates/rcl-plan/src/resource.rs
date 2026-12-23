@@ -8,6 +8,18 @@ use sha2::{Digest as _, Sha256};
 
 use crate::Resource;
 
+impl Resource {
+    /// Names the file at `path` with the contents `data`.
+    pub fn new(path: String, data: &[u8]) -> Self {
+        let mut sha256 = String::with_capacity(64);
+        for byte in Sha256::digest(data) {
+            let _ = write!(sha256, "{byte:02x}");
+        }
+        let size = data.len() as u64;
+        Self { path, size, sha256 }
+    }
+}
+
 /// Immutable contents, indexed by digest. The store has no serialized form.
 #[derive(Clone, Default)]
 pub struct ResourceStore {
@@ -17,13 +29,9 @@ pub struct ResourceStore {
 impl ResourceStore {
     /// Store the contents once, even if several paths point at identical files.
     pub fn insert(&mut self, path: String, data: Arc<[u8]>) -> Resource {
-        let mut sha256 = String::with_capacity(64);
-        for byte in Sha256::digest(&data) {
-            let _ = write!(sha256, "{byte:02x}");
-        }
-        let size = data.len() as u64;
-        self.contents.entry(sha256.clone()).or_insert(data);
-        Resource { path, size, sha256 }
+        let resource = Resource::new(path, &data);
+        self.contents.entry(resource.sha256.clone()).or_insert(data);
+        resource
     }
 
     /// Look up the immutable data if both digest and size match.

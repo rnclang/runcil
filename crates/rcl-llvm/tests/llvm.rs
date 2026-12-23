@@ -887,6 +887,41 @@ output: "scenario output"
     assert!(generate_tests(&[], &pack).is_err());
 }
 
+/// The record of a run names every file that the program was built from, with
+/// the SHA-256 of its bytes.
+#[test]
+fn a_program_names_its_files_with_their_digests() {
+    let p = project_plan(
+        "import \"./lib.rcl\" as lib\n\nlib\n",
+        &[("lib.rcl", "output: 1\n")],
+    );
+    let ir = generate(&p, &pack()).expect("a program");
+    let digest: Vec<&str> = ir.lines().filter(|l| l.starts_with("@digest.")).collect();
+    assert_eq!(digest.len(), 2, "{ir}");
+    assert!(
+        digest[0].ends_with(
+            "constant [32 x i8] c\"\\ba\\bf\\4c\\50\\eb\\0a\\22\\d3\\de\\fb\\40\\e3\\0f\\52\\8e\\dc\\52\\6d\\7b\\d8\\9c\\0d\\e3\\ba\\e9\\fb\\0c\\0f\\50\\40\\14\\56\""
+        ),
+        "{}",
+        digest[0]
+    );
+    let sources: Vec<&str> = ir
+        .lines()
+        .skip_while(|l| !l.starts_with("@sources = "))
+        .skip(1)
+        .take(2)
+        .collect();
+    for (row, name) in sources.iter().zip(["lib.rcl", "main.rcl"]) {
+        let text = ir
+            .lines()
+            .find(|l| l.ends_with(&format!("c\"{name}\"")))
+            .and_then(|l| l.split(' ').next())
+            .expect("the name of the file");
+        assert!(row.contains(&format!("{{ ptr {text}, ")), "{row}");
+    }
+    assemble(&llvm_as(), "sources", &ir).expect("the module assembles");
+}
+
 /// The runtime follows the rows that a default reads, because the arguments
 /// of a call decide which defaults run (language.md, section 22.7).
 #[test]

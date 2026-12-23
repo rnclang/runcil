@@ -120,6 +120,7 @@ fn plan(types: Vec<RecordType>, variables: Vec<Variable>, scenario: Scenario) ->
     Plan {
         version: rcl_plan::VERSION,
         files: vec!["main.rcl".into()],
+        sources: Vec::new(),
         resources: Vec::new(),
         templates: Vec::new(),
         types,

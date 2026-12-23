@@ -87,6 +87,12 @@ pub struct Plan {
     /// order in which the checker read them. The entry file is the first.
     /// Every [`Pos`] names one of them.
     pub files: Vec<Arc<str>>,
+    /// The files of the project that the program is built from, in the order
+    /// of their paths: the entry file, the modules, the external templates
+    /// and the static resources. The record of a run names them (`tool.md`,
+    /// section "The record of a run"). Only a loaded project has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Resource>,
     /// The static resources of the scenario, in the order of their paths.
     /// Slice 1 has none.
     pub resources: Vec<Resource>,
@@ -1788,20 +1794,19 @@ impl<'a> Validator<'a> {
             self.template(template)?;
         }
         self.variables = &plan.variables;
-        for (i, resource) in plan.resources.iter().enumerate() {
-            let digest = &resource.sha256;
-            let hex = digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-            if !hex {
-                fail!("the resource {:?} has no digest", resource.path);
-            }
-            if i > 0 && plan.resources[i - 1].path >= resource.path {
-                fail!(
-                    "the resource {:?} is listed twice or out of order",
-                    resource.path
-                );
+        for files in [&plan.resources, &plan.sources] {
+            for (i, file) in files.iter().enumerate() {
+                let hex = file.sha256.len() == 64
+                    && file
+                        .sha256
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                if !hex {
+                    fail!("the file {:?} has no digest", file.path);
+                }
+                if i > 0 && files[i - 1].path >= file.path {
+                    fail!("the file {:?} is listed twice or out of order", file.path);
+                }
             }
         }
         for record in &plan.types {

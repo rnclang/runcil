@@ -71,8 +71,9 @@ report of the dry run instead.
 The key of a program is the SHA-256 of the text `runcil cache 1`, the
 SHA-256 of the LLVM module of the scenario, the digests of the pack and of
 the kit, and the link mode with the variant of the pack. The module holds
-every literal and position of the scenario, so a changed literal gives
-another program. A comment that moves no position does not. For a part of
+the SHA-256 of every file of the project that the program is built from,
+because the record of a run names them. So each change of such a file gives
+another program, also a change in a comment. For a part of
 `RUNCIL_TOOLCHAIN`, the digest is the SHA-256 of its `pack.json` or
 `kit.json`.
 
