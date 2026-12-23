@@ -8,7 +8,7 @@ use rcl_diag::Code;
 
 use crate::tree::{self, Tree};
 use crate::{Finding, UNUSED};
-use crate::{check, read_only};
+use crate::{check, read_only, type_reference};
 
 /// What a rule needs. A rule that needs the check runs only when the check
 /// passes.
@@ -158,6 +158,11 @@ pub static RULES: &[Rule] = &[
         code: Code::SuspiciousReadOnly,
         needs: Needs::Syntax,
         find: read_only::suspicious_read_only,
+    },
+    Rule {
+        code: Code::MisleadingTypeReference,
+        needs: Needs::Check,
+        find: type_reference::misleading_type_reference,
     },
 ];
 

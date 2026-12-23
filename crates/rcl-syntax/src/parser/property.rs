@@ -1,4 +1,4 @@
-use super::{Invoke, Kind, Parser, Property, R, Token, merge_keys};
+use super::{Invoke, Kind, Parser, Place, Property, R, Token, merge_keys};
 use crate::ast::{Expr, Handler, Hook, Suite};
 use rcl_diag::Code;
 
@@ -184,23 +184,19 @@ impl Parser<'_> {
         {
             return Err(self.unexpected(at, wanted));
         }
-        let value = self.key_value(true, !line, "\":\" after the name of a property")?;
+        let place = if dotted {
+            Place::after_key(line)
+        } else {
+            Place::Fields
+        };
+        let value = self.key_value(true, place, "\":\" after the name of a property")?;
         if !line && !value.ends_line() {
             self.expect(Kind::Newline, "the end of the line")?;
         }
-        match value {
-            Expr::Fields(fields) => Ok(Property::Fields {
-                name,
-                fields: *fields,
-            }),
-            expr => {
-                self.issue(
-                    Code::UnexpectedToken,
-                    expr.span(),
-                    "expected a block of fields",
-                );
-                Err(super::Stop)
-            }
-        }
+        let Expr::Fields(fields) = value else {
+            unreachable!("a block of fields or a dotted key gives fields");
+        };
+        let fields = *fields;
+        Ok(Property::Fields { name, fields })
     }
 }

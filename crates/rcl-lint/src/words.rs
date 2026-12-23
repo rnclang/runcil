@@ -54,19 +54,19 @@ impl Building {
 /// the words of a command line. `None` if the command is another
 /// expression, or a command line with an error that the check reports.
 pub(crate) fn command(value: &Expr) -> Option<Vec<Word>> {
-    match value {
-        Expr::List { items, .. } | Expr::Elements { items, .. } => Some(
-            items
-                .iter()
-                .map(|item| match item {
-                    Expr::Str(s) => s.literal(),
-                    _ => None,
-                })
-                .collect(),
-        ),
-        Expr::Str(s) => command_line(s),
-        _ => None,
+    if let Expr::Str(s) = value {
+        return command_line(s);
     }
+    let items = value.elements()?;
+    Some(
+        items
+            .into_iter()
+            .map(|item| match item {
+                Expr::Str(s) => s.literal(),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 fn command_line(s: &Str) -> Option<Vec<Word>> {

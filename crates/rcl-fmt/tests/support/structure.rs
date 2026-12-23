@@ -111,7 +111,9 @@ records! {
     CaseHead { patterns, span }
     Pattern { minus, literal }
     Each { key, names, items }
-    Output { key, ty, value, span; keep fields }
+    Output { directives, key, ty, value, span; keep fields }
+    Elements { items, span }
+    Element { directives, value }
     Fields { forward, fields, span; layout line, dotted }
     Forward { source, names, brackets, span; keep except }
     Field { key, value, span }
@@ -171,6 +173,31 @@ impl Normalize for Invoke {
         alias.normalize(source);
         props.normalize(source);
         span.normalize(source);
+    }
+}
+
+impl Normalize for Construct {
+    fn normalize(&mut self, source: &mut Source<'_>) {
+        self.ty.normalize(source);
+        // Braces over several lines become a block, which builds the same
+        // value (format.md, section 9.13).
+        let body = std::mem::replace(
+            &mut self.body,
+            Body::Elements(Elements {
+                items: Vec::new(),
+                span: Span::new(0, 0),
+            }),
+        );
+        self.body = match body {
+            Body::Braces(mut fields) | Body::Fields(mut fields) => {
+                fields.normalize(source);
+                Body::Fields(fields)
+            }
+            Body::Elements(mut block) => {
+                block.normalize(source);
+                Body::Elements(block)
+            }
+        };
     }
 }
 
@@ -248,10 +275,8 @@ impl Normalize for Expr {
             Self::Collect(collect) => collect.normalize(source),
             Self::Match(m) => m.normalize(source),
             Self::Fields(fields) | Self::Record(fields) => fields.normalize(source),
-            Self::Construct { ty, fields } => {
-                ty.normalize(source);
-                fields.normalize(source);
-            }
+            Self::Construct(construct) => construct.normalize(source),
+            Self::Elements(block) => block.normalize(source),
             Self::Index {
                 base,
                 index,
@@ -266,7 +291,7 @@ impl Normalize for Expr {
                 dot.normalize(source);
                 name.normalize(source);
             }
-            Self::Elements { items, span } | Self::List { items, span } => {
+            Self::List { items, span } => {
                 items.normalize(source);
                 span.normalize(source);
             }

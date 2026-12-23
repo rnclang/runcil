@@ -597,6 +597,8 @@ impl Property {
 /// (language.md, section 13.8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
+    /// The `@nolint` directives before the output of a file or of a case.
+    pub directives: Vec<Directive>,
     /// The word `output` or `outputs`.
     pub key: Span,
     /// Whether the word is `outputs`. The value is then a block of fields.
@@ -641,6 +643,75 @@ pub struct Fields {
     pub line: bool,
     /// From the first entry to the end of the last one.
     pub span: Span,
+}
+
+/// A type and what it builds (language.md, section 4.4). The grammar knows
+/// no names of types: the check says whether the type exists and takes the
+/// body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Construct {
+    /// The type before the brace or the colon.
+    pub ty: TypeRef,
+    /// The braces or the block.
+    pub body: Body,
+}
+
+impl Construct {
+    /// The fields between the braces or in the block. `None` for a block
+    /// of elements.
+    pub fn fields(&self) -> Option<&Fields> {
+        match &self.body {
+            Body::Braces(fields) | Body::Fields(fields) => Some(fields),
+            Body::Elements(_) => None,
+        }
+    }
+
+    /// From the type to the closing brace or the end of the block.
+    pub fn span(&self) -> Span {
+        self.ty.span.to(match &self.body {
+            Body::Braces(fields) | Body::Fields(fields) => fields.span,
+            Body::Elements(elements) => elements.span,
+        })
+    }
+}
+
+/// What follows the type of a [`Construct`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Body {
+    /// `T {…}`, a typed record literal, which is a part of an expression.
+    /// The span of the fields is the span of the braces.
+    Braces(Fields),
+    /// `T:` and a block of fields or entries. Only this form can hold
+    /// `forward`.
+    Fields(Fields),
+    /// `T:` and a block of list elements.
+    Elements(Elements),
+}
+
+/// A list written as a block with a dash before each element (language.md,
+/// section 11.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Elements {
+    /// The elements in source order.
+    pub items: Vec<Element>,
+    /// From the first dash through the last element.
+    pub span: Span,
+}
+
+impl Elements {
+    /// The values of the elements in source order.
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &Expr> {
+        self.items.iter().map(|element| &element.value)
+    }
+}
+
+/// An element of a list block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Element {
+    /// The `@nolint` directives before the dash (language.md, section 40.2).
+    pub directives: Vec<Directive>,
+    /// The value after the dash.
+    pub value: Expr,
 }
 
 /// A record source, optionally restricted to named fields (section 18.5).
@@ -792,13 +863,8 @@ pub enum Expr {
     Fields(Box<Fields>),
     /// A braced record expression. Its labels are always static.
     Record(Box<Fields>),
-    /// A type followed by a block of fields (language.md, section 4.4).
-    Construct {
-        /// The type written before the block.
-        ty: Box<TypeRef>,
-        /// The indented fields in source order.
-        fields: Box<Fields>,
-    },
+    /// A typed record literal or a typed block (language.md, section 4.4).
+    Construct(Box<Construct>),
     /// A subscript on any expression.
     Index {
         /// The indexed value.
@@ -818,12 +884,7 @@ pub enum Expr {
         name: Ident,
     },
     /// A block with a dash before each list element.
-    Elements {
-        /// The elements in source order.
-        items: Vec<Expr>,
-        /// From the first dash through the last element.
-        span: Span,
-    },
+    Elements(Elements),
     /// `[a, b]`.
     List {
         /// The elements.
@@ -901,11 +962,25 @@ pub enum Expr {
 impl Expr {
     /// Whether parsing the value already consumed the end of its last line.
     pub(crate) fn ends_line(&self) -> bool {
-        matches!(
-            self,
-            Self::Match(_) | Self::Construct { .. } | Self::Elements { .. }
-        ) || matches!(self, Self::Collect(c) if !c.comprehension)
+        matches!(self, Self::Match(_) | Self::Elements(_))
+            || matches!(self, Self::Construct(c) if !matches!(c.body, Body::Braces(_)))
+            || matches!(self, Self::Collect(c) if !c.comprehension)
             || matches!(self, Self::Fields(f) if !f.line)
+    }
+
+    /// The elements of a list in brackets or of a list block, also of a
+    /// typed one. `None` for another expression.
+    pub fn elements(&self) -> Option<Vec<&Expr>> {
+        let block = match self {
+            Expr::List { items, .. } => return Some(items.iter().collect()),
+            Expr::Elements(block) => block,
+            Expr::Construct(construct) => match &construct.body {
+                Body::Elements(block) => block,
+                Body::Braces(_) | Body::Fields(_) => return None,
+            },
+            _ => return None,
+        };
+        Some(block.values().collect())
     }
 
     /// The expression in the source.
@@ -919,12 +994,11 @@ impl Expr {
             Expr::Collect(collect) => collect.span,
             Expr::Match(value) => value.span,
             Expr::Fields(fields) | Expr::Record(fields) => fields.span,
-            Expr::Construct { ty, fields } => ty.span.to(fields.span),
+            Expr::Construct(construct) => construct.span(),
             Expr::Index { base, brackets, .. } => base.span().to(*brackets),
             Expr::Field { base, name, .. } => base.span().to(name.span),
-            Expr::List { span, .. } | Expr::Elements { span, .. } | Expr::Paren { span, .. } => {
-                *span
-            }
+            Expr::Elements(elements) => elements.span,
+            Expr::List { span, .. } | Expr::Paren { span, .. } => *span,
             Expr::Not { op, operand } | Expr::Negative { op, operand } => op.to(operand.span()),
             Expr::Test { span, .. } | Expr::Pipeline { span, .. } => *span,
             Expr::Conditional {

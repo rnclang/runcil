@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
-use super::{ArgValue, Code, Expr, Field, Fields, Ident, Key, Kind, Parser, Property, R, Span};
+use super::{
+    ArgValue, Code, Expr, Field, Fields, Ident, Key, Kind, Parser, Place, Property, R, Span,
+};
 
 /// Both ordinary arguments and fields can begin with a dotted name.
 pub(crate) trait Entry {
@@ -76,26 +78,26 @@ impl Entry for Property {
 impl Parser<'_> {
     /// Consume the suffix after the first key. Each dot counts toward the
     /// same nesting bound as a block written out in full.
-    pub(super) fn key_value(&mut self, dots: bool, block: bool, after: &str) -> R<Expr> {
+    pub(super) fn key_value(&mut self, dots: bool, place: Place, after: &str) -> R<Expr> {
         let depth = self.depth;
-        let result = self.key_value_inner(dots, block, after);
+        let result = self.key_value_inner(dots, place, after);
         self.depth = depth;
         result
     }
 
-    fn key_value_inner(&mut self, dots: bool, block: bool, after: &str) -> R<Expr> {
+    fn key_value_inner(&mut self, dots: bool, place: Place, after: &str) -> R<Expr> {
         let path = if dots {
             self.dotted_path()?
         } else {
             Vec::new()
         };
         self.expect(Kind::Colon, after)?;
-        let value = self.value_expr(block)?;
-        if !block && self.peek().kind == Kind::Colon {
+        let value = self.value_expr(place)?;
+        if place == Place::Line && self.peek().kind == Kind::Colon {
             self.report(
                 Code::UnexpectedToken,
                 self.position_of(self.peek()),
-                "a line holds one level of fields. Use a dotted key in the enclosing block or indent the nested fields",
+                "a line holds one level of fields. Use a dotted key in the enclosing block or indent the nested fields. A typed record on a line has braces",
             );
             return Err(super::Stop);
         }

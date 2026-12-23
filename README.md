@@ -87,9 +87,9 @@ rules that need the syntax: `shell-in-exec`, `needless-shell`,
 `suspicious-read-only`. The
 rules that need the check are `missing-title`, `unused`,
 `ignored-failure`, `untrimmed-stdout`, `short-form`, `constant-guard`,
-`deprecated` and `unconditional-process`. `exposed-secret` and
-`local-in-group` are not part of this version: they wait for secrets and
-sessions in the checker.
+`deprecated`, `unconditional-process` and `misleading-type-reference`.
+`exposed-secret` and `local-in-group` are not part of this version: they
+wait for secrets and sessions in the checker.
 
 `suspicious-read-only` compares a declaration of `readOnly` with the
 command: `exec.read`, `readOnly: true` of the step or of `defaults`, and
@@ -498,6 +498,39 @@ with the decoded object. An absent field differs from a field set to
 `null`. For `ports == emptyMap()`, the map `ports` supplies the type
 of the empty map.
 
+## Build a record of a type
+
+Write the type before the fields. Braces give a record anywhere in an
+expression, and fields that the type gives a default can stay out:
+
+```rcl
+type Server:
+    host: string
+    port: int = 80
+
+values:
+    web: Server:
+        host: "web01"
+        port: 8080
+    db: Server {host: "db01"}
+
+output: [web, db, Server {host: "cache01"}]
+```
+
+This prints
+`[{"host":"web01","port":8080},{"host":"db01","port":80},{"host":"cache01","port":80}]`.
+A type and a colon at the end of the line start a block, as in
+`web: Server:`. Such a block stands after a key. `list[Server]:` takes
+elements and `map[int]:` takes entries. In braces over several lines, a
+line break ends a field. Where a block can stand, `runcil fmt` writes such
+braces as the block.
+
+After a dash, a name and a colon are always a key: `- Server: "foo"` is a
+record with the field `Server`. In the same way `web: Server` reads the
+value `Server`, whatever types the file declares. If a type has that name,
+`runcil lint` points at it with the rule `misleading-type-reference`. Quote
+the key, as in `- "Server": "foo"`, to say that it is a field.
+
 ## Copy fields into a record
 
 Use `forward` to copy matching fields from a record. Give the receiver
@@ -515,9 +548,9 @@ type Server:
 param source: Input
 
 values:
-    web: Server
+    web: Server:
         forward source only [host, port]
-    admin: Server
+    admin: Server:
         forward source except [region]
         port: 443
 
@@ -669,8 +702,8 @@ output:
 ```
 
 With `--env prod`, this prints `{"endpoint":"web-prod:8080","secure":false}`.
-For a map, give the output a type or put the type before an indented
-block of fields in `values`. Keys are string expressions. Quote literal
+For a map, give the output a type, or write the type and a colon before
+an indented block of entries. Keys are string expressions. Quote literal
 keys and leave variable names unquoted.
 
 ```rcl
@@ -686,7 +719,7 @@ To reuse the map, give it a name. Here `--service web` sets the key
 ```rcl
 param service: string
 values:
-    ports: map[int]
+    ports: map[int]:
         service: 8080
         "metrics": 9090
 output: ports
@@ -708,7 +741,7 @@ values:
     config:
         app.host: "api"
         app.port: 443
-    groups: map[map[string]]
+    groups: map[map[string]]:
         group.role: config.app.host
 
 output: groups
@@ -751,6 +784,22 @@ exec "make install"
 
 @nolint(attempts-without-delay)[policy.attempts]: "The service restarts at once"
 exec "curl https://example.com/health", policy.attempts: 3
+```
+
+The directive can also stand before `output` or before one element of a list
+block. There it silences the advice inside that element, and the other
+elements keep theirs:
+
+```rcl
+type Server:
+    host: string
+
+values:
+    items:
+        @nolint(misleading-type-reference): "The key comes from the report format"
+        - Server: "foo"
+
+output: items
 ```
 
 `check` reports a rule that is not registered (`RCL2010`), a selector that
@@ -806,11 +855,12 @@ error `RCL2104` at its name.
 
 A `sessions` block declares the machines that a scenario works on. A step
 names its session before its head; a step without one works on the machine
-that runs the program.
+that runs the program. The settings of a session stand on its line, or in a
+block after a colon.
 
 ```rcl
 sessions:
-    web: ssh
+    web: ssh:
         host: "web01"
         user: "deploy"
         agent: true

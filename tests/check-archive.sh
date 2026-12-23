@@ -340,7 +340,7 @@ EOF
 cat >typed-map.rcl <<'EOF'
 param env: string
 values:
-    ports: map[map[int]]
+    ports: map[map[int]]:
         "$alias":
             "$prefix": 80
             "https-$env": 443
@@ -356,7 +356,7 @@ param first: string
 param second: string
 
 values:
-    labels: map[string]
+    labels: map[string]:
         "$first": "1"
         "$second": "2"
 
@@ -457,7 +457,7 @@ output:
 EOF
 cat >map-list.rcl <<'EOF'
 values:
-    store: map[list[map[int]]]
+    store: map[list[map[int]]]:
         "ports":
             - "$key": 1
               "static": 2
@@ -500,7 +500,7 @@ type Cluster:
     active: Node
 
 values:
-    config: Cluster
+    config: Cluster:
         nodes: collect
             each: i in [1, 2]
             item:
@@ -536,7 +536,7 @@ values:
         web.port: 443
         build.label.tag: "edge"
         "name.with.dots": 42
-    groups: map[map[string]]
+    groups: map[map[string]]:
         "$env":
             "$role": config.web.name
 
@@ -920,7 +920,7 @@ param raw: string = "42"
 
 values:
     supplied: args.title
-    labels: map[string?]
+    labels: map[string?]:
         "off": null
         "set": "configured"
     first: labels["absent"] ?? supplied
@@ -1070,7 +1070,7 @@ param note: string? = "cli"
 param host: string = "web"
 
 values:
-    service: Endpoint
+    service: Endpoint:
         label: args.note
         protocol: args.note
         alias: args.host
@@ -1106,7 +1106,7 @@ param title: string? = "default"
 param key: string
 
 values:
-    labels: map[string?]
+    labels: map[string?]:
         "off": null
         "empty": ""
         "active": "up"
@@ -1157,7 +1157,7 @@ param title: string? = null
 param key: string = "web"
 
 values:
-    labels: map[string?]
+    labels: map[string?]:
         "off": null
         "web": "service"
     source: args.title
@@ -1472,38 +1472,38 @@ type Limits:
 
 param limits: Limits
 param value: float
-param when: datetime
+param moment: datetime
 param raw: string = "0.5"
 param stamp: string = "2024-02-29T05:05:06.01+01:00"
 
 output:
     configured: limits
     large: value > limits.ratio
-    later: when > limits.epoch
+    later: moment > limits.epoch
     same: parse[datetime](stamp) == limits.epoch
     parsed: raw |> parse[float]
-    text: "$(value) $(when) $(limits.timeout)"
+    text: "$(value) $(moment) $(limits.timeout)"
 EOF
 printf '%s\n' '{"limits":{}}' >limits.json
-printf '%s\n' '{"limits":{"ratio":1.5,"epoch":"2025-01-01T00:00:00Z","timeout":"7s"},"value":0.25,"when":"2024-10-01T01:30:00+01:30","raw":"2.75"}' >given-limits.json
+printf '%s\n' '{"limits":{"ratio":1.5,"epoch":"2025-01-01T00:00:00Z","timeout":"7s"},"value":0.25,"moment":"2024-10-01T01:30:00+01:30","raw":"2.75"}' >given-limits.json
 offline "$runcil" fmt --check scalars.rcl
 for mode in merged objects; do
     offline "$runcil" build --link "$mode" -o scalars scalars.rcl
-    capture "scalars-defaults-$mode" ./scalars --args-file limits.json --value 0.75 --when 2024-03-01T00:00:00Z
+    capture "scalars-defaults-$mode" ./scalars --args-file limits.json --value 0.75 --moment 2024-03-01T00:00:00Z
     test "$(cat "scalars-defaults-$mode.status")" = 0
     test "$(cat "scalars-defaults-$mode.out")" = '{"configured":{"ratio":0.5,"epoch":"2024-02-29T04:05:06.01Z","timeout":"3s"},"large":true,"later":true,"same":true,"parsed":0.5,"text":"0.75 2024-03-01T00:00:00Z 3s"}'
     capture "scalars-given-$mode" ./scalars --args-file given-limits.json
     test "$(cat "scalars-given-$mode.status")" = 0
     test "$(cat "scalars-given-$mode.out")" = '{"configured":{"ratio":1.5,"epoch":"2025-01-01T00:00:00Z","timeout":"7s"},"large":false,"later":false,"same":false,"parsed":2.75,"text":"0.25 2024-10-01T00:00:00Z 7s"}'
-    capture "scalars-float-$mode" ./scalars --args-file limits.json --value 0.75 --when 2024-03-01T00:00:00Z --raw NaN
+    capture "scalars-float-$mode" ./scalars --args-file limits.json --value 0.75 --moment 2024-03-01T00:00:00Z --raw NaN
     test "$(cat "scalars-float-$mode.status")" = 1
     test ! -s "scalars-float-$mode.out"
     grep -F 'RCL4006 ConversionFailed at scalars.rcl:17:20' "scalars-float-$mode.err" >/dev/null
-    capture "scalars-date-$mode" ./scalars --args-file limits.json --value 0.75 --when 2024-03-01T00:00:00Z --stamp 2023-02-29T00:00:00Z
+    capture "scalars-date-$mode" ./scalars --args-file limits.json --value 0.75 --moment 2024-03-01T00:00:00Z --stamp 2023-02-29T00:00:00Z
     test "$(cat "scalars-date-$mode.status")" = 1
     test ! -s "scalars-date-$mode.out"
     grep -F 'RCL4006 ConversionFailed at scalars.rcl:16:11' "scalars-date-$mode.err" >/dev/null
-    capture "scalars-cli-$mode" ./scalars --args-file limits.json --value NaN --when 2024-03-01T00:00:00Z
+    capture "scalars-cli-$mode" ./scalars --args-file limits.json --value NaN --moment 2024-03-01T00:00:00Z
     test "$(cat "scalars-cli-$mode.status")" = 2
     test ! -s "scalars-cli-$mode.out"
     grep -F '"NaN" is not a value of the type float' "scalars-cli-$mode.err" >/dev/null
@@ -1715,7 +1715,7 @@ param first: string = "80"
 param second: string = "7"
 
 values:
-    front: Endpoint
+    front: Endpoint:
         id: parse[int](second)
         port: parse[int](first)
 output: Cluster =
@@ -1889,10 +1889,10 @@ cat >collections.rcl <<'EOF'
 param n: int = 2
 param items: list[int] = [3, 1, 3, 2]
 values:
-    labels: map[int]
+    labels: map[int]:
         "b": 2
         "a": 1
-    extra: map[int]
+    extra: map[int]:
         "b": 9
         "z": 7
     both: merge(labels, emptyMap(), extra)
@@ -2479,7 +2479,7 @@ param data: any = source
 param rows: list[any] = [row]
 
 values:
-    box: Box
+    box: Box:
         data: row
         view: row
 
@@ -2539,10 +2539,10 @@ param page: Page[Labeled[Server]]
 param resultPair: Pair[Page[int], Pair[bool, string?]]
 
 values:
-    copy: Pair[Page[int], Pair[bool, string?]]
+    copy: Pair[Page[int], Pair[bool, string?]]:
         left.items: [7]
         right: left: true, right: null
-    patch: partial[Labeled[Server]]
+    patch: partial[Labeled[Server]]:
         host: "db"
 
 output:
@@ -2609,7 +2609,7 @@ param config: partial[Node]
 param patch: Patch
 
 values:
-    first: partial[Node]
+    first: partial[Node]:
         label: null
         id: 8
 
@@ -2674,18 +2674,18 @@ param s: Source
 param config: Config
 
 values:
-    t: Target
+    t: Target:
         forward s except [c]
-    u: Target
+    u: Target:
         forward s only [a, b]
         a: 9
-    first: Server
+    first: Server:
         port: config.absent
         forward config.base
-    second: Server
+    second: Server:
         forward config.base
         port: config.clear
-    third: Server
+    third: Server:
         forward resolved
 
     resolved: config.base
@@ -2721,7 +2721,7 @@ param key: string
 
 values:
     ports: [80, 443]
-    labels: map[int?]
+    labels: map[int?]:
         "http": 80
         "disabled": null
 

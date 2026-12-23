@@ -332,7 +332,7 @@ pub(crate) fn constant(expr: &Expr) -> bool {
             Part::Expr(Expr::Pipeline { stages, .. }) => {
                 stages.iter().any(|stage| stage.call.name() == "render")
             }
-            Part::Expr(_) => false,
+            Part::Expr(_) | Part::Block(_) => false,
         };
         constant &= !reads;
     });

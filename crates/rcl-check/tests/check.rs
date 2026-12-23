@@ -277,7 +277,7 @@ param config: partial[Node]
 param patch: Patch
 
 values:
-    first: partial[Node]
+    first: partial[Node]:
         label: null
         id: 8
 
@@ -332,7 +332,7 @@ template label:
     text: "$(c.port ?? 443)"
 
 values:
-    config: partial[Config]
+    config: partial[Config]:
         labels:
             "$key": "db"
     key: "env"
@@ -395,13 +395,13 @@ param page: Page[Labeled[Server]]
 param resultPair: Pair[Page[int], Pair[bool, string?]]
 
 values:
-    copy: Pair[Page[int], Pair[bool, string?]]
+    copy: Pair[Page[int], Pair[bool, string?]]:
         left:
             items: [7]
         right:
             left: true
             right: null
-    patch: partial[Labeled[Server]]
+    patch: partial[Labeled[Server]]:
         host: "db"
 
 output:
@@ -443,7 +443,7 @@ template show:
     text: "$(cfg.data.values['team'] ?? 0)"
 
 values:
-    cfg: Config[int?]
+    cfg: Config[int?]:
         limit: null
         data:
             values:
@@ -531,11 +531,11 @@ fn generic_records_keep_origins_for_a_template_layout_used_by_partial() {
     value: T
 template first:
     values:
-        b: Box[int]
+        b: Box[int]:
             value: 1
     text: "$(b.value)"
 values:
-    patch: partial[Box[int]]
+    patch: partial[Box[int]]:
         value: 2
 output: patch.value ?? 0
 "#;
@@ -547,7 +547,7 @@ output: patch.value ?? 0
 #[test]
 fn generic_records_report_all_errors_after_a_dependency_probe() {
     let source =
-        "type Bad[T]:\n    a: T = 1\n    b: T = 2\nvalues:\n    x: Bad[bool]\n        a: true\n";
+        "type Bad[T]:\n    a: T = 1\n    b: T = 2\nvalues:\n    x: Bad[bool]:\n        a: true\n";
     let errors = check_all(source).unwrap_err();
     let lines: Vec<_> = errors
         .iter()
@@ -797,7 +797,7 @@ fn typed_record_map_keys_read_later_bindings_even_through_declarations() {
     let source = r#"type T:
     m: map[int]
 values:
-    t: T
+    t: T:
         m:
             "$key": 1
     key: "k"
@@ -829,7 +829,7 @@ type Cluster:
     active: Node
 
 values:
-    config: Cluster
+    config: Cluster:
         nodes: collect
             each: i in [1, 2]
             item:
@@ -881,7 +881,7 @@ output: Cluster =
         ("id: false", "RCL2301", 6, 13),
     ] {
         let source = format!(
-            "type Node:\n    id: int\n    label?: int\nvalues:\n    n: Node\n        {fields}\n"
+            "type Node:\n    id: int\n    label?: int\nvalues:\n    n: Node:\n        {fields}\n"
         );
         let errors = check_all(&source).unwrap_err();
         let d = &errors[0];
@@ -2757,7 +2757,7 @@ type Target:
 
 param x: Source
 values:
-    copy: Target
+    copy: Target:
         forward config.item except [extra]
         size: 2
     config:
@@ -3983,7 +3983,7 @@ fn record_literals_keep_computed_maps_and_scalar_values_distinct() {
         "param name = \"abc\"\noutput: [ {name, i} for i in [1,2]]\n",
         "param name = \"abc\"\noutput: \"$( {name}.name )\"\n",
         "type Host:\n    name: string\n    tag?: int\nparam name = \"abc\"\noutput: Host = {name}\n",
-        "type Host:\n    name: string\nparam name = \"abc\"\noutput: Host\n    name\n",
+        "type Host:\n    name: string\nparam name = \"abc\"\noutput: Host:\n    name\n",
         "param name = \"abc\"\noutput: {label: args.name, name}\n",
         "values:\n    s: {name}\n    name: \"abc\"\noutput: s.name\n",
     ] {
@@ -4069,7 +4069,7 @@ fn comprehensions_scope_source_and_projection_independently() {
         "param names = [upper(s) for s in hosts]\nparam hosts = [\"web\"]\noutput: names\n",
         "param hosts = [\"web\"]\noutput: join([upper(s) for s in hosts], \",\")\n",
         "param rows: list[list[int]]\noutput: [[n * 2 for n in row] for row in rows]\n",
-        "param for = [1]\nparam when = true\noutput: [n for n in for when when]\n",
+        "param list = [1]\nparam ready = true\noutput: [n for n in list when ready]\n",
         "param xs: list[int]\noutput: [n for n in xs][0] ?? 0\n",
         "output: list[list[int]] = [[] for n in [1, 2]]\n",
         "param rows: list[int?]\noutput: [n + 1 for n in rows when n has value]\n",
@@ -4199,7 +4199,7 @@ template first:
     param box = json.decode[Box[int]]("{\"value\":1}")
     text: "$(box.value)"
 values:
-    patch: partial[Box[int]]
+    patch: partial[Box[int]]:
         value: 2
 output: patch.value ?? 0
 "#;
@@ -4460,7 +4460,7 @@ commands:
 #[test]
 fn dotted_maps_read_both_names_and_record_keys_remain_static() {
     let source = r#"values:
-    groups: map[map[int]]
+    groups: map[map[int]]:
         group.role: 3
     group: "frontend"
     role: "owner"
@@ -4481,7 +4481,7 @@ output: config.config.role
             (3, 5),
         ),
         (
-            "param key: string\noutput: map[map[int]]\n    key.inner: 1\n    key.inner: 2\n",
+            "param key: string\noutput: map[map[int]]:\n    key.inner: 1\n    key.inner: 2\n",
             "RCL2204",
             (4, 9),
         ),
@@ -4516,7 +4516,7 @@ fn block_list_uses_common_record_order_and_validates_field_indices() {
         assert!(bad.validate().is_err(), "{indices:?}");
     }
     let maps = r#"values:
-    store: map[list[map[int]]]
+    store: map[list[map[int]]]:
         "ports":
             - key: 1
               "static": 2
@@ -4536,7 +4536,7 @@ fn typed_map_keys_read_later_bindings_and_preserve_local_iteration_names() {
     for source in [
         r#"param env: string
 values:
-    ports: map[map[int]]
+    ports: map[map[int]]:
         "$alias":
             "$prefix": 80
             "https-$env": 443
@@ -4548,7 +4548,7 @@ values:
 output: ports
 "#,
         r#"values:
-    lists: map[list[map[int]]]
+    lists: map[list[map[int]]]:
         "top": collect
             each: entry in ["one", "two"]
             item:
@@ -4590,19 +4590,19 @@ output: map[map[int]] =
 #[test]
 fn typed_map_reports_bad_types_duplicate_keys_and_cycles() {
     for (source, code, at) in [
-        ("output: int\n    a: 2\n", "RCL2301", (1, 9)),
-        ("output: list[int]\n    a: 2\n", "RCL2301", (1, 9)),
+        ("output: int:\n    a: 2\n", "RCL2301", (1, 9)),
+        ("output: list[int]:\n    a: 2\n", "RCL2301", (1, 9)),
         (
-            "output: map[int]\n    \"a\": 1\n    'a': 2\n",
+            "output: map[int]:\n    \"a\": 1\n    'a': 2\n",
             "RCL2204",
             (3, 5),
         ),
         (
-            "values:\n    a: map[int]\n        \"x_$a\": 1\n",
+            "values:\n    a: map[int]:\n        \"x_$a\": 1\n",
             "RCL2008",
             (2, 5),
         ),
-        ("output: map[string]\n    (1): \"x\"\n", "RCL1101", (2, 5)),
+        ("output: map[string]:\n    (1): \"x\"\n", "RCL1101", (2, 5)),
     ] {
         let errors = check_all(source).unwrap_err();
         assert_eq!(errors[0].code.to_string(), code, "{source}");
@@ -5145,7 +5145,7 @@ fn record_fields_propagate_presence_and_apply_declared_defaults_only_to_absence(
 
 param note: string? = null
 values:
-    c: Connection
+    c: Connection:
         label: args.note
         protocol: args.note
 output:
@@ -6496,5 +6496,54 @@ fn an_integer_literal_gets_the_element_type_of_a_literal_list() {
         assert_eq!(errors.len(), 1, "{source}");
         assert_eq!(errors[0].code.to_string(), code, "{source}");
         assert_eq!(errors[0].position.column, column, "{source}");
+    }
+}
+
+#[test]
+fn a_typed_literal_and_a_typed_block_give_the_same_plan() {
+    let types = "type Disk:\n    size: int = 1\ntype Server:\n    host: string\n    port: int = 80\n    disk?: Disk\nparam host = \"a\"\n";
+    for (literal, block) in [
+        (
+            "values: a: Server {port: 81, host}\noutput: a\n",
+            "values:\n    a: Server:\n        port: 81\n        host\noutput: a\n",
+        ),
+        (
+            "output: Server {host: \"b\", disk: Disk {}}\n",
+            "output: Server:\n    host: \"b\"\n    disk: Disk {}\n",
+        ),
+        (
+            "output: list[Server] = [Server {host}, Server {host: \"b\"}]\n",
+            "output: list[Server]:\n    - host: host\n    - host: \"b\"\n",
+        ),
+    ] {
+        let plan = |source: &str| {
+            let source = format!("{types}{source}");
+            without_positions(&check_all(&source).unwrap_or_else(|e| panic!("{source}: {e:?}")))
+        };
+        assert_eq!(plan(literal), plan(block), "{literal}");
+    }
+}
+
+#[test]
+fn a_type_takes_the_form_that_builds_its_values() {
+    for (source, message) in [
+        // Braces never hold a map, with a type before them and without one.
+        ("output: map[int] {a: 1}\n", "never the entries of a map"),
+        ("output: map[int] = {a: 1}\n", "never the entries of a map"),
+        ("output: list[int] {a: 1}\n", "not list[int]"),
+        ("output: list[int]:\n    a: 1\n", "a block of elements"),
+        ("output: map[int]:\n    - 1\n", "a list type, not map[int]"),
+        ("output: T?:\n    a: 1\n", "not T?"),
+        (
+            "param t: T\noutput: map[int]:\n    forward t\n",
+            "a record type",
+        ),
+        ("output: T\n", "is T {}"),
+        // A generic type needs its type arguments before the braces.
+        ("output: Box\n", "is Box[...] {}"),
+    ] {
+        let source = format!("type T:\n    a: int\ntype Box[V]:\n    v?: V\n{source}");
+        let errors = check_all(&source).unwrap_err();
+        assert!(errors[0].message.contains(message), "{source}: {errors:?}");
     }
 }

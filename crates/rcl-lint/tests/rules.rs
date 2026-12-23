@@ -42,6 +42,11 @@ const ROWS: &[Row] = &[
     ),
     (
         "shell-in-exec",
+        "exec:\n    cmd: list[string]:\n        - \"sh\"\n        - \"-c\"\n        - \"make\"\n",
+        &[(1, 1)],
+    ),
+    (
+        "shell-in-exec",
         "param shell: string\nparam script: string\n\nexec [shell, \"-c\", \"make\"]\nexec [\"sh\", \"-e\", \"-c\", script]\nexec \"zsh -c make\"\n",
         &[],
     ),
@@ -257,5 +262,92 @@ fn the_advice_of_suspicious_read_only_names_the_program_and_the_action_only() {
             "the process is declared read-only, and curl changes a machine",
             "the process is declared read-only, and git commit changes a machine",
         ]
+    );
+}
+
+#[test]
+fn a_name_that_looks_like_a_type_gets_one_of_two_messages() {
+    const VALUE: &str =
+        "'Server' refers to a value, not a type. Use 'Server {}' to construct a typed record.";
+    const FIELD: &str = "'Server' is a field name here, not a type. Quote the field name to make the intent explicit.";
+    let types = "type Server:\n    host: string\nparam Server = \"web\"\n";
+    for (source, want) in [
+        // The value of a key is one name.
+        ("values: web: Server\n", &[(4, 14, VALUE)][..]),
+        ("deploy server: Server\n", &[(4, 16, VALUE)]),
+        ("deploy:\n    env:\n        A: Server\n", &[(6, 12, VALUE)]),
+        ("@[title]: Server\ndeploy\n", &[(4, 11, VALUE)]),
+        ("output: Server\n", &[(4, 9, VALUE)]),
+        (
+            "output: {a: Server, b: [{c: Server}]}\n",
+            &[(4, 13, VALUE), (4, 29, VALUE)],
+        ),
+        ("output: Page {first: Server}\n", &[(4, 22, VALUE)]),
+        (
+            "output: collect\n    each: x in xs\n    item: Server\n",
+            &[(6, 11, VALUE)],
+        ),
+        // A key after a dash, or first on the line of another key.
+        ("output:\n    - Server: \"foo\"\n", &[(5, 7, FIELD)]),
+        (
+            "output: list[any]:\n    - Server:\n          a: 1\n",
+            &[(5, 7, FIELD)],
+        ),
+        (
+            "values:\n    web: Server: 80, Client: 1\n",
+            &[(5, 10, FIELD)],
+        ),
+        (
+            "deploy:\n    env: Server: Server\n",
+            &[(5, 10, FIELD), (5, 18, VALUE)],
+        ),
+        // Another reading is not the first one that a person expects.
+        ("deploy Server\n", &[]),
+        ("output: [Server, Server.host]\n", &[]),
+        ("output: Server ?? \"a\"\n", &[]),
+        ("output: string = Server\n", &[]),
+        ("output: {Server}\n", &[]),
+        ("output:\n    Server: 1\n", &[]),
+        ("output:\n    - Server.port: 1\n", &[]),
+        ("output:\n    - a.Server: 1\n", &[]),
+        (
+            "output:\n    - \"Server\": 1\n    - a: 1\n      Server: 2\n",
+            &[],
+        ),
+        (
+            "output: match x\n    \"db\": Server {}\n    else: Server:\n        host: \"a\"\n",
+            &[],
+        ),
+        // The default of a parameter is no value of the rule.
+        ("param a = {b: Server}\n", &[]),
+    ] {
+        let source = format!("{types}{source}");
+        let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "{source}: {:?}",
+            parsed.diagnostics
+        );
+        let got: Vec<_> = lint(
+            &parsed,
+            &rcl_contract::spec(),
+            &Registry::standard(),
+            &|name| name == "misleading-type-reference",
+            Vec::new(),
+        )
+        .into_iter()
+        .map(|f| (f.at.line, f.at.column, f.message))
+        .collect();
+        let want: Vec<_> = want.iter().map(|&(l, c, m)| (l, c, m.to_owned())).collect();
+        assert_eq!(got, want, "{source}");
+    }
+}
+
+#[test]
+fn a_selector_names_the_property_whose_value_holds_a_misleading_name() {
+    let source = "type Server:\n    host: string\n@nolint(misleading-type-reference)[rows]: \"The format has this key\"\ndeploy:\n    rows:\n        - Server: 1\n    more:\n        - Server: 2\n";
+    assert_eq!(
+        advice("misleading-type-reference", source),
+        [("misleading-type-reference".to_owned(), 8, 11)]
     );
 }

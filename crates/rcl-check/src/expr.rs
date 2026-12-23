@@ -77,6 +77,23 @@ fn field_names<'e>(
     }
 }
 
+/// The elements of a list read their names with the element type of the
+/// list, if one is expected.
+fn element_names<'e>(
+    checker: &mut Checker,
+    items: impl Iterator<Item = &'e ast::Expr>,
+    expected: Option<&Type>,
+    out: &mut Vec<Read<'e>>,
+) {
+    let item = match expected.map(required) {
+        Some(Type::List(t)) => Some(t.as_ref()),
+        _ => None,
+    };
+    for value in items {
+        value_names(checker, value, item, out);
+    }
+}
+
 fn parameter_record(mut expr: &ast::Expr) -> Option<&ast::Ident> {
     while let ast::Expr::Paren { inner, .. } = expr {
         expr = inner;
@@ -122,15 +139,8 @@ fn value_names<'e>(
             }
         }
         ast::Expr::Str(s) => string_names(checker, s, out),
-        ast::Expr::List { items, .. } | ast::Expr::Elements { items, .. } => {
-            let item = match expected.map(required) {
-                Some(Type::List(t)) => Some(t.as_ref()),
-                _ => None,
-            };
-            items
-                .iter()
-                .for_each(|e| value_names(checker, e, item, out));
-        }
+        ast::Expr::List { items, .. } => element_names(checker, items.iter(), expected, out),
+        ast::Expr::Elements(block) => element_names(checker, block.values(), expected, out),
         ast::Expr::Fields(fields) => field_names(checker, fields, expected, out),
         ast::Expr::Record(fields) => field_names(
             checker,
@@ -138,11 +148,18 @@ fn value_names<'e>(
             expected.filter(|t| !matches!(required(t), Type::Map(_))),
             out,
         ),
-        ast::Expr::Construct { ty, fields } => {
-            // A type argument can turn a field into a map, whose bare
-            // keys are dependencies.
-            let ty = checker.probe(|c| c.type_name(ty));
-            field_names(checker, fields, ty.as_ref(), out)
+        ast::Expr::Construct(construct) => {
+            // A type argument can turn a field into a map, whose quoted
+            // keys can read names.
+            let ty = checker.probe(|c| c.type_name(&construct.ty));
+            match &construct.body {
+                ast::Body::Braces(fields) | ast::Body::Fields(fields) => {
+                    field_names(checker, fields, ty.as_ref(), out);
+                }
+                ast::Body::Elements(block) => {
+                    element_names(checker, block.values(), ty.as_ref(), out);
+                }
+            }
         }
         ast::Expr::Match(value) => {
             names(checker, &value.subject, out);
@@ -266,18 +283,21 @@ pub(super) fn first_variable(expr: &ast::Expr) -> Option<Span> {
                 pending.push(&value.subject);
                 pending.extend(value.arms.iter().map(|arm| &arm.value));
             }
-            ast::Expr::Fields(fields)
-            | ast::Expr::Record(fields)
-            | ast::Expr::Construct { fields, .. } => {
+            ast::Expr::Fields(fields) | ast::Expr::Record(fields) => {
                 field_variables(fields, &mut found, &mut pending);
             }
+            ast::Expr::Construct(construct) => match &construct.body {
+                ast::Body::Braces(fields) | ast::Body::Fields(fields) => {
+                    field_variables(fields, &mut found, &mut pending);
+                }
+                ast::Body::Elements(block) => pending.extend(block.values()),
+            },
             ast::Expr::Index { base, index, .. } => {
                 pending.push(base);
                 pending.push(index);
             }
-            ast::Expr::Elements { items, .. } | ast::Expr::List { items, .. } => {
-                pending.extend(items);
-            }
+            ast::Expr::Elements(block) => pending.extend(block.values()),
+            ast::Expr::List { items, .. } => pending.extend(items),
             ast::Expr::Field { base: operand, .. }
             | ast::Expr::Paren { inner: operand, .. }
             | ast::Expr::Not { operand, .. }
@@ -612,45 +632,19 @@ impl Checker<'_> {
                 brackets,
             } => self.index(expr, base, index, *brackets, place),
             ast::Expr::Field { base, dot, name } => self.field(expr, base, *dot, name, place),
-            ast::Expr::List { items, span } | ast::Expr::Elements { items, span } => {
-                self.list(items, *span, place, expected.map(required))
+            ast::Expr::List { items, span } => {
+                self.list(items.iter(), *span, place, expected.map(required))
+            }
+            ast::Expr::Elements(block) => {
+                self.list(block.values(), block.span, place, expected.map(required))
             }
             ast::Expr::Record(fields) if matches!(expected.map(required), Some(Type::Map(_))) => {
-                self.error(
-                    Code::TypeMismatch,
-                    fields.span,
-                    "a record literal cannot build a map",
-                );
-                None
+                self.map_in_braces(fields.span)
             }
             ast::Expr::Fields(fields) | ast::Expr::Record(fields) => {
                 self.fields(fields, place, expected.map(required))
             }
-            ast::Expr::Construct { ty, fields } => {
-                let declared = self.type_name(ty)?;
-                if let Type::Record(name) = &declared {
-                    return self.construct_record(name, fields, place, ty.span);
-                }
-                if fields.forward.is_some() {
-                    self.error(
-                        Code::TypeMismatch,
-                        ty.span,
-                        "forward requires a record type",
-                    );
-                    return None;
-                }
-                if !matches!(declared, Type::Map(_)) {
-                    self.error(
-                        Code::TypeMismatch,
-                        ty.span,
-                        format!("a block of fields needs a record or map type, got {declared}"),
-                    );
-                    return None;
-                }
-                let mut value = self.map(fields, &declared, place)?;
-                value.at = self.pos(ty.span);
-                Some(value)
-            }
+            ast::Expr::Construct(construct) => self.construct(construct, place),
             ast::Expr::Match(value) => self.match_value(value, place, expected, streams),
             ast::Expr::Collect(collect) => self.collect(collect, place, expected.map(required)),
             ast::Expr::Paren { inner, .. } => {
@@ -1066,9 +1060,9 @@ impl Checker<'_> {
         })
     }
 
-    fn list(
+    fn list<'e>(
         &mut self,
-        items: &[ast::Expr],
+        items: impl ExactSizeIterator<Item = &'e ast::Expr>,
         span: Span,
         place: Place,
         expected: Option<&Type>,
@@ -1078,7 +1072,7 @@ impl Checker<'_> {
             Some(Type::List(e)) => Some((**e).clone()),
             Some(Type::Any) => Some(Type::Any),
             Some(_) => None,
-            None if items.is_empty() => {
+            None if items.len() == 0 => {
                 self.error(
                     Code::CannotInferType,
                     span,
@@ -1088,7 +1082,7 @@ impl Checker<'_> {
             }
             None => None,
         };
-        let out = self.common_values(items.iter(), place, element.as_ref(), None, Streams::None)?;
+        let out = self.common_values(items, place, element.as_ref(), None, Streams::None)?;
         // A list for an expected type of another kind does not fit as a
         // whole. The caller reports it.
         let ty = Type::list(
@@ -1812,6 +1806,23 @@ impl Checker<'_> {
                             Code::NotVisible,
                             id.span,
                             format!("{name} is bound in another scope and is not visible here"),
+                        );
+                    } else if self.record_names.contains_key(name)
+                        || self.generics.contains_key(name)
+                    {
+                        // A generic type needs its type arguments as well.
+                        let ty = if self.generics.contains_key(name) {
+                            format!("{name}[...]")
+                        } else {
+                            name.to_owned()
+                        };
+                        self.error(
+                            Code::UnknownName,
+                            id.span,
+                            format!(
+                                "{name} is a type and no value: \
+                                 a typed record without fields is {ty} {{}}"
+                            ),
                         );
                     } else {
                         self.error(

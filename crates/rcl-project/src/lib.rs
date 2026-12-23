@@ -311,7 +311,7 @@ impl Project {
         }
         let mut directives = Vec::new();
         for module in &self.modules {
-            let owners = rcl_lint::owners(&module.parsed.file, contracts);
+            let owners = rcl_lint::owners(&module.parsed, contracts);
             let (errors, _) = rcl_lint::validate(&owners, registry, &module.parsed.source);
             directives.extend(errors);
         }

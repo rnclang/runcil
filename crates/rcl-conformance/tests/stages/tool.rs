@@ -1,11 +1,12 @@
-//! Run the built CLI on scenario arguments, test projects and documentation.
+//! Run the built CLI on scenario arguments, test projects, documentation and
+//! the records of runs.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::{env, fs};
 
-use rcl_conformance::{DocCase, TestCase, ToolCase, ToolResult, yaml::Node};
+use rcl_conformance::{DocCase, HistoryCase, TestCase, ToolCase, ToolResult, yaml::Node};
 use serde_json::Value;
 
 pub struct Runner {
@@ -147,6 +148,26 @@ impl Runner {
         None
     }
 
+    pub fn history(&self, case: &HistoryCase) -> Option<String> {
+        let root = self.write_project("records", &case.files);
+        let output = self
+            .command(&root)
+            .env("RUNCIL_HISTORY", "records")
+            .arg("history")
+            .args(&case.argv)
+            .output()
+            .expect("runcil history");
+        fs::remove_dir_all(root).unwrap();
+        compare_history(case, &output)
+    }
+
+    /// Whether the CLI has the command `name`.
+    pub fn has(&self, name: &str) -> bool {
+        let output = self.command(&self.work).arg(name).output();
+        let stderr = output.expect("runcil").stderr;
+        !String::from_utf8_lossy(&stderr).starts_with("runcil: unknown command")
+    }
+
     fn command(&self, path: &Path) -> Command {
         let mut command = Command::new(self.executable);
         if let Some(paths) = env::var_os("RUNCIL_TOOLCHAIN") {
@@ -239,6 +260,39 @@ fn compare_doc(case: &DocCase, output: &std::process::Output) -> Option<String> 
     }
     let want = expected(want);
     (actual != want).then(|| format!("expected {want}, got {actual}"))
+}
+
+/// The standard output names the runs of the case in their order, and no
+/// other run of its files. Everything else is the choice of the tool.
+fn compare_history(case: &HistoryCase, output: &std::process::Output) -> Option<String> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let want = if case.runs.is_some() { 0 } else { 2 };
+    if output.status.code() != Some(want) || stderr.starts_with("runcil: unknown command") {
+        return Some(format!(
+            "expected status {want}, got {}, stderr {stderr:?}",
+            output.status
+        ));
+    }
+    let runs = case.runs.as_ref()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut shown: Vec<(usize, String)> = case
+        .files
+        .iter()
+        .filter_map(|(path, text)| {
+            let start = text.lines().next().unwrap_or_default();
+            let start: Value = serde_json::from_str(start).unwrap_or_default();
+            // The name of a file that holds no record has the id as well.
+            let id = start["id"].as_str().or_else(|| {
+                let name = path.rsplit('/').next()?.strip_suffix(".jsonl")?;
+                Some(name.split_once("Z-").map_or(name, |(_, id)| id))
+            })?;
+            Some((stdout.find(id)?, id.to_owned()))
+        })
+        .collect();
+    shown.sort_unstable();
+    shown.dedup();
+    let shown: Vec<_> = shown.into_iter().map(|(_, id)| id).collect();
+    (shown != *runs).then(|| format!("expected the runs {runs:?}, got {shown:?} in {stdout:?}"))
 }
 
 fn compare_project(case: &TestCase, output: &std::process::Output) -> Option<String> {
@@ -484,6 +538,39 @@ fn the_test_command_must_report_exactly_the_expected_failures() {
         compare_project(&missing, &output(2, "runcil: main.rcl does not exist")),
         None
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn history_shows_the_runs_of_a_case_and_no_other_file() {
+    use std::process::{ExitStatus, Output};
+    let case = HistoryCase {
+        name: "a file without a record".into(),
+        files: vec![
+            (
+                "records/20261221T080000Z-run-mon.jsonl".into(),
+                "{\"record\":\"start\",\"id\":\"run-mon\"}\n".into(),
+            ),
+            (
+                "records/20261222T080000Z-run-tue.jsonl".into(),
+                "not a record\n".into(),
+            ),
+        ],
+        argv: vec![],
+        runs: Some(vec!["run-mon".into()]),
+    };
+    for (stdout, matches) in [
+        ("run-mon success\n", true),
+        ("run-mon success\nrun-tue unknown\n", false),
+        ("", false),
+    ] {
+        let output = Output {
+            status: ExitStatus::default(),
+            stdout: stdout.into(),
+            stderr: vec![],
+        };
+        assert_eq!(compare_history(&case, &output).is_none(), matches);
+    }
 }
 
 #[test]

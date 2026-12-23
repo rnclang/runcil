@@ -482,11 +482,11 @@ fn session_settings_keep_comments_and_their_written_layout() {
 sessions:
     here: local
     admin: sudo via: target
-    db: ssh
+    db: ssh:
         host: "db"
         port: 22
     # Retain this session's settings.
-    service: sudo    # service user
+    service: sudo:    # service user
         via: db
         user: "worker"    # local account
 "#;
@@ -641,8 +641,6 @@ fn formatting_a_computed_key_does_not_accumulate_indentation() {
 fn comprehension_round_trips_keep_layout_and_comment_owners() {
     for s in [
         "output: [x if x > 0 else 0 for x in xs when x != 1]\n",
-        "output: [for, when]\n",
-        "output: [for for for in when when for]\n",
         "output: [[s.name for s in row] for row in rows]\n",
         "message join([s.name for s in servers when s.enabled], \", \")\n",
         "output: [\n    n + 1    # project\n    for n in xs    # source\n    # filter\n    when n > 0\n]\n",
@@ -729,16 +727,16 @@ fn nested_fields_use_the_printed_indent_and_keep_comments() {
 fn typed_blocks_keep_the_type_on_the_first_line() {
     for (source, want) in [
         (
-            "values:\n  a:map[ int ]\n   x:1\n   \"b\":2\n",
-            "values:\n    a: map[int]\n        x: 1\n        \"b\": 2\n",
+            "values:\n  a:map[ int ] :\n   x:1\n   \"b\":2\n",
+            "values:\n    a: map[int]:\n        x: 1\n        \"b\": 2\n",
         ),
         (
-            "output:map[map[int]]\n  name:\n    \"a\":1\n    \"b\":2\n",
-            "output: map[map[int]]\n    name:\n        \"a\": 1\n        \"b\": 2\n",
+            "output:map[map[int]]:\n  name:\n    \"a\":1\n    \"b\":2\n",
+            "output: map[map[int]]:\n    name:\n        \"a\": 1\n        \"b\": 2\n",
         ),
         (
-            "output: map[int]\n    # Keep me\n    name: 1\n",
-            "output: map[int]\n    # Keep me\n    name: 1\n",
+            "output: map[int]:\n    # Keep me\n    name: 1\n",
+            "output: map[int]:\n    # Keep me\n    name: 1\n",
         ),
     ] {
         let once = format_ok(source);
@@ -927,20 +925,20 @@ fn shared_dotted_prefixes_keep_the_last_fields_comment_on_reformatting() {
 fn forward_keeps_its_place_and_distinguishes_a_field_with_the_same_name() {
     for (source, expected) in [
         (
-            "values:\n  x: T\n    port:1\n    forward config.server only [ host,port, ]\n    forward: 2\n",
-            "values:\n    x: T\n        port: 1\n        forward config.server only [host, port]\n        forward: 2\n",
+            "values:\n  x: T:\n    port:1\n    forward config.server only [ host,port, ]\n    forward: 2\n",
+            "values:\n    x: T:\n        port: 1\n        forward config.server only [host, port]\n        forward: 2\n",
         ),
         (
-            "values:\n    x: T\n        forward source except [ tag ]\n",
-            "values:\n    x: T\n        forward source except [tag]\n",
+            "values:\n    x: T:\n        forward source except [ tag ]\n",
+            "values:\n    x: T:\n        forward source except [tag]\n",
         ),
         (
-            "values:\n    x: T\n        # resolved settings\n        forward config.server # low priority\n        port: 443\n",
-            "values:\n    x: T\n        # resolved settings\n        forward config.server    # low priority\n        port: 443\n",
+            "values:\n    x: T:\n        # resolved settings\n        forward config.server # low priority\n        port: 443\n",
+            "values:\n    x: T:\n        # resolved settings\n        forward config.server    # low priority\n        port: 443\n",
         ),
         (
-            "values:\n    x: T\n        forward config.server only [\n          tag,port,\n        ]\n",
-            "values:\n    x: T\n        forward config.server only [\n            tag,\n            port,\n        ]\n",
+            "values:\n    x: T:\n        forward config.server only [\n          tag,port,\n        ]\n",
+            "values:\n    x: T:\n        forward config.server only [\n            tag,\n            port,\n        ]\n",
         ),
     ] {
         let formatted = format_ok(source);
@@ -1010,7 +1008,7 @@ fn record_fields_preserve_comments_and_the_scalar_boundary() {
         ("output: {name,port:x}\n", "output: {name, port: x}\n"),
         (
             "output: {\n name, # service\n port:x,\n}\n",
-            "output: {\n    name,    # service\n    port: x,\n}\n",
+            "output: {\n    name    # service\n    port: x\n}\n",
         ),
         ("output: {name}\n", "output: {name}\n"),
         (
@@ -1077,5 +1075,266 @@ fn secrets_using_and_sensitive_keep_their_place() {
         let once = format_ok(source);
         assert_eq!(once, want, "{source:?}");
         assert_eq!(format_ok(&once), once, "{source:?}");
+    }
+}
+
+#[test]
+fn braces_over_several_lines_have_no_commas_and_typed_ones_become_a_block() {
+    for (source, want) in [
+        // After a key in a block, after output and after = of a typed output.
+        (
+            "output: Server {\n  host: \"a\",\n  port\n}\n",
+            "output: Server:\n    host: \"a\"\n    port\n",
+        ),
+        (
+            "output: Named = Server {\n  host\n}\n",
+            "output: Named = Server:\n    host: host\n",
+        ),
+        (
+            "deploy:\n    server: Server {\n        host: \"a\"\n    }\n    retries: 3\n",
+            "deploy:\n    server: Server:\n        host: \"a\"\n    retries: 3\n",
+        ),
+        (
+            "@[server]: Server {\n    host: \"a\"\n}\ndeploy\n",
+            "@[server]: Server:\n    host: \"a\"\ndeploy\n",
+        ),
+        (
+            "defaults for deploy:\n    server: Server {\n        host: \"a\"\n    }\n",
+            "defaults for deploy:\n    server: Server:\n        host: \"a\"\n",
+        ),
+        (
+            "output: match x\n    1: Server {\n        host: \"a\"\n    }\n    else: Server {}\n",
+            "output: match x\n    1: Server:\n        host: \"a\"\n    else: Server {}\n",
+        ),
+        (
+            "output: collect\n    each: x in xs\n    item: Server {\n        host: x\n    }\n",
+            "output: collect\n    each: x in xs\n    item: Server:\n        host: x\n",
+        ),
+        (
+            "output:\n    - web: Server {\n        host: \"a\"\n      }\n      port: 1\n",
+            "output:\n    - web: Server:\n          host: \"a\"\n      port: 1\n",
+        ),
+        // A generic type and an alias of a module.
+        (
+            "output: lib.Page[int] {\n    items: [1]\n}\n",
+            "output: lib.Page[int]:\n    items: [1]\n",
+        ),
+        // A nested literal follows the same rule, and one on a line stays.
+        (
+            "output: A {\n    b: B {\n        c: 1\n    }\n    d: D {e: 1,\n        f: 2}\n    g: {\n        h: 1,\n        i: 2,\n    }\n}\n",
+            "output: A:\n    b: B:\n        c: 1\n    d: D {e: 1, f: 2}\n    g: {\n        h: 1\n        i: 2\n    }\n",
+        ),
+        // Everywhere else the braces stay.
+        (
+            "output:\n    - Server {\n        host: \"a\",\n      }\n",
+            "output:\n    - Server {\n        host: \"a\"\n    }\n",
+        ),
+        (
+            "output: [Server {\n    host: \"a\"\n}, 1]\n",
+            "output: [Server {\n    host: \"a\"\n}, 1]\n",
+        ),
+        (
+            "deploy Server {\n    host: \"a\",\n}\n",
+            "deploy Server {\n    host: \"a\"\n}\n",
+        ),
+        (
+            "param server: Server = Server {\n    host: \"a\",\n}\n",
+            "param server: Server = Server {\n    host: \"a\"\n}\n",
+        ),
+        (
+            "type T:\n    server: Server = Server {\n        host: \"a\",\n    }\n",
+            "type T:\n    server: Server = Server {\n        host: \"a\"\n    }\n",
+        ),
+        (
+            "deploy:\n    title: T {\n        a: 1,\n    }\n",
+            "deploy:\n    title: T {\n        a: 1\n    }\n",
+        ),
+        (
+            "deploy \"x\", server: Server {\n    host: \"a\"  # why\n}, force: true\n",
+            "deploy \"x\", server: Server {\n    host: \"a\"    # why\n}, force: true\n",
+        ),
+        (
+            "output: Limits {\n    # nothing yet\n}\n",
+            "output: Limits {\n    # nothing yet\n}\n",
+        ),
+        (
+            "output: map[int] {\n    a: 1,\n}\n",
+            "output: map[int] {\n    a: 1\n}\n",
+        ),
+        // A value goes on after an operator.
+        (
+            "output: {\n    a: 1 +\n        2\n    b: 3\n}\n",
+            "output: {\n    a: 1 + 2\n    b: 3\n}\n",
+        ),
+        // A typed block and a quoted key stay.
+        (
+            "output: list[Server] :\n  - \"Server\" : \"foo\"\n  - Server:\n      host:\"db\"\n",
+            "output: list[Server]:\n    - \"Server\": \"foo\"\n    - Server:\n          host: \"db\"\n",
+        ),
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once, want, "{source}");
+        assert_eq!(format_ok(&once), once, "{source}");
+    }
+}
+
+#[test]
+fn comments_in_braces_keep_their_order_in_the_block() {
+    for (source, want) in [
+        (
+            "values:\n    web: Server {    # The public server.\n\n        host: \"a\", # one\n\n        # two\n        port: 1 }    # three\n    db: 1\n",
+            "values:\n    web: Server:    # The public server.\n        host: \"a\"    # one\n\n        # two\n        port: 1\n        # three\n    db: 1\n",
+        ),
+        (
+            "values:\n    web: Server {\n        host: \"a\"\n        # last\n    }\n    # next\n    db: 1\n",
+            "values:\n    web: Server:\n        host: \"a\"\n        # last\n    # next\n    db: 1\n",
+        ),
+        // A documentation comment is separated from the code after it, and
+        // not from the end of the file.
+        (
+            "values:\n    web: Server {\n        host: \"a\"\n    }    ## three\n    db: 1\n",
+            "values:\n    web: Server:\n        host: \"a\"\n        ## three\n\n    db: 1\n",
+        ),
+        (
+            "output: Server {\n    host: \"a\"\n}    ## three\n",
+            "output: Server:\n    host: \"a\"\n    ## three\n",
+        ),
+        (
+            "output: Server {\n    host: \"a\"\n    ## last\n}\n",
+            "output: Server:\n    host: \"a\"\n    ## last\n",
+        ),
+        // A comment in the type keeps the source text of the head.
+        (
+            "output: Page[  # why\n    int\n] {\n    a: 1,\n}\n",
+            "output: Page[    # why\n    int\n]:\n    a: 1\n",
+        ),
+        (
+            "output: list[  # why\n    int\n] =\n  - 1\n",
+            "output: list[    # why\n    int\n] =\n    - 1\n",
+        ),
+        (
+            "exec (a  # why\n):\n  on failure:\n    message \"x\"\n",
+            "exec (a    # why\n):\n    on failure:\n        message \"x\"\n",
+        ),
+        (
+            "output:\n    -   value: Page[  # why\n            int\n        ] {a: 1}\n        b: 2\n",
+            "output:\n    - value: Page[    # why\n          int\n      ] {a: 1}\n      b: 2\n",
+        ),
+        // An expression that goes on after a comment needs the braces.
+        (
+            "output: Page {\n    a: 1 + # why\n        2\n    b: 1\n}\n",
+            "output: Page {\n    a: 1 +    # why\n        2\n    b: 1\n}\n",
+        ),
+        (
+            "output: Page {\n    child: Page {\n        a: 1 + # why\n            2\n    }\n    b: f( # so\n        1)\n}\n",
+            "output: Page:\n    child: Page {\n        a: 1 +    # why\n            2\n    }\n    b: f(    # so\n        1,\n    )\n",
+        ),
+        // `@build` takes one name and no comma after it.
+        (
+            "@build(\n  os): \"linux\"\nparam a: int\noutput: a\n",
+            "@build(\n    os\n): \"linux\"\nparam a: int\noutput: a\n",
+        ),
+        // A comment in the list of an element stays with it.
+        (
+            "output:\n    # first\n    - host: \"a\"    # one\n      # two\n      port: 1\n\n    # second\n    - Server {\n        host: \"b\",    # three\n        # four\n      }    # five\n",
+            "output:\n    # first\n    - host: \"a\"    # one\n      # two\n      port: 1\n\n    # second\n    - Server {\n        host: \"b\"    # three\n        # four\n    }    # five\n",
+        ),
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once, want, "{source}");
+        assert_eq!(format_ok(&once), once, "{source}");
+    }
+}
+
+#[test]
+fn braces_on_a_line_that_is_too_long_open_from_the_outside_in() {
+    let fill = |width: usize, line: &str| "x".repeat(width - (line.len() - "@".len()));
+    for (line, open) in [
+        // The typed literal becomes a block, and its fields fit.
+        (
+            "    web: Server {host: \"@\", disk: Disk {size: 1}}",
+            "    web: Server:\n        host: \"@\"\n        disk: Disk {size: 1}",
+        ),
+        // Only the outermost record literals of the line open.
+        (
+            "    web: [{host: \"@\", disk: {size: 1}}, 1, {a: 1}]",
+            "    web: [{\n        host: \"@\"\n        disk: {size: 1}\n    }, 1, {\n        a: 1\n    }]",
+        ),
+        (
+            "    web: {none: {}, some: {host: \"@\"}}",
+            "    web: {\n        none: {}\n        some: {host: \"@\"}\n    }",
+        ),
+        // Brackets and parentheses keep their form.
+        ("    web: [f(\"@\"), [1]]", "    web: [f(\"@\"), [1]]"),
+        // The comment counts.
+        (
+            "    web: Server {host: \"@\"}    # why",
+            "    web: Server:\n        host: \"@\"\n        # why",
+        ),
+    ] {
+        for width in [100, 101] {
+            let text = fill(width, line);
+            let source = format!("values:\n{}\n", line.replace('@', &text));
+            let want = if width == 100 {
+                source.clone()
+            } else {
+                format!("values:\n{}\n", open.replace('@', &text))
+            };
+            let once = format_ok(&source);
+            assert_eq!(once, want, "{width}: {line}");
+            assert_eq!(format_ok(&once), once, "{width}: {line}");
+        }
+    }
+    // The lines of the fields are measured again.
+    let long = "x".repeat(90);
+    let source = format!("output: Server {{disk: Disk {{name: \"{long}\"}}, port: 1}}\n");
+    let want = format!("output: Server:\n    disk: Disk:\n        name: \"{long}\"\n    port: 1\n");
+    assert_eq!(format_ok(&source), want);
+    assert_eq!(format_ok(&want), want);
+    // A line of properties becomes a block first.
+    let name = "x".repeat(70);
+    let source = format!("deploy \"x\", server: Server {{name: \"{name}\"}}, force: true\n");
+    let want = format!("deploy \"x\":\n    server: Server {{name: \"{name}\"}}\n    force: true\n");
+    assert_eq!(format_ok(&source), want);
+}
+
+#[test]
+fn directives_of_elements_and_outputs_keep_their_place() {
+    for (source, want) in [
+        (
+            "values:\n  items:\n    @nolint( rule1 ):'a'\n    - Server:\"foo\"\n    -\n      @nolint(rule1): 'b'\n      - 1\n@nolint(rule1,rule2): \"c\"\noutput:\n  @nolint(rule1): \"d\"\n  @nolint(rule2): \"e\"    # why\n  - 1\n",
+            "values:\n    items:\n        @nolint(rule1): 'a'\n        - Server: \"foo\"\n        -\n            @nolint(rule1): 'b'\n            - 1\n@nolint(rule1, rule2): \"c\"\noutput:\n    @nolint(rule1): \"d\"\n    @nolint(rule2): \"e\"    # why\n    - 1\n",
+        ),
+        (
+            "output: collect\n    # every host\n    each: x in xs\n    item:\n      # one\n      @nolint(rule1): \"a\"\n      - x\n",
+            "output: collect\n    # every host\n    each: x in xs\n    item:\n        # one\n        @nolint(rule1): \"a\"\n        - x\n",
+        ),
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once, want, "{source}");
+        assert_eq!(format_ok(&once), once, "{source}");
+    }
+}
+
+#[test]
+fn the_settings_of_a_session_have_a_colon_only_before_a_block() {
+    let long = "x".repeat(80);
+    for (source, want) in [
+        (
+            "sessions:\n  a: ssh host:\"a\" ,port:22\n  b: ssh : # why\n    host:\"b\"\n",
+            "sessions:\n    a: ssh host: \"a\", port: 22\n    b: ssh:    # why\n        host: \"b\"\n".to_owned(),
+        ),
+        (
+            "sessions:\n    a: ssh host: \"a\", port: 22, user: \"u\", agent: true    # last\n",
+            "sessions:\n    a: ssh:\n        host: \"a\"\n        port: 22\n        user: \"u\"\n        agent: true    # last\n".to_owned(),
+        ),
+        (
+            &format!("sessions:\n    a: ssh host: \"{long}\", port: 22\n"),
+            format!("sessions:\n    a: ssh:\n        host: \"{long}\"\n        port: 22\n"),
+        ),
+    ] {
+        let once = format_ok(source);
+        assert_eq!(once, want, "{source}");
+        assert_eq!(format_ok(&once), once, "{source}");
     }
 }

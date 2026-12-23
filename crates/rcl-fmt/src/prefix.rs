@@ -2,9 +2,15 @@
 //! sections 9.12 and 10).
 
 use rcl_diag::Span;
-use rcl_syntax::ast::{ArgValue, Directive, Expr, Prefix, Property};
+use rcl_syntax::ast::{ArgValue, Directive, DirectiveKind, Prefix, Property};
 
-use super::{INDENT, Printer, is_block, paths};
+use super::{INDENT, Printer, Slot, paths};
+
+/// `@[key]: value` for the text `key: value`.
+fn bracket(line: &str) -> String {
+    let (key, rest) = line.split_once(':').unwrap_or((line, ""));
+    format!("@[{key}]:{rest}")
+}
 
 impl Printer<'_> {
     /// Prints the directives and the prefix properties of an owner, each at
@@ -29,6 +35,12 @@ impl Printer<'_> {
     /// `@name(args): payload`. The arguments keep the one-line or the
     /// multi-line form of the source (format.md, section 10).
     fn directive(&mut self, directive: &Directive, indent: usize) {
+        let span = directive.span;
+        let line = self.settle(indent, span.end, &|p| p.directive_text(directive));
+        self.unit(indent, span.start, span.end, &line);
+    }
+
+    fn directive_text(&mut self, directive: &Directive) -> String {
         let mut line = String::from("@");
         let name: Vec<&str> = directive.name.iter().map(|id| id.name.as_str()).collect();
         line.push_str(&name.join("."));
@@ -38,7 +50,12 @@ impl Printer<'_> {
                 .iter()
                 .map(|symbol| (symbol.span, symbol.name.clone()))
                 .collect();
-            line.push_str(&self.bracketed(args.span, '(', ')', parts));
+            // Only the list of the rules of @nolint can end with a comma.
+            let comma = match directive.kind {
+                DirectiveKind::NoLint => ",",
+                _ => "",
+            };
+            line.push_str(&self.bracketed_parts(args.span, '(', ')', parts, (", ", comma)));
         }
         if let Some(selector) = &directive.selector {
             line.push('[');
@@ -46,8 +63,8 @@ impl Printer<'_> {
             line.push(']');
         }
         line.push_str(": ");
-        line.push_str(&self.expr_at(&directive.payload, indent));
-        self.unit(indent, directive.span.start, directive.span.end, &line);
+        line.push_str(&self.expr(&directive.payload));
+        line
     }
 
     /// `@[key]: value`, with the value in the form that the property takes
@@ -68,43 +85,36 @@ impl Printer<'_> {
                 name,
                 value: ArgValue::Fields(fields),
             } => {
-                // The comments and the empty line before the prefix are no
-                // part of its block.
-                self.comments_before(start, indent);
-                let printed = self.out.len();
-                if fields.dotted {
-                    let [(path, _, value)] = &paths(&name.name, fields)[..] else {
-                        unreachable!("a prefix property has one key");
-                    };
-                    let key = format!("@[{path}]");
-                    if let Expr::Fields(fields) = value {
-                        self.fields(&key, head, fields, indent);
-                    } else {
-                        let line = self.named(&key, head, value, indent);
-                        self.unit(indent, start, value.span().end, &line);
-                    }
-                } else {
-                    self.fields(&format!("@[{}]", name.name), head, fields, indent);
+                if !fields.dotted {
+                    return self.fields(indent, &format!("@[{}]", name.name), head, fields);
                 }
-                self.out[printed..].trim().contains('\n')
+                let [(path, _, value)] = &paths(&name.name, fields)[..] else {
+                    unreachable!("a prefix property has one key");
+                };
+                self.entry(indent, &format!("@[{path}]:"), head, value, Slot::Key)
             }
             Property::Arg {
                 name,
                 value: ArgValue::Expr(value),
-            } => {
-                let line = self.after(&format!("@[{}]:", name.name), value, indent);
-                self.unit(indent, start, value.span().end, &line);
-                is_block(value)
+            } => self.entry(
+                indent,
+                &format!("@[{}]:", name.name),
+                head,
+                value,
+                Slot::Key,
+            ),
+            Property::Output(output) => {
+                let (text, end) = Self::output_head(output);
+                let head = Span::new(start, end.max(head.end));
+                self.entry(indent, &bracket(&text), head, &output.value, Slot::Output)
             }
             property => {
-                let line = match property {
-                    Property::Output(output) => self.output(output, indent),
-                    _ => self.line_part(property, indent).unwrap_or_default(),
-                };
-                let (key, rest) = line.split_once(':').unwrap_or((&line, ""));
-                let line = format!("@[{key}]:{rest}");
-                self.unit(indent, start, property.span().end, &line);
-                matches!(property, Property::Output(output) if is_block(&output.value))
+                let end = property.span().end;
+                let line = self.settle(indent, end, &|p| {
+                    bracket(&p.line_part(property).unwrap_or_default())
+                });
+                self.unit(indent, start, end, &line);
+                false
             }
         }
     }
