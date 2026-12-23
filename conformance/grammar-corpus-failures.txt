@@ -40,6 +40,3 @@ File	"group :\n    on x\n"
 File	"group :\n    output : |\n        text\n    on : x\n"
 File	"group :\n    output : |\n        text\n    sessions :\n        x : x\n"
 File	"group :\n    sessions :\n        x : x\n"
-
-# #341: args as an entry of defaults.
-File	"defaults : args : x\n"

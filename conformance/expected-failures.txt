@@ -97,14 +97,7 @@ check/sessions.yaml	session over ssh
 check/sessions.yaml	session used outside its group
 check/sessions.yaml	setting that ssh does not have
 check/sessions.yaml	template rendered with a secret
-check/short-forms.yaml	a default by its name and through args
-check/short-forms.yaml	a default through args and by its name
 check/short-forms.yaml	a default through args for an argument with a structural name
-check/short-forms.yaml	an entry of args of the wrong type
-check/short-forms.yaml	an entry of args that another operation of the list does not have
-check/short-forms.yaml	an entry of args that the operation does not have
-check/short-forms.yaml	an invocation that gives the argument takes no default for it
-check/short-forms.yaml	args in defaults without for
 check/short-forms.yaml	one name for package
 check/streams.yaml	sensitive output of fs.bytes
 check/streams.yaml	stream as the body of a request
@@ -125,13 +118,6 @@ syntax/markers.yaml	a marker on a secret
 syntax/prefix-properties.yaml	the argument as before the owner
 syntax/sessions.yaml	a group with sessions and on
 syntax/sessions.yaml	on given twice
-syntax/short-forms.yaml	a dotted key of args in the block of defaults
-syntax/short-forms.yaml	a dotted key of args on the line of defaults
-syntax/short-forms.yaml	args in defaults without for
-syntax/short-forms.yaml	args with a block of fields in defaults
-syntax/short-forms.yaml	args with a list in defaults
-syntax/short-forms.yaml	args with a value that is no block on the line of defaults
-syntax/short-forms.yaml	policy with a value that is no block in defaults
 tool/history.yaml	history with a directory after an equals sign
 tool/history.yaml	history with a directory as the next argument
 tool/history.yaml	no-history

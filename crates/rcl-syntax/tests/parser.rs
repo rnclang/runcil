@@ -654,6 +654,80 @@ fn the_error_stands_at_the_first_token_that_cannot_continue() {
 }
 
 #[test]
+fn policy_and_args_in_defaults_take_a_block_of_fields() {
+    // language.md, section 33.15: the grammar takes any value after policy
+    // and args in defaults; another value than a block of fields is RCL1202
+    // at its first token, and the entry stays in the tree.
+    let rows: [(&str, &str, &[Error]); 12] = [
+        (
+            "a block of fields on the line of the key",
+            "defaults:\n    policy: attempts: 3, delay: 5s\n",
+            &[],
+        ),
+        (
+            "a block of fields below the key",
+            "defaults for exec:\n    args:\n        workdir: \"/\"\n",
+            &[],
+        ),
+        (
+            "dotted keys on the line of defaults",
+            "defaults for exec: args.workdir: \"/\", policy.timeout: 30s\n",
+            &[],
+        ),
+        (
+            "an expression in the block",
+            "defaults:\n    policy: strict\n",
+            &[("RCL1202", 2, 13)],
+        ),
+        (
+            "an expression on the line of defaults",
+            "defaults for exec: args: options\n",
+            &[("RCL1202", 1, 26)],
+        ),
+        (
+            "a list",
+            "defaults for exec:\n    args:\n        - \"a\"\n",
+            &[("RCL1202", 3, 9)],
+        ),
+        (
+            "a block literal",
+            "defaults for exec:\n    args: |\n        text\n",
+            &[("RCL1202", 2, 11)],
+        ),
+        (
+            "a record in braces",
+            "defaults for exec:\n    args: {workdir: \"/\"}\n",
+            &[("RCL1202", 2, 11)],
+        ),
+        (
+            "a typed construction",
+            "defaults for exec:\n    args: Server\n        host: \"a\"\n",
+            &[("RCL1202", 2, 11)],
+        ),
+        (
+            "collect",
+            "defaults:\n    policy: collect\n        each: x in xs\n        item: x\n",
+            &[("RCL1202", 2, 13)],
+        ),
+        (
+            "match",
+            "defaults:\n    policy: match x\n        1: 2\n",
+            &[("RCL1202", 2, 13)],
+        ),
+        (
+            "a structural property is no entry",
+            "defaults for exec:\n    title: \"a\"\n",
+            &[("RCL1101", 2, 5)],
+        ),
+    ];
+    for (name, source, want) in rows {
+        let parsed = parse("main.rcl", source.as_bytes());
+        let want: Vec<_> = want.iter().map(|&(c, l, n)| (c.into(), l, n)).collect();
+        assert_eq!(errors(&parsed), want, "{name}");
+    }
+}
+
+#[test]
 fn errors_and_recovery() {
     let rows: [(&str, &str, &[Error]); 10] = [
         (
@@ -1261,9 +1335,9 @@ fn a_collect_block_that_misses_a_part_stays_in_the_tree() {
     }
 
     // An entry of defaults keeps its value too.
-    let source = "defaults:\n    policy: 1\n    policy: collect\n        item: 2\n";
+    let source = "defaults for exec:\n    workdir: 1\n    env: collect\n        item: 2\n";
     let parsed = parse("main.rcl", source.as_bytes());
-    assert_eq!(errors(&parsed), [("RCL1202".into(), 3, 13)]);
+    assert_eq!(errors(&parsed), [("RCL1202".into(), 3, 10)]);
     let Some(rcl_syntax::ast::Decl::Defaults(defaults)) = parsed.file.declarations.first() else {
         panic!("defaults")
     };
