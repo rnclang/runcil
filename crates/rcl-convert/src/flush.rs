@@ -308,7 +308,7 @@ impl Play<'_> {
 
     /// The handlers that the task, or the tasks of a block, name in `notify`.
     pub(crate) fn notified_by(&self, node: &Node) -> Vec<String> {
-        let own = node.get("notify").and_then(|n| self.notify(n).ok());
+        let own = node.get("notify").and_then(|n| self.handlers_for(n).ok());
         let mut out = own.unwrap_or_default();
         for part in ["block", "rescue", "always"] {
             for task in node.get(part).and_then(Node::items).unwrap_or_default() {

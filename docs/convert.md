@@ -56,9 +56,9 @@ Nothing of the result stays then, so the command can run again.
 | `loop`, `with_items`, `with_list` | `each: item in ...`; `with_items` flattens one level. A loop over `users` with `when: users is defined` becomes `each: item in users ?? []`: Ansible asks the condition first |
 | `loop_control` | `loop_var` names the variable of `each`. `label` is left out, because it only changes what Ansible prints. The other keys are reported |
 | `register: r` | the step is bound to `r` with `as`; a name that is set again becomes `r_2` |
-| `notify` | `notify`, with the handlers found by `name` and by `listen` |
+| `notify` | `notify`, with the handlers found by `name` and by `listen`. A loop with `ignore_errors` gets a note: a changed item notifies them, and in Ansible only a loop without a failed item does |
 | `become: true` | the session `sudo` before every step on the host |
-| `become_user: u` | a declared session `become_u: sudo:` with `user: "u"` |
+| `become_user: u` | a declared session `become_u: sudo:` with `user: "u"`. As in Ansible, it has an effect only together with `become: true`, and each of the two comes from the task or from the place around it, also from the play into its roles and files. See "Roles" |
 | `ignore_errors: true` | `policy: allowFail: true` |
 | `failed_when`, `changed_when` | `policy: failedWhen` and `changedWhen` |
 | `retries`, `delay`, `until` | `policy: attempts` (retries + 1, 4 without retries, as Ansible tries 3 times again), `delay` (5s by default) and `failedWhen` with the opposite condition |
@@ -69,7 +69,7 @@ Nothing of the result stays then, so the command can run again.
 | `vars` of a task or a block | the values are put into the arguments |
 | `vars` of a play | a `values` block. Ansible evaluates a value where it is used: where a task sets a variable that the value reads, the converter puts the value in there |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |
-| `delegate_to: localhost` | the session `local` before the step |
+| `delegate_to: localhost` | the session `local` before the step. With `become` it is reported, also where `become` stands on the play, the role or the import |
 | `block` without `rescue` and `always` | a `group` with the name of the block. A block without a name, and one whose `register` or `set_fact` is read after it, becomes a comment and its tasks, with its keywords on each of them. Ansible evaluates the condition of a block for each of its tasks: a task that sets a variable that the condition reads, also through another variable, is reported |
 | `block` with `rescue` or `always` | a `group` with `on failure` and `always`; with `rescue`, `policy: allowFail: true` |
 | `handlers` | `handler` declarations. Of two handlers with one name, `notify` finds the last. Ansible runs the notified handlers at the end of `pre_tasks`, `tasks` and `post_tasks`, a scenario once at its end: where another section follows, the steps since the first notification become a `group` with their handlers. See "Handlers" |
@@ -335,7 +335,20 @@ because Ansible shares the names of a role with the whole play:
   parameter like any other;
 - a variable is given to a role that also sets it;
 - a role and the play, or two roles, have different handlers with one name:
-  Ansible runs only the last one.
+  Ansible runs only the last one;
+- a task notifies a topic or a name, and a handler of another role or of the
+  play has it too. Ansible runs all of these handlers, and a module knows its
+  own. Write a copy of the handler into the module.
+
+**`become`.** A role that runs with `become` is invoked through the session,
+`sudo.web`, and its steps are plain. A task with a `become_user` of its own gets
+its session inside the module. Three forms are reported: `become: false` on a
+task of a role that runs with `become`; another `become_user` on a task of a
+role that runs as a user other than root, because the module cannot go back to
+the user of the connection; and a role that runs at two places where its tasks
+need different sessions. For a role as the only input, no play says whether
+`become` is set: a task with `become_user` alone runs as that user, and a note
+says so.
 
 **Order.** The handlers of a role run at the end of its module, and those of
 Ansible after the tasks of the play. A note says so where steps follow, and also
@@ -345,20 +358,21 @@ runs a role once in a play for the same variables. The converter leaves the
 second entry out. It cannot leave out a role that two other roles depend on,
 and writes a note.
 
-`ignore_errors` and `environment` on a role are reported, and so are a task
-with `become: false` in a role that runs with `become`, `tasks_from` with
-another file than `main`, `apply` with anything but the tags of the include, a
-role with a computed name, and a directory such as `defaults/main/`. The
-plugins and the modules of a role are Python and are not read.
+`ignore_errors` and `environment` on a role are reported, and so are
+`tasks_from` with another file than `main`, `apply` with anything but the tags
+of the include, a role with a computed name, and a directory such as
+`defaults/main/`. The plugins and the modules of a role are Python and are not
+read.
 
 ## Files of tasks
 
-A file that `include_tasks` or `import_tasks` names becomes a module next to
-the scenario or the module of the role, and the task becomes its invocation.
-`loop` of an include becomes `each`. The tasks stand in the scenario itself
-where a module cannot do the same: a task notifies a handler, sets a variable
-that another file reads, reads the result of a step of the scenario, or has
-`become: false` under `become` or `flush_handlers`, or the import has `environment` or
+A file that `include_tasks` or `import_tasks` names becomes a module next to the
+scenario or the module of the role, and the task becomes its invocation. `loop`
+of an include becomes `each`. The tasks stand in the scenario itself where a
+module cannot do the same: a task notifies a handler, sets a variable that
+another file reads, reads the result of a step of the scenario, needs another
+session than the module has (`become: false` under `become`, or another
+`become_user`), or has `flush_handlers`, or the import has `environment` or
 `ignore_errors`. The same holds for a task with the tag `never` in an import
 with tags, and for a task with a tag in an import with `never`. An include with
 `loop` is reported then.
@@ -389,6 +403,9 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `x is none` | `x is null` |
 | `r is changed`, `r is failed`, `r is skipped` | `r.changed == true`, `r.failed`, `r.skipped` |
 | `r is succeeded` | `r.succeeded`; `not r.failed` for a step that can be skipped, because Ansible counts a skipped task as succeeded |
+| `r is failed` after a loop with `ignore_errors` | `len([i for i in r.iterations when i.failed]) > 0`: Ansible calls the loop failed if an item failed |
+| `r is skipped` after a loop | `r.skipped or len(r.iterations) == 0`: Ansible skips a loop without items |
+| `r is changed` after a command with `ignore_errors` | `r.exitCode has value`: for Ansible a command that failed has changed something. With a condition in `changed_when` it is reported |
 
 | Filter | Runcil |
 |---|---|

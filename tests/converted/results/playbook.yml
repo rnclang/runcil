@@ -1,0 +1,68 @@
+# Asks the results of loops and of failures that a task ignores. Each answer is
+# a line of the file answers.
+- name: Ask the results
+  hosts: all
+  vars:
+    root: /srv/results
+    nothing: []
+  tasks:
+    - name: Create the directory
+      file:
+        path: "{{ root }}"
+        state: directory
+        mode: "0755"
+
+    - name: One item fails
+      command: "test {{ item }} = good"
+      loop: [good, bad]
+      register: mixed
+      ignore_errors: true
+    - shell: echo mixed failed >> {{ root }}/answers
+      when: mixed is failed
+    - shell: echo mixed succeeded >> {{ root }}/answers
+      when: mixed is succeeded
+    - shell: echo mixed changed >> {{ root }}/answers
+      when: mixed is changed
+
+    - name: No item fails
+      command: "test {{ item }} = good"
+      loop: [good, good]
+      register: passed
+      ignore_errors: true
+    - shell: echo passed failed >> {{ root }}/answers
+      when: passed is failed
+    - shell: echo passed succeeded >> {{ root }}/answers
+      when: passed is succeeded
+    - shell: echo passed skipped >> {{ root }}/answers
+      when: passed is skipped
+
+    - name: No items
+      command: "test {{ item }} = good"
+      loop: "{{ nothing }}"
+      register: empty
+      ignore_errors: true
+    - shell: echo empty failed >> {{ root }}/answers
+      when: empty is failed
+    - shell: echo empty changed >> {{ root }}/answers
+      when: empty is changed
+    - shell: echo empty skipped >> {{ root }}/answers
+      when: empty is skipped
+
+    - name: A command fails
+      command: test bad = good
+      register: single
+      ignore_errors: true
+    - shell: echo single failed >> {{ root }}/answers
+      when: single is failed
+    - shell: echo single changed >> {{ root }}/answers
+      when: single is changed
+
+    - name: A command fails and changes nothing
+      command: test bad = good
+      register: probe
+      ignore_errors: true
+      changed_when: false
+    - shell: echo probe changed >> {{ root }}/answers
+      when: probe is changed
+    - shell: echo probe not changed >> {{ root }}/answers
+      when: probe is not changed

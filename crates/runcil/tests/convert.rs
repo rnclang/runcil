@@ -1799,6 +1799,184 @@ const ROWS: &[Row] = &[
         lacks: &[],
     },
     Row {
+        name: "become_user and become in a role come from the task and the play",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  become: true\n  roles: [db]\n- hosts: all\n  become_user: deploy\n  tasks:\n    - block:\n        - import_role: {name: web}\n",
+            ),
+            (
+                "roles/db/tasks/main.yml",
+                "- command: createdb app\n  become_user: postgres\n- command: vacuum\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: build\n  become: true\n- command: serve\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "sudo.db\n",
+            "    become_postgres: sudo:\n        user: \"postgres\"\n",
+            "become_postgres.exec \"createdb app\"",
+            "\nexec \"vacuum\"",
+            "    become_deploy: sudo:\n        user: \"deploy\"\n",
+            "become_deploy.exec \"build\"",
+            "\nexec \"serve\"",
+        ],
+        lacks: &["sudo.exec", "sudo.web"],
+    },
+    Row {
+        name: "become_user and become in files of tasks come from the task and the play",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  become: true\n  tasks:\n    - import_tasks: one.yml\n    - include_tasks: two.yml\n- hosts: all\n  become_user: deploy\n  tasks:\n    - import_tasks: three.yml\n    - include_tasks: four.yml\n    - import_tasks: five.yml\n      become_user: alice\n",
+            ),
+            (
+                "one.yml",
+                "- command: one\n  become_user: postgres\n- command: root one\n",
+            ),
+            ("two.yml", "- command: two\n  become_user: postgres\n"),
+            ("three.yml", "- command: three\n  become: true\n"),
+            ("four.yml", "- command: four\n  become: true\n"),
+            ("five.yml", "- command: five\n  become: true\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "sudo.one\n",
+            "sudo.two\n",
+            "become_postgres.exec \"one\"",
+            "\nexec \"root one\"",
+            "become_postgres.exec \"two\"",
+            "become_deploy.exec \"three\"",
+            "become_deploy.exec \"four\"",
+            "    become_alice: sudo:\n        user: \"alice\"\n",
+            "become_alice.exec \"five\"",
+        ],
+        lacks: &["sudo.exec"],
+    },
+    Row {
+        name: "become: false on this machine in a file of a play with become",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  become: true\n  tasks:\n    - include_tasks: one.yml\n",
+            ),
+            (
+                "one.yml",
+                "- command: one\n  delegate_to: localhost\n  become: false\n- command: two\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["sudo.one\n", "local.exec \"one\"", "\nexec \"two\""],
+        lacks: &[],
+    },
+    Row {
+        name: "a role for places with another become",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  become: true\n  roles: [db]\n- hosts: all\n  roles: [db]\n- hosts: all\n  become: true\n  become_user: deploy\n  roles: [db]\n",
+            ),
+            (
+                "roles/db/tasks/main.yml",
+                "- command: createdb app\n  become_user: postgres\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "sudo.db\n",
+            "a.yml:5: not converted: a task of db takes become or become_user from the place that runs db",
+            "a.yml:9: not converted: a task of db takes become or become_user from the place that runs db",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "another user inside a role that runs as a user",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  become: true\n  become_user: deploy\n  roles: [db]\n",
+            ),
+            (
+                "roles/db/tasks/main.yml",
+                "- command: createdb app\n  become_user: postgres\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "roles/db/tasks/main.yml:1: not converted: a task for postgres in a file whose tasks run as deploy",
+        ],
+        lacks: &["exec \"createdb"],
+    },
+    Row {
+        name: "become_user in a role without a play",
+        files: &[(
+            "db/tasks/main.yml",
+            "- command: createdb app\n  become_user: postgres\n- command: cat key\n  delegate_to: localhost\n",
+        )],
+        paths: &["db"],
+        status: 0,
+        has: &[
+            "become_postgres.exec \"createdb app\"",
+            "main.yml:1: note: become_user without become: the step always runs as postgres",
+            "main.yml:3: note: delegate_to localhost runs without sudo",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "delegate_to localhost below the become of a play, a role and an import",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  become: true\n  roles: [one]\n- hosts: all\n  roles:\n    - {role: two, become: true}\n  tasks:\n    - import_tasks: three.yml\n      become: true\n",
+            ),
+            (
+                "roles/one/tasks/main.yml",
+                "- command: one\n  delegate_to: localhost\n",
+            ),
+            (
+                "roles/two/tasks/main.yml",
+                "- command: two\n  delegate_to: localhost\n",
+            ),
+            ("three.yml", "- command: three\n  delegate_to: localhost\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "roles/one/tasks/main.yml:1: not converted: delegate_to localhost with become",
+            "roles/two/tasks/main.yml:1: not converted: delegate_to localhost with become",
+            "three.yml:1: not converted: delegate_to localhost with become",
+        ],
+        lacks: &["local."],
+    },
+    Row {
+        name: "delegate_to localhost in a role that runs with and without become",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [one]\n- hosts: all\n  become: true\n  roles: [one]\n",
+            ),
+            (
+                "roles/one/tasks/main.yml",
+                "- command: one\n  delegate_to: localhost\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "local.exec \"one\"",
+            "a.yml:5: not converted: a task of one has delegate_to localhost, and the module was converted for a place with another become",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "become: false in a role of a play with become",
         files: &[
             ("a.yml", "- hosts: all\n  become: true\n  roles: [web]\n"),
@@ -2362,6 +2540,185 @@ const ROWS: &[Row] = &[
         paths: &["a.yml"],
         status: 1,
         has: &["a.yml:2: not converted: the handler \"again\" of the role web has another meaning"],
+        lacks: &[],
+    },
+    Row {
+        name: "a topic that handlers of two roles listen to",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [app, web]\n"),
+            (
+                "roles/app/handlers/main.yml",
+                "- name: restart app\n  command: app\n  listen: config changed\n",
+            ),
+            ("roles/app/tasks/main.yml", "- command: serve\n"),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: restart web\n  command: web\n  listen: [config changed, web changed]\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: configure\n  notify: config changed\n- command: serve\n  notify: web changed\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "roles/web/tasks/main.yml:1: not converted: \"config changed\" notifies the handler \"restart app\" of the role app",
+            "    notify: restart_web",
+        ],
+        lacks: &["main.yml:3"],
+    },
+    Row {
+        name: "topics and names that a play and a role share",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [app]\n  tasks:\n    - command: one\n      notify: config changed\n    - command: two\n      notify: restart app\n    - command: three\n      notify: again\n  handlers:\n    - name: again\n      command: again\n      listen: [config changed, app changed]\n",
+            ),
+            (
+                "roles/app/handlers/main.yml",
+                "- name: restart app\n  command: app\n  listen: config changed\n",
+            ),
+            (
+                "roles/app/tasks/main.yml",
+                "- command: serve\n  notify: app changed\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: \"config changed\" notifies the handler \"restart app\" of the role app",
+            "a.yml:6: not converted: \"restart app\" notifies the handler \"restart app\" of the role app",
+            "roles/app/tasks/main.yml:1: not converted: \"app changed\" notifies the handler \"again\" of the play",
+            "    notify: again",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a topic of a role that a role depends on or includes, or of an imported file",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            ("roles/web/meta/main.yml", "dependencies: [base]\n"),
+            (
+                "roles/web/tasks/main.yml",
+                "- include_role: {name: log}\n- command: one\n  notify: base changed\n- command: two\n  notify: log changed\n- command: three\n  notify: web changed\n",
+            ),
+            (
+                "roles/web/handlers/main.yml",
+                "- import_tasks: more.yml\n- name: restart web\n  command: web\n  listen: [base changed, log changed, web changed]\n",
+            ),
+            (
+                "roles/web/handlers/more.yml",
+                "- name: reload web\n  command: reload\n  listen: web changed\n",
+            ),
+            (
+                "roles/base/handlers/main.yml",
+                "- name: restart base\n  command: base\n  listen: base changed\n",
+            ),
+            ("roles/base/tasks/main.yml", "- command: base\n"),
+            (
+                "roles/log/handlers/main.yml",
+                "- name: restart log\n  command: log\n  listen: log changed\n",
+            ),
+            ("roles/log/tasks/main.yml", "- command: log\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "roles/web/tasks/main.yml:2: not converted: \"base changed\" notifies the handler \"restart base\" of the role base",
+            "roles/web/tasks/main.yml:4: not converted: \"log changed\" notifies the handler \"restart log\" of the role log",
+            "roles/web/tasks/main.yml:6: not converted: \"web changed\" notifies the handler \"reload web\" of the file roles/web/handlers/more.yml",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a role that notifies a topic, in plays with other roles",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [web]\n- hosts: all\n  roles: [web, app]\n",
+            ),
+            (
+                "roles/app/handlers/main.yml",
+                "- name: restart app\n  command: app\n  listen: config changed\n",
+            ),
+            ("roles/app/tasks/main.yml", "- command: serve\n"),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: restart web\n  command: web\n  listen: config changed\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: configure\n  notify: config changed\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "    notify: restart_web",
+            "a.yml:4: not converted: a task of web: \"config changed\" notifies the handler \"restart app\" of the role app",
+        ],
+        lacks: &["main.yml:1: not converted"],
+    },
+    Row {
+        name: "a loop with ignore_errors notifies a handler",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: \"{{ item }}\"\n      loop: [a, b]\n      ignore_errors: true\n      notify: again\n    - command: c\n      ignore_errors: true\n      notify: again\n  handlers:\n    - name: again\n      command: again\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:3: note: a changed item notifies the handlers here even if another item fails",
+        ],
+        lacks: &["a.yml:7"],
+    },
+    // Results of loops and of failures that a task ignores.
+    Row {
+        name: "the result of a loop with ignore_errors",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars: {i: 1}\n  tasks:\n    - command: \"{{ item }}\"\n      loop: [a, b]\n      register: r\n      ignore_errors: true\n    - {command: failed, when: r is failed}\n    - {command: field, when: r.failed}\n    - {command: succeeded, when: r is succeeded}\n    - {command: not failed, when: r is not failed}\n    - {command: changed, when: r is changed}\n    - {command: skipped, when: r is skipped}\n    - {command: not skipped, when: r is not skipped}\n    - {command: \"{{ i }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"failed\":\n    when: len([i_2 for i_2 in r.iterations when i_2.failed]) > 0\n",
+            "exec \"field\":\n    when: len([i_2 for i_2 in r.iterations when i_2.failed]) > 0\n",
+            "exec \"succeeded\":\n    when: len([i_2 for i_2 in r.iterations when i_2.failed]) == 0\n",
+            "exec \"not failed\":\n    when: len([i_2 for i_2 in r.iterations when i_2.failed]) == 0\n",
+            "exec \"changed\":\n    when: len([i_2 for i_2 in r.iterations when i_2.exitCode has value]) > 0\n",
+            "exec \"skipped\":\n    when: r.skipped or len(r.iterations) == 0\n",
+            "exec \"not skipped\":\n    when: not r.skipped and len(r.iterations) > 0\n",
+        ],
+        lacks: &["when: r.failed"],
+    },
+    Row {
+        name: "the result of a loop without ignore_errors",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: \"{{ item }}\"\n      loop: [a, b]\n      register: r\n    - {command: failed, when: r is failed}\n    - {command: changed, when: r is changed}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["when: r.failed\n", "when: r.changed == true\n"],
+        lacks: &["iterations"],
+    },
+    Row {
+        name: "changed of a command that may fail",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - {command: a, register: r, ignore_errors: true}\n    - {command: one, when: r is changed}\n    - {command: two, when: not r.changed}\n    - {command: b, register: s, ignore_errors: true, changed_when: false}\n    - {command: three, when: s is changed}\n    - {command: c, register: t, ignore_errors: true, changed_when: t.rc == 1}\n    - {command: four, when: t is changed}\n    - {file: {path: /d, state: directory}, register: u, ignore_errors: true}\n    - {command: five, when: u is changed}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "exec \"one\":\n    when: r.exitCode has value\n",
+            "exec \"two\":\n    when: not r.exitCode has value\n",
+            "exec \"three\":\n    when: s.changed == true\n",
+            "a.yml:9: not converted: changed of a task with ignore_errors and changed_when",
+            "exec \"five\":\n    when: u.changed == true\n",
+        ],
         lacks: &[],
     },
     // Files of tasks.

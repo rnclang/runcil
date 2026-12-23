@@ -738,6 +738,9 @@ impl Play<'_> {
     /// The value of a field of a result where the step can be skipped: `rc`
     /// is the code of a step that `creates` or `removes` skips.
     fn result_field(&mut self, r: &Typed, kind: Kind, name: &str) -> Result<Typed, Reason> {
+        if let Some(field) = self.registered(r, name)? {
+            return Ok(field);
+        }
         let code = r.code.as_str();
         let done = r.absent == Absent::Never || self.is_known(&format!("{code}.succeeded"));
         let other = |absent: &'static str| {
