@@ -36,6 +36,10 @@ test "$(grep -c '^pack .* release ' parts)" = 4
 test "$(grep -c '^kit .* missing ' parts)" = 3
 test "$(wc -l < parts)" -eq 8
 "$runcil" toolchain verify
+test -s "$full/LICENSE"
+test -s "$full/licenses/rust/COPYRIGHT-library.html"
+ls -d "$full"/licenses/crates/ureq-*
+"$runcil" licenses --self > full.licenses
 test "$("$runcil" run hello.rcl --name Runcil)" = '"Runcil"'
 for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64; do
     program=hello-$(echo "$target" | tr / -)
@@ -51,6 +55,11 @@ echo "The bare binary"
 export RUNCIL_CACHE="$work/bare-cache"
 "$bare" fmt --check hello.rcl
 "$bare" check hello.rcl
+"$bare" licenses --self > bare.licenses
+cmp full.licenses bare.licenses
+grep -q '^==> LICENSE <==$' bare.licenses
+grep -q '^==> crates/ureq-.*/LICENSE-MIT <==$' bare.licenses
+ls -l bare.licenses
 if "$bare" run --offline hello.rcl 2> run.err; then
     echo "The bare binary ran a scenario without a kit and a pack." >&2
     exit 1

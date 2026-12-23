@@ -6,6 +6,7 @@ mod archive;
 #[cfg(test)]
 mod fixture;
 mod kit;
+mod licenses;
 mod lock;
 mod release;
 

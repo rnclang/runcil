@@ -54,9 +54,10 @@ Commands:
   cache trim            Remove old entries of the build cache now
   cache clean           Remove every entry of the build cache
   version               Print the versions of runcil and of the language
-  licenses [--target os/arch]
+  licenses [--target os/arch | --self]
                         Print the license notices of the runtime in a program
-                        for a target, by default this machine
+                        for a target, by default this machine, or those of
+                        runcil itself
   toolchain list        Show the packs and kits that are present, and the
                         archives of toolchain.lock that are missing
   toolchain fetch [--target os/arch | --all] [--offline]
@@ -315,11 +316,15 @@ packs and kits also prints the tag of the runtime and the Rust release.
     (
         "licenses",
         "usage: runcil licenses [--target os/arch]
+       runcil licenses --self
 
 Prints the license files of the pack of a target, each after a line with its
 name: the notices of the runtime, its crates, the Rust standard library and,
 for Linux, musl. A program that runcil builds for the target holds parts of
 them. The command fetches the pack if it is missing.
+
+With --self, prints the license of runcil and those of the crates and
+libraries in its own binary. Only a release has them.
 
   --target os/arch   linux/amd64, linux/arm64, darwin/arm64 or darwin/amd64.
                      Without it, this machine

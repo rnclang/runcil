@@ -119,6 +119,7 @@ runcil toolchain fetch [--target os/arch | --all] [--offline]
 runcil toolchain install <file>...            Install archives that were copied by hand
 runcil toolchain verify                       Check the files of every part against its manifest
 runcil licenses [--target os/arch]            Print the notices of the runtime in a program for a target
+runcil licenses --self                        Print the notices of runcil itself, in a release
 ```
 
 On a machine without network, `runcil toolchain fetch --offline` names the

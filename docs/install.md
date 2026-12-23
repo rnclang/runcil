@@ -140,6 +140,10 @@ external command needs that command on the target. `runcil licenses --target
 linux/amd64` prints the notices of the runtime that such a program holds, for
 a product that ships it.
 
+The license of `runcil` and of the crates in it are in `LICENSE` and
+`licenses/` of the full archive. The bare binary holds the same texts:
+`runcil licenses --self` prints them.
+
 ## Update or remove
 
 Unpack a new version next to the old one and change the `PATH`. To remove a
