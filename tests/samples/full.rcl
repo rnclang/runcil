@@ -1,0 +1,17 @@
+## The local installer on another machine, through ssh and sudo, with
+## network steps: the full runtime.
+import "./network.rcl"
+
+param host: string
+secret key: string
+
+sessions:
+    web: ssh:
+        host: host
+        user: "deploy"
+        identity: key
+
+    root: sudo:
+        via: web
+
+root.network

@@ -8,7 +8,13 @@ use rcl_plan::{Expr, ExprKind, Level, TemplateArg, TemplateTest, VarId};
 use rcl_syntax::ast::{self, ArgValue};
 
 use super::{Catalog, Signature};
+use crate::secret::Written;
 use crate::{Checker, Place, expr};
+
+/// The variable of the parameter with the index `index`.
+fn slot_of(index: usize) -> VarId {
+    VarId::try_from(index).expect("fewer than 2^32 parameters")
+}
 
 struct Input<'a> {
     label: Option<ast::Ident>,
@@ -244,16 +250,29 @@ impl Checker<'_> {
             }
         }
         let mut bound = Vec::new();
+        let given = slots.iter().map(|&i| slot_of(i)).collect();
+        let reached = sig.keys.reached(&given);
         for ((arg, value), index) in args.iter().zip(values).zip(slots) {
             let expected = sig.params[index].ty.as_ref();
-            let value = match value {
+            let mut value = match value {
                 Some(value) => {
                     let value = self.require_present(value, expr::ungroup(arg.value).span())?;
                     self.fits(arg.value.span(), value, expected)?
                 }
                 None => self.value(arg.value, place, expected)?,
             };
-            let slot = VarId::try_from(index).expect("fewer than 2^32 parameters");
+            let slot = slot_of(index);
+            if let Some(key) = reached.get(&slot)
+                && !self.public(Written::Expr(arg.value), &mut value, || {
+                    format!(
+                        "the parameter {} of the template {} reaches the key of a map at {key}, \
+                         and a key is public",
+                        sig.params[index].name, sig.id.name
+                    )
+                })
+            {
+                return None;
+            }
             bound.push(TemplateArg { slot, value });
         }
         Some(Expr {

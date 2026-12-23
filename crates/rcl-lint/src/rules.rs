@@ -120,6 +120,11 @@ pub static RULES: &[Rule] = &[
         find: check::ignored_failure,
     },
     Rule {
+        code: Code::ExposedSecret,
+        needs: Needs::Check,
+        find: check::exposed_secret,
+    },
+    Rule {
         code: Code::UntrimmedOutput,
         needs: Needs::Check,
         find: check::untrimmed_stdout,
@@ -138,6 +143,11 @@ pub static RULES: &[Rule] = &[
         code: Code::TriesWithoutDelay,
         needs: Needs::Syntax,
         find: tree::attempts_without_delay,
+    },
+    Rule {
+        code: Code::LocalInTargetGroup,
+        needs: Needs::Check,
+        find: check::local_in_group,
     },
     Rule {
         code: Code::NotCamelCase,

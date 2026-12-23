@@ -89,9 +89,8 @@ rules that need the syntax: `shell-in-exec`, `needless-shell`,
 `suspicious-read-only`. The
 rules that need the check are `missing-title`, `unused`,
 `ignored-failure`, `untrimmed-stdout`, `short-form`, `constant-guard`,
-`deprecated`, `unconditional-process`, `misleading-type-reference` and
-`hides-prelude-name`.
-`exposed-secret` and `local-in-group` are not part of this version.
+`exposed-secret`, `local-in-group`, `deprecated`, `unconditional-process`,
+`misleading-type-reference` and `hides-prelude-name`.
 
 `suspicious-read-only` compares a declaration of `readOnly` with the
 command: `exec.read`, `readOnly: true` of the step or of `defaults`, and
@@ -1644,7 +1643,7 @@ canonical formatting and diagnostics. The tool stage builds `runcil` and
 calls `runcil run --link objects` on each scenario with `output: args` to
 compare supplied arguments or the exit status. It needs a pack and kit
 for the host. To work on the parser without those tools, add
-`--skip tool_cases_of_the_specification --skip test_projects_of_the_specification --skip evaluate_cases_of_the_specification --skip run_cases_of_the_specification --skip run_cases_of_the_examples --skip an_expression_that_reads_an_unknown_value_is_unknown --skip sources:: --skip no_output_of_a_program_shows_a_secret`
+`--skip tool_cases_of_the_specification --skip test_projects_of_the_specification --skip evaluate_cases_of_the_specification --skip run_cases_of_the_specification --skip run_cases_of_the_examples --skip an_expression_that_reads_an_unknown_value_is_unknown --skip sources:: --skip streams:: --skip no_output_of_a_program_shows_a_secret`
 after the `--` separator.
 
 The `evaluate` stage builds one program for each case file and starts it
@@ -1655,6 +1654,13 @@ this machine starts, such as `RUN="darwin/arm64 darwin/amd64"`. Without it,
 that is the host. A case for another target is counted and not run. With
 `RUNCIL_FOLD=off` the checker leaves every constant expression to the
 program, and the results must stay the same.
+
+The programs of the harness are linked as `objects`, which is fast.
+`RUNCIL_LINK=merged` links them as `runcil build` does by default. A case has
+to end the same in both modes, and a failure names the mode of its program.
+Every run of the suite links one more program as `merged`, with a sample of 40
+run cases from all files. All cases of `evaluate` and `run` have programs of
+this mode every night and for the tag of a release.
 
 Every night, 1,000 random expressions run in one program. The kind of each
 value must be the type that the checker gave the expression. `RCL_SEED`

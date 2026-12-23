@@ -1,0 +1,21 @@
+## The local installer with http.get and net.download.
+import "./installer.rcl"
+
+param server: string = "https://releases.example.com"
+
+type Release:
+    version: string
+    sha256: string
+
+http.get "$server/latest.json" as latest:
+    output: json.decode[Release](result.body)
+
+    policy:
+        attempts: 3
+        delay: 2s
+
+net.download "$server/app-$(latest.output.version).tar.gz":
+    to: "/tmp/app.tar.gz"
+    sha256: latest.output.sha256
+
+installer

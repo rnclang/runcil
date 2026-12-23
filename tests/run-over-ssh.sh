@@ -93,7 +93,13 @@ first.pair as names:
     using:
         other: second
 
+second.fs.stream "/etc/runcil-test" as managed
+first.file "/tmp/runcil-copy", content: managed.output
+first.exec.read ["cat", "/tmp/runcil-copy"] as copied
+exec.read ["cat"] as passed, stdin: managed.output
+
 output:
+    streamed: [copied.stdout, passed.stdout]
     written: written.output
     read: read.stdout
     user: names.output[0]
@@ -105,7 +111,7 @@ export RUNCIL_SECRET_password
 "$runcil" run "$work/main.rcl" --port "$RCL_TEST_SSH_PORT" \
     --known "$work/known" --secret-file "key=$RCL_TEST_SSH_KEYS/id_ed25519" \
     >"$work/out" 2>"$work/err" || fail "the scenario failed"
-want="{\"apart\":true,\"read\":\"managed\\n\",\"user\":\"rcl\",\"written\":[\"root\",\"$(id -un)\"]}"
+want="{\"apart\":true,\"read\":\"managed\\n\",\"streamed\":[\"managed\\n\",\"managed\\n\"],\"user\":\"rcl\",\"written\":[\"root\",\"$(id -un)\"]}"
 got=$(jq -cS . "$work/out")
 [ "$got" = "$want" ] || fail "expected $want, got $got"
 

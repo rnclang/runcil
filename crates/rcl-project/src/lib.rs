@@ -519,8 +519,14 @@ impl Project {
     /// Follow the loader's edges so that aliases and normalized paths agree
     /// with the signatures that the checker saw.
     pub fn imports(&self) -> impl Iterator<Item = (&str, &rcl_syntax::Parsed)> {
-        let entry = &self.modules[0];
-        entry
+        self.imports_of(&self.modules[0])
+    }
+
+    fn imports_of<'a>(
+        &'a self,
+        module: &'a Module,
+    ) -> impl Iterator<Item = (&'a str, &'a rcl_syntax::Parsed)> {
+        module
             .parsed
             .file
             .declarations
@@ -531,7 +537,26 @@ impl Project {
                 }
                 _ => None,
             })
-            .zip(entry.imports.iter().map(|&i| &self.modules[i].parsed))
+            .zip(module.imports.iter().map(|&i| &self.modules[i].parsed))
+    }
+
+    /// The entry file for the lint rules, with what the check found out if it
+    /// passed.
+    pub fn unit<'a>(
+        &'a self,
+        contracts: &'a [Contract],
+        checked: Option<&'a Checked>,
+    ) -> rcl_lint::Unit<'a> {
+        self.module_unit(&self.modules[0], contracts)
+            .notes(checked.map(|checked| &checked.notes))
+    }
+
+    fn module_unit<'a>(
+        &'a self,
+        module: &'a Module,
+        contracts: &'a [Contract],
+    ) -> rcl_lint::Unit<'a> {
+        rcl_lint::Unit::new(&module.parsed, contracts).imports(self.imports_of(module))
     }
 
     /// Check all reachable files. Select only the entry's tests. The lint
@@ -589,7 +614,7 @@ impl Project {
         }
         let mut directives = Vec::new();
         for module in &self.modules {
-            let owners = rcl_lint::owners(&module.parsed, contracts);
+            let owners = rcl_lint::owners(&self.module_unit(module, contracts));
             let (errors, _) = rcl_lint::validate(&owners, registry, &module.parsed.source);
             directives.extend(errors);
         }

@@ -1,6 +1,7 @@
 //! Template declarations and tests. A signature is available throughout
 //! the file, including in the body of an earlier template.
 
+mod keys;
 mod render;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -38,6 +39,9 @@ pub(super) struct Signature {
     /// Unknown after an error, and for a template of data without a
     /// declared type until its data is checked.
     result: Option<Type>,
+    /// Empty until every template of the file is checked. The arguments of
+    /// `render` in a template are public there.
+    keys: keys::Keys,
 }
 
 /// A value or a section of a template. Both can read each other in any
@@ -302,7 +306,9 @@ impl<'a> Checker<'a> {
             self.records.extend(checker.records);
             self.diags.extend(checker.diags);
         }
-        for i in order(&reads).cycles {
+        let schedule = order(&reads);
+        self.template_keys(&schedule.ready, &sources, &templates);
+        for i in schedule.cycles {
             let name = &sources[i].name;
             self.error(
                 Code::DependencyCycle,
@@ -372,6 +378,37 @@ impl<'a> Checker<'a> {
             },
             params,
             result,
+            keys: keys::Keys::default(),
+        }
+    }
+
+    /// Finds the keys of maps that the templates build from their
+    /// parameters. `ready` has the indexes of the templates of the file in
+    /// the order of their calls, the callee first.
+    fn template_keys(
+        &mut self,
+        ready: &[usize],
+        sources: &[&ast::Template],
+        templates: &[Template],
+    ) {
+        let plans: HashMap<&str, &Template> =
+            templates.iter().map(|t| (t.id.name.as_str(), t)).collect();
+        for &i in ready {
+            let name = &sources[i].name.name;
+            // A template with an error has no plan.
+            let Some(template) = plans.get(name.as_str()) else {
+                continue;
+            };
+            let catalog = &self.catalog;
+            let exports = [&catalog.local].into_iter().chain(catalog.imports.values());
+            let signatures: Vec<_> = exports.collect();
+            let keys = keys::Keys::new(template, &|id| {
+                let mut found = signatures.iter().filter_map(|e| e.get(&id.name));
+                found.find(|sig| sig.id == *id).map(|sig| &sig.keys)
+            });
+            let catalog = Rc::get_mut(&mut self.catalog).expect("no reader between two checks");
+            let local = Rc::get_mut(&mut catalog.local).expect("no exports during declaration");
+            local.get_mut(name).expect("a declared template").keys = keys;
         }
     }
 

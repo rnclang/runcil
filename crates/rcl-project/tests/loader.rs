@@ -1752,3 +1752,97 @@ fn a_parameter_that_the_block_declares_again_is_one_error() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].code, Code::DuplicateDeclaration);
 }
+
+/// A template is right for its other callers, so the argument of `render`
+/// that brings the secret has the error, and the message names the key
+/// (secrets.md, section 5).
+#[test]
+fn a_secret_that_becomes_a_key_in_a_template_is_an_error_at_the_argument() {
+    const LIB: &str = r#"template direct returns map[string]:
+    param name: string
+    param value: string = "1"
+
+    data:
+        "TOOL_$name": value
+
+template chain returns map[string]:
+    param name: string
+    param other: string = ""
+
+    values:
+        full: "$other$name"
+
+    data: render(direct, upper(full))
+
+template listed returns map[string]:
+    param names: list[string]
+    param on: bool = true
+
+    data: collect
+        each: name in names
+        when: on
+        key: name
+        item: "1"
+
+template usual returns map[string]:
+    param name: string
+    param key: string = "TOOL_$name"
+    param extra: map[string] = {"$name": "1"}
+
+    data:
+        "$key": render(text, extra)
+
+template text:
+    param rows: map[string]
+
+    text: "$(json(rows))"
+"#;
+    // The call of each row with `|` before the error, the key and the
+    // parameter that the message names.
+    let rows = [
+        ("direct, name: \"TOKEN\", value: token", None),
+        ("direct, |token", Some(("6:9", "name"))),
+        (
+            "direct, value: \"1\", name: |\"x\" + token",
+            Some(("6:9", "name")),
+        ),
+        ("chain, \"x\"", None),
+        ("chain, |token", Some(("6:9", "name"))),
+        ("chain, \"x\", other: |token", Some(("6:9", "other"))),
+        ("listed, [\"a\", |token]", Some(("24:14", "names"))),
+        ("listed, [\"a\"], token == \"\"", None),
+        // The defaults of key and extra read name.
+        ("usual, |token", Some(("30:33", "name"))),
+        ("usual, |token, extra: {}", Some(("33:9", "name"))),
+        ("usual, token, extra: {}, key: \"a\"", None),
+        ("usual, \"a\", key: |token", Some(("33:9", "key"))),
+    ];
+    for (call, want) in rows {
+        let source = format!(
+            "import \"./lib.rcl\"\nsecret token: string\n\nexec \"tool\", env: render(lib.{call})\n"
+        );
+        let column = source.lines().last().and_then(|line| line.find('|'));
+        let got = check(&source.replace('|', ""), &[("lib.rcl", LIB)]);
+        let Some((key, param)) = want else {
+            assert!(got.is_ok(), "{call}: {got:?}");
+            continue;
+        };
+        let errors = got.expect_err(call);
+        let [error] = errors.as_slice() else {
+            panic!("{call}: {errors:?}");
+        };
+        let at = error.position.offset as usize - source.find("exec").expect("a step");
+        assert_eq!(
+            (error.code, &*error.position.file, Some(at)),
+            (Code::SensitiveValueDisclosed, "main.rcl", column),
+            "{call}: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains(&format!("lib.rcl:{key},"))
+                && error.message.contains(&format!("parameter {param} of")),
+            "{call}: {}",
+            error.message
+        );
+    }
+}

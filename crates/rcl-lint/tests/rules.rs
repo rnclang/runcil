@@ -3,7 +3,7 @@
 //! advice. The rules run here without the check.
 
 use rcl_contract::Contract;
-use rcl_lint::{Level, Registry, UNUSED, lint, runs};
+use rcl_lint::{Level, Registry, UNUSED, Unit, lint, runs};
 
 /// The advice of `rule` and of unused entries on `source`, as the rule,
 /// the line and the column.
@@ -20,8 +20,7 @@ fn advice_with(rule: &str, source: &str, contract: Option<&str>) -> Vec<(String,
     contracts.extend(contract.map(|text| Contract::parse(text).expect("a contract")));
     let runs = |name: &str| (name == rule || name == UNUSED) && runs(name, Level::Advice, true);
     lint(
-        &parsed,
-        &contracts,
+        &Unit::new(&parsed, &contracts),
         &Registry::standard(),
         &runs,
         Vec::new(),
@@ -221,18 +220,11 @@ fn rules_on_sources() {
 
 #[test]
 fn rules_that_read_a_contract() {
-    let rows: &[Row] = &[
-        (
-            "deprecated",
-            "extract \"/tmp/a.tgz\":\n    args:\n        dir: \"/opt\"\nextract \"/tmp/a.tgz\":\n    dir: \"/opt\"\n",
-            &[(3, 14), (5, 10)],
-        ),
-        (
-            "short-form",
-            "extract \"/tmp/a.tgz\", names: [\"a\"]\nextract \"/tmp/a.tgz\", names: [\"a\", \"b\"]\nextract \"/tmp/a.tgz\":\n    names:\n        - \"a\"\n",
-            &[(1, 30)],
-        ),
-    ];
+    let rows: &[Row] = &[(
+        "deprecated",
+        "extract \"/tmp/a.tgz\":\n    args:\n        dir: \"/opt\"\nextract \"/tmp/a.tgz\":\n    dir: \"/opt\"\n",
+        &[(3, 14), (5, 10)],
+    )];
     for (rule, source, want) in rows {
         let got = advice_with(rule, source, Some(CONTRACT));
         let want: Vec<_> = want
@@ -284,8 +276,7 @@ fn the_advice_of_suspicious_read_only_names_the_program_and_the_action_only() {
     let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
     let runs = |name: &str| name == "suspicious-read-only";
     let messages: Vec<String> = lint(
-        &parsed,
-        &rcl_contract::spec(),
+        &Unit::new(&parsed, &rcl_contract::spec()),
         &Registry::standard(),
         &runs,
         Vec::new(),
@@ -366,8 +357,7 @@ fn a_name_that_looks_like_a_type_gets_one_of_two_messages() {
             parsed.diagnostics
         );
         let got: Vec<_> = lint(
-            &parsed,
-            &rcl_contract::spec(),
+            &Unit::new(&parsed, &rcl_contract::spec()),
             &Registry::standard(),
             &|name| name == "misleading-type-reference",
             Vec::new(),
