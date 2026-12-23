@@ -337,23 +337,19 @@ fn package(
     // validity has nothing left to limit.
     args.ignore(&["cache_valid_time"]);
     let every = matches!(&names, Some(Arg::Scalar { value: Scalar::Str(s), .. }) if s == "*");
-    let upgrade = if module == "apt" {
+    // upgrade of apt: full and dist may remove packages, as allowRemove.
+    let (upgrade, allow_remove) = if module == "apt" {
         match args.get(&["upgrade"]) {
-            None => false,
+            None => (false, false),
             Some(a) => match a.literal_text().map(str::to_ascii_lowercase).as_deref() {
-                Some("no" | "false") => false,
-                Some("yes" | "true" | "safe") => true,
-                Some(kind @ ("full" | "dist")) => {
-                    return Err(format!(
-                        "upgrade: {kind} is not converted yet: package.upgrade upgrades only \
-                         what it can without removing packages"
-                    ));
-                }
+                Some("no" | "false") => (false, false),
+                Some("yes" | "true" | "safe") => (true, false),
+                Some("full" | "dist") => (true, true),
                 _ => return Err("this upgrade of apt is not converted".into()),
             },
         }
     } else {
-        false
+        (false, false)
     };
     if upgrade || every {
         if upgrade && names.is_some() {
@@ -365,6 +361,18 @@ fn package(
             ));
         }
         let mut step = Step::new("package.upgrade", None);
+        if allow_remove {
+            step.prop("allowRemove", "true");
+        }
+        if module != "apt" {
+            p.note(
+                line,
+                format!(
+                    "package.upgrade stops if the upgrade would remove a package, where {module} of Ansible \
+                     replaces it: add allowRemove: true if the upgrade may remove packages"
+                ),
+            );
+        }
         if refresh == "true" {
             step.prop("refresh", "true");
         } else if refresh != "false" {

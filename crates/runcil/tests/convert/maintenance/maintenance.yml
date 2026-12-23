@@ -3,6 +3,7 @@
   become: true
   vars:
     reboot_after_patch: false
+    hosts_use_dnf: false
   tasks:
     - name: Upgrade the packages
       apt:
@@ -15,6 +16,13 @@
       apt:
         upgrade: dist
       when: reboot_after_patch
+      tags: [patch]
+
+    - name: Upgrade the packages with dnf
+      dnf:
+        name: "*"
+        state: latest
+      when: hosts_use_dnf
       tags: [patch]
 
     - name: Upgrade openssl

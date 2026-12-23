@@ -10,19 +10,21 @@ param wrong_level: bool
 
 values:
     reboot_after_patch: false
+    hosts_use_dnf: false
 
 sudo.package.upgrade:
     title: "Upgrade the packages"
     when: tag_patch
     refresh: true
 
-# - name: Upgrade with removals
-#   apt:
-#     upgrade: dist
-#   when: reboot_after_patch
-#   tags: [patch]
-fail "Not converted: upgrade: dist is not converted yet: package.upgrade upgrades only what it can without removing packages (maintenance.yml:14)":
+sudo.package.upgrade:
+    title: "Upgrade with removals"
     when: tag_patch and reboot_after_patch
+    allowRemove: true
+
+sudo.package.upgrade:
+    title: "Upgrade the packages with dnf"
+    when: tag_patch and hosts_use_dnf
 
 sudo.package "openssl":
     title: "Upgrade openssl"

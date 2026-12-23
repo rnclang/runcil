@@ -356,7 +356,7 @@ impl<'a> Play<'a> {
         }
     }
 
-    fn note(&mut self, line: usize, text: String) {
+    pub fn note(&mut self, line: usize, text: String) {
         self.st.lines.push(Line {
             file: self.path.to_owned(),
             line,
