@@ -1,0 +1,47 @@
+## Run the metrics agent as a service
+##
+## Converted from systemd-unit.yml:1. Ansible ran the play on the hosts all.
+
+import "std/systemd" as systemd
+
+handler restart_agent:
+    sudo.systemd.reload:
+        title: "restart agent"
+
+    sudo.service.restart "metrics-agent":
+        title: "restart agent"
+
+values:
+    agent_user: "metrics"
+
+sudo.user agent_user:
+    title: "Create the service user"
+    shell: "/usr/sbin/nologin"
+    system: true
+
+sudo.file "/etc/systemd/system/metrics-agent.service":
+    title: "Write the unit"
+    content: |
+        [Unit]
+        Description=Metrics agent
+        After=network-online.target
+
+        [Service]
+        User=metrics
+        ExecStart=/usr/local/bin/metrics-agent --listen :9100
+        Restart=on-failure
+
+        [Install]
+        WantedBy=multi-user.target
+    owner: "root"
+    group: "root"
+    mode: 0o644
+    notify: restart_agent
+
+sudo.systemd.reload:
+    title: "Enable the agent"
+
+sudo.service "metrics-agent":
+    title: "Enable the agent"
+    state: "started"
+    enabled: true

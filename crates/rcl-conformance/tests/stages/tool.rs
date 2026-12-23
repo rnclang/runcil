@@ -6,7 +6,9 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::{env, fs};
 
-use rcl_conformance::{DocCase, HistoryCase, TestCase, ToolCase, ToolResult, yaml::Node};
+use rcl_conformance::{
+    ConvertCase, DocCase, HistoryCase, TestCase, ToolCase, ToolResult, yaml::Node,
+};
 use serde_json::Value;
 
 pub struct Runner {
@@ -159,11 +161,85 @@ impl Runner {
         compare_history(case, &output)
     }
 
-    /// Whether the CLI has the command `name`.
-    pub fn has(&self, name: &str) -> bool {
-        let output = self.command(&self.work).arg(name).output();
-        let stderr = output.expect("runcil").stderr;
-        !String::from_utf8_lossy(&stderr).starts_with("runcil: unknown command")
+    /// Converts the input of a case, compares the status and the places that
+    /// are reported, and checks what the command wrote with `check
+    /// --os=linux`. An error of the command line writes nothing.
+    pub fn convert(&self, case: &ConvertCase) -> Option<String> {
+        let root = self.write_project("convert", &case.files);
+        let output = self
+            .command(&root)
+            .arg("convert")
+            .args(&case.paths)
+            .args(["-o", "out"])
+            .output()
+            .expect("runcil convert");
+        let mismatch = self.compare_convert(case, &root, &output);
+        fs::remove_dir_all(root).unwrap();
+        mismatch
+    }
+
+    fn compare_convert(
+        &self,
+        case: &ConvertCase,
+        root: &Path,
+        output: &std::process::Output,
+    ) -> Option<String> {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let status = output.status.code();
+        if status != Some(case.status) {
+            return Some(format!(
+                "expected the status {}, got {status:?}: {stderr}",
+                case.status
+            ));
+        }
+        let out = root.join("out");
+        let Some(want) = &case.reported else {
+            return out
+                .exists()
+                .then(|| "an error of the command line wrote files".into());
+        };
+        let got: Vec<&str> = stderr
+            .lines()
+            .filter_map(|line| line.split_once(": not converted: ").map(|(at, _)| at))
+            .collect();
+        if got != *want {
+            return Some(format!("expected the reports {want:?}, got {got:?}"));
+        }
+        // convert creates the directory, also when it writes no file.
+        if !out.is_dir() {
+            return Some("convert did not create the directory of the result".into());
+        }
+        let mut scenarios = Vec::new();
+        let mut pending = vec![out];
+        while let Some(dir) = pending.pop() {
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e) => return Some(format!("{}: {e}", dir.display())),
+            };
+            for entry in entries {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|e| e == "rcl") {
+                    scenarios.push(path);
+                }
+            }
+        }
+        if scenarios.is_empty() {
+            return None;
+        }
+        let check = self
+            .command(root)
+            .args(["check", "--os", "linux"])
+            .args(&scenarios)
+            .output()
+            .expect("runcil check");
+        (!check.status.success()).then(|| {
+            format!(
+                "the check of the result failed: {}",
+                String::from_utf8_lossy(&check.stderr)
+            )
+        })
     }
 
     /// `runcil` with its working directory.

@@ -1,0 +1,68 @@
+## Manage configuration files
+##
+## Converted from config-files.yml:1. Ansible ran the play on the hosts all.
+
+resources:
+    v_99_tuning_conf: text "./files/99-tuning.conf"
+
+handler apply_sysctl:
+    sudo.exec "sysctl --system":
+        title: "apply sysctl"
+
+handler restart_ssh:
+    sudo.service.restart "ssh":
+        title: "restart ssh"
+
+sudo.file "/etc/sysctl.d/99-tuning.conf":
+    title: "Install the kernel settings"
+    content: resources.v_99_tuning_conf
+    backup: "/etc/sysctl.d/99-tuning.conf.bak"
+    notify: apply_sysctl
+
+sudo.file.line "/etc/ssh/sshd_config":
+    title: "Turn off password logins"
+    line: "PasswordAuthentication no"
+    pattern: "^#?PasswordAuthentication"
+    validate: ["sshd", "-t", "-f"]
+    notify: restart_ssh
+
+sudo.file.line "/etc/ssh/sshd_config":
+    title: "Remove the old banner line"
+    line: ""
+    pattern: "^Banner "
+    state: "absent"
+
+sudo.file.block "/etc/hosts":
+    title: "Add the internal hosts"
+    content: |
+        10.0.0.10 db01
+        10.0.0.11 db02
+    marker: "# {mark} ANSIBLE MANAGED BLOCK"
+
+sudo.directory item:
+    title: "Create the data directories"
+    each: item in ["/srv/data", "/srv/backup"]
+    mode: 0o750
+
+sudo.link "/var/log/app":
+    title: "Link the log directory"
+    to: "/srv/data/log"
+
+# - name: Wait for the socket
+#   stat:
+#     path: /run/app.sock
+#   register: sock
+#   until: sock.stat.exists
+#   retries: 10
+#   delay: 3
+fail "Not converted: the condition \"sock.stat.exists\" is not converted yet (config-files.yml:55)"
+
+# - name: Set a decimal mode
+#   file:
+#     path: /srv/data/readme
+#     mode: 644
+fail "Not converted: the mode 644 is a decimal number; write it as \"0644\" (config-files.yml:63)"
+
+sudo.file "/srv/data/stale.pid":
+    title: "Remove a stale file"
+    state: "absent"

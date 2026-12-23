@@ -1,0 +1,49 @@
+- name: Run scripts
+  hosts: build
+  environment:
+    LANG: C.UTF-8
+  tasks:
+    - name: Build the assets
+      shell: |
+        set -e
+        npm ci
+        npm run build
+      args:
+        chdir: /srv/web
+      environment:
+        NODE_ENV: production
+
+    - name: Unpack once
+      shell: tar -xzf /tmp/site.tgz -C /srv/site
+      args:
+        creates: /srv/site/index.html
+
+    - name: Count the files
+      shell: ls /srv/site | wc -l
+      register: files
+      changed_when: false
+
+    - name: Run with bash
+      shell: echo $BASH_VERSION
+      args:
+        executable: /bin/bash
+
+    - name: Call git with arguments
+      command:
+        argv:
+          - git
+          - -C
+          - /srv/web
+          - pull
+          - --ff-only
+
+    - name: Feed stdin
+      command: /usr/local/bin/import
+      args:
+        stdin: "users.csv"
+
+    - name: Quoted words
+      command: /usr/bin/logger -t deploy "build finished"
+
+    - command: /bin/true
+      tags: [never]

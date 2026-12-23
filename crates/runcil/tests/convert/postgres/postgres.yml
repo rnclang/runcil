@@ -1,0 +1,54 @@
+- name: Install PostgreSQL
+  hosts: db
+  become: yes
+  vars:
+    pg_version: "16"
+    app_db: shop
+    app_user: shop
+  handlers:
+    - name: reload postgresql
+      listen: postgres config changed
+      service:
+        name: postgresql
+        state: reloaded
+  tasks:
+    - name: Install the server
+      package:
+        name:
+          - postgresql
+          - postgresql-contrib
+        state: present
+
+    - name: Allow the application network
+      lineinfile:
+        path: "/etc/postgresql/{{ pg_version }}/main/pg_hba.conf"
+        line: "host {{ app_db }} {{ app_user }} 10.0.0.0/8 scram-sha-256"
+        insertafter: EOF
+      notify: postgres config changed
+
+    - name: Listen on every address
+      lineinfile:
+        path: "/etc/postgresql/{{ pg_version }}/main/postgresql.conf"
+        regexp: "^#?listen_addresses"
+        line: "listen_addresses = '*'"
+      notify: postgres config changed
+
+    - name: Create the role and the database
+      become_user: postgres
+      block:
+        - name: Create the role
+          command: createuser --no-superuser {{ app_user }}
+          register: role
+          failed_when: false
+          changed_when: false
+
+        - name: Create the database
+          command: createdb -O {{ app_user }} {{ app_db }}
+          args:
+            creates: "/var/lib/postgresql/{{ pg_version }}/main/base/{{ app_db }}"
+
+    - name: Enable the service
+      service:
+        name: postgresql
+        enabled: true
+        state: started

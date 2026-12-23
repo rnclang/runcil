@@ -1,0 +1,4 @@
+# Cases whose scenarios the checker cannot accept yet: the case and the
+# issue. rnclang/rnclang#348: the operation package.upgrade, which the pin
+# of the specification does not have yet.
+maintenance rnclang/rnclang#348

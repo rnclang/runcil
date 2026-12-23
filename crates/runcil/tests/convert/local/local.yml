@@ -1,0 +1,35 @@
+- name: Check from the control machine
+  hosts: web
+  gather_facts: false
+  tasks:
+    - name: Ask the health endpoint
+      uri:
+        url: "http://{{ health_host }}/healthz"
+        status_code: 200
+      delegate_to: localhost
+
+    - name: Read the release file
+      slurp:
+        src: /etc/os-release
+      register: release
+
+    - name: Look at the log directory
+      stat:
+        path: /var/log/app
+      register: logs
+
+    - name: Stop if the directory is missing
+      fail:
+        msg: "No log directory"
+      when: logs_missing
+
+    - name: Gather the facts now
+      setup:
+
+    - name: Post a deployment note
+      uri:
+        url: https://hooks.example.com/deploy
+        method: POST
+        body: "deployed"
+        status_code: 204
+      delegate_to: 127.0.0.1

@@ -1,0 +1,2 @@
+local.yml:5: note: the variable health_host became the parameter health_host
+local.yml:21: note: the variable logs_missing became the parameter logs_missing

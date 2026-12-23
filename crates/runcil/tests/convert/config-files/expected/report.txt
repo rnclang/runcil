@@ -1,0 +1,2 @@
+config-files.yml:55: not converted: the condition "sock.stat.exists" is not converted yet
+config-files.yml:63: not converted: the mode 644 is a decimal number; write it as "0644"

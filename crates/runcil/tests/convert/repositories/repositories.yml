@@ -1,0 +1,43 @@
+- name: Add the Docker repository
+  hosts: docker
+  become: true
+  tasks:
+    - name: Add the key of the repository
+      apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+
+    - name: Add the repository
+      apt_repository:
+        repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu jammy stable"
+        filename: docker
+        state: present
+
+    - name: Install Docker
+      apt:
+        name: docker-ce
+        update_cache: true
+
+    - name: Fetch compose
+      get_url:
+        url: https://github.com/docker/compose/releases/download/v2.29.1/docker-compose-linux-x86_64
+        dest: /usr/local/bin/docker-compose
+        mode: "0755"
+        checksum: "sha256:5ee6a6e8ce2a4c5a8ad1ad6a3a7d5a7e1b3c0f0a5ce3a1d8b7f4b38e4c2d1a0f"
+
+- name: Add the EPEL repository
+  hosts: rhel
+  become: true
+  tasks:
+    - name: Add EPEL
+      yum_repository:
+        name: epel
+        description: Extra Packages for Enterprise Linux
+        baseurl: https://download.fedoraproject.org/pub/epel/9/Everything/x86_64/
+        gpgcheck: yes
+        gpgkey: https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9
+
+    - name: Install htop
+      dnf:
+        name: htop
+        state: latest

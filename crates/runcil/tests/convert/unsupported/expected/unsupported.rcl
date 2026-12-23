@@ -1,0 +1,62 @@
+## Things that Runcil does differently
+##
+## Converted from unsupported.yml:1. Ansible ran the play on the hosts all.
+
+secret api_token: string
+param motd: string
+
+#   serial: 2
+fail "Not converted: serial is not converted: --forks and --max-failures of the run choose how hosts run (unsupported.yml:3)"
+
+# - name: Start a long job
+#   command: /usr/local/bin/reindex
+#   async: 600
+#   poll: 0
+fail "Not converted: async and poll are not converted: Runcil has no tasks in the background (unsupported.yml:12)"
+
+# - name: Run the migration once
+#   command: /srv/app/bin/migrate
+#   run_once: true
+fail "Not converted: run_once is not converted: a run over an inventory runs every step on every host; move the step into a scenario of its own and run it with --limit on one host (unsupported.yml:17)"
+
+# - name: Tell the load balancer
+#   command: /usr/local/bin/lb-drain {{ inventory_hostname }}
+#   delegate_to: lb01
+fail "Not converted: delegate_to another host than localhost is not converted: declare an ssh session for that host and write the step on it (unsupported.yml:21)"
+
+# - name: Add a host
+#   add_host:
+#     name: extra01
+#     groups: web
+fail "Not converted: add_host is not converted: write the hosts and their groups into the inventory of the run (unsupported.yml:25)"
+
+# - name: Group by system
+#   group_by:
+#     key: "os_{{ ansible_facts['distribution'] }}"
+fail "Not converted: group_by is not converted: write the hosts and their groups into the inventory of the run (unsupported.yml:30)"
+
+# - name: Render the configuration
+#   template:
+#     src: app.conf.j2
+#     dest: /etc/app.conf
+fail "Not converted: the module template is not converted yet (unsupported.yml:34)"
+
+# - name: Use a role
+#   include_role:
+#     name: common
+fail "Not converted: include_role is not converted yet: convert the role or the file of tasks too (unsupported.yml:39)"
+
+file "/etc/app/token":
+    title: "Write the token"
+    content: api_token
+    mode: 0o600
+
+sh 'cat /etc/hostname | tr a-z A-Z' as upper:
+    title: "Read a remote file"
+    policy:
+        changedWhen: true
+
+# - name: Compare with a filter
+#   debug:
+#     msg: "{{ upper.stdout | lower }}"
+fail "Not converted: the expression \"{{ upper.stdout | lower }}\" is not converted yet (unsupported.yml:53)"

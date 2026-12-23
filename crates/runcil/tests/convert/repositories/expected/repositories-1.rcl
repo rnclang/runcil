@@ -1,0 +1,28 @@
+## Add the Docker repository
+##
+## Converted from repositories.yml:1. Ansible ran the play on the hosts docker.
+
+import "std/apt" as apt
+
+# - name: Add the key of the repository
+#   apt_key:
+#     url: https://download.docker.com/linux/ubuntu/gpg
+#     state: present
+fail "Not converted: apt_key is not converted: give the key to apt.repository as key (repositories.yml:5)"
+
+sudo.apt.repository "https://download.docker.com/linux/ubuntu":
+    title: "Add the repository"
+    name: "docker"
+    suite: "jammy"
+    components: ["stable"]
+    arch: "amd64"
+
+sudo.package "docker-ce":
+    title: "Install Docker"
+    refresh: true
+
+sudo.net.download "https://github.com/docker/compose/releases/download/v2.29.1/docker-compose-linux-x86_64":
+    title: "Fetch compose"
+    to: "/usr/local/bin/docker-compose"
+    mode: 0o755
+    sha256: "5ee6a6e8ce2a4c5a8ad1ad6a3a7d5a7e1b3c0f0a5ce3a1d8b7f4b38e4c2d1a0f"

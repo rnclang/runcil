@@ -1,0 +1,65 @@
+## Patch and reboot
+##
+## Converted from maintenance.yml:1. Ansible ran the play on the hosts app.
+
+## Runs the tasks with the tag patch. --tag-patch=false skips them.
+param tag_patch: bool = true
+## Runs the tasks with the tag security. --tag-security=false skips them.
+param tag_security: bool = true
+param wrong_level: bool
+
+values:
+    reboot_after_patch: false
+    hosts_use_dnf: false
+
+sudo.package.upgrade:
+    title: "Upgrade the packages"
+    when: tag_patch
+    refresh: true
+
+sudo.package.upgrade:
+    title: "Upgrade with removals"
+    when: tag_patch and reboot_after_patch
+    allowRemove: true
+
+sudo.package.upgrade:
+    title: "Upgrade the packages with dnf"
+    when: tag_patch and hosts_use_dnf
+
+sudo.package "openssl":
+    title: "Upgrade openssl"
+    when: tag_patch and tag_security
+    state: "latest"
+    refresh: true
+
+sudo.fs.stat "/var/run/reboot-required" as reboot_flag:
+    title: "Check if a reboot is needed"
+    when: tag_patch
+
+message "Patched by the maintenance play":
+    title: "Show the time of the patch"
+
+sudo.exec "apt-get -y autoremove --purge":
+    title: "Remove old kernels"
+    policy:
+        allowFail: true
+
+sudo.reboot:
+    title: "Reboot the machine"
+    when: reboot_after_patch
+
+sleep 30s:
+    title: "Wait for the services to settle"
+    when: reboot_after_patch
+
+# Remember the state
+values:
+    patched: true
+    patch_level: 3
+
+fail "The patch level is wrong":
+    title: "Fail on a bad patch level"
+    when: wrong_level
+
+message "patch_level: $(patch_level)":
+    title: "Debug a variable"

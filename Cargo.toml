@@ -15,6 +15,7 @@ rcl-cache = { path = "crates/rcl-cache" }
 rcl-check = { path = "crates/rcl-check" }
 rcl-conformance = { path = "crates/rcl-conformance" }
 rcl-contract = { path = "crates/rcl-contract" }
+rcl-convert = { path = "crates/rcl-convert" }
 rcl-diag = { path = "crates/rcl-diag" }
 rcl-fmt = { path = "crates/rcl-fmt" }
 rcl-fold = { path = "crates/rcl-fold" }

@@ -1,0 +1,37 @@
+- hosts: all
+  become: true
+  vars:
+    admins:
+      - alice
+      - bob
+  tasks:
+    - name: Create the admin group
+      group:
+        name: admins
+        gid: 2001
+        state: present
+
+    - name: Create the admin accounts
+      user:
+        name: "{{ item }}"
+        groups: admins,sudo
+        append: yes
+        shell: /bin/bash
+      loop: "{{ admins }}"
+
+    - name: Give the deploy key to alice
+      authorized_key:
+        user: alice
+        key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyOnlyForTests alice@laptop"
+
+    - name: Let admins use sudo
+      copy:
+        dest: /etc/sudoers.d/admins
+        content: "%admins ALL=(ALL) NOPASSWD: ALL\n"
+        mode: "0440"
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Remove the old account
+      user:
+        name: olduser
+        state: absent

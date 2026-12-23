@@ -1,0 +1,10 @@
+## Prepare the queue hosts
+##
+## Converted from multi.yml:11. Ansible ran the play on the hosts queue.
+
+sudo.package "rabbitmq-server":
+    title: "Install rabbitmq"
+
+sudo.service "rabbitmq-server":
+    title: "Start rabbitmq"
+    state: "started"

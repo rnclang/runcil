@@ -1,0 +1,6 @@
+## Prepare the cache hosts
+##
+## Converted from multi.yml:3. Ansible ran the play on the hosts cache.
+
+sudo.package "redis-server":
+    title: "Install redis"

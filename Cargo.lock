@@ -230,6 +230,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rcl-convert"
+version = "0.0.0"
+dependencies = [
+ "rcl-fmt",
+ "saphyr-parser",
+]
+
+[[package]]
 name = "rcl-diag"
 version = "0.0.0"
 dependencies = [
@@ -371,6 +379,7 @@ dependencies = [
  "rcl-cache",
  "rcl-check",
  "rcl-contract",
+ "rcl-convert",
  "rcl-diag",
  "rcl-fmt",
  "rcl-lint",

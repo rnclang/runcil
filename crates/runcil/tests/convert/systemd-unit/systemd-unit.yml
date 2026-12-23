@@ -1,0 +1,44 @@
+- name: Run the metrics agent as a service
+  hosts: all
+  become: true
+  vars:
+    agent_user: metrics
+  handlers:
+    - name: restart agent
+      systemd:
+        name: metrics-agent
+        state: restarted
+        daemon_reload: true
+  tasks:
+    - name: Create the service user
+      user:
+        name: "{{ agent_user }}"
+        system: true
+        shell: /usr/sbin/nologin
+
+    - name: Write the unit
+      copy:
+        dest: /etc/systemd/system/metrics-agent.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Metrics agent
+          After=network-online.target
+
+          [Service]
+          User=metrics
+          ExecStart=/usr/local/bin/metrics-agent --listen :9100
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: restart agent
+
+    - name: Enable the agent
+      systemd:
+        name: metrics-agent
+        enabled: yes
+        state: started
+        daemon_reload: yes

@@ -1,0 +1,55 @@
+## Run scripts
+##
+## Converted from scripts.yml:1. Ansible ran the play on the hosts build.
+
+sh:
+    title: "Build the assets"
+    script: |-
+        set -e
+        npm ci
+        npm run build
+    workdir: "/srv/web"
+    env:
+        "LANG": "C.UTF-8"
+        "NODE_ENV": "production"
+
+exec ["/bin/sh", "-c", "tar -xzf /tmp/site.tgz -C /srv/site"]:
+    title: "Unpack once"
+    creates: "/srv/site/index.html"
+    env:
+        "LANG": "C.UTF-8"
+
+sh 'ls /srv/site | wc -l' as files:
+    title: "Count the files"
+    env:
+        "LANG": "C.UTF-8"
+    policy:
+        changedWhen: false
+
+sh 'echo $BASH_VERSION':
+    title: "Run with bash"
+    shell: "/bin/bash"
+    env:
+        "LANG": "C.UTF-8"
+
+exec ["git", "-C", "/srv/web", "pull", "--ff-only"]:
+    title: "Call git with arguments"
+    env:
+        "LANG": "C.UTF-8"
+
+exec "/usr/local/bin/import":
+    title: "Feed stdin"
+    stdin: |
+        users.csv
+    env:
+        "LANG": "C.UTF-8"
+
+exec ["/usr/bin/logger", "-t", "deploy", "build finished"]:
+    title: "Quoted words"
+    env:
+        "LANG": "C.UTF-8"
+
+# - command: /bin/true
+#   tags: [never]
+fail "Not converted: the tag never is not converted: Ansible runs the task only when a run selects one of its tags (scripts.yml:48)":
+    when: false
