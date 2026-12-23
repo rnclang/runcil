@@ -862,7 +862,9 @@ pub struct Operation {
     /// The fields of the result that are sensitive, in the order of the
     /// result type: an event reports no piece of the output of a process for
     /// such a field, and the value of the field is redacted wherever it
-    /// would be shown (`secrets.md`, sections 3 and 7).
+    /// would be shown (`secrets.md`, sections 3 and 7). `sensitive: true`
+    /// names `output` last when the result has no such field: the name then
+    /// hides the diff of a dry run (`operations.md`, section 4.5).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sensitive: Vec<String>,
     /// The output.
@@ -2065,8 +2067,12 @@ impl<'a> Validator<'a> {
                     .and_then(|name| self.plan.record(name))
                     .map_or(&[][..], |record| &record.fields[..]);
                 let mut rest = fields.iter();
-                for name in &op.sensitive {
-                    if !rest.any(|f| f.name == *name) {
+                let without_output = !fields.iter().any(|f| f.name == "output");
+                for (index, name) in op.sensitive.iter().enumerate() {
+                    let last = index + 1 == op.sensitive.len();
+                    if !(rest.any(|f| f.name == *name)
+                        || name == "output" && last && without_output)
+                    {
                         fail!(
                             "{} marks the field {name}, which the result does not have in this order",
                             op.at

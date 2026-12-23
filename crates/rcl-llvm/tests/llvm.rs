@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at e72b171770e3. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 2681e95fb450. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::io::Write;
@@ -1025,18 +1025,16 @@ fn nullable_values_use_the_null_constructor_and_no_conversion() {
 }
 
 /// A stream made of a value is the bytes of the value, which the pack takes
-/// as standard input. A stream of a file needs a pack that reads streams.
+/// as standard input. A stream of a file is the output of `fs.stream`.
 #[test]
 fn a_stream_of_a_value_passes_its_bytes() {
-    let source = "param text: string\nparam raw: bytes\n\nexec \"cat\", stdin: text\nexec \"cat\", stdin: raw\nexec \"cat\", stdin: \"ok\"\n";
-    let ir = generate(&plan(source), &pack()).unwrap();
-    assemble(&llvm_as(), "stream", &ir).expect("a module with stream arguments");
-    let file = plan("fs.stream \"/a\" as a\n\nexec \"cat\", stdin: a.output\n");
-    let error = generate(&file, &pack()).unwrap_err().0;
-    assert!(
-        error.contains("does not know the operation core/fs.stream"),
-        "{error}"
-    );
+    for source in [
+        "param text: string\nparam raw: bytes\n\nexec \"cat\", stdin: text\nexec \"cat\", stdin: raw\nexec \"cat\", stdin: \"ok\"\n",
+        "fs.stream \"/a\" as a\n\nexec \"cat\", stdin: a.output\n",
+    ] {
+        let ir = generate(&plan(source), &pack()).unwrap();
+        assemble(&llvm_as(), "stream", &ir).expect("a module with stream arguments");
+    }
 }
 
 /// A probe is an operation of its own in the pack, and `sh` is an `exec`

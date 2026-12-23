@@ -58,7 +58,8 @@ diagnostics of the check, the warnings about parts of `RUNCIL_TOOLCHAIN`, and
 appears on a terminal only, not with `--events json`, and is removed when
 the build ends. A scenario with an error ends `run` with the status 3, an
 invalid command line with 2, and a failed build with 1. Standard output
-holds the output of the scenario and nothing else.
+holds the output of the scenario and nothing else. In a dry run it holds the
+report of the dry run instead.
 
 ## The build cache
 

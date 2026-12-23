@@ -682,7 +682,7 @@ impl<'a> Checker<'a> {
         }
         let limits = limits?;
         let result_type = result_type?;
-        let sensitive = match &result_type {
+        let mut sensitive = match &result_type {
             Type::Record(name) => self.records.get(name).map_or_else(Vec::new, |record| {
                 record
                     .fields
@@ -697,6 +697,13 @@ impl<'a> Checker<'a> {
         // (operations.md, sections 3.7 and 3.8).
         if is_script(op) {
             args = self.script_exec(op, args);
+        }
+        // `sensitive: true` hides the diff of an operation without an output
+        // too (operations.md, section 4.5).
+        if matches!(covered, Some(crate::secret::Covered::All))
+            && !sensitive.iter().any(|name| name == "output")
+        {
+            sensitive.push("output".to_owned());
         }
         Some(Operation {
             contract: match invoked {

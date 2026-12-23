@@ -263,9 +263,10 @@ impl Program {
     }
 
     /// Starts the case `index` with `args` and waits for its end.
-    pub fn run(&self, index: usize, args: &Value) -> Result<Output, String> {
+    pub fn run(&self, index: usize, args: &Value, options: &[&str]) -> Result<Output, String> {
         let mut child = self
             .command()
+            .args(options)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

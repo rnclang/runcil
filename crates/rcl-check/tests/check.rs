@@ -3861,10 +3861,17 @@ fn operation(plan: &Plan, index: usize) -> &rcl_plan::Operation {
 #[test]
 fn the_plan_marks_sensitive_fields_and_levels() {
     // Each row: the source, and the sensitive fields of the last step.
-    let rows: [(&str, &[&str]); 5] = [
+    let rows: [(&str, &[&str]); 7] = [
+        // `true` names `output` too, which hides the diff of a dry run
+        // (operations.md, section 4.5).
         (
             "exec \"x\":\n    sensitive: true\n",
-            &["stdout", "stderr", "exitCode", "text"],
+            &["stdout", "stderr", "exitCode", "text", "output"],
+        ),
+        ("message \"x\":\n    sensitive: true\n", &["output"]),
+        (
+            "message \"x\":\n    output: 1\n    sensitive: true\n",
+            &["output"],
         ),
         ("exec \"x\":\n    sensitive: [\"stdout\"]\n", &["stdout"]),
         (
@@ -3881,6 +3888,7 @@ fn the_plan_marks_sensitive_fields_and_levels() {
         let plan = check_all(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
         let op = operation(&plan, plan.scenario.steps.len() - 1);
         assert_eq!(op.sensitive, fields, "{source}");
+        plan.validate().unwrap_or_else(|e| panic!("{source}: {e}"));
     }
 }
 

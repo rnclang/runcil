@@ -26,7 +26,6 @@ fn run(program: &Program, index: usize, case: &RunCase) -> Option<String> {
         (!case.std.is_empty(), "packages of std/"),
         (case.inventory, "an inventory"),
         (case.earlier, "an earlier run"),
-        (case.dry_run, "a dry run"),
     ];
     if let Some((_, what)) = unsupported.iter().find(|(has, _)| *has) {
         return Some(format!("the harness does not support {what}"));
@@ -68,7 +67,11 @@ fn run(program: &Program, index: usize, case: &RunCase) -> Option<String> {
         )),
     }
     let want: Vec<_> = case.calls.iter().map(notation).collect();
-    let got: Vec<_> = events.iter().filter_map(call).collect();
+    let got = if case.dry_run {
+        dry_run_calls(&events)
+    } else {
+        events.iter().filter_map(call).collect()
+    };
     if !same_calls(&want, &got) {
         problems.push(format!(
             "expected the calls {}, got {}",
@@ -136,6 +139,64 @@ fn call(event: &Value) -> Option<Value> {
     }
 }
 
+/// The entries of `calls` that the events of a dry run stand for
+/// (dry-run.md, section 10). The end of a step says what the dry run did
+/// with it, so it adds to the entry of its start. A step in the state
+/// unknown has only an end.
+fn dry_run_calls(events: &[Value]) -> Vec<Value> {
+    let mut calls: Vec<Value> = Vec::new();
+    // The steps that started and did not end, with their places in `calls`.
+    let mut open: Vec<([&Value; 4], usize)> = Vec::new();
+    for event in events {
+        let step = ["at", "index", "key", "depth"].map(|key| &event[key]);
+        if event["event"] != "finished" {
+            if let Some(entry) = call(event) {
+                if event["event"] == "started" {
+                    open.push((step, calls.len()));
+                }
+                calls.push(entry);
+            }
+            continue;
+        }
+        let place = match open.iter().rposition(|(other, _)| *other == step) {
+            Some(i) => open.remove(i).1,
+            None if event["state"] == "unknown" => {
+                calls.push(unknown_step(event));
+                calls.len() - 1
+            }
+            None => continue,
+        };
+        for key in ["state", "diff", "diffs", "failure"] {
+            if let Some(value) = event.get(key) {
+                calls[place][key] = value.clone();
+            }
+        }
+        if let Some(changed) = event["result"].get("changed") {
+            calls[place]["changed"] = changed.clone();
+        }
+    }
+    calls
+}
+
+/// The entry of a step in the state unknown, which names no arguments and
+/// no machine.
+fn unknown_step(event: &Value) -> Value {
+    let mut entry = json!({});
+    for key in ["handler", "module", "operation"] {
+        if let Some(name) = event.get(key).filter(|_| event["group"] != true) {
+            entry[key] = name.clone();
+            break;
+        }
+    }
+    if let Some((file, at)) = event["at"].as_str().and_then(|at| at.split_once(':')) {
+        entry["at"] = at.into();
+        if file != "main.rcl" {
+            entry["file"] = file.into();
+        }
+    }
+    entry
+}
+
 fn same_calls(want: &[Value], got: &[Value]) -> bool {
     let mut rest = got;
     for want in want {
@@ -181,18 +242,24 @@ fn is_mix(sequences: &[&[Value]], got: &[Value]) -> bool {
     })
 }
 
-/// Whether a call is the one that a case lists. The machine and the file
-/// always count. Other keys that the case does not give are not compared.
+/// Whether a call is the one that a case lists. The machine, the file, the
+/// diffs and the state of an operation always count. Other keys that the case
+/// does not give are not compared.
 fn same_call(want: &Value, got: &Value) -> bool {
     let (Some(entry), Some(call)) = (want.as_object(), got.as_object()) else {
         return false;
     };
     entry.iter().all(|(key, value)| match key.as_str() {
         "args" => world::same_args(value, &got["args"]),
+        "failure" => got["failure"]["code"] == value["code"],
         _ => call.get(key) == Some(value),
-    }) && ["machine", "file"]
+    }) && ["machine", "file", "diff", "diffs", "state"]
         .iter()
-        .all(|key| entry.contains_key(*key) || !call.contains_key(*key))
+        .all(|key| {
+            entry.contains_key(*key)
+                || !call.contains_key(*key)
+                || (*key == "state" && call.contains_key("module"))
+        })
 }
 
 /// Whether an event has the fields of `want`, and its result the fields of

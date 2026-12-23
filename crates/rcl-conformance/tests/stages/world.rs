@@ -165,6 +165,7 @@ pub fn run(
     let (r, w) = (answers_r.as_raw_fd(), requests_w.as_raw_fd());
     let mut command = program.command();
     command
+        .args(case.dry_run.then_some("--dry-run"))
         .args(&case.options)
         .env("RUNCIL_WORLD", "fd:3,4")
         .stdin(Stdio::piped())

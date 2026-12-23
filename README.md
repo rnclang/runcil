@@ -910,6 +910,40 @@ these options, and refuses them without `--inventory` or for a scenario
 with an `Inventory` parameter, with the status 2. It cannot build the
 wrapper yet and stops with the status 1.
 
+## Preview a run
+
+A dry run goes through a scenario and changes nothing. It makes the reads,
+compares each file with its new content, and leaves out the other changes
+(dry-run.md of the specification). Take this `app.rcl`:
+
+```rcl
+file "/opt/app/app.conf":
+    content: "port 8080\n"
+
+exec ["systemctl", "restart", "app"]
+```
+
+```text
+$ runcil run app.rcl --dry-run
+Success: 0 ok, 0 changed, 0 skipped, 0 failed, 2 planned, 0 unknown in 0.0s
+planned app.rcl:1:1 file on local (changed: true)
+  --- /dev/null
+  +++ /opt/app/app.conf
+  @@ -0,0 +1 @@
+  +port 8080
+planned app.rcl:4:1 exec (changed: null)
+Dry run: 2 operations planned, 0 steps unknown
+```
+
+With `--exit-code`, a dry run that leaves a step planned or unknown ends with
+the status 4, and with 0 if nothing is left to do. A file with
+`sensitive: true` is reported without its diff.
+
+An expression that reads a value that only a run can give, such as the output
+of a process that was left out, is not handled yet: it can give a wrong value
+or stop the dry run
+([rnclang/runtime#207](https://github.com/rnclang/runtime/issues/207)).
+
 ## Show earlier runs
 
 A run writes a record: who ran which program, with which arguments, what it
