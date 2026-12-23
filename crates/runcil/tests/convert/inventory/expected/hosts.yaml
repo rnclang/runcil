@@ -1,0 +1,29 @@
+# Converted from hosts.ini.
+defaults:
+  user: deploy
+
+hosts:
+  bastion: {address: "203.0.113.10", groups: [all]}
+  db01:
+    address: "10.0.0.21"
+    groups: [all, db, shop]
+    vars:
+      db_port: 5433
+      db_role: primary
+  db02: {address: "10.0.0.22", groups: [all, db, shop], vars: {db_role: replica}}
+  web01.example.com: {groups: [all, shop, web]}
+  web02.example.com: {groups: [all, shop, web]}
+  web03.example.com: {port: 2222, groups: [all, shop, web], vars: {http_workers: 8}}
+
+groups:
+  all:
+    vars:
+      admins: [{name: ada, uid: 1201}, {name: grace, uid: 1202, shell: "/bin/zsh"}]
+      ntp_servers: ["0.pool.example.com", "1.pool.example.com"]
+  db: {vars: {db_port: 5432}}
+  shop: {vars: {backup_hour: 3, domain: shop.example.com}}
+  web:
+    vars:
+      http_port: 8080
+      http_sites: [{name: shop, root: "/srv/shop"}, {name: blog, root: "/srv/blog", cache: "10m"}]
+      http_workers: 4

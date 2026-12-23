@@ -1,0 +1,7 @@
+server {
+    server_name {{ item.name }};
+    root {{ item.root }};
+{% if item.cache is defined %}
+    expires {{ item.cache }};
+{% endif %}
+}

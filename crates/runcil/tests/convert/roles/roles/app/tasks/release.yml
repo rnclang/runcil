@@ -1,0 +1,4 @@
+- name: Look at the file of the release
+  stat:
+    path: "{{ app_root }}/app-{{ app_version }}.tar.gz"
+  register: release_file

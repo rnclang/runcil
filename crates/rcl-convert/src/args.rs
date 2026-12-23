@@ -32,6 +32,12 @@ impl Arg {
         }
     }
 
+    /// The argument of a value that is no string.
+    pub fn plain(value: Scalar) -> Arg {
+        let raw = value.text().unwrap_or_default();
+        Arg::new(value, &raw)
+    }
+
     /// The argument of a YAML node.
     pub fn of(node: &Node) -> Arg {
         match &node.kind {

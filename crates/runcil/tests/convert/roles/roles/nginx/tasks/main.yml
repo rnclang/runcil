@@ -1,0 +1,15 @@
+---
+- import_tasks: install.yml
+
+- name: Configure nginx
+  include_tasks: configure.yml
+
+- name: Write the sites
+  include_tasks: site.yml
+  loop: "{{ nginx_sites }}"
+
+- name: Start nginx
+  service:
+    name: nginx
+    state: started
+    enabled: yes

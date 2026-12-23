@@ -1,0 +1,9 @@
+- name: Create the root of the site
+  file:
+    path: "{{ item.root }}"
+    state: directory
+
+- name: Write the site
+  template:
+    src: site.conf.j2
+    dest: "{{ nginx_conf_dir }}/conf.d/{{ item.name }}.conf"

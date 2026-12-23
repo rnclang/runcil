@@ -1,0 +1,1112 @@
+//! Inventories of Ansible in the INI and in the YAML form, with the files of
+//! `group_vars/` and `host_vars/`, as an inventory file of Runcil
+//! (spec/inventory.md).
+//!
+//! Ansible merges the variables of the groups of a host by the depth of the
+//! groups, and Runcil by their names. Where the two orders give another
+//! value, the host gets the value of Ansible itself.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use crate::args::{Arg, plain_words};
+use crate::play::param_ident;
+use crate::roles::Project;
+use crate::source;
+use crate::typed::Ty;
+use crate::value::{Scalar, is_name};
+use crate::yaml::{self, Node};
+use crate::{Error, Kind, Line};
+
+/// A value with its place.
+#[derive(Debug, Clone, PartialEq)]
+struct Var {
+    value: Arg,
+    file: String,
+    line: usize,
+}
+
+type Vars = BTreeMap<String, Var>;
+
+#[derive(Debug, Clone, Default)]
+struct Group {
+    vars: Vars,
+    children: BTreeSet<String>,
+    hosts: BTreeSet<String>,
+    /// The first line that names the group.
+    line: usize,
+}
+
+/// An inventory as Ansible reads it.
+#[derive(Debug, Default)]
+struct Inventory {
+    groups: BTreeMap<String, Group>,
+    /// The hosts with their own variables and the place of each.
+    hosts: BTreeMap<String, (Vars, usize)>,
+    lines: Vec<Line>,
+    shown: String,
+    /// The variables that the result holds, with the types of their values.
+    names: Vec<(String, Option<Ty>)>,
+}
+
+/// The variables of `group_vars/` or `host_vars/` of one directory.
+type Files = BTreeMap<String, Vars>;
+
+/// Converts the inventory `text` of the file `path`. `playbooks` are the
+/// directories of the playbooks, whose variable files count too.
+pub fn convert(
+    project: &Project,
+    path: &Path,
+    text: &str,
+    playbooks: &[PathBuf],
+) -> Result<(), Error> {
+    let mut inv = Inventory {
+        shown: path.to_string_lossy().into_owned(),
+        ..Inventory::default()
+    };
+    inv.groups.entry("all".into()).or_default();
+    // Ansible tries YAML first where the name has no ending.
+    let yaml = match path.extension().and_then(|e| e.to_str()) {
+        Some("yml" | "yaml" | "json") => true,
+        None => holds_groups(text),
+        Some(_) => false,
+    };
+    if yaml {
+        inv.read_yaml(text)?;
+    } else {
+        inv.read_ini(text)?;
+    }
+    let own = path.parent().unwrap_or(Path::new("."));
+    let mut dirs = vec![own.to_path_buf()];
+    dirs.extend(playbooks.iter().filter(|d| *d != own).cloned());
+    let mut group_files = Vec::new();
+    let mut host_files = Vec::new();
+    for dir in &dirs {
+        group_files.push(inv.files(project, &dir.join("group_vars"))?);
+        host_files.push(inv.files(project, &dir.join("host_vars"))?);
+    }
+    inv.unused(&group_files, "group", |i, n| {
+        i.groups.contains_key(n) || n == "ungrouped"
+    });
+    inv.unused(&host_files, "host", |i, n| i.hosts.contains_key(n));
+    let text = inv.write(&group_files, &host_files);
+    for (name, ty) in inv.names.drain(..) {
+        project.set_by_inventory(&name, ty);
+    }
+    inv.lines
+        .sort_by(|a, b| (&a.file, a.line, &a.text).cmp(&(&b.file, b.line, &b.text)));
+    inv.lines.dedup();
+    project.report(&mut inv.lines);
+    // `hosts`, `hosts.ini` and `production.yml` become a file of YAML.
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "hosts".to_owned());
+    project.add(PathBuf::from(format!("{stem}.yaml")), text.into_bytes())
+}
+
+/// Whether a text of YAML is an inventory: a mapping of groups.
+pub fn holds_groups(text: &str) -> bool {
+    yaml::parse(text).is_ok_and(|doc| {
+        doc.entries().is_some_and(|groups| {
+            groups.iter().any(|(_, group)| {
+                ["hosts", "children", "vars"]
+                    .iter()
+                    .any(|k| group.get(k).is_some())
+            })
+        })
+    })
+}
+
+impl Inventory {
+    fn error(&self, line: usize, text: impl std::fmt::Display) -> Error {
+        Error(format!("{}:{line}: {text}", self.shown))
+    }
+
+    fn say(&mut self, var: &Var, kind: Kind, text: String) {
+        self.lines.push(Line {
+            file: var.file.clone(),
+            line: var.line,
+            kind,
+            text,
+        });
+    }
+
+    /// The group `name`, which the line `line` names.
+    fn group(&mut self, name: &str, line: usize) -> &mut Group {
+        let group = self.groups.entry(name.to_owned()).or_default();
+        if group.line == 0 {
+            group.line = line;
+        }
+        group
+    }
+
+    fn var(&self, value: Arg, line: usize) -> Var {
+        Var {
+            value,
+            file: self.shown.clone(),
+            line,
+        }
+    }
+
+    /// Adds the hosts of a pattern such as `web[01:03].example.com:2222`.
+    fn add_hosts(
+        &mut self,
+        group: &str,
+        pattern: &str,
+        vars: Vec<(String, Arg)>,
+        line: usize,
+    ) -> Result<(), Error> {
+        let (names, port) = match pattern.rsplit_once(':') {
+            Some((name, port))
+                if !port.is_empty()
+                    && port.bytes().all(|b| b.is_ascii_digit())
+                    && !name.contains(':')
+                    && name.matches('[').count() == name.matches(']').count() =>
+            {
+                (name, Some(port))
+            }
+            _ => (pattern, None),
+        };
+        for name in ranges(names, 0).map_err(|e| self.error(line, e))? {
+            let mut own: Vec<(String, Var)> = vars
+                .iter()
+                .map(|(k, v)| (k.clone(), self.var(v.clone(), line)))
+                .collect();
+            if let Some(port) = port {
+                own.insert(0, ("ansible_port".into(), self.var(python(port), line)));
+            }
+            let host = self
+                .hosts
+                .entry(name.clone())
+                .or_insert((Vars::new(), line));
+            host.0.extend(own);
+            self.group(group, line).hosts.insert(name);
+        }
+        Ok(())
+    }
+
+    fn read_ini(&mut self, text: &str) -> Result<(), Error> {
+        let mut group = "ungrouped".to_owned();
+        let mut section = "hosts".to_owned();
+        for (i, raw) in text.lines().enumerate() {
+            let at = i + 1;
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with(['#', ';']) {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix('[')
+                && let Some((name, after)) = rest.split_once(']')
+                && (after.trim().is_empty() || after.trim().starts_with('#'))
+                && !name.contains(char::is_whitespace)
+            {
+                let (name, kind) = name.split_once(':').unwrap_or((name, "hosts"));
+                if !matches!(kind, "hosts" | "children" | "vars") || name.is_empty() {
+                    return Err(
+                        self.error(at, format!("[{name}:{kind}] is no section of an inventory"))
+                    );
+                }
+                group = name.to_owned();
+                section = kind.to_owned();
+                self.group(&group, at);
+                continue;
+            }
+            match section.as_str() {
+                "vars" => {
+                    let (key, value) = line
+                        .split_once('=')
+                        .ok_or_else(|| self.error(at, "a variable has the form key=value"))?;
+                    let var = self.var(python(value.trim()), at);
+                    let vars = &mut self.group(&group, at).vars;
+                    vars.insert(key.trim().to_owned(), var);
+                }
+                "children" => {
+                    let child = line.split('#').next().unwrap_or_default().trim().to_owned();
+                    self.group(&child, at);
+                    self.group(&group, at).children.insert(child);
+                }
+                _ => {
+                    let words = plain_words(uncommented(line))
+                        .ok_or_else(|| self.error(at, "a quote is not closed"))?;
+                    let Some((host, rest)) = words.split_first() else {
+                        continue;
+                    };
+                    let mut vars = Vec::new();
+                    for word in rest {
+                        let (key, value) = word.split_once('=').ok_or_else(|| {
+                            self.error(at, format!("{word:?} has not the form key=value"))
+                        })?;
+                        vars.push((key.to_owned(), python(value)));
+                    }
+                    self.add_hosts(&group, host, vars, at)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read_yaml(&mut self, text: &str) -> Result<(), Error> {
+        let doc = yaml::parse(text).map_err(|e| self.error(e.line, e.message))?;
+        for (name, group) in doc.entries().unwrap_or_default() {
+            self.group(name.text().unwrap_or_default(), name.line);
+            self.yaml_group(name.text().unwrap_or_default(), group, 0)?;
+        }
+        Ok(())
+    }
+
+    fn yaml_group(&mut self, name: &str, node: &Node, depth: usize) -> Result<(), Error> {
+        if depth > 64 {
+            return Err(self.error(node.line, "the groups are nested too deeply"));
+        }
+        for (key, value) in node.entries().unwrap_or_default() {
+            let section = key.text().unwrap_or_default();
+            if value.is_null() {
+                continue;
+            }
+            // A single name can stand in the place of a mapping.
+            let single = match value.text() {
+                Some(text) => vec![(text.to_owned(), None, value.line)],
+                None => Vec::new(),
+            };
+            let entries: Vec<(String, Option<&Node>, usize)> = match value.entries() {
+                Some(list) => list
+                    .iter()
+                    .map(|(k, v)| (k.text().unwrap_or_default().to_owned(), Some(v), k.line))
+                    .collect(),
+                None => single,
+            };
+            for (entry, value, line) in entries {
+                match section {
+                    "vars" => {
+                        if let Some(value) = value {
+                            let var = self.var(Arg::of(value), line);
+                            self.group(name, line).vars.insert(entry, var);
+                        }
+                    }
+                    "children" => {
+                        self.group(&entry, line);
+                        if let Some(value) = value {
+                            self.yaml_group(&entry, value, depth + 1)?;
+                        }
+                        self.group(name, line).children.insert(entry);
+                    }
+                    "hosts" => {
+                        let vars = value.and_then(Node::entries).unwrap_or_default();
+                        let vars = vars
+                            .iter()
+                            .map(|(k, v)| (k.text().unwrap_or_default().to_owned(), Arg::of(v)))
+                            .collect();
+                        self.add_hosts(name, &entry, vars, line)?;
+                    }
+                    other => {
+                        let var = self.var(Arg::string(""), key.line);
+                        let text = format!("the key {other} of the group {name} is not converted");
+                        self.say(&var, Kind::NotConverted, text);
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The variable files of a directory, by the names of their groups or
+    /// hosts. A name can have a file or a directory of files.
+    fn files(&mut self, project: &Project, dir: &Path) -> Result<Files, Error> {
+        let mut out = Files::new();
+        for path in sorted(dir) {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let name = ["yml", "yaml", "json"]
+                .iter()
+                .find_map(|e| name.strip_suffix(&format!(".{e}")))
+                .unwrap_or(&name)
+                .to_owned();
+            let files = if path.is_dir() {
+                sorted(&path)
+            } else {
+                vec![path]
+            };
+            let vars = out.entry(name).or_default();
+            for file in files.iter().filter(|f| f.is_file()) {
+                let shown = file.to_string_lossy().into_owned();
+                project.read(&shown);
+                let text =
+                    std::fs::read_to_string(file).map_err(|e| Error(format!("{shown}: {e}")))?;
+                if text.starts_with("$ANSIBLE_VAULT") {
+                    let var = Var {
+                        value: Arg::string(""),
+                        file: shown,
+                        line: 1,
+                    };
+                    let text = "a file under a vault is not converted: give its values as secrets";
+                    self.say(&var, Kind::NotConverted, text.into());
+                    continue;
+                }
+                let doc = yaml::parse(&text)
+                    .map_err(|e| Error(format!("{shown}:{}: {}", e.line, e.message)))?;
+                for (k, v) in doc.entries().unwrap_or_default() {
+                    let var = Var {
+                        value: Arg::of(v),
+                        file: shown.clone(),
+                        line: k.line,
+                    };
+                    vars.insert(k.text().unwrap_or_default().to_owned(), var);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Notes the variable files of names that the inventory does not have.
+    fn unused(&mut self, files: &[Files], what: &str, known: impl Fn(&Self, &str) -> bool) {
+        for (name, vars) in files.iter().flatten() {
+            if let Some(first) = vars.values().min_by_key(|v| (&v.file, v.line))
+                && !known(self, name)
+            {
+                let first = Var {
+                    line: 1,
+                    ..first.clone()
+                };
+                let text = format!(
+                    "the file is left out: no {what} of {} has the name {name}",
+                    self.shown
+                );
+                self.say(&first, Kind::Note, text);
+            }
+        }
+    }
+
+    /// The distance of every group from `all`, over its longest way.
+    fn depths(&self) -> BTreeMap<String, usize> {
+        let mut depth: BTreeMap<String, usize> = self
+            .groups
+            .keys()
+            .map(|g| (g.clone(), usize::from(g != "all")))
+            .collect();
+        // A cycle of groups ends with the number of the groups.
+        for _ in 0..self.groups.len() {
+            for (name, group) in &self.groups {
+                let next = depth[name] + 1;
+                for child in &group.children {
+                    if depth.get(child).is_some_and(|d| *d < next) && next <= self.groups.len() {
+                        depth.insert(child.clone(), next);
+                    }
+                }
+            }
+        }
+        depth
+    }
+
+    /// The groups of a host with every group above them, without `all`.
+    fn groups_of(&self, host: &str) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = self
+            .groups
+            .iter()
+            .filter(|(_, g)| g.hosts.contains(host))
+            .map(|(n, _)| n.clone())
+            .collect();
+        loop {
+            let above: Vec<String> = self
+                .groups
+                .iter()
+                .filter(|(n, g)| !out.contains(*n) && g.children.iter().any(|c| out.contains(c)))
+                .map(|(n, _)| n.clone())
+                .collect();
+            if above.is_empty() {
+                break;
+            }
+            out.extend(above);
+        }
+        out.remove("all");
+        out.remove("ungrouped");
+        out
+    }
+
+    fn write(&mut self, group_files: &[Files], host_files: &[Files]) -> String {
+        let depths = self.depths();
+        // Ansible reads it in the inventory only, and not in group_vars.
+        let priority = |vars: &Vars| match vars.get("ansible_group_priority").map(|v| &v.value) {
+            Some(Arg::Scalar {
+                value: Scalar::Int(n),
+                ..
+            }) => *n,
+            _ => 1,
+        };
+        // The variables of each group: its own and those of its files.
+        let mut merged: BTreeMap<String, Vars> = BTreeMap::new();
+        for (name, group) in &self.groups {
+            let mut vars = group.vars.clone();
+            for files in group_files {
+                vars.extend(files.get(name).cloned().unwrap_or_default());
+            }
+            merged.insert(name.clone(), vars);
+        }
+        let mut hosts = Vec::new();
+        for (host, (own, line)) in self.hosts.clone() {
+            let place = Var {
+                value: Arg::string(""),
+                file: self.shown.clone(),
+                line,
+            };
+            if !valid_name(&host) {
+                let text = format!(
+                    "the host {host} is not converted: a name holds only letters, digits, \".\", \"-\" and \"_\""
+                );
+                self.say(&place, Kind::NotConverted, text);
+                continue;
+            }
+            if self.groups.contains_key(&host) {
+                let text = format!("the host {host} is not converted: a group has the same name");
+                self.say(&place, Kind::NotConverted, text);
+                continue;
+            }
+            let groups = self.groups_of(&host);
+            let mut order: Vec<&String> = groups.iter().collect();
+            // The hosts without another group are in this one. Runcil has no
+            // such group, so the host gets its variables.
+            let ungrouped = "ungrouped".to_owned();
+            if order.is_empty() && self.groups.contains_key(&ungrouped) {
+                order.push(&ungrouped);
+            }
+            order.sort_by_key(|g| (depths[*g], priority(&self.groups[*g].vars), (*g).clone()));
+            // What Ansible gives the host.
+            let mut ansible = self.groups["all"].vars.clone();
+            for g in &order {
+                ansible.extend(self.groups[*g].vars.clone());
+            }
+            for files in group_files {
+                ansible.extend(files.get("all").cloned().unwrap_or_default());
+            }
+            for files in group_files {
+                for g in &order {
+                    ansible.extend(files.get(*g).cloned().unwrap_or_default());
+                }
+            }
+            let mut own = own;
+            for files in host_files {
+                own.extend(files.get(&host).cloned().unwrap_or_default());
+            }
+            ansible.extend(own.clone());
+            // What Runcil gives it: the groups by their names, then the host.
+            let mut runcil = Vars::new();
+            let mut names: BTreeSet<&str> = groups.iter().map(String::as_str).collect();
+            names.insert("all");
+            for g in names {
+                runcil.extend(merged[g].clone());
+            }
+            for (name, var) in &ansible {
+                if runcil.get(name) != Some(var) {
+                    own.insert(name.clone(), var.clone());
+                }
+            }
+            hosts.push((host, own, groups, ansible));
+        }
+        self.text(&merged, hosts)
+    }
+
+    fn text(
+        &mut self,
+        merged: &BTreeMap<String, Vars>,
+        hosts: Vec<(String, Vars, BTreeSet<String>, Vars)>,
+    ) -> String {
+        let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (name, vars) in merged {
+            if name == "ungrouped" {
+                continue;
+            }
+            if !valid_name(name) {
+                let var = self.var(Arg::string(""), self.groups[name].line);
+                let text = format!(
+                    "the group {name} is not converted: a name holds only letters, digits, \".\", \"-\" and \"_\""
+                );
+                self.say(&var, Kind::NotConverted, text);
+                continue;
+            }
+            groups.insert(name.clone(), self.vars_text(vars));
+        }
+        // The user and the port that every host has are defaults.
+        let same = |key: &[&str]| {
+            let mut values = hosts.iter().map(|(_, _, _, vars)| connection(vars, key));
+            let first = values.next().flatten()?;
+            values.all(|v| v.as_ref() == Some(&first)).then_some(first)
+        };
+        let user = same(&USER).filter(|_| hosts.len() > 1);
+        let port = same(&PORT).filter(|_| hosts.len() > 1);
+        let mut out = format!("# Converted from {}.\n", self.shown);
+        if user.is_some() || port.is_some() {
+            out.push_str("defaults:\n");
+            for (key, value) in [("port", &port), ("user", &user)] {
+                if let Some(v) = value {
+                    out.push_str(&format!("  {key}: {}\n", inline(v, key == "user")));
+                }
+            }
+            out.push('\n');
+        }
+        out.push_str(if hosts.is_empty() {
+            "hosts: {}\n"
+        } else {
+            "hosts:\n"
+        });
+        let with_all = !groups.get("all").is_none_or(Vec::is_empty);
+        for (host, own, mut names, all) in hosts {
+            let mut fields = Vec::new();
+            if let Some(v) = connection(&all, &ADDRESS)
+                && v.literal_text() != Some(host.as_str())
+            {
+                fields.push(format!("address: {}", inline(&v, true)));
+            }
+            for (key, names, default) in [("port", &PORT, &port), ("user", &USER, &user)] {
+                if let Some(v) = connection(&all, names).filter(|_| default.is_none()) {
+                    fields.push(format!("{key}: {}", inline(&v, key == "user")));
+                }
+            }
+            if with_all {
+                names.insert("all".into());
+            }
+            names.retain(|n| valid_name(n));
+            if !names.is_empty() {
+                let list: Vec<String> = names.iter().map(|n| quoted(n)).collect();
+                fields.push(format!("groups: [{}]", list.join(", ")));
+            }
+            let vars = self.vars_text(&own);
+            out.push_str(&entry(&host, fields, vars));
+        }
+        groups.retain(|_, vars| !vars.is_empty());
+        if !groups.is_empty() {
+            out.push_str("\ngroups:\n");
+            for (name, vars) in groups {
+                out.push_str(&entry(&name, Vec::new(), vars));
+            }
+        }
+        out
+    }
+
+    /// The variables that a scenario can read, one entry for each. The
+    /// variables of the connection stand in fields of the host.
+    fn vars_text(&mut self, vars: &Vars) -> Vec<String> {
+        let mut out = Vec::new();
+        for (name, var) in vars {
+            if name.starts_with("ansible_") {
+                self.connection_note(name, var);
+                continue;
+            }
+            let reason = not_data(&var.value).or_else(|| {
+                (!is_name(name)).then(|| "no expression can read a variable with this name".into())
+            });
+            if let Some(reason) = reason {
+                let text = format!("the value of {name} is not converted: {reason}");
+                self.say(var, Kind::NotConverted, text);
+                continue;
+            }
+            let key = param_ident(name);
+            if key != *name {
+                self.say(
+                    var,
+                    Kind::Note,
+                    format!("the variable {name} is named {key}, as the parameter of a scenario"),
+                );
+            }
+            self.names.push((name.clone(), Ty::of(&var.value)));
+            out.push(format!("{key}: {}", inline(&var.value, false)));
+        }
+        out
+    }
+
+    fn connection_note(&mut self, name: &str, var: &Var) {
+        let short = name.trim_start_matches("ansible_");
+        let (kind, text) = match short {
+            "group_priority" => return,
+            "host" | "ssh_host" | "port" | "ssh_port" | "user" | "ssh_user" => {
+                let reason = match not_data(&var.value) {
+                    Some(reason) => reason,
+                    None if short.ends_with("port") && port_of(&var.value).is_none() => {
+                        "it is no number of a port".to_owned()
+                    }
+                    None => return,
+                };
+                (
+                    Kind::NotConverted,
+                    format!("the value of {name} is not converted: {reason}"),
+                )
+            }
+            "connection" if matches!(var.value.literal_text(), Some("ssh" | "smart")) => return,
+            "ssh_private_key_file" | "private_key_file" => (
+                Kind::Note,
+                format!(
+                    "give the key {} to the run with --identity-file",
+                    var.value.literal_text().unwrap_or_default()
+                ),
+            ),
+            "python_interpreter" => (
+                Kind::Note,
+                "ansible_python_interpreter is left out: Runcil needs no Python".to_owned(),
+            ),
+            "become" | "become_user" | "become_method" => (
+                Kind::Note,
+                format!(
+                    "{name} is left out: the scenario works through sudo, or the run with --become"
+                ),
+            ),
+            "password" | "ssh_pass" | "ssh_password" | "become_pass" | "become_password" => (
+                Kind::NotConverted,
+                format!(
+                    "{name} is not converted: the run asks for it with --ask-password or --ask-become-password"
+                ),
+            ),
+            _ => (
+                Kind::NotConverted,
+                format!("{name} is not converted: an inventory has no field for it"),
+            ),
+        };
+        self.say(var, kind, text);
+    }
+}
+
+/// The entry of a host or of a group: on one line if it is short.
+fn entry(name: &str, mut fields: Vec<String>, vars: Vec<String>) -> String {
+    let mut line = fields.clone();
+    if !vars.is_empty() {
+        line.push(format!("vars: {{{}}}", vars.join(", ")));
+    }
+    let name = quoted(name);
+    let line = format!("  {name}: {{{}}}\n", line.join(", "));
+    if line.len() <= 90 {
+        return line;
+    }
+    if !vars.is_empty() {
+        fields.push(format!("vars:\n      {}", vars.join("\n      ")));
+    }
+    format!("  {name}:\n    {}\n", fields.join("\n    "))
+}
+
+const ADDRESS: [&str; 2] = ["ansible_host", "ansible_ssh_host"];
+const PORT: [&str; 2] = ["ansible_port", "ansible_ssh_port"];
+const USER: [&str; 2] = ["ansible_user", "ansible_ssh_user"];
+
+/// The value of the first of `names`, if it is data.
+fn connection(vars: &Vars, names: &[&str]) -> Option<Arg> {
+    let var = names.iter().find_map(|n| vars.get(*n))?;
+    if names == PORT {
+        return port_of(&var.value).map(|n| Arg::plain(Scalar::Int(n)));
+    }
+    not_data(&var.value).is_none().then(|| var.value.clone())
+}
+
+/// The number of a port, which can stand in quotes.
+fn port_of(a: &Arg) -> Option<i64> {
+    let n = match a.scalar()? {
+        Scalar::Int(n) => *n,
+        Scalar::Str(s) => s.parse().ok()?,
+        _ => return None,
+    };
+    (1..=65535).contains(&n).then_some(n)
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+}
+
+fn sorted(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+            name.is_some_and(|n| !n.starts_with('.') && !n.ends_with('~'))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The line without a comment: a `#` at the start of a word, outside quotes.
+fn uncommented(line: &str) -> &str {
+    let mut quote = None;
+    let mut before = ' ';
+    for (i, c) in line.char_indices() {
+        match quote {
+            Some(q) if c == q && before != '\\' => quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '#' => return &line[..i],
+            None => {}
+        }
+        before = c;
+    }
+    line
+}
+
+/// The names of a pattern with ranges such as `[01:10]`, `[a:f]` or
+/// `[1:9:2]`.
+fn ranges(pattern: &str, depth: usize) -> Result<Vec<String>, String> {
+    let Some((head, rest)) = pattern.split_once('[') else {
+        return Ok(vec![pattern.to_owned()]);
+    };
+    let bad = || format!("the range of {pattern} is not converted");
+    let (range, tail) = rest.split_once(']').ok_or_else(bad)?;
+    let bounds: Vec<&str> = range.split(':').collect();
+    let (first, last, step) = match bounds.as_slice() {
+        [a, b] => (*a, *b, 1),
+        [a, b, step] => (*a, *b, step.parse::<usize>().map_err(|_| bad())?),
+        _ => return Err(bad()),
+    };
+    let first = if first.is_empty() { "0" } else { first };
+    let middle: Vec<String> = match (first.as_bytes(), last.as_bytes()) {
+        ([a], [b]) if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() && a <= b => {
+            (*a..=*b).map(|c| char::from(c).to_string()).collect()
+        }
+        _ => {
+            let (a, b): (usize, usize) = (
+                first.parse().map_err(|_| bad())?,
+                last.parse().map_err(|_| bad())?,
+            );
+            let width = if first.len() > 1 && first.starts_with('0') {
+                first.len()
+            } else {
+                0
+            };
+            if b.saturating_sub(a) > 10_000 {
+                return Err(bad());
+            }
+            (a..=b).map(|n| format!("{n:0width$}")).collect()
+        }
+    };
+    if step == 0 || depth > 4 {
+        return Err(bad());
+    }
+    let mut out = Vec::new();
+    for part in middle.iter().step_by(step) {
+        out.extend(ranges(&format!("{head}{part}{tail}"), depth + 1)?);
+        if out.len() > 100_000 {
+            return Err(bad());
+        }
+    }
+    Ok(out)
+}
+
+/// A value of the INI form: a literal of Python, or else the text. Ansible
+/// gives it to `ast.literal_eval`.
+fn python(text: &str) -> Arg {
+    let t = text.trim();
+    // Python does not read a comment after the literal.
+    for part in [t, uncommented(t).trim_end()] {
+        match literal(part) {
+            Literal::Value(v) => return v,
+            Literal::Unknown(reason) => {
+                return Arg::plain(Scalar::Other(format!("{reason}; write it in YAML")));
+            }
+            Literal::Text => {}
+        }
+    }
+    Arg::string(text)
+}
+
+enum Literal {
+    Value(Arg),
+    /// It is no literal, so Ansible keeps the text.
+    Text,
+    /// A literal, or something that can be one, that has no form here.
+    Unknown(String),
+}
+
+fn literal(t: &str) -> Literal {
+    let value = |v: Scalar| Literal::Value(Arg::plain(v));
+    match t {
+        "True" => return value(Scalar::Bool(true)),
+        "False" => return value(Scalar::Bool(false)),
+        "None" => return value(Scalar::Null),
+        // The value is empty or a template, which Python does not know.
+        "" => return Literal::Text,
+        _ if t.contains("{{") || t.contains("{%") => return Literal::Text,
+        _ => {}
+    }
+    let unknown = |what: &str| Literal::Unknown(format!("Python reads {t} as {what}"));
+    if let Some(n) = number(t) {
+        return n;
+    }
+    // `80,443` is a tuple, and `a,b` is not one: the names have no value.
+    let parts: Vec<&str> = t.split(',').map(str::trim).collect();
+    let plain = |p: &&str| {
+        number(p).is_some() || matches!(*p, "True" | "False" | "None") || p.starts_with(['\'', '"'])
+    };
+    let filled = parts.iter().filter(|p| !p.is_empty()).count();
+    if parts.len() > 1 && filled > 0 && parts.iter().filter(|p| !p.is_empty()).all(plain) {
+        return unknown("a tuple");
+    }
+    let first = t.chars().next().unwrap_or(' ');
+    let start = t.find(['\'', '"']).unwrap_or(t.len());
+    let prefix = start <= 2 && t[..start].chars().all(|c| "bBrRuUfF".contains(c));
+    match first {
+        '\'' | '"' => {
+            let inner = t
+                .strip_prefix(first)
+                .and_then(|rest| rest.strip_suffix(first));
+            match inner {
+                Some(i) if !i.contains([first, '\\']) => Literal::Value(Arg::string(i)),
+                _ => unknown("a string with an escape, or as no value at all"),
+            }
+        }
+        '[' | '{' => {
+            // Python has other names for these values.
+            let words = |w: &str| {
+                t.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|p| p == w)
+            };
+            if words("true") || words("false") || words("none") {
+                return unknown("a text, where true, false and none have another meaning");
+            }
+            match crate::jinja::parse(t) {
+                Ok(e) => match data(&e) {
+                    Some(v) => Literal::Value(v),
+                    None if constant(&e) => unknown("a mapping whose keys are no names"),
+                    None => Literal::Text,
+                },
+                Err(_) => unknown("a value of its own, or as a text"),
+            }
+        }
+        '(' => unknown("a tuple"),
+        _ if t == "..." || t == "set()" => unknown("a value of its own"),
+        _ if start < t.len() && prefix => unknown("a string with a prefix"),
+        _ => Literal::Text,
+    }
+}
+
+/// A number by the grammar of Python: `1_000`, `0x1f`, `1e3`, but not `007`.
+fn number(t: &str) -> Option<Literal> {
+    let (sign, digits) = match t.strip_prefix('-') {
+        Some(rest) => (-1, rest.trim_start()),
+        None => (1, t.strip_prefix('+').unwrap_or(t).trim_start()),
+    };
+    let group = |s: &str, base: u32| {
+        !s.is_empty()
+            && s.split('_')
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_digit(base)))
+    };
+    let int = |s: &str, base: u32| match i64::from_str_radix(&s.replace('_', ""), base) {
+        Ok(n) => Literal::Value(Arg::plain(Scalar::Int(sign * n))),
+        Err(_) => Literal::Unknown(format!("{t} is no 64-bit number")),
+    };
+    let lower = digits.to_ascii_lowercase();
+    for (mark, base) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        if let Some(rest) = lower.strip_prefix(mark) {
+            let rest = rest.strip_prefix('_').unwrap_or(rest);
+            return group(rest, base).then(|| int(rest, base));
+        }
+    }
+    if group(digits, 10) {
+        let zeros = digits.chars().all(|c| c == '0' || c == '_');
+        return (zeros || !digits.starts_with('0')).then(|| int(digits, 10));
+    }
+    if let Some(rest) = lower.strip_suffix('j')
+        && (group(rest, 10) || rest.parse::<f64>().is_ok())
+    {
+        return Some(Literal::Unknown(format!(
+            "Python reads {t} as a complex number"
+        )));
+    }
+    let (mantissa, exponent) = match lower.split_once('e') {
+        Some((m, e)) => (m, Some(e.strip_prefix(['+', '-']).unwrap_or(e))),
+        None => (lower.as_str(), None),
+    };
+    let (whole, part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let float = (mantissa.contains('.') || exponent.is_some())
+        && (whole.is_empty() || group(whole, 10))
+        && (part.is_empty() || group(part, 10))
+        && !(whole.is_empty() && part.is_empty())
+        && exponent.is_none_or(|e| group(e, 10));
+    if !float {
+        return None;
+    }
+    let f: f64 = lower.replace('_', "").parse().ok()?;
+    Some(Literal::Value(Arg::plain(Scalar::Float(
+        f64::from(sign as i32) * f,
+    ))))
+}
+
+/// Whether an expression holds only literals, so that Python has a value for
+/// it.
+fn constant(e: &crate::jinja::Expr) -> bool {
+    use crate::jinja::Expr;
+    match e {
+        Expr::Str(_) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::None => true,
+        Expr::Neg(e) => matches!(e.as_ref(), Expr::Int(_) | Expr::Float(_)),
+        Expr::List(items) => items.iter().all(constant),
+        Expr::Dict(entries) => entries.iter().all(|(k, v)| constant(k) && constant(v)),
+        _ => false,
+    }
+}
+
+/// The value of a list or a mapping of Python.
+fn data(e: &crate::jinja::Expr) -> Option<Arg> {
+    use crate::jinja::Expr;
+    Some(match e {
+        Expr::Str(s) => Arg::string(s),
+        Expr::Int(n) => Arg::plain(Scalar::Int(*n)),
+        Expr::Float(f) => Arg::plain(Scalar::Float(*f)),
+        Expr::Neg(e) => match e.as_ref() {
+            Expr::Int(n) => Arg::plain(Scalar::Int(-n)),
+            Expr::Float(f) => Arg::plain(Scalar::Float(-f)),
+            _ => return None,
+        },
+        Expr::Bool(b) => Arg::plain(Scalar::Bool(*b)),
+        Expr::None => Arg::plain(Scalar::Null),
+        Expr::List(items) => Arg::List(items.iter().map(data).collect::<Option<_>>()?),
+        Expr::Dict(entries) => Arg::Map(
+            entries
+                .iter()
+                .map(|(k, v)| match k {
+                    Expr::Str(k) => Some((k.clone(), data(v)?)),
+                    _ => None,
+                })
+                .collect::<Option<_>>()?,
+        ),
+        _ => return None,
+    })
+}
+
+/// Why a value cannot stand in an inventory.
+fn not_data(a: &Arg) -> Option<String> {
+    match a {
+        Arg::Scalar { value, .. } => match value {
+            Scalar::Template(t) => Some(format!(
+                "an inventory holds no expression such as {t:?}; write the value"
+            )),
+            Scalar::Vault => Some("it is under !vault; give it as a secret".into()),
+            Scalar::Other(reason) => Some(reason.clone()),
+            Scalar::Float(f) if !f.is_finite() => Some("it is no finite number".into()),
+            _ => None,
+        },
+        Arg::List(items) => items.iter().find_map(not_data),
+        Arg::Map(entries) => entries.iter().find_map(|(_, v)| not_data(v)),
+    }
+}
+
+/// A value in the flow form of YAML. Strings are quoted, so that each value
+/// keeps its type; `text` writes a number as a string too.
+fn inline(a: &Arg, text: bool) -> String {
+    match a {
+        Arg::Scalar { value, .. } => match value {
+            Scalar::Int(n) if !text => n.to_string(),
+            Scalar::Float(f) if !text => format!("{f:?}"),
+            Scalar::Bool(b) if !text => b.to_string(),
+            Scalar::Null => "null".into(),
+            v => quoted(&v.text().unwrap_or_default()),
+        },
+        Arg::List(items) => {
+            let items: Vec<String> = items.iter().map(|i| inline(i, false)).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Arg::Map(entries) => {
+            let entries: Vec<String> = entries
+                .iter()
+                .map(|(k, v)| {
+                    let key = if crate::value::is_name(k) {
+                        k.clone()
+                    } else {
+                        quoted(k)
+                    };
+                    format!("{key}: {}", inline(v, false))
+                })
+                .collect();
+            format!("{{{}}}", entries.join(", "))
+        }
+    }
+}
+
+/// A string of YAML: a plain word where nothing else can be meant.
+fn quoted(s: &str) -> String {
+    let word = s.starts_with(|c: char| c.is_ascii_alphabetic())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+        && !matches!(
+            s.to_ascii_lowercase().as_str(),
+            "yes" | "no" | "true" | "false" | "on" | "off" | "null" | "y" | "n"
+        );
+    if word {
+        return s.to_owned();
+    }
+    // The escapes of a string of Runcil are escapes of YAML too, but a dollar
+    // sign is no sign there.
+    format!("\"{}\"", source::escape(s).replace("$$", "$"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_expand() {
+        let rows: [(&str, &[&str]); 5] = [
+            ("web", &["web"]),
+            ("web[1:3]", &["web1", "web2", "web3"]),
+            ("db[08:10].x", &["db08.x", "db09.x", "db10.x"]),
+            ("n[a:c]", &["na", "nb", "nc"]),
+            (
+                "r[1:5:2]-[0:1]",
+                &["r1-0", "r1-1", "r3-0", "r3-1", "r5-0", "r5-1"],
+            ),
+        ];
+        for (pattern, want) in rows {
+            assert_eq!(ranges(pattern, 0).unwrap(), want, "{pattern}");
+        }
+        for bad in ["a[1", "a[1:x]", "a[1:9:0]", "a[1]"] {
+            assert!(ranges(bad, 0).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn values_of_the_ini_form_are_literals_of_python() {
+        let rows = [
+            ("80", "80"),
+            ("0644", "\"0644\""),
+            ("1.10", "1.1"),
+            ("10.0.0.1", "\"10.0.0.1\""),
+            ("True", "true"),
+            ("true", "\"true\""),
+            ("yes", "\"yes\""),
+            ("'a b'", "\"a b\""),
+            ("['a', 1]", "[a, 1]"),
+            ("{'a': None}", "{a: null}"),
+            ("C:\\x $5", "\"C:\\\\x $5\""),
+            ("80 # the port", "80"),
+            ("web # one", "\"web # one\""),
+            ("'a # b'", "\"a # b\""),
+            ("1_000", "1000"),
+            ("0x1F", "31"),
+            ("00", "0"),
+            ("-5", "-5"),
+            ("1e3", "1000.0"),
+            ("2024-01-01", "\"2024-01-01\""),
+            ("80/tcp", "\"80/tcp\""),
+            ("a,b", "\"a,b\""),
+            ("[a, b]", "\"[a, b]\""),
+            ("[-1, 2]", "[-1, 2]"),
+            ("[1 + 1]", "\"[1 + 1]\""),
+            ("web", "web"),
+        ];
+        for (text, want) in rows {
+            assert_eq!(inline(&python(text), false), want, "{text}");
+        }
+        for text in [
+            "80,443",
+            "'a', 'b'",
+            "(1, 2)",
+            "u'x'",
+            "'a\\n'",
+            "{'a': true}",
+            "{'a'}",
+            "{1: 'a'}",
+            "1j",
+        ] {
+            assert!(not_data(&python(text)).is_some(), "{text}");
+        }
+    }
+}

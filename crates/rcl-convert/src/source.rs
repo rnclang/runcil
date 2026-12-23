@@ -19,6 +19,8 @@ pub enum Value {
     Folded(String, bool),
     /// A block of fields below the key, such as `policy` or `env`.
     Block(Vec<Prop>),
+    /// No value: the key is the whole line, such as `forward args`.
+    Bare,
 }
 
 /// A property of a step or a group: a key and its value.
@@ -183,6 +185,8 @@ pub struct File {
     pub params: Vec<Param>,
     /// Record types: the name and the fields.
     pub types: Vec<(String, Vec<TypeField>)>,
+    /// The record types whose fields are parameters of the file too.
+    pub embeds: Vec<String>,
     /// Templates.
     pub templates: Vec<Template>,
     /// Resources: the name, `text` or `bytes`, and the path.
@@ -218,6 +222,13 @@ impl File {
             for (field, ty, optional) in fields {
                 let mark = if *optional { "?" } else { "" };
                 let _ = writeln!(s, "    {field}{mark}: {ty}");
+            }
+            sections.push(s);
+        }
+        if !self.embeds.is_empty() {
+            let mut s = String::from("params:\n");
+            for name in &self.embeds {
+                let _ = writeln!(s, "    embed {name}");
             }
             sections.push(s);
         }
@@ -461,6 +472,9 @@ fn props(out: &mut String, level: usize, list: &[Prop]) {
             Value::Block(inner) => {
                 let _ = writeln!(out, "{}:", p.key);
                 props(out, level + 1, inner);
+            }
+            Value::Bare => {
+                let _ = writeln!(out, "{}", p.key);
             }
         }
     }

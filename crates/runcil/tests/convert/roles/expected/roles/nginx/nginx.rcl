@@ -1,0 +1,87 @@
+## Installs and configures nginx.
+##
+## Converted from the role roles/nginx.
+
+import "../common/common.rcl" as common
+import "./install.rcl" as install
+import "./site.rcl" as site
+
+type NginxSite:
+    name: string
+    root: string
+    cache?: string
+
+params:
+    embed common.Params
+
+## The user of the workers.
+param nginx_user: string = "www-data"
+param nginx_workers: int = 4
+## The directory of the configuration.
+param nginx_conf_dir: string = "/etc/nginx"
+param nginx_log_dir: string = "/var/log/nginx"
+param nginx_access_log: string = "$nginx_log_dir/access.log"
+## The sites: name, root and, for a cache, its duration.
+param nginx_sites: list[NginxSite] = []
+
+resources:
+    mime_types: text "./files/mime.types"
+
+template nginx_conf:
+    param nginx_user: string
+    param nginx_workers: int
+    param nginx_modules: list[string]
+    param nginx_access_log: string
+    param nginx_conf_dir: string
+
+    section nginx_modules_lines:
+        each: module in nginx_modules
+        text: "load_module modules/$module.so;"
+
+    source: "./templates/nginx.conf.rclt"
+
+handler reload_nginx:
+    service.reload "nginx":
+        title: "reload nginx"
+
+values:
+    nginx_package: "nginx"
+    nginx_modules: ["http_v2", "gzip"]
+
+common:
+    forward args
+
+install:
+    forward params
+    nginx_package: nginx_package
+
+# Configure nginx
+
+file "$nginx_conf_dir/nginx.conf":
+    title: "Write the configuration"
+    content: render(
+        nginx_conf,
+        nginx_user: nginx_user,
+        nginx_workers: nginx_workers,
+        nginx_modules: nginx_modules,
+        nginx_access_log: nginx_access_log,
+        nginx_conf_dir: nginx_conf_dir,
+    )
+    validate: ["nginx", "-t", "-c"]
+    notify: reload_nginx
+
+file "$nginx_conf_dir/mime.types":
+    title: "Copy the types"
+    content: resources.mime_types
+    notify: reload_nginx
+
+site:
+    title: "Write the sites"
+    each: item in nginx_sites
+    forward params
+    item: item
+
+service "nginx":
+    title: "Start nginx"
+    state: "started"
+    enabled: true

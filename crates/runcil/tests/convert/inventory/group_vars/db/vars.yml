@@ -1,0 +1,3 @@
+db_port: 5432
+db_url: "postgres://{{ domain }}:{{ db_port }}/shop"
+db_password: "{{ vault_db_password }}"

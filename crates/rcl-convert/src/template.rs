@@ -681,7 +681,7 @@ impl Play<'_> {
     /// The content for a template: the call of `render`, or the resource of a
     /// file without marks of Jinja2.
     pub fn rendered(&mut self, src: &str, line: usize) -> Result<String, Reason> {
-        let found = template_file(self.dir, src).ok_or_else(|| {
+        let found = template_file(&self.search(), src).ok_or_else(|| {
             format!("the template {src} is not in templates/ next to the playbook")
         })?;
         let text = std::fs::read_to_string(&found)
@@ -778,7 +778,8 @@ impl Play<'_> {
             let known = self.st.file.templates.iter().find(|t| t.name == name);
             let written = self.st.resources.iter().find(|(p, _)| *p == file);
             let same = known.is_none_or(|t| *t == template)
-                && written.is_none_or(|(_, b)| b == body.as_bytes());
+                && written.is_none_or(|(_, b)| b == body.as_bytes())
+                && self.project.claim(&self.out.join(&file), body.as_bytes());
             if same {
                 if known.is_none() {
                     self.st.file.templates.push(template);

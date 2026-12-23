@@ -1,0 +1,12 @@
+- name: Write the configuration
+  template:
+    src: nginx.conf.j2
+    dest: "{{ nginx_conf_dir }}/nginx.conf"
+    validate: nginx -t -c %s
+  notify: reload nginx
+
+- name: Copy the types
+  copy:
+    src: mime.types
+    dest: "{{ nginx_conf_dir }}/mime.types"
+  notify: reload nginx

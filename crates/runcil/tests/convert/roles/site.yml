@@ -1,0 +1,20 @@
+- name: Set up the shop
+  hosts: web
+  become: true
+  vars:
+    app_user: shop
+    app_root: /srv/shop
+  roles:
+    - common
+    - role: nginx
+      nginx_sites:
+        - {name: shop.example.com, root: /srv/shop/public}
+        - {name: blog.example.com, root: /srv/blog, cache: 10m}
+      when: with_nginx
+      tags: [nginx, web]
+    - role: app
+      tags: app
+  tasks:
+    - name: Ask the application
+      uri:
+        url: http://localhost:3000/healthz

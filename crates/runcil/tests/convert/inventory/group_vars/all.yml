@@ -1,0 +1,6 @@
+ntp_servers:
+  - 0.pool.example.com
+  - 1.pool.example.com
+admins:
+  - {name: ada, uid: 1201}
+  - {name: grace, uid: 1202, shell: /bin/zsh}

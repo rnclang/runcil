@@ -1,0 +1,2 @@
+__apache_package: apache2
+apache_etc: /etc/apache2

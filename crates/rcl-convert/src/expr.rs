@@ -7,6 +7,7 @@ use rcl_value::func::regex::{Pattern, PatternError};
 use crate::args::Arg;
 use crate::jinja::{self, Args, Expr, Op, Piece};
 use crate::play::{Found, Play, Reason};
+use crate::roles::{Give, Take};
 use crate::source;
 use crate::typed::{Absent, Field, Kind, Part, Ty, Typed, level};
 use crate::value::{Scalar, is_name};
@@ -246,7 +247,13 @@ impl Play<'_> {
         want: Option<&Ty>,
         line: usize,
     ) -> Result<Typed, Reason> {
-        if let Some(found) = self.var(name)? {
+        let found = self.var(name)?;
+        if found.is_none()
+            && let Some(b) = self.hinted(name, line)
+        {
+            return Ok(self.bound(&b?));
+        }
+        if let Some(found) = found {
             return match found {
                 Found::Value(v) => {
                     // Each value stands in the one before: a cycle of
@@ -260,9 +267,7 @@ impl Play<'_> {
                     out
                 }
                 Found::Bound(b) => Ok(self.bound(&b)),
-                Found::Hidden(at) => Err(format!(
-                    "{name} is set inside the block at line {at}, and a group keeps its names"
-                )),
+                Found::Hidden(reason) => Err(reason),
             };
         }
         if let Some(fact) = name.strip_prefix("ansible_") {
@@ -294,7 +299,12 @@ impl Play<'_> {
             }
             _ => {
                 let use_ = self.uses.get(name).cloned().unwrap_or_default();
-                let ty = use_.ty.as_ref().or(want).unwrap_or(&Ty::Str).clone();
+                let ty = match (self.project.inventory_type(name), &use_.ty) {
+                    (Some(Ty::Empty), _) => Ty::strings(),
+                    (Some(a), Some(b)) => crate::uses::joined(&a, b),
+                    (Some(ty), None) => ty,
+                    (None, ty) => ty.as_ref().or(want).unwrap_or(&Ty::Str).clone(),
+                };
                 let default = match use_.defaults.as_slice() {
                     [one] if literal(one) && !use_.tested => {
                         Some(self.expr(one, Some(&ty), line)?)
@@ -314,7 +324,7 @@ impl Play<'_> {
     }
 
     /// The parameter that gives the host of a run over an inventory.
-    fn host(&mut self, line: usize) -> String {
+    pub(crate) fn host(&mut self, line: usize) -> String {
         if let Some(ident) = &self.st.host {
             return ident.clone();
         }
@@ -325,6 +335,15 @@ impl Play<'_> {
             ty: "Host".into(),
             default: None,
             secret: false,
+        });
+        self.st.takes.push(Take {
+            name: "inventory_hostname".into(),
+            ident: ident.clone(),
+            ty: Ty::Any,
+            default: None,
+            nullable: false,
+            constant: false,
+            give: Give::Host,
         });
         self.note(
             line,
@@ -571,13 +590,18 @@ impl Play<'_> {
             if codes.iter().any(|c| !c.starts_with('{')) {
                 return Err("the mappings of a list have different keys".into());
             }
-            let name = self.declare_type(hint, fields)?;
-            codes = codes.iter().map(|c| format!("{name} {c}")).collect();
+            // A parameter of a module says the type of the braces.
+            if !self.typed {
+                let name = self.declare_type(hint, fields)?;
+                codes = codes.iter().map(|c| format!("{name} {c}")).collect();
+            }
         }
-        if ty == Ty::Empty {
-            return Err("a list of empty lists is not converted".into());
+        if !self.typed {
+            if ty == Ty::Empty {
+                return Err("a list of empty lists is not converted".into());
+            }
+            ty = ty.closed();
         }
-        let ty = ty.closed();
         let secret = values.iter().any(|v| v.secret);
         let long = codes.iter().map(|c| c.len() + 2).sum::<usize>() > 90;
         let several = codes.len() > 1 && matches!(ty, Ty::Record(_));
@@ -1572,6 +1596,7 @@ impl Play<'_> {
     fn omitted(&mut self, e: &Expr, want: Option<&Ty>, line: usize) -> Result<Typed, Reason> {
         if let Expr::Name(name) = e
             && self.var(name)?.is_none()
+            && self.hint(name).is_none()
             && !crate::play::magic(name)
         {
             let zero = match want.unwrap_or(&Ty::Str) {
@@ -1587,6 +1612,9 @@ impl Play<'_> {
                 p.doc = vec!["Used only where it is given.".into()];
             }
             self.st.omitted.insert(b.ident.clone());
+            if let Some(t) = self.st.takes.last_mut() {
+                t.give = Give::Omitted;
+            }
         }
         let t = self.expr(e, want, line)?;
         if self.st.omitted.contains(&t.code) {

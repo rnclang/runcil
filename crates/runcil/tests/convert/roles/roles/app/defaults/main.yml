@@ -1,0 +1,4 @@
+app_user: app
+app_root: /srv/app
+app_port: 3000
+app_debug: false

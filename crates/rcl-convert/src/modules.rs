@@ -106,17 +106,34 @@ pub fn short_name(module: &str) -> Option<&'static str> {
         "get_url" | "uri" => return MORE.iter().find(|m| **m == short).copied(),
         s => s,
     };
+    if is_include(short) {
+        return INCLUDES.iter().find(|m| **m == short).copied();
+    }
     MODULES.iter().find(|m| **m == short).copied()
 }
 
 const MORE: [&str; 2] = ["get_url", "uri"];
 
+/// The modules that run the tasks of another file.
+const INCLUDES: [&str; 4] = [
+    "include_role",
+    "import_role",
+    "include_tasks",
+    "import_tasks",
+];
+
+/// Whether `module` runs the tasks of another file.
+pub fn is_include(module: &str) -> bool {
+    INCLUDES.contains(&module)
+}
+
 /// Why a module that is not in the subset is not converted.
 pub fn unknown(module: &str) -> Reason {
     let short = module.strip_prefix("ansible.builtin.").unwrap_or(module);
     match short {
-        "include_role" | "import_role" | "include_tasks" | "import_tasks" => {
-            format!("{short} is not converted yet: convert the role or the file of tasks too")
+        "include" => "include is not converted: write include_tasks or import_tasks".into(),
+        "include_vars" => {
+            "include_vars is not converted: write the variables into vars or give them as parameters".into()
         }
         "add_host" | "group_by" => {
             format!(
@@ -131,7 +148,7 @@ pub fn unknown(module: &str) -> Reason {
 /// How the module reads a string in the place of its arguments.
 pub fn form(module: &str) -> Form {
     match module {
-        "command" => Form::Command,
+        "command" | "include_tasks" | "import_tasks" => Form::Command,
         "shell" => Form::Script,
         _ => Form::Pairs,
     }
