@@ -227,11 +227,25 @@ entry:
   call void @rcl_list_new(ptr %p.5, i64 2, ptr %p.1)
   %v.7 = call ptr @rcl_frame_get(ptr %frame, i64 1, i64 0)
   call void @rcl_v_copy(ptr %v.7, ptr %p.2)
-  %p.8 = getelementptr inbounds [2 x i64], ptr %t, i64 6
-  call void @rcl_v_str(ptr @s.5, i64 5, ptr %p.8)
-  call void @rcl_list_new(ptr %p.8, i64 1, ptr %p.3)
-  %v.9 = call ptr @rcl_frame_get(ptr %frame, i64 1, i64 0)
-  call void @rcl_v_copy(ptr %v.9, ptr %p.4)
+  %v.8 = call i32 @rcl_v_known(ptr %ctx, ptr %p.2, i32 1)
+  %ok.9 = icmp eq i32 %v.8, 0
+  br i1 %ok.9, label %next.11, label %fail.10
+fail.10:
+  store i32 %v.8, ptr %status, align 4
+  br label %exit
+next.11:
+  %p.12 = getelementptr inbounds [2 x i64], ptr %t, i64 6
+  call void @rcl_v_str(ptr @s.5, i64 5, ptr %p.12)
+  call void @rcl_list_new(ptr %p.12, i64 1, ptr %p.3)
+  %v.13 = call ptr @rcl_frame_get(ptr %frame, i64 1, i64 0)
+  call void @rcl_v_copy(ptr %v.13, ptr %p.4)
+  %v.14 = call i32 @rcl_v_known(ptr %ctx, ptr %p.4, i32 1)
+  %ok.15 = icmp eq i32 %v.14, 0
+  br i1 %ok.15, label %next.17, label %fail.16
+fail.16:
+  store i32 %v.14, ptr %status, align 4
+  br label %exit
+next.17:
   call void @rcl_list_concat(ptr %p.1, i64 4, ptr %out)
   br label %exit
 exit:

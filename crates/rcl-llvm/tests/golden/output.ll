@@ -246,6 +246,13 @@ entry:
   store i32 0, ptr %status, align 4
   %v.1 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 2)
   call void @rcl_v_copy(ptr %v.1, ptr %out)
+  %v.2 = call i32 @rcl_v_known(ptr %ctx, ptr %out, i32 1)
+  %ok.3 = icmp eq i32 %v.2, 0
+  br i1 %ok.3, label %next.5, label %fail.4
+fail.4:
+  store i32 %v.2, ptr %status, align 4
+  br label %exit
+next.5:
   br label %exit
 exit:
   %r = load i32, ptr %status, align 4
@@ -259,12 +266,33 @@ entry:
   %t = alloca [3 x [2 x i64]], align 8
   store [3 x [2 x i64]] zeroinitializer, ptr %t, align 8
   %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
-  %p.2 = getelementptr inbounds [2 x i64], ptr %t, i64 1
   call void @rcl_v_str(ptr @s.5, i64 7, ptr %p.1)
+  %p.2 = getelementptr inbounds [2 x i64], ptr %t, i64 1
   %p.3 = getelementptr inbounds [2 x i64], ptr %t, i64 2
   %v.4 = call ptr @rcl_frame_get(ptr %frame, i64 1, i64 0)
+  %v.5 = call i32 @rcl_v_known(ptr %ctx, ptr %v.4, i32 0)
+  %ok.6 = icmp eq i32 %v.5, 0
+  br i1 %ok.6, label %next.8, label %fail.7
+fail.7:
+  store i32 %v.5, ptr %status, align 4
+  br label %exit
+next.8:
   call void @rcl_rec_get(ptr %v.4, i64 9, ptr %p.3)
+  %v.9 = call i32 @rcl_v_known(ptr %ctx, ptr %p.3, i32 0)
+  %ok.10 = icmp eq i32 %v.9, 0
+  br i1 %ok.10, label %next.12, label %fail.11
+fail.11:
+  store i32 %v.9, ptr %status, align 4
+  br label %exit
+next.12:
   call void @rcl_rec_get(ptr %p.3, i64 0, ptr %p.2)
+  %v.13 = call i32 @rcl_v_known(ptr %ctx, ptr %p.2, i32 1)
+  %ok.14 = icmp eq i32 %v.13, 0
+  br i1 %ok.14, label %next.16, label %fail.15
+fail.15:
+  store i32 %v.13, ptr %status, align 4
+  br label %exit
+next.16:
   call void @rcl_str_concat(ptr %p.1, ptr %p.2, ptr %out)
   br label %exit
 exit:
@@ -285,14 +313,49 @@ entry:
   %t = alloca [3 x [2 x i64]], align 8
   store [3 x [2 x i64]] zeroinitializer, ptr %t, align 8
   %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
-  %p.2 = getelementptr inbounds [2 x i64], ptr %t, i64 1
-  %p.3 = getelementptr inbounds [2 x i64], ptr %t, i64 2
-  %v.4 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 0)
-  call void @rcl_rec_get(ptr %v.4, i64 9, ptr %p.3)
-  call void @rcl_rec_get(ptr %p.3, i64 1, ptr %p.1)
-  %v.5 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 0)
-  call void @rcl_rec_get(ptr %v.5, i64 10, ptr %p.2)
-  call void @rcl_str_concat(ptr %p.1, ptr %p.2, ptr %out)
+  %p.2 = getelementptr inbounds [2 x i64], ptr %t, i64 2
+  %v.3 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 0)
+  %v.4 = call i32 @rcl_v_known(ptr %ctx, ptr %v.3, i32 0)
+  %ok.5 = icmp eq i32 %v.4, 0
+  br i1 %ok.5, label %next.7, label %fail.6
+fail.6:
+  store i32 %v.4, ptr %status, align 4
+  br label %exit
+next.7:
+  call void @rcl_rec_get(ptr %v.3, i64 9, ptr %p.2)
+  %v.8 = call i32 @rcl_v_known(ptr %ctx, ptr %p.2, i32 0)
+  %ok.9 = icmp eq i32 %v.8, 0
+  br i1 %ok.9, label %next.11, label %fail.10
+fail.10:
+  store i32 %v.8, ptr %status, align 4
+  br label %exit
+next.11:
+  call void @rcl_rec_get(ptr %p.2, i64 1, ptr %p.1)
+  %v.12 = call i32 @rcl_v_known(ptr %ctx, ptr %p.1, i32 1)
+  %ok.13 = icmp eq i32 %v.12, 0
+  br i1 %ok.13, label %next.15, label %fail.14
+fail.14:
+  store i32 %v.12, ptr %status, align 4
+  br label %exit
+next.15:
+  %p.16 = getelementptr inbounds [2 x i64], ptr %t, i64 1
+  %v.17 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 0)
+  %v.18 = call i32 @rcl_v_known(ptr %ctx, ptr %v.17, i32 0)
+  %ok.19 = icmp eq i32 %v.18, 0
+  br i1 %ok.19, label %next.21, label %fail.20
+fail.20:
+  store i32 %v.18, ptr %status, align 4
+  br label %exit
+next.21:
+  call void @rcl_rec_get(ptr %v.17, i64 10, ptr %p.16)
+  %v.22 = call i32 @rcl_v_known(ptr %ctx, ptr %p.16, i32 1)
+  %ok.23 = icmp eq i32 %v.22, 0
+  br i1 %ok.23, label %next.25, label %fail.24
+fail.24:
+  store i32 %v.22, ptr %status, align 4
+  br label %exit
+next.25:
+  call void @rcl_str_concat(ptr %p.1, ptr %p.16, ptr %out)
   br label %exit
 exit:
   %d.0 = getelementptr inbounds [2 x i64], ptr %t, i64 0

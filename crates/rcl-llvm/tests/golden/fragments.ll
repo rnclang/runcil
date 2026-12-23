@@ -223,6 +223,13 @@ entry:
   call void @rcl_v_str(ptr @s.3, i64 6, ptr %p.1)
   %v.4 = call ptr @rcl_frame_get(ptr %frame, i64 0, i64 0)
   call void @rcl_v_copy(ptr %v.4, ptr %p.2)
+  %v.5 = call i32 @rcl_v_known(ptr %ctx, ptr %p.2, i32 1)
+  %ok.6 = icmp eq i32 %v.5, 0
+  br i1 %ok.6, label %next.8, label %fail.7
+fail.7:
+  store i32 %v.5, ptr %status, align 4
+  br label %exit
+next.8:
   call void @rcl_v_str(ptr @s.4, i64 5, ptr %p.3)
   call void @rcl_block_build(ptr %p.1, i64 3, ptr @fragments.0, i64 1, ptr %out)
   br label %exit

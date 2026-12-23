@@ -210,13 +210,20 @@ entry:
   call void @rcl_v_str(ptr @s.6, i64 7, ptr %p.1)
   %v.3 = call ptr @rcl_frame_get(ptr %frame, i64 1, i64 0)
   call void @rcl_v_copy(ptr %v.3, ptr %p.2)
-  %v.4 = call i32 @rcl_str_build(ptr %ctx, i32 1, ptr %p.1, i64 2, ptr %out)
+  %v.4 = call i32 @rcl_v_known(ptr %ctx, ptr %p.2, i32 1)
   %ok.5 = icmp eq i32 %v.4, 0
   br i1 %ok.5, label %next.7, label %fail.6
 fail.6:
   store i32 %v.4, ptr %status, align 4
   br label %exit
 next.7:
+  %v.8 = call i32 @rcl_str_build(ptr %ctx, i32 1, ptr %p.1, i64 2, ptr %out)
+  %ok.9 = icmp eq i32 %v.8, 0
+  br i1 %ok.9, label %next.11, label %fail.10
+fail.10:
+  store i32 %v.8, ptr %status, align 4
+  br label %exit
+next.11:
   br label %exit
 exit:
   %d.0 = getelementptr inbounds [2 x i64], ptr %t, i64 0
