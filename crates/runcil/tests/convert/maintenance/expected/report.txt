@@ -1,0 +1,3 @@
+maintenance.yml:1: note: the tags became the parameters tag_patch, tag_security: --tag-patch=false skips the tasks of a tag, and a task with two tags runs only if both are true; nothing corresponds to --tags of Ansible, which runs only the tasks of the tags that it names
+maintenance.yml:14: not converted: upgrade: dist is not converted yet: package.upgrade upgrades only what it can without removing packages
+maintenance.yml:57: note: the variable wrong_level became the parameter wrong_level

@@ -1,0 +1,62 @@
+---
+- name: Set up the web servers
+  hosts: web
+  become: true
+  vars:
+    http_port: 80
+    site_root: /srv/www
+    packages:
+      - nginx
+      - curl
+  handlers:
+    - name: restart nginx
+      service:
+        name: nginx
+        state: restarted
+  tasks:
+    - name: Install the packages
+      apt:
+        name: "{{ packages }}"
+        state: present
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Create the site root
+      file:
+        path: "{{ site_root }}"
+        state: directory
+        owner: www-data
+        mode: "0755"
+
+    - name: Write the site configuration
+      copy:
+        src: nginx-site.conf
+        dest: /etc/nginx/sites-available/default
+        mode: 0644
+      notify: restart nginx
+
+    - name: Set the port
+      lineinfile:
+        path: /etc/nginx/ports.conf
+        regexp: '^listen '
+        line: "listen {{ http_port }}"
+      notify: restart nginx
+
+    - name: Check the configuration
+      command: nginx -t
+      changed_when: false
+
+    - name: Start nginx
+      service:
+        name: nginx
+        state: started
+        enabled: yes
+
+    - name: Wait for the page
+      uri:
+        url: http://localhost/
+        status_code: 200
+      register: page
+      retries: 5
+      delay: 2
+      until: page.status == 200

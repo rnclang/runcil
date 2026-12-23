@@ -1,0 +1,1244 @@
+//! The modules of the basic subset of design/ansible.md, section 2, and
+//! the fixed mapping of their options to Runcil operations. docs/convert.md
+//! lists the same mapping for people.
+
+use crate::args::{Arg, Args, shell_words};
+use crate::play::{Play, Reason};
+use crate::source::{self, Prop, Step, Value};
+use crate::value::Scalar;
+
+/// A step that a module call gives.
+pub struct Op {
+    /// The step.
+    pub step: Step,
+    /// It works on a host, so `become` puts a session before it.
+    pub host: bool,
+    /// It runs a process, which Ansible counts as a change.
+    pub process: bool,
+    /// It takes `env`.
+    pub env: bool,
+}
+
+impl Op {
+    fn host(step: Step) -> Op {
+        Op {
+            step,
+            host: true,
+            process: false,
+            env: false,
+        }
+    }
+
+    fn command(step: Step) -> Op {
+        Op {
+            step,
+            host: true,
+            process: true,
+            env: true,
+        }
+    }
+
+    fn plain(step: Step) -> Op {
+        Op {
+            step,
+            host: false,
+            process: false,
+            env: false,
+        }
+    }
+}
+
+/// What a module call gives.
+pub enum Out {
+    /// Steps, in their order.
+    Ops(Vec<Op>),
+    /// The variables of `set_fact`.
+    Values(Vec<(String, Arg)>),
+}
+
+/// The modules of the subset, by their short names.
+const MODULES: [&str; 27] = [
+    "apt",
+    "dnf",
+    "yum",
+    "package",
+    "service",
+    "systemd",
+    "copy",
+    "template",
+    "file",
+    "lineinfile",
+    "blockinfile",
+    "command",
+    "shell",
+    "user",
+    "group",
+    "authorized_key",
+    "stat",
+    "slurp",
+    "debug",
+    "fail",
+    "pause",
+    "set_fact",
+    "apt_repository",
+    "apt_key",
+    "yum_repository",
+    "setup",
+    "reboot",
+];
+
+/// The short name of a module of the subset, or `None` for any other
+/// module. `ansible.builtin.copy` is `copy`.
+pub fn short_name(module: &str) -> Option<&'static str> {
+    let short = module
+        .strip_prefix("ansible.builtin.")
+        .or_else(|| module.strip_prefix("ansible.legacy."))
+        .or_else(|| module.strip_prefix("ansible.posix."))
+        .unwrap_or(module);
+    if module.starts_with("ansible.posix.") && short != "authorized_key" {
+        return None;
+    }
+    let short = match short {
+        "systemd_service" => "systemd",
+        "get_url" | "uri" => return MORE.iter().find(|m| **m == short).copied(),
+        s => s,
+    };
+    MODULES.iter().find(|m| **m == short).copied()
+}
+
+const MORE: [&str; 2] = ["get_url", "uri"];
+
+/// Why a module that is not in the subset is not converted.
+pub fn unknown(module: &str) -> Reason {
+    let short = module.strip_prefix("ansible.builtin.").unwrap_or(module);
+    match short {
+        "include_role" | "import_role" | "include_tasks" | "import_tasks" => {
+            format!("{short} is not converted yet: convert the role or the file of tasks too")
+        }
+        "add_host" | "group_by" => {
+            format!(
+                "{short} is not converted: write the hosts and their groups into the inventory of the run"
+            )
+        }
+        "meta" => "meta is not converted".into(),
+        _ => format!("the module {module} is not in the basic subset"),
+    }
+}
+
+/// Whether the module takes a free form of text.
+pub fn free(module: &str) -> bool {
+    matches!(module, "command" | "shell")
+}
+
+/// Converts the call of `module`.
+pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<Out, Reason> {
+    let ops = match module {
+        "apt" | "dnf" | "yum" | "package" => package(p, module, args, line)?,
+        "service" | "systemd" => service(p, module, args, line)?,
+        "copy" => copy(p, args, line)?,
+        "template" => return Err("the module template is not converted yet".into()),
+        "file" => file(p, args, line)?,
+        "lineinfile" => lineinfile(p, args, line)?,
+        "blockinfile" => blockinfile(p, args, line)?,
+        "command" => command(p, args, line, false)?,
+        "shell" => command(p, args, line, true)?,
+        "user" => user(p, args, line)?,
+        "group" => group(p, args, line)?,
+        "authorized_key" => authorized_key(p, args, line)?,
+        "stat" => {
+            let path = required(p, args, &["path", "dest", "name"], line)?;
+            if args
+                .get(&["follow"])
+                .is_some_and(|f| f.scalar() == Some(&Scalar::Bool(true)))
+            {
+                return Err("stat with follow is not converted".into());
+            }
+            args.ignore(&[
+                "get_checksum",
+                "get_mime",
+                "get_attributes",
+                "get_md5",
+                "checksum_algorithm",
+            ]);
+            vec![Op::host(Step::new("fs.stat", Some(path)))]
+        }
+        "slurp" => {
+            let path = required(p, args, &["src", "path"], line)?;
+            vec![Op::host(Step::new("fs.read", Some(path)))]
+        }
+        "debug" => debug(p, args, line)?,
+        "fail" => {
+            let msg = match args.get(&["msg"]) {
+                Some(m) => p.string(&m, line)?,
+                None => source::string("Failed as requested from task"),
+            };
+            vec![Op::plain(Step::new("fail", Some(msg)))]
+        }
+        "pause" => pause(p, args, line)?,
+        "set_fact" => {
+            if args.has(&["cacheable"]) {
+                return Err("set_fact with cacheable is not converted".into());
+            }
+            let entries = args.entries.clone();
+            let names: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            args.ignore(&refs);
+            return Ok(Out::Values(entries));
+        }
+        "apt_repository" => apt_repository(p, args, line)?,
+        "apt_key" => {
+            return Err("apt_key is not converted: give the key to apt.repository as key".into());
+        }
+        "yum_repository" => yum_repository(p, args, line)?,
+        "setup" => {
+            if !args.entries.is_empty() {
+                return Err("setup with options is not converted".into());
+            }
+            vec![Op::host(Step::new("facts", None))]
+        }
+        "reboot" => {
+            if !args.entries.is_empty() {
+                return Err("reboot with options is not converted".into());
+            }
+            vec![Op::host(Step::new("reboot", None))]
+        }
+        "get_url" => get_url(p, args, line)?,
+        "uri" => uri(p, args, line)?,
+        other => return Err(format!("the module {other} is not in the basic subset")),
+    };
+    Ok(Out::Ops(ops))
+}
+
+fn required(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    names: &[&str],
+    line: usize,
+) -> Result<String, Reason> {
+    let a = args
+        .get(names)
+        .ok_or_else(|| format!("{} needs {}", args.module, names[0]))?;
+    p.string(&a, line)
+}
+
+fn optional_string(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    names: &[&str],
+    key: &str,
+    step: &mut Step,
+    line: usize,
+) -> Result<(), Reason> {
+    if let Some(a) = args.get(names) {
+        let v = p.string(&a, line)?;
+        step.prop(key, v);
+    }
+    Ok(())
+}
+
+fn optional_bool(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    names: &[&str],
+    key: &str,
+    step: &mut Step,
+    line: usize,
+) -> Result<(), Reason> {
+    if let Some(a) = args.get(names) {
+        let v = p.boolean(&a, line)?;
+        step.prop(key, v);
+    }
+    Ok(())
+}
+
+/// `owner`, `group` and `mode` of the file modules.
+fn attributes(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    step: &mut Step,
+    line: usize,
+) -> Result<(), Reason> {
+    if let Some(a) = args.get(&["owner"]) {
+        let v = p.string(&a, line)?;
+        step.prop("owner", v);
+    }
+    if let Some(a) = args.get(&["group"]) {
+        let v = p.string(&a, line)?;
+        step.prop("group", v);
+    }
+    if let Some(a) = args.get(&["mode"]) {
+        let v = p.mode(&a, line)?;
+        step.prop("mode", v);
+    }
+    Ok(())
+}
+
+/// The command of `validate`: `%s` must be its last word.
+fn validate(args: &mut Args, step: &mut Step) -> Result<(), Reason> {
+    let Some(a) = args.get(&["validate"]) else {
+        return Ok(());
+    };
+    let text = a
+        .literal_text()
+        .ok_or("a validate that is not literal is not converted")?;
+    let words = shell_words(text).ok_or("the command of validate has an open quote")?;
+    if words.last().map(String::as_str) != Some("%s")
+        || words.iter().filter(|w| w.contains("%s")).count() != 1
+    {
+        return Err("validate is converted only with %s as its last word".into());
+    }
+    let parts: Vec<String> = words[..words.len() - 1]
+        .iter()
+        .map(|w| source::string(w))
+        .collect();
+    if parts.is_empty() {
+        return Err("validate has no command".into());
+    }
+    step.prop("validate", format!("[{}]", parts.join(", ")));
+    Ok(())
+}
+
+fn package(
+    p: &mut Play<'_>,
+    module: &str,
+    args: &mut Args,
+    line: usize,
+) -> Result<Vec<Op>, Reason> {
+    let names = match module {
+        "apt" => args.get(&["name", "package", "pkg"]),
+        "package" => args.get(&["name"]),
+        _ => args.get(&["name", "pkg"]),
+    };
+    let refresh = match args.get(&["update_cache", "update-cache"]) {
+        Some(a) => p.boolean(&a, line)?,
+        None => "false".into(),
+    };
+    // package refreshes the index only before a change, so a time of
+    // validity has nothing left to limit.
+    args.ignore(&["cache_valid_time"]);
+    let every = matches!(&names, Some(Arg::Scalar { value: Scalar::Str(s), .. }) if s == "*");
+    let upgrade = if module == "apt" {
+        match args.get(&["upgrade"]) {
+            None => false,
+            Some(a) => match a.literal_text().map(str::to_ascii_lowercase).as_deref() {
+                Some("no" | "false") => false,
+                Some("yes" | "true" | "safe") => true,
+                Some(kind @ ("full" | "dist")) => {
+                    return Err(format!(
+                        "upgrade: {kind} is not converted yet: package.upgrade upgrades only \
+                         what it can without removing packages"
+                    ));
+                }
+                _ => return Err("this upgrade of apt is not converted".into()),
+            },
+        }
+    } else {
+        false
+    };
+    if upgrade || every {
+        if upgrade && names.is_some() {
+            return Err("upgrade together with name is not converted: write two tasks".into());
+        }
+        if every && args.get(&["state"]).as_ref().and_then(Arg::literal_text) != Some("latest") {
+            return Err(format!(
+                "name: \"*\" of {module} is converted only with state: latest"
+            ));
+        }
+        let mut step = Step::new("package.upgrade", None);
+        if refresh == "true" {
+            step.prop("refresh", "true");
+        } else if refresh != "false" {
+            step.prop("refresh", refresh);
+        }
+        return Ok(vec![Op::host(step)]);
+    }
+    let Some(names) = names else {
+        if refresh == "true" && module == "apt" {
+            return Ok(vec![Op::command(Step::new(
+                "exec",
+                Some(source::string("apt-get update")),
+            ))]);
+        }
+        return Err(format!("{module} without name is not converted"));
+    };
+    let mut version = None;
+    let primary = match &names {
+        Arg::Scalar {
+            value: Scalar::Str(s),
+            ..
+        } if !s.contains(',') => match (module, s.split_once('=')) {
+            ("apt", Some((name, v))) if !v.contains('*') && !name.is_empty() => {
+                version = Some(source::string(v));
+                source::string(name)
+            }
+            (_, Some(_)) => return Err(format!("the package {s} is not converted")),
+            _ => source::string(s),
+        },
+        other => p.list(other, line, true)?,
+    };
+    let mut step = Step::new("package", Some(primary));
+    if let Some(a) = args.get(&["state"]) {
+        let state = a
+            .literal_text()
+            .ok_or("a state that is not literal is not converted")?;
+        match state {
+            "present" | "installed" => {}
+            "latest" => step.prop("state", source::string("latest")),
+            "absent" | "removed" => step.prop("state", source::string("absent")),
+            s => return Err(format!("the state {s} of {module} is not converted")),
+        }
+    }
+    if let Some(v) = version {
+        step.prop("version", v);
+    }
+    if refresh == "true" {
+        step.prop("refresh", "true");
+    } else if refresh != "false" {
+        step.prop("refresh", refresh);
+    }
+    Ok(vec![Op::host(step)])
+}
+
+fn service(
+    p: &mut Play<'_>,
+    module: &str,
+    args: &mut Args,
+    line: usize,
+) -> Result<Vec<Op>, Reason> {
+    let name = match module {
+        "systemd" => args.get(&["name", "service", "unit"]),
+        _ => args.get(&["name"]),
+    };
+    let reload = match args.get(&["daemon_reload", "daemon-reload"]) {
+        Some(a) => p.boolean(&a, line)? == "true",
+        None => false,
+    };
+    if module == "systemd"
+        && args
+            .get(&["daemon_reexec", "daemon-reexec"])
+            .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
+    {
+        return Err("daemon_reexec is not converted".into());
+    }
+    let mut ops = Vec::new();
+    if reload {
+        let alias = p.import("std/systemd");
+        ops.push(Op::host(Step::new(&format!("{alias}.reload"), None)));
+    }
+    let Some(name) = name else {
+        if args.has(&["state", "enabled"]) {
+            return Err(format!("{module} without name is not converted"));
+        }
+        if ops.is_empty() {
+            return Err(format!("{module} without name is not converted"));
+        }
+        return Ok(ops);
+    };
+    let name = p.string(&name, line)?;
+    let state = match args.get(&["state"]) {
+        Some(a) => Some(
+            a.literal_text()
+                .ok_or("a state that is not literal is not converted")?
+                .to_owned(),
+        ),
+        None => None,
+    };
+    let enabled = match args.get(&["enabled"]) {
+        Some(a) => Some(p.boolean(&a, line)?),
+        None => None,
+    };
+    let mut first = Step::new("service", Some(name.clone()));
+    let mut after = None;
+    match state.as_deref() {
+        None => {}
+        Some("started") => first.prop("state", source::string("started")),
+        Some("stopped") => first.prop("state", source::string("stopped")),
+        Some("restarted") => after = Some(Step::new("service.restart", Some(name.clone()))),
+        Some("reloaded") => after = Some(Step::new("service.reload", Some(name.clone()))),
+        Some(s) => return Err(format!("the state {s} of {module} is not converted")),
+    }
+    if let Some(e) = enabled {
+        first.prop("enabled", e);
+    }
+    if !first.props.is_empty() {
+        ops.push(Op::host(first));
+    }
+    if let Some(step) = after {
+        ops.push(Op::host(step));
+    }
+    if ops.is_empty() {
+        return Err(format!(
+            "{module} with neither state nor enabled does nothing"
+        ));
+    }
+    if module == "systemd" {
+        if let Some(s) = args.get(&["scope"])
+            && s.literal_text() != Some("system")
+        {
+            return Err("a scope other than system is not converted".into());
+        }
+        if let Some(m) = args.get(&["masked"])
+            && m.scalar() != Some(&Scalar::Bool(false))
+        {
+            return Err("masked is not converted".into());
+        }
+        args.ignore(&["no_block"]);
+    }
+    Ok(ops)
+}
+
+fn copy(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let dest = args.get(&["dest"]).ok_or("copy needs dest")?;
+    let dest_text = dest.literal_text().map(str::to_owned);
+    let dest = p.string(&dest, line)?;
+    if dest_text.as_deref().is_some_and(|d| d.ends_with('/')) {
+        return Err("copy into a directory is not converted: give the path of the file".into());
+    }
+    if args
+        .get(&["remote_src"])
+        .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
+    {
+        return Err("remote_src is not converted".into());
+    }
+    if args
+        .get(&["force"])
+        .is_some_and(|a| a.scalar() == Some(&Scalar::Bool(false)))
+    {
+        return Err("force: no is not converted: file always writes the content".into());
+    }
+    let mut step = Step::new("file", Some(dest));
+    match (args.get(&["content"]), args.get(&["src"])) {
+        (Some(_), Some(_)) => return Err("copy with content and src is not converted".into()),
+        (Some(c), None) => {
+            let v = p.text(&c, line)?;
+            step.props.push(Prop {
+                key: "content".into(),
+                value: v,
+            });
+        }
+        (None, Some(s)) => {
+            let src = s
+                .literal_text()
+                .ok_or("a src that is not literal is not converted")?;
+            let r = p.resource(src)?;
+            step.prop("content", r);
+        }
+        (None, None) => return Err("copy needs content or src".into()),
+    }
+    attributes(p, args, &mut step, line)?;
+    validate(args, &mut step)?;
+    if let Some(b) = args.get(&["backup"])
+        && p.boolean(&b, line)? == "true"
+    {
+        let path = dest_text.ok_or("backup with a computed dest is not converted")?;
+        step.prop("backup", source::string(&format!("{path}.bak")));
+    }
+    Ok(vec![Op::host(step)])
+}
+
+fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let path = required(p, args, &["path", "dest", "name"], line)?;
+    let state = match args.get(&["state"]) {
+        Some(a) => a
+            .literal_text()
+            .ok_or("a state that is not literal is not converted")?
+            .to_owned(),
+        None => "file".to_owned(),
+    };
+    if args
+        .get(&["recurse"])
+        .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
+    {
+        return Err("recurse is not converted".into());
+    }
+    if args
+        .get(&["force"])
+        .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
+    {
+        return Err("force is not converted".into());
+    }
+    if args
+        .get(&["follow"])
+        .is_some_and(|a| a.scalar() == Some(&Scalar::Bool(false)))
+    {
+        return Err("follow: no is not converted".into());
+    }
+    let step = match state.as_str() {
+        "directory" => {
+            let mut step = Step::new("directory", Some(path));
+            attributes(p, args, &mut step, line)?;
+            if let Some(m) = step.get("mode")
+                && let Some(n) = m
+                    .strip_prefix("0o")
+                    .and_then(|o| i64::from_str_radix(o, 8).ok())
+                && n > 0o777
+            {
+                return Err(format!("the mode {m} of a directory is not converted"));
+            }
+            step
+        }
+        "link" => {
+            let mut step = Step::new("link", Some(path));
+            let to = required(p, args, &["src"], line)?;
+            step.prop("to", to);
+            if args.has(&["owner", "group", "mode"]) {
+                return Err("owner, group and mode of a link are not converted".into());
+            }
+            step
+        }
+        "absent" => {
+            let mut step = Step::new("file", Some(path));
+            step.prop("state", source::string("absent"));
+            step
+        }
+        "file" => {
+            let mut step = Step::new("file", Some(path));
+            attributes(p, args, &mut step, line)?;
+            step
+        }
+        s => return Err(format!("the state {s} of file is not converted")),
+    };
+    Ok(vec![Op::host(step)])
+}
+
+/// `insertafter` and `insertbefore` are converted only where they say what
+/// Runcil does anyway: add at the end.
+fn insert_at_end(args: &mut Args) -> Result<(), Reason> {
+    if let Some(a) = args.get(&["insertafter"])
+        && a.literal_text() != Some("EOF")
+    {
+        return Err("insertafter is not converted".into());
+    }
+    if args.get(&["insertbefore"]).is_some() {
+        return Err("insertbefore is not converted".into());
+    }
+    Ok(())
+}
+
+fn lineinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let path = required(p, args, &["path", "dest", "destfile", "name"], line)?;
+    let mut step = Step::new("file.line", Some(path));
+    let text = args.get(&["line", "value"]);
+    let pattern = match (args.get(&["regexp", "regex"]), args.get(&["search_string"])) {
+        (Some(_), Some(_)) => return Err("regexp with search_string is not converted".into()),
+        (Some(r), None) => Some(p.string(&r, line)?),
+        (None, Some(s)) => {
+            let s = s
+                .literal_text()
+                .ok_or("a search_string that is not literal is not converted")?;
+            Some(source::string(&escape_regex(s)))
+        }
+        (None, None) => None,
+    };
+    let text = match text {
+        Some(t) => p.string(&t, line)?,
+        // state: absent with a pattern removes the lines that it finds.
+        None if pattern.is_some()
+            && args
+                .entries
+                .iter()
+                .any(|(k, v)| k == "state" && v.literal_text() == Some("absent")) =>
+        {
+            "\"\"".to_owned()
+        }
+        None => return Err("lineinfile without line is not converted".into()),
+    };
+    step.prop("line", text);
+    if let Some(r) = pattern {
+        step.prop("pattern", r);
+    }
+    if let Some(a) = args.get(&["state"]) {
+        match a.literal_text() {
+            Some("present") => {}
+            Some("absent") => step.prop("state", source::string("absent")),
+            _ => return Err("the state of lineinfile is not converted".into()),
+        }
+    }
+    optional_bool(p, args, &["create"], "create", &mut step, line)?;
+    attributes(p, args, &mut step, line)?;
+    validate(args, &mut step)?;
+    insert_at_end(args)?;
+    for key in ["backrefs", "backup", "firstmatch"] {
+        if args
+            .get(&[key])
+            .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
+        {
+            return Err(format!("{key} of lineinfile is not converted"));
+        }
+    }
+    Ok(vec![Op::host(step)])
+}
+
+/// A regular expression that finds `s` as it is.
+fn escape_regex(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if "\\.+*?()|[]{}^$".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn blockinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let path = required(p, args, &["path", "dest", "destfile", "name"], line)?;
+    let mut step = Step::new("file.block", Some(path));
+    let state = match args.get(&["state"]) {
+        Some(a) => a
+            .literal_text()
+            .ok_or("a state that is not literal is not converted")?
+            .to_owned(),
+        None => "present".to_owned(),
+    };
+    match args.get(&["block", "content"]) {
+        Some(b) => {
+            let v = p.text(&b, line)?;
+            step.props.push(Prop {
+                key: "content".into(),
+                value: v,
+            });
+        }
+        None if state == "absent" => step.prop("content", "\"\""),
+        None => return Err("blockinfile without block is not converted".into()),
+    }
+    // Ansible writes its own marker. Keeping it finds the blocks that Ansible
+    // wrote before.
+    let marker = match args.get(&["marker"]) {
+        Some(m) => p.string(&m, line)?,
+        None => source::string("# {mark} ANSIBLE MANAGED BLOCK"),
+    };
+    step.prop("marker", marker);
+    for (key, want) in [("marker_begin", "BEGIN"), ("marker_end", "END")] {
+        if let Some(a) = args.get(&[key])
+            && a.literal_text() != Some(want)
+        {
+            return Err(format!("{key} is not converted"));
+        }
+    }
+    match state.as_str() {
+        "present" => {}
+        "absent" => step.prop("state", source::string("absent")),
+        s => return Err(format!("the state {s} of blockinfile is not converted")),
+    }
+    optional_bool(p, args, &["create"], "create", &mut step, line)?;
+    attributes(p, args, &mut step, line)?;
+    validate(args, &mut step)?;
+    insert_at_end(args)?;
+    for key in ["backup", "append_newline", "prepend_newline"] {
+        if args
+            .get(&[key])
+            .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
+        {
+            return Err(format!("{key} of blockinfile is not converted"));
+        }
+    }
+    Ok(vec![Op::host(step)])
+}
+
+/// Characters that make a command line of Runcil need quotes, or that a
+/// shell would read.
+fn plain_command(text: &str) -> bool {
+    !text.is_empty()
+        && !text.contains([
+            '|', '&', ';', '<', '>', '(', ')', '$', '`', '\\', '"', '\'', '\n', '\t', '#',
+        ])
+}
+
+fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Result<Vec<Op>, Reason> {
+    let module = if shell { "shell" } else { "command" };
+    let text = match (args.free.clone(), args.get(&["cmd"])) {
+        (Some(_), Some(_)) => {
+            return Err(format!(
+                "{module} with a free form and cmd is not converted"
+            ));
+        }
+        (Some(t), None) => Some(Arg::text(&t)),
+        (None, c) => c,
+    };
+    let argv = args.get(&["argv"]);
+    let creates = args.get(&["creates"]);
+    let removes = args.get(&["removes"]);
+    let executable = args.get(&["executable"]);
+    let stdin = args.get(&["stdin"]);
+    let newline = match args.get(&["stdin_add_newline"]) {
+        Some(a) => p.boolean(&a, line)? == "true",
+        None => true,
+    };
+    args.ignore(&["warn"]);
+    if args
+        .get(&["strip_empty_ends"])
+        .is_some_and(|a| a.scalar() == Some(&Scalar::Bool(false)))
+    {
+        return Err("strip_empty_ends: no is not converted".into());
+    }
+    if let Some(a) = args.get(&["expand_argument_vars"])
+        && a.scalar() != Some(&Scalar::Bool(true))
+    {
+        return Err("expand_argument_vars is not converted".into());
+    }
+    let mut step = if let Some(argv) = argv {
+        if shell || text.is_some() {
+            return Err("argv with a command line is not converted".into());
+        }
+        Step::new("exec", Some(p.list(&argv, line, false)?))
+    } else {
+        let text = text.ok_or_else(|| format!("{module} has no command"))?;
+        let raw = match &text {
+            Arg::Scalar {
+                value: Scalar::Template(t),
+                ..
+            } if shell => return Err(Play::expression(t)),
+            Arg::Scalar {
+                value: Scalar::Template(t),
+                ..
+            } => t.clone(),
+            a => a
+                .literal_text()
+                .ok_or_else(|| format!("the command of {module} is not a text"))?
+                .to_owned(),
+        };
+        if !shell
+            && executable.is_none()
+            && matches!(
+                text,
+                Arg::Scalar {
+                    value: Scalar::Template(_),
+                    ..
+                }
+            )
+        {
+            Step::new("exec", Some(command_words(p, &raw, line)?))
+        } else if shell {
+            let exe = match &executable {
+                Some(e) => Some(p.string(e, line)?),
+                None => None,
+            };
+            if creates.is_some() || removes.is_some() {
+                // sh has neither creates nor removes, exec has both.
+                let program = exe.unwrap_or_else(|| source::string("/bin/sh"));
+                Step::new(
+                    "exec",
+                    Some(format!("[{program}, \"-c\", {}]", source::string(&raw))),
+                )
+            } else {
+                let mut step = Step::new("sh", Some(script(&raw)));
+                if let Some(e) = exe {
+                    step.prop("shell", e);
+                }
+                step
+            }
+        } else {
+            if executable.is_some() {
+                return Err("executable of command is not converted".into());
+            }
+            if plain_command(&raw) {
+                Step::new("exec", Some(source::string(raw.trim())))
+            } else {
+                let words = shell_words(&raw).ok_or("the command has an open quote")?;
+                if words.is_empty() {
+                    return Err("the command is empty".into());
+                }
+                let parts: Vec<String> = words.iter().map(|w| source::string(w)).collect();
+                Step::new("exec", Some(format!("[{}]", parts.join(", "))))
+            }
+        }
+    };
+    if let Some(dir) = args.get(&["chdir"]) {
+        let v = p.string(&dir, line)?;
+        step.prop("workdir", v);
+    }
+    for (key, a) in [("creates", creates), ("removes", removes)] {
+        if let Some(a) = a {
+            let v = p.string(&a, line)?;
+            step.prop(key, v);
+        }
+    }
+    if let Some(s) = stdin {
+        let mut value = s
+            .literal_text()
+            .ok_or("a stdin that is not literal is not converted")?
+            .to_owned();
+        if newline {
+            value.push('\n');
+        }
+        step.props.push(Prop {
+            key: "stdin".into(),
+            value: source::text_value(&value),
+        });
+    }
+    let mut op = Op::command(step);
+    if op.step.head == "sh"
+        && op
+            .step
+            .primary
+            .as_deref()
+            .is_some_and(|s| s.starts_with('|'))
+    {
+        // A script of several lines is a block literal, which stands only in
+        // the block of the step.
+        let script = op.step.primary.take().unwrap_or_default();
+        op.step.props.insert(
+            0,
+            Prop {
+                key: "script".into(),
+                value: Value::Text(script[1..].to_owned()),
+            },
+        );
+    }
+    Ok(vec![op])
+}
+
+/// The list of words of a command line with `{{ name }}` insertions. A
+/// word that is one insertion becomes the value, a word with an insertion
+/// a string with insertions.
+fn command_words(p: &mut Play<'_>, template: &str, line: usize) -> Result<String, Reason> {
+    let parts = crate::value::parts(template).ok_or_else(|| Play::expression(template))?;
+    // The names lose their spaces, so that the shell rules keep each one
+    // inside its word.
+    let mut compact = String::new();
+    for part in parts {
+        match part {
+            crate::value::Part::Text(text) => compact.push_str(&text),
+            crate::value::Part::Name(name) => {
+                compact.push_str("{{");
+                compact.push_str(&name);
+                compact.push_str("}}");
+            }
+        }
+    }
+    let words = shell_words(&compact).ok_or("the command has an open quote")?;
+    if words.is_empty() {
+        return Err("the command is empty".into());
+    }
+    let mut out = Vec::new();
+    for word in words {
+        out.push(p.string(&Arg::text(&word), line)?);
+    }
+    Ok(format!("[{}]", out.join(", ")))
+}
+
+/// The script of `sh`: a string literal, or `|` and the text for a block.
+fn script(raw: &str) -> String {
+    let text = raw.trim_start_matches('\n');
+    if source::fits_block(text) {
+        format!("|{text}")
+    } else {
+        let one = text.trim_end_matches('\n');
+        if one.contains('\n') || one.contains('\'') {
+            source::string(one)
+        } else {
+            format!("'{one}'")
+        }
+    }
+}
+
+fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let name = required(p, args, &["name", "user"], line)?;
+    let mut step = Step::new("user", Some(name));
+    if let Some(a) = args.get(&["uid"]) {
+        let v = p.int(&a, line)?;
+        step.prop("uid", v);
+    }
+    optional_string(p, args, &["group"], "group", &mut step, line)?;
+    if let Some(g) = args.get(&["groups"]) {
+        let v = p.list(&g, line, true)?;
+        step.prop("groups", v);
+    }
+    optional_bool(p, args, &["append"], "append", &mut step, line)?;
+    optional_string(p, args, &["shell"], "shell", &mut step, line)?;
+    optional_string(p, args, &["home"], "home", &mut step, line)?;
+    optional_bool(p, args, &["system"], "system", &mut step, line)?;
+    if let Some(a) = args.get(&["state"]) {
+        match a.literal_text() {
+            Some("present") => {}
+            Some("absent") => step.prop("state", source::string("absent")),
+            _ => return Err("the state of user is not converted".into()),
+        }
+    }
+    if let Some(a) = args.get(&["create_home", "createhome"])
+        && a.scalar() == Some(&Scalar::Bool(false))
+    {
+        return Err("create_home: no is not converted".into());
+    }
+    Ok(vec![Op::host(step)])
+}
+
+fn group(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let name = required(p, args, &["name"], line)?;
+    let mut step = Step::new("user.group", Some(name));
+    if let Some(a) = args.get(&["gid"]) {
+        let v = p.int(&a, line)?;
+        step.prop("gid", v);
+    }
+    optional_bool(p, args, &["system"], "system", &mut step, line)?;
+    if let Some(a) = args.get(&["state"]) {
+        match a.literal_text() {
+            Some("present") => {}
+            Some("absent") => step.prop("state", source::string("absent")),
+            _ => return Err("the state of group is not converted".into()),
+        }
+    }
+    Ok(vec![Op::host(step)])
+}
+
+fn authorized_key(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let user = required(p, args, &["user"], line)?;
+    let key = required(p, args, &["key"], line)?;
+    let alias = p.import("std/openssh");
+    let mut step = Step::new(&format!("{alias}.authorizedKey"), Some(user));
+    step.prop("key", key);
+    if let Some(a) = args.get(&["state"]) {
+        match a.literal_text() {
+            Some("present") => {}
+            Some("absent") => step.prop("state", source::string("absent")),
+            _ => return Err("the state of authorized_key is not converted".into()),
+        }
+    }
+    if args
+        .get(&["manage_dir"])
+        .is_some_and(|a| a.scalar() == Some(&Scalar::Bool(false)))
+    {
+        return Err("manage_dir: no is not converted".into());
+    }
+    if args
+        .get(&["exclusive"])
+        .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
+    {
+        return Err("exclusive is not converted".into());
+    }
+    Ok(vec![Op::host(step)])
+}
+
+fn debug(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    if let Some(v) = args.get(&["verbosity"])
+        && v.scalar() != Some(&Scalar::Int(0))
+    {
+        return Err("debug with verbosity is not converted".into());
+    }
+    let text = match (args.get(&["msg"]), args.get(&["var"])) {
+        (Some(_), Some(_)) => return Err("debug with msg and var is not converted".into()),
+        (Some(m), None) => p.string(&m, line)?,
+        (None, Some(v)) => {
+            let name = v
+                .literal_text()
+                .ok_or("a var that is not literal is not converted")?
+                .to_owned();
+            if !crate::value::is_name(&name) {
+                return Err(format!("debug of {name} is not converted yet"));
+            }
+            format!("\"{name}: {}\"", p.insertion(&name, line)?)
+        }
+        (None, None) => source::string("Hello world!"),
+    };
+    Ok(vec![Op::plain(Step::new("message", Some(text)))])
+}
+
+fn pause(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    if args.has(&["prompt"]) {
+        return Err("pause with a prompt is not converted".into());
+    }
+    let (amount, unit) = match (args.get(&["seconds"]), args.get(&["minutes"])) {
+        (Some(s), None) => (s, "s"),
+        (None, Some(m)) => (m, "m"),
+        _ => return Err("pause needs seconds or minutes".into()),
+    };
+    let n = p.int(&amount, line)?;
+    if !n.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("a pause that a variable decides is not converted".into());
+    }
+    args.ignore(&["echo"]);
+    Ok(vec![Op::plain(Step::new(
+        "sleep",
+        Some(format!("{n}{unit}")),
+    ))])
+}
+
+/// The parts of a line of sources.list: `deb [options] url suite parts`.
+fn deb_line(line: &str) -> Result<(String, String, Vec<String>, Option<String>), Reason> {
+    let rest = line
+        .trim()
+        .strip_prefix("deb ")
+        .ok_or_else(|| format!("the repository {line:?} is not converted"))?;
+    let mut rest = rest.trim();
+    let mut arch = None;
+    if let Some(after) = rest.strip_prefix('[') {
+        let (options, tail) = after
+            .split_once(']')
+            .ok_or("the options of the repository are not closed")?;
+        for option in options.split_whitespace() {
+            match option.split_once('=') {
+                Some(("arch", a)) if !a.contains(',') => arch = Some(a.to_owned()),
+                _ => {
+                    return Err(format!(
+                        "the option {option} of the repository is not converted"
+                    ));
+                }
+            }
+        }
+        rest = tail.trim();
+    }
+    let mut words = rest.split_whitespace();
+    let url = words.next().ok_or("the repository has no URL")?.to_owned();
+    let suite = words
+        .next()
+        .ok_or("the repository has no suite")?
+        .to_owned();
+    let components: Vec<String> = words.map(str::to_owned).collect();
+    Ok((url, suite, components, arch))
+}
+
+fn apt_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let repo = args.get(&["repo"]).ok_or("apt_repository needs repo")?;
+    let repo = repo
+        .literal_text()
+        .ok_or("a repo that is not literal is not converted")?
+        .to_owned();
+    if let Some(a) = args.get(&["state"])
+        && a.literal_text() != Some("present")
+    {
+        return Err("apt_repository with a state other than present is not converted".into());
+    }
+    let (url, suite, components, arch) = deb_line(&repo)?;
+    let alias = p.import("std/apt");
+    let mut step = Step::new(&format!("{alias}.repository"), Some(source::string(&url)));
+    optional_string(p, args, &["filename"], "name", &mut step, line)?;
+    step.prop("suite", source::string(&suite));
+    if components != ["main"] {
+        let parts: Vec<String> = components.iter().map(|c| source::string(c)).collect();
+        step.prop("components", format!("[{}]", parts.join(", ")));
+    }
+    if let Some(a) = arch {
+        step.prop("arch", source::string(&a));
+    }
+    // apt.repository does not refresh the index; package with refresh does
+    // before its next change.
+    args.ignore(&["update_cache", "update-cache"]);
+    Ok(vec![Op::host(step)])
+}
+
+fn yum_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let name = required(p, args, &["name"], line)?;
+    let alias = p.import("std/yum");
+    let mut step = Step::new(&format!("{alias}.repository"), Some(name));
+    let baseurl = match args
+        .get(&["baseurl"])
+        .ok_or("yum_repository needs baseurl")?
+    {
+        Arg::List(items) if items.len() == 1 => items[0].clone(),
+        Arg::List(_) => return Err("more than one baseurl is not converted".into()),
+        a => a,
+    };
+    let v = p.string(&baseurl, line)?;
+    step.prop("baseurl", v);
+    optional_string(p, args, &["description"], "description", &mut step, line)?;
+    optional_string(p, args, &["gpgkey"], "gpgkey", &mut step, line)?;
+    optional_bool(p, args, &["gpgcheck"], "gpgcheck", &mut step, line)?;
+    optional_bool(p, args, &["enabled"], "enabled", &mut step, line)?;
+    if let Some(a) = args.get(&["state"])
+        && a.literal_text() != Some("present")
+    {
+        return Err("yum_repository with a state other than present is not converted".into());
+    }
+    Ok(vec![Op::host(step)])
+}
+
+fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let url = required(p, args, &["url"], line)?;
+    let dest = required(p, args, &["dest"], line)?;
+    let mut step = Step::new("net.download", Some(url));
+    step.prop("to", dest);
+    if let Some(a) = args.get(&["mode"]) {
+        let v = p.mode(&a, line)?;
+        step.prop("mode", v);
+    }
+    if let Some(c) = args.get(&["checksum"]) {
+        let c = c
+            .literal_text()
+            .ok_or("a checksum that is not literal is not converted")?;
+        let digest = c
+            .strip_prefix("sha256:")
+            .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or("only a checksum sha256:<digest> is converted")?;
+        step.prop("sha256", source::string(&digest.to_ascii_lowercase()));
+    }
+    optional_string(
+        p,
+        args,
+        &["url_username", "username"],
+        "user",
+        &mut step,
+        line,
+    )?;
+    optional_string(
+        p,
+        args,
+        &["url_password", "password"],
+        "password",
+        &mut step,
+        line,
+    )?;
+    if let Some(a) = args.get(&["validate_certs"])
+        && a.scalar() == Some(&Scalar::Bool(false))
+    {
+        return Err("validate_certs: no is not converted".into());
+    }
+    Ok(vec![Op::host(step)])
+}
+
+fn uri(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let url = required(p, args, &["url"], line)?;
+    let method = match args.get(&["method"]) {
+        Some(m) => m
+            .literal_text()
+            .ok_or("a method that is not literal is not converted")?
+            .to_ascii_uppercase(),
+        None => "GET".to_owned(),
+    };
+    let head = match method.as_str() {
+        "GET" => "http.get",
+        "POST" => "http.post",
+        "PUT" => "http.put",
+        "PATCH" => "http.patch",
+        "DELETE" => "http.delete",
+        m => return Err(format!("the method {m} is not converted")),
+    };
+    let mut step = Step::new(head, Some(url));
+    if let Some(s) = args.get(&["status_code"]) {
+        let v = match s {
+            Arg::List(items) if items.len() == 1 => p.int(&items[0], line)?,
+            Arg::List(_) => return Err("more than one status_code is not converted".into()),
+            a => p.int(&a, line)?,
+        };
+        step.prop("expect", v);
+    }
+    if let Some(b) = args.get(&["body"]) {
+        if head == "http.get" {
+            return Err("a body of GET is not converted".into());
+        }
+        if args
+            .get(&["body_format"])
+            .is_some_and(|f| f.literal_text() != Some("raw"))
+        {
+            return Err("body_format is not converted yet".into());
+        }
+        let v = p.string(&b, line)?;
+        step.prop("body", v);
+    }
+    optional_string(p, args, &["url_username", "user"], "user", &mut step, line)?;
+    optional_string(
+        p,
+        args,
+        &["url_password", "password"],
+        "password",
+        &mut step,
+        line,
+    )?;
+    args.ignore(&["return_content"]);
+    if let Some(a) = args.get(&["validate_certs"])
+        && a.scalar() == Some(&Scalar::Bool(false))
+    {
+        return Err("validate_certs: no is not converted".into());
+    }
+    Ok(vec![Op::host(step)])
+}

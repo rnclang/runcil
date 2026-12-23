@@ -1,0 +1,3 @@
+# Cases whose scenarios the checker cannot accept yet: the case and the
+# issue. rnclang/rnclang#330: the operation package.upgrade.
+maintenance rnclang/rnclang#330

@@ -1,0 +1,28 @@
+## Check from the control machine
+##
+## Converted from local.yml:1. Ansible ran the play on the hosts web.
+
+param health_host: string
+param logs_missing: bool
+
+local.http.get "http://$(health_host)/healthz":
+    title: "Ask the health endpoint"
+    expect: 200
+
+fs.read "/etc/os-release" as release:
+    title: "Read the release file"
+
+fs.stat "/var/log/app" as logs:
+    title: "Look at the log directory"
+
+fail "No log directory":
+    title: "Stop if the directory is missing"
+    when: logs_missing
+
+facts:
+    title: "Gather the facts now"
+
+local.http.post "https://hooks.example.com/deploy":
+    title: "Post a deployment note"
+    expect: 204
+    body: "deployed"

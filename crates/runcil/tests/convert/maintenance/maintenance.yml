@@ -1,0 +1,64 @@
+- name: Patch and reboot
+  hosts: app
+  become: true
+  vars:
+    reboot_after_patch: false
+  tasks:
+    - name: Upgrade the packages
+      apt:
+        name: "*"
+        state: latest
+        update_cache: yes
+      tags: [patch]
+
+    - name: Upgrade with removals
+      apt:
+        upgrade: dist
+      when: reboot_after_patch
+      tags: [patch]
+
+    - name: Upgrade openssl
+      apt:
+        name: openssl
+        state: latest
+        update_cache: yes
+      tags:
+        - patch
+        - security
+
+    - name: Check if a reboot is needed
+      stat:
+        path: /var/run/reboot-required
+      register: reboot_flag
+      tags: patch
+
+    - name: Show the time of the patch
+      debug:
+        msg: "Patched by the maintenance play"
+
+    - name: Remove old kernels
+      command: apt-get -y autoremove --purge
+      ignore_errors: yes
+
+    - name: Reboot the machine
+      reboot:
+      when: reboot_after_patch
+
+    - name: Wait for the services to settle
+      pause:
+        seconds: 30
+      when: reboot_after_patch
+
+    - name: Remember the state
+      set_fact:
+        patched: true
+        patch_level: 3
+
+    - name: Fail on a bad patch level
+      fail:
+        msg: "The patch level is wrong"
+      when: wrong_level
+
+    - name: Debug a variable
+      debug:
+        var: patch_level

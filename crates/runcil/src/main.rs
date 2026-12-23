@@ -1,5 +1,5 @@
 //! The command `runcil`: checks, documents, formats, lints, tests, runs and
-//! builds Runcil scenarios.
+//! builds Runcil scenarios, and converts Ansible playbooks.
 //!
 //! The commands and the exit statuses follow `spec/tool.md` of
 //! rnclang/rnclang. `run` follows design/architecture.md, section 3,
@@ -7,6 +7,7 @@
 
 mod build;
 mod cache;
+mod convert;
 mod doc;
 mod history;
 mod inventory;
@@ -43,6 +44,8 @@ Commands:
   build [options] scenario.rcl
                         Build a scenario into a program for this machine or
                         another target
+  convert path... -o dir
+                        Convert Ansible playbooks into Runcil source
   history [--history dir] [--last | id]
                         List the records of runs, or show the newest one or
                         the one of a run
@@ -335,6 +338,32 @@ clean removes every entry of the build cache.
 ",
     ),
     (
+        "convert",
+        "usage: runcil convert path... -o dir
+
+Converts Ansible playbooks into Runcil source below dir, which it creates.
+A play becomes a scenario file: book.yml gives book.rcl, or book-1.rcl,
+book-2.rcl and so on for several plays. The files that copy reads from
+files/ are copied to dir/files. convert reads the input as data: it runs
+nothing, connects to no machine and replaces no file.
+
+A task that it cannot convert becomes a step fail with the text of the task
+as comments above it, and a line on standard error:
+
+  book.yml:12: not converted: reason
+
+Lines with note: say how something was converted, for example a variable
+that became a parameter. docs/convert.md lists the modules and keywords
+that are converted.
+
+Exit with 0 if everything was converted, 1 if something was not, and 2 for
+an error of the command line, an input that is not a playbook, or a file of
+the result that exists already. Nothing is written then.
+
+  -o, --output dir  The directory of the result
+",
+    ),
+    (
         "toolchain",
         "usage: runcil toolchain list
        runcil toolchain fetch [--target os/arch | --all] [--offline]
@@ -372,6 +401,7 @@ fn main() -> ExitCode {
                 "run" => run::run(rest),
                 "build" => build::build(rest),
                 "history" => history::history(rest),
+                "convert" => convert::convert(rest),
                 "cache" => cache::cache(rest),
                 "version" => version(rest),
                 "licenses" => licenses::licenses(rest),

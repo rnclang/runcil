@@ -11,7 +11,10 @@ mod tests;
 pub mod yaml;
 
 pub use run::{RunCase, RunEnd, RunError, run_cases};
-pub use tests::{DocCase, FailedTest, HistoryCase, TestCase, doc_cases, history_cases, test_cases};
+pub use tests::{
+    ConvertCase, DocCase, FailedTest, HistoryCase, TestCase, convert_cases, doc_cases,
+    history_cases, test_cases,
+};
 
 use rcl_contract::{Contract, Profile};
 use yaml::Node;

@@ -1,0 +1,16 @@
+## Add the EPEL repository
+##
+## Converted from repositories.yml:28. Ansible ran the play on the hosts rhel.
+
+import "std/yum" as yum
+
+sudo.yum.repository "epel":
+    title: "Add EPEL"
+    baseurl: "https://download.fedoraproject.org/pub/epel/9/Everything/x86_64/"
+    description: "Extra Packages for Enterprise Linux"
+    gpgkey: "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9"
+    gpgcheck: true
+
+sudo.package "htop":
+    title: "Install htop"
+    state: "latest"

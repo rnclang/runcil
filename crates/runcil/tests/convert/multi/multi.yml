@@ -1,0 +1,21 @@
+- import_playbook: base.yml
+
+- name: Prepare the cache hosts
+  hosts: cache
+  become: true
+  tasks:
+    - name: Install redis
+      apt:
+        name: redis-server
+
+- name: Prepare the queue hosts
+  hosts: queue
+  become: true
+  tasks:
+    - name: Install rabbitmq
+      apt:
+        name: rabbitmq-server
+    - name: Start rabbitmq
+      service:
+        name: rabbitmq-server
+        state: started

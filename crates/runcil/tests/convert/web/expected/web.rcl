@@ -1,0 +1,56 @@
+## Set up the web servers
+##
+## Converted from web.yml:2. Ansible ran the play on the hosts web.
+
+resources:
+    nginx_site_conf: text "./files/nginx-site.conf"
+
+handler restart_nginx:
+    sudo.service.restart "nginx":
+        title: "restart nginx"
+
+values:
+    http_port: 80
+    site_root: "/srv/www"
+    packages: ["nginx", "curl"]
+
+sudo.package packages:
+    title: "Install the packages"
+    refresh: true
+
+sudo.directory site_root:
+    title: "Create the site root"
+    owner: "www-data"
+    mode: 0o755
+
+sudo.file "/etc/nginx/sites-available/default":
+    title: "Write the site configuration"
+    content: resources.nginx_site_conf
+    mode: 0o644
+    notify: restart_nginx
+
+sudo.file.line "/etc/nginx/ports.conf":
+    title: "Set the port"
+    line: "listen $(http_port)"
+    pattern: "^listen "
+    notify: restart_nginx
+
+sudo.exec "nginx -t":
+    title: "Check the configuration"
+    policy:
+        changedWhen: false
+
+sudo.service "nginx":
+    title: "Start nginx"
+    state: "started"
+    enabled: true
+
+# - name: Wait for the page
+#   uri:
+#     url: http://localhost/
+#     status_code: 200
+#   register: page
+#   retries: 5
+#   delay: 2
+#   until: page.status == 200
+fail "Not converted: the condition \"page.status == 200\" is not converted yet (web.yml:55)"

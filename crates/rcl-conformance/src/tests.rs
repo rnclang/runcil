@@ -194,6 +194,47 @@ pub fn history_cases(path: &Path) -> Result<Vec<HistoryCase>, String> {
     })
 }
 
+/// Ansible input for `runcil convert`, and what the command reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConvertCase {
+    /// Case name within the file.
+    pub name: String,
+    /// The input files, by their paths and contents.
+    pub files: Vec<(String, String)>,
+    /// The paths of the command line, before `-o`.
+    pub paths: Vec<String>,
+    /// The exit status: 0, 1 or 2.
+    pub status: i32,
+    /// The places that are reported as not converted, as `file:line`, for
+    /// the status 0 and 1. `None` for the status 2.
+    pub reported: Option<Vec<String>>,
+}
+
+/// Reads a file of cases of the stage `convert`.
+pub fn convert_cases(path: &Path) -> Result<Vec<ConvertCase>, String> {
+    cases(path, |name, case| {
+        keys(case, &["name", "files", "paths", "status", "reported"])?;
+        let reported = case
+            .get("reported")
+            .map(|_| strings(case, "reported"))
+            .transpose()?;
+        let status = match case.get("status") {
+            Some(Node::Scalar(s)) if (s == "0" || s == "1") && reported.is_some() => {
+                s.parse().unwrap_or(1)
+            }
+            Some(Node::Scalar(s)) if s == "2" && reported.is_none() => 2,
+            _ => return Err("expected the status 0 or 1 with reported, or the status 2".into()),
+        };
+        Ok(ConvertCase {
+            name,
+            files: files(case)?,
+            paths: strings(case, "paths")?,
+            status,
+            reported,
+        })
+    })
+}
+
 fn strings(case: &Node, key: &str) -> Result<Vec<String>, String> {
     case.get(key)
         .and_then(Node::as_seq)

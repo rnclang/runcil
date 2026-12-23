@@ -1,5 +1,5 @@
 //! The stages of the pinned specification that this repository runs: syntax,
-//! check, evaluate, run, lint, tool, test, doc and history. Each stage owns
+//! check, evaluate, run, lint, tool, test, doc, history and convert. Each stage owns
 //! its part of the list of expected failures.
 
 mod evaluate;
@@ -55,6 +55,7 @@ impl Results {
                         | "test"
                         | "doc"
                         | "history"
+                        | "convert"
                 ),
                 "unknown stage in {line:?}"
             );
@@ -496,19 +497,12 @@ fn history_cases_of_the_specification() {
     });
 }
 
-/// runcil has no command `convert` yet (rnclang/runcil#58). The test fails
-/// when it has one, so the change that adds the command runs the cases.
 #[test]
-fn convert_cases_are_not_supported() {
-    let count: usize = case_files("convert")
-        .iter()
-        .map(|path| rcl_conformance::names(path).unwrap().len())
-        .sum();
-    println!("convert: {count} cases, not supported: rnclang/runcil#58");
-    assert!(
-        !tool::Runner::new("convert").has("convert"),
-        "runcil has the command convert: run its cases as a stage"
-    );
+fn convert_cases_of_the_specification() {
+    let cli = tool::Runner::new("convert");
+    stage("convert", rcl_conformance::convert_cases, |case| {
+        (&case.name, cli.convert(case))
+    });
 }
 
 #[test]

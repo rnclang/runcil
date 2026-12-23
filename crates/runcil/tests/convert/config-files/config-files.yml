@@ -1,0 +1,71 @@
+- name: Manage configuration files
+  hosts: all
+  become: true
+  handlers:
+    - name: apply sysctl
+      command: sysctl --system
+    - name: restart ssh
+      service:
+        name: ssh
+        state: restarted
+  tasks:
+    - name: Install the kernel settings
+      copy:
+        src: 99-tuning.conf
+        dest: /etc/sysctl.d/99-tuning.conf
+        backup: yes
+      notify: apply sysctl
+
+    - name: Turn off password logins
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PasswordAuthentication'
+        line: PasswordAuthentication no
+        validate: sshd -t -f %s
+      notify: restart ssh
+
+    - name: Remove the old banner line
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^Banner '
+        state: absent
+
+    - name: Add the internal hosts
+      blockinfile:
+        path: /etc/hosts
+        block: |
+          10.0.0.10 db01
+          10.0.0.11 db02
+
+    - name: Create the data directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: 0750
+      with_items:
+        - /srv/data
+        - /srv/backup
+
+    - name: Link the log directory
+      file:
+        src: /srv/data/log
+        dest: /var/log/app
+        state: link
+
+    - name: Wait for the socket
+      stat:
+        path: /run/app.sock
+      register: sock
+      until: sock.stat.exists
+      retries: 10
+      delay: 3
+
+    - name: Set a decimal mode
+      file:
+        path: /srv/data/readme
+        mode: 644
+
+    - name: Remove a stale file
+      file:
+        path: /srv/data/stale.pid
+        state: absent

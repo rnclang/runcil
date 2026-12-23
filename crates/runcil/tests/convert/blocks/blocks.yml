@@ -1,0 +1,48 @@
+- name: Deploy the application
+  hosts: app
+  vars:
+    release: "2.4.1"
+    app_dir: /srv/app
+  tasks:
+    - name: Prepare
+      become: true
+      block:
+        - name: Create the release directory
+          file:
+            path: "{{ app_dir }}/releases/{{ release }}"
+            state: directory
+            owner: app
+        - name: Point current at the release
+          file:
+            path: "{{ app_dir }}/current"
+            src: "{{ app_dir }}/releases/{{ release }}"
+            state: link
+
+    - name: Migrate
+      block:
+        - name: Run the migrations
+          command: "{{ app_dir }}/current/bin/migrate --to {{ release }}"
+          register: migration
+      rescue:
+        - name: Roll back
+          command: "{{ app_dir }}/current/bin/migrate --rollback"
+        - name: Stop the deploy
+          fail:
+            msg: "The migration of {{ release }} failed"
+      always:
+        - name: Clean the lock
+          file:
+            path: /tmp/migrate.lock
+            state: absent
+
+    - name: Use the migration result
+      debug:
+        var: migration
+
+    - name: Restart the application
+      become: true
+      vars:
+        unit: app.service
+      service:
+        name: "{{ unit }}"
+        state: restarted

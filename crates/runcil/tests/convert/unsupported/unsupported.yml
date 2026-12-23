@@ -1,0 +1,55 @@
+- name: Things that Runcil does differently
+  hosts: all
+  serial: 2
+  strategy: free
+  remote_user: deploy
+  vars:
+    api_token: !vault |
+      $ANSIBLE_VAULT;1.1;AES256
+      6162636465666768696a6b6c6d6e6f70
+    motd: "{{ lookup('file', 'motd.txt') }}"
+  tasks:
+    - name: Start a long job
+      command: /usr/local/bin/reindex
+      async: 600
+      poll: 0
+
+    - name: Run the migration once
+      command: /srv/app/bin/migrate
+      run_once: true
+
+    - name: Tell the load balancer
+      command: /usr/local/bin/lb-drain {{ inventory_hostname }}
+      delegate_to: lb01
+
+    - name: Add a host
+      add_host:
+        name: extra01
+        groups: web
+
+    - name: Group by system
+      group_by:
+        key: "os_{{ ansible_facts['distribution'] }}"
+
+    - name: Render the configuration
+      template:
+        src: app.conf.j2
+        dest: /etc/app.conf
+
+    - name: Use a role
+      include_role:
+        name: common
+
+    - name: Write the token
+      copy:
+        dest: /etc/app/token
+        content: "{{ api_token }}"
+        mode: "0600"
+
+    - name: Read a remote file
+      shell: cat /etc/hostname | tr a-z A-Z
+      register: upper
+
+    - name: Compare with a filter
+      debug:
+        msg: "{{ upper.stdout | lower }}"

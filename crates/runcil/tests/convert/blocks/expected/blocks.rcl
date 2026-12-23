@@ -1,0 +1,44 @@
+## Deploy the application
+##
+## Converted from blocks.yml:1. Ansible ran the play on the hosts app.
+
+values:
+    release: "2.4.1"
+    app_dir: "/srv/app"
+
+# Prepare
+
+sudo.directory "$(app_dir)/releases/$(release)":
+    title: "Create the release directory"
+    owner: "app"
+
+sudo.link "$(app_dir)/current":
+    title: "Point current at the release"
+    to: "$(app_dir)/releases/$(release)"
+
+group "Migrate":
+    policy:
+        allowFail: true
+    steps:
+        exec ["$(app_dir)/current/bin/migrate", "--to", release] as migration:
+            title: "Run the migrations"
+            policy:
+                changedWhen: true
+    on failure:
+        exec ["$(app_dir)/current/bin/migrate", "--rollback"]:
+            title: "Roll back"
+
+        fail "The migration of $(release) failed":
+            title: "Stop the deploy"
+    always:
+        file "/tmp/migrate.lock":
+            title: "Clean the lock"
+            state: "absent"
+
+# - name: Use the migration result
+#   debug:
+#     var: migration
+fail "Not converted: migration is set inside the block at line 21, and a group keeps its names (blocks.yml:38)"
+
+sudo.service.restart "app.service":
+    title: "Restart the application"
