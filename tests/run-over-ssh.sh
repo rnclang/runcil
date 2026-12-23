@@ -142,4 +142,32 @@ fi
 grep -q RCL5307 "$work/err" || fail "the error is not RCL5307"
 $docker exec "$RCL_TEST_SSH_PREFIX-jump" test ! -e /tmp/started ||
     fail "the step ran on a machine of another system"
-echo "run-over-ssh.sh: both scenarios behave as expected"
+
+# A dry run of package.upgrade names the packages, and a later step reads
+# them.
+cat >"$work/upgrade.rcl" <<'EOF'
+param port: int
+param known: string
+secret key: string
+
+sessions:
+    server: ssh:
+        host: "127.0.0.1"
+        port: port
+        user: "rcl"
+        identity: key
+        verify: "new"
+        knownHosts: known
+
+server.package.upgrade as up
+message "will upgrade: $(join([p.name for p in up.output.upgraded], ' '))"
+EOF
+simulate="LC_ALL=C apt-get upgrade --with-new-pkgs --simulate"
+names=$($docker exec "$RCL_TEST_SSH_PREFIX-jump" sh -c "$simulate" |
+    sed -n 's/^Inst \([^ :]*\)[^ ]* \[.*/\1/p' | paste -sd ' ' -)
+"$runcil" run "$work/upgrade.rcl" --dry-run --port "$RCL_TEST_SSH_PORT" \
+    --known "$work/known" --secret-file "key=$RCL_TEST_SSH_KEYS/id_ed25519" \
+    >"$work/out" 2>"$work/err" || fail "the dry run failed"
+cat "$work/out" "$work/err" | grep -qxF "will upgrade: $names" ||
+    fail "the dry run does not name the packages: $names"
+echo "run-over-ssh.sh: the scenarios behave as expected"

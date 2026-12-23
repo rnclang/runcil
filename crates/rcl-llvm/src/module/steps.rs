@@ -597,6 +597,7 @@ impl<'a> Gen<'a> {
             ExprKind::Record {
                 fields,
                 field_indices,
+                ..
             } => {
                 let ty = self.plan.record(value.ty.record()?)?;
                 for (place, field) in fields.iter().enumerate() {

@@ -13,9 +13,3 @@ check/packages.yaml	a package that was not fetched
 check/packages.yaml	a package whose files do not have the digest of the lock file
 check/packages.yaml	code that is not Runcil in a package that allow.native does not name
 check/packages.yaml	code that is not Runcil in a package that allow.native names
-run/dry-run-outputs.yaml	a later step reads the known entries of an operation and of a group	rnclang/runcil#473
-run/dry-run-outputs.yaml	an entry after an unknown one fails as in a run	rnclang/runcil#473
-run/dry-run-outputs.yaml	an entry that reads an unknown value leaves the other entries known	rnclang/runcil#473
-run/dry-run-outputs.yaml	the items of a repeated step keep the known entries	rnclang/runcil#473
-run/package-upgrade.yaml	a dry run names the packages of the plan	rnclang/runtime#207
-run/package-upgrade.yaml	a dry run without a plan knows nothing	rnclang/runtime#207

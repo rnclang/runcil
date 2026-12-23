@@ -1214,6 +1214,11 @@ pub enum ExprKind {
         /// belong to omitted optional fields and remain Missing.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         field_indices: Vec<u32>,
+        /// Whether a dry run judges each field on its own, as an entry of
+        /// `outputs`: a field that reads an unknown value is unknown, and
+        /// the others keep their values (dry-run.md, section 3.3).
+        #[serde(default, skip_serializing_if = "is_false")]
+        apart: bool,
     },
     /// A call to an eager standard function without explicit type arguments.
     Call {
@@ -2594,6 +2599,7 @@ impl<'a> Validator<'a> {
             ExprKind::Record {
                 fields,
                 field_indices,
+                ..
             } => {
                 let Some(record) = expr.ty.record().and_then(|r| self.records.get(r)) else {
                     fail!("{} needs a record type", expr.at);

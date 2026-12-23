@@ -1439,6 +1439,7 @@ impl Checker<'_> {
                 ExprKind::Record {
                     fields,
                     field_indices,
+                    ..
                 },
                 Type::Record(target),
             ) => {
@@ -1739,9 +1740,12 @@ impl Checker<'_> {
     }
 
     /// The record of `outputs`, which has no field for `{}` (language.md,
-    /// section 11.2).
+    /// section 11.2). A dry run judges each of its entries on its own
+    /// (dry-run.md, section 3.3).
     pub(crate) fn output_fields(&mut self, block: &ast::Fields, place: Place) -> Option<Expr> {
-        self.anonymous_record(block, place, &Peers::default())
+        let mut value = self.anonymous_record(block, place, &Peers::default())?;
+        judge_apart(&mut value);
+        Some(value)
     }
 
     fn anonymous_record(
@@ -1806,6 +1810,7 @@ impl Checker<'_> {
             kind: ExprKind::Record {
                 fields: values,
                 field_indices: Vec::new(),
+                apart: false,
             },
         })
     }
@@ -2485,6 +2490,13 @@ fn widen(value: &mut Expr, target: &Type) {
         value.kind = ExprKind::Widen {
             value: Box::new(inner),
         };
+    }
+}
+
+/// Marks the record of `outputs` for a dry run.
+pub(crate) fn judge_apart(outputs: &mut Expr) {
+    if let ExprKind::Record { apart, .. } = &mut outputs.kind {
+        *apart = true;
     }
 }
 

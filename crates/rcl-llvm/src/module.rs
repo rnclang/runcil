@@ -1042,6 +1042,7 @@ impl<'a> Gen<'a> {
             ExprKind::Record {
                 fields,
                 field_indices,
+                apart,
             } => {
                 let record = expr
                     .ty
@@ -1052,8 +1053,12 @@ impl<'a> Gen<'a> {
                 self.record_count += 1;
                 self.record_layout(record, &id)?;
                 let fields: Vec<_> = fields.iter().collect();
-                let (ptr, _) =
-                    self.values_in_order(body, &fields, field_indices, record.fields.len())?;
+                let width = record.fields.len();
+                let ptr = if *apart {
+                    self.entries(body, &fields, field_indices, width)?
+                } else {
+                    self.values_in_order(body, &fields, field_indices, width)?.0
+                };
                 self.call(body, "rcl_rec_new", &[&format!("@record.{id}"), &ptr, dest])?;
             }
             // `expose` changes no value (language.md, section 24.4).
@@ -1382,6 +1387,52 @@ impl<'a> Gen<'a> {
         }
         Ok((pointers[0].clone(), width.to_string()))
     }
+
+    /// As [`Self::values_in_order`] for the entries of `outputs`: an entry
+    /// that reads an unknown value is unknown, and the next one is evaluated
+    /// all the same. Each entry has a function, which gives 2 then.
+    fn entries(
+        &mut self,
+        body: &mut Body,
+        exprs: &[&Expr],
+        indices: &[u32],
+        width: usize,
+    ) -> Result<String, Error> {
+        if width == 0 {
+            return Ok("null".to_owned());
+        }
+        let first = body.reserve(width);
+        let pointers: Vec<String> = (0..width).map(|i| body.slot(first + i)).collect();
+        for (i, e) in exprs.iter().enumerate() {
+            let slot = &pointers[indices.get(i).map_or(i, |&n| n as usize)];
+            if !reads(e) {
+                self.eval(body, e, slot)?;
+                continue;
+            }
+            let function = self.thunk(e)?;
+            let status = body.name("v");
+            body.line(&format!(
+                "{status} = call i32 @{function}(ptr %ctx, ptr %frame, ptr {slot})"
+            ));
+            let (test, unknown) = (body.name("test"), body.name("unknown"));
+            let (known, done) = (body.name("known"), body.name("done"));
+            body.line(&format!("{test} = icmp eq i32 {status}, 2"));
+            body.line(&format!("br i1 {test}, label {unknown}, label {known}"));
+            body.block(&unknown);
+            self.call(body, "rcl_v_unknown", &[slot])?;
+            body.line(&format!("br label {done}"));
+            body.block(&known);
+            body.check(&status);
+            body.line(&format!("br label {done}"));
+            body.block(&done);
+        }
+        Ok(pointers[0].clone())
+    }
+}
+
+/// Whether the expression reads a name, whose value can be unknown.
+fn reads(expr: &Expr) -> bool {
+    matches!(expr.kind, ExprKind::Var { .. }) || expr.children().into_iter().any(reads)
 }
 
 /// Whether the value of a changed static type needs another layout.

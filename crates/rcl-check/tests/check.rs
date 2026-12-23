@@ -1063,6 +1063,7 @@ output: Server =
         let ExprKind::Record {
             fields,
             field_indices,
+            ..
         } = &mut bad.scenario.output.as_mut().unwrap().kind
         else {
             panic!("record")
@@ -1077,6 +1078,7 @@ output: Server =
     let ExprKind::Record {
         fields,
         field_indices,
+        ..
     } = &mut bad.scenario.output.as_mut().unwrap().kind
     else {
         panic!("record")
@@ -5434,6 +5436,75 @@ output: config.config.role
             "{source}"
         );
     }
+}
+
+/// A dry run judges each entry of `outputs` on its own, and `output` as a
+/// whole (dry-run.md, section 3.3).
+#[test]
+fn only_the_record_of_outputs_is_judged_entry_by_entry() {
+    let source = r#"type Pair:
+    a: int
+    b: string
+
+param family: string
+
+exec "make" as build:
+    outputs:
+        code: result.exitCode
+        name: "app"
+
+group "g" as g:
+    steps:
+        exec "x" as x
+    outputs:
+        x: x.exitCode
+
+match family as m:
+    "a":
+        exec "y" as y
+        outputs:
+            n: 1
+            y: y.text
+    else:
+        outputs:
+            y: "z"
+            n: 2
+
+exec "z" as z:
+    output: Pair {a: result.exitCode ?? 0, b: "b"}
+
+outputs:
+    code: build.output.code
+    pair: Pair {a: 1, b: family}
+"#;
+    let plan = check_all(source).unwrap();
+    round_trip("outputs", &plan);
+    let apart = |value: &Option<rcl_plan::Expr>| match &value.as_ref().unwrap().kind {
+        ExprKind::Record { apart, .. } => *apart,
+        kind => panic!("no record: {kind:?}"),
+    };
+    let steps = &plan.scenario.steps;
+    let output = |i: usize| match &steps[i] {
+        Step::Operation(op) => &op.output,
+        Step::Group(group) => &group.steps.output,
+        step => panic!("{step:?}"),
+    };
+    assert!(apart(output(0)));
+    assert!(apart(output(1)));
+    let Step::Match(step) = &steps[2] else {
+        panic!("no match step");
+    };
+    assert!(apart(&step.cases[0].steps.output));
+    assert!(apart(&step.fallback.as_ref().unwrap().output));
+    assert!(!apart(output(3)));
+    assert!(apart(&plan.scenario.output));
+    let ExprKind::Record { fields, .. } = &plan.scenario.output.as_ref().unwrap().kind else {
+        panic!("no record");
+    };
+    assert!(matches!(
+        fields[1].kind,
+        ExprKind::Record { apart: false, .. }
+    ));
 }
 
 #[test]

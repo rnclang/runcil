@@ -118,6 +118,7 @@ impl Checker<'_> {
             kind: ExprKind::Record {
                 fields,
                 field_indices: Vec::new(),
+                apart: false,
             },
         }
     }
