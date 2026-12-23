@@ -4375,6 +4375,57 @@ fn parameter_defaults_can_read_arguments_that_would_make_an_apparent_cycle() {
     round_trip("supplied arguments as a record", &p);
 }
 
+/// The plan holds the value of every argument of a step, so that a backend
+/// needs no contract.
+#[test]
+fn an_argument_that_is_not_bound_has_the_default_of_its_contract() {
+    let rows = [
+        (
+            "exec \"id\"\n",
+            "exec \"id\", okCodes: [0], readOnly: false\n",
+        ),
+        (
+            "exec \"id\", readOnly: true\n",
+            "exec \"id\", readOnly: true, okCodes: [0]\n",
+        ),
+        (
+            "file \"/etc/app.key\", mode: 0o640\n",
+            "file \"/etc/app.key\", mode: 0o640, state: \"present\"\n",
+        ),
+        (
+            "fs.bytes \"/etc/app.key\"\n",
+            "fs.bytes \"/etc/app.key\", limit: 1048576\n",
+        ),
+        (
+            "http.get \"https://example.com\"\n",
+            "http.get \"https://example.com\", maxBody: 1048576, redirects: 10, connectTimeout: 30s\n",
+        ),
+        (
+            "param codes: list[int] = [0]\nexec \"id\", okCodes: args.codes\n",
+            "param codes: list[int] = [0]\nexec \"id\", okCodes: default(args.codes, [0]), readOnly: false\n",
+        ),
+        (
+            "defaults for exec: okCodes: [0, 1]\nexec \"id\"\n",
+            "exec \"id\", okCodes: [0, 1], readOnly: false\n",
+        ),
+    ];
+    for (short, full) in rows {
+        let plan = check_all(short).unwrap_or_else(|d| panic!("{short}: {d:?}"));
+        round_trip(short, &plan);
+        assert_eq!(
+            without_positions(&plan),
+            without_positions(&check_all(full).unwrap()),
+            "{short}"
+        );
+    }
+
+    let plan = check_all("exec \"id\"\nexec \"id\"\n").unwrap();
+    let Step::Operation(op) = &plan.scenario.steps[1] else {
+        panic!("an operation")
+    };
+    assert_eq!((op.args[1].at.line, op.args[1].at.column), (2, 1));
+}
+
 #[test]
 fn defaults_match_explicit_arguments_and_replace_the_whole_map() {
     let short = r#"param dir: string

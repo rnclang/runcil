@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use rcl_contract::{Argument, Contract, Limit, Literal, Operation as Contracted, Sink};
 use rcl_diag::{Code, Span};
 use rcl_plan::{
-    Arg, Each, Expr, ExprKind, Field, Form, Level, MapEntry, Operation, RecordType, Type, VarId,
-    VarKind,
+    Arg, BinaryOp, Constant, Each, Expr, ExprKind, Field, Form, Level, MapEntry, Operation, Pos,
+    Presence, RecordType, Type, VarId, VarKind,
 };
 use rcl_syntax::ast::{self, ArgValue, Key, Property};
 
@@ -25,6 +25,20 @@ const EXEC_READ: &str = "exec.read";
 
 /// The message of `RCL2208` for a script (language.md, section 12.11).
 const COMPUTED_SCRIPT: &str = "a script is a string literal or a constant expression. Use exec with a list to run a computed script";
+
+/// The value of a default in a contract.
+fn constant(value: &rcl_contract::Value) -> Constant {
+    use rcl_contract::Value;
+    match value {
+        Value::Bool(value) => Constant::Bool(*value),
+        Value::Int(n) => Constant::Int(*n),
+        Value::Duration(text) => {
+            Constant::Duration(consts::parse_duration(text).expect("a duration of a contract"))
+        }
+        Value::String(text) => Constant::String(text.clone()),
+        Value::List(items) => Constant::List(items.iter().map(constant).collect()),
+    }
+}
 
 /// Section 3.6 of operations.md. An unrelated operation can use these
 /// names for arguments with different meanings.
@@ -752,10 +766,11 @@ impl<'a> Checker<'a> {
             }),
             _ => Vec::new(),
         };
+        self.contract_defaults(op, head, &mut args);
         // `sh` is the `exec` of its arguments, and `probe` a form of `exec`
         // (operations.md, sections 3.7 and 3.8).
         if is_script(op) {
-            args = self.script_exec(op, args);
+            args = self.script_exec(args);
         }
         // `sensitive: true` hides the diff of an operation without an output
         // too (operations.md, section 4.5).
@@ -1266,6 +1281,48 @@ impl<'a> Checker<'a> {
         };
         self.error(Code::NotStatic, key.span(), message);
         None
+    }
+
+    /// Gives every argument with a default in the contract its value: the
+    /// default after the arguments that are bound, and as the fallback of a
+    /// value that can be missing (language.md, section 5.7).
+    fn contract_defaults(&self, op: &Contracted, head: Span, args: &mut Vec<Arg>) {
+        for arg in &op.args {
+            let (Some(default), Ok(ty)) = (&arg.default, arg.ty.parse::<Type>()) else {
+                continue;
+            };
+            let default = |at: &Pos| crate::expr::default_expr(&constant(default), &ty, at);
+            if let Some(bound) = args.iter_mut().find(|a| a.name == arg.name) {
+                if self.presence(&bound.value) != Presence::Present {
+                    let default = default(&bound.at);
+                    bound.value = self.or_default(bound.value.clone(), default);
+                }
+                continue;
+            }
+            let at = self.pos(head);
+            args.push(Arg {
+                name: arg.name.clone(),
+                value: default(&at),
+                at,
+            });
+        }
+    }
+
+    /// `value`, or `default` where the value is missing.
+    pub(crate) fn or_default(&self, value: Expr, default: Expr) -> Expr {
+        if self.presence(&value) == Presence::Present {
+            return value;
+        }
+        Expr {
+            ty: default.ty.clone(),
+            at: value.at.clone(),
+            level: Level::Public,
+            kind: ExprKind::Binary {
+                op: BinaryOp::Default,
+                left: Box::new(value),
+                right: Box::new(default),
+            },
+        }
     }
 
     /// Tests a constant value against `enum`, `minimum`, `maximum` and

@@ -243,10 +243,57 @@ pub struct Argument {
     /// Whether only a module of `std/` can bind the argument (language.md,
     /// section 13.16).
     pub std: bool,
-    /// The default as text, if the contract gives a scalar one.
-    pub default: Option<String>,
+    /// The value of an argument that is not bound, of the type of the
+    /// argument.
+    pub default: Option<Value>,
     /// The class of the sink (`sensitive`).
     pub sensitive: Sink,
+}
+
+/// The default of an [`Argument`], in the types that the contracts use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    /// A truth value.
+    Bool(bool),
+    /// An integer.
+    Int(i64),
+    /// A duration in the spelling of the language, such as `30s`.
+    Duration(String),
+    /// A text.
+    String(String),
+    /// A list with one type of element.
+    List(Vec<Value>),
+}
+
+impl Value {
+    /// The text of a string.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The value of the type `ty` that a contract writes as `node`.
+    fn of(node: &Node, ty: &str) -> Option<Value> {
+        match (ty, node) {
+            ("bool", Node::Scalar(text)) => text.parse().ok().map(Value::Bool),
+            ("int", Node::Scalar(text)) => text.parse().ok().map(Value::Int),
+            ("string", Node::Scalar(text)) => Some(Value::String(text.clone())),
+            ("duration", Node::Map(entries)) => match entries.as_slice() {
+                [(key, Node::Scalar(text))] if key == "$duration" && duration(text, false) => {
+                    Some(Value::Duration(text.clone()))
+                }
+                _ => None,
+            },
+            (_, Node::Seq(items)) => {
+                let item = ty.strip_prefix("list[")?.strip_suffix(']')?;
+                let items = items.iter().map(|node| Value::of(node, item));
+                items.collect::<Option<_>>().map(Value::List)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What a target provides.
@@ -804,8 +851,11 @@ fn argument(name: &str, arg: &str, decl: &Node) -> Result<Argument, Error> {
         std: flag(decl, "std")?,
         default: decl
             .get("default")
-            .and_then(Node::as_str)
-            .map(str::to_owned),
+            .map(|node| {
+                Value::of(node, ty)
+                    .ok_or_else(|| Error(format!("{} is no value of type {ty}", at("default"))))
+            })
+            .transpose()?,
     })
 }
 

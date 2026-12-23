@@ -1,6 +1,6 @@
 //! Tests of the contracts and profiles of the specification.
 
-use rcl_contract::{Change, Contract, Limit, Literal, Profile, Profiles, SessionProfile};
+use rcl_contract::{Change, Contract, Limit, Literal, Profile, Profiles, SessionProfile, Value};
 
 #[test]
 fn the_contracts_of_the_specification_load() {
@@ -216,6 +216,13 @@ fn process_metadata_is_checked_at_load_time() {
         "changed: false, arguments: {x: {type: int, literal: script}}",
         "changed: false, arguments: {x: {type: int, required: true, default: 1}}",
         "changed: false, arguments: {x: {type: duration, minimum: {$duration: 3q}}}",
+        "changed: false, arguments: {x: {type: int, default: one}}",
+        "changed: false, arguments: {x: {type: bool, default: 1}}",
+        "changed: false, arguments: {x: {type: duration, default: 3s}}",
+        "changed: false, arguments: {x: {type: duration, default: {$duration: 3q}}}",
+        "changed: false, arguments: {x: {type: \"list[int]\", default: 1}}",
+        "changed: false, arguments: {x: {type: \"list[int]\", default: [one]}}",
+        "changed: false, arguments: {x: {type: \"map[int]\", default: {a: 1}}}",
     ] {
         assert!(Contract::parse(&contract(fields)).is_err(), "{fields}");
     }
@@ -270,5 +277,26 @@ fn a_manifest_takes_the_keys_of_std_readme() {
         "package: a/b\nlanguage: 1\noperations:\n  x:\n    module: ./x.rcl\n    once: run\n",
     ] {
         assert!(Manifest::parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_default_has_the_type_of_its_argument() {
+    let contracts = rcl_contract::spec();
+    for (contract, op, arg, default) in [
+        ("core", "exec", "readOnly", Value::Bool(false)),
+        ("core", "exec", "okCodes", Value::List(vec![Value::Int(0)])),
+        ("core", "sh", "shell", Value::String("sh".to_owned())),
+        ("core", "fs.bytes", "limit", Value::Int(1_048_576)),
+        (
+            "net",
+            "http.get",
+            "connectTimeout",
+            Value::Duration("30s".to_owned()),
+        ),
+    ] {
+        let found = contracts.iter().find(|c| c.name == contract).unwrap();
+        let arg = found.operation(op).unwrap().arg(arg).unwrap();
+        assert_eq!(arg.default, Some(default), "{op}.{}", arg.name);
     }
 }

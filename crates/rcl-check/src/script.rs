@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use rcl_contract::{Operation as Contracted, Sink};
 use rcl_diag::{Code, Span};
-use rcl_plan::{Arg, BinaryOp, Expr, ExprKind, Level, MapEntry, Presence, Type};
+use rcl_plan::{Arg, Expr, ExprKind, Level, MapEntry, Type};
 use rcl_syntax::ast::{Piece, Str};
 
 use crate::command::inserted;
@@ -79,7 +79,7 @@ impl Checker<'_> {
     /// of `sh` in their order: `cmd` is `[shell, "-e", "-c", script]`, and
     /// `env` holds the entries of the invocation and the variables of the
     /// script, which win. The other arguments are those of the invocation.
-    pub(crate) fn script_exec(&self, op: &Contracted, args: Vec<Arg>) -> Vec<Arg> {
+    pub(crate) fn script_exec(&self, args: Vec<Arg>) -> Vec<Arg> {
         // The order of the source is the order of the evaluation, so the
         // new arguments take the places of those that they come from.
         let (mut script, mut shell, mut env) = (None, None, None);
@@ -93,6 +93,7 @@ impl Checker<'_> {
             }
         }
         let (script_place, script) = script.expect("a required argument");
+        let (shell_place, shell) = shell.expect("an argument with a default");
 
         let (text, variables) = match script.value.kind {
             ExprKind::List { mut items } => {
@@ -111,26 +112,19 @@ impl Checker<'_> {
             },
         };
 
-        let default = op.arg("shell").and_then(|a| a.default.as_deref());
-        let default = string(default.expect("the contract gives a shell"));
         // Only a shell that the run computes can fail, or have a value
         // outside the limits then.
-        let (mut cmd_place, mut cmd_at) = (script_place, script.at.clone());
-        let shell = match shell {
-            None => default,
-            Some((place, shell)) => {
-                if !rcl_fold::is_constant(&shell.value) {
-                    (cmd_place, cmd_at) = (place, shell.at);
-                }
-                self.or(shell.value, default)
-            }
+        let (cmd_place, cmd_at) = if rcl_fold::is_constant(&shell.value) {
+            (script_place, script.at.clone())
+        } else {
+            (shell_place, shell.at)
         };
         let mut cmd = Expr {
             ty: Type::list(Type::String),
             at: script.at.clone(),
             level: Level::Public,
             kind: ExprKind::List {
-                items: vec![shell, string("-e"), string("-c"), text],
+                items: vec![shell.value, string("-e"), string("-c"), text],
             },
         };
         self.mark(&mut cmd);
@@ -216,7 +210,7 @@ impl Checker<'_> {
             }
             _ => {
                 let at = given.at.clone();
-                let given = self.or(given, map(&at, Vec::new()));
+                let given = self.or_default(given, map(&at, Vec::new()));
                 let variables = map(&at, entries);
                 let (args, argument_indices) = if first {
                     (vec![given, variables], Vec::new())
@@ -234,24 +228,6 @@ impl Checker<'_> {
                     },
                 }
             }
-        }
-    }
-
-    /// `value`, or `default` where an argument whose value can be missing
-    /// is not bound (language.md, section 5.7).
-    fn or(&self, value: Expr, default: Expr) -> Expr {
-        if self.presence(&value) == Presence::Present {
-            return value;
-        }
-        Expr {
-            ty: default.ty.clone(),
-            at: value.at.clone(),
-            level: Level::Public,
-            kind: ExprKind::Binary {
-                op: BinaryOp::Default,
-                left: Box::new(value),
-                right: Box::new(default),
-            },
         }
     }
 }
