@@ -1658,7 +1658,7 @@ type Base:
 
 type Service:
     embed Base
-    tags: list[string] = ["web"]
+    labels: list[string] = ["web"]
     note: string? = null
 
 params:
@@ -1670,7 +1670,7 @@ output:
     address: address
     port: httpPort
     fromCLI: args.httpPort is present
-    tags: tags
+    labels: labels
     owner: params.owner
     note: note
 EOF
@@ -1682,19 +1682,19 @@ for mode in merged objects; do
     grep -F 'Public port.' embedded-help >/dev/null
     capture "embedded-basic-$mode" ./embedded --host db
     test "$(cat "embedded-basic-$mode.status")" = 0
-    test "$(cat "embedded-basic-$mode.out")" = '{"address":"db:443","port":443,"fromCLI":false,"tags":["web"],"owner":"ops","note":null}'
+    test "$(cat "embedded-basic-$mode.out")" = '{"address":"db:443","port":443,"fromCLI":false,"labels":["web"],"owner":"ops","note":null}'
     capture "embedded-override-$mode" ./embedded --host web --http-port 8080 --owner dev --note hello
     test "$(cat "embedded-override-$mode.status")" = 0
-    test "$(cat "embedded-override-$mode.out")" = '{"address":"web:8080","port":8080,"fromCLI":true,"tags":["web"],"owner":"dev","note":"hello"}'
-    capture "embedded-tags-$mode" ./embedded --host web --tags one --tags two
-    test "$(cat "embedded-tags-$mode.status")" = 0
-    test "$(cat "embedded-tags-$mode.out")" = '{"address":"web:443","port":443,"fromCLI":false,"tags":["one","two"],"owner":"ops","note":null}'
+    test "$(cat "embedded-override-$mode.out")" = '{"address":"web:8080","port":8080,"fromCLI":true,"labels":["web"],"owner":"dev","note":"hello"}'
+    capture "embedded-labels-$mode" ./embedded --host web --labels one --labels two
+    test "$(cat "embedded-labels-$mode.status")" = 0
+    test "$(cat "embedded-labels-$mode.out")" = '{"address":"web:443","port":443,"fromCLI":false,"labels":["one","two"],"owner":"ops","note":null}'
     capture "embedded-missing-$mode" ./embedded
     test "$(cat "embedded-missing-$mode.status")" = 2
     test ! -s "embedded-missing-$mode.out"
     grep -F 'the parameter host is required: give it with --host' "embedded-missing-$mode.err" >/dev/null
 done
-for result in basic override tags missing; do
+for result in basic override labels missing; do
     compare "embedded-$result-merged" "embedded-$result-objects"
 done
 

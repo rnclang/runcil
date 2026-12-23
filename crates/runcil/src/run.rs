@@ -21,7 +21,7 @@ use crate::{Failure, status};
 /// The options of a program that take a value (`spec/tool.md`, section
 /// "Options of a program"). Before the path they mean the same as after
 /// it, so `run` passes them on.
-const VALUE_OPTIONS: [&str; 8] = [
+const VALUE_OPTIONS: [&str; 10] = [
     "--args-file",
     "--events",
     "--secret-env",
@@ -30,15 +30,18 @@ const VALUE_OPTIONS: [&str; 8] = [
     "--inventory",
     "--limit",
     "--history",
+    "--tags",
+    "--skip-tags",
 ];
 
 /// The options of a program that take no value.
-const FLAG_OPTIONS: [&str; 5] = [
+const FLAG_OPTIONS: [&str; 6] = [
     "--verbose",
     "--dry-run",
     "--exit-code",
     "--run-handlers",
     "--no-history",
+    "--list-tags",
 ];
 
 /// Whether the option `name` of a program, without `--`, takes a value.

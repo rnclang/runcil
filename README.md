@@ -1051,6 +1051,47 @@ A value that only a run can give, such as the output of the process above, is
 unknown in a dry run. An expression that reads it is unknown too. A step with
 an unknown guard is reported as unknown, because it may run or not.
 
+## Run the steps of some tags
+
+`@tags` marks a step, a group or a `match` step, and `@unit.tags` marks every
+step of a file:
+
+```rcl
+param release: string
+
+@tags(always)
+exec.read "uname -r" as kernel
+
+@tags(install, upgrade)
+exec ["app", "install", release]
+
+@tags(never, rollback)
+exec "app rollback"
+
+message "The kernel is $(kernel.text)"
+```
+
+```text
+$ runcil run app.rcl --list-tags
+always
+install
+never
+rollback
+upgrade
+$ runcil run app.rcl --release 1.4 --tags install
+$ runcil run app.rcl --release 1.4 --tags rollback
+$ runcil run app.rcl --release 1.4 --skip-tags install
+```
+
+`--tags install` runs the first two steps: `always` is selected with every
+tag. A list with `never` runs only if `--tags` names a tag of that list, so
+the rollback needs `--tags rollback`. `--skip-tags` wins over `--tags`.
+
+A step that a run performs cannot read a step that the run leaves out. The
+program says so before its first step, with the positions of both steps and
+the status 2. `runcil check` finds such a read for a run without options
+(`RCL2012`).
+
 ## Show earlier runs
 
 A run writes a record: who ran which program, with which arguments, what it

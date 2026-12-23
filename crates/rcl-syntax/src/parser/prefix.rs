@@ -11,11 +11,13 @@ use rcl_diag::{Code, Span};
 /// What a construct takes before it (language.md, sections 39.12 and 40.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Owner {
-    /// An import, a parameter and a binding of `values`: every directive,
-    /// no prefix property.
+    /// An import, a parameter and a binding of `values`: `@build` and
+    /// `@nolint`, no prefix property.
     Directives,
-    /// A declaration other than a parameter, and a `match` step: `@build`.
+    /// A declaration other than a parameter: `@build`.
     Build,
+    /// A `match` step: `@build` and `@tags`.
+    Match,
     /// A group: every directive and the prefix properties of a group.
     Group,
     /// An invocation: every directive and every prefix property.
@@ -55,25 +57,30 @@ fn group_prefix(property: &Property) -> bool {
 
 impl Parser<'_> {
     /// Reads the directives and prefix properties at hand, each on lines of
-    /// its own. `prefixes` says if prefix properties can stand here.
-    pub(super) fn prefixes(&mut self, prefixes: bool) -> R<Chain> {
+    /// its own. `steps` says if a step can stand here: only a step takes
+    /// `@tags` and prefix properties.
+    pub(super) fn prefixes(&mut self, steps: bool) -> R<Chain> {
         let mut chain = Chain::default();
         while self.peek().kind == Kind::At {
             let at = self.peek().span;
             if self.nth(1).kind == Kind::LBracket {
-                if !prefixes {
+                if !steps {
                     return Err(self.unexpected(self.nth(1), "the name of a directive"));
                 }
                 chain.prefixes.push(self.prefix()?);
             } else if !chain.prefixes.is_empty() {
                 // Directives come before the prefix properties (section 3.6).
                 return Err(self.unexpected(self.nth(1), "a prefix property or its owner"));
+            } else if !steps && self.is_word(self.nth(1), "tags") {
+                // No step stands here (section 40.2).
+                return Err(self.unexpected(self.nth(1), "\"build\" or \"nolint\""));
             } else {
                 chain.directives.push(self.directive(false)?);
             }
             self.attached(at);
         }
         self.unique_entries(&chain.directives);
+        self.unique_tags(&chain.directives);
         Ok(chain)
     }
 
@@ -120,7 +127,9 @@ impl Parser<'_> {
             return Ok(Chain::default());
         };
         let directives = chain.directives.iter().all(|d| match owner {
-            Owner::Directives | Owner::Group | Owner::Invoke => true,
+            Owner::Group | Owner::Invoke => true,
+            Owner::Directives => d.kind != DirectiveKind::Tags,
+            Owner::Match => d.kind != DirectiveKind::NoLint,
             Owner::Build => d.kind == DirectiveKind::Build,
             Owner::Output => d.kind == DirectiveKind::NoLint,
             Owner::Nothing => false,
@@ -137,8 +146,8 @@ impl Parser<'_> {
         }
     }
 
-    /// `"@" name Args? ":" payload NL`. `unit` admits `@unit.build`, which
-    /// stands only at the start of a file (section 40.1).
+    /// `"@" name Args? (":" payload)? NL`. `unit` admits `@unit.build` and
+    /// `@unit.tags`, which stand only at the start of a file (section 40.1).
     pub(super) fn directive(&mut self, unit: bool) -> R<Directive> {
         let at = self.bump().span;
         let token = self.peek();
@@ -146,20 +155,25 @@ impl Parser<'_> {
         let kind = match self.text(token.span) {
             "build" => DirectiveKind::Build,
             "nolint" => DirectiveKind::NoLint,
+            "tags" => DirectiveKind::Tags,
             "unit" if unit => {
                 self.bump();
                 self.expect(Kind::Dot, "\".\" after unit")?;
                 let next = self.peek();
-                if !self.is_word(next, "build") {
-                    return Err(self.unexpected(next, "the name of a directive of the file"));
-                }
                 name.push(self.ident(next));
-                DirectiveKind::UnitBuild
+                match self.text(next.span) {
+                    "build" => DirectiveKind::UnitBuild,
+                    "tags" => DirectiveKind::UnitTags,
+                    _ => {
+                        return Err(self.unexpected(next, "the name of a directive of the file"));
+                    }
+                }
             }
             _ => return Err(self.unexpected(token, "the name of a directive")),
         };
         self.bump();
-        let args = if kind == DirectiveKind::NoLint {
+        let tags = matches!(kind, DirectiveKind::Tags | DirectiveKind::UnitTags);
+        let args = if kind == DirectiveKind::NoLint || tags {
             Some(self.symbols(true)?)
         } else if self.peek().kind == Kind::LParen {
             Some(self.symbols(false)?)
@@ -171,6 +185,20 @@ impl Parser<'_> {
         } else {
             None
         };
+        if let Some(args) = args.as_ref().filter(|_| tags) {
+            self.unique_symbols(args);
+            let span = at.to(args.span);
+            self.expect(Kind::Newline, "the end of the line after the tags")?;
+            return Ok(Directive {
+                at,
+                kind,
+                name,
+                args: Some(args.clone()),
+                selector,
+                payload: None,
+                span,
+            });
+        }
         self.expect(Kind::Colon, "\":\" before the payload of the directive")?;
         let payload = if kind == DirectiveKind::NoLint {
             self.reason()?
@@ -187,9 +215,42 @@ impl Parser<'_> {
             name,
             args,
             selector,
-            payload,
+            payload: Some(payload),
             span,
         })
+    }
+
+    /// A tag twice in one list: `RCL1201` at the second symbol (section
+    /// 40.8).
+    fn unique_symbols(&mut self, symbols: &Symbols) {
+        for (index, symbol) in symbols.symbols.iter().enumerate() {
+            if symbols.symbols[..index]
+                .iter()
+                .any(|s| s.name == symbol.name)
+            {
+                self.issue(
+                    Code::Repeated,
+                    symbol.span,
+                    format!("the tag {} is already in the list", symbol.name),
+                );
+            }
+        }
+    }
+
+    /// A second list of tags of one owner or of the file: `RCL1201` at its
+    /// `@` (section 40.8).
+    pub(super) fn unique_tags(&mut self, directives: &[Directive]) {
+        let mut lists = directives
+            .iter()
+            .filter(|d| matches!(d.kind, DirectiveKind::Tags | DirectiveKind::UnitTags));
+        lists.next();
+        for directive in lists {
+            self.issue(
+                Code::Repeated,
+                directive.at,
+                "the tags are already given: write them in one list",
+            );
+        }
     }
 
     /// `"[" ID ("." ID)* "]"`: the path of a property, written as it is.
@@ -253,10 +314,10 @@ impl Parser<'_> {
         }
     }
 
-    /// `"(" Symbols ")"` for the rules of `@nolint`, or `"(" ID ")"` for the
-    /// selector of `@build` when not `many`.
+    /// `"(" Symbols ")"` for the rules of `@nolint` and for tags, or
+    /// `"(" ID ","? ")"` for the selector of `@build` when not `many`.
     fn symbols(&mut self, many: bool) -> R<Symbols> {
-        let open = self.expect(Kind::LParen, "\"(\" before the names of the rules")?;
+        let open = self.expect(Kind::LParen, "\"(\" before the arguments")?;
         let mut symbols = Vec::new();
         loop {
             if many {
@@ -267,13 +328,12 @@ impl Parser<'_> {
                     name: id.name,
                     span: id.span,
                 });
-                break;
             }
             if self.peek().kind != Kind::Comma {
                 break;
             }
             self.bump();
-            if self.peek().kind == Kind::RParen {
+            if self.peek().kind == Kind::RParen || !many {
                 break;
             }
         }
@@ -288,7 +348,7 @@ impl Parser<'_> {
     /// `Symbol = ID ("-" ID)*`. No space and no line break stands before or
     /// after a hyphen (section 33.14, rule 15).
     fn symbol(&mut self) -> R<Symbol> {
-        let first = self.expect_ident("the name of a rule")?;
+        let first = self.expect_ident("a symbol")?;
         let mut name = first.name;
         let mut span = first.span;
         while matches!(self.peek().kind, Kind::Minus | Kind::Dash) {

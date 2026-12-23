@@ -1254,3 +1254,44 @@ fn an_operation_that_is_a_module_marks_its_row() {
     assert_eq!(ir.matches("@params.m0 = ").count(), 1);
     assemble(&llvm_as(), "operation-module", &ir).expect("valid module");
 }
+
+/// The tables of the selection: one row for each row of the steps, the
+/// tables of a module once, and nothing in a program without a tag.
+#[test]
+fn a_program_with_tags_has_the_tables_of_the_selection() {
+    let module = "@unit.tags(web)\n\nparam site: string\n\n@tags(configure)\nmessage site\n";
+    let source = "import \"./web.rcl\"\n\n@tags(always)\nexec.read \"uname\" as system\n\nvalues:\n    name: system.text\n    changed: system.changed\n\n@tags(site)\nweb site: name\n@tags(site)\nweb site: \"b\"\n";
+    let files = [("web.rcl", module)];
+    let ir = generate(&project_plan(source, &files), &pack()).expect("a program with tags");
+    let lines = |start: &str| ir.lines().filter(|l| l.starts_with(start)).count();
+    // The scenario and the module, which two steps invoke.
+    assert_eq!(lines("@seq."), 1, "{ir}");
+    assert_eq!(lines("@sel.steps."), 2, "{ir}");
+    assert_eq!(lines("@tags = "), 1, "{ir}");
+    let program = ir.lines().find(|l| l.starts_with("@program = ")).unwrap();
+    assert!(program.contains("ptr @rcl_selection"), "{program}");
+    // An address names a step, so equal tables of steps are not merged.
+    let steps: Vec<_> = ir.lines().filter(|l| l.starts_with("@steps.")).collect();
+    assert_eq!(steps.len(), 2);
+    assert!(
+        steps.iter().all(|l| !l.contains("unnamed_addr")),
+        "{steps:?}"
+    );
+    assemble(&llvm_as(), "tags", &ir).expect("a program with tags");
+
+    let strip = |text: &str| {
+        let lines = text
+            .lines()
+            .filter(|l| !l.starts_with('@') || l.starts_with("@["));
+        lines.collect::<Vec<_>>().join("\n") + "\n"
+    };
+    let files = [("web.rcl", strip(module))];
+    let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let ir = generate(&project_plan(&strip(source), &files), &pack()).expect("without tags");
+    assert!(
+        !ir.lines()
+            .any(|l| l.starts_with("@sel.") || l.starts_with("@tags"))
+    );
+    let program = ir.lines().find(|l| l.starts_with("@program = ")).unwrap();
+    assert!(!program.contains("rcl_selection"), "{program}");
+}

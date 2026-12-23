@@ -321,8 +321,9 @@ pub struct Binding {
     pub span: Span,
 }
 
-/// A directive for the tools, such as `@build(os): "linux"` (language.md,
-/// chapter 40). It is no property of its owner.
+/// A directive, such as `@build(os): "linux"` or `@tags(install)`
+/// (language.md, chapter 40): a static statement about its owner or about
+/// the file. It is no property of its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Directive {
     /// The `@`.
@@ -337,9 +338,10 @@ pub struct Directive {
     /// rules of `@nolint` (language.md, section 40.6).
     pub selector: Option<Selector>,
     /// The payload after the colon: the condition of `@build`, or the
-    /// reason of `@nolint`, a string literal.
-    pub payload: Expr,
-    /// From the `@` to the end of the payload.
+    /// reason of `@nolint`, a string literal. `None` for `@tags` and
+    /// `@unit.tags`.
+    pub payload: Option<Expr>,
+    /// From the `@` to the end of the payload or of the arguments.
     pub span: Span,
 }
 
@@ -352,6 +354,11 @@ pub enum DirectiveKind {
     UnitBuild,
     /// `@nolint`: the named lint rules report nothing about the owner.
     NoLint,
+    /// `@tags`: the options `--tags` and `--skip-tags` of a program select
+    /// the owner by the symbols (section 40.8).
+    Tags,
+    /// `@unit.tags`: the same for every step of the file.
+    UnitTags,
 }
 
 /// The arguments of a directive in parentheses.

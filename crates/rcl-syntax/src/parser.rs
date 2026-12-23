@@ -477,8 +477,10 @@ impl<'a> Parser<'a> {
     /// `File = UnitDirective* Import* Decl* Item* Output? EOF`.
     fn file(&mut self) -> File {
         let (declarations, items, output) = self.statements(true);
+        let directives = std::mem::take(&mut self.unit_directives);
+        self.unique_tags(&directives);
         File {
-            directives: std::mem::take(&mut self.unit_directives),
+            directives,
             declarations,
             items,
             output,
@@ -558,7 +560,8 @@ impl<'a> Parser<'a> {
                     let owner = match word {
                         "import" | "param" | "primary" | "secret" => Owner::Directives,
                         "params" | "type" | "defaults" | "resources" | "template" | "test"
-                        | "handler" | "match" => Owner::Build,
+                        | "handler" => Owner::Build,
+                        "match" => Owner::Match,
                         "group" => Owner::Group,
                         "output" | "outputs" => Owner::Output,
                         "session" | "sessions" | "values" => Owner::Nothing,

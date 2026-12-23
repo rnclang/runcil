@@ -38,6 +38,9 @@ pub(super) struct Entry {
     pub usage: Option<String>,
     pub params: Vec<Parameter>,
     pub imports: Vec<Import>,
+    /// The tags that the directives of the file write.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Output>,
 }
@@ -247,6 +250,7 @@ impl Selection {
                 usage,
                 params,
                 imports,
+                tags: rcl_check::tags_of(&source.file).into_iter().collect(),
                 output,
             },
         );

@@ -274,7 +274,7 @@ fn magic(name: &str) -> bool {
 
 /// Words that a scenario cannot use as names of values, parameters,
 /// handlers or sessions.
-const RESERVED: [&str; 67] = [
+const RESERVED: [&str; 70] = [
     "true",
     "false",
     "null",
@@ -339,6 +339,9 @@ const RESERVED: [&str; 67] = [
     "forks",
     "max_failures",
     "run_handlers",
+    "tags",
+    "skip_tags",
+    "list_tags",
     "history",
     "no_history",
     "steps",

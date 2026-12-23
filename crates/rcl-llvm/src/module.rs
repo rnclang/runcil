@@ -2,6 +2,7 @@
 
 mod cases;
 mod resource;
+mod selection;
 mod steps;
 mod suite;
 mod template;
@@ -104,6 +105,7 @@ fn generator<'a>(
         names: 0,
         handlers: BTreeMap::new(),
         sessions: BTreeMap::new(),
+        rows: BTreeMap::new(),
         modules: BTreeMap::new(),
         module_seqs: BTreeMap::new(),
         module_queue: Vec::new(),
@@ -208,6 +210,9 @@ struct Gen<'a> {
     /// The rows of the sessions of the sequences of the scenario or the
     /// module being written.
     sessions: BTreeMap<SessionId, steps::SessionRow>,
+    /// For a program with a tag, the row of the step or of the value that
+    /// binds each name of the scenario or the module being written.
+    rows: BTreeMap<VarId, Word>,
     /// The `rcl_module` table of each pair of a module and a name.
     modules: BTreeMap<steps::ModuleKey, String>,
     /// The `rcl_seq` table of each module that a step invokes.
@@ -239,8 +244,9 @@ impl<'a> Gen<'a> {
     }
 
     /// Writes the tables of the entry scenario of the plan, with those of
-    /// its modules and templates. `case` starts the names of its globals.
-    fn entry(&mut self, case: &str) -> Result<steps::Tables, Error> {
+    /// its modules and templates, and gives the fields of `rcl_program` with
+    /// the tags of the plan. `case` starts the names of its globals.
+    fn entry(&mut self, case: &str) -> Result<(steps::Tables, Row), Error> {
         let plan: &'a Plan = self.plan;
         case.clone_into(&mut self.case);
         let templates = self.pending.len();
@@ -248,7 +254,7 @@ impl<'a> Gen<'a> {
         let entry = self.scenario(&plan.scenario, &plan.variables, None)?;
         self.module_tables()?;
         self.template_tables(templates)?;
-        Ok(entry)
+        Ok((entry, self.program_tags()?))
     }
 
     /// The fields of `rcl_program` that say what the program was built from:
@@ -289,7 +295,7 @@ impl<'a> Gen<'a> {
     fn program(
         &mut self,
         name: &str,
-        entry: steps::Tables,
+        (entry, tags): (steps::Tables, Row),
         positions: &(Word, u64),
         files: Row,
     ) -> Result<(), Error> {
@@ -302,6 +308,7 @@ impl<'a> Gen<'a> {
         ];
         row.extend(entry.parts.words());
         row.extend(files);
+        row.extend(tags);
         let (ty, value) = self.row("rcl_program", &row)?;
         let _ = writeln!(
             self.tables,

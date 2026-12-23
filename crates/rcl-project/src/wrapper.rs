@@ -11,8 +11,7 @@ use std::fmt::Write as _;
 
 use rcl_plan::{Hosts, Origin, Plan, Type};
 
-/// The name of the wrapper in positions. No file of a project has it.
-pub const WRAPPER: &str = "<inventory>";
+pub use rcl_check::WRAPPER;
 
 /// The options of a run over an inventory that the source of the wrapper
 /// depends on (inventory.md, section 6).
