@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::args::{Arg, Args};
+use crate::expr::both;
 use crate::modules::{self, Op};
 use crate::options::joined_and;
 use crate::roles::{Give, Outer, Project, Take};
 use crate::source::{self, File, Group, Handler, Item, Param, Prop, Step, Value};
 use crate::typed::{self, Absent, Part, Ty, Typed, level, text_value};
-use crate::uses::Uses;
+use crate::uses::{self, Uses};
 use crate::value::{self, Scalar};
 use crate::yaml::Node;
 use crate::{Kind, Line};
@@ -132,6 +133,8 @@ pub struct State {
     pub(crate) facts: Option<String>,
     /// The text that is converted holds a secret.
     pub(crate) sensitive: bool,
+    /// The condition that is converted belongs to `assert`.
+    pub(crate) asserting: bool,
     /// The template that is being converted.
     pub(crate) render: Option<crate::template::Render>,
     /// The parameters that only `default(omit)` reads.
@@ -846,8 +849,10 @@ impl<'a> Play<'a> {
         }
         let mut out = Vec::new();
         for (i, l) in lines.iter().enumerate() {
-            let cut = if i == 0 {
-                // The first line starts with "- " before the node.
+            // The first line starts with "- " before the node, or with the
+            // key of a list such as `roles: [web]`.
+            let item = l.get(..margin).is_some_and(|before| before.ends_with("- "));
+            let cut = if i == 0 && item {
                 margin.saturating_sub(2)
             } else {
                 l.len() - l.trim_start().len()
@@ -1060,6 +1065,13 @@ impl<'a> Play<'a> {
             if TASK_KEYS.contains(&key) {
                 continue;
             }
+            if key == "run_once" && self.only_asserts(node) {
+                self.note(
+                    k.line,
+                    "run_once of an assertion is left out: every host of a run checks it".into(),
+                );
+                continue;
+            }
             if OTHER_KEYS.contains(&key)
                 || key.starts_with("with_")
                 || matches!(key, "rescue" | "always")
@@ -1109,7 +1121,8 @@ impl<'a> Play<'a> {
         {
             Some(l) => {
                 let name = loop_name(node.get("loop_control"))?;
-                Some(self.each(l, node.get("with_items").is_some(), &name)?)
+                let tested = node.get("when").is_some_and(|w| uses::tests(w, l));
+                Some(self.each(l, node.get("with_items").is_some(), &name, tested)?)
             }
             None => None,
         };
@@ -1126,6 +1139,9 @@ impl<'a> Play<'a> {
             let items = self.include(node, short, &mut args, &inh, title, &when, each);
             self.st.item = None;
             return items;
+        }
+        if short == "assert" {
+            not_asserted(node, &inh)?;
         }
         let out = modules::call(self, short, &mut args, node.line)?;
         args.finish()?;
@@ -1209,7 +1225,13 @@ impl<'a> Play<'a> {
     }
 
     /// The property `each` of a loop, with the variable `name` bound.
-    fn each(&mut self, l: &Node, flatten: bool, name: &str) -> Result<String, Reason> {
+    fn each(
+        &mut self,
+        l: &Node,
+        flatten: bool,
+        name: &str,
+        tested: bool,
+    ) -> Result<String, Reason> {
         let arg = Arg::of(l);
         let list = match &arg {
             Arg::List(items) => {
@@ -1231,7 +1253,20 @@ impl<'a> Play<'a> {
                     self.list_of(values, "item")?
                 }
             }
-            _ => self.arg(&arg, Some(&Ty::strings()), l.line)?.present()?,
+            _ => match self.arg(&arg, Some(&Ty::strings()), l.line)? {
+                // Ansible asks the condition of the task first, and then says
+                // that the list of the loop is undefined.
+                t if tested && matches!(t.absent, Absent::Undefined(_)) => {
+                    self.st.known.push(t.code.clone());
+                    Typed {
+                        code: format!("{} ?? []", t.at(level::OR)),
+                        level: level::ELSE,
+                        absent: Absent::Never,
+                        ..t
+                    }
+                }
+                t => t.present()?,
+            },
         };
         let ty = match list.ty {
             Ty::List(t) if flatten && matches!(*t, Ty::List(_)) => {
@@ -1380,7 +1415,12 @@ impl<'a> Play<'a> {
                 host,
                 process,
                 env,
+                when: own,
             } = op;
+            let when = match own {
+                Some(own) => both(when.clone(), own),
+                None => when.clone(),
+            };
             if host {
                 step.session.clone_from(&session);
             }
@@ -1419,7 +1459,8 @@ impl<'a> Play<'a> {
                     // command and shell always change something in Ansible.
                     policy.push(Prop::expr("changedWhen", "true"));
                 }
-            } else if changed_when.is_some() || !policy.is_empty() {
+            } else if changed_when.as_ref().is_some_and(|c| c != "false") || !policy.is_empty() {
+                // Such a step never changes something, in Ansible too.
                 return Err(format!("the policies of {} are not converted", step.head));
             }
             if !policy.is_empty() {
@@ -2484,6 +2525,27 @@ fn source_file(dirs: &[PathBuf], kind: &str, src: &str) -> Option<PathBuf> {
     dirs.iter()
         .flat_map(|dir| [dir.join(kind).join(rel), dir.join(rel)])
         .find(|p| p.is_file())
+}
+
+/// An error for a keyword that reads the result of `assert` or changes what a
+/// false condition does. The steps of an assertion have no such result.
+fn not_asserted(node: &Node, inh: &Inherit) -> Result<(), Reason> {
+    let keys = ["register", "notify", "until", "retries", "failed_when"];
+    if let Some(key) = keys.iter().find(|k| node.get(k).is_some()) {
+        return Err(format!("{key} of an assertion is not converted"));
+    }
+    if let Some(c) = node.get("changed_when")
+        && Arg::of(c).scalar() != Some(&Scalar::Bool(false))
+    {
+        return Err("changed_when of an assertion is not converted".into());
+    }
+    if inh.ignore_errors {
+        return Err(
+            "an assertion with ignore_errors is not converted: write its text with message and the opposite condition"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// The name of the loop variable by the keyword `loop_control`.

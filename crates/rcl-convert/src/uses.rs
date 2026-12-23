@@ -192,7 +192,15 @@ fn keys(
     for (k, v) in entries {
         let key = k.text().unwrap_or_default();
         let short = key.strip_prefix("ansible.builtin.").unwrap_or(key);
-        if CONDITIONS.contains(&key) {
+        if let ("assert", Some(args)) = (short, v.entries()) {
+            for (k, v) in args {
+                if k.text() == Some("that") {
+                    assertions(v, files.known, out);
+                } else {
+                    below(v, None, files, depth, out);
+                }
+            }
+        } else if CONDITIONS.contains(&key) {
             conditions(v, files.known, out);
         } else if !(looped && (LOOPS.contains(&key) || key == "loop_control")) {
             below(v, option_type(key).as_ref(), files, depth, out);
@@ -223,6 +231,48 @@ fn conditions(node: &Node, known: &Known, out: &mut HashMap<String, Uses>) {
             text(t, Some(&Ty::Bool), known, out);
         } else if let Ok(e) = jinja::parse(t) {
             walk(&e, Some(&Ty::Bool), known, out);
+        }
+    }
+}
+
+/// The uses in the conditions of `assert`. A test for `defined` says there
+/// that the variable is needed, and one for a type what it holds.
+fn assertions(node: &Node, known: &Known, out: &mut HashMap<String, Uses>) {
+    fn holds(e: &Expr, known: &Known, out: &mut HashMap<String, Uses>) {
+        match e {
+            Expr::And(a, b) => {
+                holds(a, known, out);
+                holds(b, known, out);
+            }
+            Expr::Not(test) => match test.as_ref() {
+                Expr::Test(a, test, _) if matches!(test.as_str(), "none" | "undefined") => {
+                    walk(a, None, known, out);
+                }
+                _ => walk(e, Some(&Ty::Bool), known, out),
+            },
+            Expr::Test(a, test, _) => {
+                let ty = match test.as_str() {
+                    "string" => Some(Ty::Str),
+                    "boolean" => Some(Ty::Bool),
+                    "number" | "integer" => Some(Ty::Int),
+                    "float" => Some(Ty::Float),
+                    "defined" | "mapping" | "iterable" | "sequence" => None,
+                    _ => return walk(e, Some(&Ty::Bool), known, out),
+                };
+                walk(a, ty.as_ref(), known, out);
+            }
+            e => walk(e, Some(&Ty::Bool), known, out),
+        }
+    }
+    if let Some(items) = node.items() {
+        items.iter().for_each(|n| assertions(n, known, out));
+    } else if let Some(t) = node.text() {
+        let e = match jinja::pieces(t).as_deref() {
+            Ok([Piece::Insert(e)]) => Some(e.clone()),
+            _ => jinja::parse(t).ok(),
+        };
+        if let Some(e) = e {
+            holds(&e, known, out);
         }
     }
 }
@@ -277,6 +327,35 @@ fn close(
         out.entry(name).or_default().merge(uses);
     }
     walk(list, Some(&ty), known, out);
+}
+
+/// Whether the condition `when` holds only if the variable in `list`, such as
+/// `{{ users }}`, is defined.
+pub fn tests(when: &Node, list: &Node) -> bool {
+    fn all(e: &Expr, path: &str) -> bool {
+        match e {
+            Expr::And(a, b) => all(a, path) || all(b, path),
+            Expr::Test(a, test, _) => test == "defined" && name(a).as_deref() == Some(path),
+            _ => false,
+        }
+    }
+    let path = list
+        .text()
+        .and_then(|t| match jinja::pieces(t).ok()?.as_slice() {
+            [Piece::Insert(e)] => name(e),
+            _ => None,
+        });
+    let Some(path) = path else {
+        return false;
+    };
+    let holds = |n: &Node| {
+        let e = n.text().and_then(|t| jinja::parse(t).ok());
+        e.is_some_and(|e| all(&e, &path))
+    };
+    match when.items() {
+        Some(items) => items.iter().any(holds),
+        None => holds(when),
+    }
 }
 
 /// The name of a variable, or the path of a field, such as `item.name`.
@@ -345,19 +424,26 @@ fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Us
             }
         }
         Expr::Op(op, a, b) => {
+            // A variable that the input sets says what the other side is.
+            let given = |e: &Expr| match e {
+                Expr::Name(n) => known.get(n).cloned(),
+                e => literal(e),
+            };
             let other = |e: &Expr| match op {
                 // A name in a list of literals is one of them.
-                Op::In | Op::NotIn => match literal(e) {
+                Op::In | Op::NotIn => match given(e) {
                     Some(Ty::List(t)) => Some(*t),
                     _ => None,
                 },
                 Op::Concat => Some(Ty::Str),
                 Op::Div | Op::Mul | Op::Sub => Some(literal(e).unwrap_or(Ty::Int)),
-                _ => literal(e),
+                _ => given(e).filter(Ty::is_scalar),
             };
             walk(a, other(b).as_ref(), known, out);
             let right = match op {
-                Op::In | Op::NotIn => literal(a).map(|t| Ty::List(Box::new(t))),
+                Op::In | Op::NotIn => given(a)
+                    .filter(Ty::is_scalar)
+                    .map(|t| Ty::List(Box::new(t))),
                 _ => other(a),
             };
             walk(b, right.as_ref(), known, out);

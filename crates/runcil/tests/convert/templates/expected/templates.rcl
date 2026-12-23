@@ -83,11 +83,11 @@ template app_env:
         text: "REGION=$region"
 
     section region_lines_2:
-        when: not (region has value and region != "eu") and region has value
+        when: (region is null or region == "eu") and region has value
         text: "REGION=europe"
 
     section other_lines:
-        when: not (region has value and region != "eu") and region is null
+        when: (region is null or region == "eu") and region is null
         text: "REGION=none"
 
     source: "./templates/app.env.rclt"

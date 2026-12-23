@@ -768,6 +768,10 @@ impl Play<'_> {
             "changed_when",
             "delegate_to",
         ] {
+            // An assertion works on no machine.
+            if key == "delegate_to" && self.only_asserts(node) {
+                continue;
+            }
             if node.get(key).is_some() {
                 return Err(format!(
                     "{key} on {module} is not converted: write it on the tasks"
@@ -882,7 +886,7 @@ impl Play<'_> {
             }
         }
         if let Some((input, defaults)) = &role.defaults {
-            self.reading(input, |p| p.role_defaults(defaults, read));
+            self.reading(input, |p| p.role_defaults(defaults, read, &in_vars));
         }
         self.st.hidden.clear();
         let shared = shared
@@ -944,11 +948,18 @@ impl Play<'_> {
     }
 
     /// The defaults of a role as parameters with defaults.
-    fn role_defaults(&mut self, defaults: &Node, read: &HashSet<String>) {
+    fn role_defaults(&mut self, defaults: &Node, read: &HashSet<String>, in_vars: &[String]) {
         let mut wanted = Vec::new();
         for (k, v) in defaults.entries().unwrap_or_default() {
             let name = k.text().unwrap_or_default();
-            if read.contains(name) {
+            if in_vars.iter().any(|n| n == name) {
+                self.note(
+                    k.line,
+                    format!(
+                        "the vars of the role set {name} too, and win: the default is left out"
+                    ),
+                );
+            } else if read.contains(name) {
                 wanted.push((k.clone(), v.clone()));
             } else {
                 self.note(
@@ -1384,6 +1395,30 @@ impl Play<'_> {
         };
         self.project.close();
         out
+    }
+
+    /// Whether a task only checks conditions: it is an `assert`, or imports a
+    /// file with nothing else.
+    pub(crate) fn only_asserts(&self, node: &Node) -> bool {
+        let module = |node: &Node, name: &str| {
+            let full = format!("ansible.builtin.{name}");
+            node.get(name).or(node.get(&full)).cloned()
+        };
+        if module(node, "assert").is_some() {
+            return true;
+        }
+        let Some(import) = module(node, "import_tasks") else {
+            return false;
+        };
+        import
+            .text()
+            .or(import.get("file").and_then(Node::text))
+            .and_then(|name| self.find_tasks(name.trim()))
+            .and_then(|path| self.project.load(&path))
+            .is_some_and(|(_, list)| {
+                let tasks = list.items().unwrap_or_default();
+                !tasks.is_empty() && tasks.iter().all(|t| module(t, "assert").is_some())
+            })
     }
 
     /// A file of tasks and the files that it includes.

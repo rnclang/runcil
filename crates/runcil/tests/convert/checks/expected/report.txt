@@ -1,0 +1,10 @@
+checks.yml:9: note: the variable app_version became the parameter app_version
+checks.yml:9: note: left out of the assertion, because the types and the values of the scenario decide it: app_version is defined; app_version is string
+checks.yml:18: note: the success_msg of the assertion is left out
+checks.yml:18: note: the play reads its host: a run with --inventory gives it to the parameter host
+checks.yml:27: note: left out of the assertion, because the types and the values of the scenario decide it: item.name is defined; item.uid is number
+checks.yml:35: note: the variable app_users became the parameter app_users
+checks.yml:50: note: the variable app_tls_port became the parameter app_tls_port
+checks.yml:57: note: the variable app_tls_certificate became the parameter app_tls_certificate
+checks.yml:57: note: left out of the assertion, because the types and the values of the scenario decide it: app_tls_certificate is defined
+checks.yml:82: not converted: an assertion with ignore_errors is not converted: write its text with message and the opposite condition
