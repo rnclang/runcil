@@ -613,7 +613,7 @@ fn a_session_stands_only_where_its_scope_and_its_type_allow_it() {
             ("RCL2006", 4, 9),
         ),
         (
-            "group \"g\":\n    sessions:\n        sudo: local\n    steps:\n        exec \"a\"\n",
+            "group \"g\":\n    sessions:\n        target: local\n    steps:\n        exec \"a\"\n",
             module,
             ("RCL2007", 3, 9),
         ),
@@ -1123,11 +1123,108 @@ web.apt.key "docker":
 
 #[test]
 fn an_import_of_a_package_that_std_does_not_have_is_rcl2102() {
-    for entry in ["import \"std/nothing\"\n", "import \"std/prelude\"\n"] {
-        let errors = check(entry, &[]).unwrap_err();
-        assert_eq!(errors.len(), 1, "{entry}");
-        assert_eq!(errors[0].code, Code::PackageNotAvailable);
-        assert_eq!((errors[0].position.line, errors[0].position.column), (1, 8));
+    let errors = check("import \"std/nothing\"\n", &[]).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code, Code::PackageNotAvailable);
+    assert_eq!((errors[0].position.line, errors[0].position.column), (1, 8));
+}
+
+#[test]
+fn an_alias_of_every_import_is_a_name_of_its_own() {
+    // Each row: the source, and the line and the column of the second name.
+    for (source, line, column) in [
+        (
+            "import \"std/apt\" as conf\nparam conf: string\n\nmessage conf\n",
+            2,
+            7,
+        ),
+        ("import \"std/apt\" as target\n\nmessage \"x\"\n", 1, 21),
+        ("import \"std/prelude\" as args\n\nmessage \"x\"\n", 1, 25),
+        (
+            "import \"std/apt\" as conf\nimport \"std/yum\" as conf\n\nconf.key \"x\":\n    key: \"k\"\n",
+            2,
+            21,
+        ),
+        (
+            "import \"std/apt\" as conf\nsessions:\n    conf: sudo\n\nconf.exec \"id\"\n",
+            3,
+            5,
+        ),
+    ] {
+        let errors = check(source, &[]).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(
+            (d.code, d.position.line, d.position.column),
+            (Code::DuplicateDeclaration, line, column),
+            "{source}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_program_has_the_modules_of_the_prelude_that_its_heads_reach() {
+    let module = "primary param name: string\n\nmessage name\n";
+    // Each row: the source, and the modules of the plan.
+    for (source, want) in [
+        ("package \"nginx\"\n", &["std/prelude/package.rcl"][..]),
+        (
+            "import \"./lib.rcl\" as package\n\npackage \"nginx\"\n",
+            &["lib.rcl"],
+        ),
+        (
+            "import \"std/prelude\" as p\nimport \"./lib.rcl\" as package\n\npackage \"nginx\"\nsudo.p.package \"nginx\"\n",
+            &["lib.rcl", "std/prelude/package.rcl"],
+        ),
+        // The session of the group is no name outside of it.
+        (
+            "group \"g\":\n    sessions:\n        package: sudo\n    steps:\n        package.exec \"id\"\n\npackage \"nginx\"\n",
+            &["std/prelude/package.rcl"],
+        ),
+        (
+            "import \"std/prelude\"\n\ndefaults for prelude.package: state: \"latest\"\n\nprelude.package \"nginx\"\n",
+            &["std/prelude/package.rcl"],
+        ),
+    ] {
+        let plan = check(source, &[("lib.rcl", module)])
+            .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+            .plan;
+        let mut files: Vec<_> = plan
+            .modules
+            .iter()
+            .map(|m| m.scenario.file.to_string())
+            .collect();
+        files.sort();
+        // An operation of the prelude can use others.
+        files.retain(|name| !name.starts_with("std/") || name.ends_with("package.rcl"));
+        assert_eq!(files, want, "{source}");
+    }
+}
+
+#[test]
+fn an_error_names_what_hides_an_operation_and_how_to_reach_it() {
+    let module = "primary param name: string\n\nmessage name\n";
+    for (source, text) in [
+        (
+            "import \"./lib.rcl\" as fs\n\nfs.read \"/etc/hosts\"\n",
+            "after import \"std/prelude\" as p, write p.fs.read",
+        ),
+        (
+            "import \"std/prelude\"\nimport \"./lib.rcl\" as fs\n\nfs.read \"/etc/hosts\"\n",
+            "write prelude.fs.read",
+        ),
+        (
+            "sessions:\n    fs: sudo\n\nfs.read \"/etc/hosts\"\n",
+            "write p.fs.read",
+        ),
+        (
+            "import \"./lib.rcl\" as exec\n\ndefaults for exec: workdir: \"/srv\"\n",
+            "write p.exec",
+        ),
+        ("values: sudo: 1\n\nsudo.exec \"id\"\n", "no session here"),
+    ] {
+        let errors = check(source, &[("lib.rcl", module)]).unwrap_err();
+        assert_eq!(errors[0].code, Code::UnknownCommand, "{source}");
+        assert!(errors[0].message.contains(text), "{source}: {errors:?}");
     }
 }
 

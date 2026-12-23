@@ -473,7 +473,17 @@ pub(crate) fn uses<'a>(tree: &Tree<'a>) -> HashSet<&'a str> {
     }
     tree.walk(&mut |node, _| match node {
         crate::tree::Node::Invoke(invoke) => {
-            names.insert(invoke.operation_head()[0].name.as_str());
+            // An alias also stands behind a session.
+            match invoke.operation_head() {
+                [first, second, ..] if tree.session(&first.name, first.span.start) => {
+                    names.insert(first.name.as_str());
+                    names.insert(second.name.as_str());
+                }
+                [first, ..] => {
+                    names.insert(first.name.as_str());
+                }
+                [] => {}
+            }
             for p in invoke
                 .prefixes
                 .iter()

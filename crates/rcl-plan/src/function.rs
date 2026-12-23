@@ -116,7 +116,6 @@ pub fn generic_function(name: &str) -> bool {
             | "merge"
             | "pick"
             | "omit"
-            | "emptyMap"
             | "sort"
             | "sortBy"
             | "min"
@@ -156,7 +155,6 @@ fn valid_generic(name: &str, inputs: &[Option<&Type>], result: &Type) -> bool {
         ("pick" | "omit", [Some(Map(_)), Some(List(t))]) => {
             **t == String && inputs[0] == Some(result)
         }
-        ("emptyMap", []) => matches!(result, Map(_)),
         // `expose` returns its argument with a mark for the checker
         // (language.md, section 24.4).
         ("expose", [Some(value)]) => *value == result,

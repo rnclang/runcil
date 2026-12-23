@@ -270,13 +270,18 @@ impl Project {
                     continue;
                 };
                 let at = parsed.source.position(import.path.span.start);
+                // The import of the prelude loads nothing. The check loads
+                // the modules of the operations that it reaches.
+                if path == "std/prelude" {
+                    continue;
+                }
                 if let Some(name) = path.strip_prefix("std/") {
                     // A standard package: the modules of the operations
                     // that this file can invoke (std.md).
                     let manifest = reader
                         .read(&format!("std/{name}/package.yaml"))
                         .ok()
-                        .filter(|_| name != "prelude" && !name.contains('/'))
+                        .filter(|_| !name.contains('/'))
                         .and_then(|bytes| String::from_utf8(bytes).ok())
                         .map(|text| rcl_contract::manifest::Manifest::parse(&text));
                     let manifest = match manifest {
@@ -481,7 +486,9 @@ impl Project {
             .declarations
             .iter()
             .filter_map(|decl| match decl {
-                Decl::Import(import) => Some(import.alias.name.as_str()),
+                Decl::Import(import) if !rcl_check::is_package(import) => {
+                    Some(import.alias.name.as_str())
+                }
                 _ => None,
             })
             .zip(entry.imports.iter().map(|&i| &self.modules[i].parsed))

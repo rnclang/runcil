@@ -180,8 +180,18 @@ impl<'a> Levels<'a> {
         for arg in op.args.iter().chain(&op.using) {
             self.expr(&arg.value)?;
         }
+        // `sensitive: true` names `output` also where the result has no such
+        // field. The name then protects no part of the result.
+        let result = op.result_type.record();
+        let result = result.and_then(|name| self.plan.record(name));
+        let has = |name: &&str| result.is_some_and(|r| r.fields.iter().any(|f| f.name == **name));
         let shape = Shape {
-            fields: op.sensitive.iter().map(String::as_str).collect(),
+            fields: op
+                .sensitive
+                .iter()
+                .map(String::as_str)
+                .filter(has)
+                .collect(),
             repeated: false,
         };
         let mut module_output = Level::Public;

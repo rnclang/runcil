@@ -2812,6 +2812,7 @@ impl<'a> Validator<'a> {
             Type::List(inner) | Type::Map(inner) | Type::Nullable(inner) => self.ty(inner),
             Type::Record(name) if self.records.contains_key(&**name) => Ok(()),
             Type::Record(name) => fail!("the record type {name:?} is not declared"),
+            Type::Unknown => fail!("the plan has an unknown type"),
         }
     }
 

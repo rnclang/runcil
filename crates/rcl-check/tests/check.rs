@@ -1207,7 +1207,21 @@ fn sessions_are_checked_where_they_are_declared_and_named() {
         (format!("{web}\n\nmessage web\n"), Some(("RCL2402", 4, 9))),
         ("message target\n".into(), Some(("RCL2402", 1, 9))),
         ("ssh.exec \"id\"\n".into(), Some(("RCL2203", 1, 1))),
-        ("values: sudo: 1\n".into(), Some(("RCL2006", 1, 9))),
+        ("values: target: 1\n".into(), Some(("RCL2006", 1, 9))),
+        // What the file declares comes before the names of the prelude.
+        ("values: sudo: 1\noutput: sudo + 1\n".into(), None),
+        (
+            "values: sudo: 1\nsudo.exec \"id\"\n".into(),
+            Some(("RCL2004", 2, 1)),
+        ),
+        (
+            "param hosts: list[string]\nexec \"id\", each: local in hosts\n".into(),
+            Some(("RCL2007", 2, 18)),
+        ),
+        (
+            "param sudo: string\nsessions:\n    root: sudo\nroot.exec \"id\"\n".into(),
+            None,
+        ),
     ];
     for (source, want) in rows {
         match (check_all(&source), want) {
@@ -1279,7 +1293,7 @@ fn document_encoders_keep_data_types_and_named_defaults() {
         "output: json(1, indent: 0) == '1'",
         "output: json([1,null]) == '[1,null]'",
         "output: json(value: null) == 'null'",
-        "output: json(emptyMap[int]()) == '{}'",
+        "output: json(map[int] {}) == '{}'",
         "output: json(indent: 16, value: true) == 'true'",
         "output: json[list[int]]([]) == '[]'",
         "output: yaml(1) == \"1\\n\"",
@@ -1398,7 +1412,7 @@ fn collection_calls_infer_elements_and_apply_expected_types() {
         "output: at(index: 3, items: [2]) is missing",
         "output: last(take([1], 0)) is missing",
         "output: first([null]) is null",
-        "output: len(merge(emptyMap[int]())) == 0",
+        "output: len(merge(map[int] {})) == 0",
         "output: unique([1, 3, 1, 2]) == [1, 3, 2]",
         "output: flatten(chunk([1, 2, 3], 2)) == [1, 2, 3]",
     ] {
@@ -1409,26 +1423,127 @@ fn collection_calls_infer_elements_and_apply_expected_types() {
             .unwrap();
         assert_eq!(value.as_bool(), Some(true), "{source}");
     }
-    let source = "param x: list[int] = reverse([])\nparam y: map[string] = emptyMap()\noutput: [len(x), len(y)]";
+    let source =
+        "param x: list[int] = reverse([])\nparam y: map[string] = {}\noutput: [len(x), len(y)]";
     round_trip(source, &check_all(source).unwrap());
+}
+
+#[test]
+fn an_unknown_type_comes_from_the_same_place_of_the_other_parts() {
+    let head = "type Limits:\n    connections: int = 100\ntype Server:\n    labels: map[string]\n    limits?: Limits\nparam labels: map[string]\nparam sites: map[map[string]]\nparam limits: Limits? = null\nparam data: any\nparam c: bool\n";
+    for expr in [
+        // Each part gives the others what it knows.
+        "[{a: {}, b: labels}, {a: labels, b: {}}]",
+        "[{a: {}, b: 1}, {a: labels, b: null}, {a: {}, b: 2}]",
+        "[[{}], [labels], []]",
+        "[[[], [1]], []]",
+        "[{}, null, labels]",
+        "{a: [{}, labels]}",
+        "{} if c else ({} if c else labels)",
+        "[{} if c else {}, labels]",
+        "[{a: {}} if c else {a: {}}, {a: labels}]",
+        "sites[\"web\"] ?? {} ?? {}",
+        "{} ?? labels",
+        "[limits ?? {}, {}]",
+        "[Server {labels: {}}, Server {labels: {}, limits: {}}]",
+        // Every part of any is any.
+        "[data, {}, {a: {}}, [{}]]",
+        "data == {}",
+        "{} != data",
+        // A call takes a type parameter from its place.
+        "[labels, merge({}, {})]",
+        "labels == merge({}, {})",
+        "[reverse([]), [1]]",
+        "[{} for x in [1, 2]] == [labels]",
+        "[[{} for x in [1, 2]], [labels]]",
+        // Membership.
+        "{tier: \"web\"} in [labels]",
+        "{} in [labels]",
+        "labels in [{}, {tier: \"web\"}]",
+        "[] in [[1]]",
+        // A map of a function before its type parameter is known.
+        "merge({a: 1}, {b: null})",
+        "merge(labels if c else {}, {tier: \"web\"})",
+        "merge({a: \"x\"} if c else {}, {})",
+        "merge(sites, {web: {}, db: labels})",
+        "keys({\"a_$c\": 1})",
+        "{a: 1} |> keys",
+        "at({a: 1}, \"a\") ?? 2",
+        "len[int]({})",
+        "json[map[int]]({})",
+        "json({a: 1, b: [{c: labels}, {c: {}}]})",
+        "convert[map[string]](map[int] {a: 1})",
+    ] {
+        let source = format!("{head}output: {expr}\n");
+        let plan = check_all(&source).unwrap_or_else(|e| panic!("{expr}: {e:?}"));
+        plan.validate().unwrap_or_else(|e| panic!("{expr}: {e}"));
+        round_trip(expr, &plan);
+    }
+    for (expr, code, column) in [
+        ("[{a: {}}, {a: {}}]", "RCL2307", 6),
+        ("[[], [[]]]", "RCL2307", 2),
+        ("{a: {}, b: labels} == {a: {}, b: {}}", "RCL2307", 5),
+        ("{} ?? null", "RCL2307", 1),
+        ("null ?? {}", "RCL2307", 9),
+        ("1 == {}", "RCL2301", 6),
+        ("[1, {}]", "RCL2301", 5),
+        ("[labels, {tier: \"web\"}]", "RCL2301", 10),
+        ("[] in []", "RCL2307", 1),
+        ("{tier: 1} in [labels]", "RCL2301", 8),
+        ("merge(labels, {tier: \"a\"}, {tier: 1})", "RCL2301", 28),
+        ("merge({a: {}}, {b: {}})", "RCL2307", 11),
+        ("keys({key: unknown, key: 1}, 1)", "RCL2001", 12),
+        ("flatten([{}])", "RCL2307", 10),
+        ("first({a: 1})", "RCL2301", 7),
+        ("json({a: {}})", "RCL2307", 10),
+        ("concat([{}], [labels], [{tier: 1}])", "RCL2301", 24),
+    ] {
+        let source = format!("{head}output: {expr}\n");
+        let errors = check_all(&source).unwrap_err();
+        let d = &errors[0];
+        assert_eq!(
+            (d.code.to_string().as_str(), d.position.column),
+            (code, column + 8),
+            "{expr}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn nested_empty_collections_are_checked_in_polynomial_time() {
+    for (open, inner, close) in [
+        ("[", "{}", "]"),
+        ("[[], ", "[]", "]"),
+        ("[{a: ", "{}", "}, {}]"),
+        ("({} if true else ", "{}", ")"),
+        ("({} ?? ", "{}", ")"),
+        ("merge({}, ", "{}", ")"),
+        ("merge({a: ", "{}", "}, {})"),
+    ] {
+        let depth = 40;
+        let expr = format!("{}{inner}{}", open.repeat(depth), close.repeat(depth));
+        let start = std::time::Instant::now();
+        check_all(&format!("output: {expr}\n")).unwrap_err();
+        assert!(start.elapsed().as_secs() < 10, "{open}");
+    }
 }
 
 #[test]
 fn infer_nested_empty_collections_from_siblings_results_and_overloads() {
     for source in [
-        "param m: map[int]\noutput: merge(m, emptyMap())",
-        "param m: map[int]\noutput: merge((emptyMap()), m)",
+        "param m: map[int]\noutput: merge(m, {})",
+        "param m: map[int]\noutput: merge(({}), m)",
         "param rows: list[list[int]] = reverse([[]])\noutput: rows",
-        "param m: map[int] = merge(emptyMap(), emptyMap())\noutput: m",
+        "param m: map[int] = merge({}, {})\noutput: m",
         "output: concat([[]], [[1]])",
         "output: concat([[1]], [[], []])",
-        "output: [emptyMap(), merge(emptyMap[int](), emptyMap())]",
-        "output: [emptyMap[int](), emptyMap()]",
-        "output: at[int](items: emptyMap(), key: \"k\") is missing",
-        "output: at[int](key: \"k\", items: (emptyMap())) is missing",
-        "output: at[int](emptyMap(), \"k\") is missing",
+        "output: [{}, merge(map[int] {}, {})]",
+        "output: [map[int] {}, {}]",
+        "output: at[int](items: {}, key: \"k\") is missing",
+        "output: at[int](key: \"k\", items: ({})) is missing",
+        "output: at[int]({}, \"k\") is missing",
         "output: at[float](items: [1], index: 0) is present",
-        "output: emptyMap() |> merge(emptyMap[int]())",
+        "output: {} |> merge(map[int] {})",
     ] {
         let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
         round_trip(source, &plan);
@@ -1440,10 +1555,10 @@ fn collection_calls_report_bindings_constraints_and_bounds() {
     for (expr, code, word) in [
         ("reverse(42)", "RCL2301", "42"),
         ("first([])", "RCL2307", "[]"),
-        ("keys(emptyMap())", "RCL2307", "emptyMap"),
-        ("merge(emptyMap(), unknown)", "RCL2001", "unknown"),
-        ("merge(emptyMap(), emptyMap())", "RCL2307", "emptyMap"),
-        ("at[int](items: emptyMap(), index: 0)", "RCL2301", "at"),
+        ("keys({})", "RCL2307", "{"),
+        ("merge({}, unknown)", "RCL2001", "unknown"),
+        ("merge({}, {})", "RCL2307", "{"),
+        ("at[int](items: {}, index: 0)", "RCL2301", "at"),
         ("reverse([[], unknown])", "RCL2001", "unknown"),
         ("at([], 'no')", "RCL2301", "at"),
         ("sort([1, null])", "RCL2305", "sort"),
@@ -1453,7 +1568,6 @@ fn collection_calls_report_bindings_constraints_and_bounds() {
         ("false and len(chunk([1], 0)) == 1", "RCL4005", "chunk"),
         ("first([1])", "RCL2303", "first"),
         ("concat([1], ['x'])", "RCL2301", "['x']"),
-        ("emptyMap[int](3)", "RCL2201", "3"),
         ("concat([1])", "RCL2203", "concat"),
         ("reverse[NoSuchType](unknown)", "RCL2001", "unknown"),
     ] {
@@ -2397,10 +2511,10 @@ output: {expr}
 #[test]
 fn equality_uses_the_peer_type_for_unknown_map_and_list_operands() {
     for comparison in [
-        "slots == emptyMap()",
-        "(emptyMap()) != slots",
-        "[emptyMap()] == [slots]",
-        "[slots] != [emptyMap()]",
+        "slots == {}",
+        "({}) != slots",
+        "[{}] == [slots]",
+        "[slots] != [{}]",
         "[[]] == [[1]]",
         "[[1]] == [[]]",
     ] {
@@ -2408,7 +2522,7 @@ fn equality_uses_the_peer_type_for_unknown_map_and_list_operands() {
         let plan = check_all(&source).unwrap_or_else(|e| panic!("{comparison}: {e:?}"));
         round_trip(comparison, &plan);
     }
-    for source in ["emptyMap() == emptyMap()", "[] != emptyMap()"] {
+    for source in ["{} == {}", "[] != {}"] {
         let errors = check_all(&format!("output: {source}\n")).unwrap_err();
         assert_eq!(errors[0].code.to_string(), "RCL2307");
         assert_eq!(errors[0].position.column, 9);
@@ -2430,7 +2544,7 @@ fn equality_uses_field_types_and_optionality_inside_collections() {
         assert_eq!(d[0].code.to_string(), "RCL2306", "{invalid} {d:?}");
     }
     for source in [
-        "output: emptyMap[int]() == emptyMap[int]()",
+        "output: map[int] {} == map[int] {}",
         "param a: map[int]?\nparam b: map[int]\noutput: a != b",
         "param a: map[int]?\noutput: a == null",
     ] {
@@ -3348,7 +3462,7 @@ fn a_script_is_the_exec_of_its_shell() {
 /// where the run computes the names.
 #[test]
 fn the_variables_of_a_script_join_a_computed_environment() {
-    let inputs = "param name: string\nparam vars: map[string] = emptyMap[string]()\nparam shell: string = \"\"\n";
+    let inputs = "param name: string\nparam vars: map[string] = map[string] {}\nparam shell: string = \"\"\n";
     for (source, indices, missing) in [
         (
             "sh:\n    env: vars\n    script: \"echo $name\"\n",
@@ -4078,7 +4192,6 @@ fn record_literals_keep_computed_maps_and_scalar_values_distinct() {
     for s in [
         "param key = \"id\"\noutput: map[int] = key: 1\n",
         "param key = \"id\"\noutput: map[int] =\n    \"$(key)!\": 1\n",
-        "output: {}\n",
         "param name = \"abc\"\noutput: {name, n: {name}.name}\n",
         "param name = \"abc\"\noutput: [{name}, {name: \"other\"}]\n",
         "param name = \"abc\"\noutput: [name]\n",
@@ -4094,7 +4207,7 @@ fn record_literals_keep_computed_maps_and_scalar_values_distinct() {
     }
     for (s, code) in [
         (
-            "param key = \"key\"\noutput: map[string] = {key: key}\n",
+            "param key = \"key\"\noutput: map[string] = {key}\n",
             "RCL2301",
         ),
         (
@@ -4344,7 +4457,7 @@ fn inferred_parameters_diagnose_unknown_types_and_real_default_cycles() {
         ),
         ("param x = null\n", "RCL2307", 1, 11),
         ("param x = []\n", "RCL2307", 1, 11),
-        ("param x = emptyMap()\n", "RCL2307", 1, 11),
+        ("param x = {}\n", "RCL2307", 1, 11),
         ("param x = len([])\n", "RCL2307", 1, 15),
         ("param x = [null]\n", "RCL2307", 1, 12),
         ("param x = args.x ?? 1\n", "RCL2307", 1, 7),
@@ -5530,7 +5643,7 @@ fn type_tests_of_constants_use_exact_runtime_kinds() {
         ("convert[any](1) is float", false),
         ("convert[any]([1, 2]) is list[int]", true),
         ("convert[any]([1, 2]) is list[string]", false),
-        ("first(values(emptyMap[any]())) is any", false),
+        ("first(values(map[any] {})) is any", false),
     ] {
         let p = check_all(&format!("output: {expr}")).unwrap_or_else(|d| panic!("{expr} {d:?}"));
         let out = p.scenario.output.as_ref().unwrap();
@@ -6681,10 +6794,8 @@ fn a_typed_literal_and_a_typed_block_give_the_same_plan() {
 #[test]
 fn a_type_takes_the_form_that_builds_its_values() {
     for (source, message) in [
-        // Braces never hold a map, with a type before them and without one.
-        ("output: map[int] {a: 1}\n", "never the entries of a map"),
-        ("output: map[int] = {a: 1}\n", "never the entries of a map"),
         ("output: list[int] {a: 1}\n", "not list[int]"),
+        ("output: map[int]? {a: 1}\n", "not map[int]?"),
         ("output: list[int]:\n    a: 1\n", "a block of elements"),
         ("output: map[int]:\n    - 1\n", "a list type, not map[int]"),
         ("output: T?:\n    a: 1\n", "not T?"),

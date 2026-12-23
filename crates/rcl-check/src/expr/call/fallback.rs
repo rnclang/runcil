@@ -5,7 +5,7 @@ use rcl_diag::{Code, Span};
 use rcl_plan::{BinaryOp, Expr, ExprKind, Level, Type};
 use rcl_syntax::ast;
 
-use super::super::{is_empty_list, required};
+use super::super::{Peers, required};
 use super::{Argument, ArgumentValue};
 use crate::stream::Streams;
 use crate::{Checker, Place};
@@ -13,18 +13,18 @@ use crate::{Checker, Place};
 impl Checker<'_> {
     pub(in crate::expr) fn coalesce(
         &mut self,
-        left: &ast::Expr,
-        right: &ast::Expr,
+        [left, right]: [&ast::Expr; 2],
         span: Span,
         place: Place,
         expected: Option<&Type>,
         streams: Streams,
+        peers: &Peers,
     ) -> Option<Expr> {
         self.fallback(
             [Argument::source(None, left), Argument::source(None, right)],
             BinaryOp::Coalesce,
             span,
-            (place, streams),
+            (place, streams, peers),
             expected,
             false,
         )
@@ -35,7 +35,7 @@ impl Checker<'_> {
         call: &ast::Call,
         function: &Function,
         args: Vec<Argument<'_>>,
-        place: Place,
+        (place, peers): (Place, &Peers),
         piped: bool,
         expected: Option<&Type>,
     ) -> Option<Expr> {
@@ -101,7 +101,7 @@ impl Checker<'_> {
             [value, fallback],
             BinaryOp::Default,
             span,
-            (place, Streams::None),
+            (place, Streams::None, peers),
             explicit.as_ref().or(expected),
             piped,
         )
@@ -112,39 +112,51 @@ impl Checker<'_> {
         [first, second]: [Argument<'_>; 2],
         op: BinaryOp,
         span: Span,
-        (place, streams): (Place, Streams),
+        (place, streams, peers): (Place, Streams, &Peers),
         expected: Option<&Type>,
         piped: bool,
     ) -> Option<Expr> {
         let coalesce = op == BinaryOp::Coalesce;
         let left_span = first.span;
         let right_span = second.span;
+        // A type that is not known in full only says what braces are.
+        let shape = expected.filter(|ty| self.unknown(ty)).cloned();
+        let shape = shape.as_ref();
+        let expected = expected.filter(|_| shape.is_none());
         let left_hint = expected.map(|ty| if coalesce { nullable(ty) } else { ty.clone() });
         let left_literal = expected.is_none()
             && matches!(first.value, ArgumentValue::Source(x) if self.decimal(x));
         let right_literal = expected.is_none()
             && matches!(second.value, ArgumentValue::Source(x) if self.decimal(x));
+        let settled = Peers {
+            ty: peers.ty.clone().filter(|ty| !self.unknown(ty)),
+            open: true,
+        };
+        let context = (place, streams, &settled);
+        let float = |value: &Expr| (required(&value.ty) == &Type::Float).then_some(&Type::Float);
         let (left, right) = if left_literal && !right_literal {
-            let right = self.fallback_part(second, (place, streams), None)?;
-            let hint = (known(&right).map(required) == Some(&Type::Float)).then_some(&Type::Float);
-            (self.fallback_part(first, (place, streams), hint)?, right)
+            let right = self.fallback_part(&second, context, shape)?;
+            let hint = float(&right);
+            (self.fallback_part(&first, context, hint.or(shape))?, right)
         } else {
-            let left = self.fallback_part(first, (place, streams), left_hint.as_ref())?;
-            let hint = if right_literal && known(&left).map(required) == Some(&Type::Float) {
-                Some(&Type::Float)
+            let left = self.fallback_part(&first, context, left_hint.as_ref().or(shape))?;
+            let hint = if right_literal {
+                float(&left)
             } else {
                 expected
             };
-            (left, self.fallback_part(second, (place, streams), hint)?)
+            (left, self.fallback_part(&second, context, hint.or(shape))?)
         };
-        let a = known(&left);
-        let b = known(&right);
-        let ty = match (expected, a, b) {
-            (Some(want), _, _) => want.clone(),
-            (None, Some(Type::Null), Some(b)) if coalesce => b.clone(),
-            (None, Some(a), Some(b)) => {
-                let a = if coalesce { required(a) } else { a };
-                let Some(ty) = self.common_type(a, b, right_span) else {
+        let ty = match expected {
+            Some(want) => want.clone(),
+            None if coalesce && left.ty == Type::Null => right.ty.clone(),
+            None => {
+                let a = if coalesce {
+                    required(&left.ty)
+                } else {
+                    &left.ty
+                };
+                let Some(ty) = self.common_type(a, &right.ty, right_span) else {
                     self.error(
                         Code::TypeMismatch,
                         right_span,
@@ -154,30 +166,27 @@ impl Checker<'_> {
                 };
                 ty
             }
-            (None, None, None | Some(Type::Null)) | (None, Some(Type::Null), None) => {
-                self.error(
-                    Code::CannotInferType,
-                    if a.is_some() { right_span } else { left_span },
-                    "the type of [] cannot be determined",
-                );
-                return None;
-            }
-            (None, Some(a), None) if coalesce => required(a).clone(),
-            (None, Some(t), None) | (None, None, Some(t)) => t.clone(),
         };
-        let left_ty = if coalesce && matches!(a, Some(Type::Null | Type::Nullable(_))) {
+        if self.unknown(&ty) && peers.open {
+            // The parts around this expression can still give the type.
+            return Some(self.half_known(span, ty));
+        }
+        let ty = match &peers.ty {
+            Some(peer) if self.unknown(&ty) => {
+                self.common_type(&ty, peer, right_span).unwrap_or(ty)
+            }
+            _ => ty,
+        };
+        let hint = expected.or(shape);
+        let left = self.fallback_whole(&first, left, (place, streams), hint, &ty)?;
+        let right = self.fallback_whole(&second, right, (place, streams), hint, &ty)?;
+        let left_ty = if coalesce && matches!(left.ty, Type::Null | Type::Nullable(_)) {
             nullable(&ty)
         } else {
             ty.clone()
         };
-        let left = self.fit_part(
-            left,
-            left_span,
-            (place, streams),
-            &left_ty,
-            piped.then_some(span),
-        )?;
-        let right = self.fit_part(right, right_span, (place, streams), &ty, None)?;
+        let left = self.fit_part(left, left_span, &left_ty, piped.then_some(span))?;
+        let right = self.fit_part(right, right_span, &ty, None)?;
         Some(Expr {
             at: self.pos(span),
             ty,
@@ -190,40 +199,50 @@ impl Checker<'_> {
         })
     }
 
-    /// Keep a bare empty list until the other side has supplied its type.
-    fn fallback_part<'a>(
+    /// The first look at a part, whose type the other one can give.
+    fn fallback_part(
         &mut self,
-        arg: Argument<'a>,
+        arg: &Argument<'_>,
+        (place, streams, peers): (Place, Streams, &Peers),
+        hint: Option<&Type>,
+    ) -> Option<Expr> {
+        match &arg.value {
+            ArgumentValue::Checked(value) => Some(value.clone()),
+            ArgumentValue::Source(source) => {
+                self.streams = streams;
+                self.peers = peers.clone();
+                self.optional(source, place, hint)
+            }
+            ArgumentValue::Open(..) | ArgumentValue::Braces(_) | ArgumentValue::Invalid => None,
+        }
+    }
+
+    /// The second look at a part whose type the first one left open.
+    fn fallback_whole(
+        &mut self,
+        arg: &Argument<'_>,
+        value: Expr,
         (place, streams): (Place, Streams),
         hint: Option<&Type>,
-    ) -> Option<ArgumentValue<'a>> {
-        match arg.value {
-            ArgumentValue::Invalid => None,
-            ArgumentValue::Source(source) if !is_empty_list(source) => {
-                self.streams = streams;
-                self.optional(source, place, hint)
-                    .map(ArgumentValue::Checked)
-            }
-            value => Some(value),
+        ty: &Type,
+    ) -> Option<Expr> {
+        let ArgumentValue::Source(source) = &arg.value else {
+            return Some(value);
+        };
+        if !self.unknown(&value.ty) {
+            return Some(value);
         }
+        self.streams = streams;
+        self.second_look(source, place, hint, ty)
     }
 
     fn fit_part(
         &mut self,
-        part: ArgumentValue<'_>,
+        mut value: Expr,
         span: Span,
-        (place, streams): (Place, Streams),
         ty: &Type,
         stage: Option<Span>,
     ) -> Option<Expr> {
-        let mut value = match part {
-            ArgumentValue::Checked(value) => value,
-            ArgumentValue::Source(source) => {
-                self.streams = streams;
-                self.optional(source, place, Some(ty))?
-            }
-            ArgumentValue::Invalid => return None,
-        };
         if self.align_element(&mut value, ty) {
             return Some(value);
         }
@@ -243,13 +262,6 @@ fn nullable(ty: &Type) -> Type {
     match ty {
         Type::Null | Type::Nullable(_) => ty.clone(),
         _ => Type::nullable(ty.clone()),
-    }
-}
-
-fn known<'a>(part: &'a ArgumentValue<'_>) -> Option<&'a Type> {
-    match part {
-        ArgumentValue::Checked(value) => Some(&value.ty),
-        _ => None,
     }
 }
 

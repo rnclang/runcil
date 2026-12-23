@@ -41,6 +41,10 @@ pub enum Type {
     Map(Box<Type>),
     /// The inferred type of a null literal. It cannot be declared in source.
     Null,
+    /// The type of `[]`'s elements and of `{}` while the check looks for it
+    /// in the other parts of an expression (language.md, section 4.11). It
+    /// fits every type but null. No plan has it, and its text is no type.
+    Unknown,
     /// `T?`: a value of the type `T`, or null.
     Nullable(Box<Type>),
     /// A record type of [`Plan::types`](crate::Plan::types), by its name.
@@ -75,6 +79,7 @@ impl Type {
             return true;
         }
         match (self, target) {
+            (Type::Unknown, target) => *target != Type::Null,
             // A record under any becomes a map, even in a nested list.
             // That conversion needs an operation, never a no-op widening.
             (Type::Record(_), Type::Any) => false,
@@ -138,6 +143,8 @@ impl Type {
         let mut seen = std::collections::BTreeSet::new();
         while let Some((from, to)) = pending.pop() {
             match (from, to) {
+                (Type::Unknown, Null) => return false,
+                (Type::Unknown, _) => {}
                 // A stream is no data (network.md, section 10.3).
                 (Type::Stream, Any) => return false,
                 // A value makes a stream of its bytes, a string of its
@@ -308,6 +315,7 @@ impl fmt::Display for Type {
             Type::Float => f.write_str("float"),
             Type::Datetime => f.write_str("datetime"),
             Type::Null => f.write_str("null"),
+            Type::Unknown => f.write_str("?"),
             Type::List(item) => write!(f, "list[{item}]"),
             Type::Map(value) => write!(f, "map[{value}]"),
             Type::Nullable(inner) => write!(f, "{inner}?"),

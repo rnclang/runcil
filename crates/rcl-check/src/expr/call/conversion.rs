@@ -77,7 +77,9 @@ impl Checker<'_> {
         } else {
             match arg.value {
                 ArgumentValue::Checked(value) => value,
-                ArgumentValue::Source(source) => self.optional(source, place, None)?,
+                ArgumentValue::Source(source)
+                | ArgumentValue::Open(source, _)
+                | ArgumentValue::Braces(source) => self.optional(source, place, None)?,
                 ArgumentValue::Invalid => return None,
             }
         };

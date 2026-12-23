@@ -12,9 +12,24 @@ impl Plan {
     /// or 1 MiB. Sharing a subrecord twice at each level can otherwise
     /// double the text for every declaration in the source.
     pub fn public_type(&self, ty: &Type) -> Result<String, &'static str> {
+        self.public_type_with(ty, &|_| None)
+    }
+
+    /// [`Plan::public_type`] with the names that `named` gives record types,
+    /// by their names in the plan.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Plan::public_type`].
+    pub fn public_type_with(
+        &self,
+        ty: &Type,
+        named: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<String, &'static str> {
         fn append(
             plan: &Plan,
             ty: &Type,
+            named: &dyn Fn(&str) -> Option<String>,
             depth: usize,
             out: &mut String,
         ) -> Result<(), &'static str> {
@@ -28,13 +43,14 @@ impl Plan {
                     } else {
                         "map["
                     });
-                    append(plan, t, depth + 1, out)?;
+                    append(plan, t, named, depth + 1, out)?;
                     out.push(']');
                 }
                 Type::Nullable(t) => {
-                    append(plan, t, depth + 1, out)?;
+                    append(plan, t, named, depth + 1, out)?;
                     out.push('?');
                 }
+                Type::Record(name) if let Some(text) = named(name) => out.push_str(&text),
                 Type::Record(name)
                     if name.starts_with("record.")
                         || name.contains('/')
@@ -51,7 +67,7 @@ impl Plan {
                             out.push('?');
                         }
                         out.push_str(": ");
-                        append(plan, &field.ty, depth + 1, out)?;
+                        append(plan, &field.ty, named, depth + 1, out)?;
                     }
                     out.push('}');
                 }
@@ -63,7 +79,7 @@ impl Plan {
             Ok(())
         }
         let mut text = String::new();
-        append(self, ty, 0, &mut text)?;
+        append(self, ty, named, 0, &mut text)?;
         Ok(text)
     }
 }

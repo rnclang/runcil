@@ -1373,7 +1373,7 @@ values:
 output:
     service: service
     dynamic: convert[any](copies)
-    sorted: convert[map[string]](emptyMap[int]())
+    sorted: convert[map[string]](map[int] {})
     nested: convert[list[list[float]]]([[1], [2]])
     exact: numeric |> convert[int]
     text: convert[string](hex.decode(raw))
@@ -1895,7 +1895,7 @@ values:
     extra: map[int]:
         "b": 9
         "z": 7
-    both: merge(labels, emptyMap(), extra)
+    both: merge(labels, {}, extra)
 output:
     edges: [first(items) ?? -1, last(items) ?? -1, at(items, n) ?? -1]
     text: [at(both, "b") ?? 0, at(both, "none") ?? -1]
@@ -2366,8 +2366,8 @@ output:
     optional: raw == other
     list: [item] == raw
     map: raw == groups
-    empty: emptyMap() == slots
-    nested: [slots] != [emptyMap()]
+    empty: {} == slots
+    nested: [slots] != [{}]
 EOF
 printf '%s\n' '{"item":{"name":"api"},"other":{"name":"api","count":null},"raw":{"name":"api"},"groups":{"prod":[{"name":"api"},null]},"slots":{}}' >dyncompare-0.json
 printf '%s\n' '{"item":{"name":"api"},"other":{"name":"api","count":null},"raw":{"name":"api","count":null},"groups":{"prod":[{"name":"api"},null]},"slots":null}' >dyncompare-1.json
@@ -2817,7 +2817,7 @@ output:
     one: {name}
     details: {name, label, supplied: args.name}
     listeners: [{name, port, tls: port == 443} for port in ports]
-    empty: {}
+    empty: map[int] {}
 EOF
 printf '%s\n' '{}' >literals-0.json
 printf '%s\n' '{"name":"edge","ports":[],"label":"stable"}' >literals-1.json
@@ -2848,7 +2848,7 @@ param ports = ["443", "bad", "80"]
 param accepted = [parse[int](s) for s in ports when s != "bad"]
 param hosts: list[string?] = ["db", null, "web"]
 param rows: list[list[int]] = [[1, 2], [3]]
-param labels: map[string] = emptyMap()
+param labels: map[string] = {}
 
 output:
     values: accepted

@@ -153,7 +153,20 @@ variants! {
         Steps(s)
     }
     Key { Name(n), Str(s) }
-    ArgValue { Expr(e), Fields(f) }
+}
+
+impl Normalize for ArgValue {
+    fn normalize(&mut self, source: &mut Source<'_>) {
+        // Braces over several lines become a block (format.md, section
+        // 9.13), which is a value of its own in an argument.
+        if let Self::Expr(Expr::Record(fields)) = self {
+            *self = Self::Fields((**fields).clone());
+        }
+        match self {
+            Self::Expr(expr) => expr.normalize(source),
+            Self::Fields(fields) => fields.normalize(source),
+        }
+    }
 }
 
 impl Normalize for Invoke {
@@ -265,6 +278,9 @@ impl Normalize for Piece {
 
 impl Normalize for Expr {
     fn normalize(&mut self, source: &mut Source<'_>) {
+        if let Self::Record(fields) = self {
+            *self = Self::Fields(fields.clone());
+        }
         match self {
             Self::Int(span) | Self::Float(span) | Self::Duration(span) => {
                 source

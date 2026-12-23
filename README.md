@@ -89,7 +89,8 @@ rules that need the syntax: `shell-in-exec`, `needless-shell`,
 `suspicious-read-only`. The
 rules that need the check are `missing-title`, `unused`,
 `ignored-failure`, `untrimmed-stdout`, `short-form`, `constant-guard`,
-`deprecated`, `unconditional-process` and `misleading-type-reference`.
+`deprecated`, `unconditional-process`, `misleading-type-reference` and
+`hides-prelude-name`.
 `exposed-secret` and `local-in-group` are not part of this version.
 
 `suspicious-read-only` compares a declaration of `readOnly` with the
@@ -499,8 +500,8 @@ type needs a map value.
 You can compare a record with a value of type `any`. For example,
 `input == json.decode(raw)` compares the present fields of `input`
 with the decoded object. An absent field differs from a field set to
-`null`. For `ports == emptyMap()`, the map `ports` supplies the type
-of the empty map.
+`null`. For `ports == {}`, the map `ports` supplies the type of the
+empty map.
 
 ## Build a record of a type
 
@@ -527,7 +528,27 @@ A type and a colon at the end of the line start a block, as in
 `web: Server:`. Such a block stands after a key. `list[Server]:` takes
 elements and `map[int]:` takes entries. In braces over several lines, a
 line break ends a field. Where a block can stand, `runcil fmt` writes such
-braces as the block.
+braces as the block, with a type before them and without one.
+
+Braces and a block of fields mean the same. The place decides what they
+are: a map where a map is expected, as after `env:` of `exec`, and a record
+otherwise. A type before the braces decides it in every place:
+
+```rcl
+param stage: string
+param labels: map[string] = {}
+
+values:
+    ports: map[int] {http: 80, https: 443}
+    settings: {mode: "test"}
+
+exec "make", env: {MODE: "test", "JOBS_$stage": "4"}
+```
+
+`ports` is a map and `settings` a record. A quoted key of a map can insert
+values. `{}` is the empty map or the record without fields. It takes its
+type from its place, as in `labels == {}` and `merge(labels, {})`. Where
+nothing gives a type, write it: `map[string] {}`.
 
 After a dash, a name and a colon are always a key: `- Server: "foo"` is a
 record with the field `Server`. In the same way `web: Server` reads the
@@ -1350,6 +1371,37 @@ command that loads a project checks the whole manifest first. It prints each
 error with its place, such as `runcil.yaml:3:1`, checks nothing and exits
 with 2. The sections `packages` and `allow` are checked and have no effect
 yet.
+
+## Name what the prelude gives
+
+Operations such as `fs.read` and record types such as `Host` need no
+import. A name that the file declares comes before them:
+
+```rcl
+import "std/prelude" as p
+import "./fs.rcl"
+
+type Host:
+    rack: int
+
+param inventory: Inventory
+param spare: p.Host
+
+fs "/srv"
+p.fs.read "/etc/hosts"
+sudo.p.exec ["true"]
+```
+
+`fs` invokes the module, and `Host` is the type with the field `rack`. The
+import of `std/prelude` gives the names that the file hides: `p.Host`, and
+`p.fs.read` for the operation. `p.Error` and `p.FileInfo` are types that
+have no plain name. Every file resolves names by its own declarations, so
+the hosts of `inventory` are still those of the prelude. A parameter, a
+value and a session can be named `sudo` or `ssh`, but not `local` or
+`target`.
+
+The rule `hides-prelude-name` of `runcil lint` points at a declaration that
+hides such a name.
 
 ## Generate a scenario reference
 

@@ -82,7 +82,7 @@ impl Runner {
             .output()
             .expect("runcil run");
         fs::remove_dir_all(path).unwrap();
-        compare(&case.result, &output)
+        compare(&case.result, &output).or_else(|| compare_texts(case, &output))
     }
 
     pub fn project(&self, case: &TestCase) -> Option<String> {
@@ -456,6 +456,24 @@ fn compare(want: &ToolResult, output: &std::process::Output) -> Option<String> {
             }
         }
     }
+}
+
+/// The text on standard output, and the code and the positions of an error
+/// on standard error, if the case gives them.
+fn compare_texts(case: &ToolCase, output: &std::process::Output) -> Option<String> {
+    if let Some(want) = &case.stdout
+        && output.stdout != want.as_bytes()
+    {
+        let got = String::from_utf8_lossy(&output.stdout);
+        return Some(format!("expected the output {want:?}, got {got:?}"));
+    }
+    let error = case.error.as_ref()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let positions = error.at.iter().map(|at| format!("main.rcl:{at}"));
+    let missing = std::iter::once(error.code.clone())
+        .chain(positions)
+        .find(|text| !stderr.contains(text.as_str()))?;
+    Some(format!("expected {missing}, got {stderr:?}"))
 }
 
 impl Drop for Runner {

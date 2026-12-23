@@ -110,13 +110,17 @@ impl Checker<'_> {
         let sig = self.lookup(&catalog, &test.target)?;
         let mut args = Vec::new();
         if let Some(input) = &test.input {
-            let ArgValue::Fields(fields) = &input.value else {
-                self.error(
-                    Code::TypeMismatch,
-                    input.value.span(),
-                    "input needs a block of parameters",
-                );
-                return None;
+            let fields = match &input.value {
+                ArgValue::Fields(fields) => fields,
+                ArgValue::Expr(ast::Expr::Record(fields)) => fields,
+                other => {
+                    self.error(
+                        Code::TypeMismatch,
+                        other.span(),
+                        "input needs a block of parameters or braces",
+                    );
+                    return None;
+                }
             };
             for field in &fields.fields {
                 let name = ast::Ident {
@@ -171,18 +175,18 @@ impl Checker<'_> {
                 },
             });
         }
-        // Check every argument before diagnosing the call itself. Lists
-        // without elements acquire their type after binding.
+        // Check every argument before diagnosing the call itself. An
+        // argument that needs the type of its parameter waits for it.
         let mut values = Vec::new();
         let mut failed = false;
         for arg in &args {
-            if expr::is_empty_list(arg.value) {
+            if expr::needs_type(self, arg.value) {
                 values.push(None);
-            } else {
-                let value = self.expr(arg.value, place, None);
-                failed |= value.is_none();
-                values.push(value);
+                continue;
             }
+            let value = self.first_look(arg.value, place, None);
+            failed |= value.is_none();
+            values.push(value.filter(|value| !self.unknown(&value.ty)));
         }
         if failed {
             return None;
@@ -236,7 +240,10 @@ impl Checker<'_> {
         for ((arg, value), index) in args.iter().zip(values).zip(slots) {
             let expected = sig.params[index].ty.as_ref();
             let value = match value {
-                Some(value) => self.fits(arg.value.span(), value, expected)?,
+                Some(value) => {
+                    let value = self.require_present(value, expr::ungroup(arg.value).span())?;
+                    self.fits(arg.value.span(), value, expected)?
+                }
                 None => self.value(arg.value, place, expected)?,
             };
             let slot = VarId::try_from(index).expect("fewer than 2^32 parameters");

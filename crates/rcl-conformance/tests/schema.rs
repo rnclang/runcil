@@ -94,6 +94,14 @@ fn invalid_cases_do_not_become_known_failures() {
                 "cases: [{name: x, source: a, argv: [], status: 2, argsFile: {name: ../x, text: x}}]",
                 "invalid argument file",
             ),
+            (
+                "cases: [{name: x, source: a, argv: [], args: {}, stdout: a}]",
+                "stdout stands with a status",
+            ),
+            (
+                "cases: [{name: x, source: a, argv: [], status: 0, error: {code: RCL2012, at: '1:1'}}]",
+                "an error stands with the status 2",
+            ),
         ],
     );
     check(

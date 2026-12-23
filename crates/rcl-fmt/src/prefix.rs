@@ -27,7 +27,16 @@ impl Printer<'_> {
         }
         let mut block = false;
         for prefix in prefixes {
+            let end = prefix.span().end;
+            let last = self.tokens.partition_point(|t| t.span.start < end);
+            let last = self.tokens[..last]
+                .iter()
+                .rev()
+                .find(|t| !self.src(t.span).trim().is_empty())
+                .map(|t| t.span.end);
+            let outer = std::mem::replace(&mut self.prefix_end, last);
             block |= self.prefix(prefix, indent);
+            self.prefix_end = outer;
         }
         block
     }

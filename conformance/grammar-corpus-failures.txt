@@ -3,3 +3,30 @@
 # source as a JSON string. crates/rcl-conformance/tests/grammar_corpus.rs
 # fails when a listed input passes or is no longer in the corpus.
 # Each group names the issue that makes its inputs pass.
+
+# #412: tags, and the comma after the selector of @build.
+File	"@tags ( )\nx\n"
+File	"@tags ( x )\nmatch x :\n    1 : x\n"
+File	"@tags ( x )\nx\n"
+File	"@tags ( x ) @build : \"s\"\nx\n"
+File	"@tags ( x ) x\n"
+File	"@tags x\nx\n"
+File	"@unit . build ( x , ) : \"s\"\n"
+File	"@unit . tags ( )\n"
+File	"@unit . tags ( x )\n"
+File	"@unit . tags ( x ) @unit . build : \"s\"\n"
+File	"@unit . tags ( x , )\n"
+File	"@unit . tags ( x , )\n@unit . build : \"s\"\n"
+File	"@unit . tags ( x , , x )\n"
+File	"@unit . tags ( x , x )\n"
+File	"@unit . tags ( x , x , x )\n"
+File	"@unit . tags ( x x )\n"
+File	"@unit . tags ( x x , x )\n"
+File	"@unit . tags ( x- )\n"
+File	"@unit . tags ( x- )\n@unit . build : \"s\"\n"
+File	"@unit . tags ( x--x )\n"
+File	"@unit . tags ( x-x )\n"
+File	"@unit . tags ( x-x-x )\n"
+File	"@unit . tags ( xx )\n"
+File	"@unit . tags ( xx-x )\n"
+File	"@unit . tags x\n"

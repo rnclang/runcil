@@ -536,6 +536,7 @@ impl<'a> Gen<'a> {
             // The assignment already established the only possible value.
             // The any descriptor preserves the null and has no children.
             Type::Null => ("any", Word::Null),
+            Type::Unknown => return Err(Error("the plan has an unknown type".into())),
             Type::List(item) => ("list", self.emitted_type(item)?),
             Type::Map(value) => ("map", self.emitted_type(value)?),
             Type::Nullable(ty) => ("nullable", self.emitted_type(ty)?),

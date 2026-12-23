@@ -82,8 +82,9 @@ impl Owner {
 /// list blocks come last, and only those with a `@nolint`.
 pub fn owners(parsed: &Parsed, contracts: &[Contract]) -> Vec<Owner> {
     let file = &parsed.file;
+    let tree = Tree::new(file, &parsed.source, contracts);
     let mut walk = Walk {
-        contracts,
+        tree: &tree,
         owners: Vec::new(),
     };
     for decl in &file.declarations {
@@ -118,7 +119,6 @@ pub fn owners(parsed: &Parsed, contracts: &[Contract]) -> Vec<Owner> {
     walk.items(&file.items);
     walk.output(file.output.as_ref());
     let mut owners = walk.owners;
-    let tree = Tree::new(file, &parsed.source, contracts);
     roots(&tree, &mut |root, _| {
         let Part::Expr(root) = root else { return };
         each(root, &mut |part| {
@@ -135,12 +135,12 @@ pub fn owners(parsed: &Parsed, contracts: &[Contract]) -> Vec<Owner> {
     owners
 }
 
-struct Walk<'c> {
-    contracts: &'c [Contract],
+struct Walk<'t, 'a> {
+    tree: &'t Tree<'a>,
     owners: Vec<Owner>,
 }
 
-impl Walk<'_> {
+impl Walk<'_, '_> {
     fn items(&mut self, items: &[Item]) {
         for item in items {
             match item {
@@ -208,18 +208,13 @@ impl Walk<'_> {
 
     fn invoke(&mut self, invoke: &Invoke) {
         let mut owner = Owner::new(Kind::Invoke, invoke.head[0].span.start, &invoke.directives);
-        let head = invoke.operation_head();
-        let name: Vec<&str> = head.iter().map(|id| id.name.as_str()).collect();
-        let name = name.join(".");
-        let mut operation = self.contracts.iter().find_map(|c| c.operation(&name));
         // S12: exec.read gives readOnly, at the word read.
-        if operation.is_none()
-            && name == "exec.read"
-            && let Some(read) = head.last()
+        if self.tree.operation(invoke) == "exec.read"
+            && let Some(read) = invoke.operation_head().last()
         {
             owner.properties.push(("readOnly".into(), read.span.start));
-            operation = self.contracts.iter().find_map(|c| c.operation("exec"));
         }
+        let operation = self.tree.contracted(invoke);
         // The primary argument has the name of the parameter that it binds.
         if let (Some(primary), Some(param)) = (
             &invoke.primary,
