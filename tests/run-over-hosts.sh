@@ -125,6 +125,14 @@ for name in $names; do has "^  unchanged +$name\$"; done
 has '^web1: text from the group web, broken from the host$'
 has '^db1: text from the host, broken from the default$'
 
+case="a dry run checks the hosts and changes none"
+hosts two
+run 0 --dry-run
+for name in $names; do
+    has "^  changed +$name\$"
+    content "$name" one
+done
+
 case="a value that does not fit stops the run before a host changes"
 hosts 7
 run 1
