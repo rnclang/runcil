@@ -345,7 +345,7 @@ pub fn check(programs: &Programs, seed: u64, count: usize) {
     let args = args();
     let mut failed = 0;
     for (index, (source, case)) in sources.iter().zip(&cases).enumerate() {
-        let output = program.run(index, &args).expect("a run");
+        let output = program.run(index, &args, &[]).expect("a run");
         if output.status.code() == Some(1) {
             let error = error(&output);
             let code = error.as_ref().map_or("", |(code, _)| code);

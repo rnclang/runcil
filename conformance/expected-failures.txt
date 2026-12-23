@@ -57,20 +57,12 @@ lint/rules.yaml	an operation of local in a group with on
 lint/rules.yaml	an operation of local outside a group with on
 lint/rules.yaml	tries with a delay of the step and of defaults
 run/commands.yaml	script through sudo over ssh	rnclang/runcil#38
-run/dry-run-operations.yaml	directory and link compare with one call of fs.stat	rnclang/runcil#34
-run/dry-run-operations.yaml	file.line reports the diff of its file	rnclang/runcil#32
-run/dry-run-operations.yaml	probe and exec.read are performed and sh is left out	rnclang/runcil#34
-run/dry-run-operations.yaml	the answer of a prompt reaches the diff of a file	rnclang/runcil#34
-run/dry-run.yaml	change of the mode alone has no diff	rnclang/runcil#34
-run/dry-run.yaml	file compares and reports the two texts	rnclang/runcil#34
-run/dry-run.yaml	handler that would run and handler that may run	rnclang/runcil#34
+run/dry-run-operations.yaml	probe and exec.read are performed and sh is left out	rnclang/rnclang#317
+run/dry-run.yaml	handler that would run and handler that may run	rnclang/runtime#207
 run/dry-run.yaml	operation that is left out does not open its session	rnclang/runcil#38
-run/dry-run.yaml	process is left out and a guard that reads its result is unknown	rnclang/runcil#34
-run/dry-run.yaml	read that fails after left-out work does not fail the dry run	rnclang/runcil#34
-run/dry-run.yaml	read that fails before any left-out work fails the dry run	rnclang/runcil#34
-run/dry-run.yaml	sensitive content has no diff	rnclang/runcil#34
+run/dry-run.yaml	process is left out and a guard that reads its result is unknown	rnclang/runtime#207
+run/dry-run.yaml	read that fails after left-out work does not fail the dry run	rnclang/runtime#207
 run/dry-run.yaml	state operations make their probes only	rnclang/runcil#32
-run/dry-run.yaml	step that was left out counts as a success	rnclang/runcil#34
 run/events.yaml	a record that cannot be written is a warning event	rnclang/runtime#183
 run/execution.yaml	map in ascending order of its keys	rnclang/rnclang#288
 run/execution.yaml	unknown try before a try that changes nothing	rnclang/runtime#168
@@ -84,7 +76,6 @@ run/facts.yaml	uname without four fields	rnclang/runcil#32
 run/fail-code.yaml	an operation of std fails with the code of fail	rnclang/runcil#37
 run/fail-code.yaml	an operation of std whose fail is skipped succeeds	rnclang/runcil#37
 run/fail-code.yaml	the error of fail with a code has the name of the code	rnclang/runcil#37
-run/files.yaml	a dry run of file with validate runs no command	rnclang/runcil#34
 run/files.yaml	directory creates a directory	rnclang/runcil#369
 run/files.yaml	file sets the owner, the group and the mode of a file without content	rnclang/runcil#369
 run/files.yaml	fs.bytes returns the bytes of a file below the default limit	rnclang/runcil#369
@@ -108,15 +99,9 @@ run/network-tries.yaml	a machine that does not forward the connection fails the 
 run/network-tries.yaml	a machine that does not forward the connection is not tried again	rnclang/runcil#38
 run/network.yaml	a body whose session cannot be opened did not start the request	rnclang/runcil#38
 run/network.yaml	a body whose source fails has an unknown outcome	rnclang/runcil#38
-run/network.yaml	a check after left-out work is tried once and does not fail the dry run	rnclang/runcil#34
-run/network.yaml	a check that fails before any left-out work fails the dry run	rnclang/runcil#34
-run/network.yaml	a dry run leaves out the requests and the uploads that can change something	rnclang/runcil#34
-run/network.yaml	a dry run of a download compares and fetches nothing	rnclang/runcil#34
-run/network.yaml	a dry run performs the requests that only read	rnclang/runcil#34
 run/network.yaml	a request runs on the machine of its session	rnclang/runcil#38
-run/network.yaml	a request that only reads is left out if an argument is unknown	rnclang/runcil#34
+run/network.yaml	a request that only reads is left out if an argument is unknown	rnclang/runtime#207
 run/network.yaml	check on the machine of a session	rnclang/runcil#38
-run/network.yaml	post sends a file of its machine as the body	rnclang/runtime#36
 run/network.yaml	put sends a file of another machine as the body	rnclang/runcil#38
 run/pending-handlers.yaml	handler of a failed run is pending	rnclang/rnclang#288
 run/prefix-properties.yaml	an output before the call reads its result	rnclang/runcil#370
@@ -139,13 +124,7 @@ run/reboot.yaml	reboot through sudo on the machine of the program	rnclang/runcil
 run/reboot.yaml	the machine comes back with a new boot id	rnclang/runcil#38
 run/reboot.yaml	the machine comes back with its old boot id	rnclang/runcil#38
 run/reboot.yaml	the machine does not come back	rnclang/runcil#38
-run/recovery.yaml	a failed backup of a stream leaves the file unchanged	rnclang/runtime#36
-run/recovery.yaml	dry run writes no backup	rnclang/runcil#34
 run/recovery.yaml	lost connection before the backup leaves the file unchanged	rnclang/runcil#38
-run/recovery.yaml	no backup and no change when a stream has the same content	rnclang/runtime#36
-run/secrets.yaml	a dry run asks the question	rnclang/runcil#34
-run/secrets.yaml	a dry run of random.string reads a file that exists	rnclang/runcil#34
-run/secrets.yaml	a dry run of random.string writes no file that does not exist	rnclang/runcil#34
 run/session-lifetime.yaml	a cancellation after the operation was sent gives unknown	rnclang/runcil#38
 run/session-lifetime.yaml	a cancellation while the session opens gives notStarted	rnclang/runcil#38
 run/session-lifetime.yaml	a deadline while the session opens gives notStarted	rnclang/runcil#38
@@ -169,8 +148,6 @@ run/short-forms.yaml	an argument with a structural name takes its default throug
 run/short-forms.yaml	dotted key and nested block	rnclang/rnclang#288
 run/short-forms.yaml	one name and a list with one name	rnclang/runcil#32
 run/skip.yaml	check that fails fails the operation before the process	rnclang/runtime#168
-run/skip.yaml	dry run makes the check and plans the process	rnclang/runcil#34
-run/skip.yaml	dry run makes the check and skips the process	rnclang/runcil#34
 run/state.yaml	a name that starts with a dash fails before the first call	rnclang/runcil#32
 run/state.yaml	a version with two names fails before the first call	rnclang/runcil#32
 run/state.yaml	an upgrade that fails	rnclang/runcil#32
@@ -232,18 +209,14 @@ run/std-systemd-openssh.yaml	systemd.unit with an equal unit file does not reloa
 run/std-systemd-openssh.yaml	systemd.unit writes a new unit file and reloads systemd	rnclang/runcil#37
 run/streams.yaml	a retry reads the stream again	rnclang/runcil#38
 run/streams.yaml	cancellation during the read of a stream	rnclang/runcil#38
-run/streams.yaml	dry run performs fs.bytes	rnclang/runcil#34
 run/streams.yaml	dry run reads no stream	rnclang/runcil#38
 run/streams.yaml	fs.bytes of a file of another machine	rnclang/runcil#38
-run/streams.yaml	fs.bytes that fails after left-out work does not fail the dry run	rnclang/runcil#34
 run/streams.yaml	input of a process from another machine	rnclang/runcil#38
 run/streams.yaml	outcome of a process whose input failed	rnclang/runcil#38
 run/streams.yaml	session of the source that cannot be opened	rnclang/runcil#38
 run/streams.yaml	source that fails during the input of a process	rnclang/runcil#38
 run/streams.yaml	source that fails during the read of a file	rnclang/runcil#38
 run/streams.yaml	stream from another machine	rnclang/runcil#38
-run/streams.yaml	stream of a file on the same machine	rnclang/runtime#36
-run/streams.yaml	stream that is chosen with a string	rnclang/runtime#36
 run/targets.yaml	one module on local, through sudo and over ssh	rnclang/runcil#37
 run/targets.yaml	steps, hooks and handlers of a group work on its target	rnclang/runcil#38
 run/targets.yaml	sudo in a group works through the target of the group	rnclang/runcil#38

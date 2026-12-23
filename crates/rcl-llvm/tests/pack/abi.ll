@@ -137,6 +137,7 @@ declare i32 @rcl_v_truth(ptr)
 @rcl_op_fs_list = external constant <{ ptr, ptr }>
 @rcl_op_fs_read = external constant <{ ptr, ptr }>
 @rcl_op_fs_stat = external constant <{ ptr, ptr }>
+@rcl_op_fs_stream = external constant <{ ptr, ptr }>
 @rcl_op_http_check = external constant <{ ptr, ptr }>
 @rcl_op_http_delete = external constant <{ ptr, ptr }>
 @rcl_op_http_get = external constant <{ ptr, ptr }>

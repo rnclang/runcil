@@ -203,3 +203,53 @@ for target in $RUN; do
     expect "$target" modules '{"first":"[x]!","second":"none","status":"skipped"}' '^ +done \[x\]$' -- --skip
 done
 echo "Every kind of step runs"
+
+# A dry run changes nothing and says with status 4 that a real run would
+# change something (dry-run.md). After a real run nothing is left to change.
+cat >change.rcl <<'EOF'
+param dir: string
+param sensitive: bool = false
+
+match sensitive:
+    true:
+        file "$dir/app.conf":
+            content: "port 80\n"
+            sensitive: true
+
+    else:
+        file "$dir/app.conf":
+            content: "port 80\n"
+EOF
+mkdir site
+dry() {
+    want=$1
+    shift
+    status=0
+    "$runcil" run change.rcl --dir "$work/site" "$@" >out.txt 2>err.txt || status=$?
+    if [ "$status" != "$want" ]; then
+        echo "runcil run change.rcl $*: got the status $status, want $want"
+        cat out.txt err.txt
+        exit 1
+    fi
+}
+shows() {
+    if ! grep -Fq -- "$1" out.txt; then
+        echo "The report of the dry run does not have: $1"
+        cat out.txt err.txt
+        exit 1
+    fi
+}
+dry 4 --dry-run --exit-code
+shows '+port 80'
+test ! -e site/app.conf || { echo "The dry run wrote a file"; exit 1; }
+dry 4 --dry-run --exit-code --sensitive
+shows '(changed: true)'
+if grep -Fq 'port 80' out.txt err.txt; then
+    echo "The dry run shows the content of a sensitive file"
+    exit 1
+fi
+dry 0 --dry-run
+dry 0
+grep -Fxq 'port 80' site/app.conf || { echo "The run did not write the file"; exit 1; }
+dry 0 --dry-run --exit-code
+echo "A dry run finds the changes of a real run"

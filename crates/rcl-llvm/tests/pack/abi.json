@@ -1566,6 +1566,25 @@
       "args": [
         "path"
       ],
+      "name": "core/fs.stream",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_fs_stream"
+    },
+    {
+      "args": [
+        "path"
+      ],
       "name": "core/fs.stat",
       "result": [
         "status",

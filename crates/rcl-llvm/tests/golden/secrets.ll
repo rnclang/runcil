@@ -140,6 +140,7 @@ declare i32 @rcl_v_truth(ptr)
 @rcl_op_fs_list = external constant <{ ptr, ptr }>
 @rcl_op_fs_read = external constant <{ ptr, ptr }>
 @rcl_op_fs_stat = external constant <{ ptr, ptr }>
+@rcl_op_fs_stream = external constant <{ ptr, ptr }>
 @rcl_op_http_check = external constant <{ ptr, ptr }>
 @rcl_op_http_delete = external constant <{ ptr, ptr }>
 @rcl_op_http_get = external constant <{ ptr, ptr }>
@@ -182,8 +183,9 @@ declare i32 @rcl_v_truth(ptr)
 @s.20 = private unnamed_addr constant [4 x i8] c"path"
 @s.21 = private unnamed_addr constant [12 x i8] c"/etc/app/key"
 @s.22 = private unnamed_addr constant [7 x i8] c"content"
-@s.23 = private unnamed_addr constant [5 x i8] c"stdin"
-@s.24 = private unnamed_addr constant [8 x i8] c"main.rcl"
+@s.23 = private unnamed_addr constant [6 x i8] c"output"
+@s.24 = private unnamed_addr constant [5 x i8] c"stdin"
+@s.25 = private unnamed_addr constant [8 x i8] c"main.rcl"
 
 @type.0 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 7, ptr null, ptr null, ptr null }
 @type.1 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 8, ptr null, ptr null, ptr null }
@@ -217,47 +219,50 @@ declare i32 @rcl_v_truth(ptr)
   { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.20, i64 4, i64 10, ptr @e.5, i64 0, i64 0, i64 0 },
   { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.22, i64 7, i64 11, ptr @e.6, i64 2, i64 0, i64 0 }
 ]
-@steps.13 = private unnamed_addr constant [4 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, ptr, i64, ptr, i64 }] [
+@sensitive.13 = private unnamed_addr constant [1 x { ptr, i64 }] [
+  { ptr, i64 } { ptr @s.23, i64 6 }
+]
+@steps.14 = private unnamed_addr constant [4 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, ptr, i64, ptr, i64 }] [
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, ptr, i64, ptr, i64 } { i64 0, ptr null, i64 0, i64 3, ptr null, i64 0, ptr null, i64 0, ptr @e.0, ptr null, i64 2, ptr null, i64 0 },
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, ptr, i64, ptr, i64 } { i64 1, ptr @rcl_op_exec, i64 2, i64 5, ptr @args.4, i64 2, ptr null, i64 0, ptr null, ptr null, i64 0, ptr @sensitive.6, i64 3 },
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, ptr, i64, ptr, i64 } { i64 1, ptr null, i64 6, i64 0, ptr @args.9, i64 2, ptr null, i64 0, ptr null, ptr @module.8, i64 0, ptr null, i64 0 },
-  { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, ptr, i64, ptr, i64 } { i64 1, ptr @rcl_op_file, i64 9, i64 0, ptr @args.11, i64 2, ptr null, i64 0, ptr null, ptr null, i64 0, ptr null, i64 0 }
+  { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, ptr, i64, ptr, i64 } { i64 1, ptr @rcl_op_file, i64 9, i64 0, ptr @args.11, i64 2, ptr null, i64 0, ptr null, ptr null, i64 0, ptr @sensitive.13, i64 1 }
 ]
 @params.m0 = private unnamed_addr constant [2 x { ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 }] [
   { ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.17, i64 4, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 },
   { ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.19, i64 8, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 1, i64 0, i64 0, i64 0, i64 1 }
 ]
-@args.15 = private unnamed_addr constant [2 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
+@args.16 = private unnamed_addr constant [2 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
   { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.6, i64 3, i64 13, ptr @e.7, i64 0, i64 0, i64 0 },
-  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.23, i64 5, i64 14, ptr @e.8, i64 2, i64 0, i64 0 }
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.24, i64 5, i64 14, ptr @e.8, i64 2, i64 0, i64 0 }
 ]
-@sensitive.17 = private unnamed_addr constant [3 x { ptr, i64 }] [
+@sensitive.18 = private unnamed_addr constant [3 x { ptr, i64 }] [
   { ptr, i64 } { ptr @s.12, i64 6 },
   { ptr, i64 } { ptr @s.13, i64 6 },
   { ptr, i64 } { ptr @s.14, i64 4 }
 ]
-@steps.18 = private unnamed_addr constant [1 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, ptr, i64 }] [
-  { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, ptr, i64 } { i64 1, ptr @rcl_op_exec, i64 12, i64 0, ptr @args.15, i64 2, ptr null, i64 0, i64 0, i64 0, i64 0, ptr @sensitive.17, i64 3 }
+@steps.19 = private unnamed_addr constant [1 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, ptr, i64 }] [
+  { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, ptr, i64 } { i64 1, ptr @rcl_op_exec, i64 12, i64 0, ptr @args.16, i64 2, ptr null, i64 0, i64 0, i64 0, i64 0, ptr @sensitive.18, i64 3 }
 ]
-@seq.7 = private constant { i64, ptr, i64, ptr, i64, ptr, i64, i64, i64 } { i64 2, ptr @steps.18, i64 1, ptr null, i64 0, ptr null, i64 0, i64 0, i64 0 }
+@seq.7 = private constant { i64, ptr, i64, ptr, i64, ptr, i64, i64, i64 } { i64 2, ptr @steps.19, i64 1, ptr null, i64 0, ptr null, i64 0, i64 0, i64 0 }
 @positions = private unnamed_addr constant [15 x { ptr, i64, i64, i64 }] [
-  { ptr, i64, i64, i64 } { ptr @s.24, i64 8, i64 8, i64 5 },
-  { ptr, i64, i64, i64 } { ptr @s.24, i64 8, i64 8, i64 13 },
-  { ptr, i64, i64, i64 } { ptr @s.24, i64 8, i64 10, i64 1 },
-  { ptr, i64, i64, i64 } { ptr @s.24, i64 8, i64 10, i64 6 },
-  { ptr, i64, i64, i64 } { ptr @s.24, i64 8, i64 12, i64 9 },
-  { ptr, i64, i64, i64 } { ptr @s.24, i64 8, i64 13, i64 9 },
-  { ptr, i64, i64, i64 } { ptr @s.24, i64 8, i64 15, i64 1 },
-  { ptr, i64, i64, i64 } { ptr @s.24, i64 8, i64 15, i64 7 },
-  { ptr, i64, i64, i64 } { ptr @s.24, i64 8, i64 17, i64 19 },
-  { ptr, i64, i64, i64 } { ptr @s.24, i64 8, i64 19, i64 1 },
-  { ptr, i64, i64, i64 } { ptr @s.24, i64 8, i64 19, i64 6 },
-  { ptr, i64, i64, i64 } { ptr @s.24, i64 8, i64 20, i64 14 },
+  { ptr, i64, i64, i64 } { ptr @s.25, i64 8, i64 8, i64 5 },
+  { ptr, i64, i64, i64 } { ptr @s.25, i64 8, i64 8, i64 13 },
+  { ptr, i64, i64, i64 } { ptr @s.25, i64 8, i64 10, i64 1 },
+  { ptr, i64, i64, i64 } { ptr @s.25, i64 8, i64 10, i64 6 },
+  { ptr, i64, i64, i64 } { ptr @s.25, i64 8, i64 12, i64 9 },
+  { ptr, i64, i64, i64 } { ptr @s.25, i64 8, i64 13, i64 9 },
+  { ptr, i64, i64, i64 } { ptr @s.25, i64 8, i64 15, i64 1 },
+  { ptr, i64, i64, i64 } { ptr @s.25, i64 8, i64 15, i64 7 },
+  { ptr, i64, i64, i64 } { ptr @s.25, i64 8, i64 17, i64 19 },
+  { ptr, i64, i64, i64 } { ptr @s.25, i64 8, i64 19, i64 1 },
+  { ptr, i64, i64, i64 } { ptr @s.25, i64 8, i64 19, i64 6 },
+  { ptr, i64, i64, i64 } { ptr @s.25, i64 8, i64 20, i64 14 },
   { ptr, i64, i64, i64 } { ptr @s.16, i64 9, i64 4, i64 1 },
   { ptr, i64, i64, i64 } { ptr @s.16, i64 9, i64 4, i64 6 },
   { ptr, i64, i64, i64 } { ptr @s.16, i64 9, i64 5, i64 12 }
 ]
-@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64 } { ptr @positions, i64 15, ptr @params, i64 3, i64 5, ptr @steps.13, i64 4, ptr null, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
+@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64 } { ptr @positions, i64 15, ptr @params, i64 3, i64 5, ptr @steps.14, i64 4, ptr null, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
 
 define internal i32 @e.0(ptr %ctx, ptr %frame, ptr %out) {
 entry:

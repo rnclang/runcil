@@ -18,7 +18,7 @@ pub fn file(programs: &Programs, name: &str, cases: &[EvaluateCase]) -> Vec<Outc
 
 /// Runs the case with the number `index` and compares its end.
 fn run(program: &Program, index: usize, case: &EvaluateCase) -> Option<String> {
-    let output = match program.run(index, &notation(&case.args)) {
+    let output = match program.run(index, &notation(&case.args), &[]) {
         Ok(output) => output,
         Err(e) => return Some(e),
     };
