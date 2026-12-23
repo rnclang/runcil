@@ -97,6 +97,16 @@ const ROWS: &[Row] = &[
     ),
     (
         "attempts-without-delay",
+        "defaults: policy: {delay: 1s}\n\nexec \"curl https://example.com\", policy: {attempts: 3}\nsh \"curl https://example.com\", policy: {attempts: 3}\n",
+        &[],
+    ),
+    (
+        "attempts-without-delay",
+        "defaults for sh: policy: {delay: 1s}\n\nexec \"curl https://example.com\", policy: {attempts: 3}\nsh \"curl https://example.com\", policy: {attempts: 3}\nexec \"curl https://example.com\", policy: {attempts: 3, delay: 2s}\n",
+        &[(3, 53)],
+    ),
+    (
+        "attempts-without-delay",
         "import \"./check.rcl\"\n\ndefaults: policy.delay: 1s\n\ncheck policy.attempts: 3\nsudo.check policy.attempts: 3\n",
         &[(5, 24), (6, 29)],
     ),

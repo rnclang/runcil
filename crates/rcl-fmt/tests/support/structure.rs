@@ -86,7 +86,7 @@ records! {
     TypeRef { name_span, args, span; keep name, nullable }
     Param { directives, group, primary, marker, name, ty, default, span }
     Marker { span; keep kind }
-    Session { header, name, ty, settings }
+    Session { directives, header, name, ty, settings }
     On { key, value }
     Secret { directives, name, ty, span }
     Record { directives, header, name, formals, members }
@@ -237,7 +237,12 @@ impl Normalize for Property {
                 names.normalize(source);
                 span.normalize(source);
             }
-            Self::Fields { name, fields } => {
+            Self::Fields {
+                name,
+                braces,
+                fields,
+            } => {
+                *braces = false;
                 name.normalize(source);
                 fields.normalize(source);
             }

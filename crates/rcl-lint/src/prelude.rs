@@ -36,15 +36,16 @@ impl Names<'_, '_, '_> {
         ));
     }
 
-    /// A record type or a type parameter. Neither takes a directive.
-    fn record(&mut self, name: &Ident) {
+    /// A record type or a type parameter. The directive of both stands before
+    /// the record type, which starts at `owner`.
+    fn record(&mut self, name: &Ident, owner: u32) {
         if TYPES.contains(&name.name.as_str()) {
             let message = format!(
                 "{0} hides the record type {0} of the prelude in this file: \
                  after import \"std/prelude\" as p, that type is p.{0}",
                 name.name
             );
-            self.report(name, None, message);
+            self.report(name, Some(owner), message);
         }
     }
 
@@ -64,7 +65,7 @@ impl Names<'_, '_, '_> {
 
     fn sessions(&mut self, sessions: &[Session]) {
         for session in sessions {
-            self.head(&session.name, None);
+            self.head(&session.name, Some(session.header.start));
         }
     }
 
@@ -115,9 +116,10 @@ pub(crate) fn hides_prelude_name(tree: &Tree<'_>, out: &mut Vec<Finding>) {
         match decl {
             Decl::Import(import) => names.head(&import.alias, Some(import.span.start)),
             Decl::Record(record) => {
-                names.record(&record.name);
+                let owner = record.header.start;
+                names.record(&record.name, owner);
                 for formal in &record.formals {
-                    names.record(formal);
+                    names.record(formal, owner);
                 }
             }
             Decl::Params(params) => {
@@ -128,7 +130,9 @@ pub(crate) fn hides_prelude_name(tree: &Tree<'_>, out: &mut Vec<Finding>) {
                 }
             }
             Decl::Secret(secret) => names.value(&secret.name, Some(secret.span.start)),
-            Decl::Session(session) => names.head(&session.name, None),
+            Decl::Session(session) => {
+                names.head(&session.name, Some(session.header.start));
+            }
             Decl::Sessions(_, sessions) => names.sessions(sessions),
             _ => {}
         }

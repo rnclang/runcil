@@ -160,8 +160,8 @@ impl<'a> Checker<'a> {
                     continue;
                 };
                 if name.name == "policy" {
-                    // Another value than a block of fields is a syntax error.
-                    if let ArgValue::Fields(fields) = value {
+                    // Another value than fields is a syntax error.
+                    if let Some(fields) = value.fields() {
                         let all = block.operations.is_empty();
                         let operations = (!all).then_some(operations.as_slice());
                         self.default_policies(operations, fields, place, &mut seen, &mut defaults);
@@ -188,9 +188,9 @@ impl<'a> Checker<'a> {
                     continue;
                 }
                 // Each argument in `args` is an entry of its own (language.md,
-                // section 39.5). Another value than a block of fields is a
-                // syntax error.
-                let ArgValue::Fields(fields) = value else {
+                // section 39.5). Another value than a block of fields or
+                // braces without a type is a syntax error.
+                let Some(fields) = value.fields() else {
                     continue;
                 };
                 for field in &fields.fields {
@@ -639,7 +639,7 @@ impl<'a> Checker<'a> {
                 }
                 // The keys of `args` are names of arguments, also the names
                 // of structural properties (language.md, section 12.9).
-                Property::Fields { name, fields } if name.name == "args" => {
+                Property::Fields { name, fields, .. } if name.name == "args" => {
                     for field in &fields.fields {
                         let Some((name, value)) = self.arg_field(field) else {
                             failed = true;
@@ -649,7 +649,7 @@ impl<'a> Checker<'a> {
                             !self.bind_argument(op, &name, &value, place, &mut bound, &mut args);
                     }
                 }
-                Property::Fields { name, fields } if name.name == "policy" => {
+                Property::Fields { name, fields, .. } if name.name == "policy" => {
                     // A module invocation has only `timeout` and `allowFail`
                     // (language.md, section 13.12).
                     // An operation of the prelude takes the policies of an
@@ -660,7 +660,7 @@ impl<'a> Checker<'a> {
                         None => failed = true,
                     }
                 }
-                Property::Fields { name, fields } if name.name == "outputs" => {
+                Property::Fields { name, fields, .. } if name.name == "outputs" => {
                     outputs_prop = Some(fields);
                 }
                 Property::Notify { names, .. } => match self.notify(names) {
@@ -668,7 +668,7 @@ impl<'a> Checker<'a> {
                     None => failed = true,
                 },
                 Property::Hook { kind, body } => hooks.push((*kind, body)),
-                Property::Fields { name, fields } if name.name == "using" => {
+                Property::Fields { name, fields, .. } if name.name == "using" => {
                     using_prop = Some(fields);
                 }
                 Property::Sensitive { value, .. } => sensitive_prop = Some(value),
@@ -819,7 +819,7 @@ impl<'a> Checker<'a> {
             // An entry can be possibly missing; its field is then optional
             // (language.md, section 16.6).
             output = self.with_try(&mut tried, |checker| {
-                checker.fields(fields, Place::Output(item), None)
+                checker.output_fields(fields, Place::Output(item))
             });
             if let Some(value) = &mut output {
                 self.constant(value);

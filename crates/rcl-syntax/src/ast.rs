@@ -558,10 +558,14 @@ pub enum Property {
         /// An expression naming the sensitive fields or a boolean.
         value: Expr,
     },
-    /// A block of fields with a structural meaning.
+    /// A property that holds fields: `policy`, `args`, `using` or
+    /// `outputs` (language.md, section 11.2).
     Fields {
-        /// `policy`, `args` or `outputs`.
+        /// The word of the property.
         name: Ident,
+        /// Whether the source writes the entries between braces. Their span
+        /// is the span of the braces then.
+        braces: bool,
         /// The entries of this property.
         fields: Fields,
     },
@@ -605,7 +609,7 @@ impl Property {
             Property::Limit { name, value } => name.span.to(value.span()),
             Property::Notify { span, .. } => *span,
             Property::Sensitive { key, value } => key.to(value.span()),
-            Property::Fields { name, fields } => name.span.to(fields.span),
+            Property::Fields { name, fields, .. } => name.span.to(fields.span),
             Property::Output(output) => output.span,
             Property::Forward(forward) => forward.span,
             Property::Arg { name, value } => name.span.to(value.span()),
@@ -647,6 +651,15 @@ impl ArgValue {
         match self {
             ArgValue::Expr(expr) => expr.span(),
             ArgValue::Fields(fields) => fields.span,
+        }
+    }
+
+    /// The fields of a block of fields or of braces without a type.
+    pub fn fields(&self) -> Option<&Fields> {
+        match self {
+            ArgValue::Fields(fields) => Some(fields),
+            ArgValue::Expr(Expr::Record(fields)) => Some(fields),
+            ArgValue::Expr(_) => None,
         }
     }
 }

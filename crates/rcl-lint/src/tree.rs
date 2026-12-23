@@ -315,22 +315,20 @@ pub(crate) fn value<'p>(
         .split_once('.')
         .map_or((path, None), |(a, b)| (a, Some(b)));
     properties.into_iter().find_map(|property| match property {
-        Property::Arg {
-            name,
-            value: ArgValue::Fields(fields),
+        Property::Arg { name, value } if name.name == "args" && rest.is_none() => {
+            field(value.fields()?, path)
         }
-        | Property::Fields { name, fields }
-            if name.name == "args" && rest.is_none() =>
-        {
+        Property::Fields { name, fields, .. } if name.name == "args" && rest.is_none() => {
             field(fields, path)
         }
         Property::Arg { name, value } if name.name == first => match (value, rest) {
             (ArgValue::Expr(expr), None) => Some(expr),
             (ArgValue::Expr(Expr::Fields(fields)), Some(rest)) => field(fields, rest),
-            (ArgValue::Fields(fields), Some(rest)) => field(fields, rest),
-            _ => None,
+            // `defaults` can have the fields between braces too.
+            (value, Some(rest)) => field(value.fields()?, rest),
+            (ArgValue::Fields(_), None) => None,
         },
-        Property::Fields { name, fields } if name.name == first => field(fields, rest?),
+        Property::Fields { name, fields, .. } if name.name == first => field(fields, rest?),
         _ => None,
     })
 }

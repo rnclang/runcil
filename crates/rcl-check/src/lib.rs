@@ -285,6 +285,10 @@ struct Checker<'a> {
     /// The same for the record types of this file that have no layout, by
     /// their identities in the plan.
     failed_records: HashMap<String, Diagnostic>,
+    /// While an operand next to a value of the type `any` is checked: for
+    /// each such operand in it, by its start, whether it keeps its own type
+    /// (language.md, section 8.8).
+    own_types: Option<HashMap<u32, bool>>,
     /// A formal has no concrete type while checking the declaration itself.
     type_arguments: HashMap<&'a str, Option<Type>>,
     /// The checked `in` expressions inside the one that is being checked, by
@@ -403,6 +407,7 @@ impl<'a> Checker<'a> {
             generics: HashMap::new(),
             failed_instances: HashMap::new(),
             failed_records: HashMap::new(),
+            own_types: None,
             type_arguments: HashMap::new(),
             memberships: None,
             expanded_at: None,

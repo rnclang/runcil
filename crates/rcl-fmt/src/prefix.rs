@@ -86,7 +86,12 @@ impl Printer<'_> {
                 self.block_end(self.column(start), indent + INDENT);
                 true
             }
-            Property::Fields { name, fields }
+            Property::Fields {
+                name,
+                braces: true,
+                fields,
+            } => self.braces_entry(indent, &format!("@[{}]:", name.name), head, fields),
+            Property::Fields { name, fields, .. }
             | Property::Arg {
                 name,
                 value: ArgValue::Fields(fields),

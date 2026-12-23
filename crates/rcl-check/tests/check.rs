@@ -2792,6 +2792,93 @@ fn equality_uses_the_peer_type_for_unknown_map_and_list_operands() {
     }
 }
 
+/// Every comparison with `any` finds out once whether its literal operand
+/// keeps its own type (language.md, section 8.8).
+#[test]
+fn nested_comparisons_with_any_are_checked_in_polynomial_time() {
+    for (open, close) in [
+        ("data == [", "]"),
+        ("data == [1, \"a\", ", "]"),
+        ("data == {a: [1, \"a\"], b: ", "}"),
+        ("[1, \"a\", ", "] == data"),
+        ("{a: 1, b: ", "} != data"),
+    ] {
+        let depth = 25;
+        let expr = format!("{}true{}", open.repeat(depth), close.repeat(depth));
+        let start = std::time::Instant::now();
+        check_all(&format!("param data: any\noutput: {expr}\n"))
+            .unwrap_or_else(|e| panic!("{open}: {e:?}"));
+        assert!(start.elapsed().as_secs() < 10, "{open}");
+    }
+}
+
+#[test]
+fn a_policy_is_given_once_in_every_layout() {
+    for (source, line, column) in [
+        (
+            "exec \"make\", policy: {attempts: 3, \"attempts\": 4}\n",
+            1,
+            36,
+        ),
+        (
+            "exec \"make\":\n    policy:\n        attempts: 3\n        'attempts': 4\n",
+            4,
+            9,
+        ),
+        (
+            "exec \"make\":\n    policy.attempts: 3\n    policy.attempts: 4\n",
+            3,
+            12,
+        ),
+        (
+            "@[policy.attempts]: 3\n@[policy.attempts]: 4\nexec \"make\"\n",
+            2,
+            10,
+        ),
+        (
+            "group \"A\":\n    policy: {timeout: 1m, timeout: 2m}\n    steps:\n        exec \"make\"\n",
+            2,
+            27,
+        ),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        let at: Vec<_> = errors
+            .iter()
+            .map(|d| (d.code.to_string(), d.position.line, d.position.column))
+            .collect();
+        assert_eq!(at, [("RCL2204".to_owned(), line, column)], "{source}");
+    }
+}
+
+#[test]
+fn a_literal_operand_of_a_comparison_reports_its_own_errors() {
+    let head = "param labels: map[string]\nparam data: any\nvalues:\n    size: {cpu: 1}\n";
+    for (expr, code, column) in [
+        // An anonymous record is a record type too.
+        ("size == {cpu: \"1\"}", "RCL2301", 15),
+        ("size == {memory: 1}", "RCL2002", 10),
+        // The error of the left operand is the first, also if the right one
+        // is checked before it.
+        ("{tier: one} == two", "RCL2001", 8),
+        ("[one] == labels.two.three", "RCL2001", 2),
+        ("data == [1, one]", "RCL2001", 13),
+        ("data == {a: 1, a: 2}", "RCL2204", 16),
+        // An empty list takes the type of the other operand, whatever it is.
+        ("[] != labels", "RCL2301", 1),
+    ] {
+        let errors = check_all(&format!("{head}output: {expr}\n")).unwrap_err();
+        let first = errors
+            .iter()
+            .min_by_key(|d| (d.position.line, d.position.column))
+            .expect("an error");
+        assert_eq!(
+            (first.code.to_string().as_str(), first.position.column),
+            (code, column + 8),
+            "{expr}: {errors:?}"
+        );
+    }
+}
+
 #[test]
 fn equality_uses_field_types_and_optionality_inside_collections() {
     let source = "type A:\n    id: int\n    label?: string?\ntype B:\n    label?: string?\n    id: int = 0\nparam a: A\nparam b: B\nparam items: map[list[A]]\nparam other: map[list[B]]\noutput: [a == b, items != other]\n";

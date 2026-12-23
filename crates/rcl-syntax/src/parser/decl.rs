@@ -53,7 +53,14 @@ impl Parser<'_> {
         let header = start.to(self.expect(Kind::Colon, "a colon after sessions")?.span);
         self.expect(Kind::Newline, "a line break before the first session")?;
         let entries = self
-            .block(header.end, |p| p.session_entry(None))
+            .block(header.end, |p| {
+                let directives = p.lint_directives("a session")?;
+                let session = p.session_entry(None)?;
+                Ok(Session {
+                    directives,
+                    ..session
+                })
+            })
             .unwrap_or_default();
         Ok((header, entries))
     }
@@ -88,6 +95,7 @@ impl Parser<'_> {
             }
         };
         Ok(Session {
+            directives: Vec::new(),
             name,
             ty,
             header,
@@ -267,7 +275,8 @@ impl Parser<'_> {
 
     /// An entry of `defaults` (`EntryKey`): an argument, `policy` or `args`.
     /// The grammar takes any value after `policy` and `args`; a value that is
-    /// no block of fields breaks a constraint (language.md, section 33.15).
+    /// neither a block of fields nor braces without a type breaks a
+    /// constraint (language.md, section 33.15).
     fn default_entry(&mut self, line: bool) -> R<Property> {
         let token = self.peek();
         let word = self.text(token.span);
@@ -277,15 +286,13 @@ impl Parser<'_> {
         }
         let entry = self.argument(line)?;
         if fields
-            && let Property::Arg {
-                value: ArgValue::Expr(value),
-                ..
-            } = &entry
+            && let Property::Arg { value, .. } = &entry
+            && value.fields().is_none()
         {
             self.issue(
                 Code::MissingPart,
                 value.span(),
-                format!("{word} in defaults takes a block of fields"),
+                format!("{word} in defaults takes a block of fields or braces"),
             );
         }
         Ok(entry)

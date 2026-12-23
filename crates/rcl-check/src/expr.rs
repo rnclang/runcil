@@ -946,7 +946,9 @@ impl Checker<'_> {
 
     /// The operands of `==` and `!=`. One whose own type is unknown, such as
     /// `[]` and `{}`, gets the type of the other one. If both are unknown,
-    /// the first is reported (language.md, section 4.11).
+    /// the first is reported (language.md, section 4.11). Braces and a list
+    /// in square brackets can take the type of the other operand too
+    /// (section 8.8).
     fn compared(
         &mut self,
         left: &ast::Expr,
@@ -954,24 +956,41 @@ impl Checker<'_> {
         place: Place,
     ) -> Option<(Expr, Expr)> {
         let (reverse, literal) = (self.decimal(left), self.decimal(right));
-        let (first, second) = if reverse && !literal {
-            (right, left)
-        } else {
-            (left, right)
+        // The operand that can take the type of the other one is the second.
+        let swap = (reverse || open::written(left)) && !(literal || open::written(right));
+        let (first, second) = if swap { (right, left) } else { (left, right) };
+        let ordered = |a, b| if swap { (b, a) } else { (a, b) };
+        let Some(mut a) = self.first_look(first, place, None) else {
+            if open::written(second) {
+                self.first_look(second, place, None);
+            }
+            return None;
         };
-        let mut a = self.first_look(first, place, None)?;
+        if !open::written(first)
+            && let Some(ty) = self.given(second, &a.ty)
+        {
+            let b = if ty == Type::Any {
+                self.own_type_or_any(second, place)?
+            } else {
+                self.optional(second, place, Some(&ty))
+                    .and_then(|b| self.fits(second.span(), b, Some(&ty)))?
+            };
+            return Some(ordered(a, b));
+        }
         let float = required(&a.ty) == &Type::Float && (reverse || literal);
         let mut b = self.first_look(second, place, float.then_some(&Type::Float))?;
         let (open_a, open_b) = (self.unknown(&a.ty), self.unknown(&b.ty));
         if open_a {
             a = self.second_look(first, place, None, &b.ty)?;
             self.align_element(&mut a, required(&b.ty));
+            a = self.fits(first.span(), a, Some(required(&b.ty)))?;
         }
         if open_b {
             b = self.second_look(second, place, None, &a.ty)?;
             self.align_element(&mut b, required(&a.ty));
+            b = self.fits(second.span(), b, Some(required(&a.ty)))?;
         }
-        Some(if reverse && !literal { (b, a) } else { (a, b) })
+        Some(ordered(a, b))
     }
 
     /// Only a dynamic left operand can be absent or null throughout a
@@ -1700,6 +1719,21 @@ impl Checker<'_> {
                 None => Some(self.half_known(block.span, Type::Unknown)),
             };
         }
+        self.anonymous_record(block, place, peers)
+    }
+
+    /// The record of `outputs`, which has no field for `{}` (language.md,
+    /// section 11.2).
+    pub(crate) fn output_fields(&mut self, block: &ast::Fields, place: Place) -> Option<Expr> {
+        self.anonymous_record(block, place, &Peers::default())
+    }
+
+    fn anonymous_record(
+        &mut self,
+        block: &ast::Fields,
+        place: Place,
+        peers: &Peers,
+    ) -> Option<Expr> {
         let mut seen = std::collections::HashSet::new();
         let mut fields = Vec::new();
         let mut values = Vec::new();

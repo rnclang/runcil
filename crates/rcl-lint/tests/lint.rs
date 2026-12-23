@@ -117,6 +117,22 @@ fn an_entry_matches_its_owner_and_its_selector_only() {
 }
 
 #[test]
+fn a_secret_a_type_and_a_session_own_their_directives() {
+    let source = "@nolint(rule-a): \"Reason\"\nsecret token: string\n\n\
+                  @nolint(rule-a): \"Reason\"\ntype Host:\n    rack: int\n\n\
+                  @nolint(rule-a): \"Reason\"\nsession store: host\n\
+                  sessions:\n    @nolint(rule-a): \"Reason\"\n    web: sudo\n\n\
+                  group \"Deploy\":\n    sessions:\n        @nolint(rule-a): \"Reason\"\n        \
+                  db: sudo\n    steps:\n        exec \"make\"\n";
+    let owners = [(2, 1), (5, 1), (9, 1), (12, 5), (17, 9)];
+    let findings = owners.map(|(line, column)| ("rule-a", line, column));
+    assert_eq!(advice(source, &["rule-a"], &findings), []);
+    let unused = [(1, 9), (4, 9), (8, 9), (11, 13), (16, 17)];
+    let unused = unused.map(|(line, column)| ("unused-nolint".to_owned(), line, column));
+    assert_eq!(advice(source, &["rule-a"], &[]), unused);
+}
+
+#[test]
 fn an_entry_that_matches_nothing_is_reported_at_its_symbol() {
     let source = "@nolint(rule-a, rule-b): \"Reason\"\nexec \"make\"\n";
     let got = advice(source, &["rule-a", "rule-b"], &[("rule-a", 2, 1)]);
