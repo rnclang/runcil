@@ -87,6 +87,7 @@ fn op(contract: &str, pos: Pos, result_type: &str) -> Operation {
         contract: contract.to_owned(),
         form: None,
         at: pos,
+        tags: Vec::new(),
         target: None,
         result_type: Type::Record(result_type.to_owned()),
         name: None,
@@ -118,6 +119,7 @@ fn arg(name: &str, value: Expr) -> Arg {
 
 fn plan(types: Vec<RecordType>, variables: Vec<Variable>, scenario: Scenario) -> Plan {
     Plan {
+        tags: Vec::new(),
         version: rcl_plan::VERSION,
         files: vec!["main.rcl".into()],
         sources: Vec::new(),
@@ -136,6 +138,7 @@ fn scenario(steps: Vec<Step>) -> Scenario {
     Scenario {
         sessions: Vec::new(),
         file: "main.rcl".into(),
+        tags: Vec::new(),
         params: Vec::new(),
         secrets: Vec::new(),
         steps,
@@ -1092,6 +1095,7 @@ fn group_on_a_session() -> Plan {
         }
     };
     plan.scenario.steps.push(Step::Group(Box::new(Group {
+        tags: Vec::new(),
         at: at(3, 1),
         result_type: ty,
         name: None,
@@ -1442,4 +1446,33 @@ fn the_resource_store_shares_contents_and_checks_both_size_and_digest() {
     b.size = a.size;
     b.sha256 = "0".repeat(64);
     assert!(store.get(&b).is_none());
+}
+
+/// Reads name each step or value once, with its first position, and say
+/// whether the output of the result is needed.
+#[test]
+fn reads_name_what_binds_a_name_and_whether_they_need_its_output() {
+    let result = Type::Record("core/exec.result".into());
+    let variables = [
+        variable(0, "built", VarKind::Result, result.clone(), at(1, 1)),
+        variable(1, "name", VarKind::Value, Type::String, at(1, 1)),
+        variable(2, "port", VarKind::Param, Type::Int, at(1, 1)),
+    ];
+    let built = |line| var(result.clone(), at(line, 9), 0);
+    let read = |exprs: &[Expr]| -> Vec<(u32, u32, bool)> {
+        let reads = rcl_plan::reads(&variables, exprs);
+        reads.iter().map(|r| (r.var, r.at.line, r.output)).collect()
+    };
+    let changed = field(Type::Bool, at(4, 9), built(4), "changed", 0);
+    let text = field(Type::String, at(3, 9), built(3), "text", 1);
+    assert_eq!(read(std::slice::from_ref(&changed)), [(0, 4, false)]);
+    assert_eq!(read(&[changed.clone(), text]), [(0, 3, true)]);
+    assert_eq!(read(&[built(2)]), [(0, 2, true)]);
+    // A value has no output, and a parameter is no read.
+    let others = [
+        var(Type::Int, at(1, 9), 2),
+        var(Type::String, at(2, 9), 1),
+        changed,
+    ];
+    assert_eq!(read(&others), [(1, 2, false), (0, 4, false)]);
 }

@@ -54,6 +54,14 @@ pub(super) fn render(document: &Document) -> String {
             let _ = writeln!(page, r#"<p class="usage"><code>{}</code></p>"#, Text(usage));
         }
         signature(&mut page, &entry.params, entry.output.as_ref());
+        if !entry.tags.is_empty() {
+            page.push_str("<p>Tags:");
+            for (i, tag) in entry.tags.iter().enumerate() {
+                page.push_str(if i == 0 { " " } else { ", " });
+                let _ = write!(page, "<code>{}</code>", Text(tag));
+            }
+            page.push_str(".</p>\n");
+        }
         if !entry.imports.is_empty() {
             page.push_str("<h3>Imports</h3>\n");
         }

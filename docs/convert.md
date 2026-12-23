@@ -58,7 +58,7 @@ Nothing of the result stays then, so the command can run again.
 | `ignore_errors: true` | `policy: allowFail: true` |
 | `failed_when`, `changed_when` | `policy: failedWhen` and `changedWhen` |
 | `retries`, `delay`, `until` | `policy: attempts` (retries + 1, 4 without retries, as Ansible tries 3 times again), `delay` (5s by default) and `failedWhen: not (...)` |
-| `tags` | a parameter `tag_<name>` of the type `bool`, `true` by default, in `when`; `--tag-<name>=false` skips the tasks, and a task with two tags runs only if both are true. Nothing corresponds to `--tags`, which runs only the tasks of a tag; a note says so. `always` adds no condition; a task with `never` is not converted, and its `fail` step has `when: false`. Tags of the language itself are planned (rnclang/rnclang#334) |
+| `tags` | a parameter `tag_<name>` of the type `bool`, `true` by default, in `when`; `--tag-<name>=false` skips the tasks, and a task with two tags runs only if both are true. Nothing corresponds to `--tags`, which runs only the tasks of a tag; a note says so. `always` adds no condition; a task with `never` is not converted, and its `fail` step has `when: false`. The command does not write `@tags` yet (#415) |
 | `vars` of a task or a block | the values are put into the arguments |
 | `vars` of a play | a `values` block. Ansible evaluates a value where it is used: where a task sets a variable that the value reads, the converter puts the value in there |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |

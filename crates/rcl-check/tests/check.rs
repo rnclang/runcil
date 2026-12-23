@@ -1052,14 +1052,14 @@ fn dynamic_data_accepts_heterogeneous_collections_and_static_field_names() {
 param data: Data
 param raw: any
 param nested: list[any] = [raw, [true, data.mixed], null, []]
-param tags: map[any]
+param labels: map[any]
 output: any =
     raw: raw
     nested: nested
     z:
         "n": null
         flag: true
-    tags: tags
+    labels: labels
 "#;
     let p = check_all(source).unwrap();
     round_trip("dynamic data", &p);
@@ -1279,14 +1279,14 @@ fn parameter_embeds_keep_field_docs_defaults_and_order_across_multiple_records()
 
 type Service:
     embed Base
-    tags: list[string] = ["web"]
+    labels: list[string] = ["web"]
 
 type Base:
     host: string
     ## Public port.
     httpPort: int = 400 + 43
 
-output: [prefix, host, owner, tags[0]]
+output: [prefix, host, owner, labels[0]]
 "#;
     let plan = check_all(source).unwrap();
     round_trip("embedded parameters", &plan);
@@ -1295,7 +1295,7 @@ output: [prefix, host, owner, tags[0]]
         .iter()
         .map(|p| p.option.as_str())
         .collect();
-    assert_eq!(names, ["prefix", "host", "http-port", "tags", "owner"]);
+    assert_eq!(names, ["prefix", "host", "http-port", "labels", "owner"]);
     let port = &plan.command_line[2];
     assert_eq!(port.doc.as_deref(), Some("Public port."));
     assert_eq!(port.default_text.as_deref(), Some("400 + 43"));

@@ -2,7 +2,7 @@
 //! sections 9.12 and 10).
 
 use rcl_diag::Span;
-use rcl_syntax::ast::{ArgValue, Directive, DirectiveKind, Prefix, Property};
+use rcl_syntax::ast::{ArgValue, Directive, Prefix, Property};
 
 use super::{INDENT, Printer, Slot, paths};
 
@@ -41,7 +41,7 @@ impl Printer<'_> {
         block
     }
 
-    /// `@name(args): payload`. The arguments keep the one-line or the
+    /// `@name(args): payload`, or `@name(args)`. The arguments keep the one-line or the
     /// multi-line form of the source (format.md, section 10).
     fn directive(&mut self, directive: &Directive, indent: usize) {
         let span = directive.span;
@@ -59,20 +59,17 @@ impl Printer<'_> {
                 .iter()
                 .map(|symbol| (symbol.span, symbol.name.clone()))
                 .collect();
-            // Only the list of the rules of @nolint can end with a comma.
-            let comma = match directive.kind {
-                DirectiveKind::NoLint => ",",
-                _ => "",
-            };
-            line.push_str(&self.bracketed_parts(args.span, '(', ')', parts, (", ", comma)));
+            line.push_str(&self.bracketed(args.span, '(', ')', parts));
         }
         if let Some(selector) = &directive.selector {
             line.push('[');
             line.push_str(&selector.path());
             line.push(']');
         }
-        line.push_str(": ");
-        line.push_str(&self.expr(&directive.payload));
+        if let Some(payload) = &directive.payload {
+            line.push_str(": ");
+            line.push_str(&self.expr(payload));
+        }
         line
     }
 

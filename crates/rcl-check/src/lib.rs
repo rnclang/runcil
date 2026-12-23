@@ -35,12 +35,14 @@ mod select;
 mod session;
 mod step;
 mod stream;
+mod tags;
 mod template;
 
 pub use invoke::complete_operation;
 pub use prelude::invocation_heads;
 pub use project::{Module, Package, check_project, check_project_with, is_package};
 pub use select::{Selection, select};
+pub use tags::tags_of;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -145,7 +147,12 @@ pub fn check_with_folding(
     }
     let mut checked = checker.finish(scenario, tests, &parameters);
     checked.plan.templates = templates;
-    Ok(checked)
+    checked.plan.tags = tags::tags_of(&parsed.file).into_iter().collect();
+    let position = |at: &Pos| consts::position(&parsed.source, at);
+    match tags::unselected_read(&checked.plan, position) {
+        Some(error) => Err(vec![error]),
+        None => Ok(checked),
+    }
 }
 
 /// Several paths to a failed instance can report the same declaration.
@@ -533,6 +540,7 @@ impl<'a> Checker<'a> {
             }
         }
         session::group_sessions(&file.items, &mut self.hidden_sessions);
+        self.tag_lists(file);
         let mut param_vars = Vec::new();
         let mut options = HashSet::new();
         let mut inventory = false;
@@ -644,6 +652,7 @@ impl<'a> Checker<'a> {
         });
         let mut scenario = Scenario {
             file: self.file.clone(),
+            tags: self.plan_tags(&file.directives),
             params,
             secrets: self.secrets.clone(),
             steps,
@@ -911,9 +920,14 @@ impl<'a> Checker<'a> {
             modules: Vec::new(),
             command_line,
             hosts: None,
+            tags: Vec::new(),
         }
     }
 }
+
+/// The name of the entry file of a run over an inventory, which the tool
+/// writes (inventory.md, section 5). No file of a project has it.
+pub const WRAPPER: &str = "<inventory>";
 
 /// The record types of the prelude that every file names without an import
 /// (language.md, section 28.8). `Error` and `FileInfo` have no plain name.
@@ -941,6 +955,9 @@ const PROGRAM_OPTIONS: &[&str] = &[
     "forks",
     "max-failures",
     "run-handlers",
+    "tags",
+    "skip-tags",
+    "list-tags",
     "history",
     "no-history",
 ];

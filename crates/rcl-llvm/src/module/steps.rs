@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use rcl_plan::{
     Arg, CliOption, Each, Expr, ExprKind, Form, Group, Handler, Hooks, Invoked, Level, Limit,
     MatchStep, ModuleId, Operation, Origin, Plan, Pos, Scenario, Sequence, Session, SessionKind,
-    Settings, Step, Type, VarId, VarKind, Variable,
+    Settings, Step, Tag, Type, VarId, VarKind, Variable,
 };
 
 use super::{Error, Gen, Row, Word, len};
@@ -29,6 +29,8 @@ pub(super) struct Parts {
     handlers: (Word, u64),
     /// The function of the output.
     output: Word,
+    /// The `rcl_sel` of the sequence in a program with a tag.
+    selection: Option<Word>,
 }
 
 impl Parts {
@@ -46,6 +48,7 @@ impl Parts {
             row.push(("sessions", self.sessions.0));
             row.push(("session_count", Word::Int(self.sessions.1)));
         }
+        row.extend(self.selection.map(|selection| ("sel", selection)));
         row
     }
 }
@@ -291,6 +294,7 @@ impl<'a> Gen<'a> {
         };
         self.handlers.clear();
         self.sessions.clear();
+        self.rows.clear();
         self.parameter_slots.clear();
         let mut frame = BTreeMap::new();
         for var in inputs(scenario) {
@@ -314,6 +318,7 @@ impl<'a> Gen<'a> {
             &scenario.steps,
             &scenario.handlers,
             scenario.output.as_ref(),
+            &scenario.tags,
         )?;
         self.frames.clear();
         Ok(Tables {
@@ -746,8 +751,18 @@ impl<'a> Gen<'a> {
         steps: &'a [Step],
         handlers: &'a [Handler],
         output: Option<&'a Expr>,
+        unit: &[Tag],
     ) -> Result<Parts, Error> {
         let sessions = self.session_table(sessions)?;
+        // The rows of the selection name the rows of the steps by their
+        // addresses, also those of the steps in a handler and in a step.
+        let named = if self.tagged() {
+            let table = self.name("steps");
+            self.name_rows(&table, steps)?;
+            Some(table)
+        } else {
+            None
+        };
         // A step and a handler can notify every handler of the scope, also
         // one that is declared after them.
         let names: Vec<String> = handlers
@@ -774,14 +789,26 @@ impl<'a> Gen<'a> {
         for step in steps {
             self.step(step, &mut rows)?;
         }
-        let table = self.name("steps");
-        let steps = self.array(&table, "rcl_step", &rows)?;
+        let (steps, selection) = match named {
+            Some(table) if !rows.is_empty() => {
+                self.define(&table, "constant", "rcl_step", &rows)?;
+                let count = super::len_of(&rows);
+                let selection = self.sel_table(steps, output, unit)?;
+                ((Word::Ptr(table), count), Some(selection))
+            }
+            Some(_) => ((Word::Null, 0), Some(self.sel_table(steps, output, unit)?)),
+            None => {
+                let table = self.name("steps");
+                (self.array(&table, "rcl_step", &rows)?, None)
+            }
+        };
         let output = self.optional(output)?;
         Ok(Parts {
             sessions,
             steps,
             handlers,
             output,
+            selection,
         })
     }
 
@@ -804,6 +831,7 @@ impl<'a> Gen<'a> {
             &seq.steps,
             &seq.handlers,
             seq.output.as_ref(),
+            &[],
         );
         self.frames.pop();
         let level = output_level(seq.output.as_ref());

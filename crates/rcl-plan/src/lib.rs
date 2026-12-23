@@ -58,6 +58,7 @@ mod level;
 mod public_type;
 mod resource;
 mod session;
+mod tags;
 mod ty;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +72,7 @@ pub use constant::Constant;
 pub use function::{call_type, fixed_signature, generic_function, valid_call};
 pub use resource::ResourceStore;
 pub use session::{Bound, On, Session, SessionId, SessionKind, Settings};
+pub use tags::{Read, Tag, reads};
 pub use ty::{BadType, Type};
 
 /// The version of the JSON form that this crate writes and reads.
@@ -117,6 +119,11 @@ pub struct Plan {
     /// Every other scenario has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosts: Option<Hosts>,
+    /// The tags of the program: the symbols of the directives `@tags` and
+    /// `@unit.tags` of its files, each once, in ascending order of the bytes
+    /// of the names (`tool.md`, section "Tags").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// The scenario that the wrapper of a run over an inventory runs on each
@@ -352,6 +359,9 @@ impl Level {
 pub struct Scenario {
     /// The name of its file.
     pub file: Arc<str>,
+    /// The symbols of `@unit.tags` of the file, which mark every step of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<Tag>,
     /// The parameters, in the order of their declarations. A default is
     /// evaluated after the defaults of the parameters that it reads and
     /// that are not bound, and otherwise in this order (`language.md`,
@@ -649,6 +659,9 @@ impl Step {
 pub struct Group {
     /// The word `group`.
     pub at: Pos,
+    /// The symbols of the `@tags` before the group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<Tag>,
     /// The record type of a single result: the common fields, and the
     /// field `output` if the group has an output.
     pub result_type: Type,
@@ -695,6 +708,9 @@ pub struct Group {
 pub struct MatchStep {
     /// The word `match`.
     pub at: Pos,
+    /// The symbols of the `@tags` before the step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<Tag>,
     /// The record type of the result: the common fields, and the field
     /// `output` if a case has an output.
     pub result_type: Type,
@@ -866,6 +882,9 @@ pub struct Operation {
     pub module: Option<Invoked>,
     /// The first word of the head, also if it is a session.
     pub at: Pos,
+    /// The symbols of the `@tags` before the invocation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<Tag>,
     /// The session that the step names before its head, which is its
     /// target. Without it, the step works on the target of its scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1865,6 +1884,14 @@ impl<'a> Validator<'a> {
         }
         if let Some(hosts) = &plan.hosts {
             self.hosts(hosts, &plan.modules)?;
+        }
+        if !plan.tags.is_sorted_by(|a, b| a < b) {
+            fail!("the tags of the plan are not in ascending order");
+        }
+        for tag in plan.written_tags() {
+            if plan.tags.binary_search(&tag.name).is_err() {
+                fail!("{}: the plan has no tag {:?}", tag.at, tag.name);
+            }
         }
         Ok(())
     }

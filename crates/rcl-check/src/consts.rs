@@ -24,7 +24,7 @@ impl Checker<'_> {
                 Err(mut diag) => {
                     // The offset orders diagnostics; find it from the line
                     // and the column.
-                    diag.position = self.position(&expr_at(&diag));
+                    diag.position = position(self.source, &expr_at(&diag));
                     self.diags.push(diag);
                     None
                 }
@@ -116,24 +116,23 @@ impl Checker<'_> {
         }
         None
     }
+}
 
-    /// The position of the source at a line and a column of the plan.
-    fn position(&self, at: &rcl_plan::Pos) -> rcl_diag::Position {
-        let text = self.source.text();
-        let mut offset = 0usize;
-        for _ in 1..at.line {
-            offset += text[offset..]
-                .find('\n')
-                .map_or(text.len() - offset, |i| i + 1);
-        }
-        let column = (at.column as usize).saturating_sub(1);
-        let byte = text[offset..]
-            .char_indices()
-            .nth(column)
-            .map_or(text.len(), |(i, _)| offset + i);
-        self.source
-            .position(u32::try_from(byte).expect("a source has less than 4 GiB"))
+/// The position of `source` at a line and a column of the plan.
+pub(crate) fn position(source: &rcl_diag::Source, at: &rcl_plan::Pos) -> rcl_diag::Position {
+    let text = source.text();
+    let mut offset = 0usize;
+    for _ in 1..at.line {
+        offset += text[offset..]
+            .find('\n')
+            .map_or(text.len() - offset, |i| i + 1);
     }
+    let column = (at.column as usize).saturating_sub(1);
+    let byte = text[offset..]
+        .char_indices()
+        .nth(column)
+        .map_or(text.len(), |(i, _)| offset + i);
+    source.position(u32::try_from(byte).expect("a source has less than 4 GiB"))
 }
 
 fn expr_at(diag: &Diagnostic) -> rcl_plan::Pos {

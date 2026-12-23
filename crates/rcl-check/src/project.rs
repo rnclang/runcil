@@ -1,7 +1,7 @@
 //! Checking a graph of parsed files. The loader owns file identity and
 //! reading. Here each edge is the index of the file that an import names.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use rcl_contract::manifest::Operation;
@@ -369,5 +369,22 @@ pub fn check_project_with(
     checked.plan.types.sort_by(|a, b| a.name.cmp(&b.name));
     // The entry module started with the layouts of the others.
     checked.plan.types.dedup_by(|a, b| a.name == b.name);
+    let tags: BTreeSet<String> = modules
+        .iter()
+        .take(own)
+        .flat_map(|m| crate::tags::tags_of(&m.parsed.file))
+        .collect();
+    checked.plan.tags = tags.into_iter().collect();
+    // The steps of the wrapper of a run over an inventory are outside of the
+    // selection, and its entry scenario passed the check before
+    // (inventory.md, section 7.4).
+    if entry.parsed.source.name() != crate::WRAPPER
+        && let Some(error) = crate::tags::unselected_read(&checked.plan, |at| {
+            let module = modules.iter().find(|m| m.parsed.source.name() == &*at.file);
+            crate::consts::position(&module.unwrap_or(&entry).parsed.source, at)
+        })
+    {
+        return Err(vec![error]);
+    }
     Ok(checked)
 }

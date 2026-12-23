@@ -1252,10 +1252,10 @@ fn comments_in_braces_keep_their_order_in_the_block() {
             "output: {\n  a: 1 +  # one\n   [\n    2,\n  ]\n  b: not  # two\n   c\n  d: x if  # three\n   y else  # four\n    z\n  e: -  # five\n   1\n  f: x is  # six\n   missing\n  g: x |>  # seven\n   trim\n  h: x ??\n   ## eight\n   # nine\n   {\n    i: 1\n   }\n}\n",
             "output: {\n    a: 1 +    # one\n        [\n            2,\n        ]\n    b: not    # two\n        c\n    d: x if    # three\n        y else    # four\n        z\n    e: -    # five\n        1\n    f: x is    # six\n        missing\n    g: x |>    # seven\n        trim\n    h: x ??\n        ## eight\n        # nine\n        {\n            i: 1\n        }\n}\n",
         ),
-        // `@build` takes one name and no comma after it.
+        // The selector of `@build` takes a last comma too.
         (
             "@build(\n  os): \"linux\"\nparam a: int\noutput: a\n",
-            "@build(\n    os\n): \"linux\"\nparam a: int\noutput: a\n",
+            "@build(\n    os,\n): \"linux\"\nparam a: int\noutput: a\n",
         ),
         // A comment in the list of an element stays with it.
         (

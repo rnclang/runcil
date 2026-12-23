@@ -19,6 +19,10 @@ pub(super) fn render(document: &Document) -> String {
             let _ = writeln!(out, "\n{line}");
         }
         signature(&mut out, &entry.params, entry.output.as_ref());
+        if !entry.tags.is_empty() {
+            let tags: Vec<_> = entry.tags.iter().map(|tag| code(tag)).collect();
+            let _ = writeln!(out, "\nTags: {}.", tags.join(", "));
+        }
         for import in &entry.imports {
             let _ = write!(
                 out,

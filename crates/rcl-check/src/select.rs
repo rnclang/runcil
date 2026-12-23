@@ -189,6 +189,10 @@ impl Conditions<'_> {
 
     /// A condition of `@build` or `@unit.build` (language.md, section 40.4).
     fn directive(&mut self, directive: &Directive) {
+        // The syntax gives every such directive its condition.
+        let Some(condition) = &directive.payload else {
+            return;
+        };
         if let Some(selector) = directive.args.as_ref().and_then(|a| a.symbols.first()) {
             let Some(values) = Target::values(&selector.name) else {
                 self.error(
@@ -198,17 +202,17 @@ impl Conditions<'_> {
                 );
                 return;
             };
-            for literal in literals(&directive.payload) {
+            for literal in literals(condition) {
                 self.value(values, literal);
             }
             return;
         }
-        if let Some(ty) = self.ty(&directive.payload)
+        if let Some(ty) = self.ty(condition)
             && ty != Ty::Bool
         {
             self.error(
                 Code::TypeMismatch,
-                directive.payload.span(),
+                condition.span(),
                 "a condition of the build target has the type bool",
             );
         }
@@ -341,12 +345,15 @@ enum Value {
 
 /// Whether the condition of a checked `directive` holds for `target`.
 fn holds(directive: &Directive, target: &Target) -> bool {
+    let Some(condition) = &directive.payload else {
+        return true;
+    };
     match directive.args.as_ref().and_then(|a| a.symbols.first()) {
         Some(selector) => {
             let value = target.field(&selector.name).unwrap_or_default();
-            literals(&directive.payload).any(|l| text(l) == value)
+            literals(condition).any(|l| text(l) == value)
         }
-        None => eval(&directive.payload, target) == Value::Bool(true),
+        None => eval(condition, target) == Value::Bool(true),
     }
 }
 

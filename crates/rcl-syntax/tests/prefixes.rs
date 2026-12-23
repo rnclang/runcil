@@ -16,7 +16,8 @@ fn first_error(parsed: &Parsed) -> Option<(String, u32, u32)> {
         .map(|d| (d.code.to_string(), d.position.line, d.position.column))
 }
 
-/// `@name(args): payload` of each directive, from the tree.
+/// `@name(args): payload` of each directive, from the tree. `@tags` has no
+/// payload.
 fn spell(parsed: &Parsed, directives: &[Directive]) -> Vec<String> {
     directives
         .iter()
@@ -26,11 +27,10 @@ fn spell(parsed: &Parsed, directives: &[Directive]) -> Vec<String> {
                 let symbols: Vec<&str> = args.symbols.iter().map(|s| s.name.as_str()).collect();
                 format!("({})", symbols.join(","))
             });
-            format!(
-                "@{}{args}: {}",
-                name.join("."),
-                text(parsed, d.payload.span())
-            )
+            let payload = d.payload.as_ref().map_or(String::new(), |payload| {
+                format!(": {}", text(parsed, payload.span()))
+            });
+            format!("@{}{args}{payload}", name.join("."))
         })
         .collect()
 }
