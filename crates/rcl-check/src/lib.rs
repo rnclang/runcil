@@ -898,6 +898,7 @@ impl<'a> Checker<'a> {
         Plan {
             version: rcl_plan::VERSION,
             files: vec![self.file.clone()],
+            sources: Vec::new(),
             resources: Vec::new(),
             templates: Vec::new(),
             types: self.records.into_values().collect(),

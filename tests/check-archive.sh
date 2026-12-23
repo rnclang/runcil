@@ -3042,7 +3042,8 @@ param note: string = resources.note
 output: [note, render(title)]
 EOF
 offline "$runcil" build --emit plan -o assets.json assets.rcl
-test "$(grep -c '"sha256"' assets.json)" = 4
+# Four resources, and six files that the program is built from.
+test "$(grep -c '"sha256"' assets.json)" = 10
 if grep -Fq '$x' assets.json; then exit 1; fi
 offline "$runcil" build --emit llvm-ir -o assets.ll assets.rcl
 test "$(grep -c '^@resource\.' assets.ll)" = 3
@@ -3064,6 +3065,54 @@ grep -Fx 'assets.rcl:9:1: test "asset" failed' assets-fail.log
 mv files/note files/old
 capture embedded ./assets
 compare assets-run embedded
+
+# The record of a run names every file that the program was built from, each
+# with its SHA-256: the entry file, a module, a template file and a resource.
+# Two runs and a dry run give two records. With --no-history no file is
+# written.
+mkdir audit
+cd audit
+mkdir lib
+printf 'Hello, $name\n' >lib/greeting.rclt
+printf 'v1\n' >version
+cat >lib/greet.rcl <<'EOF'
+template greeting:
+    param name: string
+    source: "./greeting.rclt"
+
+param name: string
+
+message trim(render(greeting, name))
+EOF
+cat >main.rcl <<'EOF'
+import "./lib/greet.rcl" as greet
+
+resources:
+    version: text "./version"
+
+greet name: trim(resources.version)
+EOF
+offline "$runcil" build -o program main.rcl
+unset RUNCIL_HISTORY
+./program --history=records 2>/dev/null
+./program --history=records 2>/dev/null
+./program --history=records --dry-run 2>/dev/null
+HOME="$PWD/home" ./program --no-history 2>/dev/null
+export RUNCIL_HISTORY=off
+test ! -e home
+test "$(find records -type f | wc -l)" -eq 2
+last=$(find records -type f | sort | tail -1)
+for file in main.rcl lib/greet.rcl lib/greeting.rclt version; do
+    digest=$(shasum -a 256 "$file")
+    head -1 "$last" | grep -Fq "\"$file\":\"${digest%% *}\""
+done
+offline "$runcil" history --history=records >list.txt
+cat list.txt
+test "$(grep -c 'main\.rcl' list.txt)" = 2
+offline "$runcil" history --history=records --last >last.txt
+cat last.txt
+grep -Fq "$(tail -1 list.txt | cut -d ' ' -f 1)" last.txt
+cd "$work"
 
 case "$(uname -s)" in
     Linux) other=linux/arm64; runner=("$(type -P qemu-aarch64)") ;;

@@ -284,8 +284,10 @@ fn run_passes_the_arguments_and_ends_with_the_status_of_the_program() {
     assert_eq!(world.entries().len(), 1);
 }
 
+/// A program names its source files with their digests in the record of a run
+/// (tool.md, section "The lines"), so every other text is another program.
 #[test]
-fn the_key_changes_with_a_literal_and_not_with_a_comment() {
+fn the_key_changes_with_each_byte_of_a_source() {
     let world = World::new("key");
     let path = world.dir.join("key.rcl");
     // Each row: the source, and the number of builds after its run. The
@@ -293,9 +295,9 @@ fn the_key_changes_with_a_literal_and_not_with_a_comment() {
     // position moves.
     let rows = [
         ("# first\nmessage \"Hello\"\n", 1),
-        ("# other\nmessage \"Hello\"\n", 1),
-        ("# other\nmessage \"Hellp\"\n", 2),
-        ("# first\nmessage \"Hello\"\n", 2),
+        ("# other\nmessage \"Hello\"\n", 2),
+        ("# other\nmessage \"Hellp\"\n", 3),
+        ("# first\nmessage \"Hello\"\n", 3),
     ];
     for (source, builds) in rows {
         fs::write(&path, source).expect("write");
@@ -303,7 +305,7 @@ fn the_key_changes_with_a_literal_and_not_with_a_comment() {
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert_eq!(world.calls().matches("lld").count(), builds, "{source:?}");
     }
-    assert_eq!(world.entries().len(), 2);
+    assert_eq!(world.entries().len(), 3);
 }
 
 #[test]

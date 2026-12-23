@@ -48,7 +48,8 @@ pub fn generate_with_resources(
     let mut g = generator(plan, pack, store)?;
     let entry = g.entry("")?;
     let positions = positions(&mut g)?;
-    g.program("program", entry, &positions)?;
+    let files = g.source_files()?;
+    g.program("program", entry, &positions, files)?;
     // Only a program that takes an inventory holds the code for it.
     let takes_inventory = plan.scenario.params.iter().any(
         |p| matches!(&plan.variables[p.var as usize].ty, Type::Record(name) if name == INVENTORY),
@@ -250,26 +251,58 @@ impl<'a> Gen<'a> {
         Ok(entry)
     }
 
+    /// The fields of `rcl_program` that say what the program was built from:
+    /// the entry file, and each file of the project with its digest. Only
+    /// the record of a run reads them.
+    fn source_files(&mut self) -> Result<Row, Error> {
+        let plan: &'a Plan = self.plan;
+        let (Some(entry), false) = (plan.files.first(), plan.sources.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let mut rows = Vec::new();
+        for (index, file) in plan.sources.iter().enumerate() {
+            let digest = format!("digest.{index}");
+            let _ = write!(
+                self.tables,
+                "@{digest} = private unnamed_addr constant [32 x i8] c\""
+            );
+            for byte in file.sha256.as_bytes().chunks(2) {
+                let _ = write!(self.tables, "\\{}", String::from_utf8_lossy(byte));
+            }
+            self.tables.push_str("\"\n");
+            rows.push(vec![
+                ("file", Word::Ptr(self.strings.get(&file.path))),
+                ("file_len", Word::Int(len(&file.path))),
+                ("sha256", Word::Ptr(digest)),
+            ]);
+        }
+        let (sources, count) = self.array("sources", "rcl_source", &rows)?;
+        Ok(vec![
+            ("entry", Word::Ptr(self.strings.get(entry))),
+            ("entry_len", Word::Int(len(entry))),
+            ("sources", sources),
+            ("source_count", Word::Int(count)),
+        ])
+    }
+
     /// The constant `rcl_program` of an entry scenario.
     fn program(
         &mut self,
         name: &str,
         entry: steps::Tables,
         positions: &(Word, u64),
+        files: Row,
     ) -> Result<(), Error> {
-        let (ty, value) = self.row(
-            "rcl_program",
-            &[
-                ("positions", positions.0.clone()),
-                ("position_count", Word::Int(positions.1)),
-                ("params", entry.params.0),
-                ("param_count", Word::Int(entry.params.1)),
-                ("slots", Word::Int(entry.slots)),
-            ]
-            .into_iter()
-            .chain(entry.parts.words())
-            .collect::<Vec<_>>(),
-        )?;
+        let mut row = vec![
+            ("positions", positions.0.clone()),
+            ("position_count", Word::Int(positions.1)),
+            ("params", entry.params.0),
+            ("param_count", Word::Int(entry.params.1)),
+            ("slots", Word::Int(entry.slots)),
+        ];
+        row.extend(entry.parts.words());
+        row.extend(files);
+        let (ty, value) = self.row("rcl_program", &row)?;
         let _ = writeln!(
             self.tables,
             "@{name} = private unnamed_addr constant {ty} {value}"

@@ -177,7 +177,11 @@ declare i32 @rcl_v_truth(ptr)
 @positions = private unnamed_addr constant [1 x { ptr, i64, i64, i64 }] [
   { ptr, i64, i64, i64 } { ptr @s.5, i64 8, i64 8, i64 9 }
 ]
-@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64 } { ptr @positions, i64 1, ptr null, i64 0, i64 0, ptr null, i64 0, ptr @e.0, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
+@digest.0 = private unnamed_addr constant [32 x i8] c"\1c\cf\d1\45\4d\f9\21\d6\d2\1b\fd\88\a3\42\61\23\d3\f4\8c\02\70\d1\03\e8\c2\fa\a3\35\38\82\8f\62"
+@sources = private unnamed_addr constant [1 x { ptr, i64, ptr }] [
+  { ptr, i64, ptr } { ptr @s.5, i64 8, ptr @digest.0 }
+]
+@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64, i64, i64, ptr, i64, ptr, i64 } { ptr @positions, i64 1, ptr null, i64 0, i64 0, ptr null, i64 0, ptr @e.0, ptr null, i64 0, i64 0, i64 0, ptr @s.5, i64 8, ptr @sources, i64 1 }
 
 define internal i32 @e.0(ptr %ctx, ptr %frame, ptr %out) {
 entry:

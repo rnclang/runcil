@@ -40,7 +40,7 @@ pub fn generate_cases(cases: &[Case<'_>], pack: &Pack) -> Result<String, Error> 
     let mut names = Vec::new();
     for (index, entry) in entries.into_iter().enumerate() {
         let name = format!("program.{index}");
-        g.program(&name, entry, &positions)?;
+        g.program(&name, entry, &positions, Vec::new())?;
         names.push(format!("ptr @{name}"));
     }
     let count = names.len().to_string();

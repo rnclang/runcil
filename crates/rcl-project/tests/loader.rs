@@ -223,12 +223,6 @@ exec.read "uname" as info
 
 output: "$release $dir $(info.status)"
 "#;
-    let contracts = rcl_contract::spec();
-    let profile = Profile::all(&contracts);
-    let plan = |source: &str| {
-        let project = Project::memory(source, &[], &linux(), Limits::default()).unwrap();
-        project.check(&contracts, &profile).unwrap().plan
-    };
     assert_eq!(plan(selected), plan(active));
 }
 
@@ -238,13 +232,22 @@ output: "$release $dir $(info.status)"
 fn a_lint_directive_leaves_the_plan_alone() {
     let with = "@nolint(missing-title)[cmd]: \"The command says it\"\nexec \"make\"\n";
     let without = "# A comment in the place of the directive.\nexec \"make\"\n";
+    assert_eq!(plan(with), plan(without));
+}
+
+/// The plan of a source, without the digest of its bytes. Two texts with the
+/// same meaning differ only there.
+fn plan(source: &str) -> rcl_plan::Plan {
     let contracts = rcl_contract::spec();
     let profile = Profile::all(&contracts);
-    let plan = |source: &str| {
-        let project = Project::memory(source, &[], &linux(), Limits::default()).unwrap();
-        project.check(&contracts, &profile).unwrap().plan
+    let project = Project::memory(source, &[], &linux(), Limits::default()).unwrap();
+    let mut plan = project.check(&contracts, &profile).unwrap().plan;
+    let [file] = &plan.sources[..] else {
+        panic!("one file: {:?}", plan.sources);
     };
-    assert_eq!(plan(with), plan(without));
+    assert_eq!((&*file.path, file.size), ("main.rcl", source.len() as u64));
+    plan.sources.clear();
+    plan
 }
 
 fn linux() -> rcl_contract::Target {

@@ -1052,8 +1052,8 @@ one that `RUNCIL_HISTORY` names.
 A run without an end in its record has the status `running`: it still goes
 on, or its program was killed. `runcil run app.rcl --history=records` writes
 the record into another directory, and `--no-history` or `RUNCIL_HISTORY=off`
-writes none. The record does not name the files of the program yet
-([#366](https://github.com/rnclang/runcil/issues/366)).
+writes none. The record names every file of the project that the program was
+built from, with its SHA-256.
 
 ## Give a step a title
 

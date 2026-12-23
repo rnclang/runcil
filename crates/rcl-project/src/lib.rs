@@ -117,6 +117,8 @@ pub struct Project {
     modules: Vec<Module>,
     /// Whether the target excludes the entry file by `@unit.build`.
     excluded: bool,
+    /// The files of the modules, with the digests of their bytes on disk.
+    files: Vec<Resource>,
     assets: HashMap<String, Resource>,
     store: ResourceStore,
     problems: Vec<Diagnostic>,
@@ -232,6 +234,7 @@ impl Project {
         };
         let mut problems = Vec::new();
         let (first, selected) = module(&entry, &bytes, target, &mut problems);
+        let mut files = vec![Resource::new(entry.clone(), &bytes)];
         let mut modules = vec![first];
         drop(bytes);
         // What selection left of each module. A file with a syntax error
@@ -355,6 +358,7 @@ impl Project {
                     let data = reader.read(&name)?;
                     let index = modules.len() + next.len();
                     let (imported, selected) = module(&name, &data, target, &mut problems);
+                    files.push(Resource::new(name.clone(), &data));
                     next.push(imported);
                     kept.push(selected);
                     names.insert(name, index);
@@ -388,6 +392,7 @@ impl Project {
             manifest: Manifest::default(),
             modules,
             excluded,
+            files,
             assets: loaded,
             store,
             problems,
@@ -403,6 +408,16 @@ impl Project {
     /// Transfer the resources to a backend without rereading the file system.
     pub fn into_resources(self) -> ResourceStore {
         self.store
+    }
+
+    /// Every file of the project that a program of it is built from, in the
+    /// order of their paths.
+    fn sources(&self) -> Vec<Resource> {
+        let files = self.files.iter().chain(self.assets.values());
+        let mut files: Vec<Resource> = files.cloned().collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files.dedup_by(|a, b| a.path == b.path);
+        files
     }
 
     /// The source of a file under its logical name.
@@ -531,7 +546,10 @@ impl Project {
             let (errors, _) = rcl_lint::validate(&owners, registry, &module.parsed.source);
             directives.extend(errors);
         }
-        let result = rcl_check::check_project_with(&self.modules, contracts, profiles);
+        let mut result = rcl_check::check_project_with(&self.modules, contracts, profiles);
+        if let Ok(checked) = &mut result {
+            checked.plan.sources = self.sources();
+        }
         if directives.is_empty() {
             return result;
         }
