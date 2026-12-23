@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use rcl_plan::{
-    Arg, Each, Expr, ExprKind, Group, Handler, Hooks, Invoked, Level, Limit, MatchStep, ModuleId,
-    Operation, Plan, Pos, Scenario, Sequence, Step, Type, VarId, VarKind, Variable,
+    Arg, Each, Expr, ExprKind, Form, Group, Handler, Hooks, Invoked, Level, Limit, MatchStep,
+    ModuleId, Operation, Plan, Pos, Scenario, Sequence, Step, Type, VarId, VarKind, Variable,
 };
 
 use super::{Error, Gen, Row, Word, len};
@@ -52,6 +52,15 @@ fn number(level: Level) -> u64 {
         Level::Public => 0,
         Level::Marked => 1,
         Level::Sensitive => 2,
+    }
+}
+
+/// The name of the operation in the pack. A probe is an operation of its
+/// own there (design/runtime.md, section 3.3).
+fn operation_name(op: &Operation) -> &str {
+    match op.form {
+        Some(Form::Probe) => "core/probe",
+        None => &op.contract,
     }
 }
 
@@ -161,7 +170,7 @@ impl<'a> Gen<'a> {
                         let single = if op.module.is_some() {
                             self.layout("sequence")?
                         } else {
-                            let abi = self.operation(&op.contract)?;
+                            let abi = self.operation(operation_name(op))?;
                             for arg in &op.args {
                                 if !abi.args.contains(&arg.name) {
                                     return Err(self.unknown(&format!(
@@ -768,7 +777,7 @@ impl<'a> Gen<'a> {
             Some(invoked) => ("module", Word::Ptr(self.module_table(invoked)?)),
             None => (
                 "op",
-                Word::Ptr(self.operation(&op.contract)?.symbol.clone()),
+                Word::Ptr(self.operation(operation_name(op))?.symbol.clone()),
             ),
         };
         let hooks = op.hooks.as_ref().and_then(|h| h.result);

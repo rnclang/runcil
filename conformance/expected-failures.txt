@@ -52,26 +52,10 @@ lint/rules.yaml	an exposed secret in a command line
 lint/rules.yaml	an operation of local in a group with on
 lint/rules.yaml	an operation of local outside a group with on
 lint/rules.yaml	tries with a delay of the step and of defaults
-run/commands.yaml	another shell, input and directory of a script	rnclang/runcil#328
-run/commands.yaml	command of a script that is not found	rnclang/runcil#328
-run/commands.yaml	command substitution and parentheses in a script	rnclang/runcil#328
-run/commands.yaml	environment and variables of a script	rnclang/runcil#328
-run/commands.yaml	insertion of a script that cannot be evaluated	rnclang/runcil#328
-run/commands.yaml	marked secret in a script	rnclang/runcil#328
-run/commands.yaml	references in the quotes of a shell	rnclang/runcil#328
-run/commands.yaml	repeated script has one text	rnclang/runcil#328
-run/commands.yaml	script and its variables	rnclang/runcil#328
-run/commands.yaml	script of several lines	rnclang/runcil#328
-run/commands.yaml	script that ends with a code that is not accepted	rnclang/runcil#328
-run/commands.yaml	script that is a constant expression	rnclang/runcil#328
 run/commands.yaml	script through sudo over ssh	rnclang/runcil#38
-run/commands.yaml	script without insertions	rnclang/runcil#328
-run/commands.yaml	shell that is not found	rnclang/runcil#328
-run/commands.yaml	text of a value in a script	rnclang/runcil#328
-run/commands.yaml	value cannot change a script	rnclang/runcil#328
 run/dry-run-operations.yaml	directory and link compare with one call of fs.stat	rnclang/runcil#34
 run/dry-run-operations.yaml	file.line reports the diff of its file	rnclang/runcil#32
-run/dry-run-operations.yaml	probe and exec.read are performed and sh is left out	rnclang/runcil#328
+run/dry-run-operations.yaml	probe and exec.read are performed and sh is left out	rnclang/runcil#34
 run/dry-run-operations.yaml	the answer of a prompt reaches the diff of a file	rnclang/runcil#34
 run/dry-run.yaml	change of the mode alone has no diff	rnclang/runcil#34
 run/dry-run.yaml	file compares and reports the two texts	rnclang/runcil#34
@@ -89,9 +73,6 @@ run/execution.yaml	unknown try before a try that changes nothing	rnclang/runtime
 run/facts.yaml	facts of a Linux machine	rnclang/runcil#32
 run/facts.yaml	facts of a machine without os-release	rnclang/runcil#32
 run/facts.yaml	facts through a session	rnclang/runcil#32
-run/facts.yaml	facts.user describes the user of the session	rnclang/runcil#32
-run/facts.yaml	facts.user with a user ID that is no number	rnclang/runcil#32
-run/facts.yaml	facts.user without HOME	rnclang/runcil#32
 run/facts.yaml	os-release without ID, and a key on two lines	rnclang/runcil#32
 run/facts.yaml	quotes and escapes in os-release	rnclang/runcil#32
 run/facts.yaml	uname that fails	rnclang/runcil#32
@@ -133,11 +114,6 @@ run/network.yaml	post sends a file of its machine as the body	rnclang/runtime#36
 run/network.yaml	put sends a file of another machine as the body	rnclang/runcil#38
 run/pending-handlers.yaml	handler of a failed run is pending	rnclang/rnclang#288
 run/prefix-properties.yaml	an output before the call reads its result	rnclang/runcil#370
-run/processes.yaml	a case pattern inside command substitution	rnclang/runcil#328
-run/processes.yaml	a hash in a parameter expansion is data	rnclang/runcil#328
-run/processes.yaml	a missing command in an if condition leaves the script running	rnclang/runcil#328
-run/processes.yaml	sh numbers substitutions and overrides matching environment entries	rnclang/runcil#328
-run/processes.yaml	the shell reports a missing command with an accepted final code	rnclang/runcil#328
 run/profiles.yaml	a Linux machine behind a session with os darwin	rnclang/runcil#38
 run/profiles.yaml	a dry run verifies the system of a session that it opens	rnclang/runcil#38
 run/profiles.yaml	a host of another system fails the check and no host changes	rnclang/runcil#39

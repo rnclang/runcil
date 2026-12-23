@@ -1544,7 +1544,7 @@ impl Checker<'_> {
 
     /// A string literal that is no command line.
     fn string(&mut self, s: &ast::Str, place: Place) -> Option<Expr> {
-        // The insertions of a script are sinks; those of its parts are not.
+        // The insertions of a key are sinks; those of its parts are not.
         let sink = self.insertions.take();
         let mut parts: Vec<Expr> = Vec::new();
         let mut fragments = Vec::new();

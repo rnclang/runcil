@@ -303,7 +303,7 @@ struct Checker<'a> {
     /// The levels of the fields of each result, by its variable.
     shapes: HashMap<VarId, secret::Shape>,
     /// The class of the sink that each insertion of the next string literal
-    /// is, for a script (language.md, section 12.11). The string takes it,
+    /// is, for a key of a map (secrets.md, section 5). The string takes it,
     /// so its parts do not see it.
     insertions: Option<rcl_contract::Sink>,
 }

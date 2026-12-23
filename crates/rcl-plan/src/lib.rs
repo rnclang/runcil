@@ -169,8 +169,9 @@ pub struct Resource {
 /// record inferred from two types also carries a layout index.
 ///
 /// The checker names the result of an operation by the contract of the
-/// operation: `core/exec.result`. With an output of the type `T`, the
-/// result has the field `output` and the name `core/exec.result(T)`.
+/// operation: `core/exec.result`, and `core/probe.result` for a probe, which
+/// has one field more. With an output of the type `T`, the result has the
+/// field `output` and the name `core/exec.result(T)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordType {
@@ -767,6 +768,17 @@ pub struct Each {
     pub element: VarId,
 }
 
+/// A form of an operation that the operation with its arguments cannot say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Form {
+    /// `probe`, a form of `core/exec`: it only reads, it accepts every exit
+    /// code, and its result has the field `ok`, true for the exit code 0
+    /// and missing without an exit code (`operations.md`, section 3.8). It
+    /// binds neither `readOnly` nor `okCodes`.
+    Probe,
+}
+
 /// An invocation of an operation.
 ///
 /// Evaluate the collection, `concurrency` and `max_failures` first, if
@@ -782,9 +794,16 @@ pub struct Operation {
     /// The operation by its contract: the name of the contract file, a
     /// slash, and the name of the operation, such as `core/exec`. A backend
     /// maps this name to its own code (constraint B4). Empty for a module
-    /// invocation.
+    /// invocation. `sh` and `probe` are forms of `exec`, and the plan names
+    /// `core/exec` for both (`operations.md`, sections 3.7 and 3.8): a step
+    /// with `sh` holds the arguments of the `exec` that performs it, and
+    /// nothing else tells it from an `exec`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub contract: String,
+    /// The form of the operation, if it needs more than the operation with
+    /// its arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<Form>,
     /// The module of a module invocation. Exactly one of `contract` and
     /// `module` is given. Each argument names a parameter of the module.
     /// An argument whose value is missing leaves its parameter unbound.
@@ -1988,6 +2007,18 @@ impl<'a> Validator<'a> {
                         .split_once('/')
                         .is_some_and(|(c, n)| !c.is_empty() && !n.is_empty()) => {}
                     _ => fail!("{:?} is no name of an operation", op.contract),
+                }
+                if matches!(op.contract.as_str(), "core/sh" | "core/probe") {
+                    fail!("{} names {}, a form of core/exec", op.at, op.contract);
+                }
+                if let Some(Form::Probe) = op.form
+                    && (op.contract != "core/exec"
+                        || op
+                            .args
+                            .iter()
+                            .any(|a| matches!(a.name.as_str(), "readOnly" | "okCodes")))
+                {
+                    fail!("{} is no valid probe", op.at);
                 }
                 self.pos(&op.at)?;
                 self.result_record(&op.at, &op.result_type)?;
