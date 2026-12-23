@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::output::Set;
+use crate::print::message;
 use crate::{Failure, status};
 
 /// `runcil convert path... -o dir`.
@@ -69,7 +70,7 @@ pub fn convert(args: &[&str]) -> Result<u8, Failure> {
     }
     set.keep();
     for line in &conversion.report {
-        eprintln!("{line}");
+        message(&line.to_string());
     }
     Ok(if conversion.incomplete() {
         status::FAILED

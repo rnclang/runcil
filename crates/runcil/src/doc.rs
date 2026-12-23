@@ -5,10 +5,9 @@ mod markdown;
 mod model;
 
 use std::collections::HashSet;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::{Failure, output, source, status};
+use crate::{Failure, output, print, source, status};
 
 #[derive(Default)]
 enum Format {
@@ -81,7 +80,9 @@ fn options<'a>(args: &[&'a str]) -> Result<Options<'a>, Failure> {
 
 pub fn doc(args: &[&str]) -> Result<u8, Failure> {
     let options = options(args)?;
-    let paths = source::files(&options.paths, "doc")?;
+    let paths: Vec<_> = source::files(&options.paths, "doc")?
+        .into_iter()
+        .collect::<Result<_, _>>()?;
     if paths.is_empty() {
         return Err(Failure::Input("doc found no .rcl files".into()));
     }
@@ -146,10 +147,7 @@ pub fn doc(args: &[&str]) -> Result<u8, Failure> {
     };
     match options.output {
         None | Some("-") => {
-            let mut out = io::stdout().lock();
-            out.write_all(text.as_bytes())
-                .and_then(|()| out.flush())
-                .map_err(|e| Failure::Input(format!("standard output: {e}")))?;
+            print::print(&text).map_err(|e| Failure::Input(e.to_string()))?;
         }
         Some(path) => output::create(Path::new(path), text.as_bytes())
             .map_err(|e| Failure::Input(format!("{path}: {e}")))?,

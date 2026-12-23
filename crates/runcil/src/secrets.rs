@@ -41,7 +41,7 @@ pub struct Sources {
 impl Sources {
     /// Runs the commands of the manifest and gives the options for the
     /// secrets of `plan`. `args` is the command line of the program. The
-    /// errors are printed together, in the order of the declarations.
+    /// errors are reported together, in the order of the declarations.
     pub fn obtain(
         plan: &Plan,
         manifest: &Manifest,
@@ -85,6 +85,7 @@ impl Sources {
         }
         // The program finds every other error itself. It does not start
         // after a command that failed, so all are reported here then.
+        let mut lines = Vec::new();
         for name in names {
             let error = match (line.secrets.get(name), manifest.secrets.get(name)) {
                 (Some(&(option, value)), _) => missing(option, value),
@@ -94,10 +95,10 @@ impl Sources {
                 (None, None) => without_source(name),
             };
             if let Some(error) = error {
-                eprintln!("runcil: the secret {name}: {error}");
+                lines.push(format!("runcil: the secret {name}: {error}"));
             }
         }
-        Err(Failure::Refused)
+        Err(Failure::Refused(lines.join("\n")))
     }
 
     fn add(&mut self, option: &str, name: &str, value: impl AsRef<std::ffi::OsStr>) {

@@ -1,6 +1,7 @@
 //! `runcil cache` (design/architecture.md, section 3.2, of rnclang/rnclang).
 
 use crate::build::open_cache;
+use crate::print::print;
 use crate::{Failure, status};
 
 /// `runcil cache dir|trim|clean`.
@@ -19,7 +20,7 @@ pub fn cache(args: &[&str]) -> Result<u8, Failure> {
     let dir = rcl_cache::dir().map_err(Failure::Error)?;
     match *command {
         "dir" => {
-            println!("{}", dir.display());
+            print(&format!("{}\n", dir.display()))?;
             return Ok(status::OK);
         }
         "trim" => open_cache(&dir)?.trim()?,

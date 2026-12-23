@@ -2,10 +2,11 @@
 //! (design/architecture.md, section 6.4, of rnclang/rnclang), and those of
 //! `runcil` itself.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 
 use rcl_toolchain::{Target, Toolchain};
 
+use crate::print::print;
 use crate::{Failure, status, toolchain};
 
 /// The directory of a pack with the license files.
@@ -21,7 +22,10 @@ pub fn licenses(args: &[&str]) -> Result<u8, Failure> {
     let parse = |name: &str| Target::parse(name).map_err(|e| Failure::Usage(e.0));
     let target = match *args {
         [] => Target::host()?,
-        ["--self"] => return print(&own()?),
+        ["--self"] => {
+            print(&String::from_utf8_lossy(&own()?))?;
+            return Ok(status::OK);
+        }
         ["--target", name] => parse(name)?,
         [arg] if arg.starts_with(OPTION) => parse(&arg[OPTION.len()..])?,
         _ => {
@@ -52,7 +56,8 @@ pub fn licenses(args: &[&str]) -> Result<u8, Failure> {
             pack.dir.display()
         )));
     }
-    print(&text)
+    print(&String::from_utf8_lossy(&text))?;
+    Ok(status::OK)
 }
 
 /// The license texts of this binary.
@@ -69,14 +74,4 @@ fn own() -> Result<Vec<u8>, Failure> {
         .and_then(|mut zstd| zstd.read_to_end(&mut text))
         .map_err(|e| Failure::Error(format!("the license texts of runcil: {e}")))?;
     Ok(text)
-}
-
-fn print(text: &[u8]) -> Result<u8, Failure> {
-    let mut out = io::stdout().lock();
-    match out.write_all(text).and_then(|()| out.flush()) {
-        // The reader has seen enough, as in `runcil licenses | head`.
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(status::OK),
-        Err(e) => Err(Failure::Error(format!("standard output: {e}"))),
-        Ok(()) => Ok(status::OK),
-    }
 }

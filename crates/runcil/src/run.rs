@@ -2,7 +2,7 @@
 //! check the scenario with the profile of this machine, build the program
 //! into the build cache, and replace this process with it.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -79,8 +79,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
     let options = match options(args)? {
         Request::Run(options) => options,
         Request::Help => {
-            print!("{}", crate::help("run"));
-            return Ok(status::OK);
+            return crate::print(crate::help("run"));
         }
         Request::Version => return crate::version(&[]),
     };
@@ -280,12 +279,12 @@ fn progress<T>(show: Option<&Path>, build: impl FnOnce() -> T) -> T {
         return build();
     };
     let (done, wait) = mpsc::channel::<()>();
-    let line = format!("Building {}", path.display());
+    let line = rcl_diag::one_line(&format!("Building {}", path.display()));
     let shown = std::thread::spawn(move || {
         if wait.recv_timeout(PROGRESS_DELAY) == Err(RecvTimeoutError::Timeout) {
-            eprint!("{line}");
+            let _ = write!(std::io::stderr(), "{line}");
             let _ = wait.recv();
-            eprint!("\r\x1b[2K");
+            let _ = write!(std::io::stderr(), "\r\x1b[2K");
         }
     });
     let result = build();

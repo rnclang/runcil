@@ -33,10 +33,6 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
                 .ok_or_else(|| Failure::Usage(format!("{key} needs a value")))
         };
         match key {
-            "--help" | "-h" if inline.is_none() => {
-                print!("{}", crate::help("test"));
-                return Ok(status::OK);
-            }
             "--version" if inline.is_none() => return crate::version(&[]),
             "--link" => link = Some(parse_link(value()?)?),
             "--target" => target = Some(source::target_option(value()?)?),
@@ -54,7 +50,9 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
         paths.push(".");
     }
     let named = source::named(&paths);
-    let paths = source::files(&paths, "test")?;
+    let paths: Vec<_> = source::files(&paths, "test")?
+        .into_iter()
+        .collect::<Result<_, _>>()?;
     let target = source::target_or_host(target, "test")?;
     let cwd = std::env::current_dir().map_err(|e| source::unreadable(Path::new("."), &e))?;
     let contracts = rcl_contract::spec();

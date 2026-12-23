@@ -7,7 +7,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::Limits;
+use crate::{Limits, LoadError};
 
 pub(super) enum Problem {
     Outside,
@@ -96,7 +96,21 @@ pub(super) enum Files<'a> {
 
 /// Find the nearest manifest from the entry's parent, regardless of the
 /// directory in which the caller started the command.
-pub(super) fn root(entry: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf, String)> {
+pub(super) fn root(entry: &Path, explicit: Option<&Path>) -> Result<(PathBuf, String), LoadError> {
+    if let Some(dir) = explicit {
+        let error = match dir.metadata() {
+            Ok(meta) if meta.is_dir() => None,
+            Ok(_) => Some(io::ErrorKind::NotADirectory.into()),
+            Err(e) => Some(e),
+        };
+        if let Some(e) = error {
+            return Err(LoadError::Unreadable(dir.to_owned(), e));
+        }
+    }
+    locate(entry, explicit).map_err(LoadError::Entry)
+}
+
+fn locate(entry: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf, String)> {
     let absolute = std::path::absolute(entry)?;
     let parent = absolute
         .parent()
@@ -211,6 +225,26 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Whether the directory `dir` has an entry with exactly this name. The user
+/// may enter a directory that he cannot list, such as the home directory of
+/// somebody else. Then the system tells the real name of the entry, unless
+/// it is a link.
+fn has(dir: &Path, name: &str) -> io::Result<bool> {
+    let entries = match dir.read_dir() {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            let path = dir.join(name);
+            return Ok(path.is_symlink() || path.canonicalize()?.file_name() == Some(name.as_ref()));
+        }
+        entries => entries?,
+    };
+    for entry in entries {
+        if entry?.file_name() == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn open(root: &Path, name: &str) -> Result<(File, Id, u64), Problem> {
     let path = root.join(name);
     let canonical = path.canonicalize()?;
@@ -221,17 +255,11 @@ fn open(root: &Path, name: &str) -> Result<(File, Id, u64), Problem> {
     // another name of the same file.
     let mut dir = root.to_path_buf();
     for component in name.split('/') {
-        let mut found = false;
-        for entry in dir.read_dir()? {
-            if entry?.file_name() == component {
-                found = true;
-                break;
-            }
-        }
+        let found = has(&dir, component)?;
+        dir.push(component);
         if !found {
             return Err(io::Error::from(io::ErrorKind::NotFound).into());
         }
-        dir.push(component);
     }
     let before = canonical.metadata()?;
     if !before.is_file() {
