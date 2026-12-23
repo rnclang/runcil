@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+libc = "0.2.191"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 ruzstd = "0.9.1"
 serde = { version = "1.0.230", features = ["derive"] }

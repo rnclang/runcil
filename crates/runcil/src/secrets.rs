@@ -229,8 +229,8 @@ fn held(value: &[u8]) -> io::Result<PipeReader> {
 struct CommandLine<'a> {
     /// The option and the source of each secret, by its name.
     secrets: HashMap<&'a str, (&'a str, &'a str)>,
-    /// Whether the program prints its help or its version, and runs
-    /// nothing.
+    /// Whether the program prints its help, its version or its tags, and
+    /// runs nothing.
     prints: bool,
 }
 
@@ -279,7 +279,9 @@ impl<'a> CommandLine<'a> {
                 inline => inline,
             };
             match name {
-                "help" | "version" if inline.is_none() && !flags.contains_key(name) => {
+                "help" | "version" | "list-tags"
+                    if inline.is_none() && !flags.contains_key(name) =>
+                {
                     line.prints = true;
                     return line;
                 }

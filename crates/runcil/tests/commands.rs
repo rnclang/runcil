@@ -538,6 +538,59 @@ fn build_preserves_its_source() {
     }
 }
 
+/// The manifest and the lock file belong to the project, wherever its
+/// scenario is, and an output does not take their places (#509).
+#[test]
+fn build_preserves_the_manifest_and_the_lock_file() {
+    let temp = Temp::new("reserved");
+    let path = |name: &str| temp.0.join(name);
+    fs::copy(path("good.rcl"), path("dir/inner.rcl")).expect("copy");
+    let manifest = "language: 1\n";
+    let build = |entry: &str, output: &str| {
+        let args = ["build", "--emit=plan", "-o", output, entry];
+        let (status, _, err) = runcil_with(&temp.0, &args, "", &[]);
+        (status, err)
+    };
+    let taken = |name: &str, output: &str| {
+        format!("runcil: {output}: {name} is a file of the project, choose another path with -o\n")
+    };
+
+    // Without a manifest, the root is the directory of the scenario.
+    for (output, name) in [
+        ("runcil.yaml", "runcil.yaml"),
+        ("./dir/../runcil.lock", "runcil.lock"),
+    ] {
+        assert_eq!(build("good.rcl", output), (2, taken(name, output)));
+        assert!(!path(output).exists(), "{output}");
+    }
+    assert_eq!(build("good.rcl", "dir/runcil.yaml"), (0, String::new()));
+    fs::remove_file(path("dir/runcil.yaml")).expect("remove");
+
+    fs::write(path("runcil.yaml"), manifest).expect("write");
+    fs::write(path("runcil.lock"), "").expect("write");
+    std::os::unix::fs::symlink("runcil.yaml", path("link")).expect("link");
+    fs::hard_link(path("runcil.lock"), path("other-name")).expect("link");
+    for entry in ["good.rcl", "dir/inner.rcl"] {
+        for output in [
+            "runcil.yaml",
+            "dir/../runcil.yaml",
+            "link",
+            "runcil.lock",
+            "other-name",
+        ] {
+            let (status, err) = build(entry, output);
+            assert_eq!(status, 2, "{entry} {output}: {err}");
+            let same = "input and output are the same file, choose another path with -o\n";
+            assert_eq!(err, format!("runcil: {output}: {same}"));
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(path("runcil.yaml")).expect("read"),
+        manifest
+    );
+    assert_eq!(fs::read(path("runcil.lock")).expect("read"), b"");
+}
+
 #[test]
 fn missing_dynamic_output_suggests_a_fallback_only_for_the_whole_untyped_result() {
     let dir = Temp::new("missing-output");

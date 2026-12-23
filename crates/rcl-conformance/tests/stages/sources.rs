@@ -338,6 +338,87 @@ secrets:
     assert!(!root.join("token").exists());
 }
 
+/// A command can ask for a touch of a key, and it can fail. So no command
+/// runs for a program that only prints (#502).
+#[test]
+fn a_program_that_only_prints_starts_no_command_of_a_secret() {
+    let main = "param to = \"x\"\n\nsecret token: string\n\n\
+                @tags(deploy)\nmessage to, when: token == \"\"\n";
+    let manifest = r#"language: 1
+
+secrets:
+  token:
+    command: ["sh", "-c", "touch started; exit 7"]
+"#;
+    let cli = Runner::new("prints");
+    let root = project(&cli, "prints", main, manifest);
+    fs::write(root.join("scenarios/hosts.yaml"), "hosts: {web01: {}}\n").unwrap();
+    let started = root.join("started");
+    for hosts in [&[][..], &["--inventory", "hosts.yaml"]] {
+        // Each row: the arguments, and what standard output holds.
+        for (args, text) in [
+            (&["--help"][..], "--to"),
+            (&["-h"], "--to"),
+            (&["--version"], "\n"),
+            (&["--list-tags"], "deploy\n"),
+            (&["--to", "a", "--list-tags"], "deploy\n"),
+            (&["--list-tags", "--tags=deploy", "--dry-run"], "deploy\n"),
+        ] {
+            let output = run(&cli, &root, &[hosts, args].concat(), &[]);
+            let shown = all_output(&output);
+            assert_eq!(output.status.code(), Some(0), "{args:?}: {shown}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains(text),
+                "{shown}"
+            );
+            assert!(!started.exists(), "{hosts:?} {args:?}");
+        }
+        // The value of an option and an argument are no options.
+        for args in [
+            &["--to", "--list-tags"][..],
+            &["--", "--list-tags"],
+            &["--list-tags=1"],
+        ] {
+            let output = run(&cli, &root, &[hosts, args].concat(), &[]);
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{args:?}: {}",
+                all_output(&output)
+            );
+            assert_eq!(output.stdout, b"", "{args:?}");
+            let _ = fs::remove_file(&started);
+        }
+    }
+}
+
+/// The wrapper of a run over an inventory is no file of the project, so the
+/// record names the scenario (#510).
+#[test]
+fn the_record_of_a_run_over_an_inventory_names_the_scenario() {
+    let cli = Runner::new("record");
+    let root = project(&cli, "record", "message \"hello\"\n", "language: 1\n");
+    // Nothing listens there, so the host fails at once.
+    let hosts = "hosts: {web01: {address: 127.0.0.1, port: 1}}\n";
+    fs::write(root.join("scenarios/hosts.yaml"), hosts).unwrap();
+    let records = root.join("records");
+    let place = records.to_str().unwrap();
+    let args = ["--inventory=hosts.yaml", "--history", place];
+    let output = run(&cli, &root, &args, &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", all_output(&output));
+    let history = |more: &[&str]| {
+        let mut command = cli.command(&root);
+        command.args(["history", "--history", place]).args(more);
+        String::from_utf8(command.output().expect("runcil history").stdout).unwrap()
+    };
+    let list = history(&[]);
+    assert!(list.contains("  scenarios/main.rcl  "), "{list}");
+    let id = list.lines().nth(1).and_then(|line| line.split(' ').next());
+    let shown = history(&[id.expect("a run")]);
+    assert!(shown.contains("scenarios/main.rcl"), "{shown}");
+    assert!(!(list + &shown).contains("<inventory>"), "{shown}");
+}
+
 /// Looks for a secret in the record of the one run in `records`.
 fn no_record_shows_a_secret(records: &Path) {
     let files: Vec<_> = fs::read_dir(records)

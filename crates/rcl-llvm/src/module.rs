@@ -265,7 +265,7 @@ impl<'a> Gen<'a> {
     /// the record of a run reads them.
     fn source_files(&mut self) -> Result<Row, Error> {
         let plan: &'a Plan = self.plan;
-        let (Some(entry), false) = (plan.files.first(), plan.sources.is_empty()) else {
+        let (Some(entry), false) = (plan.entry(), plan.sources.is_empty()) else {
             return Ok(Vec::new());
         };
         let mut rows = Vec::new();

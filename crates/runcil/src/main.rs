@@ -72,10 +72,12 @@ Commands:
                         Check archives that were copied by hand against
                         toolchain.lock and unpack them into the cache
   toolchain verify      Check the files of every unpacked part against the
-                        digests in its pack.json or kit.json
+                        digests in its pack.json or kit.json, and name the
+                        way to repair a damaged part
   toolchain clean [--all]
                         Remove the parts from the cache that toolchain.lock
-                        does not name, such as those of an older runcil, or
+                        does not name, such as those of an older runcil, and
+                        damaged ones that this machine does not use, or
                         every part
   help                  Print this text
 
@@ -396,8 +398,9 @@ the result stays then.
        runcil toolchain clean [--all]
 
 fetch and install replace a part of the cache that is damaged. clean removes
-the parts from the cache that toolchain.lock of this runcil does not name,
-and with --all every one. Another runcil that uses them fetches them again.
+the parts from the cache that toolchain.lock of this runcil does not name and
+the damaged ones that this machine does not use, and with --all every one.
+Another runcil that uses them fetches them again.
 ",
     ),
 ];

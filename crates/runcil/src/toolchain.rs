@@ -4,7 +4,7 @@
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
-use rcl_toolchain::{Entry, Kind, Part, Progress, Target, Toolchain};
+use rcl_toolchain::{Entry, Part, Progress, Target, Toolchain};
 
 use crate::print::{message, print, progress};
 use crate::{Failure, status};
@@ -115,28 +115,30 @@ pub fn toolchain(args: &[&str]) -> Result<u8, Failure> {
             Ok(code)
         }
         "verify" => {
-            let parts = toolchain.present()?;
-            if parts.is_empty() {
+            let verdicts = toolchain.verify()?;
+            if verdicts.is_empty() {
                 message("runcil: no part is present");
             }
             let mut code = status::OK;
             let mut repairs = Vec::new();
-            for part in &parts {
-                let problems = part.verify();
-                let state = if problems.is_empty() { "ok" } else { "failed" };
+            for part in verdicts {
+                let state = if part.problems.is_empty() {
+                    "ok"
+                } else {
+                    "failed"
+                };
                 let mut text = format!(
                     "{state} {} {} {}\n",
                     part.kind,
-                    part.label(),
+                    part.label,
                     part.dir.display()
                 );
-                for p in &problems {
-                    text += &format!("  {p}\n");
+                for problem in &part.problems {
+                    text += &format!("  {problem}\n");
                 }
                 print(&text)?;
-                if !problems.is_empty() {
+                if let Some(repair) = part.repair {
                     code = status::FAILED;
-                    let repair = toolchain.repair(&part.digest, part.source);
                     if !repairs.contains(&repair) {
                         repairs.push(repair);
                     }
@@ -162,21 +164,12 @@ pub fn toolchain(args: &[&str]) -> Result<u8, Failure> {
 fn row(entry: &Entry) -> [String; 4] {
     match entry {
         Entry::Present(part) => part_row(part),
-        Entry::Missing(archive, url) => {
-            let label = Target::all()
-                .find_map(|t| match archive.kind {
-                    Kind::Pack if t.pack_archive() == archive.name => Some(t.name()),
-                    Kind::Kit if t.kit_archive() == archive.name => Some(t.kit_host()),
-                    _ => None,
-                })
-                .map_or_else(|| archive.name.clone(), str::to_owned);
-            [
-                archive.kind.to_string(),
-                label,
-                "missing".to_owned(),
-                url.clone(),
-            ]
-        }
+        Entry::Missing(archive, url) => [
+            archive.kind.to_string(),
+            archive.label(),
+            "missing".to_owned(),
+            url.clone(),
+        ],
     }
 }
 

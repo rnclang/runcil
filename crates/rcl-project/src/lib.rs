@@ -25,7 +25,7 @@ use rcl_diag::{Code, Diagnostic, Source};
 use rcl_plan::{Resource, ResourceStore};
 use rcl_syntax::ast::Decl;
 
-pub use manifest::{MANIFEST, Manifest, ManifestError, SecretSource, parse_size};
+pub use manifest::{LOCK, MANIFEST, Manifest, ManifestError, SecretSource, parse_size};
 pub use wrapper::{Login, WRAPPER, Wrapper};
 
 /// Limits on the bytes read from a project (values.md, section 18).

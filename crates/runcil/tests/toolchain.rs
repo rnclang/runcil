@@ -274,6 +274,45 @@ fn licenses_prints_the_license_files_of_the_pack() {
 }
 
 #[test]
+fn verify_goes_on_after_a_part_that_it_cannot_read() {
+    let temp = Temp::new("each");
+    let parts = temp.0.join("parts");
+    let write = |file: &str, text: &str| {
+        let file = parts.join(file);
+        fs::create_dir_all(file.parent().expect("a directory")).expect("mkdir");
+        fs::write(file, text).expect("write");
+    };
+    let kit = r#"{"host": "x86_64-unknown-linux-gnu", "llvm": "23.1.5",
+        "programs": {"lld": "lld"}, "files": {}}"#;
+    write("a/pack.json", "damaged");
+    write("b/kit.json", kit);
+    write("b/lld", "#!/bin/sh\n");
+    write(
+        "c/pack.json",
+        r#"{"target": "aarch64-unknown-linux-musl", "llvm": "23.1.5", "files": {}}"#,
+    );
+    let vars = [("RUNCIL_TOOLCHAIN", parts.to_str().expect("UTF-8"))];
+    let out = runcil(&["toolchain", "verify"], &temp.0.join("cache"), &vars);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let dir = parts.display();
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "failed pack unknown {dir}/a\n  \
+             {dir}/a/pack.json: expected value at line 1 column 1\n\
+             failed kit x86_64-unknown-linux-gnu {dir}/b\n  \
+             {dir}/b/lld: the program lld cannot be executed: \
+             Permission denied (os error 13)\n\
+             ok pack linux/arm64 {dir}/c\n"
+        )
+    );
+    assert_eq!(
+        text(&out.stderr),
+        "runcil: Build the part of RUNCIL_TOOLCHAIN again\n"
+    );
+}
+
+#[test]
 fn verify_names_the_way_out_and_clean_removes_an_old_part() {
     let temp = Temp::new("clean");
     let cache = temp.0.join("cache");

@@ -138,7 +138,8 @@ such as `/tmp`. Its commands would run as you. The status is 2. Behind `sudo`,
 you are the user who called `sudo`.
 
 `run` starts no command for a secret that an option gives, for a name that
-the scenario does not declare, and for `--help` and `--version`.
+the scenario does not declare, and for `--help`, `--version` and
+`--list-tags`.
 
 ## Supplied arguments and parameter values
 

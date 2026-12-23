@@ -22,6 +22,7 @@ mod lock;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -296,8 +297,10 @@ impl Part {
         })
     }
 
-    /// Checks every file of the part against the digest of its manifest.
-    /// Gives one line for each file that is missing or differs.
+    /// Checks every file of the part against the digest of its manifest, and
+    /// whether this user can execute the programs of a kit. Gives one line
+    /// for each file that is missing or differs, and for each program that
+    /// cannot be executed.
     pub fn verify(&self) -> Vec<String> {
         let mut problems = Vec::new();
         for (name, digest) in &self.files {
@@ -322,8 +325,35 @@ impl Part {
                 Err(e) => problems.push(e.0),
             }
         }
+        for (name, file) in &self.programs {
+            let path = self.dir.join(file);
+            match archive::executable(&path) {
+                // The digest of this file is a problem already.
+                Err(e) if e.kind() == ErrorKind::NotFound && self.files.contains_key(file) => {}
+                Err(e) => problems.push(format!(
+                    "{}: the program {name} cannot be executed: {e}",
+                    path.display()
+                )),
+                Ok(()) => {}
+            }
+        }
         problems
     }
+}
+
+/// What [`Toolchain::verify`] says about one part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verdict {
+    /// A pack or a kit.
+    pub kind: Kind,
+    /// Its target or host, or `unknown` if only its manifest could tell.
+    pub label: String,
+    /// Its directory.
+    pub dir: PathBuf,
+    /// One line for each thing that is wrong. An intact part has none.
+    pub problems: Vec<String>,
+    /// A sentence that says how to repair the part, if something is wrong.
+    pub repair: Option<String>,
 }
 
 /// The kit and the pack of a build.
@@ -370,6 +400,25 @@ pub struct Toolchain {
     pub offline: bool,
     /// The limits of a download, and who hears of its progress.
     pub network: Network,
+}
+
+impl Archive {
+    /// The target of a pack, or the machine of a kit.
+    fn target(&self) -> Option<Target> {
+        Target::all().find(|t| match self.kind {
+            Kind::Pack => t.pack_archive() == self.name,
+            Kind::Kit => t.kit_archive() == self.name,
+        })
+    }
+
+    /// What [`Part::label`] gives for the part of the archive.
+    pub fn label(&self) -> String {
+        match (self.kind, self.target()) {
+            (Kind::Pack, Some(t)) => t.name().to_owned(),
+            (Kind::Kit, Some(t)) => t.kit_host().to_owned(),
+            (_, None) => self.name.clone(),
+        }
+    }
 }
 
 impl Toolchain {
@@ -514,6 +563,19 @@ impl Toolchain {
     /// program for a user is never built with it.
     pub fn development(&self) -> Result<Vec<Part>, Error> {
         let mut parts = Vec::new();
+        for (kind, dir) in self.development_dirs()? {
+            let part = Part::load(kind, &dir, None, Source::Development)?;
+            if part.variant.is_none() {
+                parts.push(part);
+            }
+        }
+        Ok(parts)
+    }
+
+    /// The directories of the parts of `RUNCIL_TOOLCHAIN`, those of a
+    /// variant too.
+    fn development_dirs(&self) -> Result<Vec<(Kind, PathBuf)>, Error> {
+        let mut parts = Vec::new();
         for dir in &self.development {
             let fail =
                 |e: std::io::Error| Error(format!("{TOOLCHAIN_VAR}: {}: {e}", dir.display()));
@@ -527,10 +589,7 @@ impl Toolchain {
             for child in children {
                 for kind in [Kind::Pack, Kind::Kit] {
                     if child.join(kind.manifest()).is_file() {
-                        let part = Part::load(kind, &child, None, Source::Development)?;
-                        if part.variant.is_none() {
-                            parts.push(part);
-                        }
+                        parts.push((kind, child.clone()));
                     }
                 }
             }
@@ -570,10 +629,7 @@ impl Toolchain {
     /// binary is an error: it is found first, so another one in the cache
     /// would not be used.
     fn intact(&self, archive: &Archive) -> Result<Option<Part>, Error> {
-        let in_release = self
-            .release
-            .as_ref()
-            .is_some_and(|root| root.join(&archive.digest).is_dir());
+        let in_release = self.in_release(&archive.digest);
         match self.installed(archive) {
             Ok(Some(part)) => match part.verify().into_iter().next() {
                 None => Ok(Some(part)),
@@ -588,9 +644,26 @@ impl Toolchain {
         }
     }
 
-    /// A sentence that says how to replace a damaged part.
-    pub fn repair(&self, digest: &str, source: Source) -> String {
-        match (source, self.lock.by_digest(digest)) {
+    /// Whether the full archive next to the binary has the part.
+    fn in_release(&self, digest: &str) -> bool {
+        let root = self.release.as_ref();
+        root.is_some_and(|root| root.join(digest).is_dir())
+    }
+
+    /// The archive of a part of the cache that a build on this machine
+    /// takes. A part next to the binary comes before one of the cache, and a
+    /// kit for another machine only waits to be copied there.
+    fn used(&self, digest: &str) -> Option<&Archive> {
+        self.lock.by_digest(digest).filter(|archive| {
+            let here = || Target::host().is_ok_and(|host| archive.target() == Some(host));
+            !self.in_release(digest) && (archive.kind == Kind::Pack || here())
+        })
+    }
+
+    /// A sentence that says how to repair a damaged part. The command that
+    /// it names leaves no damaged part.
+    fn repair(&self, digest: &str, source: Source) -> String {
+        match (source, self.used(digest)) {
             (Source::Development, _) => format!("Build the part of {TOOLCHAIN_VAR} again"),
             (Source::Release, _) => {
                 "Unpack the full archive of this runcil again to replace the part".to_owned()
@@ -599,7 +672,7 @@ impl Toolchain {
                 "This runcil does not use the part; `runcil toolchain clean` removes it".to_owned()
             }
             (Source::Cache, Some(archive)) => {
-                let target = Target::all().find(|t| t.pack_archive() == archive.name);
+                let target = archive.target().filter(|_| archive.kind == Kind::Pack);
                 let option = target.map_or_else(String::new, |t| format!(" --target {t}"));
                 format!("`runcil toolchain fetch{option}` replaces a damaged part")
             }
@@ -610,14 +683,10 @@ impl Toolchain {
     /// that the name of the archive says.
     fn load(&self, archive: &Archive, dir: &Path, source: Source) -> Result<Part, Error> {
         let part = Part::load(archive.kind, dir, Some(&archive.digest), source)?;
-        let expected = match archive.kind {
-            Kind::Pack => Target::all()
-                .find(|t| t.pack_archive() == archive.name)
-                .map(Target::rust),
-            Kind::Kit => Target::all()
-                .find(|t| t.kit_archive() == archive.name)
-                .map(Target::kit_host),
-        };
+        let expected = archive.target().map(|t| match archive.kind {
+            Kind::Pack => t.rust(),
+            Kind::Kit => t.kit_host(),
+        });
         if expected.is_some_and(|s| s != part.system) {
             return Err(Error(format!(
                 "{}: the archive {} holds a {} for {}",
@@ -720,8 +789,8 @@ impl Toolchain {
     }
 
     /// Removes parts from the cache and gives their directories: those that
-    /// the lock does not name, or every one with `all`. Old work directories
-    /// go too.
+    /// the lock does not name and the damaged ones that no build on this
+    /// machine takes, or every one with `all`. Old work directories go too.
     pub fn clean(&self, all: bool) -> Result<Vec<PathBuf>, Error> {
         sweep_dir(&self.cache.join("tmp"))?;
         let mut removed = Vec::new();
@@ -729,7 +798,9 @@ impl Toolchain {
             let Some(digest) = digest_of(&dir) else {
                 continue;
             };
-            if all || self.lock.by_digest(digest).is_none() {
+            let named = self.lock.by_digest(digest).is_some();
+            let damaged = || self.judge(None, &dir, Source::Cache).repair.is_some();
+            if all || !named || (self.used(digest).is_none() && damaged()) {
                 archive::remove(&dir).map_err(|e| Error::io(&dir, &e))?;
                 removed.push(dir);
             }
@@ -770,32 +841,59 @@ impl Toolchain {
         Ok(entries)
     }
 
-    /// Every unpacked part: those of `RUNCIL_TOOLCHAIN`, and every directory
-    /// next to the binary and in the cache that is named by a digest.
-    pub fn present(&self) -> Result<Vec<Part>, Error> {
-        let mut parts = self.development()?;
+    /// Checks every unpacked part: those of `RUNCIL_TOOLCHAIN`, and every
+    /// directory next to the binary and in the cache that is named by a
+    /// digest. A part that cannot be read has a verdict too.
+    pub fn verify(&self) -> Result<Vec<Verdict>, Error> {
+        let mut verdicts = Vec::new();
+        for (kind, dir) in self.development_dirs()? {
+            // A pack of a variant is no part for a user.
+            let part = Part::load(kind, &dir, None, Source::Development);
+            if !part.is_ok_and(|part| part.variant.is_some()) {
+                verdicts.push(self.judge(Some(kind), &dir, Source::Development));
+            }
+        }
         let places = [
             (self.release.as_deref(), Source::Release),
             (Some(self.cache.as_path()), Source::Cache),
         ];
         for (root, source) in places {
             let Some(root) = root else { continue };
-            for dir in children(root)? {
-                let Some(digest) = digest_of(&dir) else {
-                    continue;
-                };
-                let kind = if dir.join(Kind::Kit.manifest()).is_file() {
-                    Kind::Kit
-                } else {
-                    Kind::Pack
-                };
-                parts.push(
-                    Part::load(kind, &dir, Some(digest), source)
-                        .map_err(|e| Error(format!("{e}. {}", self.repair(digest, source))))?,
-                );
-            }
+            let dirs = children(root)?;
+            let parts = dirs.iter().filter(|dir| digest_of(dir).is_some());
+            verdicts.extend(parts.map(|dir| self.judge(None, dir, source)));
         }
-        Ok(parts)
+        Ok(verdicts)
+    }
+
+    /// Checks the part in `dir`. Its archive says what it is, or its
+    /// manifest if the lock does not name it.
+    fn judge(&self, kind: Option<Kind>, dir: &Path, source: Source) -> Verdict {
+        let digest = digest_of(dir).filter(|_| source != Source::Development);
+        let archive = digest.and_then(|digest| self.lock.by_digest(digest));
+        let kind = archive.map(|archive| archive.kind).or(kind);
+        let kind = kind.unwrap_or(if dir.join(Kind::Kit.manifest()).is_file() {
+            Kind::Kit
+        } else {
+            Kind::Pack
+        });
+        let part = match archive {
+            Some(archive) => self.load(archive, dir, source),
+            None => Part::load(kind, dir, digest, source),
+        };
+        let label = match (&part, archive) {
+            (Ok(part), _) => part.label(),
+            (Err(_), Some(archive)) => archive.label(),
+            (Err(_), None) => "unknown".to_owned(),
+        };
+        let problems = part.map_or_else(|e| vec![e.0], |part| part.verify());
+        Verdict {
+            kind,
+            label,
+            dir: dir.to_path_buf(),
+            repair: (!problems.is_empty()).then(|| self.repair(digest.unwrap_or_default(), source)),
+            problems,
+        }
     }
 
     /// Builds a lock from the archives `pack-*.tar.zst` and `kit-*.tar.zst`
