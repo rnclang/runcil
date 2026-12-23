@@ -380,6 +380,16 @@ fn comments_are_kept() {
             "values:\n    a: [\n        1,    # one\n        2,\n    ]\n",
         ),
         (
+            "a comment after the comma of a commented element has its own line",
+            "exec [\"a\"  # one\n,    # two\n    \"b\"  # three\n    # four\n    ,  # five\n]\n",
+            "exec [\n    \"a\",    # one\n    # two\n    \"b\",    # three\n    # four\n    # five\n]\n",
+        ),
+        (
+            "two comments around a comma of a directive",
+            "@nolint(a  # one\n,  # two\nb): \"r\"\nexec \"x\"\n",
+            "@nolint(\n    a,    # one\n    # two\n    b,\n): \"r\"\nexec \"x\"\n",
+        ),
+        (
             "a step without properties with a comment inside",
             "c [#,\n]\n",
             "c [    #,\n]\n",
