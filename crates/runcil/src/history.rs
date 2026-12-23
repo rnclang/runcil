@@ -205,6 +205,11 @@ struct Start {
     started: String,
     program: Program,
     args: Map<String, Value>,
+    /// The tags of `--tags`, and those of `--skip-tags`.
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default, rename = "skipTags")]
+    skip_tags: Vec<String>,
     user: String,
     machine: String,
 }
@@ -423,6 +428,14 @@ fn show(id: &str, record: &Record) -> String {
     }
     for (name, value) in &start.args {
         fact(&mut out, "arg", &format!("{name} = {value}"));
+    }
+    let selection: Vec<_> = [("--tags", &start.tags), ("--skip-tags", &start.skip_tags)]
+        .into_iter()
+        .filter(|(_, tags)| !tags.is_empty())
+        .map(|(option, tags)| format!("{option}={}", tags.join(",")))
+        .collect();
+    if !selection.is_empty() {
+        fact(&mut out, "tags", &selection.join(" "));
     }
     for line in &record.lines {
         match line {

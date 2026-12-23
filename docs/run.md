@@ -27,6 +27,71 @@ Everything after the path belongs to the scenario. The options that every
 program has, such as `--events`, `--verbose` or `--args-file`, can also stand
 before the path; `run` passes them on before the arguments of the scenario.
 
+## Run a part of a scenario
+
+A step, a group and a `match` step can have tags, and the command line selects
+steps by them. The scenario `app.rcl`:
+
+```rcl
+param release: string
+
+@tags(always)
+exec.read "uname -s" as kernel
+
+@tags(install, upgrade)
+message "Installing $release on $(kernel.text)"
+
+@tags(check)
+group "Check":
+    steps:
+        message "The service answers"
+
+        @tags(slow)
+        message "The backup can be read"
+
+@tags(never, rollback)
+message "Rolling back to $release"
+```
+
+| Option | Meaning |
+|---|---|
+| `--tags a,b` | Run the steps that have one of these tags, and the steps with the tag `always` |
+| `--skip-tags a,b` | Leave out the steps that have one of these tags. It wins over `--tags` and over `always` |
+| `--list-tags` | Print the tags of the program and run nothing |
+
+```text
+$ runcil run app.rcl --release 1.4 --tags install
+Installing 1.4 on Darwin
+Success: 2 ok, 0 changed, 0 skipped, 0 failed in 0.0s
+$ runcil run app.rcl --release 1.4 --tags check --skip-tags slow
+  The service answers
+ok      Check
+Success: 3 ok, 0 changed, 0 skipped, 0 failed in 0.0s
+```
+
+- The steps of a group, of a `match` step and of a module have the tags of
+  what holds them too. `@unit.tags(...)` at the start of a file gives tags to
+  every step of the file.
+- A step with `never` in its list runs only if `--tags` names a tag of that
+  list. The last step of the example needs `--tags rollback`.
+- A handler and a hook have no tags. They follow the step that they belong to.
+- `--dry-run` with the same options shows what the selection would change.
+
+The program ends with the status 2 before its first step in these cases:
+
+- An option names a tag that the program does not have.
+- The selection holds no step.
+- A step that would run reads the result of a step that is left out:
+
+```text
+$ runcil run app.rcl --release 1.4 --skip-tags always
+runcil run app.rcl: app.rcl:7:35: RCL2012: the run reads the result of the step at app.rcl:4:1, which it leaves out: it has a tag of --skip-tags
+```
+
+A step whose result many steps read, such as `facts`, needs `@tags(always)` or
+the tags of its readers. `runcil history` with the id of a run shows the tags
+of its command line.
+
 ## Secrets
 
 For each secret of the scenario, `run` uses the first source that applies:

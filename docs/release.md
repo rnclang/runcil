@@ -24,13 +24,8 @@ checkouts of the two repositories next to each other, `runcil/` and
 ## Before the first tag
 
 - Release 0.1 has everything that was decided for it
-  ([#40](https://github.com/rnclang/runcil/issues/40)). Three things were
+  ([#40](https://github.com/rnclang/runcil/issues/40)). Two things were
   open when this page was written:
-  - Tags, `--tags` and `--skip-tags`
-    ([rnclang/rnclang#334](https://github.com/rnclang/rnclang/issues/334)),
-    in the runtime
-    ([rnclang/runtime#254](https://github.com/rnclang/runtime/issues/254))
-    and in `runcil`.
   - The review of every area, and the fixes of what it finds
     ([#361](https://github.com/rnclang/runcil/issues/361)).
   - The owner has looked through the decisions that were made without an
