@@ -298,6 +298,13 @@ entry:
   call void @rcl_v_str(ptr @s.9, i64 5, ptr %p.1)
   %v.3 = call ptr @rcl_frame_get(ptr %frame, i64 3, i64 0)
   call void @rcl_v_copy(ptr %v.3, ptr %p.2)
+  %v.4 = call i32 @rcl_v_known(ptr %ctx, ptr %p.2, i32 1)
+  %ok.5 = icmp eq i32 %v.4, 0
+  br i1 %ok.5, label %next.7, label %fail.6
+fail.6:
+  store i32 %v.4, ptr %status, align 4
+  br label %exit
+next.7:
   call void @rcl_list_new(ptr %p.1, i64 2, ptr %out)
   br label %exit
 exit:

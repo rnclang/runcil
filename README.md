@@ -1023,10 +1023,9 @@ With `--exit-code`, a dry run that leaves a step planned or unknown ends with
 the status 4, and with 0 if nothing is left to do. A file with
 `sensitive: true` is reported without its diff.
 
-An expression that reads a value that only a run can give, such as the output
-of a process that was left out, is not handled yet: it can give a wrong value
-or stop the dry run
-([rnclang/runtime#207](https://github.com/rnclang/runtime/issues/207)).
+A value that only a run can give, such as the output of the process above, is
+unknown in a dry run. An expression that reads it is unknown too. A step with
+an unknown guard is reported as unknown, because it may run or not.
 
 ## Show earlier runs
 
@@ -1508,7 +1507,7 @@ canonical formatting and diagnostics. The tool stage builds `runcil` and
 calls `runcil run --link objects` on each scenario with `output: args` to
 compare supplied arguments or the exit status. It needs a pack and kit
 for the host. To work on the parser without those tools, add
-`--skip tool_cases_of_the_specification --skip test_projects_of_the_specification --skip evaluate_cases_of_the_specification --skip run_cases_of_the_specification --skip run_cases_of_the_examples`
+`--skip tool_cases_of_the_specification --skip test_projects_of_the_specification --skip evaluate_cases_of_the_specification --skip run_cases_of_the_specification --skip run_cases_of_the_examples --skip an_expression_that_reads_an_unknown_value_is_unknown`
 after the `--` separator.
 
 The `evaluate` stage builds one program for each case file and starts it

@@ -7,6 +7,7 @@ mod program;
 mod random;
 mod run;
 mod tool;
+mod unknown;
 mod world;
 
 use std::collections::BTreeSet;
@@ -462,6 +463,11 @@ fn random_expressions_have_the_kinds_of_their_types() {
     println!("RCL_SEED={seed}");
     let programs = Programs::new("random", false);
     random::check(&programs, seed, 1000);
+}
+
+#[test]
+fn an_expression_that_reads_an_unknown_value_is_unknown() {
+    unknown::check(&Programs::new("unknown", false));
 }
 
 #[test]

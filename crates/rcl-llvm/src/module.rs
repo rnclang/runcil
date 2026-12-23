@@ -798,8 +798,51 @@ impl<'a> Gen<'a> {
         Ok(empty)
     }
 
-    /// Writes the code that evaluates `expr` into the value at `dest`.
+    /// End the function with the status 2 if a dry run reads an unknown
+    /// value here (dry-run.md, section 3.2). `whole` reads all of the
+    /// value. Without it the read is the one before a selection.
+    fn known(&self, body: &mut Body, value: &str, whole: bool) -> Result<(), Error> {
+        let whole = if whole { "1" } else { "0" };
+        self.call_checked(body, "rcl_v_known", &["%ctx", value, whole])
+    }
+
+    /// Writes the code that evaluates `expr` into the value at `dest`. Only
+    /// a name and a selection can give an unknown value, and here the
+    /// expression reads all of it.
     fn eval(&mut self, body: &mut Body, expr: &Expr, dest: &str) -> Result<(), Error> {
+        self.partly(body, expr, dest)?;
+        if is_place(expr) {
+            self.known(body, dest, true)?;
+        }
+        Ok(())
+    }
+
+    /// A pointer to the value from which a selection takes one part. Other
+    /// parts of it may be unknown.
+    fn base(&mut self, body: &mut Body, expr: &Expr) -> Result<String, Error> {
+        // Read a frame slot in place. Compute any other base in a temporary
+        // slot, including a predeclared record.
+        let value = if let ExprKind::Var { var } = &expr.kind
+            && let Some((depth, slot)) = self.slot_of(*var)
+        {
+            self.variable(body, depth, slot)?
+        } else if is_place(expr) {
+            let slot = self.temp(body);
+            self.partly(body, expr, &slot)?;
+            slot
+        } else {
+            let slot = self.temp(body);
+            self.eval(body, expr, &slot)?;
+            return Ok(slot);
+        };
+        self.known(body, &value, false)?;
+        Ok(value)
+    }
+
+    /// Writes the code that evaluates `expr` into the value at `dest`. The
+    /// value of a name or of a selection can be unknown or have unknown
+    /// parts.
+    fn partly(&mut self, body: &mut Body, expr: &Expr, dest: &str) -> Result<(), Error> {
         match &expr.kind {
             ExprKind::String { value } => {
                 let s = format!("@{}", self.strings.get(value));
@@ -827,17 +870,13 @@ impl<'a> Gen<'a> {
                 self.call(body, "rcl_v_null", &[dest])?;
             }
             ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => {
-                let needs_view = match expr.kind {
-                    ExprKind::Widen { .. } => !value.ty.widens_to(&expr.ty),
-                    _ => value.ty != expr.ty && expr.ty.contains_record(),
-                };
-                if needs_view {
+                if needs_view(expr, value) {
                     let input = self.temp(body);
                     self.eval(body, value, &input)?;
                     let target = self.descriptor(&expr.ty, true)?.typed().1;
                     self.call(body, "rcl_narrow", &[&input, &target, dest])?;
                 } else {
-                    self.eval(body, value, dest)?;
+                    self.partly(body, value, dest)?;
                 }
             }
             ExprKind::Int { value } => {
@@ -882,17 +921,7 @@ impl<'a> Gen<'a> {
                     return self.caller_arg(body, *slot, dest);
                 }
                 let index = self.field_index(base, name, *index)?.to_string();
-                // Read a frame slot in place. Compute any other base in
-                // a temporary slot, including a predeclared record.
-                let p = if let ExprKind::Var { var } = &base.kind
-                    && let Some((depth, slot)) = self.slot_of(*var)
-                {
-                    self.variable(body, depth, slot)?
-                } else {
-                    let t = self.temp(body);
-                    self.eval(body, base, &t)?;
-                    t
-                };
+                let p = self.base(body, base)?;
                 self.call(body, "rcl_rec_get", &[&p, &index, dest])?;
             }
             ExprKind::Neg { operand } => {
@@ -1045,10 +1074,15 @@ impl<'a> Gen<'a> {
                     body.block(&done);
                 }
                 _ => {
-                    let first = body.reserve(2);
-                    let a = body.slot(first);
-                    let b = body.slot(first + 1);
-                    self.eval(body, left, &a)?;
+                    let (a, b) = if is_place(expr) {
+                        let a = self.base(body, left)?;
+                        (a, self.temp(body))
+                    } else {
+                        let first = body.reserve(2);
+                        let a = body.slot(first);
+                        self.eval(body, left, &a)?;
+                        (a, body.slot(first + 1))
+                    };
                     self.eval(body, right, &b)?;
                     // The runtime accepts a duration before its scale and an instant
                     // before its shift. Swap the slots only after both expressions ran.
@@ -1286,6 +1320,30 @@ impl<'a> Gen<'a> {
             self.eval(body, e, &pointers[index])?;
         }
         Ok((pointers[0].clone(), width.to_string()))
+    }
+}
+
+/// Whether the value of a changed static type needs another layout.
+fn needs_view(expr: &Expr, value: &Expr) -> bool {
+    match expr.kind {
+        ExprKind::Widen { .. } => !value.ty.widens_to(&expr.ty),
+        _ => value.ty != expr.ty && expr.ty.contains_record(),
+    }
+}
+
+/// Whether the expression is a name or selects a part of a value. Every
+/// other expression reads all of its operands and gives a known value.
+fn is_place(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Var { .. } | ExprKind::Field { .. } => true,
+        ExprKind::Binary { op, .. } => matches!(
+            op,
+            BinaryOp::AnyField | BinaryOp::AnyIndex | BinaryOp::MapIndex | BinaryOp::ListIndex
+        ),
+        ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => {
+            !needs_view(expr, value) && is_place(value)
+        }
+        _ => false,
     }
 }
 
