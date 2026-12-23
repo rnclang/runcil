@@ -8,9 +8,10 @@
 //! `RUNCIL_UPDATE_GOLDEN=1` writes the result into `expected/` instead.
 //!
 //! `tests/convert/waiting.txt` lists the cases whose scenarios the checker
-//! cannot accept yet, with the issue that they wait for. For such a case the
-//! test requires that the check still fails, so that the line is removed
-//! when the checker accepts it.
+//! cannot accept yet, with the issue that they wait for. `expected/check.txt`
+//! of such a case holds what `runcil check` says about them: another
+//! diagnostic is a failure, and so is a check that passes, so that the line
+//! is removed when the checker accepts the scenarios.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -107,8 +108,30 @@ fn golden_cases() {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let (status, report) = runcil(&case, &refs);
         let mut got = tree(&out);
+        let scenarios: Vec<String> = got
+            .keys()
+            .filter(|p| p.ends_with(".rcl"))
+            .cloned()
+            .collect();
         got.insert("report.txt".into(), report.into_bytes());
         got.insert("status".into(), format!("{status}\n").into_bytes());
+        let mut check = vec!["check", "--os", "linux"];
+        check.extend(scenarios.iter().map(String::as_str));
+        let (checked, diagnostics) = if scenarios.is_empty() {
+            (0, String::new())
+        } else {
+            runcil(&out, &check)
+        };
+        match (waiting.get(name), checked) {
+            (None, 0) => {}
+            (None, _) => failures.push(format!("{name}: check: {checked}\n{diagnostics}")),
+            (Some(why), 0) => failures.push(format!(
+                "{name}: the check passes now: remove the line of waiting.txt ({why})"
+            )),
+            (Some(_), _) => {
+                got.insert("check.txt".into(), diagnostics.into_bytes());
+            }
+        }
         let expected_dir = case.join("expected");
         if update {
             let _ = fs::remove_dir_all(&expected_dir);
@@ -133,30 +156,11 @@ fn golden_cases() {
                 }
             }
         }
-        let scenarios: Vec<String> = got
-            .keys()
-            .filter(|p| p.ends_with(".rcl"))
-            .map(|p| out.join(p).to_string_lossy().into_owned())
-            .collect();
         for path in &scenarios {
-            let (status, text) = runcil(&case, &["fmt", "--check", path]);
+            let (status, text) = runcil(&out, &["fmt", "--check", path]);
             if status != 0 {
                 failures.push(format!("{name}: fmt --check {path}: {status}\n{text}"));
             }
-        }
-        let mut check = vec!["check", "--os", "linux"];
-        check.extend(scenarios.iter().map(String::as_str));
-        let (status, text) = if scenarios.is_empty() {
-            (0, String::new())
-        } else {
-            runcil(&case, &check)
-        };
-        match (waiting.get(name), status) {
-            (None, 0) | (Some(_), 3) => {}
-            (None, _) => failures.push(format!("{name}: check: {status}\n{text}")),
-            (Some(why), _) => failures.push(format!(
-                "{name}: the check passes now: remove the line of waiting.txt ({why})"
-            )),
         }
         let _ = fs::remove_dir_all(&out);
     }
@@ -221,7 +225,7 @@ struct Row {
     lacks: &'static [&'static str],
 }
 
-const ROWS: [Row; 21] = [
+const ROWS: &[Row] = &[
     Row {
         name: "text after a non-ASCII letter",
         files: &[(
@@ -459,6 +463,426 @@ const ROWS: [Row; 21] = [
         status: 2,
         has: &["two inputs copy different files as files/conf"],
         lacks: &[],
+    },
+    Row {
+        name: "a variable that the condition of a block reads through another one",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - block:\n        - command: /bin/true\n          vars:\n            flag: false\n      vars:\n        enabled: \"{{ flag }}\"\n        flag: true\n      when: enabled\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: the vars set flag, which the condition of an enclosing block reads",
+        ],
+        lacks: &["exec"],
+    },
+    Row {
+        name: "a variable of the play that the condition of a block reads through another one",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    enabled: \"{{ flag }}\"\n    flag: true\n  tasks:\n    - block:\n        - command: /bin/true\n          vars:\n            flag: false\n      when: enabled\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:7: not converted: the vars set flag, which the condition of an enclosing block reads",
+        ],
+        lacks: &["exec"],
+    },
+    Row {
+        name: "a result with the name of a variable in the condition of a group",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    flag: true\n  tasks:\n    - block:\n        - command: /bin/true\n          register: flag\n        - command: /bin/false\n      rescue:\n        - set_fact:\n            flag: false\n      when: flag\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:6: not converted: register sets flag, which the condition of an enclosing block reads",
+            "a.yml:10: not converted: set_fact sets flag, which",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a value of the play whose variable a task sets",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    url: \"http://{{ host }}/\"\n    host: a\n  tasks:\n    - debug:\n        msg: \"{{ url }}\"\n    - debug:\n        msg: \"{{ url }}\"\n      vars:\n        host: b\n    - set_fact:\n        host: c\n    - debug:\n        msg: \"{{ url }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "message url\n",
+            "message \"http://b/\"",
+            "message \"http://$(host_2)/\"",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a fact and a variable of a task with one name",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - set_fact:\n        port: 2\n    - debug:\n        msg: \"port {{ port }}\"\n      vars:\n        port: 1\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["message \"port $(port)\""],
+        lacks: &["port 1"],
+    },
+    Row {
+        name: "a variable of the play that a group sets again",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    note: old\n  tasks:\n    - block:\n        - set_fact:\n            note: new\n      always:\n        - command: /bin/true\n    - debug:\n        msg: \"{{ note }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:10: not converted: note is set inside the block at line 5"],
+        lacks: &[],
+    },
+    Row {
+        name: "key=value arguments are text",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - debug: msg=\"null\"\n    - debug: msg=yes\n    - debug: msg='a\\tb'\n    - file: path=/srv/x mode=640\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "message \"null\"",
+            "message \"yes\"",
+            "message \"a\\tb\"",
+            "mode: 0o640",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a backslash before a quote in a command",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/echo don\\'t\n    - command: /bin/echo \"\\q\" a \\\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec [\"/bin/echo\", \"don't\"]",
+            "exec [\"/bin/echo\", '\\q', \"a\"]",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a value under !unsafe in a command",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    note: !unsafe \"say {{other}}\"\n    x: value\n    list: !unsafe [\"{{ a }}\"]\n  tasks:\n    - command: /bin/echo {{ note }} {{ x }}\n    - command: /bin/echo {{ word }}\n      vars:\n        word: !unsafe \"{{x}}\"\n    - debug:\n        msg: \"{{ list }}\"\n      loop: \"{{ list }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "exec [\"/bin/echo\", \"say\", \"{{other}}\", x]",
+            "exec [\"/bin/echo\", \"{{x}}\"]",
+            "list: [\"{{ a }}\"]",
+        ],
+        lacks: &["other:"],
+    },
+    Row {
+        name: "tags of YAML decide the type",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    ratio: !!float 2\n  tasks:\n    - user:\n        name: app\n        uid: !!int \"42\"\n    - debug:\n        msg: \"{{ ratio }}\"\n    - debug:\n        msg: !!binary aGVsbG8=\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "uid: 42",
+            "ratio: 2.0",
+            "a.yml:10: not converted: a value under the tag !!binary is not converted",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "numbers of YAML 1.1",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    time: 1:20\n    size: 1.0e3\n  tasks:\n    - debug:\n        msg: \"{{ time }} {{ size }}\"\n    - copy:\n        dest: /etc/a\n        content: 1:20\n    - copy:\n        dest: /etc/b\n        content: 1.0e3\n    - copy:\n        dest: /etc/c\n        content: 1.10\n    - copy:\n        dest: /etc/d\n        content: 0644\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "time: 80",
+            "size: \"1.0e3\"",
+            "content: \"80\"",
+            "content: \"1.0e3\"",
+            "content: \"1.1\"",
+            "content: \"420\"",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a time without quotes",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    at: 2024-01-15 10:20:30\n  tasks:\n    - debug:\n        msg: \"{{ at }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: the value of at is not converted (the time 2024-01-15 10:20:30 without quotes",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a Boolean in a text",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    debug: no\n  tasks:\n    - debug:\n        msg: \"debug={{ debug }}\"\n    - debug:\n        msg: \"tls={{ tls }}\"\n      vars:\n        tls: yes\n    - command: /usr/bin/env\n      environment:\n        DEBUG: \"{{ debug }}\"\n        CI: true\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "\"debug=$(\"True\" if debug else \"False\")\"",
+            "\"tls=True\"",
+            "\"DEBUG\": \"True\" if debug else \"False\"",
+            "\"CI\": \"True\"",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a text yes in set_fact",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - set_fact: ready=yes\n    - set_fact:\n        done: \"no\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: set_fact gives ready the text \"yes\"",
+            "a.yml:4: not converted: set_fact gives done",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a condition on a text",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/true\n      vars:\n        enabled: \"no\"\n      when: enabled\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:3: not converted: the condition reads enabled, which is the text \"no\""],
+        lacks: &[],
+    },
+    Row {
+        name: "line breaks after an insertion",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    name: x\n    motd: |\n      Welcome\n  tasks:\n    - copy:\n        dest: /etc/a\n        content: \"{{ name }}\\n\"\n    - copy:\n        dest: /etc/b\n        content: \"{{ motd }}\\n\"\n    - copy:\n        dest: /etc/c\n        content: \" {{ name }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "content: \"$(name)\\n\"",
+            "content: motd\n",
+            "content: \" $(name)\"",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a path in a home directory",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    home: \"~\"\n  tasks:\n    - file:\n        path: \"{{ home }}/.bashrc\"\n        mode: \"0644\"\n    - copy:\n        dest: $HOME/x\n        content: x\n    - file:\n        path: etc/app\n        state: directory\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: the path ~/.bashrc is not converted: Ansible puts a home directory in the place of ~",
+            "a.yml:8: not converted: the path $HOME/x is not converted: Ansible puts the variable HOME",
+            "a.yml:11: not converted: the relative path etc/app",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a variable of the environment in a command",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: ls $HOME/bin\n    - command:\n        argv: [ls, ~/bin]\n    - command: grep -c 'root$' /etc/passwd\n    - shell: ls $HOME ~\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: the word $HOME/bin of the command",
+            "a.yml:4: not converted: the word ~/bin of the command",
+            "'root$'",
+            "sh 'ls $HOME ~'",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a pattern in creates",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/make\n      args:\n        creates: /opt/app-*\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:3: not converted: the pattern /opt/app-* is not converted"],
+        lacks: &["exec"],
+    },
+    Row {
+        name: "a value with several words in a command",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    opts: \"--host {{ db }} --port 5432\"\n  tasks:\n    - command: run {{ opts }} --\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["exec [\"run\", \"--host\", db, \"--port\", \"5432\", \"--\"]"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a script goes on after a command that fails",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - shell: grep -q x /etc/x; echo done\n    - shell: |\n        set -euo pipefail\n        make\n        make install\n    - shell: echo 'a;b' && make\n    - shell: |\n        make\n        make install\n      args:\n        creates: /opt/app\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "set +e\n        grep -q x /etc/x; echo done\n",
+            "|-\n        set -euo pipefail\n",
+            "sh \"echo 'a;b' && make\"",
+            "\"/bin/sh\", \"-c\", \"make\\nmake install\"",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a request accepts the status 200",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - uri:\n        url: http://localhost/\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["expect: 200"],
+        lacks: &[],
+    },
+    Row {
+        name: "names of packages that are more than a name",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - apt:\n        name: [nginx, redis=7.0]\n    - dnf:\n        name: \"@development\"\n    - apt:\n        name: \"php*\"\n    - apt:\n        name: git=1:2.43\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: the package redis=7.0",
+            "a.yml:5: not converted: the package @development",
+            "a.yml:7: not converted: the package php*",
+            "version: \"1:2.43\"",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a home directory of a system account",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - user:\n        name: a\n        system: yes\n    - user:\n        name: b\n        system: yes\n        create_home: no\n    - user:\n        name: c\n        create_home: no\n    - user:\n        name: d\n        groups: \"\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: note: Ansible makes the home directory of a system account",
+            "a.yml:10: not converted: create_home: no",
+            "groups: []",
+        ],
+        lacks: &["a.yml:6: note"],
+    },
+    Row {
+        name: "the environment of a block",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - block:\n        - apt:\n            name: nginx\n        - command: /usr/bin/env\n        - debug:\n            msg: x\n      environment:\n        http_proxy: http://proxy:3128\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: package takes no environment",
+            "\"http_proxy\": \"http://proxy:3128\"",
+            "message \"x\"",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "an empty block and several keys",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - blockinfile:\n        path: /etc/hosts\n        block: \"\"\n    - authorized_key:\n        user: a\n        key: https://github.com/a.keys\n    - authorized_key:\n        user: a\n        key: \"ssh-ed25519 AAAA a\\nssh-ed25519 BBBB b\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: blockinfile with an empty block",
+            "a.yml:6: not converted: a URL as key",
+            "a.yml:9: not converted: several keys",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a package after its repository",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - apt_repository:\n        repo: deb http://example.com/debian stable main\n    - apt:\n        name: one\n    - apt:\n        name: two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["package \"one\":\n    refresh: true", "package \"two\"\n"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a handler for the newest version",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - apt:\n        name: openssl\n        state: latest\n      notify: restart\n  handlers:\n    - name: restart\n      command: /bin/true\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:3: not converted: state: latest with notify"],
+        lacks: &["sudo.package"],
+    },
+    Row {
+        name: "a relative path with an unknown part",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - file:\n        path: \"etc/{{ name }}\"\n        state: directory\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:3: not converted: the relative path etc/\u{2026} is not converted"],
+        lacks: &["\0"],
+    },
+    Row {
+        name: "two handlers with one name",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/true\n      notify: restart\n  handlers:\n    - name: restart\n      command: /bin/one\n    - name: restart\n      command: /bin/two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["notify: restart_2"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "merge keys",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    defaults: &file {owner: root}\n    more: &more {b: 2}\n  tasks:\n    - copy:\n        <<: *file\n        dest: /etc/a\n        content: x\n    - debug:\n        msg: \"{{ b }}\"\n      vars:\n        <<: *more\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["owner: \"root\"", "message \"2\""],
+        lacks: &["parameter", "not converted"],
     },
 ];
 
