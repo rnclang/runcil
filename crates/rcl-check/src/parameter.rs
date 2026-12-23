@@ -1,9 +1,10 @@
 //! Parameter sources shared by declarations, dependency checking and CLI help.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rcl_diag::{Code, Span};
-use rcl_plan::{Constant, Expr, Param, Type, VarId};
+use rcl_plan::{Constant, Expr, ExprKind, Level, Param, Pos, Type, VarId, VarKind, Variable};
 use rcl_syntax::ast::{self, Decl, ParamEntry};
 
 use crate::{
@@ -26,8 +27,64 @@ pub(super) struct Source<'a> {
     /// The file of the declaration, of `doc_at` and of `default`.
     pub file: &'a rcl_syntax::Parsed,
     pub default: Option<&'a ast::Expr>,
-    /// Field defaults have already been checked in the record's scope.
-    pub inherited: Option<Constant>,
+    /// An embedded default has already been checked in its own scope.
+    pub inherited: Option<Inherited>,
+}
+
+/// The default of an embedded field.
+pub(super) enum Inherited {
+    Constant(Constant),
+    Computed(Rc<Computed>),
+}
+
+/// A default that reads other parameters of its module. A parameter block
+/// that embeds the parameters of the module takes it over. All of them are
+/// parameters there too, so each one keeps its meaning by its name
+/// (language.md, section 6.2).
+pub(crate) struct Computed {
+    /// The checked default, with the variables of the module.
+    default: Expr,
+    /// The names of the parameters whose values the default reads.
+    reads: Vec<String>,
+    /// The variables that the default names.
+    variables: HashMap<VarId, Variable>,
+}
+
+impl Computed {
+    /// The default of `param`, if it has one. `params` are the parameters of
+    /// its scenario and `vars` the variables.
+    pub fn new(param: &Param, params: &[Param], vars: &[Variable]) -> Option<Computed> {
+        let default = param.default.clone()?;
+        let variable = |var: VarId| vars[var as usize].clone();
+        let mut variables = HashMap::new();
+        let mut pending = vec![&default];
+        while let Some(expr) = pending.pop() {
+            let (first, second) = named_variables(&expr.kind);
+            for var in first.into_iter().chain(second) {
+                variables.insert(var, variable(var));
+            }
+            pending.extend(expr.children());
+        }
+        let reads = param
+            .reads
+            .iter()
+            .map(|&i| variable(params[i as usize].var).name)
+            .collect();
+        Some(Computed {
+            default,
+            reads,
+            variables,
+        })
+    }
+}
+
+/// The variables that a node itself reads or binds.
+fn named_variables(kind: &ExprKind) -> (Option<VarId>, Option<VarId>) {
+    match kind {
+        ExprKind::Var { var } => (Some(*var), None),
+        ExprKind::Collect { first, element, .. } => (*first, Some(*element)),
+        _ => (None, None),
+    }
 }
 
 impl Source<'_> {
@@ -168,7 +225,10 @@ impl<'a> Checker<'a> {
                         doc_at: origin.doc_at,
                         file: origin.file,
                         default: origin.default,
-                        inherited: field.default.clone(),
+                        inherited: match (&field.default, origin.computed) {
+                            (Some(value), _) => Some(Inherited::Constant(value.clone())),
+                            (None, computed) => computed.map(Inherited::Computed),
+                        },
                     });
                 }
             }
@@ -194,6 +254,10 @@ impl Checker<'_> {
         let mut values = vec![Vec::new(); sources.len()];
         let mut types = vec![Vec::new(); sources.len()];
         for (i, source) in sources.iter().enumerate() {
+            if let Some(Inherited::Computed(computed)) = &source.inherited {
+                let reads = computed.reads.iter();
+                values[i].extend(reads.filter_map(|name| indices.get(name.as_str()).copied()));
+            }
             let Some(default) = source.default.filter(|_| source.inherited.is_none()) else {
                 continue;
             };
@@ -288,14 +352,18 @@ impl Checker<'_> {
         let mut checked = vec![None; sources.len()];
         for i in binding.ready {
             let source = &sources[i];
-            let mut default = if source.infer {
-                inferred[i].take()
-            } else if let (Some(value), Some(ty)) = (&source.inherited, &source.ty) {
-                Some(expr::default_expr(value, ty, &self.pos(source.name.span)))
-            } else {
-                source
+            let mut default = match (&source.inherited, &source.ty) {
+                _ if source.infer => inferred[i].take(),
+                (Some(Inherited::Constant(value)), Some(ty)) => {
+                    Some(expr::default_expr(value, ty, &self.pos(source.name.span)))
+                }
+                (Some(Inherited::Computed(computed)), _) => {
+                    let own = |name: &str| indices.get(name).and_then(|&i| vars[i]);
+                    self.embedded_default(computed, own)
+                }
+                _ => source
                     .default
-                    .and_then(|d| self.value(d, Place::Default, source.ty.as_ref()))
+                    .and_then(|d| self.value(d, Place::Default, source.ty.as_ref())),
             };
             if let Some(default) = &mut default {
                 self.constant(default);
@@ -331,6 +399,101 @@ impl Checker<'_> {
             });
         }
         params
+    }
+
+    /// A default of a module as a default of this scenario. `own` gives the
+    /// variable of this scenario for the name of a parameter. `None` if the
+    /// block declares one of the parameters twice, which has its diagnostic.
+    fn embedded_default(
+        &mut self,
+        computed: &Computed,
+        own: impl Fn(&str) -> Option<VarId>,
+    ) -> Option<Expr> {
+        let mut vars = HashMap::new();
+        let mut args = None;
+        // The order of the identifiers makes the plan reproducible.
+        let mut variables: Vec<_> = computed.variables.iter().collect();
+        variables.sort_by_key(|(id, _)| **id);
+        for (&id, variable) in variables {
+            match variable.kind {
+                VarKind::Args => args = Some(id),
+                VarKind::Param => {
+                    vars.insert(id, own(&variable.name)?);
+                }
+                _ => {
+                    let ty = Some(variable.ty.clone());
+                    let own = self.new_var(&variable.name, variable.kind, ty, variable.at.clone());
+                    self.vars[own as usize].presence = variable.presence;
+                    vars.insert(id, own);
+                }
+            }
+        }
+        let mut default = computed.default.clone();
+        self.embed_variables(&mut default, &vars, args)?;
+        Some(default)
+    }
+
+    /// Replaces the variables of a module in `expr`. `args` is its record
+    /// `args`: here it is a record of the fields that the module has.
+    fn embed_variables(
+        &mut self,
+        expr: &mut Expr,
+        vars: &HashMap<VarId, VarId>,
+        args: Option<VarId>,
+    ) -> Option<()> {
+        match &mut expr.kind {
+            ExprKind::Field { base, name, .. } if args.is_some_and(|a| is_variable(base, a)) => {
+                *expr = self.argument_field(name, &expr.at)?;
+                return Some(());
+            }
+            ExprKind::Var { var } if Some(*var) == args => {
+                let layout = self.records.get(expr.ty.record()?)?;
+                let names: Vec<String> = layout.fields.iter().map(|f| f.name.clone()).collect();
+                let fields = names
+                    .iter()
+                    .map(|name| self.argument_field(name, &expr.at))
+                    .collect::<Option<_>>()?;
+                expr.kind = ExprKind::Record {
+                    fields,
+                    field_indices: Vec::new(),
+                };
+                return Some(());
+            }
+            ExprKind::Var { var } => *var = vars[var],
+            ExprKind::Collect { first, element, .. } => {
+                *element = vars[element];
+                if let Some(first) = first {
+                    *first = vars[first];
+                }
+            }
+            _ => {}
+        }
+        for child in expr.children_mut() {
+            self.embed_variables(child, vars, args)?;
+        }
+        Some(())
+    }
+
+    /// The field `name` of the record `args` of this scenario.
+    fn argument_field(&mut self, name: &str, at: &Pos) -> Option<Expr> {
+        let (layout, args) = self.record_var("args");
+        let fields = &self.records[&layout].fields;
+        let index = fields.iter().position(|f| f.name == name)?;
+        Some(Expr {
+            ty: fields[index].ty.clone(),
+            at: at.clone(),
+            level: Level::Public,
+            kind: ExprKind::Field {
+                base: Box::new(Expr {
+                    ty: Type::Record(layout),
+                    at: at.clone(),
+                    level: Level::Public,
+                    kind: ExprKind::Var { var: args },
+                }),
+                name: name.to_owned(),
+                index: u32::try_from(index).expect("fewer than 2^32 fields"),
+            },
+        })
     }
 
     /// `RCL2301` at a marker before a parameter of a type that it does not
@@ -379,6 +542,11 @@ impl Checker<'_> {
         }
         None
     }
+}
+
+/// Whether `expr` is the variable `id`.
+fn is_variable(expr: &Expr, id: VarId) -> bool {
+    matches!(expr.kind, ExprKind::Var { var } if var == id)
 }
 
 /// The expression that leaves a type unknown when the type of a value is

@@ -692,7 +692,7 @@ impl<'a> Checker<'a> {
                 let ty = self.type_name(name)?;
                 self.value(&out.value, Place::End, Some(&ty))?
             }
-            None => self.inferred_output(&out.value)?,
+            None => self.inferred_output(&out.value, Place::End)?,
         };
         self.constant(&mut value);
         Some(value)
