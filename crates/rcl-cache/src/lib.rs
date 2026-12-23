@@ -8,7 +8,8 @@
 //! ```text
 //! build/
 //!     ab/abcdef…/program     The program. Read and execute, for the owner
-//!     ab/abcdef…/used        An empty file. Its time is the time of the last use
+//!     ab/abcdef…/used        The size of the program. The time of this file is the
+//!                            time of the last use
 //!     work/<random>/         One build
 //!     lock/abcdef…           One lock file for each key that is being built
 //!     trimmed                An empty file. Its time is the time of the last trim
@@ -20,7 +21,14 @@
 //! a program. A second process that needs the same key waits for the lock,
 //! then finds the program and builds nothing. Where the file system has no
 //! locks, two processes can build the same program; the first rename wins,
-//! and the other process uses that program.
+//! and the other process uses that program. The program is on the disk
+//! before the rename, and one with another size than the one in `used` is
+//! built again.
+//!
+//! A process holds a shared lock on `used` while it starts or copies the
+//! program ([`Cache::hold`]), and an entry is removed under the exclusive
+//! lock. macOS kills a program, or never starts it, if its file goes away
+//! while it starts.
 //!
 //! [`Cache::trim`] removes old work directories, entries that were not used
 //! for 30 days, and the least recently used entries above a size limit. It
@@ -34,7 +42,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest as _, Sha256};
 
@@ -53,7 +61,8 @@ const LAYOUT: &str = "runcil cache 1";
 /// The name of the program in an entry and in a work directory.
 pub const PROGRAM: &str = "program";
 
-/// The name of the file whose time is the time of the last use of an entry.
+/// The name of the file with the size of the program of an entry. Its time
+/// is the time of the last use.
 pub const USED: &str = "used";
 
 /// The cache directory of `runcil`. It may not exist yet.
@@ -211,11 +220,9 @@ impl Cache {
     /// A directory that cannot be made, and a cache directory that another
     /// user owns or can write: such a user could put a program there.
     pub fn open(dir: &Path, limit: u64) -> Result<Cache, Error> {
+        check(dir)?;
         let root = dir.join("build");
-        for dir in [dir, root.as_path()] {
-            private_dir(dir)?;
-            check_owner(dir)?;
-        }
+        private_dir(&root)?;
         Ok(Cache { root, limit })
     }
 
@@ -229,14 +236,17 @@ impl Cache {
         self.root.join(&key.0[..2]).join(&key.0)
     }
 
-    /// The program of `key`, if the cache has it. Its entry counts as used.
+    /// The program of `key`, if the cache has it whole. Its entry counts as
+    /// used.
     pub fn get(&self, key: &Key) -> Option<PathBuf> {
         let entry = self.entry(key);
         let program = entry.join(PROGRAM);
-        if !program.is_file() {
+        let used = entry.join(USED);
+        let size: u64 = fs::read_to_string(&used).ok()?.parse().ok()?;
+        if !fs::metadata(&program).is_ok_and(|m| m.is_file() && m.len() == size) {
             return None;
         }
-        touch(&entry.join(USED));
+        touch(&used);
         Some(program)
     }
 
@@ -261,6 +271,10 @@ impl Cache {
         if let Some(path) = self.get(key) {
             return Ok(Program { path, built: false });
         }
+        // An entry that is not whole would keep the new one from its place.
+        // No process starts its program.
+        let entry = self.entry(key);
+        remove(&entry).map_err(|e| Error::io(&entry, &e))?;
         let work = self.work()?;
         let built = match build(&work) {
             Ok(built) => built,
@@ -274,6 +288,27 @@ impl Cache {
         // The trim is housekeeping: its failure does not fail the build.
         let _ = self.trim_daily();
         Ok(Program { path, built: true })
+    }
+
+    /// The program of `key`, as [`Cache::program`] gives it, which stays in
+    /// its place while the file next to it is open. The file is closed when
+    /// the program replaces the process. Its time tells a removal when that
+    /// was.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Cache::program`].
+    pub fn hold<E: From<Error>>(
+        &self,
+        key: &Key,
+        build: impl Fn(&Path) -> Result<PathBuf, E>,
+    ) -> Result<(PathBuf, fs::File), E> {
+        loop {
+            let program = self.program(key, &build)?.path;
+            if let Some(held) = hold(&program) {
+                return Ok((program, held));
+            }
+        }
     }
 
     /// Gives `build` a new work directory and removes it afterward. If the
@@ -324,9 +359,9 @@ impl Cache {
 
     /// Makes the work directory `work`, in which `built` is the program,
     /// the entry of `key`: keeps only the program, makes it read and
-    /// execute for the owner, adds the file `used`, and renames the
-    /// directory to its place. If the place is taken, `work` is removed and
-    /// the program that is there is used; the bytes are equal.
+    /// execute for the owner, writes it to the disk, adds the file `used`,
+    /// and renames the directory to its place. If the place is taken, `work`
+    /// is removed and the program that is there is used; the bytes are equal.
     fn publish(&self, key: &Key, work: &Path, built: &Path) -> Result<PathBuf, Error> {
         let program = work.join(PROGRAM);
         if built != program {
@@ -338,30 +373,30 @@ impl Cache {
                 remove(&path).map_err(|e| Error::io(&path, &e))?;
             }
         }
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o500))
-            .map_err(|e| Error::io(&program, &e))?;
+        // Without the flush, a crash of the system can leave the rename and
+        // not the content.
+        let size = fs::set_permissions(&program, fs::Permissions::from_mode(0o500))
+            .and_then(|()| fs::File::open(&program))
+            .and_then(|file| file.sync_all().and_then(|()| file.metadata()))
+            .map_err(|e| Error::io(&program, &e))?
+            .len();
         let used = work.join(USED);
-        fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&used)
-            .map_err(|e| Error::io(&used, &e))?;
+        fs::write(&used, size.to_string()).map_err(|e| Error::io(&used, &e))?;
         let place = self.entry(key);
         if let Some(parent) = place.parent() {
             private_dir(parent)?;
         }
         match fs::rename(work, &place) {
             Ok(()) => Ok(place.join(PROGRAM)),
-            Err(_) if place.join(PROGRAM).is_file() => {
-                let _ = remove(work);
-                touch(&place.join(USED));
-                Ok(place.join(PROGRAM))
-            }
-            // The program stays in its work directory, which a trim
-            // removes later.
-            Err(_) => Ok(program),
+            Err(_) => match self.get(key) {
+                Some(path) => {
+                    let _ = remove(work);
+                    Ok(path)
+                }
+                // The program stays in its work directory, which a trim
+                // removes later.
+                None => Ok(program),
+            },
         }
     }
 
@@ -371,11 +406,51 @@ impl Cache {
     ///
     /// An entry that cannot be removed.
     pub fn clean(&self) -> Result<(), Error> {
-        for dir in trim::shards(&self.root)? {
-            remove(&dir).map_err(|e| Error::io(&dir, &e))?;
+        for shard in trim::shards(&self.root)? {
+            for entry in trim::children(&shard)? {
+                evict(&entry).map_err(|e| Error::io(&entry, &e))?;
+            }
+            // A build can have published a new entry in the meantime.
+            let _ = fs::remove_dir(&shard);
         }
         Ok(())
     }
+}
+
+/// How long after the start of a program its file has to stay. macOS looks
+/// at the file of a new program by its path before it lets the program go
+/// on. If the file is gone, it kills the program or never starts it. The
+/// look took up to 0.3 s for a program of 40 MB.
+const START: Duration = if cfg!(target_os = "macos") {
+    Duration::from_secs(2)
+} else {
+    Duration::ZERO
+};
+
+/// Locks the entry of the program at `program`. `None` if the entry is gone.
+fn hold(program: &Path) -> Option<fs::File> {
+    let used = fs::File::open(program.with_file_name(USED)).ok()?;
+    // Some file systems have no locks. There the start is not protected.
+    let _ = used.lock_shared();
+    // The entry can go away while this waits.
+    if used.metadata().ok()?.nlink() == 0 {
+        return None;
+    }
+    let _ = used.set_modified(SystemTime::now());
+    Some(used)
+}
+
+/// Removes the entry `dir`, after every process that starts its program has
+/// done so.
+fn evict(dir: &Path) -> io::Result<()> {
+    let used = fs::File::open(dir.join(USED));
+    if let Ok(used) = &used {
+        let _ = used.lock();
+        let age = used.metadata()?.modified()?.elapsed();
+        // The time can be in the future after a change of the clock.
+        std::thread::sleep(START.saturating_sub(age.unwrap_or(START)));
+    }
+    remove(dir)
 }
 
 /// An exclusive lock on the lock file of a key. Dropping it removes the
@@ -436,10 +511,26 @@ fn private_dir(dir: &Path) -> Result<(), Error> {
         .map_err(|e| Error::io(dir, &e))
 }
 
-/// Refuses a directory that another user owns or that the group or others
-/// can write.
+/// Refuses the cache directory `dir` if another user could have put a
+/// program or a part of the toolchain into it. A directory that does not
+/// exist is fine.
+///
+/// # Errors
+///
+/// A directory that another user owns or that the group or others can
+/// write: `dir` and the directories of the build cache and the toolchain.
+pub fn check(dir: &Path) -> Result<(), Error> {
+    for dir in [dir, &dir.join("build"), &dir.join("toolchain")] {
+        check_owner(dir)?;
+    }
+    Ok(())
+}
+
 fn check_owner(dir: &Path) -> Result<(), Error> {
-    let meta = fs::metadata(dir).map_err(|e| Error::io(dir, &e))?;
+    let meta = match fs::metadata(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        meta => meta.map_err(|e| Error::io(dir, &e))?,
+    };
     // SAFETY: geteuid has no preconditions and cannot fail.
     let user = unsafe { libc::geteuid() };
     if meta.uid() != user {
@@ -451,9 +542,9 @@ fn check_owner(dir: &Path) -> Result<(), Error> {
     }
     if meta.mode() & 0o022 != 0 {
         return Err(Error(format!(
-            "{}: other users can write the cache directory and could put programs into \
-             it; remove their write permission (chmod go-w) or set {CACHE_VAR} to \
-             another directory",
+            "{}: other users can write the cache directory, and could have put programs \
+             into it; set {CACHE_VAR} to a new directory, or remove this one with \
+             everything in it",
             dir.display()
         )));
     }

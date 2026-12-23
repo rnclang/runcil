@@ -69,7 +69,7 @@ pub fn toolchain(args: &[&str]) -> Result<u8, Failure> {
             "toolchain fetch takes --target or --all, not both".to_owned(),
         ));
     }
-    let cache = rcl_cache::dir().map_err(Failure::Error)?;
+    let cache = crate::build::cache_dir()?;
     let toolchain = open(&cache, offline, true)?;
     match *command {
         "list" => {

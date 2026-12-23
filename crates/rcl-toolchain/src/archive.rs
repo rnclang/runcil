@@ -346,6 +346,9 @@ pub fn unpack(archive: &Path, into: &Path) -> Result<(), Error> {
                     .open(&dest)
                     .map_err(|e| Error::io(&dest, &e))?;
                 io::copy(&mut entry, &mut out).map_err(fail)?;
+                // After a crash of the system, the rename of the part could
+                // be on the disk without this content.
+                out.sync_all().map_err(|e| Error::io(&dest, &e))?;
                 let mode = if executable { 0o555 } else { 0o444 };
                 set_mode(&dest, mode)?;
             }
@@ -467,7 +470,12 @@ pub fn remove(path: &Path) -> io::Result<()> {
 /// which only its owner can read and write.
 pub fn new_dir(parent: &Path) -> Result<PathBuf, Error> {
     static COUNT: AtomicU64 = AtomicU64::new(0);
-    fs::create_dir_all(parent).map_err(|e| Error::io(parent, &e))?;
+    // Whoever can write one of these directories can put programs into it.
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .map_err(|e| Error::io(parent, &e))?;
     loop {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)

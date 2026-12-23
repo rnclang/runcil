@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+libc = "0.2.191"
 rcl-check.workspace = true
 rcl-contract.workspace = true
 rcl-diag.workspace = true

@@ -6,13 +6,15 @@
 //! never read and a file that the target excludes loads no import.
 
 mod manifest;
+mod owner;
 mod path;
 mod wrapper;
 mod yaml;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use path::{Files, Name, Problem, Reader};
@@ -53,6 +55,10 @@ pub struct Options {
     pub max_file_size: Option<u64>,
     /// The largest size of all files together, in the same order.
     pub max_project_size: Option<u64>,
+    /// Refuse a manifest that somebody else than the user and root can write
+    /// (project.md, section 1). It is for a command that runs what the
+    /// project says.
+    pub only_own_manifest: bool,
 }
 
 impl Options {
@@ -100,8 +106,17 @@ impl fmt::Display for LoadError {
 impl std::error::Error for LoadError {}
 
 /// The manifest at `path`, or the default one if the file does not exist.
-fn read_manifest(path: &Path) -> Result<Manifest, LoadError> {
-    match std::fs::read(path) {
+fn read_manifest(path: &Path, only_own: bool) -> Result<Manifest, LoadError> {
+    let read = || -> io::Result<Vec<u8>> {
+        let mut file = File::open(path)?;
+        if only_own {
+            owner::check(path, &file)?;
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    match read() {
         Ok(bytes) => {
             Manifest::parse(&bytes).map_err(|errors| LoadError::Manifest(path.into(), errors))
         }
@@ -158,7 +173,7 @@ impl Project {
         options: &Options,
     ) -> Result<Self, LoadError> {
         let (root, name) = path::root(entry, options.root.as_deref())?;
-        let manifest = read_manifest(&root.join(MANIFEST))?;
+        let manifest = read_manifest(&root.join(MANIFEST), options.only_own_manifest)?;
         let reader = Reader::new(Files::Disk(root.clone()), options.limits(&manifest));
         let (name, source) = match wrapper {
             Some(wrapper) => (WRAPPER.into(), Some(wrapper.source.as_str())),

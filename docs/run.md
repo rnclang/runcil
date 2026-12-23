@@ -67,6 +67,11 @@ larger than 16 KiB ends `run` with the status 2, and the message names the
 secret and the program. The value is in no argument, no variable and no
 file.
 
+`run`, `test` and `build` refuse a `runcil.yaml` that somebody else than you
+and root can write, or that is in a directory that such a user can write,
+such as `/tmp`. Its commands would run as you. The status is 2. Behind `sudo`,
+you are the user who called `sudo`.
+
 `run` starts no command for a secret that an option gives, for a name that
 the scenario does not declare, and for `--help` and `--version`.
 
@@ -125,7 +130,7 @@ another program, also a change in a comment. For a part of
 ```text
 build/
     ab/abcdef…/program     The program. Read and execute, for the owner
-    ab/abcdef…/used        An empty file. Its time is the time of the last use
+    ab/abcdef…/used        The size of the program. The time of this file is the time of the last use
     work/<random>/         One build
     lock/abcdef…           One lock file for each key that is being built
     trimmed                An empty file. Its time is the time of the last trim
@@ -135,11 +140,15 @@ build/
   An absolute and a relative path to the same entry use the same key.
 - Runs of one scenario at the same time build it once: a build holds a lock
   on the file of its key, and the other runs wait, then find the program. A
-  build is published by renaming its work directory, so a run never sees
-  half a program.
+  build is published by renaming its work directory, after the program is
+  on the disk, so a run never sees half a program. A program with another
+  size than the one that was published is built again.
 - `runcil` refuses a cache directory that another user owns or can write,
-  because that user could put a program there. It makes its directories
-  readable by their owner only.
+  because that user could put a program there. This holds for every command
+  that uses the build cache or the toolchain in it. Set `RUNCIL_CACHE` to a
+  new directory then, or remove the old one: a change of its mode keeps what
+  the other user put there. `runcil` makes its directories readable by their
+  owner only.
 
 After a build that added an entry, and at most once a day, `runcil` trims
 the cache. `runcil cache trim` does it at once:
@@ -152,10 +161,12 @@ the cache. `runcil cache trim` does it at once:
    recently used one is removed. The limit is 1 GiB, or the size that
    `RUNCIL_CACHE_SIZE` gives, such as `512MiB`.
 
-An entry that was used in the last hour is never removed. If a trim removes
-an entry between its lookup and the start of its program, `run` builds it
-once more. `runcil cache clean` removes every entry. The packs and kits stay;
-[`runcil toolchain clean`](build.md#the-toolchain) removes them.
+A trim never removes an entry that was used in the last hour.
+`runcil cache clean` removes every entry. Both wait for a run that starts the
+program of an entry at that moment. On macOS this takes up to 2 seconds,
+because the system still needs the file of a program that has just started.
+If the entry goes away before, `run` builds it once more. The packs and kits
+stay; [`runcil toolchain clean`](build.md#the-toolchain) removes them.
 
 ```text
 runcil cache dir       Print the cache directory

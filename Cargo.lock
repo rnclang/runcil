@@ -302,6 +302,7 @@ dependencies = [
 name = "rcl-project"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "rcl-check",
  "rcl-contract",
  "rcl-diag",

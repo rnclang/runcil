@@ -5,7 +5,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::{Cache, Error, USED, remove};
+use crate::{Cache, Error, USED, evict, remove};
 
 /// An entry that was used in this time is never removed.
 const RECENT: Duration = Duration::from_secs(60 * 60);
@@ -77,7 +77,7 @@ impl Cache {
         let mut entries = Vec::new();
         for entry in self.entries()? {
             if age(now, entry.used) > UNUSED {
-                remove(&entry.dir).map_err(|e| Error::io(&entry.dir, &e))?;
+                evict(&entry.dir).map_err(|e| Error::io(&entry.dir, &e))?;
             } else {
                 entries.push(entry);
             }
@@ -88,7 +88,7 @@ impl Cache {
             if total <= self.limit || age(now, entry.used) < RECENT {
                 break;
             }
-            remove(&entry.dir).map_err(|e| Error::io(&entry.dir, &e))?;
+            evict(&entry.dir).map_err(|e| Error::io(&entry.dir, &e))?;
             total -= entry.size;
         }
 
@@ -155,7 +155,7 @@ pub(crate) fn shards(root: &Path) -> Result<Vec<PathBuf>, Error> {
 }
 
 /// The paths in the directory `dir`; none if it does not exist.
-fn children(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+pub(crate) fn children(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     match fs::read_dir(dir) {
         Ok(read) => Ok(read.filter_map(|e| e.ok().map(|e| e.path())).collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
