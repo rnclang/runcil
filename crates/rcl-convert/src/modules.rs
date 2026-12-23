@@ -147,10 +147,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         "authorized_key" => authorized_key(p, args, line)?,
         "stat" => {
             let path = required(p, args, &["path", "dest", "name"], line)?;
-            if args
-                .get(&["follow"])
-                .is_some_and(|f| f.scalar() == Some(&Scalar::Bool(true)))
-            {
+            if opt_bool(p, args, &["follow"], line)? == Some(true) {
                 return Err("stat with follow is not converted".into());
             }
             args.ignore(&[
@@ -207,6 +204,29 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         other => return Err(format!("the module {other} is not in the basic subset")),
     };
     Ok(Out::Ops(ops))
+}
+
+/// A Boolean option that must be literal: a value that a variable decides
+/// would change what the step does, and is not converted.
+fn literal_bool(p: &mut Play<'_>, a: &Arg, name: &str, line: usize) -> Result<bool, Reason> {
+    match p.boolean(a, line)?.as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(format!("{name} that a variable decides is not converted")),
+    }
+}
+
+/// The literal Boolean of the option `names`, if the call has it.
+fn opt_bool(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    names: &[&str],
+    line: usize,
+) -> Result<Option<bool>, Reason> {
+    match args.get(names) {
+        None => Ok(None),
+        Some(a) => literal_bool(p, &a, names[0], line).map(Some),
+    }
 }
 
 fn required(
@@ -409,14 +429,9 @@ fn service(
         "systemd" => args.get(&["name", "service", "unit"]),
         _ => args.get(&["name"]),
     };
-    let reload = match args.get(&["daemon_reload", "daemon-reload"]) {
-        Some(a) => p.boolean(&a, line)? == "true",
-        None => false,
-    };
+    let reload = opt_bool(p, args, &["daemon_reload", "daemon-reload"], line)? == Some(true);
     if module == "systemd"
-        && args
-            .get(&["daemon_reexec", "daemon-reexec"])
-            .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
+        && opt_bool(p, args, &["daemon_reexec", "daemon-reexec"], line)? == Some(true)
     {
         return Err("daemon_reexec is not converted".into());
     }
@@ -477,9 +492,7 @@ fn service(
         {
             return Err("a scope other than system is not converted".into());
         }
-        if let Some(m) = args.get(&["masked"])
-            && m.scalar() != Some(&Scalar::Bool(false))
-        {
+        if opt_bool(p, args, &["masked"], line)? == Some(true) {
             return Err("masked is not converted".into());
         }
         args.ignore(&["no_block"]);
@@ -494,16 +507,10 @@ fn copy(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
     if dest_text.as_deref().is_some_and(|d| d.ends_with('/')) {
         return Err("copy into a directory is not converted: give the path of the file".into());
     }
-    if args
-        .get(&["remote_src"])
-        .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
-    {
+    if opt_bool(p, args, &["remote_src"], line)? == Some(true) {
         return Err("remote_src is not converted".into());
     }
-    if args
-        .get(&["force"])
-        .is_some_and(|a| a.scalar() == Some(&Scalar::Bool(false)))
-    {
+    if opt_bool(p, args, &["force"], line)? == Some(false) {
         return Err("force: no is not converted: file always writes the content".into());
     }
     let mut step = Step::new("file", Some(dest));
@@ -528,7 +535,7 @@ fn copy(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
     attributes(p, args, &mut step, line)?;
     validate(args, &mut step)?;
     if let Some(b) = args.get(&["backup"])
-        && p.boolean(&b, line)? == "true"
+        && literal_bool(p, &b, "backup", line)?
     {
         let path = dest_text.ok_or("backup with a computed dest is not converted")?;
         step.prop("backup", source::string(&format!("{path}.bak")));
@@ -545,22 +552,13 @@ fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
             .to_owned(),
         None => "file".to_owned(),
     };
-    if args
-        .get(&["recurse"])
-        .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
-    {
+    if opt_bool(p, args, &["recurse"], line)? == Some(true) {
         return Err("recurse is not converted".into());
     }
-    if args
-        .get(&["force"])
-        .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
-    {
+    if opt_bool(p, args, &["force"], line)? == Some(true) {
         return Err("force is not converted".into());
     }
-    if args
-        .get(&["follow"])
-        .is_some_and(|a| a.scalar() == Some(&Scalar::Bool(false)))
-    {
+    if opt_bool(p, args, &["follow"], line)? == Some(false) {
         return Err("follow: no is not converted".into());
     }
     let step = match state.as_str() {
@@ -659,10 +657,7 @@ fn lineinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>,
     validate(args, &mut step)?;
     insert_at_end(args)?;
     for key in ["backrefs", "backup", "firstmatch"] {
-        if args
-            .get(&[key])
-            .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
-        {
+        if opt_bool(p, args, &[key], line)? == Some(true) {
             return Err(format!("{key} of lineinfile is not converted"));
         }
     }
@@ -726,10 +721,7 @@ fn blockinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>
     validate(args, &mut step)?;
     insert_at_end(args)?;
     for key in ["backup", "append_newline", "prepend_newline"] {
-        if args
-            .get(&[key])
-            .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
-        {
+        if opt_bool(p, args, &[key], line)? == Some(true) {
             return Err(format!("{key} of blockinfile is not converted"));
         }
     }
@@ -762,19 +754,14 @@ fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Resul
     let executable = args.get(&["executable"]);
     let stdin = args.get(&["stdin"]);
     let newline = match args.get(&["stdin_add_newline"]) {
-        Some(a) => p.boolean(&a, line)? == "true",
+        Some(a) => literal_bool(p, &a, "stdin_add_newline", line)?,
         None => true,
     };
     args.ignore(&["warn"]);
-    if args
-        .get(&["strip_empty_ends"])
-        .is_some_and(|a| a.scalar() == Some(&Scalar::Bool(false)))
-    {
+    if opt_bool(p, args, &["strip_empty_ends"], line)? == Some(false) {
         return Err("strip_empty_ends: no is not converted".into());
     }
-    if let Some(a) = args.get(&["expand_argument_vars"])
-        && a.scalar() != Some(&Scalar::Bool(true))
-    {
+    if opt_bool(p, args, &["expand_argument_vars"], line)? == Some(false) {
         return Err("expand_argument_vars is not converted".into());
     }
     let mut step = if let Some(argv) = argv {
@@ -956,9 +943,7 @@ fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
             _ => return Err("the state of user is not converted".into()),
         }
     }
-    if let Some(a) = args.get(&["create_home", "createhome"])
-        && a.scalar() == Some(&Scalar::Bool(false))
-    {
+    if opt_bool(p, args, &["create_home", "createhome"], line)? == Some(false) {
         return Err("create_home: no is not converted".into());
     }
     Ok(vec![Op::host(step)])
@@ -995,16 +980,10 @@ fn authorized_key(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
             _ => return Err("the state of authorized_key is not converted".into()),
         }
     }
-    if args
-        .get(&["manage_dir"])
-        .is_some_and(|a| a.scalar() == Some(&Scalar::Bool(false)))
-    {
+    if opt_bool(p, args, &["manage_dir"], line)? == Some(false) {
         return Err("manage_dir: no is not converted".into());
     }
-    if args
-        .get(&["exclusive"])
-        .is_some_and(|a| a.scalar() != Some(&Scalar::Bool(false)))
-    {
+    if opt_bool(p, args, &["exclusive"], line)? == Some(true) {
         return Err("exclusive is not converted".into());
     }
     Ok(vec![Op::host(step)])
@@ -1178,9 +1157,7 @@ fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Re
         &mut step,
         line,
     )?;
-    if let Some(a) = args.get(&["validate_certs"])
-        && a.scalar() == Some(&Scalar::Bool(false))
-    {
+    if opt_bool(p, args, &["validate_certs"], line)? == Some(false) {
         return Err("validate_certs: no is not converted".into());
     }
     Ok(vec![Op::host(step)])
@@ -1235,9 +1212,7 @@ fn uri(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason
         line,
     )?;
     args.ignore(&["return_content"]);
-    if let Some(a) = args.get(&["validate_certs"])
-        && a.scalar() == Some(&Scalar::Bool(false))
-    {
+    if opt_bool(p, args, &["validate_certs"], line)? == Some(false) {
         return Err("validate_certs: no is not converted".into());
     }
     Ok(vec![Op::host(step)])

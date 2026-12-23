@@ -204,10 +204,18 @@ impl Runner {
         if got != *want {
             return Some(format!("expected the reports {want:?}, got {got:?}"));
         }
+        // convert creates the directory, also when it writes no file.
+        if !out.is_dir() {
+            return Some("convert did not create the directory of the result".into());
+        }
         let mut scenarios = Vec::new();
         let mut pending = vec![out];
         while let Some(dir) = pending.pop() {
-            for entry in fs::read_dir(dir).into_iter().flatten() {
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e) => return Some(format!("{}: {e}", dir.display())),
+            };
+            for entry in entries {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
                     pending.push(path);

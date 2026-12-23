@@ -41,24 +41,33 @@ pub fn convert(args: &[&str]) -> Result<u8, Failure> {
         }
     }
     let conversion = rcl_convert::convert(&paths).map_err(|e| Failure::Input(e.0))?;
-    // Nothing is written if a file of the result exists already.
+    // Nothing is written if a file of the result exists already, also as a
+    // link that points nowhere.
     if let Some((path, _)) = conversion
         .files
         .iter()
-        .find(|(p, _)| output.join(p).exists())
+        .find(|(p, _)| output.join(p).symlink_metadata().is_ok())
     {
         return Err(Failure::Input(format!(
             "{}: the file exists already, and convert replaces no file",
             output.join(path).display()
         )));
     }
+    // The directory exists afterward, also when no file is written.
+    std::fs::create_dir_all(&output)
+        .map_err(|e| Failure::Error(format!("{}: {e}", output.display())))?;
     for (path, bytes) in &conversion.files {
         let target = output.join(path);
         if let Some(dir) = target.parent() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| Failure::Error(format!("{}: {e}", dir.display())))?;
         }
-        std::fs::write(&target, bytes)
+        // create_new keeps a file that appeared after the check.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
             .map_err(|e| Failure::Error(format!("{}: {e}", target.display())))?;
     }
     for line in &conversion.report {

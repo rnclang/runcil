@@ -220,17 +220,21 @@ fn indent(out: &mut String, level: usize) {
     }
 }
 
-fn doc_line(out: &mut String, level: usize, line: &str) {
-    indent(out, level);
-    if line.is_empty() {
-        out.push_str("##\n");
-    } else {
-        let _ = writeln!(out, "## {line}");
+fn doc_line(out: &mut String, level: usize, text: &str) {
+    // A text from the input can have line breaks: every line is a comment.
+    for line in text.split('\n') {
+        let line = line.trim_end();
+        indent(out, level);
+        if line.is_empty() {
+            out.push_str("##\n");
+        } else {
+            let _ = writeln!(out, "## {line}");
+        }
     }
 }
 
 fn comments(out: &mut String, level: usize, lines: &[String]) {
-    for line in lines {
+    for line in lines.iter().flat_map(|l| l.split('\n')) {
         indent(out, level);
         if line.trim().is_empty() {
             out.push_str("#\n");
@@ -358,6 +362,9 @@ fn block_literal(text: &str) -> (&'static str, &str) {
 pub fn fits_block(text: &str) -> bool {
     text.contains('\n')
         && !text.contains('\r')
+        && !text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
         && !text.starts_with([' ', '\t'])
         && text.lines().all(|l| !l.ends_with([' ', '\t']))
         && text.lines().any(|l| !l.trim().is_empty())

@@ -14,6 +14,10 @@ use crate::{Kind, Line};
 /// Why something was not converted.
 pub type Reason = String;
 
+/// The reason of a value that reads a variable of the play that is not
+/// converted yet.
+const WAIT: &str = "\u{0}wait";
+
 /// The type of a name of the scenario, as far as the converter knows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ty {
@@ -82,12 +86,21 @@ pub struct State {
     vars: Vec<(String, Arg)>,
     item: Option<(String, Binding)>,
     tags: HashMap<String, String>,
+    /// Variables of the play that are not converted yet: a value that reads
+    /// one waits for it.
+    pending: HashSet<String>,
+    /// How often the task has put in the value of a variable: a cycle of
+    /// variables ends at the limit.
+    expansions: usize,
 }
 
 /// The keywords that a block or a task gives to the tasks inside it.
 #[derive(Debug, Clone, Default)]
 struct Inherit {
     when: Vec<String>,
+    /// The names that the conditions in `when` read. Ansible evaluates the
+    /// condition of a block for each task, with the variables of the task.
+    reads: Vec<String>,
     elevate: Option<bool>,
     as_user: Option<Arg>,
     ignore_errors: bool,
@@ -408,7 +421,16 @@ impl<'a> Play<'a> {
     /// of the type `want` if nothing defines it.
     fn var(&mut self, name: &str, want: Ty, line: usize) -> Result<Found, Reason> {
         if let Some(found) = self.lookup(name) {
+            if matches!(found, Found::Value(_)) {
+                self.st.expansions += 1;
+                if self.st.expansions > 1000 {
+                    return Err("the variables of the task refer to each other in a cycle".into());
+                }
+            }
             return Ok(found);
+        }
+        if self.st.pending.contains(name) {
+            return Err(WAIT.into());
         }
         if let Some(at) = self.st.hidden.get(name) {
             return Err(format!(
@@ -855,6 +877,7 @@ impl<'a> Play<'a> {
     }
 
     fn task(&mut self, node: &Node, end: usize, inh: &Inherit) -> Result<Vec<Item>, Reason> {
+        self.st.expansions = 0;
         let Some(entries) = node.entries() else {
             return Err("the task is not a mapping".into());
         };
@@ -884,7 +907,7 @@ impl<'a> Play<'a> {
         let short = modules::short_name(module).ok_or_else(|| modules::unknown(module))?;
         let mut inh = inh.clone();
         if let Some(v) = node.get("vars") {
-            inh.vars.extend(vars_of(v)?);
+            inh.vars.extend(own_vars(v, &inh.reads)?);
         }
         self.st.vars = inh.vars.clone();
         self.keywords(node, &mut inh)?;
@@ -917,9 +940,7 @@ impl<'a> Play<'a> {
             Some(l) => Some(self.each(l, node.get("with_items").is_some())?),
             None => None,
         };
-        let out = modules::call(self, short, &mut args, node.line);
-        self.st.item = None;
-        let out = out?;
+        let out = modules::call(self, short, &mut args, node.line)?;
         args.finish()?;
         let ops = match out {
             modules::Out::Values(entries) => {
@@ -927,7 +948,10 @@ impl<'a> Play<'a> {
             }
             modules::Out::Ops(ops) => ops,
         };
-        self.finish_steps(node, ops, &inh, title, each, delegate)
+        // item stays bound for when and environment.
+        let items = self.finish_steps(node, ops, &inh, title, each, delegate);
+        self.st.item = None;
+        items
     }
 
     /// Reads the keywords that a task or a block passes on.
@@ -1376,18 +1400,19 @@ impl<'a> Play<'a> {
         }
         let mut inner = inh.clone();
         if let Some(v) = node.get("vars") {
-            inner.vars.extend(vars_of(v)?);
+            inner.vars.extend(own_vars(v, &inner.reads)?);
         }
         self.st.vars = inner.vars.clone();
         self.keywords(node, &mut inner)?;
         if let Some(w) = node.get("when") {
             let c = self.cond(&Arg::of(w), node.line)?;
             inner.when.push(c);
+            inner.reads.extend(names_in(w));
         }
         let name = node.get("name").and_then(Node::text).map(str::to_owned);
         let rescue = node.get("rescue");
         let always = node.get("always");
-        let block_end = rescue.or(always).map_or(end, |n| n.line);
+        let block_end = list_end(node, "block", end);
         if rescue.is_none() && always.is_none() {
             let mut out = Vec::new();
             if let Some(n) = name {
@@ -1415,14 +1440,25 @@ impl<'a> Play<'a> {
         }
         inner.when.clear();
         inner.tags.clear();
-        self.st.scopes.push(HashMap::new());
-        group.steps = self.tasks(node.get("block"), block_end, &inner);
-        let rescue_end = always.map_or(end, |n| n.line);
-        group.on_failure = self.tasks(rescue, rescue_end, &inner);
-        group.always = self.tasks(always, end, &inner);
-        let scope = self.st.scopes.pop().unwrap_or_default();
-        for name in scope.keys() {
-            self.st.hidden.insert(name.clone(), node.line);
+        // The steps, on failure and always are sequences of their own: a name
+        // that one of them sets is hidden from the others and after the group.
+        let rescue_end = list_end(node, "rescue", end);
+        for (part, list, part_end) in [
+            (0, node.get("block"), block_end),
+            (1, rescue, rescue_end),
+            (2, always, list_end(node, "always", end)),
+        ] {
+            self.st.scopes.push(HashMap::new());
+            let items = self.tasks(list, part_end, &inner);
+            match part {
+                0 => group.steps = items,
+                1 => group.on_failure = items,
+                _ => group.always = items,
+            }
+            let scope = self.st.scopes.pop().unwrap_or_default();
+            for name in scope.into_keys() {
+                self.st.hidden.insert(name, node.line);
+            }
         }
         if group.steps.is_empty() {
             return Err("the block has no tasks".into());
@@ -1630,8 +1666,15 @@ impl<'a> Play<'a> {
             if let crate::yaml::Kind::Map(list) = &mut task.kind {
                 list.retain(|(k, _)| k.text() != Some("listen"));
             }
+            self.st.scopes.push(HashMap::new());
             let body = match self.task(&task, next, &inh) {
-                Ok(items) => items,
+                Ok(items) => {
+                    let scope = self.st.scopes.pop().unwrap_or_default();
+                    for name in scope.into_keys() {
+                        self.st.hidden.insert(name, h.line);
+                    }
+                    items
+                }
                 Err(reason) => {
                     self.st = before;
                     let item = self.not_converted(h, next, reason);
@@ -1672,6 +1715,7 @@ impl<'a> Play<'a> {
             self.report(vars.line, "the vars of the play are not a mapping".into());
             return out;
         };
+        let mut waiting = Vec::new();
         for (k, v) in entries {
             let name = k.text().unwrap_or_default().to_owned();
             if !value::is_name(&name) {
@@ -1695,44 +1739,96 @@ impl<'a> Play<'a> {
                 self.bind(&name, ident, Ty::Str);
                 continue;
             }
-            let before = self.st.clone();
-            match self.value(&arg, k.line) {
-                Ok((value, ty)) => {
-                    let ident = self.fresh(&name, k.line, "variable");
-                    self.bind(&name, ident.clone(), ty);
-                    out.push((ident, value));
-                }
-                Err(reason) => {
-                    self.st = before;
-                    let ident = self.fresh(&name, k.line, "variable");
-                    self.report(
-                        k.line,
-                        format!("the value of {name} is not converted ({reason}): give it as the parameter {ident}"),
-                    );
-                    self.st.file.params.push(Param {
-                        doc: Vec::new(),
-                        name: ident.clone(),
-                        ty: "string".into(),
-                        default: None,
-                        secret: false,
-                    });
-                    self.bind(&name, ident, Ty::Str);
+            waiting.push((k.line, name, arg));
+        }
+        // A value can read a variable that the play declares later: it waits
+        // until that one is converted. What still waits at the end reads in a
+        // cycle and is converted as it is.
+        self.st.pending = waiting.iter().map(|(_, n, _)| n.clone()).collect();
+        loop {
+            let mut progress = false;
+            let mut rest = Vec::new();
+            for (line, name, arg) in waiting {
+                if self.play_var(line, &name, &arg, &mut out, false) {
+                    progress = true;
+                } else {
+                    rest.push((line, name, arg));
                 }
             }
+            waiting = rest;
+            if !progress || waiting.is_empty() {
+                break;
+            }
+        }
+        self.st.pending.clear();
+        for (line, name, arg) in waiting {
+            self.play_var(line, &name, &arg, &mut out, true);
         }
         out
     }
 
-    /// Declares the import of a standard package and gives its alias.
-    pub fn import(&mut self, package: &str) -> String {
-        let alias = package.trim_start_matches("std/").to_owned();
-        if !self.st.file.imports.iter().any(|(p, _)| p == package) {
-            self.st
-                .file
-                .imports
-                .push((package.to_owned(), alias.clone()));
-            self.st.used.insert(alias.clone());
+    /// Converts one variable of the play. Unless `last`, a value that reads a
+    /// variable that waits is left for later, and the result is `false`.
+    fn play_var(
+        &mut self,
+        line: usize,
+        name: &str,
+        arg: &Arg,
+        out: &mut Vec<(String, Value)>,
+        last: bool,
+    ) -> bool {
+        let before = self.st.clone();
+        match self.value(arg, line) {
+            Ok((value, ty)) => {
+                self.st.pending.remove(name);
+                let ident = self.fresh(name, line, "variable");
+                self.bind(name, ident.clone(), ty);
+                out.push((ident, value));
+                true
+            }
+            Err(reason) if reason == WAIT && !last => {
+                self.st = before;
+                false
+            }
+            Err(reason) => {
+                self.st = before;
+                self.st.pending.remove(name);
+                let ident = self.fresh(name, line, "variable");
+                self.report(
+                    line,
+                    format!("the value of {name} is not converted ({reason}): give it as the parameter {ident}"),
+                );
+                self.st.file.params.push(Param {
+                    doc: Vec::new(),
+                    name: ident.clone(),
+                    ty: "string".into(),
+                    default: None,
+                    secret: false,
+                });
+                self.bind(name, ident, Ty::Str);
+                true
+            }
         }
+    }
+
+    /// Declares the import of a standard package and gives its alias, which
+    /// no other name of the file has.
+    pub fn import(&mut self, package: &str) -> String {
+        if let Some((_, alias)) = self.st.file.imports.iter().find(|(p, _)| p == package) {
+            return alias.clone();
+        }
+        let base = package.trim_start_matches("std/");
+        let mut alias = base.to_owned();
+        let mut n = 1;
+        while self.st.used.contains(&alias) || RESERVED.contains(&alias.as_str()) {
+            n += 1;
+            alias = format!("{base}_{n}");
+        }
+        self.st.used.insert(alias.clone());
+        self.st
+            .file
+            .imports
+            .push((package.to_owned(), alias.clone()));
         alias
     }
 
@@ -1788,6 +1884,62 @@ impl<'a> Play<'a> {
 }
 
 /// The variables of a task or a block.
+/// Where the list under `key` of a block ends: at the next key of the block,
+/// or at `end`.
+fn list_end(node: &Node, key: &str, end: usize) -> usize {
+    let entries = node.entries().unwrap_or_default();
+    let Some(at) = entries
+        .iter()
+        .find(|(k, _)| k.text() == Some(key))
+        .map(|(k, _)| k.line)
+    else {
+        return end;
+    };
+    entries
+        .iter()
+        .map(|(k, _)| k.line)
+        .filter(|l| *l > at)
+        .min()
+        .unwrap_or(end)
+}
+
+/// The vars of a task or a block. A variable that the condition of an
+/// enclosing block reads is not converted: the converter puts the value of
+/// the condition in once, for the block.
+fn own_vars(node: &Node, reads: &[String]) -> Result<Vec<(String, Arg)>, Reason> {
+    let vars = vars_of(node)?;
+    if let Some((name, _)) = vars.iter().find(|(n, _)| reads.contains(n)) {
+        return Err(format!(
+            "the vars set {name}, which the condition of an enclosing block reads: write the condition on the tasks"
+        ));
+    }
+    Ok(vars)
+}
+
+/// The words of a condition that can be names of variables.
+fn names_in(node: &Node) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut texts = vec![node];
+    while let Some(n) = texts.pop() {
+        if let Some(items) = n.items() {
+            texts.extend(items);
+        } else if let Some(text) = n.text() {
+            let mut word = String::new();
+            for c in text.chars().chain([' ']) {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    word.push(c);
+                } else if !word.is_empty() {
+                    if !word.starts_with(|c: char| c.is_ascii_digit()) {
+                        out.push(std::mem::take(&mut word));
+                    }
+                    word.clear();
+                }
+            }
+        }
+    }
+    out
+}
+
 fn vars_of(node: &Node) -> Result<Vec<(String, Arg)>, Reason> {
     match Arg::of(node) {
         Arg::Map(entries) => Ok(entries),
@@ -1826,6 +1978,9 @@ fn inline(v: Value) -> String {
 }
 
 fn join_and(parts: &[String]) -> String {
+    if parts.is_empty() {
+        return "true".into();
+    }
     if parts.len() == 1 {
         return parts[0].clone();
     }

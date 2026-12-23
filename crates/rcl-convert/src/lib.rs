@@ -136,8 +136,15 @@ pub fn playbook(
         let file = play.play(node, end);
         report.append(&mut play.st.lines);
         for (path, bytes) in play.st.resources.drain(..) {
-            if !out.files.iter().any(|(p, _)| *p == path) {
-                out.files.push((path, bytes));
+            match out.files.iter().find(|(p, _)| *p == path) {
+                None => out.files.push((path, bytes)),
+                Some((_, same)) if *same == bytes => {}
+                Some(_) => {
+                    return Err(Error(format!(
+                        "{shown}: two inputs copy different files as {}: convert them into different directories",
+                        path.display()
+                    )));
+                }
             }
         }
         let Some(file) = file else { continue };

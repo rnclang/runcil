@@ -94,6 +94,11 @@ impl Args {
                 }
             }
             Kind::Scalar(_) if node.is_null() => {}
+            Kind::Scalar(s) if s.tag.is_some() => {
+                return Err(format!(
+                    "the arguments of {module} under a tag are not converted: write them as a mapping"
+                ));
+            }
             Kind::Scalar(s) => {
                 let (pairs, rest) = split_kv(&s.text, free)?;
                 entries = pairs.into_iter().map(|(k, v)| (k, Arg::text(&v))).collect();
@@ -238,12 +243,12 @@ fn words(text: &str) -> Result<Vec<(usize, usize)>, String> {
                 Some(q) if b == q => quote = None,
                 Some(_) => {}
                 None if b == b'"' || b == b'\'' => quote = Some(b),
-                None if text[i..].starts_with("{{") || text[i..].starts_with("{%") => {
+                None if bytes[i..].starts_with(b"{{") || bytes[i..].starts_with(b"{%") => {
                     braces += 1;
                     i += 1;
                 }
                 None if braces > 0
-                    && (text[i..].starts_with("}}") || text[i..].starts_with("%}")) =>
+                    && (bytes[i..].starts_with(b"}}") || bytes[i..].starts_with(b"%}")) =>
                 {
                     braces -= 1;
                     i += 1;

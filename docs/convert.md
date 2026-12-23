@@ -27,6 +27,8 @@ writes below the output directory and replaces no file there.
   `when` and the tags of the task. The scenario then runs up to that place
   and stops. Where there is a form to write instead, the reason names it.
 - Every file has its canonical text and passes `runcil check --os linux`.
+  The exception for now is `package.upgrade`, which the pinned specification
+  does not have yet (rnclang/rnclang#330).
 
 The command prints one line on standard error for each place that it did
 not convert, and notes about choices that you should check:

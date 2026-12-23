@@ -90,7 +90,7 @@ pub mod status {
 }
 
 /// The help of each command.
-const HELP: [(&str, &str); 12] = [
+const HELP: [(&str, &str); 13] = [
     (
         "check",
         "usage: runcil check [options] path...

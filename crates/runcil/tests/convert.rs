@@ -209,3 +209,248 @@ fn errors_of_the_command_line_write_nothing() {
     assert!(dir.join("new/good.rcl").is_file());
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A small playbook, the status of convert, text that the scenario or the
+/// report must have, and text that neither may have.
+struct Row {
+    name: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    paths: &'static [&'static str],
+    status: i32,
+    has: &'static [&'static str],
+    lacks: &'static [&'static str],
+}
+
+const ROWS: [Row; 14] = [
+    Row {
+        name: "text after a non-ASCII letter",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: echo café {{ x }}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["café"],
+        lacks: &[],
+    },
+    Row {
+        name: "a tag on a free form",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: !unsafe 'echo {{ name }}'\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:3: not converted: the arguments of command under a tag"],
+        lacks: &[],
+    },
+    Row {
+        name: "an empty list of conditions",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/true\n      when: []\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["when: true"],
+        lacks: &[],
+    },
+    Row {
+        name: "item in when and environment",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/true\n      loop: [true, false]\n      when: item\n    - command: /usr/bin/env\n      loop: [\"a\"]\n      environment:\n        V: \"{{ item }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["when: item"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a variable of the play that reads a later one",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    a: \"{{ b }}\"\n    b: value\n  tasks:\n    - debug:\n        msg: \"{{ a }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["b: \"value\""],
+        lacks: &["parameter", "b_2"],
+    },
+    Row {
+        name: "variables of a task in a cycle",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - debug:\n        msg: \"{{ a }}\"\n      vars:\n        a: \"{{ b }}\"\n        b: \"{{ a }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:3: not converted: the variables of the task refer to each other in a cycle"],
+        lacks: &[],
+    },
+    Row {
+        name: "a variable with the name of an import",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    apt: x\n  tasks:\n    - apt_repository:\n        repo: deb http://example.com/debian stable main\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["as apt_2", "apt_2.repository"],
+        lacks: &[],
+    },
+    Row {
+        name: "a name with a line break",
+        files: &[(
+            "a.yml",
+            "- name: \"Example\\nfail \\\"injected\\\"\"\n  hosts: all\n  tasks: []\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["## fail \"injected\""],
+        lacks: &["\nfail "],
+    },
+    Row {
+        name: "content with a NUL",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - copy:\n        dest: /tmp/x\n        content: \"a\\0\\nb\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["content: \"a"],
+        lacks: &["\0"],
+    },
+    Row {
+        name: "a Boolean option from a variable of the task",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - copy:\n        dest: /tmp/x\n        content: x\n        force: \"{{ overwrite }}\"\n      vars:\n        overwrite: false\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:3: not converted: "],
+        lacks: &["file \"/tmp/x\""],
+    },
+    Row {
+        name: "a name of the steps of a group in on failure",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - block:\n        - set_fact:\n            note: x\n        - command: /bin/false\n      rescue:\n        - debug:\n            msg: \"{{ note }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:8: not converted: note is set inside the block at line 3"],
+        lacks: &[],
+    },
+    Row {
+        name: "a task that sets a variable that the condition of its block reads",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - block:\n        - command: /bin/true\n          vars:\n            enabled: false\n      vars:\n        enabled: true\n      when: enabled\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:4: not converted: the vars set enabled"],
+        lacks: &["# when: enabled"],
+    },
+    Row {
+        name: "a string under the tag !!str",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - set_fact:\n        mode_text: !!str 0644\n    - debug:\n        msg: \"{{ mode_text }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["\"0644\""],
+        lacks: &["420"],
+    },
+    Row {
+        name: "two inputs that copy different files under one name",
+        files: &[
+            (
+                "a/site.yml",
+                "- hosts: all\n  tasks:\n    - copy:\n        src: conf\n        dest: /etc/a\n",
+            ),
+            ("a/files/conf", "one\n"),
+            (
+                "b/db.yml",
+                "- hosts: all\n  tasks:\n    - copy:\n        src: conf\n        dest: /etc/b\n",
+            ),
+            ("b/files/conf", "two\n"),
+        ],
+        paths: &["a/site.yml", "b/db.yml"],
+        status: 2,
+        has: &["two inputs copy different files as files/conf"],
+        lacks: &[],
+    },
+];
+
+#[test]
+fn small_playbooks() {
+    let mut problems = Vec::new();
+    for (i, row) in ROWS.iter().enumerate() {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("convert-row-{i}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (path, text) in row.files {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            fs::write(path, text).expect("write");
+        }
+        let mut args = vec!["convert"];
+        args.extend(row.paths);
+        args.extend(["-o", "out"]);
+        let (status, report) = runcil(&dir, &args);
+        let mut all: String = tree(&dir.join("out"))
+            .into_iter()
+            .filter(|(p, _)| p.ends_with(".rcl"))
+            .map(|(_, b)| String::from_utf8(b).expect("UTF-8"))
+            .collect();
+        all.push_str(&report);
+        let mut wrong = Vec::new();
+        if status != row.status {
+            wrong.push(format!("status {status}, want {}", row.status));
+        }
+        wrong.extend(
+            row.has
+                .iter()
+                .filter(|w| !all.contains(*w))
+                .map(|w| format!("no {w:?}")),
+        );
+        wrong.extend(
+            row.lacks
+                .iter()
+                .filter(|w| all.contains(*w))
+                .map(|w| format!("has {w:?}")),
+        );
+        if status != 2 {
+            let (status, text) = runcil(&dir.join("out"), &["check", "--os", "linux", "."]);
+            if status != 0 {
+                wrong.push(format!("check {status}: {text}"));
+            }
+        }
+        if !wrong.is_empty() {
+            problems.push(format!("{}: {}\n{all}", row.name, wrong.join("; ")));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n----\n"));
+}
+
+#[test]
+fn a_link_that_points_nowhere_is_not_replaced() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("convert-link-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("out")).expect("mkdir");
+    fs::write(dir.join("good.yml"), "- hosts: all\n  tasks: []\n").expect("write");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("out/good.rcl")).expect("a link");
+        let (status, text) = runcil(&dir, &["convert", "good.yml", "-o", "out"]);
+        assert_eq!(status, 2, "{text}");
+        assert!(!dir.join("nowhere").exists());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
