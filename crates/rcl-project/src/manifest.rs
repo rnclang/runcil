@@ -1,15 +1,52 @@
-//! The section `lint` of `runcil.yaml`, the manifest at the root of a
-//! project (design/architecture.md, section 9): the level of a lint rule,
-//! by the name of the rule. The other sections of the manifest are read
-//! elsewhere.
+//! `runcil.yaml`, the manifest at the root of a project (project.md,
+//! section 2). Its schema is spec/project/runcil.schema.json of the
+//! specification.
+//!
+//! Every key is checked. The packages and `allow.native` have no effect
+//! yet, so the values of these two sections are not kept.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 
+use rcl_diag::Code;
 use rcl_lint::Level;
-use saphyr_parser::{Event, Parser, ScalarStyle, Span};
+
+use crate::yaml::{self, At, Key, Node, Plain, Value};
 
 /// The name of the manifest in the root of a project.
 pub const MANIFEST: &str = "runcil.yaml";
+
+/// The language version that this crate implements.
+const LANGUAGE: i64 = 1;
+
+/// The manifest of a project. The default is that of a project without
+/// `runcil.yaml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Manifest {
+    /// The sources of the secrets of an entry scenario, by the names of the
+    /// secrets (secrets.md, section 8).
+    pub secrets: BTreeMap<String, SecretSource>,
+    /// `limits.maxFileSize`: the largest size of one file, in bytes.
+    pub max_file_size: Option<u64>,
+    /// `limits.maxProjectSize`: the largest size of all files together, in
+    /// bytes.
+    pub max_project_size: Option<u64>,
+    /// The levels of the lint rules, by the names of the rules. A rule that
+    /// is not here has the level `advice`.
+    pub lint: HashMap<String, Level>,
+}
+
+/// Where the value of a secret comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretSource {
+    /// The environment variable of this name.
+    Env(String),
+    /// The file at this path, relative to the root of the project.
+    File(String),
+    /// The standard output of this program with its arguments. It has at
+    /// least one element.
+    Command(Vec<String>),
+}
 
 /// An error of the manifest, at a line and a column of the file, both
 /// counted from 1.
@@ -19,175 +56,387 @@ pub struct ManifestError {
     pub line: usize,
     /// The column, in characters.
     pub column: usize,
+    /// The code, where values.md gives one.
+    pub code: Option<Code>,
     /// What is wrong.
     pub message: String,
 }
 
 impl ManifestError {
-    fn at(span: &Span, message: impl Into<String>) -> Self {
+    pub(crate) fn new((line, column): At, code: Option<Code>, message: impl Into<String>) -> Self {
         Self {
-            line: span.start.line(),
-            column: span.start.col() + 1,
+            line,
+            column,
+            code,
             message: message.into(),
         }
     }
 }
 
-/// The levels of the lint rules that the manifest `text` gives, by the
-/// names of the rules. A rule that it does not name has the level
-/// `advice`.
-///
-/// # Errors
-///
-/// Every error of the section `lint`: a name that no rule of
-/// diagnostics.yaml has, a level other than `off`, `advice` or `error`, and
-/// a key twice. A text that is not one YAML document with a mapping is an
-/// error too.
-pub fn lint_levels(text: &str) -> Result<HashMap<String, Level>, Vec<ManifestError>> {
-    let mut reader = Reader {
-        parser: Parser::new_from_str(text),
-        errors: Vec::new(),
-    };
-    let levels = reader.document().map_err(|e| vec![e])?;
-    if reader.errors.is_empty() {
-        Ok(levels)
-    } else {
-        Err(reader.errors)
+impl fmt::Display for ManifestError {
+    /// Writes `line:column: error CODE: message`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}: error", self.line, self.column)?;
+        if let Some(code) = self.code {
+            write!(f, " {code}")?;
+        }
+        write!(f, ": {}", self.message)
     }
 }
 
-struct Reader<'a> {
-    parser: Parser<'a, saphyr_parser::StrInput<'a>>,
+impl Manifest {
+    /// Reads the bytes of `runcil.yaml`.
+    ///
+    /// # Errors
+    ///
+    /// Every error of the file in the order of their places. After an error
+    /// of the YAML syntax nothing more is read.
+    pub fn parse(bytes: &[u8]) -> Result<Self, Vec<ManifestError>> {
+        let mut check = Check { errors: Vec::new() };
+        let mut manifest = Self::default();
+        match yaml::parse(bytes, &mut check.errors) {
+            Ok(root) => check.manifest(&root, &mut manifest),
+            Err(error) => check.errors.push(error),
+        }
+        if check.errors.is_empty() {
+            return Ok(manifest);
+        }
+        check.errors.sort_by_key(|e| (e.line, e.column));
+        Err(check.errors)
+    }
+}
+
+/// The number of bytes of a size (tool.md, section "Limits of size"):
+/// digits with an optional unit, above zero. `None` for another text and
+/// for a number that 64 bits do not hold.
+pub fn parse_size(text: &str) -> Option<u64> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let unit = match &text[digits..] {
+        "" | "B" => 1,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        "TiB" => 1 << 40,
+        _ => return None,
+    };
+    let bytes = text[..digits].parse::<u64>().ok()?.checked_mul(unit)?;
+    (bytes != 0).then_some(bytes)
+}
+
+/// Compares the nodes of the document with the schema and collects the
+/// errors.
+struct Check {
     errors: Vec<ManifestError>,
 }
 
-impl<'a> Reader<'a> {
-    fn next(&mut self) -> Result<(Event<'a>, Span), ManifestError> {
-        match self.parser.next_event() {
-            Some(Ok(event)) => Ok(event),
-            Some(Err(e)) => Err(ManifestError {
-                line: e.marker().line(),
-                column: e.marker().col() + 1,
-                message: e.info().to_owned(),
-            }),
-            None => Err(ManifestError {
-                line: 1,
-                column: 1,
-                message: "the file ends early".into(),
-            }),
-        }
+impl Check {
+    /// An error of the specification of the manifest, which has no code.
+    fn error(&mut self, at: At, message: impl Into<String>) {
+        self.errors.push(ManifestError::new(at, None, message));
     }
 
-    fn document(&mut self) -> Result<HashMap<String, Level>, ManifestError> {
-        let mut levels = HashMap::new();
-        self.next()?;
-        let (event, span) = self.next()?;
-        match event {
-            Event::StreamEnd => return Ok(levels),
-            Event::DocumentStart(_) => {}
-            _ => return Err(ManifestError::at(&span, "a YAML document is expected")),
-        }
-        let (event, span) = self.next()?;
-        match event {
-            Event::MappingStart(..) => self.top(&mut levels)?,
-            Event::Scalar(value, ScalarStyle::Plain, 0, None) if value.is_empty() => {}
-            _ => return Err(ManifestError::at(&span, "the manifest is a mapping")),
-        }
-        self.next()?;
-        let (event, span) = self.next()?;
-        if event != Event::StreamEnd {
-            return Err(ManifestError::at(
-                &span,
-                "the manifest is one YAML document",
-            ));
-        }
-        Ok(levels)
+    /// A value of a wrong type, an unknown or missing key, or a number
+    /// outside of its range.
+    fn misfit(&mut self, at: At, message: impl Into<String>) {
+        let code = Some(Code::InvalidExternalData);
+        self.errors.push(ManifestError::new(at, code, message));
     }
 
-    /// The entries of the mapping of the document, after its start.
-    fn top(&mut self, levels: &mut HashMap<String, Level>) -> Result<(), ManifestError> {
-        let mut keys = HashSet::new();
-        loop {
-            let (event, span) = self.next()?;
-            let key = match event {
-                Event::MappingEnd => return Ok(()),
-                Event::Scalar(key, _, 0, None) => key.into_owned(),
-                _ => return Err(ManifestError::at(&span, "a key is a text")),
-            };
-            if !keys.insert(key.clone()) {
-                self.errors
-                    .push(ManifestError::at(&span, format!("{key} is given twice")));
-            }
-            let (event, span) = self.next()?;
-            if key == "lint" {
-                match event {
-                    Event::MappingStart(_, None) => self.lint(levels)?,
-                    _ => {
-                        self.errors.push(ManifestError::at(
-                            &span,
-                            "lint is a mapping from the names of rules to their levels",
-                        ));
-                        self.skip(event)?;
-                    }
+    /// The entries of a mapping. `what` starts the message of the error.
+    fn map<'n>(&mut self, node: &'n Node, what: &str) -> Option<&'n [(Key, Node)]> {
+        match &*node.value {
+            Value::Map(entries) => return Some(entries),
+            Value::Invalid => {}
+            _ => self.misfit(node.at, format!("{what} is a mapping")),
+        }
+        None
+    }
+
+    fn unknown(&mut self, key: &Key, place: &str, known: &str) {
+        let message = format!("{place} has no key {}; the keys are {known}", key.text);
+        self.misfit(key.at, message);
+    }
+
+    fn string(&mut self, node: &Node, what: &str) -> Option<String> {
+        match &*node.value {
+            Value::Text(text) => return Some(text.clone()),
+            Value::Plain(text) => match yaml::resolve(text) {
+                Plain::Text => return Some(text.clone()),
+                Plain::Null => self.misfit(node.at, format!("{what} is a string, not null")),
+                Plain::Bool | Plain::Int(_) | Plain::Float => {
+                    self.misfit(node.at, format!("{what} is a string: put {text} in quotes"))
                 }
-            } else {
-                self.skip(event)?;
+            },
+            Value::Invalid => {}
+            _ => self.misfit(node.at, format!("{what} is a string")),
+        }
+        None
+    }
+
+    /// A string with at least one character.
+    fn filled(&mut self, node: &Node, what: &str) -> Option<String> {
+        let text = self.string(node, what)?;
+        if text.is_empty() {
+            self.error(node.at, format!("{what} is empty"));
+            return None;
+        }
+        Some(text)
+    }
+
+    /// The strings of a list.
+    fn strings(&mut self, node: &Node, what: &str) -> Option<Vec<(At, String)>> {
+        match &*node.value {
+            Value::List(items) => {
+                let what = format!("an element of {what}");
+                let texts: Vec<_> = items
+                    .iter()
+                    .map(|item| Some((item.at, self.string(item, &what)?)))
+                    .collect();
+                texts.into_iter().collect()
+            }
+            Value::Invalid => None,
+            _ => {
+                self.misfit(node.at, format!("{what} is a list of strings"));
+                None
             }
         }
     }
 
-    /// The entries of the section `lint`, after its start.
-    fn lint(&mut self, levels: &mut HashMap<String, Level>) -> Result<(), ManifestError> {
-        loop {
-            let (event, span) = self.next()?;
-            let name = match event {
-                Event::MappingEnd => return Ok(()),
-                Event::Scalar(name, _, 0, None) => name.into_owned(),
-                _ => return Err(ManifestError::at(&span, "the name of a rule is a text")),
-            };
-            if rcl_lint::code(&name).is_none() {
-                self.errors.push(ManifestError::at(
-                    &span,
-                    format!("{name} is not the name of a lint rule"),
-                ));
+    fn manifest(&mut self, root: &Node, manifest: &mut Manifest) {
+        let Some(entries) = self.map(root, "the manifest") else {
+            return;
+        };
+        if !entries.iter().any(|(key, _)| key.text == "language") {
+            let message = format!("the key language is missing: language: {LANGUAGE}");
+            self.misfit(root.at, message);
+        }
+        for (key, node) in entries {
+            match key.text.as_str() {
+                "language" => self.language(node),
+                "packages" => self.packages(node),
+                "allow" => self.allow(node),
+                "secrets" => self.secrets(node, manifest),
+                "limits" => self.limits(node, manifest),
+                "lint" => self.lint(node, manifest),
+                _ => self.unknown(
+                    key,
+                    "the manifest",
+                    "language, packages, allow, secrets, limits and lint",
+                ),
             }
-            let (event, value) = self.next()?;
-            let level = match &event {
-                Event::Scalar(text, _, 0, None) => text.parse::<Level>().ok(),
+        }
+    }
+
+    fn language(&mut self, node: &Node) {
+        let version = match &*node.value {
+            Value::Plain(text) => match yaml::resolve(text) {
+                Plain::Int(version) => Some(version),
+                _ => None,
+            },
+            Value::Invalid => return,
+            _ => None,
+        };
+        match version {
+            Some(Some(LANGUAGE)) => {}
+            Some(_) => self.error(
+                node.at,
+                format!("runcil implements the language version {LANGUAGE} only"),
+            ),
+            None => self.misfit(node.at, "language is an integer"),
+        }
+    }
+
+    fn packages(&mut self, node: &Node) {
+        for (key, source) in self.map(node, "packages").unwrap_or_default() {
+            self.package_name(key.at, &key.text);
+            let what = format!("the source of the package {}", key.text);
+            let Some(entries) = self.map(source, &what) else {
+                continue;
+            };
+            let mut given = HashSet::new();
+            for (key, value) in entries {
+                let name = key.text.as_str();
+                given.insert(name);
+                match name {
+                    "git" => {
+                        self.filled(value, "git");
+                    }
+                    "version" => {
+                        if let Some(range) = self.string(value, "version")
+                            && !is_range(&range)
+                        {
+                            let message = format!(
+                                "{range:?} is no range of versions, such as \"^1.2\" or \"1.4.2\""
+                            );
+                            self.error(value.at, message);
+                        }
+                    }
+                    "path" => {
+                        if let Some(path) = self.string(value, "path")
+                            && !path.starts_with("./")
+                            && !path.starts_with("../")
+                        {
+                            self.error(value.at, "path starts with ./ or ../");
+                        }
+                    }
+                    _ => self.unknown(key, "the source of a package", "git, version and path"),
+                }
+            }
+            let git = given.contains("git") && given.contains("version");
+            let path = given.contains("path");
+            let both = path && (given.contains("git") || given.contains("version"));
+            if both || !(git || path) {
+                self.error(source.at, format!("{what} is git and version, or path"));
+            }
+        }
+    }
+
+    fn package_name(&mut self, at: At, name: &str) {
+        let part = |part: &str| {
+            part.starts_with(|c: char| c.is_ascii_lowercase())
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        };
+        if name.starts_with("std/") {
+            let message = format!("{name} is a standard package, which needs no entry");
+            self.error(at, message);
+        } else if !name
+            .split_once('/')
+            .is_some_and(|(a, b)| part(a) && part(b))
+        {
+            let message = format!(
+                "{name:?} is no name of a package: two parts with a / between them, \
+                 of lower-case letters, digits and hyphens"
+            );
+            self.error(at, message);
+        }
+    }
+
+    fn allow(&mut self, node: &Node) {
+        for (key, value) in self.map(node, "allow").unwrap_or_default() {
+            if key.text != "native" {
+                self.unknown(key, "allow", "native");
+                continue;
+            }
+            let mut seen = HashSet::new();
+            for (at, name) in self.strings(value, "native").unwrap_or_default() {
+                self.package_name(at, &name);
+                if !seen.insert(name.clone()) {
+                    self.error(at, format!("native names {name} twice"));
+                }
+            }
+        }
+    }
+
+    fn secrets(&mut self, node: &Node, manifest: &mut Manifest) {
+        for (key, node) in self.map(node, "secrets").unwrap_or_default() {
+            let name = &key.text;
+            let first = |c: char| c.is_ascii_alphabetic() || c == '_';
+            if !name.starts_with(first) || !name.chars().all(|c| first(c) || c.is_ascii_digit()) {
+                self.error(key.at, format!("{name:?} is no name of a secret"));
+            }
+            let what = format!("the source of the secret {name}");
+            let Some(entries) = self.map(node, &what) else {
+                continue;
+            };
+            if entries.len() != 1 {
+                let message = format!("{what} has one key: env, file or command");
+                self.error(node.at, message);
+            }
+            for (key, value) in entries {
+                let source = match key.text.as_str() {
+                    "env" => self.filled(value, "env").map(SecretSource::Env),
+                    "file" => self.filled(value, "file").map(SecretSource::File),
+                    "command" => self.strings(value, "command").and_then(|words| {
+                        if words.is_empty() {
+                            self.error(value.at, "command names no program");
+                            return None;
+                        }
+                        let words = words.into_iter().map(|(_, word)| word);
+                        Some(SecretSource::Command(words.collect()))
+                    }),
+                    _ => {
+                        self.unknown(key, "the source of a secret", "env, file and command");
+                        None
+                    }
+                };
+                if let Some(source) = source {
+                    manifest.secrets.insert(name.clone(), source);
+                }
+            }
+        }
+    }
+
+    fn limits(&mut self, node: &Node, manifest: &mut Manifest) {
+        for (key, value) in self.map(node, "limits").unwrap_or_default() {
+            match key.text.as_str() {
+                "maxFileSize" => manifest.max_file_size = self.size(value, &key.text),
+                "maxProjectSize" => manifest.max_project_size = self.size(value, &key.text),
+                _ => self.unknown(key, "limits", "maxFileSize and maxProjectSize"),
+            }
+        }
+    }
+
+    fn size(&mut self, node: &Node, name: &str) -> Option<u64> {
+        let bytes = match &*node.value {
+            Value::Text(text) => parse_size(text),
+            Value::Plain(text) => match yaml::resolve(text) {
+                Plain::Text => parse_size(text),
+                Plain::Int(n) => n.and_then(|n| u64::try_from(n).ok()).filter(|n| *n != 0),
+                _ => None,
+            },
+            Value::Invalid => return None,
+            _ => None,
+        };
+        if bytes.is_none() {
+            let message = format!("{name} is an integer above zero or a size such as 64MiB");
+            self.misfit(node.at, message);
+        }
+        bytes
+    }
+
+    fn lint(&mut self, node: &Node, manifest: &mut Manifest) {
+        for (key, value) in self.map(node, "lint").unwrap_or_default() {
+            let name = &key.text;
+            if rcl_lint::code(name).is_none() {
+                self.error(key.at, format!("{name} is not the name of a lint rule"));
+            }
+            let level = match &*value.value {
+                Value::Plain(text) | Value::Text(text) => text.parse::<Level>().ok(),
+                Value::Invalid => continue,
                 _ => None,
             };
             match level {
                 Some(level) => {
-                    if levels.insert(name.clone(), level).is_some() {
-                        self.errors
-                            .push(ManifestError::at(&span, format!("{name} is given twice")));
-                    }
+                    manifest.lint.insert(name.clone(), level);
                 }
-                None => {
-                    self.errors.push(ManifestError::at(
-                        &value,
-                        format!("the level of {name} is off, advice or error"),
-                    ));
-                    self.skip(event)?;
-                }
+                None => self.error(
+                    value.at,
+                    format!("the level of {name} is off, advice or error"),
+                ),
             }
         }
     }
+}
 
-    /// Passes over the rest of a value that starts with `event`.
-    fn skip(&mut self, event: Event<'a>) -> Result<(), ManifestError> {
-        let mut depth = 0usize;
-        let mut event = event;
-        loop {
-            match event {
-                Event::MappingStart(..) | Event::SequenceStart(..) => depth += 1,
-                Event::MappingEnd | Event::SequenceEnd => depth -= 1,
-                _ => {}
-            }
-            if depth == 0 {
-                return Ok(());
-            }
-            event = self.next()?.0;
-        }
-    }
+/// Whether the text is a range of versions (project.md, section 2.1): `^`
+/// with one to three numbers, or three numbers.
+fn is_range(text: &str) -> bool {
+    let (numbers, few) = match text.strip_prefix('^') {
+        Some(rest) => (rest, true),
+        None => (text, false),
+    };
+    let parts: Vec<_> = numbers.split('.').collect();
+    let count = if few {
+        (1..=3).contains(&parts.len())
+    } else {
+        parts.len() == 3
+    };
+    count
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_digit())
+                && (*part == "0" || !part.starts_with('0'))
+        })
 }

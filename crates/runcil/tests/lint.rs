@@ -98,20 +98,20 @@ fn levels_of_runcil_yaml() {
     );
 
     // The rule is off, so its entry is not reported as unused.
-    let manifest = "lint:\n  needless-shell: off\n  unused-nolint: error\n";
+    let manifest = "language: 1\nlint:\n  needless-shell: off\n  unused-nolint: error\n";
     fs::write(dir.0.join("runcil.yaml"), manifest).unwrap();
     let (status, err) = runcil(&dir.0, &["lint", "main.rcl"]);
     assert_eq!(status, 0, "{err}");
     assert_eq!(heads(&err).len(), 3, "{err}");
 
-    let manifest = "lint:\n  camel_case: error\n  shell-in-exec: loud\n";
+    let manifest = "language: 1\nlint:\n  camel_case: error\n  shell-in-exec: loud\n";
     fs::write(dir.0.join("runcil.yaml"), manifest).unwrap();
     let (status, err) = runcil(&dir.0, &["lint", "main.rcl"]);
     assert_eq!(status, 2, "{err}");
     let lines: Vec<_> = err.lines().collect();
     assert_eq!(lines.len(), 2, "{err}");
-    assert!(lines[0].starts_with("runcil.yaml:2:3: error: "), "{err}");
-    assert!(lines[1].starts_with("runcil.yaml:3:18: error: "), "{err}");
+    assert!(lines[0].starts_with("runcil.yaml:3:3: error: "), "{err}");
+    assert!(lines[1].starts_with("runcil.yaml:4:18: error: "), "{err}");
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn suspicious_read_only_at_every_level() {
 
     fs::write(
         dir.0.join("runcil.yaml"),
-        "lint:\n  suspicious-read-only: error\n",
+        "language: 1\nlint:\n  suspicious-read-only: error\n",
     )
     .unwrap();
     let (status, err) = runcil(&dir.0, &["lint", "main.rcl"]);
@@ -166,7 +166,7 @@ fn suspicious_read_only_at_every_level() {
 
     fs::write(
         dir.0.join("runcil.yaml"),
-        "lint:\n  suspicious-read-only: off\n",
+        "language: 1\nlint:\n  suspicious-read-only: off\n",
     )
     .unwrap();
     let (status, err) = runcil(&dir.0, &["lint", "--deny", "main.rcl"]);

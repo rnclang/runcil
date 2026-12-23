@@ -1,53 +1,358 @@
-//! The section `lint` of `runcil.yaml`.
+//! `runcil.yaml`, the manifest of a project.
 
 use rcl_lint::Level;
-use rcl_project::lint_levels;
+use rcl_project::{Manifest, SecretSource, parse_size};
+
+/// The example of project.md, section 2, with more sources of secrets.
+const FULL: &str = r#"language: 1
+
+packages:
+  acme/login:
+    git: https://git.example.com/acme/runcil-login
+    version: "^1.2"
+  ops/common:
+    path: ./packages/common
+
+allow:
+  native: [acme/login]
+
+secrets:
+  registryToken:
+    env: REGISTRY_TOKEN
+  deployKey:
+    file: keys/deploy
+  vaultToken:
+    command: ["pass", "show", "infrastructure/vault"]
+
+limits:
+  maxFileSize: 64MiB
+  maxProjectSize: 1000000
+
+lint:
+  unused-nolint: error
+  camel-case: off
+  shell-in-exec: "advice"
+"#;
 
 #[test]
-fn levels_by_the_names_of_rules() {
-    let text = "language: 1\nlimits:\n  maxFileSize: 64MiB\nlint:\n  unused-nolint: error\n  camel-case: off\n  shell-in-exec: \"advice\"\n";
-    let levels = lint_levels(text).expect("a valid manifest");
-    assert_eq!(levels.len(), 3);
-    assert_eq!(levels["unused-nolint"], Level::Error);
-    assert_eq!(levels["camel-case"], Level::Off);
-    assert_eq!(levels["shell-in-exec"], Level::Advice);
+fn every_key() {
+    let manifest = Manifest::parse(FULL.as_bytes()).expect("a valid manifest");
+    let secrets: Vec<_> = manifest.secrets.into_iter().collect();
+    let command = ["pass", "show", "infrastructure/vault"].map(str::to_owned);
+    assert_eq!(
+        secrets,
+        [
+            ("deployKey".into(), SecretSource::File("keys/deploy".into())),
+            (
+                "registryToken".into(),
+                SecretSource::Env("REGISTRY_TOKEN".into())
+            ),
+            ("vaultToken".into(), SecretSource::Command(command.into())),
+        ]
+    );
+    assert_eq!(manifest.max_file_size, Some(64 << 20));
+    assert_eq!(manifest.max_project_size, Some(1_000_000));
+    assert_eq!(manifest.lint.len(), 3);
+    assert_eq!(manifest.lint["unused-nolint"], Level::Error);
+    assert_eq!(manifest.lint["camel-case"], Level::Off);
+    assert_eq!(manifest.lint["shell-in-exec"], Level::Advice);
 }
 
 #[test]
-fn a_manifest_without_levels() {
-    for text in ["", "language: 1\n", "# no keys\n"] {
-        assert_eq!(lint_levels(text).map(|l| l.len()), Ok(0), "{text:?}");
+fn only_the_language_is_required() {
+    for text in [
+        "language: 1",
+        "{language: +1}\n",
+        "# text\n---\nlanguage: 0x1\n...\n",
+    ] {
+        assert_eq!(
+            Manifest::parse(text.as_bytes()),
+            Ok(Manifest::default()),
+            "{text:?}"
+        );
     }
 }
 
 #[test]
-fn every_error_of_the_section_lint() {
-    // Rows: the manifest, and the line, column and a word of each error.
-    type Row = (&'static str, &'static [(usize, usize, &'static str)]);
-    let rows: &[Row] = &[
+fn an_alias_stands_for_its_node() {
+    let text = "language: 1\nsecrets:\n  one: &source\n    env: ONE\n  two: *source\n";
+    let manifest = Manifest::parse(text.as_bytes()).expect("a valid manifest");
+    assert_eq!(manifest.secrets["two"], SecretSource::Env("ONE".into()));
+}
+
+#[test]
+fn a_quoted_or_tagged_scalar_is_a_string() {
+    for value in [
+        "\"true\"",
+        "'5'",
+        "!!str 1.4",
+        "! 7",
+        "yes",
+        "off",
+        "|-\n      a b",
+    ] {
+        let text = format!("language: 1\nsecrets:\n  token:\n    env: {value}\n");
+        assert!(Manifest::parse(text.as_bytes()).is_ok(), "{value}");
+    }
+}
+
+/// Each row has the manifest after `language: 1` and the start of each
+/// error, with its line, its column, its code and a part of its message.
+type Row = (&'static str, &'static [(&'static str, &'static str)]);
+
+fn errors(rows: &[Row]) {
+    for (rest, want) in rows {
+        let text = format!("language: 1\n{rest}\n");
+        let errors = Manifest::parse(text.as_bytes()).expect_err(rest);
+        let shown: Vec<_> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(errors.len(), want.len(), "{rest}: {shown:#?}");
+        for (shown, (start, part)) in shown.iter().zip(*want) {
+            assert!(shown.starts_with(start), "{rest}: {shown}");
+            assert!(shown.contains(part), "{rest}: {shown}");
+        }
+    }
+}
+
+#[test]
+fn errors_of_the_document() {
+    errors(&[
+        ("lint: {camel-case: off", &[("3:1: error RCL6101: ", "")]),
+        ("limits:\n\tmaxFileSize: 1", &[("3:", "error RCL6101")]),
+        ("allow: *none", &[("2:8: error RCL6101: ", "")]),
         (
-            "lint:\n  no-such-rule: error\n  camel-case: warn\n  RCL7013: off\n",
+            "language: 1\nlint:\n  camel-case: off\n  camel-case: error",
             &[
-                (2, 3, "no-such-rule"),
-                (3, 15, "camel-case"),
-                (4, 3, "RCL7013"),
+                ("2:1: error RCL6102: ", "language"),
+                ("5:3: error RCL6102: ", "camel-case"),
+            ],
+        ),
+        ("---\nlanguage: 1", &[("2:1: error RCL6105: ", "document")]),
+        ("? [a]\n: 1", &[("2:3: error RCL6105: ", "scalar")]),
+        (
+            "secrets:\n  a:\n    env: !secret A\n  b:\n    env: !!seq A",
+            &[
+                ("4:10: error RCL6105: ", "secret"),
+                ("6:10: error RCL6105: ", "another kind"),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn errors_of_the_keys() {
+    errors(&[
+        (
+            "secret:\n  a: {env: A}\nlimit: 1",
+            &[
+                ("2:1: error RCL6103: ", "secret; the keys are"),
+                ("4:1: error RCL6103: ", "limit;"),
             ],
         ),
         (
-            "lint:\n  camel-case: off\n  camel-case: error\n",
-            &[(3, 3, "twice")],
+            "secrets: [a]\nlimits: 5\npackages: x\nallow: 1\nlint: [camel-case]",
+            &[
+                ("2:10: error RCL6103: ", "secrets is a mapping"),
+                ("3:9: error RCL6103: ", "limits"),
+                ("4:11: error RCL6103: ", "packages"),
+                ("5:8: error RCL6103: ", "allow"),
+                ("6:7: error RCL6103: ", "lint"),
+            ],
         ),
-        ("lint: [camel-case]\n", &[(1, 7, "mapping")]),
-        ("lint:\n  camel-case: [off]\n", &[(2, 15, "camel-case")]),
-        ("- lint\n", &[(1, 1, "mapping")]),
-        ("lint: {camel-case: off\n", &[(2, 1, "")]),
+        // A section without a value is null, not an empty mapping. The place
+        // of a value that is not there is the colon.
+        ("lint:", &[("2:5: error RCL6103: ", "lint is a mapping")]),
+    ]);
+}
+
+#[test]
+fn errors_of_secrets() {
+    errors(&[
+        (
+            "secrets:\n  a: {}\n  b: {env: B, file: b}\n  c: {vault: c}",
+            &[
+                ("3:6: error: ", "one key"),
+                ("4:6: error: ", "one key"),
+                ("5:7: error RCL6103: ", "env, file and command"),
+            ],
+        ),
+        (
+            "secrets:\n  a-b: {env: A}\n  1a: {env: A}",
+            &[("3:3: error: ", "a-b"), ("4:3: error: ", "1a")],
+        ),
+        (
+            "secrets:\n  a: {env: 1}\n  b: {file: true}\n  c: {env: }\n  d: {file: \"\"}\n  e: {env: [A]}",
+            &[
+                ("3:12: error RCL6103: ", "put 1 in quotes"),
+                ("4:13: error RCL6103: ", "put true in quotes"),
+                ("5:", "not null"),
+                ("6:13: error: ", "empty"),
+                ("7:12: error RCL6103: ", "string"),
+            ],
+        ),
+        (
+            "secrets:\n  a: {command: pass}\n  b: {command: []}\n  c: {command: [pass, 5]}",
+            &[
+                ("3:16: error RCL6103: ", "list of strings"),
+                ("4:16: error: ", "no program"),
+                ("5:23: error RCL6103: ", "put 5 in quotes"),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn errors_of_limits_and_levels() {
+    errors(&[
+        (
+            "limits:\n  maxFileSize: 0\n  maxProjectSize: 5MB",
+            &[
+                ("3:16: error RCL6103: ", "maxFileSize"),
+                ("4:19: error RCL6103: ", "maxProjectSize"),
+            ],
+        ),
+        (
+            "limits:\n  maxFileSize: -1\n  maxProjectSize: 1.5\n  maxSize: 1",
+            &[
+                ("3:16: error RCL6103: ", "maxFileSize"),
+                ("4:19: error RCL6103: ", "maxProjectSize"),
+                ("5:3: error RCL6103: ", "maxSize"),
+            ],
+        ),
+        (
+            "lint:\n  no-such-rule: error\n  camel-case: warn\n  RCL7013: off\n  shell-in-exec: [off]",
+            &[
+                ("3:3: error: ", "no-such-rule"),
+                ("4:15: error: ", "camel-case"),
+                ("5:3: error: ", "RCL7013"),
+                ("6:18: error: ", "shell-in-exec"),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn errors_of_packages() {
+    errors(&[
+        (
+            "packages:\n  std/apt: {path: ./apt}\n  Acme/login: {path: ./a}\n  login: {path: ./a}\n  a/b/c: {path: ./a}",
+            &[
+                ("3:3: error: ", "standard package"),
+                ("4:3: error: ", "Acme/login"),
+                ("5:3: error: ", "login"),
+                ("6:3: error: ", "a/b/c"),
+            ],
+        ),
+        (
+            "packages:\n  a/a: {git: x}\n  a/b: {git: x, version: \"1\", path: ./x}\n  a/c: {path: x}\n  a/d: {url: x}",
+            &[
+                ("3:8: error: ", "git and version, or path"),
+                ("4:8: error: ", "git and version, or path"),
+                ("4:26: error: ", "range"),
+                ("5:15: error: ", "./ or ../"),
+                ("6:8: error: ", "git and version, or path"),
+                ("6:9: error RCL6103: ", "url"),
+            ],
+        ),
+        (
+            "packages:\n  a/a: {git: x, version: 1.4}\n  a/b: {git: x, version: ^01}\n  a/c: {git: x, version: ^1.2.3.4}\n  a/d: {git: x, version: 1.4.2}",
+            &[
+                ("3:26: error RCL6103: ", "put 1.4 in quotes"),
+                ("4:26: error: ", "^01"),
+                ("5:26: error: ", "^1.2.3.4"),
+            ],
+        ),
+        (
+            "allow:\n  native: [acme/login, acme/login, std/apt]\n  foreign: []",
+            &[
+                ("3:24: error: ", "twice"),
+                ("3:36: error: ", "standard package"),
+                ("4:3: error RCL6103: ", "foreign"),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn errors_of_the_language() {
+    // Rows: the manifest and the start of its only error.
+    let rows = [
+        ("", "1:1: error RCL6103: the manifest is a mapping"),
+        (
+            "# no keys\n",
+            "1:1: error RCL6103: the manifest is a mapping",
+        ),
+        (
+            "- language\n",
+            "1:1: error RCL6103: the manifest is a mapping",
+        ),
+        (
+            "lint: {}\n",
+            "1:1: error RCL6103: the key language is missing",
+        ),
+        ("language: 2\n", "1:11: error: runcil implements"),
+        (
+            "language: \"1\"\n",
+            "1:11: error RCL6103: language is an integer",
+        ),
+        (
+            "language: 1.0\n",
+            "1:11: error RCL6103: language is an integer",
+        ),
+        ("language:\n", "1:9: error RCL6103: language is an integer"),
     ];
     for (text, want) in rows {
-        let errors = lint_levels(text).expect_err(text);
-        assert_eq!(errors.len(), want.len(), "{text:?}: {errors:?}");
-        for (error, (line, column, word)) in errors.iter().zip(want.iter()) {
-            assert_eq!((error.line, error.column), (*line, *column), "{text:?}");
-            assert!(error.message.contains(word), "{text:?}: {error:?}");
-        }
+        let errors = Manifest::parse(text.as_bytes()).expect_err(text);
+        assert_eq!(errors.len(), 1, "{text:?}: {errors:?}");
+        let shown = errors[0].to_string();
+        assert!(shown.starts_with(want), "{text:?}: {shown}");
+    }
+    let errors = Manifest::parse(b"language: 1\n# \xff\n").expect_err("no UTF-8");
+    assert_eq!(
+        errors[0].to_string(),
+        "2:3: error RCL6101: the file is not valid UTF-8"
+    );
+}
+
+#[test]
+fn a_document_that_grows_by_its_aliases_is_too_large() {
+    // Every level doubles the nodes of the one before.
+    let mut text = String::from("language: 1\nlint:\n  a0: &a0 [x, x]\n");
+    for i in 1..40 {
+        text.push_str(&format!("  a{i}: &a{i} [*a{0}, *a{0}]\n", i - 1));
+    }
+    // Every level nests the one before.
+    let mut deep = String::from("language: 1\nlint:\n  a0: &a0 [x]\n");
+    for i in 1..200 {
+        deep.push_str(&format!("  a{i}: &a{i} [*a{}]\n", i - 1));
+    }
+    let brackets = format!("language: 1\nlint: {}", "[".repeat(100_000));
+    for text in [text, deep, brackets] {
+        let errors = Manifest::parse(text.as_bytes()).expect_err("too large");
+        let code = errors.last().and_then(|e| e.code);
+        assert_eq!(code, Some(rcl_diag::Code::LimitExceeded), "{errors:?}");
+    }
+}
+
+#[test]
+fn sizes() {
+    let rows = [
+        ("1", Some(1)),
+        ("1000000", Some(1_000_000)),
+        ("7B", Some(7)),
+        ("64MiB", Some(64 << 20)),
+        ("2TiB", Some(2 << 40)),
+        ("0", None),
+        ("0MiB", None),
+        ("", None),
+        ("MiB", None),
+        ("1 MiB", None),
+        ("1mib", None),
+        ("1MB", None),
+        ("-1", None),
+        ("99999999999999999999", None),
+        ("99999999TiB", None),
+    ];
+    for (text, want) in rows {
+        assert_eq!(parse_size(text), want, "{text:?}");
     }
 }

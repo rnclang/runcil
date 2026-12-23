@@ -941,7 +941,7 @@ const PROGRAM_OPTIONS: &[&str] = &[
 /// letter or a digit, and an underscore becomes a hyphen
 /// (design/spec-review.md of rnclang/rnclang, the command line of a
 /// scenario).
-fn option_name(name: &str) -> String {
+pub fn option_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 4);
     let mut prev: Option<char> = None;
     for c in name.chars() {

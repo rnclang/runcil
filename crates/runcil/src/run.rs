@@ -14,6 +14,7 @@ use rcl_toolchain::{Target, Toolchain};
 
 use crate::build::{Toolset, link_mode, llvm, open_cache, parse_link};
 use crate::inventory;
+use crate::secrets::Sources;
 use crate::source::checked_plan;
 use crate::{Failure, status};
 
@@ -39,6 +40,13 @@ const FLAG_OPTIONS: [&str; 5] = [
     "--run-handlers",
     "--no-history",
 ];
+
+/// Whether the option `name` of a program, without `--`, takes a value.
+pub fn takes_value(name: &str) -> bool {
+    let inventory = ["forks", "max-failures"];
+    let mut known = VALUE_OPTIONS.iter().map(|option| &option[2..]);
+    inventory.contains(&name) || known.any(|option| option == name)
+}
 
 /// How long a build runs before `run` says so on a terminal.
 const PROGRESS_DELAY: Duration = Duration::from_millis(500);
@@ -117,6 +125,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         &args,
         show.then_some(path),
         |pack| rcl_llvm::generate_with_resources(&input.checked.plan, pack, &input.store),
+        || Sources::obtain(&input.checked.plan, &input.manifest, &input.root, &args),
     )
 }
 
@@ -134,13 +143,15 @@ pub struct Program {
 }
 
 impl Program {
-    /// Generate, link if needed and replace the current process.
+    /// Generate, link if needed and replace the current process. `sources`
+    /// gives the options for the secrets, right before the program starts.
     pub fn execute(
         self,
         arg0: &str,
         args: &[&str],
         show: Option<&Path>,
         emit: impl FnOnce(&rcl_llvm::Pack) -> Result<String, rcl_llvm::Error>,
+        sources: impl FnOnce() -> Result<Sources, Failure>,
     ) -> Result<u8, Failure> {
         let dir = rcl_cache::dir().map_err(Failure::Error)?;
         let cache = open_cache(&dir)?;
@@ -149,6 +160,8 @@ impl Program {
         let ir = emit(&set.pack).map_err(llvm)?;
         let build = |work: &Path| progress(show, || set.link(&ir, self.link, work));
         let mut again = !self.no_cache;
+        let mut sources = Some(sources);
+        let mut secrets = Sources::default();
         loop {
             let program = if self.no_cache {
                 build(&cache.work()?)?
@@ -156,7 +169,18 @@ impl Program {
                 let key = set.key(&ir, self.link);
                 cache.program(&key, |work| build(work))?.path
             };
-            let error = Command::new(&program).arg0(arg0).args(args).exec();
+            if let Some(sources) = sources.take() {
+                secrets = sources()?;
+            }
+            let pipes = |e| Failure::Error(format!("the pipe of a secret: {e}"));
+            secrets.pass(true).map_err(pipes)?;
+            let error = Command::new(&program)
+                .arg0(arg0)
+                .args(&secrets.options)
+                .args(args)
+                .exec();
+            // The tools of another build do not get the values.
+            secrets.pass(false).map_err(pipes)?;
             // A trim can remove an entry between the lookup and the start.
             // Build it once more in that case.
             if error.kind() == std::io::ErrorKind::NotFound && again {

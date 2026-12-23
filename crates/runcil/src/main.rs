@@ -13,6 +13,7 @@ mod inventory;
 mod licenses;
 mod lint;
 mod run;
+mod secrets;
 mod source;
 mod test;
 mod toolchain;
@@ -80,7 +81,8 @@ pub mod status {
     pub const OK: u8 = 0;
     /// The command failed, or `fmt --check` found a file that would change.
     pub const FAILED: u8 = 1;
-    /// The command line is not valid, or a file cannot be read.
+    /// The command line or the manifest is not valid, or a file cannot be
+    /// read.
     pub const USAGE: u8 = 2;
     /// A scenario has errors of syntax or of the check.
     pub const INVALID: u8 = 3;
@@ -224,6 +226,10 @@ The options of a program can also stand before the path: --args-file,
 --events, --verbose, --dry-run, --exit-code, --secret-env, --secret-file,
 --secret-fd, --inventory, --limit, --run-handlers, --history and
 --no-history.
+
+A secret that no option gives comes from its entry under secrets in
+runcil.yaml at the root of the project: env, file or command. Then
+RUNCIL_SECRET_name and a question on the terminal follow.
 
 With --inventory, a scenario without a parameter of the type Inventory runs
 on every selected host, after a check that reaches all of them. Before the
@@ -395,6 +401,7 @@ fn main() -> ExitCode {
             status::FAILED
         }
         Err(Failure::Reported) => status::FAILED,
+        Err(Failure::Refused) => status::USAGE,
     };
     ExitCode::from(code)
 }
@@ -409,6 +416,9 @@ pub enum Failure {
     Error(String),
     /// The command failed and has printed why.
     Reported,
+    /// The project or the command line is not valid, and the errors are
+    /// printed.
+    Refused,
 }
 
 impl From<rcl_toolchain::Error> for Failure {

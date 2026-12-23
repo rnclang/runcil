@@ -9,6 +9,7 @@ use rcl_toolchain::Target;
 
 use crate::build::{link_mode, parse_link};
 use crate::run::Program;
+use crate::secrets::Sources;
 use crate::{Failure, source, status};
 
 /// Check every entry before building anything. Only a selected entry
@@ -108,9 +109,13 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
         offline,
         no_cache,
     }
-    .execute("runcil test", &[], None, |pack| {
-        rcl_llvm::generate_tests(&files, pack)
-    })
+    .execute(
+        "runcil test",
+        &[],
+        None,
+        |pack| rcl_llvm::generate_tests(&files, pack),
+        || Ok(Sources::default()),
+    )
 }
 
 /// Report names relative to the working directory. Avoid embedding the

@@ -27,6 +27,49 @@ Everything after the path belongs to the scenario. The options that every
 program has, such as `--events`, `--verbose` or `--args-file`, can also stand
 before the path; `run` passes them on before the arguments of the scenario.
 
+## Secrets
+
+For each secret of the scenario, `run` uses the first source that applies:
+
+1. An option: `--secret-env name=VARIABLE`, `--secret-file name=path` or
+   `--secret-fd name=N`.
+2. The entry for the name under `secrets` in `runcil.yaml` at the root of
+   the project.
+3. The variable `RUNCIL_SECRET_` followed by the name.
+4. A question on the terminal.
+
+```yaml
+language: 1
+
+secrets:
+  registryToken:
+    env: REGISTRY_TOKEN
+  deployKey:
+    file: keys/deploy
+  vaultToken:
+    command: ["pass", "show", "infrastructure/vault"]
+```
+
+A program that `build` wrote reads no manifest, so it has only the other
+three sources. `run` turns the entries of the manifest into options of the
+program:
+
+| Entry | Option | Notes |
+|---|---|---|
+| `env` | `--secret-env` | |
+| `file` | `--secret-file` | A path is relative to the root of the project |
+| `command` | `--secret-fd` | `run` starts the command after the build, reads its output and hands it to the program through a pipe |
+
+A command runs in the root of the project with an empty input. A program
+with a slash in its name is a path relative to the root. Its standard error
+is not shown. A command that does not start, that fails, or whose output is
+larger than 16 KiB ends `run` with the status 2, and the message names the
+secret and the program. The value is in no argument, no variable and no
+file.
+
+`run` starts no command for a secret that an option gives, for a name that
+the scenario does not declare, and for `--help` and `--version`.
+
 ## Supplied arguments and parameter values
 
 Use `args` for the values the caller supplied and `params` for the values
@@ -57,7 +100,8 @@ diagnostics of the check, the warnings about parts of `RUNCIL_TOOLCHAIN`, and
 `Building <path>` if a build takes longer than half a second. That line
 appears on a terminal only, not with `--events json`, and is removed when
 the build ends. A scenario with an error ends `run` with the status 3, an
-invalid command line with 2, and a failed build with 1. Standard output
+invalid command line or `runcil.yaml` with 2, and a failed build with 1.
+Standard output
 holds the output of the scenario and nothing else. In a dry run it holds the
 report of the dry run instead.
 

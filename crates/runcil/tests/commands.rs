@@ -627,7 +627,7 @@ fn the_root_follows_the_entry_and_imports_are_protected_build_inputs() {
         runcil(path, &["check", "--project-root=.", "dir/main.rcl"], "").0,
         0
     );
-    fs::write(path.join("runcil.yaml"), "").unwrap();
+    fs::write(path.join("runcil.yaml"), "language: 1\n").unwrap();
     assert_eq!(runcil(path, &["check", "dir/main.rcl"], "").0, 0);
 
     fs::hard_link(path.join("lib.rcl"), path.join("link")).unwrap();
@@ -714,6 +714,73 @@ fn project_limits_are_checked_before_reading_or_building() {
         runcil(path, &["check", "--max-file-size=4KiB", "root.rcl"], "").0,
         0
     );
+
+    // The manifest sets a limit, and an option wins over it.
+    for limit in ["maxFileSize: 1KiB", "maxProjectSize: 4096"] {
+        let manifest = format!("language: 1\nlimits:\n  {limit}\n");
+        fs::write(path.join("runcil.yaml"), manifest).unwrap();
+        for command in ["check", "doc", "test", "lint", "run", "build"] {
+            let (status, _, err) = runcil(path, &[command, "root.rcl"], "");
+            assert_eq!(status, 3, "{command}, {limit}: {err}");
+            assert!(err.contains("root.rcl:1:8: error RCL2107"), "{err}");
+        }
+        let options = ["--max-file-size=1MiB", "--max-project-size=1MiB"];
+        let (status, _, err) = runcil(path, &["check", options[0], options[1], "root.rcl"], "");
+        assert_eq!(status, 0, "{limit}: {err}");
+    }
+}
+
+#[test]
+fn an_error_of_the_manifest_is_an_error_of_every_command_that_loads_a_project() {
+    let dir = Temp::new("manifest");
+    let path = &dir.0;
+    fs::create_dir(path.join("sub")).unwrap();
+    // The errors of the scenario are not reported: nothing is checked.
+    fs::write(path.join("sub/main.rcl"), "mesage \"Hello\"\n").unwrap();
+    let manifest = "language: 1\nsecret:\n  token: {env: TOKEN}\nlimits: {maxFileSize: 0}\n";
+    fs::write(path.join("runcil.yaml"), manifest).unwrap();
+    for command in ["check", "doc", "test", "lint", "run", "build"] {
+        let (status, out, err) = runcil(path, &[command, "sub/main.rcl"], "");
+        assert_eq!((status, out.as_str()), (2, ""), "{command}: {err}");
+        let lines: Vec<_> = err.lines().collect();
+        assert_eq!(lines.len(), 2, "{command}: {err}");
+        for (line, start) in lines.iter().zip([
+            "runcil.yaml:2:1: error RCL6103: the manifest has no key secret",
+            "runcil.yaml:4:23: error RCL6103: maxFileSize",
+        ]) {
+            assert!(line.starts_with(start), "{command}: {err}");
+        }
+    }
+    // fmt loads no project.
+    assert_eq!(runcil(path, &["fmt", "--check", "sub/main.rcl"], "").0, 0);
+
+    // A valid scenario does not run either, above all not for a project that
+    // needs a later tool.
+    fs::write(path.join("sub/main.rcl"), "message \"Hello\"\n").unwrap();
+    for (manifest, starts) in [
+        ("language: 99\n", vec!["1:11: error: "]),
+        (
+            "language: 99\nnonsense: true\n",
+            vec!["1:11: error: ", "2:1: error RCL6103: "],
+        ),
+        ("language: [\n", vec!["2:1: error RCL6101: "]),
+        (
+            "lint:\n  nosuchrule: error\n",
+            vec!["1:1: error RCL6103: ", "2:3: error: "],
+        ),
+    ] {
+        fs::write(path.join("runcil.yaml"), manifest).unwrap();
+        for command in ["check", "doc", "test", "lint", "run", "build"] {
+            let (status, out, err) = runcil(path, &[command, "sub/main.rcl"], "");
+            assert_eq!((status, out.as_str()), (2, ""), "{command}: {err}");
+            let lines: Vec<_> = err.lines().collect();
+            assert_eq!(lines.len(), starts.len(), "{command}, {manifest:?}: {err}");
+            for (line, start) in lines.iter().zip(&starts) {
+                let start = format!("runcil.yaml:{start}");
+                assert!(line.starts_with(&start), "{command}, {manifest:?}: {err}");
+            }
+        }
+    }
 }
 
 #[test]

@@ -112,6 +112,8 @@ rule the level `off`, `advice` (the default) or `error`. A rule at the
 level `error` reports its advice as errors.
 
 ```yaml
+language: 1
+
 lint:
   camel-case: error
   unused-nolint: off
@@ -1323,6 +1325,31 @@ Use `--project-root DIR`, `--max-file-size 256MiB` or
 `run` to override the root or the default limits. Sizes are positive
 integers with an optional unit of B, KiB, MiB, GiB or TiB.
 
+`runcil.yaml` holds the settings of the project. Only `language` is
+required:
+
+```yaml
+language: 1
+
+secrets:
+  registryToken:
+    env: REGISTRY_TOKEN
+
+limits:
+  maxFileSize: 64MiB
+  maxProjectSize: 512MiB
+
+lint:
+  camel-case: error
+```
+
+An option of the command line wins over a limit of the manifest.
+[docs/run.md](docs/run.md#secrets) describes the sources of secrets. Every
+command that loads a project checks the whole manifest first. It prints each
+error with its place, such as `runcil.yaml:3:1`, checks nothing and exits
+with 2. The sections `packages` and `allow` are checked and have no effect
+yet.
+
 ## Generate a scenario reference
 
 Use whole lines that start with `##` to describe a file or declaration.
@@ -1507,7 +1534,7 @@ canonical formatting and diagnostics. The tool stage builds `runcil` and
 calls `runcil run --link objects` on each scenario with `output: args` to
 compare supplied arguments or the exit status. It needs a pack and kit
 for the host. To work on the parser without those tools, add
-`--skip tool_cases_of_the_specification --skip test_projects_of_the_specification --skip evaluate_cases_of_the_specification --skip run_cases_of_the_specification --skip run_cases_of_the_examples --skip an_expression_that_reads_an_unknown_value_is_unknown`
+`--skip tool_cases_of_the_specification --skip test_projects_of_the_specification --skip evaluate_cases_of_the_specification --skip run_cases_of_the_specification --skip run_cases_of_the_examples --skip an_expression_that_reads_an_unknown_value_is_unknown --skip sources::`
 after the `--` separator.
 
 The `evaluate` stage builds one program for each case file and starts it

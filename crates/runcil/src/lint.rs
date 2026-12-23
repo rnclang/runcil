@@ -1,9 +1,6 @@
 //! `runcil lint` (design/architecture.md, section 9): the check of each
 //! entry file, then the advice of the lint rules on it.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-
 use rcl_diag::{Diagnostic, Severity, Source};
 use rcl_lint::{Level, Registry};
 
@@ -48,22 +45,14 @@ pub fn lint(args: &[&str]) -> Result<u8, Failure> {
     let contracts = rcl_contract::spec();
     let profiles = source::profiles_of(&target, os)?;
     let registry = Registry::standard();
-    let mut levels: HashMap<PathBuf, HashMap<String, Level>> = HashMap::new();
     let mut code = status::OK;
     for file in &files {
-        let project = rcl_project::Project::load(file, &target, &options)
-            .map_err(|e| source::unreadable(file, &e))?;
+        let project = source::load(file, &target, &options)?;
         if project.excluded() && !named.contains(file) {
             continue;
         }
-        let root = project.root().to_path_buf();
-        if !levels.contains_key(&root) {
-            match manifest(&root)? {
-                Some(read) => levels.insert(root.clone(), read),
-                None => return Ok(status::USAGE),
-            };
-        }
-        let level = |name: &str| levels[&root].get(name).copied().unwrap_or_default();
+        let levels = &project.manifest().lint;
+        let level = |name: &str| levels.get(name).copied().unwrap_or_default();
         let result = project.check_with(&contracts, &profiles, &registry);
         let checked = result.is_ok();
         if let Err(diags) = result {
@@ -99,32 +88,4 @@ pub fn lint(args: &[&str]) -> Result<u8, Failure> {
         }
     }
     Ok(code)
-}
-
-/// The levels of the lint rules in the manifest of the project with the
-/// root `root`, or `None` after its errors are printed.
-fn manifest(root: &Path) -> Result<Option<HashMap<String, Level>>, Failure> {
-    let path = root.join(rcl_project::MANIFEST);
-    let text = match std::fs::read(&path) {
-        Ok(bytes) => String::from_utf8(bytes)
-            .map_err(|_| Failure::Input(format!("{}: not UTF-8", path.display())))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Some(HashMap::new())),
-        Err(e) => return Err(source::unreadable(&path, &e)),
-    };
-    match rcl_project::lint_levels(&text) {
-        Ok(levels) => Ok(Some(levels)),
-        Err(errors) => {
-            let name = source::relative(&path);
-            for error in errors {
-                eprintln!(
-                    "{}:{}:{}: error: {}",
-                    name.display(),
-                    error.line,
-                    error.column,
-                    error.message
-                );
-            }
-            Ok(None)
-        }
-    }
 }

@@ -95,7 +95,8 @@ impl Runner {
         compare_project(case, &output)
     }
 
-    fn write_project(&self, dir: &str, files: &[(String, String)]) -> PathBuf {
+    /// Writes the files of a project into a new directory.
+    pub fn write_project(&self, dir: &str, files: &[(String, String)]) -> PathBuf {
         let root = self.work.join(dir);
         fs::create_dir(&root).expect("a new project directory");
         for (name, content) in files {
@@ -165,7 +166,8 @@ impl Runner {
         !String::from_utf8_lossy(&stderr).starts_with("runcil: unknown command")
     }
 
-    fn command(&self, path: &Path) -> Command {
+    /// `runcil` with its working directory.
+    pub fn command(&self, path: &Path) -> Command {
         let mut command = Command::new(self.executable);
         if let Some(paths) = env::var_os("RUNCIL_TOOLCHAIN") {
             let from = env::current_dir().unwrap();
