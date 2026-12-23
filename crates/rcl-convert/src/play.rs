@@ -60,14 +60,30 @@ impl Ty {
 struct Binding {
     ident: String,
     ty: Ty,
+    /// `register` or `set_fact` gave the name. Ansible prefers it to the
+    /// `vars` of a task or a block.
+    fact: bool,
 }
 
 /// What a name means where it is read.
 enum Found {
-    /// A variable of the task or of a block around it: its value.
+    /// A variable whose value is put in: one of the task or of a block around
+    /// it, or one of the play that reads a variable with another value here.
     Value(Arg),
     /// A name of the scenario.
     Bound(Binding),
+    /// A name that a group around another step keeps, with the line of the
+    /// block.
+    Hidden(usize),
+}
+
+/// A part of a text.
+enum Piece {
+    /// Text that the input gives.
+    Text(String),
+    /// An expression of a scalar type whose text in an insertion is the one
+    /// that Ansible writes.
+    Expr(String, Ty),
 }
 
 /// The state that a task changes. A task that is not converted leaves it
@@ -86,29 +102,48 @@ pub struct State {
     vars: Vec<(String, Arg)>,
     item: Option<(String, Binding)>,
     tags: HashMap<String, String>,
-    /// The text of the values of the play that are literal strings, by
-    /// the name of the scenario.
+    /// The text of the values of the play that the input gives as a string,
+    /// by the name of the scenario.
     literals: HashMap<String, String>,
+    /// The values of the play that read other variables, by the name of the
+    /// scenario. Ansible evaluates such a value where it is used.
+    lazy: HashMap<String, Lazy>,
     /// Variables of the play that are not converted yet: a value that reads
     /// one waits for it.
     pending: HashSet<String>,
+    /// A repository of APT was added since the index of the packages was read.
+    /// `apt_repository` refreshes the index itself, and `apt.repository`
+    /// leaves that to `package`.
+    pub stale_index: bool,
     /// How often the task has put in the value of a variable: a cycle of
     /// variables ends at the limit.
     expansions: usize,
+}
+
+/// A value of the play that reads other variables.
+#[derive(Debug, Clone)]
+struct Lazy {
+    value: Arg,
+    /// The variables that it reads, and the names of the scenario that they
+    /// had where the value was converted.
+    reads: Vec<(String, String)>,
 }
 
 /// The keywords that a block or a task gives to the tasks inside it.
 #[derive(Debug, Clone, Default)]
 struct Inherit {
     when: Vec<String>,
-    /// The names that the conditions in `when` read. Ansible evaluates the
-    /// condition of a block for each task, with the variables of the task.
+    /// The names that the conditions in `when` read, also through the values
+    /// of other variables. Ansible evaluates the condition of a block for
+    /// each task, with the variables of the task.
     reads: Vec<String>,
     elevate: Option<bool>,
     as_user: Option<Arg>,
     ignore_errors: bool,
     tags: Vec<String>,
     env: Vec<(String, Arg)>,
+    /// A block around the task gives an environment.
+    block_env: bool,
     vars: Vec<(String, Arg)>,
 }
 
@@ -397,27 +432,84 @@ impl<'a> Play<'a> {
         candidate
     }
 
-    fn bind(&mut self, name: &str, ident: String, ty: Ty) {
+    fn bind(&mut self, name: &str, ident: String, ty: Ty, fact: bool) {
         let scope = self.st.scopes.last_mut().expect("a scope");
-        scope.insert(name.to_owned(), Binding { ident, ty });
+        scope.insert(name.to_owned(), Binding { ident, ty, fact });
         self.st.hidden.remove(name);
     }
 
+    /// What `name` means here, in the order of precedence of Ansible: the
+    /// loop variable, what `register` and `set_fact` gave, the `vars` of the
+    /// task and its blocks, and the variables of the play.
     fn lookup(&self, name: &str) -> Option<Found> {
-        if let Some((_, v)) = self.st.vars.iter().rev().find(|(k, _)| k == name) {
-            return Some(Found::Value(v.clone()));
-        }
         if let Some((n, b)) = &self.st.item
             && n == name
         {
             return Some(Found::Bound(b.clone()));
         }
-        for scope in self.st.scopes.iter().rev() {
-            if let Some(b) = scope.get(name) {
-                return Some(Found::Bound(b.clone()));
+        if let Some(line) = self.st.hidden.get(name) {
+            return Some(Found::Hidden(*line));
+        }
+        let bound = self.st.scopes.iter().rev().find_map(|s| s.get(name));
+        if let Some(b) = bound.filter(|b| b.fact) {
+            return Some(Found::Bound(b.clone()));
+        }
+        if let Some((_, v)) = self.st.vars.iter().rev().find(|(k, _)| k == name) {
+            return Some(Found::Value(v.clone()));
+        }
+        let b = bound?;
+        Some(match self.st.lazy.get(&b.ident) {
+            Some(lazy) if self.moved(&b.ident) => Found::Value(lazy.value.clone()),
+            _ => Found::Bound(b.clone()),
+        })
+    }
+
+    /// Whether a value of the play reads, directly or through other values, a
+    /// variable that means something else here than where the value was
+    /// converted.
+    fn moved(&self, ident: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut todo = vec![ident];
+        while let Some(ident) = todo.pop() {
+            let Some(lazy) = self.st.lazy.get(ident).filter(|_| seen.insert(ident)) else {
+                continue;
+            };
+            for (name, was) in &lazy.reads {
+                let fact = |s: &HashMap<String, Binding>| s.get(name).is_some_and(|b| b.fact);
+                if self.st.hidden.contains_key(name)
+                    || self.st.vars.iter().any(|(k, _)| k == name)
+                    || self.st.item.as_ref().is_some_and(|(n, _)| n == name)
+                    || self.st.scopes.iter().any(fact)
+                {
+                    return true;
+                }
+                todo.push(was);
             }
         }
-        None
+        false
+    }
+
+    /// `names` and every name that their values read, directly or through
+    /// other values.
+    fn reached(&self, names: Vec<String>) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut todo = names;
+        while let Some(name) = todo.pop() {
+            if out.contains(&name) {
+                continue;
+            }
+            match self.lookup(&name) {
+                Some(Found::Value(v)) => todo.extend(names_read(&v)),
+                Some(Found::Bound(b)) => {
+                    if let Some(lazy) = self.st.lazy.get(&b.ident) {
+                        todo.extend(lazy.reads.iter().map(|(n, _)| n.clone()));
+                    }
+                }
+                Some(Found::Hidden(_)) | None => {}
+            }
+            out.push(name);
+        }
+        out
     }
 
     /// The text of `name` if it is a string that the input gives literally.
@@ -428,28 +520,31 @@ impl<'a> Play<'a> {
                 _ => None,
             },
             Found::Bound(b) => self.st.literals.get(&b.ident).cloned(),
+            Found::Hidden(_) => None,
         }
     }
 
     /// The name of the scenario that `name` reads, declared as a parameter
     /// of the type `want` if nothing defines it.
     fn var(&mut self, name: &str, want: Ty, line: usize) -> Result<Found, Reason> {
-        if let Some(found) = self.lookup(name) {
-            if matches!(found, Found::Value(_)) {
+        match self.lookup(name) {
+            Some(Found::Value(v)) => {
                 self.st.expansions += 1;
                 if self.st.expansions > 1000 {
                     return Err("the variables of the task refer to each other in a cycle".into());
                 }
+                return Ok(Found::Value(v));
             }
-            return Ok(found);
+            Some(Found::Hidden(at)) => {
+                return Err(format!(
+                    "{name} is set inside the block at line {at}, and a group keeps its names"
+                ));
+            }
+            Some(found) => return Ok(found),
+            None => {}
         }
         if self.st.pending.contains(name) {
             return Err(WAIT.into());
-        }
-        if let Some(at) = self.st.hidden.get(name) {
-            return Err(format!(
-                "{name} is set inside the block at line {at}, and a group keeps its names"
-            ));
         }
         if magic(name) {
             return Err(format!("the variable {name} of Ansible is not converted"));
@@ -467,13 +562,18 @@ impl<'a> Play<'a> {
             Binding {
                 ident: ident.clone(),
                 ty: want,
+                fact: false,
             },
         );
         self.note(
             line,
             format!("the variable {name} became the parameter {ident}"),
         );
-        Ok(Found::Bound(Binding { ident, ty: want }))
+        Ok(Found::Bound(Binding {
+            ident,
+            ty: want,
+            fact: false,
+        }))
     }
 
     fn jinja(text: &str) -> Reason {
@@ -490,69 +590,221 @@ impl<'a> Play<'a> {
         Self::jinja(text)
     }
 
-    /// An expression of the type `string`.
-    pub fn string(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
+    /// The parts of a text: what the input gives, and expressions.
+    fn pieces(&mut self, a: &Arg, line: usize) -> Result<Vec<Piece>, Reason> {
+        if let Some(text) = a.literal_text() {
+            return Ok(vec![Piece::Text(text.to_owned())]);
+        }
         match a {
-            Arg::Scalar {
-                value: Scalar::Str(s),
-                ..
-            } => Ok(source::string(s)),
-            Arg::Scalar {
-                value: Scalar::Int(_) | Scalar::Float(_) | Scalar::Bool(_),
-                raw,
-            } => Ok(source::string(raw)),
-            Arg::Scalar {
-                value: Scalar::Null,
-                ..
-            } => Err("a value is empty".into()),
-            Arg::Scalar {
-                value: Scalar::Vault,
-                ..
-            } => Err("a value under !vault is not converted".into()),
-            Arg::Scalar {
-                value: Scalar::Template(t),
-                ..
-            } => {
-                if let Some(name) = value::single_name(t) {
-                    return match self.var(name, Ty::Str, line)? {
-                        Found::Value(v) => self.string(&v, line),
-                        Found::Bound(b) if b.ty == Ty::Str => Ok(b.ident),
-                        Found::Bound(b) if b.ty.is_scalar() => Ok(format!("\"$({})\"", b.ident)),
-                        Found::Bound(_) => Err(format!("{name} is not a string")),
-                    };
+            Arg::Scalar { value, .. } => match value {
+                Scalar::Template(t) => {
+                    let parts = value::parts(t).ok_or_else(|| Self::jinja(t))?;
+                    self.joined(&parts, line)
                 }
-                let parts = value::parts(t).ok_or_else(|| Self::jinja(t))?;
-                let mut out = String::from("\"");
-                for part in parts {
-                    match part {
-                        value::Part::Text(text) => out.push_str(&source::escape(&text)),
-                        value::Part::Name(name) => out.push_str(&self.insertion(&name, line)?),
-                    }
-                }
-                out.push('"');
-                Ok(out)
-            }
+                Scalar::Vault => Err("a value under !vault is not converted".into()),
+                Scalar::Other(reason) => Err(reason.clone()),
+                _ => Err("a value is empty".into()),
+            },
             Arg::List(_) => Err("a list stands where a string is expected".into()),
             Arg::Map(_) => Err("a mapping stands where a string is expected".into()),
         }
     }
 
+    /// The parts of a template, with the values of its names.
+    fn joined(&mut self, parts: &[value::Part], line: usize) -> Result<Vec<Piece>, Reason> {
+        let mut out = Vec::new();
+        for part in parts {
+            match part {
+                value::Part::Text(t) => out.push(Piece::Text(t.clone())),
+                value::Part::Name(name) => out.extend(self.inserted(name, line)?),
+            }
+        }
+        // Ansible ends the result with the line breaks of the template, but
+        // it adds only those that the last value does not bring.
+        if let [.., value::Part::Name(_), value::Part::Text(end)] = parts
+            && end.bytes().all(|b| b == b'\n')
+            && let [before @ .., Piece::Text(_)] = out.as_slice()
+        {
+            let value = self.shown(before);
+            let brought = value.len() - value.trim_end_matches('\n').len();
+            let missing = end.len().saturating_sub(brought);
+            out.pop();
+            out.push(Piece::Text("\n".repeat(missing)));
+        }
+        out.retain(|p| !matches!(p, Piece::Text(t) if t.is_empty()));
+        Ok(out)
+    }
+
+    /// The parts of a command line. Ansible splits the line after it puts the
+    /// values in, so a value whose text would split is put in here: the text
+    /// that the input gives is split, and what a parameter brings stays one
+    /// word.
+    pub fn command_parts(&self, parts: &[value::Part]) -> Result<Vec<value::Part>, Reason> {
+        let mut out = Vec::new();
+        self.expand(parts, 0, &mut out)?;
+        Ok(out)
+    }
+
+    fn expand(
+        &self,
+        parts: &[value::Part],
+        depth: usize,
+        out: &mut Vec<value::Part>,
+    ) -> Result<(), Reason> {
+        if depth > 32 || out.len() > 1000 {
+            return Err("the variables of the command are too deep to be converted".into());
+        }
+        let splits = |p: &value::Part| {
+            matches!(p, value::Part::Text(t)
+                if t.contains(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '\\')))
+        };
+        for part in parts {
+            let inner = match part {
+                value::Part::Text(_) => None,
+                value::Part::Name(name) => match self.lookup(name) {
+                    _ if self.known_text(name).is_some() => {
+                        self.known_text(name).map(|t| vec![value::Part::Text(t)])
+                    }
+                    Some(Found::Value(v)) => template_parts(&v),
+                    Some(Found::Bound(b)) => {
+                        let lazy = self.st.lazy.get(&b.ident);
+                        lazy.and_then(|l| template_parts(&l.value))
+                    }
+                    _ => None,
+                },
+            };
+            let mut value = Vec::new();
+            if let Some(inner) = inner {
+                self.expand(&inner, depth + 1, &mut value)?;
+            }
+            if value.iter().any(splits) {
+                out.append(&mut value);
+            } else {
+                out.push(part.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// The parts of the value of `name` in a text.
+    fn inserted(&mut self, name: &str, line: usize) -> Result<Vec<Piece>, Reason> {
+        match self.var(name, Ty::Str, line)? {
+            Found::Value(v) => self.pieces(&v, line),
+            // Python writes a Boolean as True or False.
+            Found::Bound(b) if b.ty == Ty::Bool => Ok(vec![Piece::Expr(
+                format!("\"True\" if {} else \"False\"", b.ident),
+                Ty::Str,
+            )]),
+            Found::Bound(b) if b.ty.is_scalar() => Ok(vec![Piece::Expr(b.ident, b.ty)]),
+            _ => Err(format!("{name} is not a string")),
+        }
+    }
+
+    /// The expression of the type `string` with these parts.
+    fn quoted(pieces: Vec<Piece>) -> String {
+        if let [Piece::Expr(e, Ty::Str)] = pieces.as_slice() {
+            return e.clone();
+        }
+        let mut text = String::new();
+        let mut inside = String::new();
+        let mut inserts = false;
+        for piece in pieces {
+            match piece {
+                Piece::Text(t) => {
+                    inside.push_str(&source::escape(&t));
+                    text.push_str(&t);
+                }
+                Piece::Expr(e, _) => {
+                    inside.push_str(&format!("$({e})"));
+                    inserts = true;
+                }
+            }
+        }
+        if inserts {
+            format!("\"{inside}\"")
+        } else {
+            source::string(&text)
+        }
+    }
+
+    /// The text of `pieces` with U+2026, an ellipsis, in the place of what the
+    /// input does not give.
+    fn shown(&self, pieces: &[Piece]) -> String {
+        let known = |e: &String| self.st.literals.get(e).map_or("\u{2026}", String::as_str);
+        pieces
+            .iter()
+            .map(|p| match p {
+                Piece::Text(t) => t.as_str(),
+                Piece::Expr(e, _) => known(e),
+            })
+            .collect()
+    }
+
+    /// An expression of the type `string`.
+    pub fn string(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
+        self.pieces(a, line).map(Self::quoted)
+    }
+
+    /// The path of a file or a directory. Ansible puts the home directory in
+    /// for `~` and the environment for `$NAME`, and reads a relative path
+    /// from the directory where the module runs.
+    pub fn path(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
+        let pieces = self.pieces(a, line)?;
+        let shown = self.shown(&pieces);
+        if let Some(reason) = expanded(&shown) {
+            return Err(format!("the path {shown} is not converted: {reason}"));
+        }
+        if !shown.starts_with(['/', '\u{2026}']) && !shown.is_empty() {
+            return Err(format!(
+                "the relative path {shown} is not converted: write the whole path"
+            ));
+        }
+        Ok(Self::quoted(pieces))
+    }
+
+    /// What a link points to. A relative path stays as it is.
+    pub fn link_target(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
+        let pieces = self.pieces(a, line)?;
+        if let Some(reason) = expanded(&self.shown(&pieces)) {
+            return Err(format!("the source of the link is not converted: {reason}"));
+        }
+        Ok(Self::quoted(pieces))
+    }
+
+    /// The path of `creates` or `removes`, which is a pattern in Ansible.
+    pub fn plain_path(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
+        let pieces = self.pieces(a, line)?;
+        let shown = self.shown(&pieces);
+        if shown.contains(['*', '?', '[']) {
+            return Err(format!(
+                "the pattern {shown} is not converted: name one file, or test the pattern in a script of sh"
+            ));
+        }
+        self.path(a, line)
+    }
+
+    /// A word of a command.
+    pub fn word(&mut self, parts: &[value::Part], line: usize) -> Result<String, Reason> {
+        let pieces = self.joined(parts, line)?;
+        let shown = self.shown(&pieces);
+        if let Some(reason) = expanded(&shown) {
+            return Err(format!(
+                "the word {shown} of the command is not converted: {reason}, or write the command as a script of sh"
+            ));
+        }
+        Ok(Self::quoted(pieces))
+    }
+
     /// The text of an insertion of `name` in a string in double quotes.
     pub fn insertion(&mut self, name: &str, line: usize) -> Result<String, Reason> {
-        match self.var(name, Ty::Str, line)? {
-            Found::Value(v) => match v.scalar() {
-                Some(Scalar::Str(s)) => Ok(source::escape(s)),
-                Some(Scalar::Int(_) | Scalar::Bool(_) | Scalar::Float(_)) => {
-                    Ok(source::escape(v.literal_text().unwrap_or_default()))
-                }
-                _ => {
-                    let e = self.string(&v, line)?;
-                    Ok(format!("$({e})"))
-                }
-            },
-            Found::Bound(b) if b.ty.is_scalar() => Ok(format!("$({})", b.ident)),
-            Found::Bound(_) => Err(format!("{name} is not a string")),
-        }
+        Ok(self
+            .inserted(name, line)?
+            .into_iter()
+            .map(|p| match p {
+                Piece::Text(t) => source::escape(&t),
+                Piece::Expr(e, _) => format!("$({e})"),
+            })
+            .collect())
     }
 
     /// A value for text: a block literal for a literal of several lines.
@@ -588,7 +840,7 @@ impl<'a> Play<'a> {
                 match self.var(name, Ty::Bool, line)? {
                     Found::Value(v) => self.boolean(&v, line),
                     Found::Bound(b) if b.ty == Ty::Bool => Ok(b.ident),
-                    Found::Bound(_) => Err(format!("{name} is not a Boolean")),
+                    _ => Err(format!("{name} is not a Boolean")),
                 }
             }
             _ => Err("a Boolean is expected".into()),
@@ -608,7 +860,7 @@ impl<'a> Play<'a> {
                 match self.var(name, Ty::Int, line)? {
                     Found::Value(v) => self.int(&v, line),
                     Found::Bound(b) if b.ty == Ty::Int => Ok(b.ident),
-                    Found::Bound(_) => Err(format!("{name} is not an integer")),
+                    _ => Err(format!("{name} is not an integer")),
                 }
             }
             _ => Err("an integer is expected".into()),
@@ -619,7 +871,9 @@ impl<'a> Play<'a> {
     pub fn mode(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
         match a.scalar() {
             Some(Scalar::Int(n)) => {
-                let raw = a.literal_text().unwrap_or_default();
+                let Arg::Scalar { raw, .. } = a else {
+                    return Err("a mode is expected".into());
+                };
                 if !raw.starts_with('0') && *n != 0 {
                     return Err(format!(
                         "the mode {raw} is a decimal number; write it as \"0{raw}\""
@@ -640,7 +894,7 @@ impl<'a> Play<'a> {
                 match self.var(name, Ty::Int, line)? {
                     Found::Value(v) => self.mode(&v, line),
                     Found::Bound(b) if b.ty == Ty::Int => Ok(b.ident),
-                    Found::Bound(_) => Err(format!("{name} is not a mode")),
+                    _ => Err(format!("{name} is not a mode")),
                 }
             }
             _ => Err("a mode is expected".into()),
@@ -661,7 +915,7 @@ impl<'a> Play<'a> {
             Arg::Scalar {
                 value: Scalar::Str(s),
                 ..
-            } if commas && s.contains(',') => {
+            } if commas && (s.is_empty() || s.contains(',')) => {
                 let parts: Vec<String> = s
                     .split(',')
                     .map(str::trim)
@@ -679,7 +933,7 @@ impl<'a> Play<'a> {
                     Found::Value(v) => self.list(&v, line, commas),
                     Found::Bound(b) if b.ty == Ty::ListStr => Ok(b.ident),
                     Found::Bound(b) if b.ty == Ty::Str => Ok(format!("[{}]", b.ident)),
-                    Found::Bound(_) => Err(format!("{name} is not a list of strings")),
+                    _ => Err(format!("{name} is not a list of strings")),
                 }
             }
             _ => Ok(format!("[{}]", self.string(a, line)?)),
@@ -718,33 +972,43 @@ impl<'a> Play<'a> {
 
     fn cond_name(&mut self, name: &str, line: usize) -> Result<String, Reason> {
         match self.var(name, Ty::Bool, line)? {
-            Found::Value(v) => self.boolean(&v, line),
+            // Every text that is not empty is true for Jinja2, also "no".
+            Found::Value(v) => match v.scalar() {
+                Some(Scalar::Str(s)) => Err(format!(
+                    "the condition reads {name}, which is the text {s:?} and no Boolean"
+                )),
+                Some(Scalar::Template(_)) => self.cond(&v, line),
+                _ => self.boolean(&v, line),
+            },
             Found::Bound(b) if b.ty == Ty::Bool => Ok(b.ident),
-            Found::Bound(_) => Err(format!("{name} is not a Boolean")),
+            _ => Err(format!("{name} is not a Boolean")),
         }
     }
 
     /// The value of a variable of a play or of `set_fact`, and its type.
     fn value(&mut self, a: &Arg, line: usize) -> Result<(Value, Ty), Reason> {
         match a {
-            Arg::Scalar { value, raw } => match value {
+            Arg::Scalar { value, raw, .. } => match value {
                 Scalar::Str(s) => Ok((source::text_value(s), Ty::Str)),
                 Scalar::Int(n) => Ok((Value::Expr(n.to_string()), Ty::Int)),
-                Scalar::Float(_) => {
-                    let f: f64 = raw
-                        .replace('_', "")
-                        .parse()
-                        .map_err(|_| format!("{raw} is not converted"))?;
+                Scalar::Float(f) if *f == 0.0 || (1e-4..1e16).contains(&f.abs()) => {
                     Ok((Value::Expr(format!("{f:?}")), Ty::Float))
                 }
+                Scalar::Float(_) => Err(format!(
+                    "the number {raw} is not converted: Ansible and Runcil write it differently"
+                )),
+                Scalar::Other(reason) => Err(reason.clone()),
                 Scalar::Bool(b) => Ok((Value::Expr(b.to_string()), Ty::Bool)),
                 Scalar::Null => Err("the value is null".into()),
                 Scalar::Vault => Err("a value under !vault is not converted".into()),
                 Scalar::Template(t) => {
-                    let name = value::single_name(t).ok_or_else(|| Self::jinja(t))?;
+                    let Some(name) = value::single_name(t) else {
+                        return Ok((Value::Expr(self.string(a, line)?), Ty::Str));
+                    };
                     match self.var(name, Ty::Str, line)? {
                         Found::Value(v) => self.value(&v, line),
                         Found::Bound(b) => Ok((Value::Expr(b.ident), b.ty)),
+                        Found::Hidden(_) => Err(format!("{name} has no value here")),
                     }
                 }
             },
@@ -923,6 +1187,9 @@ impl<'a> Play<'a> {
         if let Some(v) = node.get("vars") {
             inh.vars.extend(own_vars(v, &inh.reads)?);
         }
+        if let Some(r) = node.get("register").and_then(Node::text) {
+            not_read("register sets", r, &inh.reads)?;
+        }
         self.st.vars = inh.vars.clone();
         self.keywords(node, &mut inh)?;
         let delegate = match node.get("delegate_to").map(Arg::of) {
@@ -939,7 +1206,7 @@ impl<'a> Play<'a> {
         let mut args = Args::of(
             short,
             node.get(module).unwrap_or(node),
-            modules::free(short),
+            modules::form(short),
         )?;
         if let Some(extra) = node.get("args") {
             args.extend(extra)?;
@@ -962,6 +1229,10 @@ impl<'a> Play<'a> {
             }
             modules::Out::Ops(ops) => ops,
         };
+        let always = node.get("when").is_none() && inh.when.is_empty() && each.is_none();
+        if always && matches!(short, "apt" | "package") {
+            self.st.stale_index = false;
+        }
         // item stays bound for when and environment.
         let items = self.finish_steps(node, ops, &inh, title, each, delegate);
         self.st.item = None;
@@ -1009,7 +1280,10 @@ impl<'a> Play<'a> {
         }
         if let Some(e) = node.get("environment") {
             match Arg::of(e) {
-                Arg::Map(entries) => inh.env.extend(entries),
+                Arg::Map(entries) => {
+                    inh.env.extend(entries);
+                    inh.block_env = true;
+                }
                 _ => return Err("an environment that is not a mapping is not converted".into()),
             }
         }
@@ -1063,9 +1337,7 @@ impl<'a> Play<'a> {
                         }
                     }
                     Found::Bound(b) if b.ty == Ty::ListStr => (b.ident, Ty::Str),
-                    Found::Bound(_) => {
-                        return Err(format!("the loop over {name} is not converted"));
-                    }
+                    _ => return Err(format!("the loop over {name} is not converted")),
                 }
             }
             _ => return Err("the loop is not a list".into()),
@@ -1077,6 +1349,7 @@ impl<'a> Play<'a> {
             Binding {
                 ident: ident.clone(),
                 ty,
+                fact: false,
             },
         ));
         Ok(format!("{ident} in {source}"))
@@ -1191,8 +1464,11 @@ impl<'a> Play<'a> {
                         value: Value::Block(entries),
                     });
                 }
-            } else if node.get("environment").is_some() {
-                return Err(format!("{} takes no environment", step.head));
+            } else if node.get("environment").is_some() || (host && inh.block_env) {
+                return Err(format!(
+                    "{} takes no environment: configure it on the machine, or run the program with exec and env",
+                    step.head
+                ));
             }
             let mut policy = policy.clone();
             if host || process {
@@ -1212,6 +1488,11 @@ impl<'a> Play<'a> {
                 });
             }
             if !notify.is_empty() {
+                // changed is null after an upgrade, which notifies nothing.
+                let latest = Prop::expr("state", source::string("latest"));
+                if step.head == "package" && props.contains(&latest) {
+                    return Err("state: latest with notify is not converted: package cannot tell whether it upgraded something, and then notifies nothing; package.upgrade can tell".into());
+                }
                 if !host {
                     return Err(format!("{} cannot notify a handler", step.head));
                 }
@@ -1227,7 +1508,7 @@ impl<'a> Play<'a> {
                 && let Some(name) = &register
             {
                 let alias = self.fresh(name, line, "result");
-                self.bind(name, alias.clone(), Ty::Result);
+                self.bind(name, alias.clone(), Ty::Result, true);
                 step.alias = Some(alias);
             }
             items.push(Item::Step(step));
@@ -1326,11 +1607,14 @@ impl<'a> Play<'a> {
         };
         let mut out = Vec::new();
         for name in names {
+            // Of several handlers with one name, the last one counts.
+            let named = self.handlers.iter().rposition(|(n, _, _)| *n == name);
             let found: Vec<String> = self
                 .handlers
                 .iter()
-                .filter(|(n, listen, _)| *n == name || listen.contains(&name))
-                .map(|(_, _, ident)| ident.clone())
+                .enumerate()
+                .filter(|(i, (_, listen, _))| Some(*i) == named || listen.contains(&name))
+                .map(|(_, (_, _, ident))| ident.clone())
                 .collect();
             if found.is_empty() {
                 return Err(format!("no handler of the play has the name {name:?}"));
@@ -1376,12 +1660,13 @@ impl<'a> Play<'a> {
             if !value::is_name(k) {
                 return Err(format!("{k:?} is not a name of a variable"));
             }
+            not_read("set_fact sets", k, &inh.reads)?;
             let (value, ty) = self.value(v, node.line)?;
             converted.push((k.clone(), value, ty));
         }
         for (k, value, ty) in converted {
             let ident = self.fresh(&k, node.line, "variable");
-            self.bind(&k, ident.clone(), ty);
+            self.bind(&k, ident.clone(), ty, true);
             out.push((ident, value));
         }
         let comments = node
@@ -1423,7 +1708,9 @@ impl<'a> Play<'a> {
         if let Some(w) = node.get("when") {
             let c = self.cond(&Arg::of(w), node.line)?;
             inner.when.push(c);
-            inner.reads.extend(names_in(w));
+            let mut words = Vec::new();
+            condition_words(&Arg::of(w), &mut words);
+            inner.reads.extend(self.reached(words));
         }
         let name = node.get("name").and_then(Node::text).map(str::to_owned);
         let rescue = node.get("rescue");
@@ -1581,6 +1868,7 @@ impl<'a> Play<'a> {
             first.push(self.not_converted(node, node.line + 1, reason));
             inh = Inherit::default();
         }
+        inh.block_env = false;
         if let Some(v) = node.get("ignore_errors").map(Arg::of)
             && v.scalar() == Some(&Scalar::Bool(true))
         {
@@ -1772,7 +2060,7 @@ impl<'a> Play<'a> {
                     default: None,
                     secret: true,
                 });
-                self.bind(&name, ident, Ty::Str);
+                self.bind(&name, ident, Ty::Str, false);
                 continue;
             }
             waiting.push((k.line, name, arg));
@@ -1818,12 +2106,26 @@ impl<'a> Play<'a> {
             Ok((value, ty)) => {
                 self.st.pending.remove(name);
                 let ident = self.fresh(name, line, "variable");
-                if let Some(text) = arg.literal_text()
-                    && matches!(arg.scalar(), Some(Scalar::Str(_)))
+                if ty == Ty::Str
+                    && let Ok(pieces) = self.pieces(arg, line)
                 {
-                    self.st.literals.insert(ident.clone(), text.to_owned());
+                    let text = self.shown(&pieces);
+                    if !text.contains('\u{2026}') {
+                        self.st.literals.insert(ident.clone(), text);
+                    }
                 }
-                self.bind(name, ident.clone(), ty);
+                let reads: Vec<(String, String)> = names_read(arg)
+                    .into_iter()
+                    .filter_map(|n| match self.lookup(&n)? {
+                        Found::Bound(b) => Some((n, b.ident)),
+                        _ => None,
+                    })
+                    .collect();
+                if !reads.is_empty() {
+                    let value = arg.clone();
+                    self.st.lazy.insert(ident.clone(), Lazy { value, reads });
+                }
+                self.bind(name, ident.clone(), ty, false);
                 out.push((ident, value));
                 true
             }
@@ -1846,7 +2148,7 @@ impl<'a> Play<'a> {
                     default: None,
                     secret: false,
                 });
-                self.bind(name, ident, Ty::Str);
+                self.bind(name, ident, Ty::Str, false);
                 true
             }
         }
@@ -1924,7 +2226,6 @@ impl<'a> Play<'a> {
     }
 }
 
-/// The variables of a task or a block.
 /// Whether a task of the list, or of a block in it, notifies a handler.
 fn notifies(list: &Node) -> bool {
     list.items().unwrap_or_default().iter().any(|task| {
@@ -1954,41 +2255,92 @@ fn list_end(node: &Node, key: &str, end: usize) -> usize {
         .unwrap_or(end)
 }
 
-/// The vars of a task or a block. A variable that the condition of an
-/// enclosing block reads is not converted: the converter puts the value of
-/// the condition in once, for the block.
+/// The parts of a value that is a template of names.
+fn template_parts(a: &Arg) -> Option<Vec<value::Part>> {
+    match a.scalar() {
+        Some(Scalar::Template(t)) => value::parts(t),
+        _ => None,
+    }
+}
+
+/// Why the text of a path or of a word of a command is not converted: Ansible
+/// puts a home directory in for `~` at its start, and the value of a variable
+/// of the environment for `$NAME`.
+fn expanded(text: &str) -> Option<String> {
+    if text.starts_with('~') {
+        return Some(
+            "Ansible puts a home directory in the place of ~; write that directory, or read it with facts.user"
+                .into(),
+        );
+    }
+    let name = text.split('$').skip(1).find_map(|rest| {
+        let name = match rest.strip_prefix('{') {
+            Some(braced) => braced.split_once('}')?.0,
+            None => {
+                let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+                &rest[..end.unwrap_or(rest.len())]
+            }
+        };
+        value::is_name(name).then_some(name)
+    })?;
+    Some(format!(
+        "Ansible puts the variable {name} of the environment in the place of ${name}; write its value"
+    ))
+}
+
+/// An error if a task sets a variable that the condition of an enclosing
+/// block reads. Ansible evaluates that condition again for every task, and
+/// the scenario evaluates it once, for the block.
+fn not_read(what: &str, name: &str, reads: &[String]) -> Result<(), Reason> {
+    if !reads.iter().any(|r| r == name) {
+        return Ok(());
+    }
+    Err(format!(
+        "{what} {name}, which the condition of an enclosing block reads: write the condition on the tasks"
+    ))
+}
+
+/// The vars of a task or a block, none of which the condition of an enclosing
+/// block reads.
 fn own_vars(node: &Node, reads: &[String]) -> Result<Vec<(String, Arg)>, Reason> {
     let vars = vars_of(node)?;
-    if let Some((name, _)) = vars.iter().find(|(n, _)| reads.contains(n)) {
-        return Err(format!(
-            "the vars set {name}, which the condition of an enclosing block reads: write the condition on the tasks"
-        ));
+    for (name, _) in &vars {
+        not_read("the vars set", name, reads)?;
     }
     Ok(vars)
 }
 
-/// The words of a condition that can be names of variables.
-fn names_in(node: &Node) -> Vec<String> {
+/// The words of the conditions in `a` that can be names of variables.
+fn condition_words(a: &Arg, out: &mut Vec<String>) {
+    match a {
+        Arg::Scalar { raw, .. } => names_in(raw, out),
+        Arg::List(items) => items.iter().for_each(|i| condition_words(i, out)),
+        Arg::Map(_) => {}
+    }
+}
+
+/// The names that the templates in `a` read, and other words in them.
+fn names_read(a: &Arg) -> Vec<String> {
     let mut out = Vec::new();
-    let mut texts = vec![node];
-    while let Some(n) = texts.pop() {
-        if let Some(items) = n.items() {
-            texts.extend(items);
-        } else if let Some(text) = n.text() {
-            let mut word = String::new();
-            for c in text.chars().chain([' ']) {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    word.push(c);
-                } else if !word.is_empty() {
-                    if !word.starts_with(|c: char| c.is_ascii_digit()) {
-                        out.push(std::mem::take(&mut word));
-                    }
-                    word.clear();
-                }
-            }
+    let mut todo = vec![a];
+    while let Some(a) = todo.pop() {
+        match a {
+            Arg::Scalar {
+                value: Scalar::Template(t),
+                ..
+            } => names_in(t, &mut out),
+            Arg::Scalar { .. } => {}
+            Arg::List(items) => todo.extend(items),
+            Arg::Map(entries) => todo.extend(entries.iter().map(|(_, v)| v)),
         }
     }
     out
+}
+
+/// The words of `text` that can be names.
+fn names_in(text: &str, out: &mut Vec<String>) {
+    let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    out.extend(words.filter(|w| value::is_name(w)).map(str::to_owned));
 }
 
 fn vars_of(node: &Node) -> Result<Vec<(String, Arg)>, Reason> {

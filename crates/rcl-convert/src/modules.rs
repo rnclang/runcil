@@ -2,10 +2,10 @@
 //! the fixed mapping of their options to Runcil operations. docs/convert.md
 //! lists the same mapping for people.
 
-use crate::args::{Arg, Args, shell_words};
+use crate::args::{Arg, Args, Form, plain_words, shell_words};
 use crate::play::{Play, Reason};
 use crate::source::{self, Prop, Step, Value};
-use crate::value::Scalar;
+use crate::value::{self, Part, Scalar};
 
 /// A step that a module call gives.
 pub struct Op {
@@ -125,9 +125,13 @@ pub fn unknown(module: &str) -> Reason {
     }
 }
 
-/// Whether the module takes a free form of text.
-pub fn free(module: &str) -> bool {
-    matches!(module, "command" | "shell")
+/// How the module reads a string in the place of its arguments.
+pub fn form(module: &str) -> Form {
+    match module {
+        "command" => Form::Command,
+        "shell" => Form::Script,
+        _ => Form::Pairs,
+    }
 }
 
 /// Converts the call of `module`.
@@ -146,7 +150,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         "group" => group(p, args, line)?,
         "authorized_key" => authorized_key(p, args, line)?,
         "stat" => {
-            let path = required(p, args, &["path", "dest", "name"], line)?;
+            let path = required_path(p, args, &["path", "dest", "name"], line)?;
             if opt_bool(p, args, &["follow"], line)? == Some(true) {
                 return Err("stat with follow is not converted".into());
             }
@@ -160,7 +164,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
             vec![Op::host(Step::new("fs.stat", Some(path)))]
         }
         "slurp" => {
-            let path = required(p, args, &["src", "path"], line)?;
+            let path = required_path(p, args, &["src", "path"], line)?;
             vec![Op::host(Step::new("fs.read", Some(path)))]
         }
         "debug" => debug(p, args, line)?,
@@ -177,6 +181,19 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
                 return Err("set_fact with cacheable is not converted".into());
             }
             let entries = args.entries.clone();
+            for (name, value) in &entries {
+                if let Some(Scalar::Str(s)) = value.scalar()
+                    && matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "yes" | "no" | "true" | "false"
+                    )
+                {
+                    return Err(format!(
+                        "set_fact gives {name} the text {s:?}, which is a Boolean before ansible-core 2.19 \
+                         and a text since: write a mapping with {s} without quotes for a Boolean"
+                    ));
+                }
+            }
             let names: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
             let refs: Vec<&str> = names.iter().map(String::as_str).collect();
             args.ignore(&refs);
@@ -241,6 +258,19 @@ fn required(
     p.string(&a, line)
 }
 
+/// As `required`, for the path of a file or a directory.
+fn required_path(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    names: &[&str],
+    line: usize,
+) -> Result<String, Reason> {
+    let a = args
+        .get(names)
+        .ok_or_else(|| format!("{} needs {}", args.module, names[0]))?;
+    p.path(&a, line)
+}
+
 fn optional_string(
     p: &mut Play<'_>,
     args: &mut Args,
@@ -301,7 +331,7 @@ fn validate(args: &mut Args, step: &mut Step) -> Result<(), Reason> {
     let text = a
         .literal_text()
         .ok_or("a validate that is not literal is not converted")?;
-    let words = shell_words(text).ok_or("the command of validate has an open quote")?;
+    let words = plain_words(text).ok_or("the command of validate has an open quote")?;
     if words.last().map(String::as_str) != Some("%s")
         || words.iter().filter(|w| w.contains("%s")).count() != 1
     {
@@ -329,7 +359,9 @@ fn package(
         "package" => args.get(&["name"]),
         _ => args.get(&["name", "pkg"]),
     };
+    let stale = p.st.stale_index && matches!(module, "apt" | "package");
     let refresh = match args.get(&["update_cache", "update-cache"]) {
+        _ if stale => "true".into(),
         Some(a) => p.boolean(&a, line)?,
         None => "false".into(),
     };
@@ -389,17 +421,17 @@ fn package(
         }
         return Err(format!("{module} without name is not converted"));
     };
+    package_names(module, &names)?;
     let mut version = None;
     let primary = match &names {
         Arg::Scalar {
             value: Scalar::Str(s),
             ..
         } if !s.contains(',') => match (module, s.split_once('=')) {
-            ("apt", Some((name, v))) if !v.contains('*') && !name.is_empty() => {
+            ("apt", Some((name, v))) => {
                 version = Some(source::string(v));
                 source::string(name)
             }
-            (_, Some(_)) => return Err(format!("the package {s} is not converted")),
             _ => source::string(s),
         },
         other => p.list(other, line, true)?,
@@ -425,6 +457,50 @@ fn package(
         step.prop("refresh", refresh);
     }
     Ok(vec![Op::host(step)])
+}
+
+/// An error for a name that `package` would look up as it is, and that is
+/// more than the name of a package for Ansible: a version in a list, a
+/// pattern, a file, a URL or a group.
+fn package_names(module: &str, names: &Arg) -> Result<(), Reason> {
+    let check = |name: &str, alone: bool| {
+        let version =
+            alone && module == "apt" && name.split_once('=').is_some_and(|(n, _)| !n.is_empty());
+        let rest = if version {
+            name.replacen('=', "", 1)
+        } else {
+            name.to_owned()
+        };
+        if rest.contains(['=', '<', '>', '*', '?', '[', '/', '@', ' ']) {
+            return Err(format!(
+                "the package {name} is not converted: write a step for it, with the name alone and version for a version"
+            ));
+        }
+        Ok(())
+    };
+    match names {
+        Arg::List(items) => items
+            .iter()
+            .try_for_each(|i| package_names_in_list(i, &check)),
+        Arg::Scalar {
+            value: Scalar::Str(s),
+            ..
+        } => {
+            let list: Vec<&str> = s.split(',').map(str::trim).collect();
+            list.iter().try_for_each(|n| check(n, list.len() == 1))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn package_names_in_list(
+    item: &Arg,
+    check: &dyn Fn(&str, bool) -> Result<(), Reason>,
+) -> Result<(), Reason> {
+    match item.scalar() {
+        Some(Scalar::Str(s)) => s.split(',').try_for_each(|n| check(n.trim(), false)),
+        _ => Ok(()),
+    }
 }
 
 fn service(
@@ -511,7 +587,7 @@ fn service(
 fn copy(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let dest = args.get(&["dest"]).ok_or("copy needs dest")?;
     let dest_text = dest.literal_text().map(str::to_owned);
-    let dest = p.string(&dest, line)?;
+    let dest = p.path(&dest, line)?;
     if dest_text.as_deref().is_some_and(|d| d.ends_with('/')) {
         return Err("copy into a directory is not converted: give the path of the file".into());
     }
@@ -552,7 +628,7 @@ fn copy(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
 }
 
 fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
-    let path = required(p, args, &["path", "dest", "name"], line)?;
+    let path = required_path(p, args, &["path", "dest", "name"], line)?;
     let state = match args.get(&["state"]) {
         Some(a) => a
             .literal_text()
@@ -585,8 +661,8 @@ fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
         }
         "link" => {
             let mut step = Step::new("link", Some(path));
-            let to = required(p, args, &["src"], line)?;
-            step.prop("to", to);
+            let to = args.get(&["src"]).ok_or("file needs src for a link")?;
+            step.prop("to", p.link_target(&to, line)?);
             if args.has(&["owner", "group", "mode"]) {
                 return Err("owner, group and mode of a link are not converted".into());
             }
@@ -622,7 +698,7 @@ fn insert_at_end(args: &mut Args) -> Result<(), Reason> {
 }
 
 fn lineinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
-    let path = required(p, args, &["path", "dest", "destfile", "name"], line)?;
+    let path = required_path(p, args, &["path", "dest", "destfile", "name"], line)?;
     let mut step = Step::new("file.line", Some(path));
     let text = args.get(&["line", "value"]);
     let pattern = match (args.get(&["regexp", "regex"]), args.get(&["search_string"])) {
@@ -685,7 +761,7 @@ fn escape_regex(s: &str) -> String {
 }
 
 fn blockinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
-    let path = required(p, args, &["path", "dest", "destfile", "name"], line)?;
+    let path = required_path(p, args, &["path", "dest", "destfile", "name"], line)?;
     let mut step = Step::new("file.block", Some(path));
     let state = match args.get(&["state"]) {
         Some(a) => a
@@ -695,6 +771,11 @@ fn blockinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>
         None => "present".to_owned(),
     };
     match args.get(&["block", "content"]) {
+        Some(b) if state == "present" && b.literal_text() == Some("") => {
+            return Err(
+                "blockinfile with an empty block removes the block: write state: absent".into(),
+            );
+        }
         Some(b) => {
             let v = p.text(&b, line)?;
             step.props.push(Prop {
@@ -753,7 +834,7 @@ fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Resul
                 "{module} with a free form and cmd is not converted"
             ));
         }
-        (Some(t), None) => Some(Arg::text(&t)),
+        (Some(t), None) => Some(Arg::string(&t)),
         (None, c) => c,
     };
     let argv = args.get(&["argv"]);
@@ -776,7 +857,22 @@ fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Resul
         if shell || text.is_some() {
             return Err("argv with a command line is not converted".into());
         }
-        Step::new("exec", Some(p.list(&argv, line, false)?))
+        let Arg::List(items) = &argv else {
+            return Err("an argv that is not a list is not converted".into());
+        };
+        let mut words = Vec::new();
+        for item in items {
+            let parts = match item.scalar() {
+                Some(Scalar::Template(t)) => value::parts(t).ok_or_else(|| Play::expression(t))?,
+                _ => vec![Part::Text(
+                    item.literal_text()
+                        .ok_or("a word of argv is not a text")?
+                        .to_owned(),
+                )],
+            };
+            words.push(p.word(&parts, line)?);
+        }
+        Step::new("exec", Some(format!("[{}]", words.join(", "))))
     } else {
         let text = text.ok_or_else(|| format!("{module} has no command"))?;
         let raw = match &text {
@@ -793,16 +889,10 @@ fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Resul
                 .ok_or_else(|| format!("the command of {module} is not a text"))?
                 .to_owned(),
         };
-        if !shell
-            && executable.is_none()
-            && matches!(
-                text,
-                Arg::Scalar {
-                    value: Scalar::Template(_),
-                    ..
-                }
-            )
-        {
+        if !shell && executable.is_some() {
+            return Err("executable of command is not converted".into());
+        }
+        if matches!(text.scalar(), Some(Scalar::Template(_))) {
             Step::new("exec", Some(command_words(p, &raw, line)?))
         } else if shell {
             let exe = match &executable {
@@ -824,28 +914,31 @@ fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Resul
                 step
             }
         } else {
-            if executable.is_some() {
-                return Err("executable of command is not converted".into());
+            // The text is no template, also where it holds {{ under !unsafe.
+            let words =
+                shell_words(&[Part::Text(raw.clone())]).ok_or("the command has an open quote")?;
+            if words.is_empty() {
+                return Err("the command is empty".into());
             }
-            if plain_command(&raw) {
-                Step::new("exec", Some(source::string(raw.trim())))
+            let mut parts = Vec::new();
+            for word in &words {
+                parts.push(p.word(word, line)?);
+            }
+            let primary = if plain_command(&raw) {
+                source::string(raw.trim())
             } else {
-                let words = shell_words(&raw).ok_or("the command has an open quote")?;
-                if words.is_empty() {
-                    return Err("the command is empty".into());
-                }
-                let parts: Vec<String> = words.iter().map(|w| source::string(w)).collect();
-                Step::new("exec", Some(format!("[{}]", parts.join(", "))))
-            }
+                format!("[{}]", parts.join(", "))
+            };
+            Step::new("exec", Some(primary))
         }
     };
     if let Some(dir) = args.get(&["chdir"]) {
-        let v = p.string(&dir, line)?;
+        let v = p.path(&dir, line)?;
         step.prop("workdir", v);
     }
     for (key, a) in [("creates", creates), ("removes", removes)] {
         if let Some(a) = a {
-            let v = p.string(&a, line)?;
+            let v = p.plain_path(&a, line)?;
             step.prop(key, v);
         }
     }
@@ -888,43 +981,63 @@ fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Resul
 /// word that is one insertion becomes the value, a word with an insertion
 /// a string with insertions.
 fn command_words(p: &mut Play<'_>, template: &str, line: usize) -> Result<String, Reason> {
-    let parts = crate::value::parts(template).ok_or_else(|| Play::expression(template))?;
-    // The names lose their spaces, so that the shell rules keep each one
-    // inside its word.
-    let mut compact = String::new();
-    for part in parts {
-        match part {
-            crate::value::Part::Text(text) => compact.push_str(&text),
-            // Ansible splits the command after it puts the values in: a
-            // known value that would split is put in before the split.
-            crate::value::Part::Name(name)
-                if p.known_text(&name).is_some_and(|t| {
-                    t.contains(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '\\'))
-                }) =>
-            {
-                compact.push_str(&p.known_text(&name).unwrap_or_default());
-            }
-            crate::value::Part::Name(name) => {
-                compact.push_str("{{");
-                compact.push_str(&name);
-                compact.push_str("}}");
-            }
-        }
-    }
-    let words = shell_words(&compact).ok_or("the command has an open quote")?;
+    let parts = value::parts(template).ok_or_else(|| Play::expression(template))?;
+    let parts = p.command_parts(&parts)?;
+    let words = shell_words(&parts).ok_or("the command has an open quote")?;
     if words.is_empty() {
         return Err("the command is empty".into());
     }
     let mut out = Vec::new();
-    for word in words {
-        out.push(p.string(&Arg::string(&word), line)?);
+    for word in &words {
+        out.push(p.word(word, line)?);
     }
     Ok(format!("[{}]", out.join(", ")))
 }
 
+/// Whether `script` has more than one command: a `;` or a line break outside
+/// of quotes, between other text.
+fn several_commands(script: &str) -> bool {
+    let mut quote = None;
+    let mut chars = script.trim().chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => {
+                chars.next();
+            }
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, ';' | '\n') => return true,
+            (None, _) => {}
+        }
+    }
+    false
+}
+
+/// Whether the first command of `script` turns on `-e` itself.
+fn stops_at_failure(script: &str) -> bool {
+    let first = script
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .unwrap_or_default();
+    let mut words = first.split([' ', ';']);
+    words.next() == Some("set")
+        && (words
+            .clone()
+            .any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('e'))
+            || words.any(|w| w == "errexit") && first.contains("-o"))
+}
+
 /// The script of `sh`: a string literal, or `|` and the text for a block.
 fn script(raw: &str) -> String {
-    let text = raw.trim_start_matches('\n');
+    let mut text = raw.trim_start_matches('\n').to_owned();
+    // sh runs a script with -e, and the shell of Ansible without it.
+    if several_commands(&text) && !stops_at_failure(&text) {
+        text.insert_str(0, "set +e\n");
+    }
+    let text = text.as_str();
     if source::fits_block(text) {
         format!("|{text}")
     } else {
@@ -951,8 +1064,17 @@ fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
     }
     optional_bool(p, args, &["append"], "append", &mut step, line)?;
     optional_string(p, args, &["shell"], "shell", &mut step, line)?;
-    optional_string(p, args, &["home"], "home", &mut step, line)?;
-    optional_bool(p, args, &["system"], "system", &mut step, line)?;
+    if let Some(a) = args.get(&["home"]) {
+        let v = p.path(&a, line)?;
+        step.prop("home", v);
+    }
+    let system = match args.get(&["system"]) {
+        Some(a) => p.boolean(&a, line)?,
+        None => "false".into(),
+    };
+    if system != "false" {
+        step.prop("system", system.as_str());
+    }
     if let Some(a) = args.get(&["state"]) {
         match a.literal_text() {
             Some("present") => {}
@@ -960,8 +1082,17 @@ fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
             _ => return Err("the state of user is not converted".into()),
         }
     }
-    if opt_bool(p, args, &["create_home", "createhome"], line)? == Some(false) {
-        return Err("create_home: no is not converted".into());
+    // user makes the home directory of every account but a system account.
+    let home = opt_bool(p, args, &["create_home", "createhome"], line)?;
+    if home == Some(false) && system != "true" {
+        return Err("create_home: no is not converted for an account without system: yes".into());
+    }
+    if home != Some(false) && system != "false" && step.get("state").is_none() {
+        p.note(
+            line,
+            "Ansible makes the home directory of a system account, and user does not: add a directory step if the account needs it"
+                .into(),
+        );
     }
     Ok(vec![Op::host(step)])
 }
@@ -986,7 +1117,19 @@ fn group(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
 
 fn authorized_key(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let user = required(p, args, &["user"], line)?;
-    let key = required(p, args, &["key"], line)?;
+    let key = args.get(&["key"]).ok_or("authorized_key needs key")?;
+    if let Some(text) = key.literal_text() {
+        if text.starts_with("http") {
+            return Err("a URL as key is not converted: give the key itself".into());
+        }
+        if text.trim_end().contains('\n') {
+            return Err("several keys in one task are not converted: write a step for each".into());
+        }
+    }
+    let key = match key.scalar() {
+        Some(Scalar::Str(s)) => source::string(s.trim_end()),
+        _ => p.string(&key, line)?,
+    };
     let alias = p.import("std/openssh");
     let mut step = Step::new(&format!("{alias}.authorizedKey"), Some(user));
     step.prop("key", key);
@@ -1107,9 +1250,9 @@ fn apt_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
     if let Some(a) = arch {
         step.prop("arch", source::string(&a));
     }
-    // apt.repository does not refresh the index; package with refresh does
-    // before its next change.
-    args.ignore(&["update_cache", "update-cache"]);
+    if opt_bool(p, args, &["update_cache", "update-cache"], line)? != Some(false) {
+        p.st.stale_index = true;
+    }
     Ok(vec![Op::host(step)])
 }
 
@@ -1141,7 +1284,7 @@ fn yum_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
 
 fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let url = required(p, args, &["url"], line)?;
-    let dest = required(p, args, &["dest"], line)?;
+    let dest = required_path(p, args, &["dest"], line)?;
     let mut step = Step::new("net.download", Some(url));
     step.prop("to", dest);
     if let Some(a) = args.get(&["mode"]) {
@@ -1198,14 +1341,15 @@ fn uri(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason
         m => return Err(format!("the method {m} is not converted")),
     };
     let mut step = Step::new(head, Some(url));
-    if let Some(s) = args.get(&["status_code"]) {
-        let v = match s {
-            Arg::List(items) if items.len() == 1 => p.int(&items[0], line)?,
-            Arg::List(_) => return Err("more than one status_code is not converted".into()),
-            a => p.int(&a, line)?,
-        };
-        step.prop("expect", v);
-    }
+    // Ansible accepts the status 200 only, and http.get every one from 200 to
+    // 299.
+    let expect = match args.get(&["status_code"]) {
+        Some(Arg::List(items)) if items.len() == 1 => p.int(&items[0], line)?,
+        Some(Arg::List(_)) => return Err("more than one status_code is not converted".into()),
+        Some(a) => p.int(&a, line)?,
+        None => "200".into(),
+    };
+    step.prop("expect", expect);
     if let Some(b) = args.get(&["body"]) {
         if head == "http.get" {
             return Err("a body of GET is not converted".into());

@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use saphyr_parser::{Event, Parser, ScalarStyle, Span};
+use saphyr_parser::{Event, Parser, ScalarStyle, Span, Tag};
 
 /// A node of a YAML document.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +38,9 @@ pub struct Scalar {
     pub plain: bool,
     /// The tag, such as `!vault`, if the scalar has one.
     pub tag: Option<String>,
+    /// A list or a mapping around the scalar has the tag `!unsafe`, so its
+    /// text is no template.
+    pub quiet: bool,
 }
 
 impl Node {
@@ -126,6 +129,7 @@ pub fn parse(text: &str) -> Result<Node, Error> {
                     text: String::new(),
                     plain: true,
                     tag: None,
+                    quiet: false,
                 }),
             });
         }
@@ -197,11 +201,12 @@ impl<'a> Reader<'a> {
                 let scalar = Scalar {
                     text: value.into_owned(),
                     plain: style == ScalarStyle::Plain,
-                    tag: tag.map(|t| format!("{}{}", t.handle, t.suffix)),
+                    tag: tag_name(tag.as_deref()),
+                    quiet: false,
                 };
                 (anchor, Kind::Scalar(scalar))
             }
-            Event::SequenceStart(anchor, _) => {
+            Event::SequenceStart(anchor, tag) => {
                 let mut items = Vec::new();
                 loop {
                     let (event, span) = self.next()?;
@@ -210,9 +215,9 @@ impl<'a> Reader<'a> {
                     }
                     items.push(self.node(event, span, depth + 1)?);
                 }
-                (anchor, Kind::Seq(items))
+                (anchor, tagged(tag_name(tag.as_deref()), Kind::Seq(items)))
             }
-            Event::MappingStart(anchor, _) => {
+            Event::MappingStart(anchor, tag) => {
                 let mut entries: Vec<(Node, Node)> = Vec::new();
                 loop {
                     let (event, span) = self.next()?;
@@ -236,7 +241,8 @@ impl<'a> Reader<'a> {
                     let value = self.node(event, span, depth + 1)?;
                     entries.push((key, value));
                 }
-                (anchor, Kind::Map(entries))
+                let kind = Kind::Map(merged(entries)?);
+                (anchor, tagged(tag_name(tag.as_deref()), kind))
             }
             Event::Alias(id) => {
                 let node = self
@@ -259,6 +265,79 @@ impl<'a> Reader<'a> {
         }
         Ok(node)
     }
+}
+
+/// The name of a tag: `!vault`, or `!!int` for a tag of YAML itself.
+fn tag_name(tag: Option<&Tag>) -> Option<String> {
+    let name = tag.map(|t| format!("{}{}", t.handle, t.suffix))?;
+    Some(match name.strip_prefix("tag:yaml.org,2002:") {
+        Some(own) => format!("!!{own}"),
+        None => name,
+    })
+}
+
+/// A list or a mapping under a tag. `!unsafe` turns the templates in it into
+/// text. Another tag than the one that the node has anyway makes it a value
+/// that the converter does not read: a scalar with that tag.
+fn tagged(tag: Option<String>, mut kind: Kind) -> Kind {
+    match tag.as_deref() {
+        None | Some("!" | "!!seq" | "!!map") => kind,
+        Some("!unsafe") => {
+            quiet(&mut kind);
+            kind
+        }
+        Some(_) => Kind::Scalar(Scalar {
+            text: String::new(),
+            plain: false,
+            tag,
+            quiet: false,
+        }),
+    }
+}
+
+fn quiet(kind: &mut Kind) {
+    match kind {
+        Kind::Scalar(s) => s.quiet = true,
+        Kind::Seq(items) => items.iter_mut().for_each(|n| quiet(&mut n.kind)),
+        Kind::Map(entries) => entries.iter_mut().for_each(|(_, v)| quiet(&mut v.kind)),
+    }
+}
+
+/// The entries with the merge key `<<` of YAML 1.1 replaced by the entries
+/// of its mapping, or of its list of mappings. A key of the mapping itself
+/// wins over a merged one, and an earlier mapping of the list over a later.
+fn merged(entries: Vec<(Node, Node)>) -> Result<Vec<(Node, Node)>, Error> {
+    let is_merge = |k: &Node| {
+        k.scalar()
+            .is_some_and(|s| s.plain && s.tag.is_none() && s.text == "<<")
+    };
+    if !entries.iter().any(|(k, _)| is_merge(k)) {
+        return Ok(entries);
+    }
+    let (merges, own): (Vec<_>, Vec<_>) = entries.into_iter().partition(|(k, _)| is_merge(k));
+    let mut out: Vec<(Node, Node)> = Vec::new();
+    for (key, value) in merges {
+        let sources = match value.kind {
+            Kind::Seq(items) => items,
+            _ => vec![value],
+        };
+        for source in sources {
+            let Kind::Map(list) = source.kind else {
+                return Err(Error {
+                    line: key.line,
+                    message: "<< merges something that is not a mapping".to_owned(),
+                });
+            };
+            for (k, v) in list {
+                let known = |(o, _): &(Node, Node)| o.text() == k.text();
+                if !out.iter().any(known) && !own.iter().any(known) {
+                    out.push((k, v));
+                }
+            }
+        }
+    }
+    out.extend(own);
+    Ok(out)
 }
 
 fn estimate(node: &Node) -> usize {
@@ -292,6 +371,33 @@ mod tests {
         assert!(!doc.get("b").unwrap().scalar().unwrap().plain);
         assert_eq!(doc.get("c").unwrap().text(), Some("q"));
         assert!(doc.get("d").unwrap().scalar().unwrap().plain);
+    }
+
+    #[test]
+    fn merge_keys_give_way_to_own_keys() {
+        let doc = parse(
+            "a: &a {x: 1, y: 1}\nb: &b {y: 2, z: 2}\nc:\n  <<: [*a, *b]\n  z: 3\nd: {'<<': 4}\n",
+        )
+        .unwrap();
+        let c = doc.get("c").unwrap();
+        let text = |k: &str| c.get(k).unwrap().text().unwrap().to_owned();
+        assert_eq!(
+            (text("x"), text("y"), text("z")),
+            ("1".into(), "1".into(), "3".into())
+        );
+        assert_eq!(c.entries().unwrap().len(), 3);
+        assert_eq!(doc.get("d").unwrap().get("<<").unwrap().text(), Some("4"));
+        assert_eq!(parse("a:\n  <<: 5\n").unwrap_err().line, 2);
+    }
+
+    #[test]
+    fn tags_of_collections() {
+        let doc = parse("a: !unsafe ['{{ x }}', 1]\nb: !!set {x, y}\nc: !!seq [1]\n").unwrap();
+        let a = doc.get("a").unwrap().items().unwrap();
+        assert!(a.iter().all(|n| n.scalar().unwrap().quiet));
+        let b = doc.get("b").unwrap().scalar().unwrap();
+        assert_eq!(b.tag.as_deref(), Some("!!set"));
+        assert_eq!(doc.get("c").unwrap().items().unwrap().len(), 1);
     }
 
     #[test]
