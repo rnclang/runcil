@@ -70,10 +70,10 @@ jobs:
           cargo xtask spec
           cargo xtask kit --host "$HOST" > /dev/null
 
-      - name: Compare the kinds of 1,000 random expressions with their types
+      - name: Try random expressions and random changes of sources
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
-          cargo test --locked -p rcl-conformance --test stages random_expressions -- --ignored --nocapture
+          cargo test --locked -p rcl-conformance --test stages random_ -- --ignored --nocapture
 
   fuzz:
     name: Fuzz ${{ matrix.target }}
