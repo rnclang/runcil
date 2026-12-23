@@ -16,6 +16,7 @@ use crate::{
     Checked, Checker,
     module::{Interface, has_scenario},
     order::order,
+    profile::{self, Uses},
     template::Exports,
 };
 use rcl_plan::ModuleId;
@@ -206,6 +207,9 @@ pub fn check_project_with(
     let mut interfaces: Vec<Option<Rc<Interface>>> = vec![None; modules.len()];
     let mut origins = HashMap::new();
     let mut scenarios = Vec::new();
+    // What each scenario needs of the profiles of its invocations.
+    let mut uses = Vec::new();
+    let mut entry_uses = Uses::default();
     for i in schedule.ready {
         let parsed = &modules[i].parsed;
         let mut checker = Checker::new(parsed, contracts, profiles, folding);
@@ -278,6 +282,7 @@ pub fn check_project_with(
             let interface = checker.interface(&parsed.file, &parameters, &scenario, id);
             interfaces[i] = Some(Rc::new(interface));
             if let Some(id) = id {
+                uses.push(std::mem::take(&mut checker.uses));
                 scenarios.push(rcl_plan::Module {
                     id,
                     variables: std::mem::take(&mut checker.vars),
@@ -298,10 +303,14 @@ pub fn check_project_with(
                 .map(|(name, origin)| (name.clone(), origin.clone())),
         );
         diags.append(&mut checker.diags);
+        if i == 0 {
+            entry_uses = std::mem::take(&mut checker.uses);
+        }
         if let Some(scenario) = scenario.filter(|_| diags.is_empty()) {
             selected = Some(checker.finish(scenario, tests, &parameters));
         }
     }
+    diags.extend(profile::check(&entry_uses, &uses));
     if !diags.is_empty() {
         crate::finish_diagnostics(&mut diags);
         return Err(diags);

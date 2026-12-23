@@ -10,7 +10,10 @@ use rcl_diag::{Code, Span};
 use rcl_plan::{Arg, SessionId, SessionKind, Settings, Type};
 use rcl_syntax::ast;
 
-use crate::{Checker, PREDECLARED, Place};
+use crate::{
+    Checker, PREDECLARED, Place,
+    profile::{Known, Machine, Need},
+};
 
 /// The names that only the prelude gives to a session. No value, session
 /// or alias has one (sessions.md, section 8).
@@ -28,8 +31,8 @@ pub(crate) struct Session<'a> {
     pub ty: Option<String>,
     /// The interfaces that the session implements.
     pub implements: Vec<String>,
-    /// The profile of its machine.
-    pub profile: &'a Profile,
+    /// Its machine.
+    pub machine: Machine<'a>,
 }
 
 impl Session<'_> {
@@ -58,16 +61,6 @@ enum State<'a> {
     /// second diagnostic.
     Failed,
     Checked(Session<'a>),
-}
-
-/// The target of a sequence (language.md, section 25.10).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Target<'a> {
-    /// The profile of its machine.
-    pub profile: &'a Profile,
-    /// Whether `on` or a tool names the session. Otherwise it is `local`,
-    /// which the program needs for it.
-    pub named: bool,
 }
 
 /// The names of the sessions that groups declare, also inside groups, cases
@@ -110,21 +103,24 @@ pub(crate) fn group_sessions(items: &[ast::Item], names: &mut HashSet<String>) {
 
 impl<'a> Checker<'a> {
     /// The target of the innermost open sequence. That of an entry file is
-    /// the session `local`, unless a tool gives it a profile.
-    pub(crate) fn target(&self) -> Target<'a> {
+    /// the session `local`, unless a tool gives it a profile, and that of a
+    /// module comes from its invocations.
+    pub(crate) fn target(&self) -> Machine<'a> {
+        if let Some(target) = self.levels.iter().rev().find_map(|level| level.target) {
+            return target;
+        }
+        if !self.entry {
+            return Machine::Given(0);
+        }
         let profiles: &'a rcl_contract::Profiles = self.profiles;
-        self.levels
-            .iter()
-            .rev()
-            .find_map(|level| level.target)
-            .unwrap_or_else(|| Target {
-                profile: profiles
-                    .target
-                    .as_deref()
-                    .and_then(|name| profiles.named(name))
-                    .unwrap_or(&profiles.program),
-                named: profiles.target.is_some(),
-            })
+        Machine::Known(Known {
+            profile: profiles
+                .target
+                .as_deref()
+                .and_then(|name| profiles.named(name))
+                .unwrap_or(&profiles.program),
+            named: profiles.target.is_some(),
+        })
     }
 
     /// The session type of the prelude or of a contract with this name.
@@ -296,11 +292,20 @@ impl<'a> Checker<'a> {
             return None;
         };
         let row = self.row(SessionKind::Required, contract, ty, &session.name);
+        let machine = if self.entry {
+            self.target()
+        } else {
+            let before = self.levels[0]
+                .sessions
+                .iter()
+                .filter(|s| s.kind == SessionKind::Required);
+            Machine::Given(1 + before.count())
+        };
         let checked = Session {
             id: None,
             ty: known,
             implements,
-            profile: self.target().profile,
+            machine,
         };
         Some((row, checked))
     }
@@ -418,12 +423,13 @@ impl<'a> Checker<'a> {
         }
         // Where the session type is looked up, and the profile of the session.
         let profiles: &'a rcl_contract::Profiles = self.profiles;
-        let (lookup, profile) = match &ty.profile {
-            SessionProfile::Build => (&profiles.program, &profiles.program),
+        let program = Machine::session(&profiles.program);
+        let (lookup, machine) = match &ty.profile {
+            SessionProfile::Build => (program, program),
             SessionProfile::Session(_) => {
                 let below = through
                     .as_ref()
-                    .map_or_else(|| self.target().profile, |s| s.profile);
+                    .map_or_else(|| self.target(), |s| s.machine);
                 (below, below)
             }
             SessionProfile::Argument(setting) => {
@@ -438,18 +444,11 @@ impl<'a> Checker<'a> {
                 // that the machine reports (sessions.md, section 4.2).
                 row.profile = Some(profile.name.clone());
                 row.kernel.clone_from(&profile.kernel);
-                (&profiles.program, profile)
+                (program, Machine::session(profile))
             }
         };
-        if !lookup.has_session(contract, name) {
-            self.error(
-                Code::NotSupported,
-                session.ty.span,
-                format!(
-                    "the profile {} does not provide the session type {name}",
-                    lookup.name
-                ),
-            );
+        let need = Need::Session(contract.to_owned(), name.clone());
+        if !self.need(lookup, session.ty.span, need) {
             return None;
         }
         row.via = through.and_then(|s| s.id);
@@ -457,7 +456,7 @@ impl<'a> Checker<'a> {
             id: None,
             ty: Some(name.clone()),
             implements: ty.implements.clone(),
-            profile,
+            machine,
         };
         Some(((row, checked), args))
     }
@@ -554,7 +553,7 @@ impl<'a> Checker<'a> {
                 id: None,
                 ty: None,
                 implements: vec![HOST.to_owned()],
-                profile: self.target().profile,
+                machine: self.target(),
             });
         }
         let Some((contract, ty)) = self.session_type(&id.name) else {
@@ -582,30 +581,25 @@ impl<'a> Checker<'a> {
             return None;
         }
         let profiles: &'a rcl_contract::Profiles = self.profiles;
-        let (lookup, profile) = match &ty.profile {
-            SessionProfile::Build => (&profiles.program, &profiles.program),
-            SessionProfile::Session(_) => (self.target().profile, self.target().profile),
+        let program = Machine::session(&profiles.program);
+        let (lookup, machine) = match &ty.profile {
+            SessionProfile::Build => (program, program),
+            SessionProfile::Session(_) => (self.target(), self.target()),
             SessionProfile::Argument(setting) => {
                 let default = ty.arg(setting).and_then(|a| a.default.as_ref()?.as_str());
-                (&profiles.program, default.and_then(|d| profiles.named(d))?)
+                let profile = default.and_then(|d| profiles.named(d))?;
+                (program, Machine::session(profile))
             }
         };
-        if !lookup.has_session(contract, &id.name) {
-            self.error(
-                Code::NotSupported,
-                id.span,
-                format!(
-                    "the profile {} does not provide the session type {}",
-                    lookup.name, id.name
-                ),
-            );
+        let need = Need::Session(contract.to_owned(), id.name.clone());
+        if !self.need(lookup, id.span, need) {
             return None;
         }
         Some(Session {
             id: Some(self.undeclared(contract, id)),
             ty: Some(id.name.clone()),
             implements: ty.implements.clone(),
-            profile,
+            machine,
         })
     }
 

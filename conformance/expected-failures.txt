@@ -13,8 +13,6 @@ check/packages.yaml	a package that was not fetched
 check/packages.yaml	a package whose files do not have the digest of the lock file
 check/packages.yaml	code that is not Runcil in a package that allow.native does not name
 check/packages.yaml	code that is not Runcil in a package that allow.native names
-check/profiles.yaml	a module is valid for the profile of each invocation
-check/profiles.yaml	a required session has the profile of the session that is bound
 check/secrets.yaml	a field that run does not have
 check/secrets.yaml	a parameter named run
 check/secrets.yaml	the record run
