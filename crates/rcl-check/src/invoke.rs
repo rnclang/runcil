@@ -283,8 +283,17 @@ impl<'a> Checker<'a> {
         let mut failed = limits.is_none();
         // The head names an imported module or an operation (language.md,
         // section 13.10).
+        // An operation of the prelude that is a module: its name and the
+        // keys timeout and once of its manifest.
+        let mut prelude = None;
+        let mut prelude_name = None;
         let module = match self.module_head(operation)? {
             module::Head::Module(module) => Some(module),
+            module::Head::Prelude(name, op) => {
+                prelude_name = Some(name.clone());
+                prelude = Some((name, op.timeout, op.once));
+                Some(op.interface)
+            }
             module::Head::Operation => None,
         };
         let (op, read, invoked) = match &module {
@@ -298,11 +307,44 @@ impl<'a> Checker<'a> {
             }
             Some(module) => {
                 let (contract, id) = module.scenario.as_ref()?;
-                let invoked = rcl_plan::Invoked {
-                    module: *id,
-                    name: operation[0].name.clone(),
-                    operation: false,
-                    timeout: None,
+                let invoked = match prelude {
+                    Some((name, timeout, once)) => {
+                        let profile = &self.profiles.program;
+                        if !profile.prelude.contains(&name) {
+                            self.error(
+                                Code::NotSupported,
+                                head,
+                                format!("the profile {} does not provide {name}", profile.name),
+                            );
+                            failed = true;
+                        }
+                        // The manifest gives a valid duration: the tests of
+                        // rcl-contract read it.
+                        let at = self.pos(head);
+                        let timeout =
+                            timeout
+                                .and_then(|t| rcl_fold::parse_duration(&t))
+                                .map(|nanos| rcl_plan::Expr {
+                                    ty: Type::Duration,
+                                    at,
+                                    kind: ExprKind::Duration { nanos },
+                                    level: rcl_plan::Level::Public,
+                                });
+                        rcl_plan::Invoked {
+                            module: *id,
+                            name,
+                            operation: true,
+                            timeout,
+                            once,
+                        }
+                    }
+                    None => rcl_plan::Invoked {
+                        module: *id,
+                        name: operation[0].name.clone(),
+                        operation: false,
+                        timeout: None,
+                        once: false,
+                    },
                 };
                 (contract, None, Some(invoked))
             }
@@ -319,7 +361,12 @@ impl<'a> Checker<'a> {
                         return None;
                     }
                 }
-                if let Some(lacking) = self.lacking(op, session.as_ref()) {
+                // A profile lists an operation of the prelude only with the
+                // operations that its module reaches (std/README.md, "The
+                // check"), so the invocation alone is checked against it.
+                if let Some(lacking) = self.lacking(op, session.as_ref())
+                    && !self.prelude_body
+                {
                     let profile = self.context(op, session.as_ref()).name.clone();
                     self.error(
                         Code::NotSupported,
@@ -432,7 +479,10 @@ impl<'a> Checker<'a> {
                 Property::Fields { name, fields } if name.name == "policy" => {
                     // A module invocation has only `timeout` and `allowFail`
                     // (language.md, section 13.12).
-                    match self.policies(fields, module.is_some(), place, alias, &mut tried) {
+                    // An operation of the prelude takes the policies of an
+                    // operation (language.md, section 13.16).
+                    let restricted = module.is_some() && prelude_name.is_none();
+                    match self.policies(fields, restricted, place, alias, &mut tried) {
                         Some(checked) => policies.extend(checked),
                         None => failed = true,
                     }
@@ -789,6 +839,19 @@ impl<'a> Checker<'a> {
             );
             return false;
         };
+        // Only a module of std/ binds such an argument (operations.md,
+        // section 5).
+        if arg.std && !self.std {
+            self.error(
+                Code::UnknownArgument,
+                name.span,
+                format!(
+                    "only a module of std/ binds the argument {} of {}",
+                    name.name, op.name
+                ),
+            );
+            return false;
+        }
         if bound.contains(&arg.name.as_str()) {
             self.error(
                 Code::DuplicateBinding,

@@ -142,6 +142,11 @@ pub struct Invoked {
     /// default is that of a contract without the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<Expr>,
+    /// `once: session` of the manifest: the engine performs the operation
+    /// once for each session and gives that result to every later
+    /// invocation on the same session (`language.md`, section 13.16).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub once: bool,
 }
 
 /// A static resource, named by its path. Its bytes are not in the plan: a
@@ -1968,6 +1973,12 @@ impl<'a> Validator<'a> {
                                 || !matches!(timeout.kind, ExprKind::Duration { .. }))
                         {
                             fail!("{} has an invalid default deadline", op.at);
+                        }
+                        if invoked.once && !invoked.operation {
+                            fail!("{} is performed once but is no operation", op.at);
+                        }
+                        if invoked.once && !module.scenario.params.is_empty() {
+                            fail!("{} is performed once but takes parameters", op.at);
                         }
                         output = output.or(module.scenario.output.as_ref().map(|o| &o.ty));
                     }

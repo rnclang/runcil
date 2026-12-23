@@ -759,7 +759,7 @@ fn collect_shape_and_local_types_are_validated() {
 #[test]
 fn invalid_plans_are_refused() {
     type Change = fn(&mut Plan);
-    let rows: [(&str, Change, &str); 22] = [
+    let rows: [(&str, Change, &str); 23] = [
         ("another version", |p| p.version = 1, "version 1 is not 0"),
         (
             "a default that reads itself",
@@ -801,9 +801,32 @@ fn invalid_plans_are_refused() {
                         at(1, 1),
                         ExprKind::Duration { nanos: 1 },
                     )),
+                    once: false,
                 });
             },
             "has an invalid default deadline",
+        ),
+        (
+            "once for a module that is no operation",
+            |p| {
+                p.modules.push(Module {
+                    id: 0,
+                    variables: Vec::new(),
+                    scenario: scenario(Vec::new()),
+                });
+                let Some(Step::Operation(op)) = p.scenario.steps.get_mut(1) else {
+                    unreachable!("the second step is an operation");
+                };
+                op.contract = String::new();
+                op.module = Some(Invoked {
+                    module: 0,
+                    name: "lib".into(),
+                    operation: false,
+                    timeout: None,
+                    once: true,
+                });
+            },
+            "is performed once but is no operation",
         ),
         (
             "a file twice",
@@ -899,6 +922,7 @@ fn invalid_plans_are_refused() {
                     name: "lib".into(),
                     operation: false,
                     timeout: None,
+                    once: false,
                 });
             },
             "invokes an unknown module",
@@ -914,6 +938,7 @@ fn invalid_plans_are_refused() {
                     name: "lib".into(),
                     operation: false,
                     timeout: None,
+                    once: false,
                 });
             },
             "names both a module and an operation",

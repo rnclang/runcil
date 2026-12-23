@@ -508,3 +508,76 @@ fn a_record_type_can_hold_the_arguments_of_its_module() {
     assert_eq!(errors[0].code, Code::NotSupported);
     assert_eq!(errors[0].position.line, 2);
 }
+
+#[test]
+fn an_operation_of_the_prelude_is_a_module_of_the_plan_only_when_invoked() {
+    let entry = r#"file.line "/etc/environment" as env:
+    line: "LANG=C.UTF-8"
+
+output: env.changed
+"#;
+    let checked = check(entry, &[]).unwrap();
+    let plan = &checked.plan;
+    plan.validate().unwrap();
+    assert_eq!(rcl_plan::Plan::from_json(&plan.to_json()).unwrap(), *plan);
+    // Only the module of file.line, not that of file.block.
+    let files: Vec<_> = plan.modules.iter().map(|m| &*m.scenario.file).collect();
+    assert_eq!(files, ["std/prelude/file-line.rcl"]);
+    let Some(rcl_plan::Step::Operation(op)) = plan.scenario.steps.first() else {
+        panic!("the first step is an operation");
+    };
+    let invoked = op.module.as_ref().expect("a module invocation");
+    assert_eq!(
+        (invoked.module, invoked.name.as_str(), invoked.operation),
+        (0, "file.line", true)
+    );
+    // The manifest gives file.line no timeout, so the default of a contract
+    // applies.
+    assert_eq!(invoked.timeout, None);
+    assert!(!invoked.once);
+
+    let checked = check("message \"x\"\n", &[]).unwrap();
+    assert!(checked.plan.modules.is_empty());
+    assert!(
+        !checked
+            .plan
+            .files
+            .iter()
+            .any(|f| f.starts_with("std/prelude/"))
+    );
+}
+
+#[test]
+fn an_operation_of_the_prelude_takes_the_policies_of_an_operation() {
+    let entry = "file.line \"/etc/environment\":\n    line: \"LANG=C.UTF-8\"\n    policy.attempts: 2\n    policy.delay: 1s\n";
+    let checked = check(entry, &[]).unwrap();
+    checked.plan.validate().unwrap();
+}
+
+#[test]
+fn only_a_module_of_std_binds_the_code_of_fail() {
+    let entry = "fail \"no\":\n    code: \"RCL5007\"\n";
+    let errors = check(entry, &[]).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code, Code::UnknownArgument);
+    assert_eq!((errors[0].position.line, errors[0].position.column), (2, 5));
+}
+
+#[test]
+fn a_profile_without_an_operation_of_the_prelude_rejects_it() {
+    let entry = "file.block \"/etc/motd\":\n    content: \"hello\\n\"\n";
+    let others: Vec<(String, String)> = Vec::new();
+    let project = Project::memory(entry, &others, &linux(), Limits::default()).unwrap();
+    let contracts = rcl_contract::spec();
+    let mut profile = Profile::all(&contracts);
+    profile.prelude.retain(|name| name != "file.block");
+    // Nor the operations that its module reaches: the error stays at the
+    // invocation.
+    for provided in &mut profile.contracts {
+        provided.operations.retain(|op| !op.starts_with("fs."));
+    }
+    let errors = project.check(&contracts, &profile).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code, Code::NotSupported);
+    assert_eq!((errors[0].position.line, errors[0].position.column), (1, 1));
+}

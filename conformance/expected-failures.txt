@@ -1,8 +1,6 @@
 # One known failure per line. Separate the stage/file.yaml and the exact case name with a tab.
 # A line of the stage run has a third field: the issue that makes the case pass.
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
-check/fail-code.yaml	a code in a module of the project
-check/fail-code.yaml	a code in the entry scenario
 check/fail-code.yaml	a code outside the ranges 4xxx and 5xxx
 check/fail-code.yaml	a code that diagnostics.yaml does not have
 check/fail-code.yaml	a code that is not constant
@@ -11,8 +9,6 @@ check/files.yaml	empty path of fs.read
 check/markers.yaml	a key of apt.key that is neither text nor bytes
 check/markers.yaml	an operation of a package takes the forms, also from defaults
 check/markers.yaml	the key of apt.key as text and as bytes
-check/markers.yaml	validate of file.line as a command line and as a list
-check/markers.yaml	validate of file.line as a string that is no literal
 check/packages.yaml	a locked version that the range does not accept
 check/packages.yaml	a module of a package that leaves the directory of the package
 check/packages.yaml	a package from a directory of the project
@@ -103,24 +99,6 @@ run/facts.yaml	uname without four fields	rnclang/runcil#32
 run/fail-code.yaml	an operation of std fails with the code of fail	rnclang/runcil#37
 run/fail-code.yaml	an operation of std whose fail is skipped succeeds	rnclang/runcil#37
 run/fail-code.yaml	the error of fail with a code has the name of the code	rnclang/runcil#37
-run/file-lines.yaml	a failed validation of file.block leaves the file as it was	rnclang/runcil#32
-run/file-lines.yaml	a failed validation of file.line leaves the file as it was	rnclang/runcil#32
-run/file-lines.yaml	a pattern that does not find the line fails before the file is read	rnclang/runcil#32
-run/file-lines.yaml	file.block adds a new block after the last line	rnclang/runcil#32
-run/file-lines.yaml	file.block removes its block	rnclang/runcil#32
-run/file-lines.yaml	file.block replaces the lines between its markers	rnclang/runcil#32
-run/file-lines.yaml	file.block with an equal block changes nothing	rnclang/runcil#32
-run/file-lines.yaml	file.block with create makes the file	rnclang/runcil#32
-run/file-lines.yaml	file.block with two begin markers fails and nothing is written	rnclang/runcil#32
-run/file-lines.yaml	file.line adds the line after a last line without a line feed	rnclang/runcil#32
-run/file-lines.yaml	file.line finds the line and changes nothing	rnclang/runcil#32
-run/file-lines.yaml	file.line on a file that does not exist, without create	rnclang/runcil#32
-run/file-lines.yaml	file.line removes every line that the pattern finds	rnclang/runcil#32
-run/file-lines.yaml	file.line replaces the one line that the pattern finds	rnclang/runcil#32
-run/file-lines.yaml	file.line with create makes the file with its owner, group and mode	rnclang/runcil#32
-run/file-lines.yaml	two lines that the pattern finds fail and nothing is written	rnclang/runcil#32
-run/file-lines.yaml	validate of file.block accepts the new file	rnclang/runcil#32
-run/file-lines.yaml	validate of file.line accepts the new file	rnclang/runcil#32
 run/files.yaml	a dry run of file with validate runs no command	rnclang/runcil#34
 run/files.yaml	directory creates a directory	rnclang/runcil#369
 run/files.yaml	file sets the owner, the group and the mode of a file without content	rnclang/runcil#369
@@ -203,20 +181,12 @@ run/skip.yaml	check that fails fails the operation before the process	rnclang/ru
 run/skip.yaml	dry run makes the check and plans the process	rnclang/runcil#34
 run/skip.yaml	dry run makes the check and skips the process	rnclang/runcil#34
 run/state.yaml	a name that starts with a dash fails before the first call	rnclang/runcil#32
-run/state.yaml	a new user that is no system account gets a home directory	rnclang/runcil#32
 run/state.yaml	a version with two names fails before the first call	rnclang/runcil#32
 run/state.yaml	an upgrade that fails	rnclang/runcil#32
-run/state.yaml	append with a group that the user has changes nothing	rnclang/runcil#32
-run/state.yaml	group is created with its ID	rnclang/runcil#32
-run/state.yaml	group is removed	rnclang/runcil#32
-run/state.yaml	group that exists with another ID fails and changes nothing	rnclang/runcil#32
-run/state.yaml	group that exists with the ID changes nothing	rnclang/runcil#32
-run/state.yaml	group with a state that is not known	rnclang/runcil#32
 run/state.yaml	installation that fails leaves the change unknown	rnclang/runcil#32
 run/state.yaml	latest installs what is missing and upgrades what is installed	rnclang/runcil#32
 run/state.yaml	latest on installed packages upgrades them and cannot tell the change	rnclang/runcil#32
 run/state.yaml	old system of the Red Hat family uses yum	rnclang/runcil#32
-run/state.yaml	one group is a list of one group, and append adds it	rnclang/runcil#32
 run/state.yaml	package finds everything installed and refreshes nothing	rnclang/runcil#32
 run/state.yaml	package installs what is missing	rnclang/runcil#32
 run/state.yaml	package on a system without a known tool	rnclang/runcil#32
@@ -237,19 +207,7 @@ run/state.yaml	service that has the state already	rnclang/runcil#32
 run/state.yaml	service that the machine does not know	rnclang/runcil#32
 run/state.yaml	service with a name that starts with a dash	rnclang/runcil#32
 run/state.yaml	service without a state and without enabled	rnclang/runcil#32
-run/state.yaml	system changes nothing for a user that exists	rnclang/runcil#32
 run/state.yaml	two package steps read the system of the machine once	rnclang/runcil#32
-run/state.yaml	user is created with its properties	rnclang/runcil#32
-run/state.yaml	user is removed	rnclang/runcil#32
-run/state.yaml	user that differs is changed	rnclang/runcil#32
-run/state.yaml	user that does not exist is not removed	rnclang/runcil#32
-run/state.yaml	user that has every property changes nothing	rnclang/runcil#32
-run/state.yaml	user whose entry has another form	rnclang/runcil#32
-run/state.yaml	user with a colon in its name	rnclang/runcil#32
-run/state.yaml	user with a colon in its shell	rnclang/runcil#32
-run/state.yaml	user with white space in a group	rnclang/runcil#32
-run/state.yaml	useradd with a group that does not exist	rnclang/runcil#32
-run/state.yaml	without append the user leaves the other groups	rnclang/runcil#32
 run/std-repositories.yaml	apt.key with a name that is no file name fails before it writes	rnclang/runcil#37
 run/std-repositories.yaml	apt.key with an equal key changes nothing	rnclang/runcil#37
 run/std-repositories.yaml	apt.key writes a binary key to a file that ends in .gpg	rnclang/runcil#37

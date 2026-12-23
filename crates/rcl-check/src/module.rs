@@ -67,12 +67,25 @@ pub(crate) struct Interface<'a> {
     pub scenario: Option<(Contracted, ModuleId)>,
 }
 
+/// An operation of the prelude that is a module (language.md, section
+/// 13.16), with the keys of its manifest.
+#[derive(Clone)]
+pub(crate) struct PreludeOperation<'a> {
+    pub interface: Rc<Interface<'a>>,
+    /// The key `timeout`, such as `30m`.
+    pub timeout: Option<String>,
+    /// `once: session`.
+    pub once: bool,
+}
+
 /// The module that the head of an invocation names.
 pub(crate) enum Head<'a> {
     /// The head names no module.
     Operation,
     /// The scenario of an imported module.
     Module(Rc<Interface<'a>>),
+    /// An operation of the prelude that is a module, by its name.
+    Prelude(String, PreludeOperation<'a>),
 }
 
 /// Whether a file has a scenario: a step or an output (language.md, section
@@ -199,7 +212,19 @@ impl<'a> Checker<'a> {
     /// in the module itself, which needs no second diagnostic.
     pub(crate) fn module_head(&mut self, head: &[ast::Ident]) -> Option<Head<'a>> {
         let Some(module) = self.imports.get(&head[0].name).cloned() else {
-            return Some(Head::Operation);
+            let name = head
+                .iter()
+                .map(|id| id.name.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            return Some(match self.prelude.get(&name) {
+                Some(op) if op.interface.failed => {
+                    self.silenced = true;
+                    return None;
+                }
+                Some(op) => Head::Prelude(name, op.clone()),
+                None => Head::Operation,
+            });
         };
         if let Some(part) = head.get(1) {
             self.error(

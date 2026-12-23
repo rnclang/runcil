@@ -220,3 +220,55 @@ fn process_metadata_is_checked_at_load_time() {
         assert!(Contract::parse(&contract(fields)).is_err(), "{fields}");
     }
 }
+
+#[test]
+fn the_prelude_lists_modules_that_exist() {
+    let manifest = rcl_contract::manifest::prelude();
+    assert_eq!(manifest.package, "std/prelude");
+    assert!(manifest.operation("file.line").is_some());
+    for op in &manifest.operations {
+        assert!(
+            rcl_contract::manifest::prelude_file(&op.module).is_some(),
+            "{}: no module {}",
+            op.name,
+            op.module
+        );
+    }
+    // Every operation of the prelude that a profile lists is in the
+    // manifest.
+    for profile in rcl_contract::profiles() {
+        for name in &profile.prelude {
+            assert!(
+                manifest.operation(name).is_some(),
+                "{}: {name}",
+                profile.name
+            );
+        }
+    }
+}
+
+#[test]
+fn a_manifest_takes_the_keys_of_std_readme() {
+    use rcl_contract::manifest::Manifest;
+    let text = "package: acme/tools\nlanguage: 1\noperations:\n  facts:\n    module: ./facts.rcl\n    once: session\n  package:\n    module: ./package.rcl\n    timeout: 30m\n";
+    let manifest = Manifest::parse(text).unwrap();
+    let facts = manifest.operation("facts").unwrap();
+    assert_eq!(
+        (facts.module.as_str(), facts.once, facts.timeout.as_deref()),
+        ("facts.rcl", true, None)
+    );
+    let package = manifest.operation("package").unwrap();
+    assert_eq!(
+        (package.once, package.timeout.as_deref()),
+        (false, Some("30m"))
+    );
+    for bad in [
+        "package: a/b\nlanguage: 2\n",
+        "package: a/b\nlanguage: 1\nextra: 1\n",
+        "package: a/b\nlanguage: 1\noperations:\n  x:\n    module: x.rcl\n",
+        "package: a/b\nlanguage: 1\noperations:\n  x:\n    module: ./x.rcl\n    timeout: soon\n",
+        "package: a/b\nlanguage: 1\noperations:\n  x:\n    module: ./x.rcl\n    once: run\n",
+    ] {
+        assert!(Manifest::parse(bad).is_err(), "{bad}");
+    }
+}

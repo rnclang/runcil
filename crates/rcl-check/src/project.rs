@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-use rcl_contract::{Contract, Profile, Profiles};
+use rcl_contract::{Contract, Profile, Profiles, manifest::Manifest};
 use rcl_diag::{Code, Diagnostic};
 use rcl_syntax::{
     Parsed,
@@ -82,6 +82,11 @@ pub fn check_project_with(
             "the project has no entry module",
         )]);
     };
+    // The modules of the prelude that the project can invoke follow its
+    // own modules.
+    let prelude = crate::prelude::load(modules.iter(), modules.len(), contracts);
+    let own = modules.len();
+    let modules: Vec<&Module> = modules.iter().chain(&prelude.modules).collect();
     let mut diags: Vec<_> = modules
         .iter()
         .flat_map(|m| {
@@ -96,7 +101,7 @@ pub fn check_project_with(
         rcl_diag::sort(&mut diags);
         return Err(diags);
     }
-    for m in modules {
+    for m in &modules {
         if m.imports.len() != m.declarations().count()
             || m.imports.iter().any(|&i| i >= modules.len())
         {
@@ -108,7 +113,17 @@ pub fn check_project_with(
         }
     }
 
-    let reads: Vec<_> = modules.iter().map(|m| m.imports.clone()).collect();
+    // A module that invokes an operation of the prelude is checked after
+    // the module of that operation.
+    let reads: Vec<_> = modules
+        .iter()
+        .zip(&prelude.invoked)
+        .map(|(m, invoked)| {
+            let mut reads = m.imports.clone();
+            reads.extend(invoked.iter().map(|name| prelude.index[name]));
+            reads
+        })
+        .collect();
     let schedule = order(&reads);
     let mut aliases = Vec::new();
     for (index, module) in modules.iter().enumerate() {
@@ -129,7 +144,7 @@ pub fn check_project_with(
                     import.alias.span.start,
                     format!("the alias {} is already declared", import.alias.name),
                 ));
-            } else if operation_word(contracts, &import.alias.name) {
+            } else if operation_word(contracts, &prelude.manifest, &import.alias.name) {
                 // An alias is never the first name of an operation
                 // (language.md, section 13.10).
                 diags.push(module.problem(
@@ -169,6 +184,20 @@ pub fn check_project_with(
         let parsed = &modules[i].parsed;
         let mut checker = Checker::new(parsed, contracts, profiles, folding);
         checker.entry = i == 0;
+        checker.std = i >= own;
+        checker.prelude_body = i >= own;
+        checker.prelude = prelude.invoked[i]
+            .iter()
+            .filter_map(|name| {
+                let op = prelude.manifest.operation(name)?;
+                let operation = crate::module::PreludeOperation {
+                    interface: interfaces[prelude.index[name]].clone()?,
+                    timeout: op.timeout.clone(),
+                    once: op.once,
+                };
+                Some((name.clone(), operation))
+            })
+            .collect();
         checker.records.clone_from(&layouts);
         checker.record_origins.clone_from(&origins);
         checker.imports = aliases[i]
@@ -264,12 +293,16 @@ pub fn check_project_with(
 }
 
 /// Whether `alias` is the name of an operation or its first part, such as
-/// `exec` or `fs`.
-fn operation_word(contracts: &[Contract], alias: &str) -> bool {
-    contracts.iter().flat_map(|c| &c.operations).any(|op| {
-        op.name == alias
-            || op
-                .name
+/// `exec` or `fs`, also of an operation of the prelude.
+fn operation_word(contracts: &[Contract], prelude: &Manifest, alias: &str) -> bool {
+    let names = contracts
+        .iter()
+        .flat_map(|c| &c.operations)
+        .map(|op| op.name.as_str())
+        .chain(prelude.operations.iter().map(|op| op.name.as_str()));
+    names.into_iter().any(|name| {
+        name == alias
+            || name
                 .strip_prefix(alias)
                 .is_some_and(|rest| rest.starts_with('.'))
     })
