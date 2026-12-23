@@ -4,24 +4,26 @@
 //! batches of a group whose steps run at the same time (section 6.1).
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use rcl_contract::Sink;
 use rcl_diag::{Code, Span};
 use rcl_fold::Value;
 use rcl_plan::{
-    Expr, Group, Handler, HandlerId, Hooks, Limit, MatchCase, MatchStep, Notify, Policy, Pos,
+    Expr, Group, Handler, HandlerId, Hooks, Limit, MatchCase, MatchStep, Notify, On, Policy, Pos,
     Sequence, Step, Type, VarId, VarKind,
 };
 use rcl_syntax::ast::{self, GroupPart, Hook, Item, Property};
 
 use crate::invoke::ArgumentDefaults;
 use crate::secret::{Shape, Written};
+use crate::session::Target;
 use crate::{Binding, Checker, Decl, Place};
 
 /// A sequence that is open. Its names are in [`Checker::names`] until it
 /// is closed.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Level {
+pub(crate) struct Level<'a> {
     /// The index of the item of the sequence around at which this one is
     /// nested; `usize::MAX` for a handler, which sees every item of its
     /// scope. Unused for the scenario.
@@ -31,6 +33,13 @@ pub(crate) struct Level {
     batches: Option<Vec<usize>>,
     /// The entries of [`Checker::names`] that its declarations replaced.
     pub(crate) saved: Vec<(String, Option<Decl>)>,
+    /// The sessions of the sequence, in the order of the plan.
+    pub(crate) sessions: Vec<rcl_plan::Session>,
+    /// The target of its steps, for a sequence that holds the sessions that
+    /// they use without a declaration. A case of a `match` step has none,
+    /// nor has a group before its steps: both belong to the sequence
+    /// around (sessions.md, sections 1.1 and 1.2).
+    pub(crate) target: Option<Target<'a>>,
 }
 
 /// What the checker knows about a handler while it checks a file.
@@ -62,10 +71,12 @@ pub(crate) struct TryBinding {
     pub(crate) shape: crate::secret::Shape,
 }
 
-/// One item of a sequence: a `values` block or a step.
+/// One item of a sequence: a `values` block, a `sessions` block of a group,
+/// or a step.
 #[derive(Clone, Copy)]
 pub(crate) enum Part<'b> {
     Values(&'b ast::Values),
+    Sessions(&'b [ast::Session]),
     Step(&'b Item),
 }
 
@@ -170,7 +181,7 @@ impl<'a> Checker<'a> {
         let innermost = decl.level >= depth;
         let index = if innermost {
             match place {
-                Place::Item(i) | Place::Output(i) => i,
+                Place::Item(i) | Place::Output(i) | Place::Before(i) => i,
                 _ => usize::MAX,
             }
         } else {
@@ -193,7 +204,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Declares the names of the items of the open sequence: the entries of
-    /// `values` blocks and the names after `as`.
+    /// `values` and `sessions` blocks and the names after `as`.
     pub(crate) fn declare_parts(&mut self, parts: &[Part<'_>]) -> Vec<Vec<Option<VarId>>> {
         let mut vars = Vec::with_capacity(parts.len());
         for (i, part) in parts.iter().enumerate() {
@@ -203,6 +214,12 @@ impl<'a> Checker<'a> {
                     .iter()
                     .map(|b| self.declare(&b.name, VarKind::Value, i, false))
                     .collect(),
+                Part::Sessions(sessions) => {
+                    for session in *sessions {
+                        self.declare_session(&session.name, i);
+                    }
+                    Vec::new()
+                }
                 Part::Step(Item::Invoke(inv)) => {
                     let guarded = has_when(&inv.properties());
                     let alias = inv.alias.as_ref();
@@ -232,22 +249,29 @@ impl<'a> Checker<'a> {
         vars
     }
 
-    /// The steps of the open sequence, after [`Checker::declare_parts`]. A
-    /// step with an error is left out; its diagnostic is reported.
+    /// The steps of the items `range` of the open sequence, after
+    /// [`Checker::declare_parts`], which gave `vars`. A step with an error
+    /// is left out; its diagnostic is reported.
     pub(crate) fn steps(
         &mut self,
         parts: &[Part<'_>],
-        vars: Vec<Vec<Option<VarId>>>,
+        vars: &[Vec<Option<VarId>>],
+        range: Range<usize>,
         defaults: &ArgumentDefaults,
     ) -> Vec<Step> {
         let mut steps = Vec::new();
-        for (i, (part, vars)) in parts.iter().zip(vars).enumerate() {
-            let alias = vars.first().copied().flatten();
-            let step = match part {
+        for i in range {
+            let alias = vars[i].first().copied().flatten();
+            let step = match parts[i] {
                 Part::Values(values) => {
                     let bindings: Vec<_> = values.bindings.iter().collect();
-                    self.values(&bindings, values.span, i, &vars)
+                    self.values(&bindings, values.span, i, &vars[i])
                         .map(Step::Values)
+                }
+                Part::Sessions(sessions) => {
+                    let settings = self.managed_sessions(sessions, i);
+                    steps.extend(settings.into_iter().map(Step::Session));
+                    None
                 }
                 Part::Step(Item::Invoke(inv)) => self
                     .invoke(inv, i, alias, defaults)
@@ -265,25 +289,28 @@ impl<'a> Checker<'a> {
         steps
     }
 
-    /// Opens a sequence nested in the item `at` of the innermost one, checks
-    /// its steps and then `after`, and closes it. The names of the
-    /// sequence are not visible after it.
-    fn nested<T>(
+    /// Opens a sequence nested in the item `at` of the innermost one and
+    /// declares its names. [`Checker::close`] closes it.
+    fn open(
         &mut self,
         parts: &[Part<'_>],
         at: usize,
         parallel: bool,
-        defaults: &ArgumentDefaults,
-        after: impl FnOnce(&mut Self) -> T,
-    ) -> (Vec<Step>, T) {
+        target: Option<Target<'a>>,
+    ) -> Vec<Vec<Option<VarId>>> {
         self.levels.push(Level {
             at,
             batches: parallel.then(|| batches(parts)),
             saved: Vec::new(),
+            sessions: Vec::new(),
+            target,
         });
-        let vars = self.declare_parts(parts);
-        let steps = self.steps(parts, vars, defaults);
-        let out = after(self);
+        self.declare_parts(parts)
+    }
+
+    /// Closes the innermost sequence. Its names are not visible any more.
+    /// Returns its sessions.
+    fn close(&mut self) -> Vec<rcl_plan::Session> {
         let level = self.levels.pop().expect("a nested sequence is open");
         for (name, previous) in level.saved.into_iter().rev() {
             match previous {
@@ -291,7 +318,33 @@ impl<'a> Checker<'a> {
                 None => self.names.remove(&name),
             };
         }
-        (steps, out)
+        self.hide_sessions();
+        level.sessions
+    }
+
+    /// Checks a sequence nested in the item `at` of the innermost one, and
+    /// then `after`. A sequence with a target holds the sessions that its
+    /// steps use without a declaration.
+    fn nested<T>(
+        &mut self,
+        header: Span,
+        parts: &[Part<'_>],
+        at: usize,
+        target: Option<Target<'a>>,
+        defaults: &ArgumentDefaults,
+        after: impl FnOnce(&mut Self) -> T,
+    ) -> (Sequence, T) {
+        let vars = self.open(parts, at, false, target);
+        let steps = self.steps(parts, &vars, 0..parts.len(), defaults);
+        let out = after(self);
+        let sequence = Sequence {
+            at: self.pos(header),
+            sessions: self.close(),
+            steps,
+            handlers: Vec::new(),
+            output: None,
+        };
+        (sequence, out)
     }
 
     /// A result that can be missing after its step: the step has a guard,
@@ -545,20 +598,21 @@ impl<'a> Checker<'a> {
             self.bound.extend(bound_names(&handler.body.items));
             self.current_handler.push(id);
             let parts = parts(&handler.body.items);
-            let (steps, ()) = self.nested(&parts, usize::MAX, false, defaults, |_| ());
+            let (steps, ()) = self.nested(
+                handler.name.span,
+                &parts,
+                usize::MAX,
+                Some(self.target()),
+                defaults,
+                |_| (),
+            );
             self.current_handler.pop();
             self.bound = saved;
-            let at = self.pos(handler.name.span);
             handlers.push(Handler {
                 id,
                 name: handler.name.name.clone(),
-                at: at.clone(),
-                steps: Sequence {
-                    at,
-                    steps,
-                    handlers: Vec::new(),
-                    output: None,
-                },
+                at: steps.at.clone(),
+                steps,
             });
         }
         handlers
@@ -591,11 +645,13 @@ impl<'a> Checker<'a> {
 
     /// The hooks of a step, with `result` bound to the result of the
     /// execution as it will be published (execution.md, section 4). Its
-    /// optional fields can be missing.
+    /// optional fields can be missing. The steps work on `target`.
+    #[allow(clippy::too_many_arguments)] // The parts of one step, as invoke has them.
     pub(crate) fn hooks(
         &mut self,
         hooks: &[(Hook, &ast::Suite)],
         item: usize,
+        target: Target<'a>,
         result: &Type,
         shape: &crate::secret::Shape,
         head: Span,
@@ -618,13 +674,7 @@ impl<'a> Checker<'a> {
         };
         for (kind, body) in hooks {
             let parts = parts(&body.items);
-            let (steps, ()) = self.nested(&parts, item, false, defaults, |_| ());
-            let seq = Sequence {
-                at: self.pos(body.header),
-                steps,
-                handlers: Vec::new(),
-                output: None,
-            };
+            let (seq, ()) = self.nested(body.header, &parts, item, Some(target), defaults, |_| ());
             match kind {
                 Hook::OnFailure => checked.on_failure = Some(seq),
                 Hook::Always => checked.always = Some(seq),
@@ -751,21 +801,25 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // The `values` blocks of the group come before its steps
-        // (execution.md, section 6). Its defaults win over those around
-        // it, entry by entry (language.md, section 39.5).
+        // The `values` and `sessions` blocks of the group come before its
+        // steps (execution.md, section 6). Its defaults win over those
+        // around it, entry by entry (language.md, section 39.5).
         let mut parts = Vec::new();
         let mut handler_decls = Vec::new();
         let mut blocks = Vec::new();
+        let mut on = None;
         let mut steps_at = group.header;
         for part in &group.parts {
             match part {
                 GroupPart::Values(values) => parts.push(Part::Values(values)),
+                GroupPart::Sessions(_, sessions) => parts.push(Part::Sessions(sessions)),
                 GroupPart::Handler(handler) => handler_decls.push(handler),
                 GroupPart::Defaults(block) => blocks.push(block),
+                GroupPart::On(value) => on = Some(value),
                 GroupPart::Steps(_) | GroupPart::Property(_) => {}
             }
         }
+        let head = parts.len();
         for part in &group.parts {
             if let GroupPart::Steps(suite) = part {
                 steps_at = suite.header;
@@ -783,20 +837,41 @@ impl<'a> Checker<'a> {
         }
         let parallel = each.is_none() && limits.as_ref().is_some_and(|l| l.parallel);
         self.open_handlers(&handler_decls);
-        let (steps, (handlers, output)) = self.nested(&parts, item, parallel, &scoped, |checker| {
-            let handlers = checker.handlers(&handler_decls, &scoped);
-            let output = match (output_prop, outputs_prop) {
-                (Some(out), _) => Some(checker.sequence_output(out)),
-                (None, Some(fields)) => {
-                    Some(checker.fields(fields, Place::End, None).map(|mut value| {
-                        checker.constant(&mut value);
-                        value
-                    }))
-                }
-                (None, None) => None,
+        let vars = self.open(&parts, item, parallel, None);
+        let mut steps = self.steps(&parts, &vars, 0..head, &scoped);
+        // `on` can name a session of the group itself, but the target there
+        // and in the settings is still that around the group (language.md,
+        // section 25.11).
+        let mut target = self.target();
+        let on = on.and_then(|on| {
+            let Some(session) = self.on(on) else {
+                failed = true;
+                return None;
             };
-            (handlers, output)
+            let at = self.pos(on.value.span());
+            // `on: target` changes nothing.
+            session.id.map(|id| {
+                target = Target {
+                    profile: session.profile,
+                    named: true,
+                };
+                On { session: id, at }
+            })
         });
+        if let Some(level) = self.levels.last_mut() {
+            level.target = Some(target);
+        }
+        steps.extend(self.steps(&parts, &vars, head..parts.len(), &scoped));
+        let handlers = self.handlers(&handler_decls, &scoped);
+        let output = match (output_prop, outputs_prop) {
+            (Some(out), _) => Some(self.sequence_output(out)),
+            (None, Some(fields)) => Some(self.fields(fields, Place::End, None).map(|mut value| {
+                self.constant(&mut value);
+                value
+            })),
+            (None, None) => None,
+        };
+        let sessions = self.close();
         self.handler_scopes.pop();
         let mut output = match output {
             Some(None) => {
@@ -829,7 +904,15 @@ impl<'a> Checker<'a> {
                 },
             );
         }
-        let hooks = self.hooks(&hooks, item, &result_type, &shape, group.header, defaults)?;
+        let hooks = self.hooks(
+            &hooks,
+            item,
+            target,
+            &result_type,
+            &shape,
+            group.header,
+            defaults,
+        )?;
         if failed {
             return None;
         }
@@ -844,8 +927,10 @@ impl<'a> Checker<'a> {
             guard,
             title: title?,
             policies,
+            on,
             steps: Sequence {
                 at: self.pos(steps_at),
+                sessions,
                 steps,
                 handlers,
                 output,
@@ -916,11 +1001,12 @@ impl<'a> Checker<'a> {
                 }
             }
             let parts = parts(&case.items);
-            let (steps, output) = self.nested(&parts, item, false, defaults, |checker| {
-                case.output
-                    .as_ref()
-                    .map(|out| (out.value.span(), checker.sequence_output(out)))
-            });
+            let (seq, output) =
+                self.nested(case.head.span, &parts, item, None, defaults, |checker| {
+                    case.output
+                        .as_ref()
+                        .map(|out| (out.value.span(), checker.sequence_output(out)))
+                });
             let output = match output {
                 Some((at, Some(value))) => Some((at, value)),
                 Some((_, None)) => {
@@ -928,12 +1014,6 @@ impl<'a> Checker<'a> {
                     None
                 }
                 None => None,
-            };
-            let seq = Sequence {
-                at: self.pos(case.head.span),
-                steps,
-                handlers: Vec::new(),
-                output: None,
             };
             entries.push((case.head.patterns.is_empty(), patterns, seq, output));
         }

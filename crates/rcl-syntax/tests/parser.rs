@@ -298,7 +298,12 @@ fn invalid_group_parts_report_the_keyword_or_the_group_name() {
             "    when: true\n    when: false\n    steps:\n        a\n",
             ("RCL1201", 3, 5),
         ),
-        ("    on: a\n    steps:\n        b\n", ("RCL1101", 2, 5)),
+        (
+            "    on: a\n    steps:\n        b\n    on: a\n",
+            ("RCL1201", 5, 5),
+        ),
+        ("    on a\n    steps:\n        b\n", ("RCL1101", 2, 8)),
+        ("    sessions:\n    steps:\n        b\n", ("RCL1002", 2, 14)),
         ("    notify: a\n    steps:\n        b\n", ("RCL1101", 2, 5)),
         (
             "    steps:\n        a\n    output: 1\n    outputs.n: 2\n",

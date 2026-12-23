@@ -236,6 +236,13 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           cargo test --locked -p rcl-conformance -- --nocapture
 
+      # Docker is on the Linux runner only.
+      - name: Run scenarios on real SSH servers
+        if: runner.os == 'Linux'
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/run-over-ssh.sh target/debug/runcil runtime
+
       # The checker evaluates constants with the same runtime functions as
       # the program, so both runs must give the same results.
       - name: Run the evaluate cases with folding off

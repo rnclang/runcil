@@ -62,6 +62,10 @@ pub(crate) struct Interface<'a> {
     /// the order of their declarations. A secret without a type has an
     /// error in the module.
     pub secrets: Vec<(String, Option<Type>)>,
+    /// The required sessions, which the caller binds with `using`: their
+    /// names and their types or interfaces, in the order of their
+    /// declarations.
+    pub sessions: Vec<(String, String)>,
     /// The scenario, if the module has one: its parameters as the
     /// arguments of a contract, and its identifier in the plan.
     pub scenario: Option<(Contracted, ModuleId)>,
@@ -203,6 +207,14 @@ impl<'a> Checker<'a> {
                         self.vars[var as usize].name.clone(),
                         self.var_types[var as usize].clone(),
                     )
+                })
+                .collect(),
+            sessions: file
+                .declarations
+                .iter()
+                .filter_map(|d| match d {
+                    ast::Decl::Session(s) => Some((s.name.name.clone(), s.ty.name.clone())),
+                    _ => None,
                 })
                 .collect(),
             scenario: contract,

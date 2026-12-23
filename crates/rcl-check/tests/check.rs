@@ -1233,11 +1233,11 @@ fn sessions_are_checked_where_they_are_declared_and_named() {
         .steps
         .iter()
         .filter_map(|step| match step {
-            rcl_plan::Step::Operation(op) => Some(op.target.as_deref()),
+            rcl_plan::Step::Operation(op) => Some(op.target),
             _ => None,
         })
         .collect();
-    assert_eq!(targets, [Some("web"), None]);
+    assert_eq!(targets, [Some(plan.scenario.sessions[0].id), None]);
     round_trip("a step on a session", &plan);
 }
 
@@ -6326,6 +6326,7 @@ output: installed.output ?? -1
         .iter()
         .map(|step| match step {
             Step::Values(_) => "values",
+            Step::Session(_) => "session",
             Step::Operation(_) => "operation",
             Step::Group(_) => "group",
             Step::Match(_) => "match",

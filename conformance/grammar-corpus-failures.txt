@@ -3,13 +3,3 @@
 # source as a JSON string. crates/rcl-conformance/tests/grammar_corpus.rs
 # fails when a listed input passes or is no longer in the corpus.
 # Each group names the issue that makes its inputs pass.
-
-# #38: on and sessions in a group.
-File	"group :\n    on : x output : |\n        text\n"
-File	"group :\n    on : x\n"
-File	"group :\n    on :\n        x\n"
-File	"group :\n    on :\n"
-File	"group :\n    on x\n"
-File	"group :\n    output : |\n        text\n    on : x\n"
-File	"group :\n    output : |\n        text\n    sessions :\n        x : x\n"
-File	"group :\n    sessions :\n        x : x\n"

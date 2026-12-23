@@ -4,7 +4,7 @@
 //! module of such an operation only if one of its files can invoke it, so a
 //! program has no code of the others.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rcl_contract::Contract;
 use rcl_contract::manifest::{self, Manifest};
@@ -114,14 +114,18 @@ fn invocations(
     session_words: &BTreeSet<&str>,
 ) -> BTreeSet<String> {
     let heads = invocation_heads(file);
-    let mut sessions: BTreeSet<&str> = session_words.clone();
+    let mut sessions: HashSet<String> = session_words.iter().map(|w| (*w).to_owned()).collect();
+    crate::session::group_sessions(&file.items, &mut sessions);
     for decl in &file.declarations {
         match decl {
+            Decl::Handler(handler) => {
+                crate::session::group_sessions(&handler.body.items, &mut sessions);
+            }
             Decl::Session(session) => {
-                sessions.insert(&session.name.name);
+                sessions.insert(session.name.name.clone());
             }
             Decl::Sessions(_, list) => {
-                sessions.extend(list.iter().map(|s| s.name.name.as_str()));
+                sessions.extend(list.iter().map(|s| s.name.name.clone()));
             }
             _ => {}
         }
@@ -172,7 +176,7 @@ fn items<'a>(items: &'a [Item], heads: &mut Vec<&'a [ast::Ident]>) {
                         GroupPart::Defaults(defaults) => {
                             heads.extend(defaults.operations.iter().map(Vec::as_slice));
                         }
-                        GroupPart::Values(_) => {}
+                        GroupPart::Values(_) | GroupPart::Sessions(..) | GroupPart::On(_) => {}
                     }
                 }
             }

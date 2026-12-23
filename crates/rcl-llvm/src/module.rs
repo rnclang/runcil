@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 
 use rcl_plan::{
     BinaryOp, Expr, ExprKind, HandlerId, MapEntry, MatchArm, MatchPattern, ModuleId, Plan, Pos,
-    PresenceTest, Template, TemplateId, Type, VarId, VarKind, Variable,
+    PresenceTest, SessionId, Template, TemplateId, Type, VarId, VarKind, Variable,
 };
 
 use rcl_plan::{RecordType, ResourceStore};
@@ -91,6 +91,7 @@ fn generator<'a>(
         pending: Vec::new(),
         names: 0,
         handlers: BTreeMap::new(),
+        sessions: BTreeMap::new(),
         modules: BTreeMap::new(),
         module_seqs: BTreeMap::new(),
         module_queue: Vec::new(),
@@ -192,6 +193,9 @@ struct Gen<'a> {
     /// The sequence of each handler of the scenario or the module being
     /// written, which a `notify` names.
     handlers: BTreeMap<HandlerId, String>,
+    /// The rows of the sessions of the sequences of the scenario or the
+    /// module being written.
+    sessions: BTreeMap<SessionId, steps::SessionRow>,
     /// The `rcl_module` table of each pair of a module and a name.
     modules: BTreeMap<steps::ModuleKey, String>,
     /// The `rcl_seq` table of each module that a step invokes.
@@ -250,12 +254,10 @@ impl<'a> Gen<'a> {
                 ("params", entry.params.0),
                 ("param_count", Word::Int(entry.params.1)),
                 ("slots", Word::Int(entry.slots)),
-                ("steps", entry.steps.0),
-                ("step_count", Word::Int(entry.steps.1)),
-                ("output", entry.output),
-                ("handlers", entry.handlers.0),
-                ("handler_count", Word::Int(entry.handlers.1)),
-            ],
+            ]
+            .into_iter()
+            .chain(entry.parts.words())
+            .collect::<Vec<_>>(),
         )?;
         let _ = writeln!(
             self.tables,
@@ -350,10 +352,9 @@ impl<'a> Gen<'a> {
             .fields
             .iter()
             .map(|f| {
-                let pointer = rows
-                    .iter()
-                    .flatten()
-                    .any(|(n, w)| *n == f.name && matches!(w, Word::Ptr(_) | Word::Null));
+                let pointer = rows.iter().flatten().any(|(n, w)| {
+                    *n == f.name && matches!(w, Word::Ptr(_) | Word::Row(..) | Word::Null)
+                });
                 if pointer { "ptr" } else { "i64" }
             })
             .collect();
@@ -388,15 +389,28 @@ impl<'a> Gen<'a> {
             }
             return Ok((Word::Null, 0));
         }
+        self.define(name, "unnamed_addr constant", table, rows)?;
+        Ok((Word::Ptr(name.to_owned()), len_of(rows)))
+    }
+
+    /// Writes rows of `table` as the array `name`. Without `unnamed_addr`
+    /// in `linkage`, its address differs from that of every other array.
+    fn define(
+        &mut self,
+        name: &str,
+        linkage: &str,
+        table: &str,
+        rows: &[Row],
+    ) -> Result<(), Error> {
         let (ty, values) = self.rows(table, rows)?;
         let values: Vec<String> = values.iter().map(|v| format!("  {ty} {v}")).collect();
         let _ = writeln!(
             self.tables,
-            "@{name} = private unnamed_addr constant [{} x {ty}] [\n{}\n]",
+            "@{name} = private {linkage} [{} x {ty}] [\n{}\n]",
             rows.len(),
             values.join(",\n")
         );
-        Ok((Word::Ptr(name.to_owned()), len_of(rows)))
+        Ok(())
     }
 
     fn optional(&mut self, expr: Option<&Expr>) -> Result<Word, Error> {

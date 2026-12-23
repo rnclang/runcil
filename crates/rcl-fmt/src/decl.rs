@@ -4,7 +4,7 @@
 use rcl_diag::Span;
 use rcl_syntax::ast::{
     ArgValue, Decl, Defaults, Embed, Ident, Member, NamedValue, ParamEntry, Record, Section,
-    SectionPart, Template, TemplatePart,
+    SectionPart, Session, Template, TemplatePart,
 };
 
 use super::{INDENT, Printer, Slot, is_block};
@@ -49,6 +49,37 @@ impl Printer<'_> {
             }
         }
         self.block_end(self.column(header.start), INDENT);
+    }
+
+    /// A sessions block at the top of a file or in a group.
+    pub(super) fn sessions(&mut self, head: Span, entries: &[Session], indent: usize) {
+        self.unit(indent, head.start, head.end, "sessions:");
+        let inner = indent + INDENT;
+        for s in entries {
+            let head = format!("{}: {}", s.name.name, s.ty);
+            let span = s.header;
+            let Some(fields) = &s.settings else {
+                self.unit(inner, span.start, span.end, &head);
+                continue;
+            };
+            // A colon stands before a block, and none before settings on
+            // the line (format.md, section 9.5).
+            if fields.line
+                && fields.fields.len() <= 3
+                && !fields.fields.iter().any(|field| is_block(&field.value))
+            {
+                let line = format!("{head} {}", self.line_fields(fields));
+                let end = fields.span.end;
+                if let Some(line) = self.one_line(inner, span.start, end, line) {
+                    self.unit(inner, span.start, end, &line);
+                    continue;
+                }
+            }
+            self.unit(inner, span.start, span.end, &format!("{head}:"));
+            self.entries(fields, inner + INDENT);
+            self.block_end(self.column(span.start), inner + INDENT);
+        }
+        self.block_end(self.column(head.start), inner);
     }
 
     pub(super) fn declarations(&mut self, declarations: &[Decl]) {
@@ -114,34 +145,7 @@ impl Printer<'_> {
                     let head = format!("session {}: {}", s.name.name, s.ty);
                     self.unit(0, s.header.start, s.header.end, &head);
                 }
-                Decl::Sessions(head, entries) => {
-                    self.unit(0, head.start, head.end, "sessions:");
-                    for s in entries {
-                        let head = format!("{}: {}", s.name.name, s.ty);
-                        let span = s.header;
-                        let Some(fields) = &s.settings else {
-                            self.unit(INDENT, span.start, span.end, &head);
-                            continue;
-                        };
-                        // A colon stands before a block, and none before
-                        // settings on the line (format.md, section 9.5).
-                        if fields.line
-                            && fields.fields.len() <= 3
-                            && !fields.fields.iter().any(|field| is_block(&field.value))
-                        {
-                            let line = format!("{head} {}", self.line_fields(fields));
-                            let end = fields.span.end;
-                            if let Some(line) = self.one_line(INDENT, span.start, end, line) {
-                                self.unit(INDENT, span.start, end, &line);
-                                continue;
-                            }
-                        }
-                        self.unit(INDENT, span.start, span.end, &format!("{head}:"));
-                        self.entries(fields, 2 * INDENT);
-                        self.block_end(self.column(span.start), 2 * INDENT);
-                    }
-                    self.block_end(self.column(head.start), INDENT);
-                }
+                Decl::Sessions(head, entries) => self.sessions(*head, entries, 0),
                 Decl::Record(record) => self.record(record),
                 Decl::Resources(resources) => {
                     self.attached(&resources.directives, &[], 0);

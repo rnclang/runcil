@@ -14,7 +14,7 @@ use rcl_syntax::ast::{self, ArgValue, Key, Property};
 
 use crate::script::is_script;
 use crate::secret::{Shape, Written};
-use crate::session::Session;
+use crate::session::{HOST, Target};
 use crate::{Checker, Place, module, step};
 use rcl_fold::{self as consts, Value};
 
@@ -250,6 +250,21 @@ impl<'a> Checker<'a> {
                 break;
             }
         }
+        if invocation
+            && at == head[0].span
+            && head.len() > 1
+            && self.hidden_sessions.contains(&head[0].name)
+        {
+            self.error(
+                Code::NotVisible,
+                at,
+                format!(
+                    "the session {} is not visible outside its group",
+                    head[0].name
+                ),
+            );
+            return None;
+        }
         self.error(
             Code::UnknownCommand,
             at,
@@ -296,13 +311,18 @@ impl<'a> Checker<'a> {
         let mut operation = inv.operation_head();
         // A session before the head names the target of the step.
         let mut session = None;
-        let mut target = None;
         if self.names_session(operation) {
-            session = Some(self.named_session(&operation[0])?);
-            target = Some(&operation[0]);
+            session = Some(self.named_session(&operation[0], Code::UnknownName)?);
             operation = &operation[1..];
         }
-        let head = operation[0].span;
+        // The first word of the head, and that of the operation in it.
+        let head = inv.head[0].span;
+        let name = operation[0].span;
+        let around = self.target();
+        let target = session.as_ref().map_or(around, |s| Target {
+            profile: s.profile,
+            named: true,
+        });
         let mut failed = limits.is_none();
         // The head names an imported module or an operation (language.md,
         // section 13.10).
@@ -320,11 +340,11 @@ impl<'a> Checker<'a> {
             module::Head::Operation => None,
         };
         let (op, read, invoked) = match &module {
-            Some(_) if session.is_some() => {
+            Some(_) if session.as_ref().is_some_and(|s| !s.fits(HOST)) => {
                 self.error(
-                    Code::NotSupported,
-                    head,
-                    "a module invocation on a session is not supported yet",
+                    Code::UnknownCommand,
+                    name,
+                    "the session is no machine, so no module runs on it",
                 );
                 return None;
             }
@@ -332,11 +352,13 @@ impl<'a> Checker<'a> {
                 let (contract, id) = module.scenario.as_ref()?;
                 let invoked = match prelude {
                     Some((name, timeout, once, listed)) => {
-                        let profile = &self.profiles.program;
+                        // Such an operation needs a session, so it has the
+                        // profile of its target.
+                        let profile = target.profile;
                         if listed && !profile.prelude.contains(&name) {
                             self.error(
                                 Code::NotSupported,
-                                head,
+                                operation[0].span,
                                 format!("the profile {} does not provide {name}", profile.name),
                             );
                             failed = true;
@@ -378,7 +400,7 @@ impl<'a> Checker<'a> {
                     if !interface.is_some_and(|i| session.implements.contains(i)) {
                         self.error(
                             Code::UnknownCommand,
-                            head,
+                            name,
                             format!("the session has no operation {}", op.name),
                         );
                         return None;
@@ -387,13 +409,13 @@ impl<'a> Checker<'a> {
                 // A profile lists an operation of the prelude only with the
                 // operations that its module reaches (std/README.md, "The
                 // check"), so the invocation alone is checked against it.
-                if let Some(lacking) = self.lacking(op, session.as_ref())
+                if let Some(lacking) = self.lacking(op, target)
                     && !self.prelude_body
                 {
-                    let profile = self.context(op, session.as_ref()).name.clone();
+                    let profile = &self.context(op, target).name;
                     self.error(
                         Code::NotSupported,
-                        head,
+                        name,
                         format!("the profile {profile} does not provide {lacking}"),
                     );
                     failed = true;
@@ -566,23 +588,41 @@ impl<'a> Checker<'a> {
         if let Some(text) = &mut title {
             self.constant(text);
         }
-        // The secrets of a module (secrets.md, section 6).
+        // The secrets and the sessions of a module (secrets.md, section 6,
+        // and sessions.md, section 3).
         let mut using = Vec::new();
+        let mut sessions = Vec::new();
         let mut named = Vec::new();
         if let Some(fields) = using_prop {
-            failed |= !self.using(module.as_deref(), fields, place, &mut using, &mut named);
+            failed |= !self.using(
+                module.as_deref(),
+                fields,
+                place,
+                &mut using,
+                &mut sessions,
+                &mut named,
+            );
         }
         if let Some(module) = &module {
-            for (name, _) in &module.secrets {
+            let secrets = module.secrets.iter().map(|(name, _)| ("secret", name));
+            let required = module.sessions.iter().map(|(name, _)| ("session", name));
+            for (kind, name) in secrets.chain(required) {
                 if !named.contains(name) {
                     self.error(
                         Code::MissingResource,
                         head,
-                        format!("the secret {name} of the module is not bound with using"),
+                        format!("the {kind} {name} of the module is not bound with using"),
                     );
                     failed = true;
                 }
             }
+            // The plan has them in the order of the module.
+            sessions.sort_by_key(|bound: &rcl_plan::Bound| {
+                module
+                    .sessions
+                    .iter()
+                    .position(|(name, _)| *name == bound.name)
+            });
         }
         // The levels of the fields of the result (secrets.md, section 3).
         // A module invocation has the output of the module.
@@ -691,7 +731,8 @@ impl<'a> Checker<'a> {
             }
         }
         let hooks = match &result_type {
-            Some(ty) => self.hooks(&hooks, item, ty, &shape, inv.head[0].span, defaults),
+            // They work on the target of the scope around the step.
+            Some(ty) => self.hooks(&hooks, item, around, ty, &shape, head, defaults),
             None => None,
         };
         let hooks = hooks?;
@@ -735,7 +776,7 @@ impl<'a> Checker<'a> {
             form: (op.contract == "core" && op.name == "probe").then_some(Form::Probe),
             module: invoked,
             at: self.pos(head),
-            target: target.map(|id| id.name.clone()),
+            target: session.and_then(|s| s.id),
             result_type,
             name: alias,
             result: tried.var,
@@ -747,6 +788,7 @@ impl<'a> Checker<'a> {
             policies,
             args,
             using,
+            sessions,
             sensitive,
             output,
             notify,
@@ -758,24 +800,24 @@ impl<'a> Checker<'a> {
     /// target if the operation needs a session, and that of the program
     /// otherwise (language.md, section 12.12). The target of an entry file
     /// is the session `local` unless a tool binds one (`--os`).
-    fn context(&self, op: &Contracted, session: Option<&Session<'a>>) -> &'a rcl_contract::Profile {
+    fn context(&self, op: &Contracted, target: Target<'a>) -> &'a rcl_contract::Profile {
         let profiles: &'a rcl_contract::Profiles = self.profiles;
         if op.interface.is_none() && op.receiver.is_none() {
             return &profiles.program;
         }
-        session.map_or_else(|| self.target_profile(), |s| s.profile)
+        target.profile
     }
 
     /// What the profile of an invocation of `op` lacks, if anything: the
     /// operation, or the session type of the target `local`, which the
     /// profile of the program provides (profiles/README.md, "The check").
-    fn lacking(&self, op: &Contracted, session: Option<&Session<'a>>) -> Option<String> {
-        let profile = self.context(op, session);
+    fn lacking(&self, op: &Contracted, target: Target<'a>) -> Option<String> {
+        let profile = self.context(op, target);
         if !profile.has_operation(&op.contract, &op.name) {
             return Some(op.name.clone());
         }
         let interface = op.interface.as_ref().or(op.receiver.as_ref())?;
-        if self.profiles.target.is_some() || session.is_some() {
+        if target.named {
             // A session that a tool binds needs no session type, and a
             // named session was checked where it is declared.
             return None;

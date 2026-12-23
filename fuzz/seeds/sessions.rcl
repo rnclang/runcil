@@ -9,3 +9,14 @@ sessions:
     service: sudo:    # service user
         via: db
         user: "worker"    # local account
+
+group "Database" as database:
+    sessions:
+        owner: sudo via: db, user: "postgres"
+    on: owner
+    steps:
+        exec "pg_isready"
+
+db.restart "app.service":
+    using:
+        store: here

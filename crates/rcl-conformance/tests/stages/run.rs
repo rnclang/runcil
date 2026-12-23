@@ -261,12 +261,12 @@ fn same_call(want: &Value, got: &Value) -> bool {
         })
 }
 
-/// Whether an event has the fields of `want`, and its result the fields of
-/// the result of `want`.
+/// Whether an event has the fields of `want`, its result those of the result
+/// of `want`, and an error in it those of the error of `want`.
 fn has_fields(want: &Value, got: &Value) -> bool {
     want.as_object().is_some_and(|want| {
         want.iter().all(|(key, value)| match key.as_str() {
-            "result" => has_fields(value, &got["result"]),
+            "result" | "error" if value.is_object() => has_fields(value, &got[key]),
             _ => got.get(key) == Some(value),
         })
     })

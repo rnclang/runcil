@@ -15,29 +15,9 @@ check/packages.yaml	code that is not Runcil in a package that allow.native does 
 check/packages.yaml	code that is not Runcil in a package that allow.native names
 check/profiles.yaml	a module is valid for the profile of each invocation
 check/profiles.yaml	a required session has the profile of the session that is bound
-check/profiles.yaml	an operation without an interface needs the profile of the program
-check/profiles.yaml	local keeps the profile of the program on another target
-check/profiles.yaml	on gives the steps of a group the profile of its session
-check/profiles.yaml	package and service on a Linux machine in a program for macOS
-check/profiles.yaml	package on a Mac behind a session
-check/profiles.yaml	sudo in on of a group has the profile of the target around the group
-check/profiles.yaml	sudo in the sessions block of a group has the profile of the target around the group
-check/profiles.yaml	sudo without a declaration has the profile of the target
-check/profiles.yaml	the same module with a required session of another profile
 check/secrets.yaml	a field that run does not have
 check/secrets.yaml	a parameter named run
 check/secrets.yaml	the record run
-check/sessions.yaml	required session that is not bound
-check/sessions.yaml	session for an interface
-check/sessions.yaml	session of a type that the module does not accept
-check/sessions.yaml	session used outside its group
-check/targets.yaml	a group on a session of its own
-check/targets.yaml	a group on sudo and on the target
-check/targets.yaml	a module on the target, through sudo, on local and on a declared session
-check/targets.yaml	on with a value that is no session
-check/targets.yaml	on with ssh, which needs settings
-check/targets.yaml	sudo without a declaration in via of a session of a group
-check/targets.yaml	the target and sudo in using and in via
 history/command-line.yaml	newest record where the directory without --history does not exist
 lint/rules.yaml	a list with one element for a parameter with the marker single
 lint/rules.yaml	a secret on standard input
@@ -45,16 +25,13 @@ lint/rules.yaml	an exposed secret in a command line
 lint/rules.yaml	an operation of local in a group with on
 lint/rules.yaml	an operation of local outside a group with on
 lint/rules.yaml	tries with a delay of the step and of defaults
-run/commands.yaml	script through sudo over ssh	rnclang/runcil#38
 run/dry-run-operations.yaml	probe and exec.read are performed and sh is left out	rnclang/rnclang#317
 run/dry-run.yaml	handler that would run and handler that may run	rnclang/runtime#207
-run/dry-run.yaml	operation that is left out does not open its session	rnclang/runcil#38
 run/dry-run.yaml	process is left out and a guard that reads its result is unknown	rnclang/runtime#207
 run/dry-run.yaml	read that fails after left-out work does not fail the dry run	rnclang/runtime#207
 run/events.yaml	a record that cannot be written is a warning event	rnclang/runtime#183
 run/execution.yaml	map in ascending order of its keys	rnclang/rnclang#288
 run/execution.yaml	unknown try before a try that changes nothing	rnclang/runtime#168
-run/facts.yaml	facts through a session	rnclang/runcil#32
 run/fail-code.yaml	an operation of std fails with the code of fail	rnclang/runtime#219
 run/fail-code.yaml	the error of fail with a code has the name of the code	rnclang/runtime#219
 run/files.yaml	directory creates a directory	rnclang/runcil#369
@@ -64,7 +41,7 @@ run/inventory.yaml	a failure on a host starts no further host	rnclang/runcil#39
 run/inventory.yaml	a limit with a group and an exclusion	rnclang/runcil#39
 run/inventory.yaml	a parameter from the values of a host and of its group	rnclang/runcil#39
 run/inventory.yaml	a parameter of the type Host receives the host	rnclang/runcil#39
-run/inventory.yaml	a scenario that loops over the selected hosts	rnclang/runcil#38
+run/inventory.yaml	a scenario that loops over the selected hosts	rnclang/runcil#39
 run/inventory.yaml	a value of vars that does not fit is found before the first step	rnclang/runcil#39
 run/inventory.yaml	an option wins over the values of a host	rnclang/runcil#39
 run/inventory.yaml	hosts from a program	rnclang/runcil#39
@@ -75,55 +52,21 @@ run/modules.yaml	defaults of embedded parameters	rnclang/runcil#370
 run/modules.yaml	defaults of parameters that are embedded twice	rnclang/runcil#370
 run/network-answers.yaml	a colon in the user name of a URL is an invalid argument	rnclang/runtime#187
 run/network-answers.yaml	expect accepts a redirection that is not followed	rnclang/rnclang#310
-run/network-tries.yaml	a machine that does not forward the connection fails the run	rnclang/runcil#38
-run/network-tries.yaml	a machine that does not forward the connection is not tried again	rnclang/runcil#38
-run/network.yaml	a body whose session cannot be opened did not start the request	rnclang/runcil#38
-run/network.yaml	a body whose source fails has an unknown outcome	rnclang/runcil#38
-run/network.yaml	a request runs on the machine of its session	rnclang/runcil#38
 run/network.yaml	a request that only reads is left out if an argument is unknown	rnclang/runtime#207
-run/network.yaml	check on the machine of a session	rnclang/runcil#38
-run/network.yaml	put sends a file of another machine as the body	rnclang/runcil#38
 run/pending-handlers.yaml	handler of a failed run is pending	rnclang/rnclang#288
 run/prefix-properties.yaml	an output before the call reads its result	rnclang/runcil#370
-run/profiles.yaml	a Linux machine behind a session with os darwin	rnclang/runcil#38
-run/profiles.yaml	a dry run verifies the system of a session that it opens	rnclang/runcil#38
 run/profiles.yaml	a host of another system fails the check and no host changes	rnclang/runcil#39
 run/profiles.yaml	a host that the limit does not select is not verified	rnclang/runcil#39
-run/profiles.yaml	a machine of another system fails the operation that needs the session	rnclang/runcil#38
-run/profiles.yaml	a session that a dry run does not open is not verified	rnclang/runcil#38
-run/profiles.yaml	a tolerated mismatch leaves the session closed and the next operation opens it again	rnclang/runcil#38
-run/profiles.yaml	machines with the system of their profile	rnclang/runcil#38
-run/profiles.yaml	sudo has the profile of its session and reads no system	rnclang/runcil#38
-run/profiles.yaml	sudo is not opened through a machine of another system	rnclang/runcil#38
 run/profiles.yaml	with --os darwin a Linux host fails the check	rnclang/runcil#39
 run/profiles.yaml	with --os darwin the hosts are Macs	rnclang/runcil#39
-run/reboot.yaml	a session through the target is opened again after the reboot	rnclang/runcil#38
+run/reboot.yaml	a session through the target is opened again after the reboot	rnclang/runtime#62
 run/reboot.yaml	reboot of the machine of the program	rnclang/runtime#62
-run/reboot.yaml	reboot through sudo of the machine that the sudo works through	rnclang/runcil#38
-run/reboot.yaml	reboot through sudo on the machine of the program	rnclang/runcil#38
-run/reboot.yaml	the machine comes back with a new boot id	rnclang/runcil#38
-run/reboot.yaml	the machine comes back with its old boot id	rnclang/runcil#38
-run/reboot.yaml	the machine does not come back	rnclang/runcil#38
-run/recovery.yaml	lost connection before the backup leaves the file unchanged	rnclang/runcil#38
-run/session-lifetime.yaml	a cancellation after the operation was sent gives unknown	rnclang/runcil#38
-run/session-lifetime.yaml	a cancellation while the session opens gives notStarted	rnclang/runcil#38
-run/session-lifetime.yaml	a deadline while the session opens gives notStarted	rnclang/runcil#38
-run/session-lifetime.yaml	a hook on a session whose settings failed works on no machine	rnclang/runcil#38
-run/session-lifetime.yaml	a setting of a session at the top of a module fails the binding of the invocation	rnclang/runcil#38
-run/session-lifetime.yaml	on sudo is the session of the sequence that holds the group	rnclang/runcil#38
-run/session-lifetime.yaml	sudo in the sessions block of a group outlives the group	rnclang/runcil#38
-run/session-lifetime.yaml	sudo in via counts as declared just before the session that names it	rnclang/runcil#38
-run/session-lifetime.yaml	the events of a session without a declaration name its type	rnclang/runcil#38
-run/sessions.yaml	canceled run closes its sessions	rnclang/runcil#38
-run/sessions.yaml	connection lost while a process runs	rnclang/runcil#38
-run/sessions.yaml	lost connection and a process with readOnly	rnclang/runcil#38
-run/sessions.yaml	lost connection and an operation with reconciliation	rnclang/runcil#38
-run/sessions.yaml	machine that answers after the tries of the session	rnclang/runcil#38
-run/sessions.yaml	machine that cannot be reached, among several	rnclang/runcil#38
-run/sessions.yaml	rejected key is not tried again	rnclang/runcil#38
-run/sessions.yaml	session is opened at its first use and closed at the end	rnclang/runcil#38
-run/sessions.yaml	sudo through ssh	rnclang/runcil#38
-run/sessions.yaml	three tries of the session to open a connection	rnclang/runcil#38
+run/reboot.yaml	reboot through sudo of the machine that the sudo works through	rnclang/runtime#62
+run/reboot.yaml	reboot through sudo on the machine of the program	rnclang/runtime#62
+run/reboot.yaml	the machine comes back with a new boot id	rnclang/runtime#62
+run/reboot.yaml	the machine comes back with its old boot id	rnclang/runtime#62
+run/reboot.yaml	the machine does not come back	rnclang/runtime#62
+run/sessions.yaml	lost connection and an operation with reconciliation	rnclang/runtime#168
 run/short-forms.yaml	dotted key and nested block	rnclang/rnclang#288
 run/skip.yaml	check that fails fails the operation before the process	rnclang/runtime#168
 run/std-systemd-openssh.yaml	systemd.unit fails when systemctl fails, after it wrote the file	rnclang/rnclang#316
@@ -131,25 +74,8 @@ run/std-systemd-openssh.yaml	systemd.unit removes a unit file and reloads system
 run/std-systemd-openssh.yaml	systemd.unit with a name without a type of unit fails before it writes	rnclang/rnclang#316
 run/std-systemd-openssh.yaml	systemd.unit with an equal unit file does not reload systemd	rnclang/rnclang#316
 run/std-systemd-openssh.yaml	systemd.unit writes a new unit file and reloads systemd	rnclang/rnclang#316
-run/streams.yaml	a retry reads the stream again	rnclang/runcil#38
-run/streams.yaml	cancellation during the read of a stream	rnclang/runcil#38
-run/streams.yaml	dry run reads no stream	rnclang/runcil#38
-run/streams.yaml	fs.bytes of a file of another machine	rnclang/runcil#38
-run/streams.yaml	input of a process from another machine	rnclang/runcil#38
-run/streams.yaml	outcome of a process whose input failed	rnclang/runcil#38
-run/streams.yaml	session of the source that cannot be opened	rnclang/runcil#38
-run/streams.yaml	source that fails during the input of a process	rnclang/runcil#38
-run/streams.yaml	source that fails during the read of a file	rnclang/runcil#38
-run/streams.yaml	stream from another machine	rnclang/runcil#38
-run/targets.yaml	one module on local, through sudo and over ssh	rnclang/runcil#38
-run/targets.yaml	steps, hooks and handlers of a group work on its target	rnclang/runcil#38
-run/targets.yaml	sudo in a group works through the target of the group	rnclang/runcil#38
-run/targets.yaml	sudo is one session for a sequence of steps	rnclang/runcil#38
-run/targets.yaml	the target in the sessions of a group is the target around the group	rnclang/runcil#38
+run/streams.yaml	fs.bytes of a file of another machine	rnclang/runcil#369
 run/titles.yaml	a title that cannot be evaluated fails the step before it starts	rnclang/rnclang#288
-syntax/sessions.yaml	a block of settings in a group
-syntax/sessions.yaml	a group with sessions and on
-syntax/sessions.yaml	on given twice
 tool/inventory.yaml	a group with an exclusion
 tool/inventory.yaml	a host without keys and without defaults
 tool/inventory.yaml	a key that the file does not define

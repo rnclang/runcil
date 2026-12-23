@@ -22,6 +22,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 struct World<'a> {
     case: &'a RunCase,
     entries: Vec<Entry>,
+    machines: Vec<Machine>,
     /// Nanoseconds since the start of the case.
     clock: i64,
     /// When the case cancels the run, until it has done so.
@@ -35,6 +36,14 @@ struct Entry {
     used: bool,
 }
 
+/// A machine that a session reaches (sessions.md, section 9).
+struct Machine {
+    name: String,
+    description: Value,
+    /// The number of tries to open a session to it.
+    tries: usize,
+}
+
 impl<'a> World<'a> {
     fn new(case: &'a RunCase) -> Result<Self, String> {
         let cancel_at = match &case.cancel_at {
@@ -45,9 +54,15 @@ impl<'a> World<'a> {
             call: notation(entry),
             used: false,
         });
+        let machines = case.machines.iter().map(|(name, description)| Machine {
+            name: name.clone(),
+            description: notation(description),
+            tries: 0,
+        });
         Ok(Self {
             case,
             entries: entries.collect(),
+            machines: machines.collect(),
             clock: 0,
             cancel_at,
             lines: 0,
@@ -58,6 +73,8 @@ impl<'a> World<'a> {
     fn answer(&mut self, request: &Value) -> Result<Value, String> {
         match request["request"].as_str() {
             Some("call") => self.call(request),
+            Some("open") => self.open(request),
+            Some("close") => Ok(json!({})),
             Some("sleep") => self.sleep(request),
             Some("secret") => {
                 let name = request["name"].as_str().unwrap_or_default();
@@ -101,6 +118,35 @@ impl<'a> World<'a> {
         Ok(answer.into())
     }
 
+    /// The machine with the type and the settings of the session, and with
+    /// the machine that it works through, answers a try to open it.
+    fn open(&mut self, request: &Value) -> Result<Value, String> {
+        let machine = self.machines.iter_mut().find(|machine| {
+            let is = &machine.description;
+            is["type"] == request["type"]
+                && is["via"] == request["via"]
+                && same_args(&is["settings"], &request["settings"])
+        });
+        let machine = machine.ok_or_else(|| format!("no machine fits {request}"))?;
+        let is = &machine.description;
+        let mut answer = json!({"machine": machine.name});
+        if let Some(tries) = is["open"].as_array() {
+            let try_ = tries
+                .get(machine.tries)
+                .ok_or_else(|| format!("{} has no try left for {request}", machine.name))?;
+            machine.tries += 1;
+            if let Some(failure) = try_.get("failure") {
+                answer["failure"] = failure.clone();
+                return Ok(answer);
+            }
+        }
+        // A sudo reads no system.
+        if is["type"] == "ssh" {
+            answer["kernel"] = is.get("kernel").cloned().unwrap_or("Linux".into());
+        }
+        Ok(answer)
+    }
+
     fn sleep(&mut self, request: &Value) -> Result<Value, String> {
         let duration = request["duration"]["$duration"]
             .as_str()
@@ -135,8 +181,8 @@ impl<'a> World<'a> {
     }
 }
 
-/// Whether a call has every argument of `want`. An argument that `want`
-/// does not list is not compared. An argument of bytes that accepts UTF-8
+/// Whether a call has every argument of `want`, or a session every setting.
+/// An argument that `want` does not list is not compared. An argument of bytes that accepts UTF-8
 /// text, such as `stdin` or `content`, stands as a string in a case.
 pub fn same_args(want: &Value, got: &Value) -> bool {
     let Some(want) = want.as_object() else {

@@ -184,6 +184,9 @@ enum Place {
     Item(usize),
     /// The output of the invocation at an index.
     Output(usize),
+    /// A setting of a session, which is evaluated before the item at an
+    /// index binds its names.
+    Before(usize),
     /// The output of the scenario, after every item.
     End,
 }
@@ -258,11 +261,13 @@ struct Checker<'a> {
     /// Expanding one declaration can require instances of others.
     expanding: Vec<&'a str>,
     names: HashMap<String, Decl>,
-    /// The sessions that a step can name, by their names.
-    sessions: HashMap<String, session::Session<'a>>,
-    /// The declared sessions for the plan, in the order of the
-    /// declarations.
-    plan_sessions: Vec<rcl_plan::Session>,
+    /// The declared sessions of the open sequences, by their names.
+    sessions: HashMap<String, session::Declared<'a>>,
+    /// The names of the sessions that the groups of the file declare. Where
+    /// such a session is not visible, a use is `RCL2009`.
+    hidden_sessions: HashSet<String>,
+    /// The identifier of the next session of the plan.
+    next_session: rcl_plan::SessionId,
     /// The parameters in the order of their declarations.
     params: Vec<VarId>,
     /// Which parameters have a default.
@@ -273,7 +278,7 @@ struct Checker<'a> {
     /// The bindings of `result` that are open, the innermost last.
     bindings: Vec<Binding>,
     /// The sequences that are open, the scenario first.
-    levels: Vec<step::Level>,
+    levels: Vec<step::Level<'a>>,
     /// The names that a step binds somewhere in the steps that are being
     /// checked. Where such a name is not visible, a use is `RCL2009`.
     bound: HashSet<String>,
@@ -351,7 +356,8 @@ impl<'a> Checker<'a> {
             expanding: Vec::new(),
             names: HashMap::new(),
             sessions: HashMap::new(),
-            plan_sessions: Vec::new(),
+            hidden_sessions: HashSet::new(),
+            next_session: 0,
             params: Vec::new(),
             defaults: Vec::new(),
             args_var: None,
@@ -432,6 +438,9 @@ impl<'a> Checker<'a> {
                 format!("{} is the name of a session of the prelude", id.name),
             );
         }
+        if self.session_clash(id) {
+            return None;
+        }
         let level = self.levels.len() - 1;
         let existing = self.names.get(&id.name).copied();
         let predeclared = PREDECLARED.contains(&id.name.as_str());
@@ -491,6 +500,18 @@ impl<'a> Checker<'a> {
     fn scenario(&mut self, file: &ast::File, sources: &[parameter::Source<'a>]) -> Scenario {
         // Every name is declared first, so that a use before the
         // declaration is RCL2009 and not RCL2001.
+        for declaration in &file.declarations {
+            match declaration {
+                ast::Decl::Session(session) => self.declare_session(&session.name, 0),
+                ast::Decl::Sessions(_, sessions) => {
+                    for session in sessions {
+                        self.declare_session(&session.name, 0);
+                    }
+                }
+                _ => {}
+            }
+        }
+        session::group_sessions(&file.items, &mut self.hidden_sessions);
         let mut param_vars = Vec::new();
         let mut options = HashSet::new();
         let mut inventory = false;
@@ -558,7 +579,7 @@ impl<'a> Checker<'a> {
         let item_vars = self.declare_parts(&parts);
 
         let params = self.parameters(sources, &param_vars);
-        self.session_declarations(&file.declarations);
+        let settings = self.session_declarations(&file.declarations);
         self.declare_generated(sources);
 
         let defaults = self.argument_defaults(file.declarations.iter().filter_map(|d| match d {
@@ -574,7 +595,10 @@ impl<'a> Checker<'a> {
             })
             .collect();
         self.open_handlers(&handlers);
-        let steps = self.steps(&parts, item_vars, &defaults);
+        // The settings are bound before the first step (sessions.md,
+        // section 2.1).
+        let mut steps: Vec<_> = settings.into_iter().map(rcl_plan::Step::Session).collect();
+        steps.extend(self.steps(&parts, &item_vars, 0..parts.len(), &defaults));
         let handlers = self.handlers(&handlers, &defaults);
         self.handler_scopes.pop();
         self.handler_cycles();
@@ -607,7 +631,7 @@ impl<'a> Checker<'a> {
             secrets: self.secrets.clone(),
             steps,
             handlers,
-            sessions: std::mem::take(&mut self.plan_sessions),
+            sessions: std::mem::take(&mut self.levels[0].sessions),
             output,
         };
         // Every variable has its level now, and so has every node.

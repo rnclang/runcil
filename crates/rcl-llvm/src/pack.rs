@@ -35,6 +35,12 @@ pub struct Abi {
     pub step_frame: BTreeMap<String, u64>,
     /// The operations.
     pub operations: Vec<Operation>,
+    /// The numbers of the kinds of a session, by name.
+    #[serde(default)]
+    pub session_kinds: BTreeMap<String, u64>,
+    /// The session types.
+    #[serde(default)]
+    pub sessions: Vec<SessionType>,
 }
 
 /// An exported function with the LLVM types of its parameters and result.
@@ -80,6 +86,20 @@ pub struct Operation {
     /// common fields, `output`, and the fields of the contract. A result
     /// has this layout whether its step has an output or not.
     pub result: Vec<String>,
+}
+
+/// A session type of the runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SessionType {
+    /// The data symbol, such as `rcl_session_ssh`.
+    pub symbol: String,
+    /// The name as a plan has it: the contract and the type, such as
+    /// `ssh/ssh`.
+    pub name: String,
+    /// The names of the settings.
+    pub settings: Vec<String>,
+    /// The setting that holds a session, if the type has one.
+    pub via: Option<String>,
 }
 
 /// A pack for one target.
@@ -196,5 +216,10 @@ impl Pack {
     /// An operation by its name in the plan, such as `core/exec`.
     pub fn operation(&self, name: &str) -> Option<&Operation> {
         self.abi.operations.iter().find(|o| o.name == name)
+    }
+
+    /// A session type by its name in the plan, such as `ssh/ssh`.
+    pub fn session(&self, name: &str) -> Option<&SessionType> {
+        self.abi.sessions.iter().find(|s| s.name == name)
     }
 }

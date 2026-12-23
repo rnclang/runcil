@@ -19,6 +19,9 @@ pub const POSITION: &str = "i32";
 pub enum Word {
     /// The address of a symbol, without `@`.
     Ptr(String),
+    /// The address of a row of a table: the symbol of the table, the number
+    /// of words of a row and the index of the row.
+    Row(String, usize, u64),
     /// No address.
     Null,
     /// An unsigned integer.
@@ -30,6 +33,11 @@ impl Word {
     pub fn typed(&self) -> (&'static str, String) {
         match self {
             Word::Ptr(name) => ("ptr", format!("@{name}")),
+            Word::Row(table, _, 0) => ("ptr", format!("@{table}")),
+            Word::Row(table, words, index) => (
+                "ptr",
+                format!("getelementptr inbounds ([{words} x i64], ptr @{table}, i64 {index})"),
+            ),
             Word::Null => ("ptr", "null".to_owned()),
             Word::Int(n) => ("i64", n.to_string()),
         }

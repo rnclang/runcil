@@ -1,8 +1,11 @@
 //! Project-level checks independent of a command or a working directory.
 
+use std::collections::BTreeMap;
+
 use rcl_check::Checked;
 use rcl_contract::Profile;
 use rcl_diag::{Code, Diagnostic};
+use rcl_plan::{SessionKind, Step};
 use rcl_project::{Limits, Project};
 
 fn check(entry: &str, files: &[(&str, &str)]) -> Result<Checked, Vec<Diagnostic>> {
@@ -295,40 +298,71 @@ fn profiles(program: &str, target: Option<&str>, local: bool) -> rcl_contract::P
 }
 
 #[test]
-fn the_plan_holds_the_profile_and_kernel_of_each_declared_session() {
+fn the_plan_holds_the_profile_and_kernel_that_a_setting_names() {
     let contracts = rcl_contract::spec();
     let web = "sessions:\n    web: ssh host: \"a\", user: \"b\", agent: true";
     // Each row: the source, the profile of the program, and the sessions
-    // of the plan as name, type, required, profile and kernel.
-    type Want<'a> = (&'a str, &'a str, bool, &'a str, Option<&'a str>);
-    let rows: [(String, &str, Vec<Want>); 5] = [
+    // of the plan as name, type, kind, profile and kernel. The profile of a
+    // session that works through another one is not in the plan, because it
+    // can differ from one invocation of a module to the next.
+    type Want<'a> = (
+        &'a str,
+        &'a str,
+        SessionKind,
+        Option<&'a str>,
+        Option<&'a str>,
+    );
+    let rows: [(String, &str, Vec<Want>); 6] = [
         (
             "sessions:\n    here: local\n".into(),
             "darwin",
-            vec![("here", "local", false, "darwin", Some("Darwin"))],
+            vec![("here", "core/local", SessionKind::Managed, None, None)],
         ),
         (
             format!("{web}\n"),
             "darwin",
-            vec![("web", "ssh", false, "linux", Some("Linux"))],
+            vec![(
+                "web",
+                "ssh/ssh",
+                SessionKind::Managed,
+                Some("linux"),
+                Some("Linux"),
+            )],
         ),
         (
-            format!("{web}, os: \"darwin\"\n"),
+            format!("{web}, os: lower(\"DARWIN\")\n"),
             "linux",
-            vec![("web", "ssh", false, "darwin", Some("Darwin"))],
+            vec![(
+                "web",
+                "ssh/ssh",
+                SessionKind::Managed,
+                Some("darwin"),
+                Some("Darwin"),
+            )],
         ),
         (
             format!("{web}\n    root: sudo via: web\n"),
             "darwin",
             vec![
-                ("web", "ssh", false, "linux", Some("Linux")),
-                ("root", "sudo", false, "linux", Some("Linux")),
+                (
+                    "web",
+                    "ssh/ssh",
+                    SessionKind::Managed,
+                    Some("linux"),
+                    Some("Linux"),
+                ),
+                ("root", "core/sudo", SessionKind::Managed, None, None),
             ],
         ),
         (
             "session backup: host\n".into(),
             "linux",
-            vec![("backup", "host", true, "linux", Some("Linux"))],
+            vec![("backup", "core/host", SessionKind::Required, None, None)],
+        ),
+        (
+            "sudo.exec \"id\"\n".into(),
+            "linux",
+            vec![("sudo", "core/sudo", SessionKind::Undeclared, None, None)],
         ),
     ];
     for (source, program, want) in rows {
@@ -346,8 +380,8 @@ fn the_plan_holds_the_profile_and_kernel_of_each_declared_session() {
                 (
                     s.name.as_str(),
                     s.ty.as_str(),
-                    s.required,
-                    s.profile.as_str(),
+                    s.kind,
+                    s.profile.as_deref(),
                     s.kernel.as_deref(),
                 )
             })
@@ -356,6 +390,320 @@ fn the_plan_holds_the_profile_and_kernel_of_each_declared_session() {
         let back = rcl_plan::Plan::from_json(&checked.plan.to_json()).unwrap();
         assert_eq!(back, checked.plan, "{source}");
     }
+}
+
+/// The sessions of each sequence of `scenario` in the order of the source,
+/// and every place that names one, as text.
+fn session_names(scenario: &rcl_plan::Scenario) -> Vec<String> {
+    fn rows(
+        what: &str,
+        sessions: &[rcl_plan::Session],
+        names: &mut BTreeMap<u32, String>,
+        out: &mut Vec<String>,
+    ) {
+        for s in sessions {
+            let via = s
+                .via
+                .map_or(String::new(), |id| format!(" via {}", names[&id]));
+            out.push(format!("{what}: {:?} {}{via}", s.kind, s.name));
+            names.insert(s.id, format!("{what}.{}", s.name));
+        }
+    }
+    fn hooks(
+        hooks: Option<&rcl_plan::Hooks>,
+        names: &mut BTreeMap<u32, String>,
+        out: &mut Vec<String>,
+    ) {
+        for seq in hooks
+            .iter()
+            .flat_map(|h| h.on_failure.iter().chain(&h.always))
+        {
+            rows("hook", &seq.sessions, names, out);
+            steps(&seq.steps, &seq.handlers, names, out);
+        }
+    }
+    fn steps(
+        list: &[Step],
+        handlers: &[rcl_plan::Handler],
+        names: &mut BTreeMap<u32, String>,
+        out: &mut Vec<String>,
+    ) {
+        for step in list {
+            match step {
+                Step::Values(_) => out.push("values".into()),
+                Step::Session(settings) => {
+                    let args: Vec<_> = settings.args.iter().map(|a| a.name.as_str()).collect();
+                    out.push(format!("settings {} {args:?}", names[&settings.session]));
+                }
+                Step::Operation(op) => {
+                    let at = (op.at.line, op.at.column);
+                    let target = op.target.map_or("target", |id| names[&id].as_str());
+                    out.push(format!("{at:?} on {target}"));
+                    for bound in &op.sessions {
+                        let session = bound.session.map_or("target", |id| names[&id].as_str());
+                        out.push(format!("using {} = {session}", bound.name));
+                    }
+                    hooks(op.hooks.as_ref(), names, out);
+                }
+                Step::Group(group) => {
+                    rows("group", &group.steps.sessions, names, out);
+                    if let Some(on) = &group.on {
+                        out.push(format!("on {}", names[&on.session]));
+                    }
+                    steps(&group.steps.steps, &group.steps.handlers, names, out);
+                    hooks(group.hooks.as_ref(), names, out);
+                }
+                Step::Match(step) => {
+                    for case in step.cases.iter().map(|c| &c.steps).chain(&step.fallback) {
+                        rows("case", &case.sessions, names, out);
+                        steps(&case.steps, &case.handlers, names, out);
+                    }
+                }
+            }
+        }
+        for handler in handlers {
+            rows("handler", &handler.steps.sessions, names, out);
+            steps(&handler.steps.steps, &handler.steps.handlers, names, out);
+        }
+    }
+    let mut out = Vec::new();
+    let mut names = BTreeMap::new();
+    rows("scenario", &scenario.sessions, &mut names, &mut out);
+    steps(&scenario.steps, &scenario.handlers, &mut names, &mut out);
+    out
+}
+
+/// What a row shows, the entry, the other files, and the lines of the plan.
+type PlanRow<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+
+#[test]
+fn the_plan_holds_the_sessions_of_each_sequence_in_order() {
+    let store =
+        "session store: host\n\nsecret token: string\n\nsession other: host\n\nexec \"id\"\n";
+    let rows: [PlanRow; 7] = [
+        (
+            "a session without a declaration that a setting names stands before that session",
+            "sessions:\n    here: local\n    app: sudo via: sudo, user: \"app\"\n\nlocal.exec \"a\"\nsudo.exec \"b\"\napp.exec \"c\"\n",
+            &[],
+            &[
+                "scenario: Managed here",
+                "scenario: Undeclared sudo",
+                "scenario: Managed app via scenario.sudo",
+                "scenario: Undeclared local",
+                "settings scenario.here []",
+                "settings scenario.app [\"user\"]",
+                "(5, 1) on scenario.local",
+                "(6, 1) on scenario.sudo",
+                "(7, 1) on scenario.app",
+            ],
+        ),
+        (
+            "a sessions block and on of a group use the sequence that holds the group",
+            "sudo.exec \"a\"\n\ngroup \"g\":\n    values:\n        user: \"app\"\n    sessions:\n        app: sudo via: sudo, user: user\n    on: app\n    steps:\n        exec \"b\"\n        sudo.exec \"c\"\n    always:\n        sudo.exec \"d\"\n\ngroup \"h\":\n    on: sudo\n    steps:\n        target.exec \"e\"\n",
+            &[],
+            &[
+                "scenario: Undeclared sudo",
+                "(1, 1) on scenario.sudo",
+                "group: Managed app via scenario.sudo",
+                "group: Undeclared sudo",
+                "on group.app",
+                "values",
+                "settings group.app [\"user\"]",
+                "(10, 9) on target",
+                "(11, 9) on group.sudo",
+                "hook: Undeclared sudo",
+                "(13, 9) on hook.sudo",
+                "on scenario.sudo",
+                "(18, 9) on target",
+            ],
+        ),
+        (
+            "a case uses the sequence around the match step",
+            "param mode: string\n\nmatch mode:\n    \"a\":\n        sudo.exec \"a\"\n    else:\n        sudo.exec \"b\"\n",
+            &[],
+            &[
+                "scenario: Undeclared sudo",
+                "(5, 9) on scenario.sudo",
+                "(7, 9) on scenario.sudo",
+            ],
+        ),
+        (
+            "a handler has sessions of its own",
+            "handler restart:\n    sudo.exec \"a\"\n\nsudo.exec \"b\", notify: restart\n",
+            &[],
+            &[
+                "scenario: Undeclared sudo",
+                "(4, 1) on scenario.sudo",
+                "handler: Undeclared sudo",
+                "(2, 5) on handler.sudo",
+            ],
+        ),
+        (
+            "on: target and the prefix target name no session",
+            "group \"g\":\n    on: target\n    steps:\n        target.exec \"a\"\n",
+            &[],
+            &["(4, 9) on target"],
+        ),
+        (
+            "using binds the sessions in the order of the module",
+            "import \"./keep.rcl\"\n\nsudo.keep:\n    using:\n        other: target\n        token: \"x\"\n        store: local\n",
+            &[("keep.rcl", store)],
+            &[
+                "scenario: Undeclared sudo",
+                "scenario: Undeclared local",
+                "(3, 1) on scenario.sudo",
+                "using store = scenario.local",
+                "using other = target",
+            ],
+        ),
+        (
+            "the settings of the sessions at the top stand before the first step",
+            "sessions:\n    web: ssh host: \"a\", user: \"b\", agent: true, os: \"linux\"\n\nvalues:\n    a: 1\n\nweb.exec \"id\"\n",
+            &[],
+            &[
+                "scenario: Managed web",
+                "settings scenario.web [\"host\", \"user\", \"agent\", \"os\"]",
+                "values",
+                "(7, 1) on scenario.web",
+            ],
+        ),
+    ];
+    for (case, source, files, want) in rows {
+        let plan = check(source, files)
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+            .plan;
+        plan.validate().unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(session_names(&plan.scenario), want, "{case}");
+        let back = rcl_plan::Plan::from_json(&plan.to_json()).unwrap();
+        assert_eq!(back, plan, "{case}");
+    }
+}
+
+#[test]
+fn a_session_stands_only_where_its_scope_and_its_type_allow_it() {
+    let module = "session store: host\n\nstore.exec \"id\"\n";
+    let ssh = "session store: ssh\n\nstore.exec \"id\"\n";
+    // Each row: the source, the module keep.rcl, and the first error.
+    let rows: [(&str, &str, (&str, u32, u32)); 20] = [
+        (
+            "group \"g\":\n    sessions:\n        web: sudo\n    steps:\n        exec \"a\"\n    always:\n        web.exec \"b\"\n",
+            module,
+            ("RCL2009", 7, 9),
+        ),
+        (
+            "group \"g\":\n    sessions:\n        web: sudo\n    steps:\n        exec \"a\"\n\ngroup \"h\":\n    on: web\n    steps:\n        exec \"b\"\n",
+            module,
+            ("RCL2009", 8, 9),
+        ),
+        (
+            "sessions:\n    web: sudo\n\ngroup \"g\":\n    sessions:\n        web: local\n    steps:\n        exec \"a\"\n",
+            module,
+            ("RCL2007", 6, 9),
+        ),
+        (
+            "group \"g\":\n    sessions:\n        web: local\n        web: sudo\n    steps:\n        exec \"a\"\n",
+            module,
+            ("RCL2006", 4, 9),
+        ),
+        (
+            "group \"g\":\n    sessions:\n        sudo: local\n    steps:\n        exec \"a\"\n",
+            module,
+            ("RCL2007", 3, 9),
+        ),
+        (
+            "group \"g\":\n    values:\n        web: 1\n    sessions:\n        web: local\n    steps:\n        exec \"a\"\n",
+            module,
+            ("RCL2006", 5, 9),
+        ),
+        (
+            "group \"g\":\n    sessions:\n        web: local\n    values:\n        web: 1\n    steps:\n        exec \"a\"\n",
+            module,
+            ("RCL2006", 5, 9),
+        ),
+        (
+            "sessions:\n    web: local\n\nvalues:\n    web: 1\n",
+            module,
+            ("RCL2006", 5, 5),
+        ),
+        (
+            "param web: string\n\nsessions:\n    web: local\n",
+            module,
+            ("RCL2006", 4, 5),
+        ),
+        (
+            "sessions:\n    web: local\n\ngroup \"g\":\n    values:\n        web: 1\n    steps:\n        exec \"a\"\n",
+            module,
+            ("RCL2007", 6, 9),
+        ),
+        (
+            "sessions:\n    web: local\n\nexec \"a\":\n    each: web in [1]\n",
+            module,
+            ("RCL2007", 5, 11),
+        ),
+        (
+            "sessions:\n    web: ssh host: name, user: \"b\", agent: true\n\nvalues:\n    name: \"a\"\n\nweb.exec \"id\"\n",
+            module,
+            ("RCL2009", 2, 20),
+        ),
+        (
+            "group \"g\":\n    sessions:\n        web: sudo user: name\n    values:\n        name: \"a\"\n    steps:\n        exec \"id\"\n",
+            module,
+            ("RCL2009", 3, 25),
+        ),
+        ("message sudo\n", module, ("RCL2402", 1, 9)),
+        (
+            "import \"./keep.rcl\"\n\nkeep:\n    using:\n        store: \"web\"\n",
+            module,
+            ("RCL2301", 5, 16),
+        ),
+        (
+            "import \"./keep.rcl\"\n\nkeep:\n    using:\n        store: sudo\n",
+            ssh,
+            ("RCL2301", 5, 16),
+        ),
+        (
+            "import \"./keep.rcl\"\n\nsudo.keep\n",
+            module,
+            ("RCL2206", 3, 1),
+        ),
+        (
+            "import \"./keep.rcl\"\n\nkeep:\n    using:\n        store: sudo\n        backup: sudo\n",
+            module,
+            ("RCL2202", 6, 9),
+        ),
+        (
+            "import \"./keep.rcl\"\n\nkeep:\n    using:\n        store: sudo\n        store: local\n",
+            module,
+            ("RCL2204", 6, 9),
+        ),
+        (
+            "group \"g\":\n    on: \"web\"\n    steps:\n        exec \"a\"\n",
+            module,
+            ("RCL2301", 2, 9),
+        ),
+    ];
+    for (source, keep, (code, line, column)) in rows {
+        let errors = match check(source, &[("keep.rcl", keep)]) {
+            Ok(_) => panic!("{source}: no error"),
+            Err(errors) => errors,
+        };
+        let d = &errors[0];
+        assert_eq!(
+            (
+                d.code.to_string().as_str(),
+                d.position.line,
+                d.position.column
+            ),
+            (code, line, column),
+            "{source}: {d}"
+        );
+    }
+    // A template has a name space of its own without sessions.
+    check(
+        "sessions:\n    web: local\n\ntemplate line:\n    param web: string\n    param local: string\n\n    text: \"$web $local\"\n\nmessage render(line, \"a\", \"b\")\n",
+        &[],
+    )
+    .unwrap();
 }
 
 #[test]
@@ -620,6 +968,26 @@ apt.key "docker":
 }
 
 #[test]
+fn an_operation_of_a_standard_package_works_on_the_session_of_its_step() {
+    let entry = r#"import "std/apt"
+
+sessions:
+    web: ssh host: "w", user: "u", agent: true
+
+web.apt.key "docker":
+    key: "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQINBFit\n-----END PGP PUBLIC KEY BLOCK-----\n"
+"#;
+    let plan = check(entry, &[]).unwrap().plan;
+    let op = plan.scenario.steps.iter().find_map(|step| match step {
+        rcl_plan::Step::Operation(op) => Some(op),
+        _ => None,
+    });
+    let op = op.expect("the scenario has an operation");
+    assert_eq!(op.module.as_ref().expect("a module").name, "apt.key");
+    assert_eq!(op.target, Some(plan.scenario.sessions[0].id));
+}
+
+#[test]
 fn an_import_of_a_package_that_std_does_not_have_is_rcl2102() {
     for entry in ["import \"std/nothing\"\n", "import \"std/prelude\"\n"] {
         let errors = check(entry, &[]).unwrap_err();
@@ -683,5 +1051,50 @@ fn every_file_names_the_types_host_facts_and_os_release() {
             &[],
         )
         .unwrap();
+    }
+}
+
+#[test]
+fn an_operation_of_the_prelude_works_on_the_session_of_its_step() {
+    let entry = "group \"g\":\n    sessions:\n        web: ssh host: \"w\", user: \"u\", agent: true, os: OS\n    steps:\n        web.file.line \"/etc/environment\":\n            line: \"LANG=C.UTF-8\"\n";
+    let contracts = rcl_contract::spec();
+    let all = Profile::all(&contracts);
+    let mut without = all.clone();
+    without.prelude.retain(|name| name != "file.line");
+    let named = |name: &str, profile: &Profile| Profile {
+        name: name.to_owned(),
+        ..profile.clone()
+    };
+    // Only the profile of the machine counts, and not that of the program.
+    for (os, program, want) in [("linux", &without, None), ("darwin", &all, Some((5, 13)))] {
+        let profiles = rcl_contract::Profiles {
+            program: named("program", program),
+            named: vec![named("linux", &all), named("darwin", &without)],
+            fallback: None,
+            target: None,
+        };
+        let source = entry.replace("OS", &format!("{os:?}"));
+        let project = Project::memory(&source, &[], &linux(), Limits::default()).unwrap();
+        let got = project.check_profiles(&contracts, &profiles);
+        match want {
+            None => {
+                let plan = got.unwrap().plan;
+                let Some(rcl_plan::Step::Group(group)) = plan.scenario.steps.first() else {
+                    panic!("the first step is a group");
+                };
+                let step = group.steps.steps.iter().find_map(|step| match step {
+                    rcl_plan::Step::Operation(op) => Some(op),
+                    _ => None,
+                });
+                let op = step.expect("the group has an operation");
+                assert!(op.module.as_ref().is_some_and(|m| m.operation));
+                assert_eq!(op.target, Some(group.steps.sessions[0].id));
+            }
+            Some(at) => {
+                let first = &got.unwrap_err()[0];
+                assert_eq!(first.code, Code::NotSupported, "{first}");
+                assert_eq!((first.position.line, first.position.column), at);
+            }
+        }
     }
 }

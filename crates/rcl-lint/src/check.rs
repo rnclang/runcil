@@ -404,7 +404,10 @@ fn sequences<'a>(tree: &Tree<'a>, f: &mut dyn FnMut(&'a [Item])) {
                                     walk(&body.items, f);
                                 }
                             }
-                            GroupPart::Defaults(_) | GroupPart::Values(_) => {}
+                            GroupPart::Defaults(_)
+                            | GroupPart::Values(_)
+                            | GroupPart::Sessions(..)
+                            | GroupPart::On(_) => {}
                         }
                     }
                 }
