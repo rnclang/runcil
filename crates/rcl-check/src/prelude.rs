@@ -73,6 +73,7 @@ pub(crate) fn load<'m>(
                     resources: Vec::new(),
                     external: HashMap::new(),
                     packages: Vec::new(),
+                    standard: true,
                 });
                 let at = count + loaded.len() - 1;
                 by_module.insert(op.module.clone(), at);

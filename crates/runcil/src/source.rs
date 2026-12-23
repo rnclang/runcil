@@ -214,9 +214,14 @@ fn fmt_stdin() -> Result<u8, Failure> {
     }
 }
 
+/// The directory with the packages of a project (project.md, section 6).
+const PACKAGES: &str = ".runcil";
+
 /// The files that the paths of a command name: each file, and every `.rcl`
-/// file below each directory, in the order of their paths. A path that does
-/// not exist is an error of the command line.
+/// file below each directory, in the order of their paths. A directory
+/// selects no file below a directory named `.runcil`: the packages there stay
+/// as they were fetched. A path that does not exist is an error of the
+/// command line.
 pub fn files(paths: &[&str], command: &str) -> Result<Vec<PathBuf>, Failure> {
     if paths.is_empty() {
         return Err(Failure::Usage(format!("{command} needs a path")));
@@ -238,7 +243,9 @@ pub fn files(paths: &[&str], command: &str) -> Result<Vec<PathBuf>, Failure> {
                 )));
             }
             let mut found = Vec::new();
-            walk(path, &mut found, command != "doc")?;
+            if path.iter().all(|part| part != PACKAGES) {
+                walk(path, &mut found, command != "doc")?;
+            }
             found.sort();
             out.extend(found);
         } else {
@@ -248,8 +255,8 @@ pub fn files(paths: &[&str], command: &str) -> Result<Vec<PathBuf>, Failure> {
     Ok(out)
 }
 
-/// The `.rcl` files below `dir`. Symbolic links to directories are not
-/// followed.
+/// The `.rcl` files below `dir`, without those of packages. Symbolic links to
+/// directories are not followed.
 fn walk(dir: &Path, out: &mut Vec<PathBuf>, follow_files: bool) -> Result<(), Failure> {
     let read = std::fs::read_dir(dir).map_err(|e| unreadable(dir, &e))?;
     for entry in read {
@@ -257,7 +264,9 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, follow_files: bool) -> Result<(), Fa
         let path = entry.path();
         let kind = entry.file_type().map_err(|e| unreadable(&path, &e))?;
         if kind.is_dir() {
-            walk(&path, out, follow_files)?;
+            if entry.file_name() != PACKAGES {
+                walk(&path, out, follow_files)?;
+            }
         } else if (kind.is_file() || follow_files)
             && path.extension().is_some_and(|e| e == "rcl")
             && path
@@ -318,6 +327,9 @@ pub struct Input {
     /// Resource contents captured by the same loader as the plan.
     pub store: rcl_plan::ResourceStore,
     pub root: PathBuf,
+    /// The files of the project that the loader read, by their names below
+    /// the root.
+    pub files: Vec<String>,
     /// The wrapper of a run over an inventory, which is the scenario of
     /// `checked` then.
     pub wrapper: Option<Wrapper>,
@@ -391,6 +403,7 @@ impl From<(rcl_project::Project, rcl_check::Checked)> for Input {
             checked,
             root: project.root().to_path_buf(),
             manifest: project.manifest().clone(),
+            files: project.files().map(str::to_owned).collect(),
             store: project.into_resources(),
             wrapper: None,
         }
@@ -448,16 +461,20 @@ pub fn profiles_of(target: &Target, os: Option<String>) -> Result<rcl_contract::
 
 /// Prints the diagnostics of the project of the entry `path`, in the
 /// files where they are. The entry keeps the spelling of the command, and
-/// another file is named from the working directory.
+/// another file is named from the working directory. A file of `std/` that is
+/// compiled into the tool keeps its name, because it has no path.
 pub fn report_project(project: &rcl_project::Project, path: &Path, mut diags: Vec<Diagnostic>) {
     let root = project.root();
+    let files: HashSet<&str> = project.files().collect();
     // Never relabel diagnostics from an imported file with the name of the
     // caller.
     let display = |name: &str| -> Arc<str> {
         if name == project.entry() {
             path.to_string_lossy().into()
-        } else {
+        } else if files.contains(name) {
             relative(&root.join(name)).to_string_lossy().into()
+        } else {
+            name.into()
         }
     };
     for group in diags.chunk_by_mut(|a, b| a.position.file == b.position.file) {

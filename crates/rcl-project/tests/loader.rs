@@ -250,6 +250,46 @@ fn plan(source: &str) -> rcl_plan::Plan {
     plan
 }
 
+/// A hook before its owner takes the conditions of its steps like a hook in
+/// the block of the owner (language.md, sections 39.12 and 40.5).
+#[test]
+fn selection_reaches_the_hooks_before_their_owner() {
+    let two = "    @build(os): \"darwin\"\n    message \"mac\"\n    message \"all\"\n";
+    let owners = [
+        "message \"x\"\n",
+        "group \"g\":\n    steps:\n        message \"x\"\n",
+    ];
+    for hook in ["on failure", "always"] {
+        for owner in owners {
+            let plan = check(&format!("@[{hook}]:\n{two}{owner}"), &[])
+                .unwrap()
+                .plan
+                .to_json();
+            assert!(plan.contains("\"all\""), "{hook}: {plan}");
+            assert!(!plan.contains("\"mac\""), "{hook}: {plan}");
+            // Each row: the steps of the hook, and the place of the error.
+            let rows = [
+                (
+                    "    @build: build.nonsense == \"x\"\n    message \"a\"\n",
+                    Code::UnknownField,
+                    (2, 19),
+                ),
+                (
+                    "    @build(os): \"darwin\"\n    message \"a\"\n",
+                    Code::MissingPart,
+                    (1, 1),
+                ),
+            ];
+            for (steps, code, at) in rows {
+                let errors = check(&format!("@[{hook}]:\n{steps}{owner}"), &[]).unwrap_err();
+                assert_eq!(errors.len(), 1, "{hook}: {errors:?}");
+                assert_eq!(errors[0].code, code);
+                assert_eq!((errors[0].position.line, errors[0].position.column), at);
+            }
+        }
+    }
+}
+
 fn linux() -> rcl_contract::Target {
     rcl_contract::Target::new("linux", "amd64").unwrap()
 }
@@ -1165,6 +1205,42 @@ apt.key "docker":
     assert!(
         files.contains(&"std/apt/repository.rcl".to_owned()),
         "{files:?}"
+    );
+}
+
+/// `./std/...` names a file of the project, and `std/...` a standard package
+/// (language.md, section 13.2). The two can have the same path.
+#[test]
+fn a_directory_std_of_a_project_is_not_the_standard_library() {
+    let own = "param name: string\n\nmessage \"my own key $name\"\n";
+    let code = "param name: string\n\nfail \"no\", code: \"RCL4005\"\n";
+    let greet = "template hello:\n    text: \"Hello\"\n";
+    let both = r#"import "./std/apt/key.rcl" as mine
+import "std/apt"
+import "./std/greet.rcl"
+
+mine name: render(greet.hello)
+apt.key "docker":
+    key: "k"
+"#;
+    let checked = check(both, &[("std/apt/key.rcl", own), ("std/greet.rcl", greet)]);
+    let plan = checked.unwrap().plan;
+    plan.validate().unwrap();
+    let json = plan.to_json();
+    for text in ["my own key", "/etc/apt/keyrings/"] {
+        assert!(json.contains(text), "{text}: {json}");
+    }
+    // Only a module of the standard library names the code of `fail`.
+    let errors = check(
+        "import \"./std/apt/key.rcl\"\n\nkey name: \"x\"\n",
+        &[("std/apt/key.rcl", code)],
+    )
+    .unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, Code::UnknownArgument);
+    assert_eq!(
+        (errors[0].position.line, errors[0].position.column),
+        (3, 12)
     );
 }
 
