@@ -144,7 +144,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: e43448ae8a68ba6796359517573871b057de95e1
+      RUNTIME_REVISION: d1f9108755936771e323571abb3f307aa45e448c
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}
@@ -180,6 +180,9 @@ jobs:
       - name: Cache
         uses: Swatinem/rust-cache@v2
         with:
+          # The caches before v2 have libraries of ring for Linux without
+          # objects on macOS (rnclang/runtime#296).
+          prefix-key: v2-rust
           workspaces: |
             . -> target
             runtime -> target

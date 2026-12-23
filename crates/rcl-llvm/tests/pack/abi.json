@@ -1402,6 +1402,13 @@
         "ptr"
       ],
       "result": "i32"
+    },
+    {
+      "name": "rcl_v_unknown",
+      "params": [
+        "ptr"
+      ],
+      "result": "void"
     }
   ],
   "kinds": {
