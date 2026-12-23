@@ -144,6 +144,7 @@ After a build that added an entry, and at most once a day, `runcil` trims
 the cache. `runcil cache trim` does it at once:
 
 1. Work directories and idle lock files older than one day are removed.
+   A build that was interrupted leaves its work directory.
    A lock held by a build stays in place.
 2. Entries that were not used for 30 days are removed.
 3. While the entries together are larger than the limit, the least

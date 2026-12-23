@@ -24,7 +24,7 @@ runcil build [-o file] [--target os/arch] [--emit kind] [--link mode] [--offline
 | `--emit kind` | `plan`, the plan as JSON; `llvm-ir`, the module as text; `llvm-bc`, the module as bitcode; `bin`, the program, the default |
 | `--link mode` | `merged` or `objects`, below. Without it, the variable `RUNCIL_LINK`, and without that, `merged` |
 | `--offline` | Never download a kit or a pack. `RUNCIL_OFFLINE=1` does the same |
-| `--no-cache` | Do not use the build cache |
+| `--no-cache` | Take no program from the build cache and put none into it. The build works in a new directory of the cache directory and removes it |
 | `--lang native` | Reserved for other target languages. `native` is its only value |
 
 Pass an option value as the next argument. Long options also accept
@@ -32,8 +32,11 @@ Pass an option value as the next argument. Long options also accept
 
 The output must be a different file from the source. For a source with
 no extension in the working directory, choose a name with `-o`. The
-command writes a new file beside the output and renames it into place
-with its final permissions. A program already running keeps its old file.
+command writes a new file beside the output and renames it into place,
+so an error, such as a full disk, leaves the old output as it was. The new
+file has the permissions of the old one. If the output is a link, the file
+that it points to is replaced. A file that you may not write is an error. A
+program already running keeps its old file.
 
 For a standalone scenario the directory of the source is the project
 root. The plan and the program record just the file name. Diagnostics

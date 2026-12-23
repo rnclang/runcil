@@ -11,6 +11,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -416,6 +417,79 @@ fn no_cache_builds_into_a_work_directory_every_time() {
     assert_eq!(world.entries().len(), 0);
     let work = fs::read_dir(world.dir.join("cache/build/work")).expect("read");
     assert_eq!(work.count(), 2, "the next trim removes the programs");
+}
+
+#[test]
+fn an_interrupted_build_leaves_its_work_directory_only_to_the_trim() {
+    let world = World::new("interrupted");
+    let temp = world.dir.join("tmp");
+    fs::create_dir(&temp).expect("mkdir");
+    let started = world.dir.join("started");
+    executable(
+        &world.dir.join("kits/host/bin/llvm-as"),
+        &format!(
+            "#!/bin/sh\n: > '{}'\nexec /bin/sleep 60\n",
+            started.display()
+        ),
+    );
+    for args in [
+        &["build", "--no-cache", "hello.rcl"][..],
+        &["build", "--emit=llvm-bc", "hello.rcl"],
+    ] {
+        let _ = fs::remove_file(&started);
+        let mut child = world
+            .command(args, &[("TMPDIR", temp.to_str().expect("a path"))])
+            .process_group(0)
+            .spawn()
+            .expect("start runcil");
+        while !started.exists() {
+            assert!(child.try_wait().expect("wait").is_none(), "no build");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Ctrl-C goes to the whole group.
+        let kill = Command::new("kill")
+            .args(["-INT", "--", &format!("-{}", child.id())])
+            .status();
+        assert!(kill.expect("start kill").success());
+        assert_eq!(child.wait().expect("wait").code(), None);
+        assert_eq!(fs::read_dir(&temp).expect("read").count(), 0, "{args:?}");
+    }
+
+    let work = world.dir.join("cache/build/work");
+    assert_eq!(fs::read_dir(&work).expect("read").count(), 2);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
+    for entry in fs::read_dir(&work).expect("read") {
+        let dir = fs::File::open(entry.expect("an entry").path()).expect("open");
+        dir.set_modified(old).expect("set the time");
+    }
+    assert_eq!(world.runcil(&["cache", "trim"]).status.code(), Some(0));
+    assert_eq!(fs::read_dir(&work).expect("read").count(), 0);
+}
+
+#[test]
+fn a_failed_tool_is_the_reason_before_a_bug_of_runcil() {
+    let world = World::new("tool");
+    executable(
+        &world.dir.join("kits/host/bin/lld"),
+        "#!/bin/sh\necho 'rust-lld: error: failed to open program: No space left on device' >&2\nexit 1\n",
+    );
+    for args in [&["run", "hello.rcl"][..], &["build", "hello.rcl"]] {
+        let out = world.runcil(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let err = text(&out.stderr);
+        let mut lines = err[warnings(&world).len()..].lines();
+        assert_eq!(
+            lines.next(),
+            Some("runcil: the build failed: lld failed (exit status: 1):"),
+            "{err}"
+        );
+        assert_eq!(
+            lines.next(),
+            Some("rust-lld: error: failed to open program: No space left on device"),
+            "{err}"
+        );
+        assert!(lines.next().is_some_and(|l| l.contains("bug")), "{err}");
+    }
 }
 
 #[test]

@@ -10,7 +10,7 @@ use rcl_contract::Target;
 use rcl_diag::{Diagnostic, Severity, Source};
 use rcl_project::{Login, Project, Wrapper};
 
-use crate::{Failure, status};
+use crate::{Failure, output, status};
 
 /// Project options before the scenario path are consumed by the tool.
 pub const PROJECT_OPTIONS: [&str; 3] = ["--project-root", "--max-file-size", "--max-project-size"];
@@ -167,7 +167,7 @@ pub fn fmt(args: &[&str]) -> Result<u8, Failure> {
             continue;
         }
         let written = match mode {
-            Mode::Write => std::fs::write(file, &text)
+            Mode::Write => output::rewrite(file, text.as_bytes())
                 .map_err(|e| Failure::Error(format!("{name}: {e}")))
                 .and_then(|()| writeln!(out, "{name}").map_err(io)),
             Mode::Check => {

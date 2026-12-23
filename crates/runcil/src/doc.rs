@@ -5,11 +5,10 @@ mod markdown;
 mod model;
 
 use std::collections::HashSet;
-use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::{Failure, source, status};
+use crate::{Failure, output, source, status};
 
 #[derive(Default)]
 enum Format {
@@ -152,22 +151,8 @@ pub fn doc(args: &[&str]) -> Result<u8, Failure> {
                 .and_then(|()| out.flush())
                 .map_err(|e| Failure::Input(format!("standard output: {e}")))?;
         }
-        Some(path) => {
-            publish(Path::new(path), &text).map_err(|e| Failure::Input(format!("{path}: {e}")))?
-        }
+        Some(path) => output::create(Path::new(path), text.as_bytes())
+            .map_err(|e| Failure::Input(format!("{path}: {e}")))?,
     }
     Ok(status::OK)
-}
-
-/// Only a successful create gives us a temporary file to remove. A hard
-/// link publishes the complete contents in one operation and never replaces
-/// a destination, even if another writer created it during generation.
-fn publish(path: &Path, text: &str) -> io::Result<()> {
-    let temp = path.with_file_name(format!(".runcil-doc-{}.tmp", crate::build::unique_name()));
-    let mut file = fs::File::create_new(&temp)?;
-    let result = file.write_all(text.as_bytes());
-    drop(file);
-    let result = result.and_then(|()| fs::hard_link(&temp, path));
-    let cleanup = fs::remove_file(temp);
-    result.and(cleanup)
 }

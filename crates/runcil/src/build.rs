@@ -2,8 +2,7 @@
 //! and what it shares with `runcil run`: the kit and the pack of a build,
 //! the key of the build cache, and the link mode.
 
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use rcl_cache::{Cache, Inputs, Key};
@@ -105,34 +104,22 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         write(&output, ir.as_bytes(), false)?;
         return Ok(status::OK);
     }
-    // Only a program goes into the cache, and the cache is checked before
-    // any of its programs is used.
-    let cache = match options.emit {
-        Emit::Bin if !options.no_cache => Some(open_cache(&dir)?),
-        _ => None,
+    // The cache is checked before any of its programs is used.
+    let cache = open_cache(&dir)?;
+    let stop = match options.emit {
+        Emit::Bitcode => Stop::Bitcode,
+        _ => Stop::Program,
     };
     let set = Toolset::resolve(&toolchain, options.target)?;
     let ir = rcl_llvm::generate_with_resources(&plan, &set.pack, &input.store).map_err(llvm)?;
-    let bytes = if let Some(cache) = cache {
+    let read = |path: &Path| std::fs::read(path).map_err(|e| unreadable(path, &e));
+    // Only a program goes into the cache.
+    let bytes = if options.emit == Emit::Bin && !options.no_cache {
         let key = set.key(&ir, options.link);
-        let program = cache.program(&key, |work| set.link(&ir, options.link, work))?;
-        std::fs::read(&program.path).map_err(|e| unreadable(&program.path, &e))?
+        let program = cache.program(&key, |work| set.build(&ir, options.link, stop, work))?;
+        read(&program.path)?
     } else {
-        let work = Work::new()?;
-        let built = if options.emit == Emit::Bitcode {
-            rcl_llvm::build(
-                &ir,
-                &set.pack,
-                &set.tools,
-                options.link,
-                Stop::Bitcode,
-                &work.0,
-            )
-            .map_err(llvm)?
-        } else {
-            set.link(&ir, options.link, &work.0)?
-        };
-        std::fs::read(&built).map_err(|e| unreadable(&built, &e))?
+        cache.scratch(|work| read(&set.build(&ir, options.link, stop, work)?))?
     };
     write(&output, &bytes, options.emit == Emit::Bin)?;
     Ok(status::OK)
@@ -195,12 +182,21 @@ impl Toolset {
         })
     }
 
-    /// Builds the program of the module `ir` in the directory `work`.
-    pub fn link(&self, ir: &str, link: LinkMode, work: &Path) -> Result<PathBuf, Failure> {
-        rcl_llvm::build(ir, &self.pack, &self.tools, link, Stop::Program, work).map_err(|e| {
+    /// Builds the module `ir` in the directory `work` up to `stop`.
+    pub fn build(
+        &self,
+        ir: &str,
+        link: LinkMode,
+        stop: Stop,
+        work: &Path,
+    ) -> Result<PathBuf, Failure> {
+        // The scenario is right here. What the tool says, such as a full
+        // disk, comes first, because it is the reason more often than a bug.
+        rcl_llvm::build(ir, &self.pack, &self.tools, link, stop, work).map_err(|e| {
             Failure::Error(format!(
-                "the build failed. This is a bug of runcil or a broken toolchain, not an \
-                 error of the scenario:\n{e}"
+                "the build failed: {e}\n\
+                 The scenario is not the reason. If the lines above do not name one, this \
+                 is a bug of runcil or a broken toolchain."
             ))
         })
     }
@@ -334,54 +330,12 @@ fn check_output(input: &Path, output: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Create a new sibling with the final mode and publish it in one rename.
-/// On a failed create the existing sibling belongs to someone else.
+/// Writes the output `path`.
 fn write(path: &Path, bytes: &[u8], executable: bool) -> Result<(), Failure> {
-    let failed = |e: std::io::Error| Failure::Error(format!("{}: {e}", path.display()));
-    let temp = path.with_file_name(format!(".runcil-{}.tmp", unique_name()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(if executable { 0o755 } else { 0o666 })
-        .open(&temp)
-        .map_err(failed)?;
-    let result = file.write_all(bytes);
-    drop(file);
-    result
-        .and_then(|()| std::fs::rename(&temp, path))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&temp);
-            failed(e)
-        })
-}
-
-pub(crate) fn unique_name() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!("{}-{nanos}", std::process::id())
+    crate::output::replace(path, bytes, executable)
+        .map_err(|e| Failure::Error(format!("{}: {e}", path.display())))
 }
 
 pub fn llvm(e: rcl_llvm::Error) -> Failure {
     Failure::Error(e.0)
-}
-
-/// A work directory of a build, removed at the end.
-struct Work(PathBuf);
-
-impl Work {
-    fn new() -> Result<Work, Failure> {
-        let dir = std::env::temp_dir().join(format!("runcil-build-{}", unique_name()));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| Failure::Error(format!("{}: {e}", dir.display())))?;
-        Ok(Work(dir))
-    }
-}
-
-impl Drop for Work {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }

@@ -13,6 +13,7 @@ mod history;
 mod inventory;
 mod licenses;
 mod lint;
+mod output;
 mod run;
 mod secrets;
 mod source;
@@ -375,8 +376,9 @@ that became a parameter. docs/convert.md lists the modules and keywords
 that are converted.
 
 Exit with 0 if everything was converted, 1 if something was not, and 2 for
-an error of the command line, an input that is not a playbook, or a file of
-the result that exists already. Nothing is written then.
+an error of the command line, an input that is not a playbook, a file of the
+result that exists already, or a result that cannot be written. Nothing of
+the result stays then.
 
   -o, --output dir  The directory of the result
 ",
