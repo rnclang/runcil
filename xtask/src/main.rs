@@ -2,7 +2,10 @@
 //!
 //! Run them with `cargo xtask <task>`.
 
+#[cfg(test)]
+mod fixture;
 mod kit;
+mod lock;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -26,6 +29,13 @@ Tasks:
   lock --from <dir>    Write toolchain.lock from the archives
                        pack-*.tar.zst and kit-*.tar.zst of a directory, with
                        the address file:<dir>
+  lock --runtime <tag> --kits <tag>
+                       Write toolchain.lock from the release <tag> of
+                       rnclang/runtime and the release kit-<rust version> of
+                       this repository. It downloads every archive, checks it
+                       against SHA256SUMS of its release, and refuses parts
+                       with different versions of LLVM and packs that were
+                       built from other contract files than spec.lock pins
   help                 Print this text
 ";
 
@@ -73,25 +83,16 @@ fn spec(args: &[String]) -> Result<()> {
     }
 }
 
-/// Writes `toolchain.lock` (design/architecture.md, section 7.4).
+/// The arguments of `lock`.
 fn lock(args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let ["--from", dir] = args.as_slice() else {
-        return Err(format!("unknown arguments of lock: {args:?}\n\n{USAGE}"));
-    };
-    let lock = rcl_toolchain::Toolchain::lock_from_dir(Path::new(dir)).map_err(|e| e.0)?;
-    // The build script refuses a lock that does not read back, so such a
-    // lock never replaces the file.
-    let text = lock.to_string();
-    if rcl_toolchain::Lock::parse(&text).as_ref() != Ok(&lock) {
-        return Err(format!(
-            "the lock of {dir} does not read back the same; toolchain.lock is unchanged:\n{text}"
-        ));
+    match args.as_slice() {
+        ["--from", dir] => lock::from_dir(&root(), Path::new(dir)),
+        ["--runtime", runtime, "--kits", kits] => {
+            lock::from_releases(&root(), lock::PACKS, runtime, lock::KITS, kits)
+        }
+        _ => Err(format!("unknown arguments of lock: {args:?}\n\n{USAGE}")),
     }
-    let path = root().join("toolchain.lock");
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    print!("{lock}");
-    Ok(())
 }
 
 /// Runs a command and gives its standard output.
@@ -107,6 +108,11 @@ fn run(cmd: &mut Command) -> Result<String> {
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Removes a directory if it exists.
+fn remove(dir: &Path) -> Result<()> {
+    rcl_toolchain::remove(dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 /// The root of the repository.

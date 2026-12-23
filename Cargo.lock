@@ -703,6 +703,7 @@ version = "0.0.0"
 dependencies = [
  "rcl-spec",
  "rcl-toolchain",
+ "ruzstd",
  "serde_json",
  "tar",
 ]

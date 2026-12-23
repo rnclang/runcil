@@ -14,7 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{Result, root};
+use crate::{Result, remove, root};
 
 /// The hosts that have a kit.
 const HOSTS: [&str; 4] = [
@@ -220,7 +220,7 @@ pub fn kit(host: &str) -> Result<()> {
 }
 
 /// The Rust release of `rust-toolchain.toml`.
-fn rust_version(root: &Path) -> Result<String> {
+pub fn rust_version(root: &Path) -> Result<String> {
     let path = root.join("rust-toolchain.toml");
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     text.lines()
@@ -327,9 +327,4 @@ fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Removes a directory if it exists.
-fn remove(dir: &Path) -> Result<()> {
-    rcl_toolchain::remove(dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
