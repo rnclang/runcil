@@ -80,7 +80,7 @@ Success: 3 ok, 0 changed, 0 skipped, 0 failed in 0.0s
 The program ends with the status 2 before its first step in these cases:
 
 - An option names a tag that the program does not have.
-- The selection holds no step.
+- The selection holds no operation.
 - A step that would run reads the result of a step that is left out:
 
 ```text
@@ -88,9 +88,9 @@ $ runcil run app.rcl --release 1.4 --skip-tags always
 runcil run app.rcl: app.rcl:7:35: RCL2012: the run reads the result of the step at app.rcl:4:1, which it leaves out: it has a tag of --skip-tags
 ```
 
-A step whose result many steps read, such as `facts`, needs `@tags(always)` or
-the tags of its readers. `runcil history` with the id of a run shows the tags
-of its command line.
+A step whose result many steps read, such as `facts` or a module that only
+computes its output, needs `@tags(always)` or the tags of its readers.
+`runcil history` with the id of a run shows the tags of its command line.
 
 ## Secrets
 

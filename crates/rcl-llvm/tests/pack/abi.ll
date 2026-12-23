@@ -129,6 +129,7 @@ declare i32 @rcl_v_known(ptr, ptr, i32)
 declare void @rcl_v_null(ptr)
 declare void @rcl_v_str(ptr, i64, ptr)
 declare i32 @rcl_v_truth(ptr)
+declare void @rcl_v_unknown(ptr)
 @rcl_op_directory = external constant <{ ptr, ptr }>
 @rcl_op_exec = external constant <{ ptr, ptr }>
 @rcl_op_fail = external constant <{ ptr, ptr }>
