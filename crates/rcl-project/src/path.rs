@@ -31,13 +31,41 @@ impl Problem {
     }
 }
 
-/// A spelling in the source is relative to the module that contains it.
+/// The identity of a file. The files of `std/` are compiled into the tool,
+/// and a project can have a directory `std` of its own, so the same path can
+/// name two files.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Name {
+    /// Whether the file is one of the tool and not of the project.
+    pub standard: bool,
+    /// The path from the root, with `/` between its parts.
+    pub path: String,
+}
+
+impl Name {
+    pub fn project(path: String) -> Self {
+        Self {
+            standard: false,
+            path,
+        }
+    }
+
+    pub fn standard(path: String) -> Self {
+        Self {
+            standard: true,
+            path,
+        }
+    }
+}
+
+/// A spelling in the source is relative to the module that contains it, and
+/// names a file of the same project or of the same standard package.
 /// Resolve dot components before asking the file system to follow links.
-pub(super) fn resolve(file: &str, path: &str) -> Result<String, Problem> {
+pub(super) fn resolve(module: &rcl_check::Module, path: &str) -> Result<Name, Problem> {
     if !path.starts_with("./") && !path.starts_with("../") {
         return Err(Problem::Outside);
     }
-    let mut parts: Vec<_> = file.split('/').collect();
+    let mut parts: Vec<_> = module.parsed.source.name().split('/').collect();
     parts.pop();
     for part in path.split('/') {
         match part {
@@ -49,7 +77,10 @@ pub(super) fn resolve(file: &str, path: &str) -> Result<String, Problem> {
             name => parts.push(name),
         }
     }
-    Ok(parts.join("/"))
+    Ok(Name {
+        standard: module.standard,
+        path: parts.join("/"),
+    })
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -125,17 +156,20 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub fn read(&mut self, name: &str) -> Result<Vec<u8>, Problem> {
-        // The files of std/ are compiled in. A conformance case can give
-        // more of them, under names that the specification does not use.
-        if let Some(path) = name.strip_prefix("std/") {
-            if let Files::Memory(files) = &self.files
-                && let Some(bytes) = files.get(name)
-            {
-                return Ok(bytes.to_vec());
-            }
-            return rcl_contract::manifest::std_file(path)
+    pub fn read(&mut self, file: &Name) -> Result<Vec<u8>, Problem> {
+        let name = file.path.as_str();
+        if file.standard {
+            // A conformance case can give more files of std/, under names
+            // that the specification does not use.
+            let more = match &self.files {
+                Files::Memory(files) => files.get(name).map(|bytes| bytes.to_vec()),
+                Files::Disk(_) => None,
+            };
+            return name
+                .strip_prefix("std/")
+                .and_then(rcl_contract::manifest::std_file)
                 .map(|text| text.as_bytes().to_vec())
+                .or(more)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound).into());
         }
         match &self.files {

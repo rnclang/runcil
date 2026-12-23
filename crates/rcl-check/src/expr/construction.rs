@@ -129,7 +129,7 @@ impl Checker<'_> {
             slots.push(i);
         }
         for (i, value) in defaults {
-            fields.push(default_expr(value, &declared[i].ty, &at));
+            fields.push(default_expr(value, &declared[i].ty, &at, &self.records));
             slots.push(i);
         }
         let field_indices = if slots.iter().copied().eq(0..slots.len()) {
@@ -225,7 +225,7 @@ impl Checker<'_> {
                 kind: ExprKind::Binary {
                     op: BinaryOp::Default,
                     left: Box::new(value),
-                    right: Box::new(default_expr(default, ty, at)),
+                    right: Box::new(default_expr(default, ty, at, &self.records)),
                 },
             });
         }
@@ -235,7 +235,12 @@ impl Checker<'_> {
 
 /// Materialize the already checked default with its declared type. No
 /// references from the caller can enter a constant declared in another scope.
-pub(crate) fn default_expr(value: &Constant, ty: &Type, at: &Pos) -> Expr {
+pub(crate) fn default_expr(
+    value: &Constant,
+    ty: &Type,
+    at: &Pos,
+    records: &rcl_fold::Records,
+) -> Expr {
     let string = |s: &str| Expr {
         ty: Type::String,
         at: at.clone(),
@@ -250,6 +255,12 @@ pub(crate) fn default_expr(value: &Constant, ty: &Type, at: &Pos) -> Expr {
         Constant::Float(bits) => (Type::Float, ExprKind::Float { bits: *bits }),
         Constant::Bool(value) => (Type::Bool, ExprKind::Bool { value: *value }),
         Constant::String(s) => (Type::String, string(s).kind),
+        Constant::Bytes(bytes) => (
+            Type::Bytes,
+            ExprKind::Bytes {
+                value: bytes.clone(),
+            },
+        ),
         Constant::Duration(ns) => (Type::Duration, ExprKind::Duration { nanos: *ns }),
         Constant::Datetime(s) => (
             Type::Datetime,
@@ -264,9 +275,30 @@ pub(crate) fn default_expr(value: &Constant, ty: &Type, at: &Pos) -> Expr {
             };
             let items = values
                 .iter()
-                .map(|v| default_expr(v, element, at))
+                .map(|v| default_expr(v, element, at, records))
                 .collect();
             (Type::list(element.clone()), ExprKind::List { items })
+        }
+        Constant::Record(values) => {
+            let ty = required(ty);
+            let declared = ty.record().and_then(|name| records.get(name));
+            let declared = declared.expect("the record type of a checked default");
+            let mut fields = Vec::new();
+            let mut field_indices = Vec::new();
+            for (index, field) in declared.fields.iter().enumerate() {
+                if let Some(value) = values.get(&field.name) {
+                    fields.push(default_expr(value, &field.ty, at, records));
+                    field_indices.push(u32::try_from(index).expect("fewer than 2^32 fields"));
+                }
+            }
+            if field_indices.len() == declared.fields.len() {
+                field_indices.clear();
+            }
+            let kind = ExprKind::Record {
+                fields,
+                field_indices,
+            };
+            (ty.clone(), kind)
         }
         Constant::Map(values) => {
             let element = match required(ty) {
@@ -277,7 +309,7 @@ pub(crate) fn default_expr(value: &Constant, ty: &Type, at: &Pos) -> Expr {
                 .iter()
                 .map(|(key, value)| MapEntry {
                     key: string(key),
-                    value: default_expr(value, element, at),
+                    value: default_expr(value, element, at, records),
                 })
                 .collect();
             (Type::map(element.clone()), ExprKind::Map { entries })

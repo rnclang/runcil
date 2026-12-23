@@ -1167,6 +1167,16 @@ fn a_probe_has_its_own_operation_and_a_script_has_none() {
 }
 
 #[test]
+fn the_record_run_comes_from_the_engine() {
+    let ir = rcl_llvm::generate(&plan("message \"$(run.id) $(run.started)\"\n"), &pack()).unwrap();
+    assert_eq!(
+        ir.matches("@rcl_run_record(ptr %ctx, ptr").count(),
+        2,
+        "{ir}"
+    );
+}
+
+#[test]
 fn collection_access_uses_one_native_call_for_each_operation() {
     let source = "param n: int\nparam xs: list[int]\nparam m: map[int?]\noutput: [xs[n] in xs, \"k\" not in m]\n";
     let ir = generate(&plan(source), &pack()).unwrap();

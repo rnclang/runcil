@@ -67,7 +67,8 @@ fuzz_target!(|data: &[u8]| {
     b.validate().unwrap();
     let before = a.scenario.output.unwrap();
     let after = b.scenario.output.unwrap();
-    let value = rcl_fold::eval(&before).unwrap().unwrap();
+    let records = rcl_fold::Records::new();
+    let value = rcl_fold::eval(&before, &records).unwrap().unwrap();
     let fits = match &before.ty {
         Type::Bool => value.as_bool().is_some(),
         Type::Int => value.as_int().is_some(),
@@ -84,8 +85,8 @@ fuzz_target!(|data: &[u8]| {
     assert!(fits, "{source}: {:?}: {value:?}", before.ty);
     assert_eq!(
         after,
-        rcl_fold::literal_expr(&value, &before.ty, &before.at).unwrap(),
+        rcl_fold::literal_expr(&value, &before.ty, &before.at, &records).unwrap(),
         "{source}"
     );
-    assert_eq!(rcl_fold::eval(&after).unwrap().unwrap(), value, "{source}");
+    assert_eq!(rcl_fold::eval(&after, &records).unwrap().unwrap(), value, "{source}");
 });

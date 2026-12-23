@@ -851,6 +851,74 @@ fn the_root_follows_the_entry_and_imports_are_protected_build_inputs() {
     }
 }
 
+/// The files of `std/` are compiled into the tool. They are no input that an
+/// output could replace, unlike a file of the project with the same path.
+#[test]
+fn a_build_replaces_its_output_also_with_the_standard_library() {
+    let dir = Temp::new("standard-library");
+    let path = &dir.0;
+    fs::write(
+        path.join("site.rcl"),
+        "import \"std/apt\"\n\npackage \"nginx\"\nservice \"nginx\":\n    state: \"running\"\napt.key \"docker\":\n    key: \"k\"\n",
+    )
+    .unwrap();
+    let build = |output: &str, source: &str| {
+        let args = ["build", "--target=linux/amd64", "--emit=plan", "-o"];
+        runcil(path, &[&args[..], &[output, source]].concat(), "")
+    };
+    for _ in 0..2 {
+        let (status, _, err) = build("site.json", "site.rcl");
+        assert_eq!((status, err.as_str()), (0, ""));
+    }
+
+    let own = "template hello:\n    text: \"Hello\"\n";
+    let main = "import \"./std/prelude/service.rcl\" as own\n\nmessage render(own.hello)\n";
+    fs::create_dir_all(path.join("std/prelude")).unwrap();
+    fs::write(path.join("std/prelude/service.rcl"), own).unwrap();
+    fs::write(path.join("main.rcl"), main).unwrap();
+    let (status, _, err) = build("std/prelude/service.rcl", "main.rcl");
+    assert_eq!(status, 2, "{err}");
+    assert!(err.contains("same file"), "{err}");
+    assert_eq!(
+        fs::read_to_string(path.join("std/prelude/service.rcl")).unwrap(),
+        own
+    );
+}
+
+/// A directory selects no file of a package (project.md, section 6).
+#[test]
+fn a_directory_leaves_out_the_packages_of_the_project() {
+    let dir = Temp::new("packages");
+    let path = &dir.0;
+    let package = path.join(".runcil/packages/x");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("ugly.rcl"), "message   \"fetched\"\n").unwrap();
+    fs::write(package.join("broken.rcl"), "output: unknown\n").unwrap();
+    fs::write(path.join("runcil.yaml"), "language: 1\n").unwrap();
+    fs::remove_file(path.join("quote.rcl")).unwrap();
+    fs::remove_file(path.join("syntax.rcl")).unwrap();
+    for directory in [".", ".runcil", ".runcil/packages/x"] {
+        for command in ["check", "test", "lint", "doc", "fmt"] {
+            let (status, out, err) = runcil(path, &[command, directory], "");
+            // Only doc needs a file.
+            let none = if command == "doc" && directory != "." {
+                2
+            } else {
+                0
+            };
+            assert_eq!(status, none, "{command} {directory}: {err}");
+            assert!(!out.contains(".runcil"), "{command} {directory}: {out}");
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(package.join("ugly.rcl")).unwrap(),
+        "message   \"fetched\"\n"
+    );
+    // A command still takes a file that it names.
+    let (status, _, err) = runcil(path, &["check", ".runcil/packages/x/broken.rcl"], "");
+    assert_eq!(status, 3, "{err}");
+}
+
 #[test]
 fn links_may_share_storage_but_cannot_leave_the_project() {
     use std::os::unix::fs::symlink;

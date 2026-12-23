@@ -53,6 +53,42 @@ output: render(a, "Ada") + render(b, "Bob")
     assert_eq!(plan.templates[0].body.at.file.as_ref(), "shared.rclt");
 }
 
+/// A record literal has the fields that it writes, wherever another literal
+/// stands at the same offset.
+#[test]
+fn record_literals_at_one_offset_of_several_files_keep_their_fields() {
+    let two = "template one:\n    param x: int\n    source: \"./a.rclt\"\n\ntemplate two:\n    param x: string\n    source: \"./b.rclt\"\n\noutput: render(one, x: 1) + render(two, x: \"s\")\n";
+    let same = two.replace("b.rclt", "a.rclt");
+    // The default of a field of an imported generic type belongs to the file
+    // of its module.
+    let lib = "type G[T]:\n    t: T\n    x: int = {a: 1}.a\n";
+    let generic = "import \"./lib.rcl\"\nparam g: lib.G[int]\noutput: {b: g.x}\n";
+    let pad = generic.find("{b:").unwrap() - lib.find("{a:").unwrap();
+    let lib = format!("#{}\n{lib}", " ".repeat(pad - 2));
+    assert_eq!(generic.find("{b:"), lib.find("{a:"));
+    // Each row: the entry, a file, and the fields of the anonymous records.
+    let rows: [(&str, &str, &str, &[&str]); 3] = [
+        (two, "b.rclt", "$(json({b: x}))", &["a: int", "b: string"]),
+        (&same, "b.rclt", "", &["a: int", "a: string"]),
+        (generic, "lib.rcl", &lib, &["a: int", "b: int"]),
+    ];
+    for (entry, name, text, expected) in rows {
+        let plan = check(entry, &[("a.rclt", "$(json({a: x}))"), (name, text)])
+            .unwrap()
+            .plan;
+        plan.validate().unwrap();
+        let mut fields: Vec<_> = plan
+            .types
+            .iter()
+            .filter(|ty| ty.name.starts_with("record."))
+            .flat_map(|ty| &ty.fields)
+            .map(|f| format!("{}: {}", f.name, f.ty))
+            .collect();
+        fields.sort();
+        assert_eq!(fields, expected, "{entry}");
+    }
+}
+
 #[test]
 fn shared_body_keeps_distinct_inferred_record_layouts() {
     let source = r#"type IntLeft:

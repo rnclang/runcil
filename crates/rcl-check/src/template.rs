@@ -67,6 +67,11 @@ impl<'a> Checker<'a> {
         let mut checker = Self::new(parsed, self.contracts, self.profiles, self.folding);
         checker.catalog = Rc::clone(&self.catalog);
         checker.isolated = true;
+        checker.module = self.module;
+        // An error in a declaration, such as the type of a parameter,
+        // explains a name without a type.
+        checker.silenced = self.silenced || !self.diags.is_empty();
+        checker.failed_records.clone_from(&self.failed_records);
         checker.record_names.clone_from(&self.record_names);
         checker.record_origins.clone_from(&self.record_origins);
         checker.imports.clone_from(&self.imports);
@@ -127,6 +132,7 @@ impl<'a> Checker<'a> {
         Vec<crate::parameter::Source<'a>>,
     ) {
         let file = &parsed.file;
+        self.module = module;
         let records = self.record_headers(file, module);
         let mut catalog = Catalog {
             module,

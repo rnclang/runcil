@@ -441,9 +441,16 @@ impl Checker<'_> {
         self.fits(expr.span(), value, expected)
     }
 
-    /// A bytes argument marked `utf8` also accepts a string. Apply the
-    /// conversion once to the complete argument, including a default.
-    pub(super) fn utf8_input(&mut self, expr: &ast::Expr, place: Place) -> Option<Expr> {
+    /// An argument of the type `ty`, `bytes` or `bytes?`, with the marker
+    /// `utf8` also accepts a string. Apply the conversion once to the
+    /// complete argument, including a default.
+    pub(super) fn utf8_input(
+        &mut self,
+        expr: &ast::Expr,
+        place: Place,
+        ty: &Type,
+        required: bool,
+    ) -> Option<Expr> {
         // A byte context can infer a generic result such as first([]).
         // Probe in an isolated checker: string expressions must retain their
         // own type so the complete argument is encoded only once below.
@@ -458,28 +465,29 @@ impl Checker<'_> {
             self.optional(expr, place, None)?
         };
         let span = ungroup(expr).span();
-        let ty = match &value.ty {
-            Type::Nullable(t) => t.as_ref(),
-            t => t,
-        };
-        if !matches!(ty, Type::String | Type::Bytes | Type::Null) {
+        if !matches!(
+            self::required(&value.ty),
+            Type::String | Type::Bytes | Type::Null
+        ) {
             self.error(Code::TypeMismatch, span, "expected bytes or a string");
             return None;
         }
-        let value = self.require_present(value, span)?;
-        let value = self.fits(span, value, None)?;
-        if value.ty == Type::Bytes {
-            return Some(value);
-        }
-        Some(Expr {
-            at: value.at.clone(),
-            ty: Type::Bytes,
-            level: Level::Public,
-            kind: ExprKind::Call {
-                function: "convert".into(),
-                args: vec![value],
-                argument_indices: Vec::new(),
-            },
+        self.wrap_argument(value, span, required, |checker, value| {
+            // A value that already has the type stays, also a null.
+            if checker.assignable(&value.ty, ty) {
+                return Some(value);
+            }
+            let value = checker.fits(span, value, None)?;
+            Some(Expr {
+                at: value.at.clone(),
+                ty: Type::Bytes,
+                level: Level::Public,
+                kind: ExprKind::Call {
+                    function: "convert".into(),
+                    args: vec![value],
+                    argument_indices: Vec::new(),
+                },
+            })
         })
     }
 
@@ -1694,8 +1702,17 @@ impl Checker<'_> {
             return None;
         }
         // A module's templates and its scenario are checked separately.
-        // The block's position identifies it in both scopes.
-        let name = format!("record.{}.{}", self.catalog.module, block.span.start);
+        // The block's position identifies it in both scopes. The default of a
+        // field of an imported type has a position in the file of its module.
+        // A template file has positions of its own, and several templates can
+        // share it with other types of their parameters.
+        let module = self.module;
+        let start = block.span.start;
+        let name = if std::ptr::eq(self.source, self.module_source) {
+            format!("record.{module}.{start}")
+        } else {
+            format!("record.{module}.{}.{start}", self.scope)
+        };
         self.records.insert(
             name.clone(),
             RecordType {
@@ -1963,6 +1980,19 @@ impl Checker<'_> {
                 let (record, id) = self.record_var(&id.name);
                 var(Type::Record(record), id)
             }
+            "run" if place == Place::Default => {
+                // The parameters are bound before the run starts.
+                self.error(
+                    Code::NotVisible,
+                    id.span,
+                    "a default reads parameters, args and static resources, and not run",
+                );
+                None
+            }
+            "run" => {
+                let (record, id) = self.run_record();
+                var(Type::Record(record), id)
+            }
             name => {
                 // A template has a name space of its own without sessions. A
                 // name that the file declares comes before `sudo`.
@@ -2065,6 +2095,32 @@ impl Checker<'_> {
             self.params_var = Some(id);
         }
         (layout, id)
+    }
+
+    /// The variable of the predeclared record `run` and the name of its
+    /// record type (language.md, section 6.4). No type of a file has a `/`
+    /// in its name.
+    fn run_record(&mut self) -> (String, u32) {
+        let name = "core/run".to_owned();
+        let field = |name: &str, ty| Field {
+            name: name.to_owned(),
+            ty,
+            optional: false,
+            default: None,
+        };
+        // In the order of the record that the runtime gives.
+        let layout = RecordType {
+            name: name.clone(),
+            fields: vec![field("started", Type::Datetime), field("id", Type::String)],
+        };
+        self.records.entry(name.clone()).or_insert(layout);
+        let id = self.run_var.unwrap_or_else(|| {
+            let at = rcl_plan::Pos::new(self.file.clone(), 1, 1);
+            let ty = Type::Record(name.clone());
+            self.new_var("run", VarKind::Run, Some(ty), at)
+        });
+        self.run_var = Some(id);
+        (name, id)
     }
 
     /// The record type of `args` or `params`: the types `Args` and

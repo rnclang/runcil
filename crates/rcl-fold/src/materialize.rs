@@ -3,10 +3,41 @@
 use rcl_plan::{Expr, ExprKind, MapEntry, Pos, Type};
 use rcl_value::Value;
 
+use crate::Records;
+
+/// Write `value`, the value of the constant `expr`, into it as literals. The
+/// records and the lists of records of the source keep their nodes and
+/// positions, because a program builds them all the same.
+pub fn replace(expr: &mut Expr, value: &Value, records: &Records) {
+    match &mut expr.kind {
+        ExprKind::Record {
+            fields,
+            field_indices,
+        } => {
+            let record = value.as_record().expect("the value of a record");
+            for (i, field) in fields.iter_mut().enumerate() {
+                let index = field_indices.get(i).map_or(i, |&j| j as usize);
+                replace(field, &record.fields()[index], records);
+            }
+        }
+        ExprKind::List { items } if expr.ty.contains_record() => {
+            let values = value.as_list().expect("the value of a list");
+            for (item, value) in items.iter_mut().zip(values) {
+                replace(item, value, records);
+            }
+        }
+        _ => {
+            if let Some(literal) = literal_expr(value, &expr.ty, &expr.at, records) {
+                *expr = literal;
+            }
+        }
+    }
+}
+
 /// Represent a computed value with literal nodes. Keep the original
 /// position even when a whole tree reduces to one node. Only a value
 /// with the checked type (possibly widened) can replace an expression.
-pub fn literal_expr(value: &Value, ty: &Type, at: &Pos) -> Option<Expr> {
+pub fn literal_expr(value: &Value, ty: &Type, at: &Pos, records: &Records) -> Option<Expr> {
     let node = |ty, kind| Expr {
         ty,
         level: rcl_plan::Level::Public,
@@ -58,9 +89,27 @@ pub fn literal_expr(value: &Value, ty: &Type, at: &Pos) -> Option<Expr> {
         };
         let items = values
             .iter()
-            .map(|v| literal_expr(v, item, at))
+            .map(|v| literal_expr(v, item, at, records))
             .collect::<Option<_>>()?;
         node(Type::list(item.clone()), ExprKind::List { items })
+    } else if let Some(record) = value.as_record() {
+        let mut fields = Vec::new();
+        let mut field_indices = Vec::new();
+        for (index, field) in records.get(inner.record()?)?.fields.iter().enumerate() {
+            let value = record.field(&field.name)?;
+            if !value.is_missing() {
+                fields.push(literal_expr(value, &field.ty, at, records)?);
+                field_indices.push(u32::try_from(index).expect("fewer than 2^32 fields"));
+            }
+        }
+        if field_indices.iter().zip(0..).all(|(&index, i)| index == i) {
+            field_indices.clear();
+        }
+        let kind = ExprKind::Record {
+            fields,
+            field_indices,
+        };
+        node(inner.clone(), kind)
     } else {
         let values = value.as_map()?;
         let item = match inner {
@@ -78,7 +127,7 @@ pub fn literal_expr(value: &Value, ty: &Type, at: &Pos) -> Option<Expr> {
                             value: key.to_owned(),
                         },
                     ),
-                    value: literal_expr(value, item, at)?,
+                    value: literal_expr(value, item, at, records)?,
                 })
             })
             .collect::<Option<_>>()?;

@@ -115,6 +115,16 @@ impl<'a> Checker<'a> {
                     format!("the type of the parameter {name} contains itself"),
                 ),
             }
+            // No record type of the cycle gets a layout.
+            let reason = self.diags.last().expect("the error above").clone();
+            for (j, (_, node)) in nodes.iter().enumerate() {
+                if let Node::Record(r) = node
+                    && schedule.component[j] == schedule.component[i]
+                {
+                    let id = self.record_names[&sources[*r].name.name].clone();
+                    self.failed_records.insert(id, reason.clone());
+                }
+            }
         }
         for (i, (_, node)) in nodes.iter().enumerate() {
             if let Node::Param(at, ..) = node
@@ -250,7 +260,11 @@ impl<'a> Checker<'a> {
             return;
         }
         let name = self.record_names[&source.name.name].clone();
-        self.resolve_fields(source, Some(name));
+        let before = self.diags.len();
+        self.resolve_fields(source, Some(name.clone()));
+        if let Some(reason) = self.diags.get(before) {
+            self.failed_records.insert(name, reason.clone());
+        }
     }
 
     /// Build a concrete layout once. Resolve every argument in the caller's

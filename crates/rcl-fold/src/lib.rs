@@ -6,10 +6,13 @@ use rcl_plan::{BinaryOp, Expr, ExprKind, MatchPattern, PresenceTest, Type};
 use rcl_value::{EvalError, Pos, func, ops, value};
 
 mod materialize;
+mod record;
 
-pub use materialize::literal_expr;
+pub use materialize::{literal_expr, replace};
 pub use rcl_value::Value;
 pub use rcl_value::value::{parse_duration, parse_float};
+pub use record::Records;
+use record::View;
 
 /// Check a constant string format with the same parsers used by native calls.
 ///
@@ -57,8 +60,17 @@ pub fn literal(value: &Value) -> Option<rcl_plan::Constant> {
         Constant::Datetime(value::format_datetime(secs, nanos))
     } else if let Some(n) = value.as_duration() {
         Constant::Duration(n)
+    } else if let Some(bytes) = value.as_bytes() {
+        Constant::Bytes(bytes.to_vec())
     } else if let Some(items) = value.as_list() {
         Constant::List(items.iter().map(literal).collect::<Option<_>>()?)
+    } else if let Some(record) = value.as_record() {
+        Constant::Record(
+            record
+                .present()
+                .map(|(name, v)| Some((name.to_owned(), literal(v)?)))
+                .collect::<Option<_>>()?,
+        )
     } else {
         let items = value.as_map()?;
         Constant::Map(
@@ -82,11 +94,11 @@ pub fn is_constant(expr: &Expr) -> bool {
         | ExprKind::Float { .. }
         | ExprKind::Duration { .. }
         | ExprKind::Bool { .. } => true,
-        ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => is_constant(value),
+        ExprKind::Narrow { value, .. }
+        | ExprKind::Widen { value }
+        | ExprKind::Field { base: value, .. } => is_constant(value),
         ExprKind::Resource { .. }
-        | ExprKind::Record { .. }
         | ExprKind::Var { .. }
-        | ExprKind::Field { .. }
         | ExprKind::Render { .. }
         | ExprKind::Collect { .. } => false,
         ExprKind::Conditional {
@@ -98,22 +110,19 @@ pub fn is_constant(expr: &Expr) -> bool {
             is_constant(subject) && arms.iter().all(|a| is_constant(&a.value))
         }
         ExprKind::Call { function, args, .. } => {
-            // Records need the program's layout and its field defaults.
+            // A target with a record type needs the defaults of its fields.
             // Only fold targets that the standalone evaluator can represent.
             rcl_plan::call_type(function, &expr.ty)
                 .is_none_or(|ty| value::Type::parse(&ty.to_string()).is_some())
                 && args.iter().all(is_constant)
         }
-        ExprKind::Test {
-            operand,
-            test: PresenceTest::Is(ty),
-        } => !ty.contains_record() && is_constant(operand),
         ExprKind::Parse { text: operand }
         | ExprKind::Test { operand, .. }
         | ExprKind::Not { operand }
         | ExprKind::Neg { operand } => is_constant(operand),
         ExprKind::Binary { left, right, .. } => is_constant(left) && is_constant(right),
-        ExprKind::List { items }
+        ExprKind::Record { fields: items, .. }
+        | ExprKind::List { items }
         | ExprKind::Text { parts: items }
         | ExprKind::Block { parts: items, .. } => items.iter().all(is_constant),
         ExprKind::Map { entries } => entries
@@ -124,13 +133,14 @@ pub fn is_constant(expr: &Expr) -> bool {
 }
 
 /// Evaluate a constant. An expression with a variable needs generated code.
+/// `records` has the layout of every record type in the expression.
 ///
 /// # Errors
 ///
 /// Report the first failing operation at its original source position.
-pub fn eval(expr: &Expr) -> Result<Option<Value>, Diagnostic> {
+pub fn eval(expr: &Expr, records: &Records) -> Result<Option<Value>, Diagnostic> {
     if is_constant(expr) {
-        evaluate(expr).map(Some)
+        evaluate(expr, records).map(Some)
     } else {
         Ok(None)
     }
@@ -151,8 +161,9 @@ fn diagnostic(expr: &Expr, error: EvalError) -> Diagnostic {
 
 // Every descendant is constant. Do not visit the unused branch of a
 // short-circuiting operator, even for the purpose of checking its errors.
-fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
+fn evaluate(expr: &Expr, records: &Records) -> Result<Value, Diagnostic> {
     let report = |e| diagnostic(expr, e);
+    let evaluate = |expr: &Expr| evaluate(expr, records);
     Ok(match &expr.kind {
         ExprKind::Null => Value::NULL,
         ExprKind::Missing => Value::MISSING,
@@ -160,7 +171,33 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         ExprKind::Datetime { seconds, nanos } => {
             Value::datetime(*seconds, *nanos).expect("a validated datetime literal")
         }
-        ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => evaluate(value)?,
+        ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => {
+            let item = evaluate(value)?;
+            // The same rule as in the generated program: a record gets the
+            // layout of its new type, and is a map under `any`.
+            let same = match expr.kind {
+                ExprKind::Widen { .. } => value.ty.widens_to(&expr.ty),
+                _ => value.ty == expr.ty || !expr.ty.contains_record(),
+            };
+            if same {
+                item
+            } else {
+                ops::narrow(&item, View::new(&expr.ty, records)).unwrap_or(Value::MISSING)
+            }
+        }
+        ExprKind::Record {
+            fields,
+            field_indices,
+        } => {
+            let layout = record::layout(&expr.ty, records).expect("a checked record type");
+            let mut values = vec![Value::MISSING; layout.len()];
+            for (i, field) in fields.iter().enumerate() {
+                let index = field_indices.get(i).map_or(i, |&j| j as usize);
+                values[index] = evaluate(field)?;
+            }
+            Value::record(layout, values)
+        }
+        ExprKind::Field { base, index, .. } => ops::field(&evaluate(base)?, *index as usize),
         ExprKind::String { value } => Value::str(value),
         ExprKind::Int { value } => Value::int(*value),
         ExprKind::Float { bits } => Value::float(f64::from_bits(*bits)).ok_or_else(|| {
@@ -178,9 +215,7 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
         ExprKind::Duration { nanos } => Value::duration(*nanos),
         ExprKind::Bool { value } => Value::bool(*value),
         ExprKind::Resource { .. }
-        | ExprKind::Record { .. }
         | ExprKind::Var { .. }
-        | ExprKind::Field { .. }
         | ExprKind::Render { .. }
         | ExprKind::Collect { .. } => {
             unreachable!("a name or render is not constant")
@@ -262,10 +297,7 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
                 PresenceTest::Present => !item.is_missing(),
                 PresenceTest::Null => item.is_null(),
                 PresenceTest::HasValue => !item.is_missing() && !item.is_null(),
-                PresenceTest::Is(ty) => {
-                    let target = value::Type::parse(&ty.to_string()).expect("a checked data type");
-                    ops::is_type(&item, &target)
-                }
+                PresenceTest::Is(ty) => ops::is_type(&item, View::new(ty, records)),
             })
         }
         ExprKind::Not { operand } => ops::not(&evaluate(operand)?),

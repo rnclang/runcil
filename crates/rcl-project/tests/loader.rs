@@ -250,6 +250,46 @@ fn plan(source: &str) -> rcl_plan::Plan {
     plan
 }
 
+/// A hook before its owner takes the conditions of its steps like a hook in
+/// the block of the owner (language.md, sections 39.12 and 40.5).
+#[test]
+fn selection_reaches_the_hooks_before_their_owner() {
+    let two = "    @build(os): \"darwin\"\n    message \"mac\"\n    message \"all\"\n";
+    let owners = [
+        "message \"x\"\n",
+        "group \"g\":\n    steps:\n        message \"x\"\n",
+    ];
+    for hook in ["on failure", "always"] {
+        for owner in owners {
+            let plan = check(&format!("@[{hook}]:\n{two}{owner}"), &[])
+                .unwrap()
+                .plan
+                .to_json();
+            assert!(plan.contains("\"all\""), "{hook}: {plan}");
+            assert!(!plan.contains("\"mac\""), "{hook}: {plan}");
+            // Each row: the steps of the hook, and the place of the error.
+            let rows = [
+                (
+                    "    @build: build.nonsense == \"x\"\n    message \"a\"\n",
+                    Code::UnknownField,
+                    (2, 19),
+                ),
+                (
+                    "    @build(os): \"darwin\"\n    message \"a\"\n",
+                    Code::MissingPart,
+                    (1, 1),
+                ),
+            ];
+            for (steps, code, at) in rows {
+                let errors = check(&format!("@[{hook}]:\n{steps}{owner}"), &[]).unwrap_err();
+                assert_eq!(errors.len(), 1, "{hook}: {errors:?}");
+                assert_eq!(errors[0].code, code);
+                assert_eq!((errors[0].position.line, errors[0].position.column), at);
+            }
+        }
+    }
+}
+
 fn linux() -> rcl_contract::Target {
     rcl_contract::Target::new("linux", "amd64").unwrap()
 }
@@ -801,6 +841,73 @@ fn a_step_is_checked_with_the_profile_of_its_target() {
     }
 }
 
+/// A marker takes a value of the type of the parameter as it is, also one
+/// that can be null, and a missing value leaves the parameter unbound
+/// (language.md, sections 5.7 and 6.7).
+#[test]
+fn a_marked_parameter_takes_a_value_of_its_type() {
+    let op = r#"primary param single items: list[string]? = null
+param single names: list[any] = ["x"]
+param utf8 data: bytes? = null
+
+message "$(json(items)) $(json(names)) $(data == null)"
+"#;
+    let source = r#"import "./op.rcl"
+
+param items: list[string]? = null
+param data: bytes? = null
+param name: string = "a"
+
+op items, data: data
+op null, names: items ?? []
+op names: args.name, data: args.name
+"#;
+    let plan = check(source, &[("op.rcl", op)]).unwrap().plan;
+    plan.validate().unwrap();
+    let types: Vec<Vec<_>> = plan
+        .scenario
+        .steps
+        .iter()
+        .map(|step| match step {
+            Step::Operation(op) => op.args.iter().map(|a| a.value.ty.to_string()).collect(),
+            step => panic!("an operation: {step:?}"),
+        })
+        .collect();
+    assert_eq!(
+        types,
+        [
+            vec!["list[string]?", "bytes?"],
+            vec!["list[string]?", "list[any]"],
+            vec!["list[any]", "bytes?"],
+        ]
+    );
+}
+
+/// A step on a session with an error gets no profile, so it has no second
+/// error (values.md, section 17).
+#[test]
+fn a_session_with_an_error_gives_its_steps_no_profile() {
+    let contracts = rcl_contract::spec();
+    for (session, code) in [
+        ("sessions:\n    web: ssh:\n        host: \"h\"\n", "RCL2203"),
+        ("session web: nosuch\n", "RCL2005"),
+        ("", "RCL2301"),
+    ] {
+        let source = format!(
+            "import \"./a.rcl\"\n\n{session}\ngroup \"g\":\n    on: web\n    steps:\n        file \"/a\", content: \"\"\n        a\n"
+        );
+        let files = [(
+            "a.rcl".to_owned(),
+            "file \"/a\", content: \"\"\n".to_owned(),
+        )];
+        let project = Project::memory(&source, &files, &linux(), Limits::default()).unwrap();
+        let profiles = profiles("darwin", None, true);
+        let errors = project.check_profiles(&contracts, &profiles).unwrap_err();
+        assert_eq!(errors.len(), 1, "{session}: {errors:?}");
+        assert_eq!(errors[0].code.to_string(), code);
+    }
+}
+
 /// The steps of the entry, the modules `a.rcl` and `b.rcl`, and the place of
 /// the only error.
 type ModuleRow<'a> = (&'a str, &'a str, &'a str, Option<(&'a str, u32, u32)>);
@@ -926,6 +1033,28 @@ fn a_module_is_checked_with_the_profile_of_each_invocation() {
     // A tool can bind the target of the entry to a machine without sudo.
     let errors = errors("a\n", "sudo.exec \"id\"\n", file, Some("small"));
     assert_eq!(places(&errors), [("a.rcl".to_owned(), 1, 1)], "{errors:?}");
+}
+
+/// An alias is a name of the value name space, so it takes no predeclared one
+/// (language.md, section 28.8). The record `run` is the same in a module.
+#[test]
+fn a_module_reads_the_record_run_and_no_alias_takes_its_name() {
+    let module = ("run.rcl", "message run.id\n");
+    let plan = check(
+        "import \"./run.rcl\" as job\n\njob\nmessage run.id\n",
+        &[module],
+    );
+    plan.unwrap().plan.validate().unwrap();
+    for alias in ["args", "params", "resources", "result", "run"] {
+        let source = format!("import \"./run.rcl\" as {alias}\n");
+        let errors = check(&source, &[module]).unwrap_err();
+        assert_eq!(errors.len(), 1, "{alias}: {errors:?}");
+        assert_eq!(errors[0].code, Code::DuplicateDeclaration);
+        assert_eq!(
+            (errors[0].position.line, errors[0].position.column),
+            (1, 23)
+        );
+    }
 }
 
 #[test]
@@ -1098,6 +1227,46 @@ apt.key "docker":
     assert!(
         files.contains(&"std/apt/repository.rcl".to_owned()),
         "{files:?}"
+    );
+    // The files of the tool are no files of the project (tool.md, section
+    // "The lines").
+    let sources: Vec<_> = checked.plan.sources.iter().map(|s| &*s.path).collect();
+    assert_eq!(sources, ["main.rcl"]);
+}
+
+/// `./std/...` names a file of the project, and `std/...` a standard package
+/// (language.md, section 13.2). The two can have the same path.
+#[test]
+fn a_directory_std_of_a_project_is_not_the_standard_library() {
+    let own = "param name: string\n\nmessage \"my own key $name\"\n";
+    let code = "param name: string\n\nfail \"no\", code: \"RCL4005\"\n";
+    let greet = "template hello:\n    text: \"Hello\"\n";
+    let both = r#"import "./std/apt/key.rcl" as mine
+import "std/apt"
+import "./std/greet.rcl"
+
+mine name: render(greet.hello)
+apt.key "docker":
+    key: "k"
+"#;
+    let checked = check(both, &[("std/apt/key.rcl", own), ("std/greet.rcl", greet)]);
+    let plan = checked.unwrap().plan;
+    plan.validate().unwrap();
+    let json = plan.to_json();
+    for text in ["my own key", "/etc/apt/keyrings/"] {
+        assert!(json.contains(text), "{text}: {json}");
+    }
+    // Only a module of the standard library names the code of `fail`.
+    let errors = check(
+        "import \"./std/apt/key.rcl\"\n\nkey name: \"x\"\n",
+        &[("std/apt/key.rcl", code)],
+    )
+    .unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, Code::UnknownArgument);
+    assert_eq!(
+        (errors[0].position.line, errors[0].position.column),
+        (3, 12)
     );
 }
 

@@ -12,13 +12,12 @@ impl Checker<'_> {
     /// of `expr` if it is constant.
     pub(crate) fn constant(&mut self, expr: &mut Expr) -> Option<Value> {
         if is_constant(expr) {
-            return match eval(expr) {
+            return match eval(expr, &self.records) {
                 Ok(value) => {
                     if self.folding == crate::Folding::On
                         && let Some(data) = &value
-                        && let Some(literal) = rcl_fold::literal_expr(data, &expr.ty, &expr.at)
                     {
-                        *expr = literal;
+                        rcl_fold::replace(expr, data, &self.records);
                     }
                     value
                 }

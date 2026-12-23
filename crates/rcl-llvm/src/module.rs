@@ -934,6 +934,8 @@ impl<'a> Gen<'a> {
                 if let Some((depth, slot)) = self.slot_of(*var) {
                     let p = self.variable(body, depth, slot)?;
                     self.call(body, "rcl_v_copy", &[&p, dest])?;
+                } else if self.vars[*var as usize].kind == VarKind::Run {
+                    self.call(body, "rcl_run_record", &["%ctx", dest])?;
                 } else {
                     if !self.parameter_slots.contains_key(var) {
                         return Err(Error(format!("the variable {var} has no frame slot")));

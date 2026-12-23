@@ -15,7 +15,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use path::{Files, Problem, Reader};
+use path::{Files, Name, Problem, Reader};
 use rcl_check::{Checked, Module};
 use rcl_contract::{Contract, Profile, Profiles, Target};
 use rcl_diag::{Code, Diagnostic, Source};
@@ -117,9 +117,10 @@ pub struct Project {
     modules: Vec<Module>,
     /// Whether the target excludes the entry file by `@unit.build`.
     excluded: bool,
-    /// The files of the modules, with the digests of their bytes on disk.
+    /// The files of the modules of the project, with the digests of their
+    /// bytes on disk.
     files: Vec<Resource>,
-    assets: HashMap<String, Resource>,
+    assets: HashMap<Name, Resource>,
     store: ResourceStore,
     problems: Vec<Diagnostic>,
 }
@@ -228,13 +229,14 @@ impl Project {
         mut reader: Reader<'_>,
         target: &Target,
     ) -> io::Result<Self> {
+        let entry = Name::project(entry);
         let bytes = match source {
             Some(text) => text.as_bytes().to_vec(),
             None => reader.read(&entry).map_err(Problem::entry)?,
         };
         let mut problems = Vec::new();
         let (first, selected) = module(&entry, &bytes, target, &mut problems);
-        let mut files = vec![Resource::new(entry.clone(), &bytes)];
+        let mut files = vec![Resource::new(entry.path.clone(), &bytes)];
         let mut modules = vec![first];
         drop(bytes);
         // What selection left of each module. A file with a syntax error
@@ -279,7 +281,7 @@ impl Project {
                     // A standard package: the modules of the operations
                     // that this file can invoke (std.md).
                     let manifest = reader
-                        .read(&format!("std/{name}/package.yaml"))
+                        .read(&Name::standard(format!("std/{name}/package.yaml")))
                         .ok()
                         .filter(|_| !name.contains('/'))
                         .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -317,7 +319,7 @@ impl Project {
                     let mut operations = Vec::new();
                     for op in manifest.operations {
                         let index = if used.contains(op.name.as_str()) {
-                            let file = format!("std/{name}/{}", op.module);
+                            let file = Name::standard(format!("std/{name}/{}", op.module));
                             let loaded = match names.get(&file) {
                                 Some(&known) => Ok(known),
                                 None => reader.read(&file).map(|data| {
@@ -333,7 +335,7 @@ impl Project {
                             match loaded {
                                 Ok(index) => Some(index),
                                 Err(problem) => {
-                                    problems.push(problem.diagnostic(at.clone(), &file));
+                                    problems.push(problem.diagnostic(at.clone(), &file.path));
                                     None
                                 }
                             }
@@ -356,14 +358,16 @@ impl Project {
                     ));
                     continue;
                 }
-                let index = path::resolve(parsed.source.name(), &path).and_then(|name| {
+                let index = path::resolve(&modules[current], &path).and_then(|name| {
                     if let Some(&known) = names.get(&name) {
                         return Ok(known);
                     }
                     let data = reader.read(&name)?;
                     let index = modules.len() + next.len();
                     let (imported, selected) = module(&name, &data, target, &mut problems);
-                    files.push(Resource::new(name.clone(), &data));
+                    if !name.standard {
+                        files.push(Resource::new(name.path.clone(), &data));
+                    }
                     next.push(imported);
                     kept.push(selected);
                     names.insert(name, index);
@@ -383,8 +387,13 @@ impl Project {
                     Err(problem) => problems.push(problem.diagnostic(at, &path)),
                 }
             }
-            let (resources, external) =
-                assets(parsed, &mut reader, &mut loaded, &mut store, &mut problems);
+            let (resources, external) = assets(
+                &modules[current],
+                &mut reader,
+                &mut loaded,
+                &mut store,
+                &mut problems,
+            );
             modules[current].resources = resources;
             modules[current].external = external;
             modules[current].imports = imports;
@@ -407,7 +416,23 @@ impl Project {
     /// Bytes of a static resource or an external template, keyed by its
     /// normalized name within the project.
     pub fn asset(&self, name: &str) -> Option<&[u8]> {
-        self.store.get(self.assets.get(name)?)
+        let name = Name::project(name.to_owned());
+        self.store.get(self.assets.get(&name)?)
+    }
+
+    /// The names of the files that were read from the project: its modules,
+    /// external templates and static resources. The files of `std/` that it
+    /// uses are compiled into the tool and are not among them, and neither is
+    /// the wrapper of a run over an inventory.
+    pub fn files(&self) -> impl Iterator<Item = &str> {
+        self.own_files().map(|file| file.path.as_str())
+    }
+
+    /// The files of the project without those of `std/` and the wrapper.
+    fn own_files(&self) -> impl Iterator<Item = &Resource> {
+        let modules = self.files.iter().filter(|file| file.path != WRAPPER);
+        let assets = self.assets.iter().filter(|(name, _)| !name.standard);
+        modules.chain(assets.map(|(_, file)| file))
     }
 
     /// Transfer the resources to a backend without rereading the file system.
@@ -418,8 +443,7 @@ impl Project {
     /// Every file of the project that a program of it is built from, in the
     /// order of their paths.
     fn sources(&self) -> Vec<Resource> {
-        let files = self.files.iter().chain(self.assets.values());
-        let mut files: Vec<Resource> = files.cloned().collect();
+        let mut files: Vec<Resource> = self.own_files().cloned().collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
         files.dedup_by(|a, b| a.path == b.path);
         files
@@ -584,12 +608,12 @@ enum Selected {
 /// Parse a file and select it for `target`. The errors of its conditions
 /// are problems of the project.
 fn module(
-    name: &str,
+    name: &Name,
     data: &[u8],
     target: &Target,
     problems: &mut Vec<Diagnostic>,
 ) -> (Module, Selected) {
-    let mut parsed = rcl_syntax::parse(name, data);
+    let mut parsed = rcl_syntax::parse(&name.path, data);
     let selection = rcl_check::select(&mut parsed, target);
     let selected = if !parsed.diagnostics.is_empty() {
         Selected::Syntax
@@ -607,6 +631,7 @@ fn module(
         resources: Vec::new(),
         external: HashMap::new(),
         packages: Vec::new(),
+        standard: name.standard,
     };
     (module, selected)
 }
@@ -614,23 +639,25 @@ fn module(
 /// Read static references under the same prefix, root and byte limits as
 /// local imports. No parsing or expression evaluation is needed for paths.
 fn assets(
-    parsed: &rcl_syntax::Parsed,
+    module: &Module,
     reader: &mut Reader<'_>,
-    loaded: &mut HashMap<String, Resource>,
+    loaded: &mut HashMap<Name, Resource>,
     store: &mut ResourceStore,
     problems: &mut Vec<Diagnostic>,
 ) -> (Vec<Resource>, HashMap<String, rcl_syntax::TemplateFile>) {
     use rcl_syntax::ast::{ArgValue, Expr};
+    let parsed = &module.parsed;
     let mut resources = Vec::new();
     let mut external = HashMap::new();
     for decl in &parsed.file.declarations {
         let mut read = |literal: &rcl_syntax::ast::Str, text: bool, external: bool| {
             let path = literal.literal()?;
             let at = parsed.source.position(literal.span.start);
-            let result = path::resolve(parsed.source.name(), &path).and_then(|name| {
+            let result = path::resolve(module, &path).and_then(|name| {
                 if !loaded.contains_key(&name) {
                     let bytes = reader.read(&name)?;
-                    loaded.insert(name.clone(), store.insert(name.clone(), bytes.into()));
+                    let resource = store.insert(name.path.clone(), bytes.into());
+                    loaded.insert(name.clone(), resource);
                 }
                 Ok(name)
             });
@@ -647,7 +674,7 @@ fn assets(
                     } else if external && data.starts_with(b"\xef\xbb\xbf") {
                         problems.push(Diagnostic::new(
                             Code::InvalidCharacter,
-                            Source::new(name, "").position(0),
+                            Source::new(name.path, "").position(0),
                             "unexpected byte order mark in a template",
                         ));
                     }

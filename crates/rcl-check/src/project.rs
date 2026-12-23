@@ -33,6 +33,9 @@ pub struct Module {
     pub external: HashMap<String, rcl_syntax::TemplateFile>,
     /// The standard packages that the module imports, in source order.
     pub packages: Vec<Package>,
+    /// Whether the module is a file of `std/` that is compiled into the tool.
+    /// Its name does not tell: a project can have a directory `std` too.
+    pub standard: bool,
 }
 
 /// A standard package that a module imports, such as `import "std/apt"`
@@ -223,7 +226,7 @@ pub fn check_project_with(
         let parsed = &modules[i].parsed;
         let mut checker = Checker::new(parsed, contracts, profiles, folding);
         checker.entry = i == 0;
-        checker.std = i >= own || parsed.source.name().starts_with("std/");
+        checker.std = modules[i].standard;
         checker.prelude_body = i >= own;
         checker.prelude = prelude.invoked[i]
             .iter()

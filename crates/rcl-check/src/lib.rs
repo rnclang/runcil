@@ -11,7 +11,7 @@
 //! target names (constraint B8 of `design/backends.md` in rnclang/rnclang).
 //! It expands the built-in short forms against the supplied contracts.
 //! It knows the common fields of a result (`operations.md`, section 1.1)
-//! and the predeclared names `args`, `params`, `resources` and `result`.
+//! and the predeclared names `args`, `params`, `resources`, `result` and `run`.
 //!
 //! Diagnostics are ordered by position and then by code. An expression with
 //! an error has no type and causes no second diagnostic.
@@ -213,6 +213,8 @@ struct Checker<'a> {
     module_source: &'a Source,
     /// The file of the declarations of [`Checker::module_source`].
     parsed: &'a Parsed,
+    /// The index of the module of [`Checker::module_source`].
+    module: usize,
     source: &'a Source,
     file: Arc<str>,
     contracts: &'a [Contract],
@@ -260,6 +262,9 @@ struct Checker<'a> {
     generics: HashMap<String, &'a ast::Record>,
     /// One diagnostic per failed instance lets each dependent fail in turn.
     failed_instances: HashMap<String, Diagnostic>,
+    /// The same for the record types of this file that have no layout, by
+    /// their identities in the plan.
+    failed_records: HashMap<String, Diagnostic>,
     /// A formal has no concrete type while checking the declaration itself.
     type_arguments: HashMap<&'a str, Option<Type>>,
     /// Expanding one declaration can require instances of others.
@@ -279,6 +284,7 @@ struct Checker<'a> {
     /// The predeclared records, once an expression reads them as a whole.
     args_var: Option<VarId>,
     params_var: Option<VarId>,
+    run_var: Option<VarId>,
     /// The bindings of `result` that are open, the innermost last.
     bindings: Vec<Binding>,
     /// The sequences that are open, the scenario first.
@@ -327,7 +333,7 @@ struct Checker<'a> {
 }
 
 /// The names that every scenario predeclares (language.md, section 28.8).
-const PREDECLARED: [&str; 4] = ["args", "params", "resources", "result"];
+const PREDECLARED: [&str; 5] = ["args", "params", "resources", "result", "run"];
 
 impl<'a> Checker<'a> {
     fn new(
@@ -340,6 +346,7 @@ impl<'a> Checker<'a> {
             folding,
             module_source: &parsed.source,
             parsed,
+            module: 0,
             source: &parsed.source,
             file: parsed.source.name().into(),
             contracts,
@@ -362,6 +369,7 @@ impl<'a> Checker<'a> {
             cyclic_params: HashSet::new(),
             generics: HashMap::new(),
             failed_instances: HashMap::new(),
+            failed_records: HashMap::new(),
             type_arguments: HashMap::new(),
             expanding: Vec::new(),
             names: HashMap::new(),
@@ -372,6 +380,7 @@ impl<'a> Checker<'a> {
             defaults: Vec::new(),
             args_var: None,
             params_var: None,
+            run_var: None,
             bindings: Vec::new(),
             levels: vec![step::Level::default()],
             bound: HashSet::new(),
@@ -768,7 +777,12 @@ impl<'a> Checker<'a> {
                         id.name_span,
                     )?
                 } else {
-                    Type::Record(self.record_names.get(name)?.clone())
+                    let id = self.record_names.get(name)?.clone();
+                    if let Some(reason) = self.failed_records.get(&id) {
+                        self.diags.push(reason.clone());
+                        return None;
+                    }
+                    Type::Record(id)
                 }
             }
         };

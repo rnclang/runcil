@@ -142,6 +142,10 @@ fn a_wrapper_names_its_module_and_its_own_parameters() {
         change(plan.hosts.as_mut().unwrap());
         assert!(plan.validate().is_err(), "{name}");
     }
+    // The record of the run names the files of the project.
+    let (plan, _) = wrapped(ENTRY, &Login::default());
+    let sources: Vec<_> = plan.sources.iter().map(|s| &*s.path).collect();
+    assert_eq!(sources, ["main.rcl"]);
 }
 
 #[test]

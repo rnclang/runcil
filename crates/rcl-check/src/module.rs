@@ -38,6 +38,8 @@ pub(crate) struct Origin<'a> {
 #[derive(Clone)]
 pub(crate) struct Scope<'a> {
     pub parsed: &'a Parsed,
+    /// The index of the module.
+    pub module: usize,
     /// The record types that the file declares, by their names in the plan.
     pub records: HashMap<String, String>,
     pub generics: HashMap<String, &'a ast::Record>,
@@ -139,7 +141,7 @@ impl<'a> Checker<'a> {
             let default = param
                 .and_then(|p| p.default.as_ref())
                 .filter(|value| rcl_fold::is_constant(value))
-                .and_then(|value| rcl_fold::eval(value).ok().flatten())
+                .and_then(|value| rcl_fold::eval(value, &self.records).ok().flatten())
                 .and_then(|value| rcl_fold::literal(&value));
             if let Some(record) = self.records.get_mut(&params)
                 && let Some(field) = record.fields.get_mut(index)
@@ -200,6 +202,7 @@ impl<'a> Checker<'a> {
         Interface {
             scope: Scope {
                 parsed: self.parsed,
+                module: self.module,
                 records: self.record_names.clone(),
                 generics: self.generics.clone(),
                 imports: self.imports.clone(),
@@ -522,6 +525,7 @@ impl<'a> Checker<'a> {
         let prelude = std::mem::replace(&mut self.prelude_aliases, scope.prelude.clone());
         let source = std::mem::replace(&mut self.module_source, &scope.parsed.source);
         let parsed = std::mem::replace(&mut self.parsed, scope.parsed);
+        let module = std::mem::replace(&mut self.module, scope.module);
         let out = check(self);
         self.record_names = records;
         self.generics = generics;
@@ -529,6 +533,7 @@ impl<'a> Checker<'a> {
         self.prelude_aliases = prelude;
         self.module_source = source;
         self.parsed = parsed;
+        self.module = module;
         out
     }
 

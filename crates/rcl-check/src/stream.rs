@@ -71,7 +71,12 @@ impl Checker<'_> {
 
     /// An argument of the type `stream`: a stream, or a `bytes` or `string`
     /// value that makes one (network.md, sections 10.1 to 10.3).
-    pub(crate) fn stream_input(&mut self, expr: &ast::Expr, place: Place) -> Option<Expr> {
+    pub(crate) fn stream_input(
+        &mut self,
+        expr: &ast::Expr,
+        place: Place,
+        required: bool,
+    ) -> Option<Expr> {
         // A byte context can infer a generic result such as first([]).
         // Probe in an isolated checker, so that a string keeps its type.
         let mut hinted = self.clone();
@@ -86,8 +91,9 @@ impl Checker<'_> {
             self.optional(expr, place, Some(&Type::Stream))?
         };
         let span = super::expr::ungroup(expr).span();
-        let value = self.require_present(value, span)?;
-        self.fits(span, value, Some(&Type::Stream))
+        self.wrap_argument(value, span, required, |checker, value| {
+            checker.fits(span, value, Some(&Type::Stream))
+        })
     }
 }
 

@@ -17,12 +17,69 @@ use crate::profile::{Machine, Need};
 use crate::script::is_script;
 use crate::secret::{Shape, Written};
 use crate::session::HOST;
+use crate::step::CheckedPolicy;
 use crate::stream::Streams;
 use crate::{Checker, Place, module, step};
 use rcl_fold::{self as consts, Value};
 
-/// Checked at declaration time, copied after an invocation's own arguments.
-pub(crate) type ArgumentDefaults = BTreeMap<String, Vec<Arg>>;
+/// The defaults of a scope, checked where they stand and copied after an
+/// invocation's own arguments and policies (language.md, section 39.5).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Defaults {
+    /// The entries of `defaults for`, by the name of the operation.
+    named: BTreeMap<String, Entries>,
+    /// The policies of `defaults` without `for`, for every operation.
+    policies: Vec<CheckedPolicy>,
+}
+
+/// What `defaults for` gives one operation.
+#[derive(Debug, Clone, Default)]
+struct Entries {
+    args: Vec<Arg>,
+    policies: Vec<CheckedPolicy>,
+}
+
+impl Defaults {
+    /// These defaults with those of the scope around them. An inner entry
+    /// wins, also one without `for` over an outer one with it.
+    pub(crate) fn within(mut self, outer: &Defaults) -> Defaults {
+        let has = |policies: &[CheckedPolicy], name: &str| {
+            policies.iter().any(|own| own.policy.name == name)
+        };
+        for (operation, entries) in &outer.named {
+            let own = self.named.entry(operation.clone()).or_default();
+            for entry in &entries.args {
+                if !own.args.iter().any(|arg| arg.name == entry.name) {
+                    own.args.push(entry.clone());
+                }
+            }
+            for entry in &entries.policies {
+                let name = &entry.policy.name;
+                if !has(&own.policies, name) && !has(&self.policies, name) {
+                    own.policies.push(entry.clone());
+                }
+            }
+        }
+        for entry in &outer.policies {
+            if !has(&self.policies, &entry.policy.name) {
+                self.policies.push(entry.clone());
+            }
+        }
+        self
+    }
+
+    /// The arguments for an invocation of `operation`.
+    fn args(&self, operation: &str) -> &[Arg] {
+        self.named.get(operation).map_or(&[], |own| &own.args)
+    }
+
+    /// The policies for an invocation of `operation`. In one scope those of
+    /// `defaults for` come first, and the first one of a name wins.
+    fn policies(&self, operation: &str) -> impl Iterator<Item = &CheckedPolicy> {
+        let named = self.named.get(operation).map(|own| &own.policies);
+        named.into_iter().flatten().chain(&self.policies)
+    }
+}
 
 const EXEC_READ: &str = "exec.read";
 
@@ -80,18 +137,17 @@ impl<'a> Checker<'a> {
     pub(super) fn argument_defaults<'b>(
         &mut self,
         blocks: impl Iterator<Item = &'b ast::Defaults>,
-    ) -> ArgumentDefaults {
+    ) -> Defaults {
         self.scope_defaults(blocks, Place::ArgumentDefault)
     }
 
-    /// The argument defaults of the blocks of one scope, checked in
-    /// `place`.
+    /// The defaults of the blocks of one scope, checked in `place`.
     pub(super) fn scope_defaults<'b>(
         &mut self,
         blocks: impl Iterator<Item = &'b ast::Defaults>,
         place: Place,
-    ) -> ArgumentDefaults {
-        let mut defaults = ArgumentDefaults::new();
+    ) -> Defaults {
+        let mut defaults = Defaults::default();
         let mut seen = BTreeSet::new();
         for block in blocks {
             let operations: Vec<Contracted> = block
@@ -104,11 +160,12 @@ impl<'a> Checker<'a> {
                     continue;
                 };
                 if name.name == "policy" {
-                    self.error(
-                        Code::NotSupported,
-                        name.span,
-                        "policy defaults need support for policies",
-                    );
+                    // Another value than a block of fields is a syntax error.
+                    if let ArgValue::Fields(fields) = value {
+                        let all = block.operations.is_empty();
+                        let operations = (!all).then_some(operations.as_slice());
+                        self.default_policies(operations, fields, place, &mut seen, &mut defaults);
+                    }
                     continue;
                 }
                 if block.operations.is_empty() {
@@ -189,7 +246,7 @@ impl<'a> Checker<'a> {
         value: &ArgValue,
         place: Place,
         seen: &mut BTreeSet<(String, String)>,
-        defaults: &mut ArgumentDefaults,
+        defaults: &mut Defaults,
     ) {
         for op in operations {
             let Some(arg) = op.arg(&name.name) else {
@@ -209,7 +266,57 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if let Some(checked) = self.argument(op, arg, value, place) {
-                defaults.entry(op.name.clone()).or_default().push(checked);
+                let own = defaults.named.entry(op.name.clone()).or_default();
+                own.args.push(checked);
+            }
+        }
+    }
+
+    /// The policies of a block of `defaults`, each an entry of its own: for
+    /// each operation of the list, or for every operation without one. A
+    /// policy that blocks of the same kind give twice is `RCL2204` at the
+    /// second. No policy can read `result`, which is no name of the scope.
+    fn default_policies(
+        &mut self,
+        operations: Option<&[Contracted]>,
+        fields: &ast::Fields,
+        place: Place,
+        seen: &mut BTreeSet<(String, String)>,
+        defaults: &mut Defaults,
+    ) {
+        for field in &fields.fields {
+            let Some(checked) = self.policy(field, false, place, None) else {
+                continue;
+            };
+            let name = &checked.policy.name;
+            let mut targets = match operations {
+                Some(operations) => operations.iter().map(|op| op.name.as_str()).collect(),
+                None => vec![""],
+            };
+            targets.retain(|target| {
+                let new = seen.insert(((*target).to_owned(), format!("policy.{name}")));
+                if !new {
+                    let of = if target.is_empty() {
+                        "the scope"
+                    } else {
+                        target
+                    };
+                    self.error(
+                        Code::DuplicateBinding,
+                        field.key.span(),
+                        format!("{of} has two defaults for the policy {name}"),
+                    );
+                }
+                new
+            });
+            for target in targets {
+                let policies = if operations.is_some() {
+                    let own = defaults.named.entry(target.to_owned()).or_default();
+                    &mut own.policies
+                } else {
+                    &mut defaults.policies
+                };
+                policies.push(checked.clone());
             }
         }
     }
@@ -312,7 +419,7 @@ impl<'a> Checker<'a> {
         inv: &ast::Invoke,
         item: usize,
         alias: Option<VarId>,
-        defaults: &ArgumentDefaults,
+        defaults: &Defaults,
     ) -> Option<Operation> {
         // The prefix properties are the first properties of the
         // invocation (language.md, section 39.12).
@@ -337,7 +444,7 @@ impl<'a> Checker<'a> {
         inv: &ast::Invoke,
         item: usize,
         alias: Option<VarId>,
-        defaults: &ArgumentDefaults,
+        defaults: &Defaults,
         mut each: Option<Each>,
         limits: Option<step::Limits>,
     ) -> Option<Operation> {
@@ -587,11 +694,20 @@ impl<'a> Checker<'a> {
         }
         // Each default is one entry, even an entire environment map.
         // Clone the expression so the program evaluates it for every use.
-        if let Some(entries) = defaults.get(&op.name) {
-            for entry in entries {
-                if !bound.contains(&entry.name.as_str()) {
-                    bound.push(&entry.name);
-                    args.push(entry.clone());
+        for entry in defaults.args(&op.name) {
+            if !bound.contains(&entry.name.as_str()) {
+                bound.push(&entry.name);
+                args.push(entry.clone());
+            }
+        }
+        // `defaults` does not apply to the invocation of an imported module.
+        if module.is_none() || prelude_name.is_some() {
+            for entry in defaults.policies(&op.name) {
+                if !policies
+                    .iter()
+                    .any(|own: &rcl_plan::Policy| own.name == entry.policy.name)
+                {
+                    policies.push(self.apply(entry.clone(), alias));
                 }
             }
         }
@@ -1021,9 +1137,13 @@ impl<'a> Checker<'a> {
             (ArgValue::Expr(ast::Expr::Str(s)), _) if literal == Some(Literal::Script) => {
                 self.script(s, place)
             }
-            (ArgValue::Expr(expr), Type::Bytes) if arg.utf8 => self.utf8_input(expr, place),
-            (ArgValue::Expr(expr), Type::Stream) => self.stream_input(expr, place),
-            (_, Type::List(item)) if arg.single => self.list_or_item(value, place, &base, item),
+            (ArgValue::Expr(expr), Type::Bytes) if arg.utf8 => {
+                self.utf8_input(expr, place, &ty, arg.required)
+            }
+            (ArgValue::Expr(expr), Type::Stream) => self.stream_input(expr, place, arg.required),
+            (_, Type::List(item)) if arg.single => {
+                self.list_or_item(value, place, &ty, item, arg.required)
+            }
             (ArgValue::Fields(fields), _) => self.map(fields, &ty, place),
             // A value that can be missing leaves an argument that is not
             // required unbound (language.md, section 5.7).
@@ -1115,53 +1235,72 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// S7 applies at the argument boundary. A list that already fits wins,
-    /// even when the element type is itself a list.
+    /// The value of an argument with `single` (language.md, section 39.6). A
+    /// list in brackets or in a block is the list. Another value is taken as
+    /// it is if it is assignable to `ty`, the type of the argument, and is
+    /// one item otherwise.
     fn list_or_item(
         &mut self,
         arg: &ArgValue,
         place: Place,
         ty: &Type,
         item: &Type,
+        required: bool,
     ) -> Option<Expr> {
-        let value = match arg {
+        let list = crate::expr::required(ty);
+        let mut written = false;
+        let mut value = match arg {
             ArgValue::Fields(fields) => self.map(fields, item, place)?,
             ArgValue::Expr(expr) => {
-                let mut inner = expr;
-                while let ast::Expr::Paren { inner: child, .. } = inner {
-                    inner = child;
-                }
-                // Give an empty list its type and diagnose a bad element at
-                // its own span. Infer nonempty nested lists before choosing
-                // between the argument type and the element type.
-                let elements = inner.elements();
+                let inner = crate::expr::ungroup(expr);
+                written = inner.elements().is_some();
                 let hint = match inner {
-                    _ if elements.is_some_and(|items| {
-                        !matches!(item, Type::List(_))
-                            || items.is_empty()
-                            || items.into_iter().any(crate::expr::is_empty_list)
-                    }) =>
-                    {
-                        Some(ty)
-                    }
+                    _ if written => Some(list),
                     ast::Expr::Collect(c) if c.key.is_some() => Some(item),
-                    ast::Expr::Collect(_) if !matches!(item, Type::List(_)) => Some(ty),
+                    ast::Expr::Collect(_) if !matches!(item, Type::List(_)) => Some(list),
                     ast::Expr::Fields(_) | ast::Expr::Record(_) => Some(item),
-                    _ => None,
+                    // The type of the value decides. Its literals take the
+                    // type that they are checked against.
+                    _ => {
+                        let found = self.probe(|checker| checker.first_look(expr, place, None));
+                        match found.as_ref().map(|value| &value.ty) {
+                            // A list whose elements do not say its type.
+                            Some(found @ Type::List(_)) if self.unknown(found) => Some(list),
+                            Some(found) if self.takes_list(found, ty) => None,
+                            Some(Type::List(_)) if !matches!(item, Type::List(_) | Type::Any) => {
+                                Some(list)
+                            }
+                            _ => Some(item),
+                        }
+                    }
                 };
-                self.expr(expr, place, hint)?
+                self.optional(expr, place, hint)?
             }
         };
-        if &value.ty == ty || matches!(&value.ty, Type::Nullable(t) if t.as_ref() == ty) {
-            return self.fits(arg.span(), value, Some(ty));
+        let span = arg.span();
+        if written || self.takes_list(&value.ty, ty) {
+            if required {
+                value = self.require_present(value, span)?;
+            }
+            return self.fits(span, value, Some(ty));
         }
-        let value = self.fits(arg.span(), value, Some(item))?;
-        Some(Expr {
-            ty: ty.clone(),
-            at: self.pos(arg.span()),
-            level: Level::Public,
-            kind: ExprKind::List { items: vec![value] },
+        self.wrap_argument(value, span, required, |checker, value| {
+            let value = checker.fits(span, value, Some(item))?;
+            Some(Expr {
+                ty: list.clone(),
+                at: checker.pos(span),
+                level: Level::Public,
+                kind: ExprKind::List { items: vec![value] },
+            })
         })
+    }
+
+    /// Whether an argument of the type `ty` with `single` takes a value of the
+    /// type `found` as the list. A list that can be null does not become an
+    /// item: it is the error of every argument.
+    fn takes_list(&self, found: &Type, ty: &Type) -> bool {
+        let list = crate::expr::required(found);
+        self.assignable(found, ty) || (matches!(list, Type::List(_)) && self.assignable(list, ty))
     }
 
     /// A block of fields for an argument of the type `map[E]`
@@ -1258,7 +1397,7 @@ impl<'a> Checker<'a> {
                 // The error of a constant key is reported with the whole
                 // argument, by `argument`.
                 let same = if consts::is_constant(key) {
-                    match consts::eval(key) {
+                    match consts::eval(key, &self.records) {
                         Ok(Some(value)) => value.as_str().map(str::to_owned),
                         _ => None,
                     }
@@ -1342,7 +1481,8 @@ impl<'a> Checker<'a> {
             let (Some(default), Ok(ty)) = (&arg.default, arg.ty.parse::<Type>()) else {
                 continue;
             };
-            let default = |at: &Pos| crate::expr::default_expr(&constant(default), &ty, at);
+            let default = constant(default);
+            let default = |at: &Pos| crate::expr::default_expr(&default, &ty, at, &self.records);
             if let Some(bound) = args.iter_mut().find(|a| a.name == arg.name) {
                 if self.presence(&bound.value) != Presence::Present {
                     let default = default(&bound.at);

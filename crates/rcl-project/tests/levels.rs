@@ -41,15 +41,15 @@ exec ["tool", shown, "-u", who] as made:
             stdin: result.stdout if result.stdout has value else ""
 
 values:
-    lines: [trim(run.stdout) for run in made.iterations when run.stdout has value]
+    lines: [trim(one.stdout) for one in made.iterations when one.stdout has value]
     first: made.iterations[0].stdout if made.iterations[0].stdout has value else ""
     items: made.items
 
 exec "tee", stdin: join(lines, "\n") + first + join(items, "")
 
 exec "tee" as again:
-    each: run in made.iterations
-    stdin: run.output if run.output has value else ""
+    each: one in made.iterations
+    stdin: one.output if one.output has value else ""
 
 group "Sign in" as session:
     steps:

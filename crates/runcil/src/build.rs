@@ -82,13 +82,10 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         PathBuf::from(name)
     });
     check_output(&options.path, &output)?;
+    for file in &input.files {
+        check_output(&input.root.join(file), &output)?;
+    }
     let plan = input.checked.plan;
-    for file in plan.files.iter().skip(1) {
-        check_output(&input.root.join(file.as_ref()), &output)?;
-    }
-    for resource in &plan.resources {
-        check_output(&input.root.join(&resource.path), &output)?;
-    }
     if options.emit == Emit::Plan {
         write(&output, plan.to_json().as_bytes(), false)?;
         return Ok(status::OK);

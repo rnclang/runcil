@@ -176,15 +176,22 @@ impl Checker<'_> {
             });
         }
         // Check every argument before diagnosing the call itself. An
-        // argument that needs the type of its parameter waits for it.
+        // argument that needs the type of its parameter waits for it, and
+        // the parameter gives the literals in the others their type
+        // (language.md, sections 4.4 and 8.5).
         let mut values = Vec::new();
         let mut failed = false;
-        for arg in &args {
+        for (i, arg) in args.iter().enumerate() {
             if expr::needs_type(self, arg.value) {
                 values.push(None);
                 continue;
             }
-            let value = self.first_look(arg.value, place, None);
+            let param = match &arg.label {
+                Some(label) => sig.params.iter().find(|p| p.name == label.name),
+                None => sig.params.get(i),
+            };
+            let expected = param.and_then(|p| p.ty.as_ref());
+            let value = self.first_look(arg.value, place, expected);
             failed |= value.is_none();
             values.push(value.filter(|value| !self.unknown(&value.ty)));
         }
