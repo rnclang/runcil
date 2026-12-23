@@ -860,6 +860,30 @@ these options, and refuses them without `--inventory` or for a scenario
 with an `Inventory` parameter, with the status 2. It cannot build the
 wrapper yet and stops with the status 1.
 
+## Show earlier runs
+
+A run writes a record: who ran which program, with which arguments, what it
+changed and how it ended (tool.md of the specification, section "The record
+of a run"). `runcil history` lists the records of a directory, the oldest
+first:
+
+```text
+$ runcil history --history records
+ID       STARTED                      USER    MACHINE  ENTRY    STATUS   CHANGED
+run-mon  2026-12-21T08:00:00.100000Z  deploy  build01  app.rcl  success  0
+run-tue  2026-12-22T08:00:00.100000Z  deploy  build01  app.rcl  running  1
+```
+
+`runcil history --history records --last` shows the newest record with its
+steps, and `runcil history --history records run-mon` shows the record of
+that run. A positional argument is always an id. Without `--history`, the
+command reads the directory where a run writes its record by default, or the
+one that `RUNCIL_HISTORY` names.
+
+A run without an end in its record has the status `running`: it still goes
+on, or its program was killed. The runtime that runcil uses does not write
+records yet, and its programs do not know `--history` and `--no-history`.
+
 ## Give a step a title
 
 `title` says what a step does, and the progress on standard error shows

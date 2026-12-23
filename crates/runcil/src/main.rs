@@ -8,6 +8,7 @@
 mod build;
 mod cache;
 mod doc;
+mod history;
 mod inventory;
 mod lint;
 mod run;
@@ -41,6 +42,9 @@ Commands:
   build [options] scenario.rcl
                         Build a scenario into a program for this machine or
                         another target
+  history [--history dir] [--last | id]
+                        List the records of runs, or show the newest one or
+                        the one of a run
   cache dir             Print the cache directory
   cache trim            Remove old entries of the build cache now
   cache clean           Remove every entry of the build cache
@@ -79,7 +83,7 @@ pub mod status {
 }
 
 /// The help of each command.
-const HELP: [(&str, &str); 10] = [
+const HELP: [(&str, &str); 11] = [
     (
         "check",
         "usage: runcil check [options] path...
@@ -254,6 +258,29 @@ scenario for the same target and link mode links nothing.
 ",
     ),
     (
+        "history",
+        "usage: runcil history [--history dir] [--last | id]
+
+Lists the records of runs, the oldest first: the id of each run, its start
+time, the user, the machine, the entry file, the status and the number of
+steps that changed something. With an id it shows the record of that run. A
+run without an end in its record has the status running: it still goes on,
+or its program was killed.
+
+  --history dir      The directory of the records. Without it, the directory
+                     where a run without --history writes: RUNCIL_HISTORY
+                     unless it is off, else $XDG_STATE_HOME/runcil/history,
+                     else /var/lib/runcil/history on Linux and
+                     /var/db/runcil/history on macOS for root, and
+                     ~/.local/state/runcil/history for every other user
+  --last             Show the newest record
+
+A file with another name than a record is passed over. The status is 0, or
+2 if the command line is not valid, the directory cannot be read or no
+record has the id.
+",
+    ),
+    (
         "version",
         "usage: runcil version
 
@@ -316,6 +343,7 @@ fn main() -> ExitCode {
                 "doc" => doc::doc(rest),
                 "run" => run::run(rest),
                 "build" => build::build(rest),
+                "history" => history::history(rest),
                 "cache" => cache::cache(rest),
                 "version" => version(rest),
                 _ => toolchain::toolchain(rest).map(|()| status::OK),
