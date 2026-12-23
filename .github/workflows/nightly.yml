@@ -1,15 +1,18 @@
 name: Nightly
 
+# Also runs for the tag of a release.
 on:
   schedule:
     - cron: "23 3 * * *"
+  push:
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: nightly
+  group: nightly-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -74,6 +77,86 @@ jobs:
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           cargo test --locked -p rcl-conformance --test stages random_ -- --ignored --nocapture
+
+  # A program behaves the same in both link modes, and `merged` is the one
+  # that runcil build ships. ci.yml runs the cases as `objects`, with a sample
+  # as `merged`.
+  links:
+    name: Programs linked as merged
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      HOST: x86_64-unknown-linux-gnu
+      TARGET: x86_64-unknown-linux-musl
+      # The C compiler for ring in the runtime, as in ci.yml.
+      CC_x86_64_unknown_linux_musl: clang -ffreestanding -nostdlibinc -DRING_CORE_NOSTDLIBINC=1
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # ci.yml holds the only copy of the revision.
+      - name: Read the revision of the runtime
+        id: runtime
+        run: |
+          revision=$(sed -n 's/^ *RUNTIME_REVISION: *//p' .github/workflows/ci.yml)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the runtime
+        uses: actions/checkout@v7
+        with:
+          repository: rnclang/runtime
+          ref: ${{ steps.runtime.outputs.revision }}
+          path: runtime
+
+      - name: Install the pinned toolchains
+        run: |
+          rustup toolchain install
+          cd runtime && rustup toolchain install
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            runtime -> target
+
+      # ci.yml saves these packs. This job builds one target, so it does not
+      # save them under the same key.
+      - name: Take the packs of ci.yml
+        id: packs
+        uses: actions/cache/restore@v6
+        with:
+          path: runtime/target/packs
+          key: packs-${{ env.HOST }}-${{ steps.runtime.outputs.revision }}
+
+      - name: Build the packs
+        if: steps.packs.outputs.cache-hit != 'true'
+        working-directory: runtime
+        run: |
+          cargo xtask spec
+          cargo xtask pack --target "$TARGET" > /dev/null
+          cargo xtask pack --target "$TARGET" --variant test > /dev/null
+
+      - name: Build the kit and runcil
+        run: |
+          cargo xtask kit --host "$HOST" > /dev/null
+          cargo xtask spec
+          cargo build -p runcil
+
+      - name: Measure the links of the sample programs in both modes
+        shell: bash
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          bash tests/sample-programs.sh target/debug/runcil | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run the evaluate and run cases as merged
+        if: success() || failure()
+        env:
+          RUNCIL_LINK: merged
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          cargo test --locked -p rcl-conformance --test stages -- evaluate_cases run_cases --nocapture
 
   fuzz:
     name: Fuzz ${{ matrix.target }}

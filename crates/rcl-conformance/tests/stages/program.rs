@@ -24,6 +24,19 @@ pub enum Outcome {
     OtherTarget,
 }
 
+impl Outcome {
+    /// The outcome of a program with the link mode `link`, which the reason
+    /// of a failure names: a case has to end the same in both modes.
+    pub fn of(self, link: LinkMode) -> Self {
+        match self {
+            Outcome::Failed(reason) => {
+                Outcome::Failed(format!("linked as {}: {reason}", link.as_str()))
+            }
+            other => other,
+        }
+    }
+}
+
 impl From<Option<String>> for Outcome {
     fn from(mismatch: Option<String>) -> Self {
         mismatch.map_or(Outcome::Passed, Outcome::Failed)
@@ -75,8 +88,10 @@ pub fn run_file<T>(
         let program = programs.build(file, target, &checked);
         for (index, place) in places.into_iter().enumerate() {
             outcomes[place] = match &program {
-                Ok(program) => run(program, index, &cases[place]).into(),
-                Err(e) => Outcome::Failed(format!("the program was not built: {e}")),
+                Ok(program) => Outcome::from(run(program, index, &cases[place])).of(programs.link),
+                Err(e) => {
+                    Outcome::Failed(format!("the program was not built: {e}")).of(programs.link)
+                }
             };
         }
     }
@@ -121,6 +136,8 @@ pub struct Programs {
     work: PathBuf,
     /// Whether the programs work on the machines of the harness.
     scripted: bool,
+    /// How the programs are linked.
+    link: LinkMode,
 }
 
 impl Programs {
@@ -130,8 +147,18 @@ impl Programs {
     /// this machine.
     ///
     /// `scripted` programs come from the test pack, which is next to the
-    /// pack of its target.
+    /// pack of its target. The variable `RUNCIL_LINK` gives the link mode of
+    /// the programs, as for `runcil`. Without it, they are linked fast.
     pub fn new(stage: &str, scripted: bool) -> Self {
+        let link = match env::var("RUNCIL_LINK") {
+            Ok(mode) => LinkMode::parse(&mode).expect("RUNCIL_LINK is merged or objects"),
+            Err(_) => LinkMode::Objects,
+        };
+        Self::linked(stage, scripted, link)
+    }
+
+    /// [`Programs::new`] with the link mode `link`.
+    pub fn linked(stage: &str, scripted: bool, link: LinkMode) -> Self {
         let host = Target::host().expect("a machine that is a build target");
         let targets = match env::var("RUN") {
             Ok(names) => names
@@ -151,6 +178,7 @@ impl Programs {
             host,
             work,
             scripted,
+            link,
         }
     }
 
@@ -255,8 +283,8 @@ impl Programs {
             .work
             .join(format!("{name}-{}-{}", target.os(), target.arch()));
         fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let path = rcl_llvm::build(&ir, &pack, &tools, LinkMode::Objects, Stop::Program, &dir)
-            .map_err(|e| e.0)?;
+        let path =
+            rcl_llvm::build(&ir, &pack, &tools, self.link, Stop::Program, &dir).map_err(|e| e.0)?;
         let emulator =
             (*target != self.host && target.to_string() == "linux/arm64").then_some("qemu-aarch64");
         Ok(Program { path, emulator })

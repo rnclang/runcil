@@ -10,6 +10,7 @@ mod random;
 mod run;
 mod secrets;
 mod sources;
+mod streams;
 mod tool;
 mod trace;
 mod unknown;
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 use rcl_conformance::{CheckCase, Expected, LintCase, SyntaxCase, check_cases, syntax_cases};
 use rcl_contract::{Contract, Profile, Profiles};
 use rcl_diag::Diagnostic;
+use rcl_llvm::LinkMode;
 
 use program::{Outcome, Programs};
 
@@ -482,6 +484,42 @@ fn run_cases_of_the_specification() {
         names.zip(run::file(&programs, file, cases)).collect()
     });
     println!("run: {:.1} s", start.elapsed().as_secs_f64());
+}
+
+/// A program behaves the same in both link modes (design/architecture.md,
+/// section 4.3). A link as `merged` takes seconds, so a pull request has one
+/// program with cases from all files, and the nightly job runs all cases
+/// with `RUNCIL_LINK=merged`.
+#[test]
+fn a_sample_of_the_run_cases_of_the_specification_passes_as_merged() {
+    const SAMPLE: usize = 40;
+    let mut cases = Vec::new();
+    for path in case_files("run") {
+        let file = path.file_name().unwrap().to_str().unwrap().to_owned();
+        for mut case in rcl_conformance::run_cases(&path).unwrap_or_else(|e| panic!("{e}")) {
+            let known = FAILURES.contains(&format!("run/{file}\t{}\t", case.name));
+            if !known && case.target.is_none() {
+                case.name = format!("run/{file}\t{}", case.name);
+                cases.push(case);
+            }
+        }
+    }
+    let count = cases.len();
+    assert!(count > SAMPLE, "only {count} cases");
+    let sample: Vec<_> = (0..SAMPLE)
+        .map(|n| cases[n * count / SAMPLE].clone())
+        .collect();
+    let programs = Programs::linked("sample", true, LinkMode::Merged);
+    let problems: Vec<String> = sample
+        .iter()
+        .zip(run::file(&programs, "sample", &sample))
+        .filter_map(|(case, outcome)| match outcome {
+            Outcome::Failed(reason) => Some(format!("{}\t{reason}", case.name)),
+            Outcome::Passed | Outcome::OtherTarget => None,
+        })
+        .collect();
+    println!("run: {SAMPLE} of {count} cases linked as merged");
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// The examples of the repository with a file `cases.yaml`: run cases of

@@ -61,6 +61,7 @@ jobs:
           --skip run_cases_of_the_examples
           --skip an_expression_that_reads_an_unknown_value_is_unknown
           --skip sources::
+          --skip streams::
           --skip no_output_of_a_program_shows_a_secret
 
       # A new checkout has no rnclang/. Its build takes the files of the
@@ -265,6 +266,14 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           mkdir "$RUNNER_TEMP/hosts"
           sh tests/run-over-hosts.sh target/debug/runcil runtime "$RUNNER_TEMP/hosts"
+
+      # The other sample programs are measured at night (nightly.yml).
+      - name: The local sample program stays below its limit of 1.5 MB
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          bash tests/sample-programs.sh target/debug/runcil installer | tee -a "$GITHUB_STEP_SUMMARY"
 
       # The checker evaluates constants with the same runtime functions as
       # the program, so both runs must give the same results.
