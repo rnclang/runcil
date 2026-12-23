@@ -6,10 +6,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::args::{Arg, Args};
+use crate::become_user::{Ask, Elevation};
 use crate::expr::both;
 use crate::flush::{Known, Segment, distinct, meta_of};
+use crate::listeners::{Call, lost, topics};
 use crate::modules::{self, Op};
 use crate::options::joined_and;
+use crate::results::Registered;
 use crate::roles::{Give, Outer, Project, Take};
 use crate::source::{self, File, Group, Handler, Item, Param, Prop, Step, Value};
 use crate::typed::{self, Absent, Part, Ty, Typed, level};
@@ -127,8 +130,6 @@ pub struct State {
     pub(crate) never: bool,
     /// The parameters of the file, for the callers of a module.
     pub(crate) takes: Vec<Take>,
-    /// A task has `become: false`.
-    pub(crate) plain: bool,
     /// The roles that the file invokes, with their variables.
     pub(crate) ran: Vec<(PathBuf, String)>,
     /// The invoked roles with handlers, and the lines where they stand.
@@ -162,6 +163,10 @@ pub struct State {
     /// The file has `flush_handlers`, also as its last task.
     pub(crate) flushes: bool,
     pub(crate) flushed_last: bool,
+    /// The tasks behind the results, by the names of the scenario.
+    pub(crate) registered: HashMap<String, Registered>,
+    /// The name of an iteration in an expression about a loop.
+    pub(crate) iteration: Option<String>,
     /// The names of the scenario that `include_vars` gave.
     pub(crate) included: HashSet<String>,
     /// Variables of the play that are not converted yet: a value that reads
@@ -200,8 +205,7 @@ pub(crate) struct Inherit {
     /// of other variables. Ansible evaluates the condition of a block for
     /// each task, with the variables of the task.
     pub reads: Vec<String>,
-    pub elevate: Option<bool>,
-    as_user: Option<Arg>,
+    pub elevation: Elevation,
     pub ignore_errors: bool,
     /// The tags that Ansible gives the task: its own and those of the blocks
     /// and of the play, the nearest first.
@@ -544,6 +548,13 @@ pub struct Play<'a> {
     /// The handlers of the file and of the roles that it runs, with their
     /// texts.
     pub(crate) known_handlers: Vec<(String, String)>,
+    /// The steps of the file by the user that they need. A task that is not
+    /// converted stays here: where the file is invoked again, it can be right.
+    pub(crate) asks: Vec<Ask>,
+    /// The directory of the role that is converted.
+    pub(crate) role: Option<PathBuf>,
+    /// What its tasks notify, also those of the modules that it invokes.
+    pub(crate) calls: Vec<Call>,
 }
 
 impl<'a> Play<'a> {
@@ -573,6 +584,9 @@ impl<'a> Play<'a> {
             clash: HashMap::new(),
             literals: HashMap::new(),
             known_handlers: Vec::new(),
+            asks: Vec::new(),
+            role: None,
+            calls: Vec::new(),
         }
     }
 
@@ -1190,9 +1204,9 @@ impl<'a> Play<'a> {
         self.st.known.clone_from(&inh.known);
         self.keywords(node, &mut inh)?;
         let delegate = match node.get("delegate_to").map(Arg::of) {
-            None => None,
+            None => false,
             Some(a) => match a.literal_text() {
-                Some("localhost" | "127.0.0.1") => Some("local".to_owned()),
+                Some("localhost" | "127.0.0.1") => true,
                 _ => return Err(keyword_reason("delegate_to")),
             },
         };
@@ -1266,16 +1280,13 @@ impl<'a> Play<'a> {
         if let Some(b) = node.get("become").map(Arg::of) {
             let text = self.boolean(&b, node.line)?;
             match text.as_str() {
-                "true" => inh.elevate = Some(true),
-                "false" => {
-                    self.st.plain = true;
-                    inh.elevate = Some(false);
-                }
+                "true" => inh.elevation.on = Some(true),
+                "false" => inh.elevation.on = Some(false),
                 _ => return Err("a become that a variable decides is not converted".into()),
             }
         }
         if let Some(u) = node.get("become_user") {
-            inh.as_user = Some(Arg::of(u));
+            inh.elevation.user = Some(Arg::of(u));
         }
         if let Some(i) = node.get("ignore_errors").map(Arg::of) {
             match self.boolean(&i, node.line)?.as_str() {
@@ -1425,21 +1436,19 @@ impl<'a> Play<'a> {
         title: Option<String>,
         when: &Typed,
         each: Option<String>,
-        delegate: Option<String>,
+        delegate: bool,
     ) -> Result<Vec<Item>, Reason> {
         let line = node.line;
         let notify = match node.get("notify") {
             Some(n) => self.notify(n)?,
             None => Vec::new(),
         };
-        let session = match delegate {
-            Some(local) => {
-                if inh.elevate == Some(true) {
-                    return Err("delegate_to localhost with become is not converted".into());
-                }
-                Some(local)
-            }
-            None => self.session(inh, line)?,
+        let session = if !ops.iter().any(|op| op.host) {
+            None
+        } else if delegate {
+            Some(self.local_session(inh, line)?)
+        } else {
+            self.session(inh, line)?
         };
         let mut policy = Vec::new();
         if inh.ignore_errors {
@@ -1502,6 +1511,12 @@ impl<'a> Play<'a> {
             ),
             None => None,
         };
+        if !notify.is_empty() && each.is_some() && inh.ignore_errors {
+            self.note(
+                line,
+                "a changed item notifies the handlers here even if another item fails, and in Ansible only a loop without a failed item does".to_owned(),
+            );
+        }
         let count = ops.len();
         let mut items = Vec::new();
         for (i, op) in ops.into_iter().enumerate() {
@@ -1599,6 +1614,8 @@ impl<'a> Play<'a> {
                 } else {
                     Absent::Never
                 };
+                let task = Registered::of(node, kind, each.is_some(), inh.ignore_errors);
+                self.st.registered.insert(alias.clone(), task);
                 let kind = if each.is_some() {
                     typed::Kind::Loop
                 } else {
@@ -1649,47 +1666,30 @@ impl<'a> Play<'a> {
         Ok(out)
     }
 
-    /// The session of the steps of `inh` on a host: `sudo`, a declared
-    /// `sudo` session for another user, or none.
-    pub(crate) fn session(&mut self, inh: &Inherit, line: usize) -> Result<Option<String>, Reason> {
-        if inh.elevate != Some(true) {
-            return Ok(None);
+    /// The handlers that `notify` names. It is an error if Ansible runs one
+    /// more that this file does not have.
+    fn notify(&mut self, n: &Node) -> Result<Vec<String>, Reason> {
+        for name in notified_names(n)? {
+            let reason = lost(&self.outer.listeners, self.role.as_deref(), &name);
+            let call = Call {
+                role: self.role.clone(),
+                name,
+                told: reason.is_some(),
+            };
+            if !self.calls.contains(&call) {
+                self.calls.push(call);
+            }
+            if let Some(reason) = reason {
+                return Err(reason);
+            }
         }
-        let user = match &inh.as_user {
-            None => return Ok(Some("sudo".into())),
-            Some(u) => u
-                .literal_text()
-                .ok_or("a become_user that is not literal is not converted")?,
-        };
-        if user == "root" {
-            return Ok(Some("sudo".into()));
-        }
-        if let Some((name, _)) = self.st.file.sessions.iter().find(|(_, u)| u == user) {
-            return Ok(Some(name.clone()));
-        }
-        let name = self.fresh(&format!("become_{user}"), line, "session");
-        self.st.file.sessions.push((name.clone(), user.to_owned()));
-        Ok(Some(name))
+        self.handlers_for(n)
     }
 
-    pub(crate) fn notify(&self, n: &Node) -> Result<Vec<String>, Reason> {
-        let names: Vec<String> = match Arg::of(n) {
-            Arg::List(items) => items
-                .iter()
-                .map(|i| {
-                    i.literal_text()
-                        .map(str::to_owned)
-                        .ok_or("a notify is not literal")
-                })
-                .collect::<Result<_, _>>()?,
-            a => vec![
-                a.literal_text()
-                    .ok_or("a notify is not literal")?
-                    .to_owned(),
-            ],
-        };
+    /// The handlers of this file that `notify` names.
+    pub(crate) fn handlers_for(&self, n: &Node) -> Result<Vec<String>, Reason> {
         let mut out = Vec::new();
-        for name in names {
+        for name in notified_names(n)? {
             // Of several handlers with one name, the last one counts.
             let named = self.handlers.iter().rposition(|h| h.name == name);
             let found: Vec<String> = self
@@ -1980,7 +1980,9 @@ impl<'a> Play<'a> {
             "fact_path",
             "debugger",
         ];
+        self.outer.run = Elevation::outside();
         self.read_play(node);
+        self.outer.listeners = self.listeners_of_play(node);
         let mut file = File::default();
         let name = node.get("name").and_then(Node::text);
         file.doc
@@ -2142,10 +2144,7 @@ impl<'a> Play<'a> {
     pub(crate) fn name_handlers(&mut self, nodes: &[Node], end: usize) {
         for (i, h) in nodes.iter().enumerate() {
             let name = h.get("name").and_then(Node::text).map(str::to_owned);
-            let listen: Vec<String> = h
-                .get("listen")
-                .map(|l| tags_of(l).into_iter().filter_map(Result::ok).collect())
-                .unwrap_or_default();
+            let listen = topics(h);
             let label = name
                 .clone()
                 .or_else(|| listen.first().cloned())
@@ -2601,6 +2600,18 @@ fn list_end(node: &Node, key: &str, end: usize) -> usize {
         .filter(|l| *l > at)
         .min()
         .unwrap_or(end)
+}
+
+/// The names in the value of `notify`.
+fn notified_names(n: &Node) -> Result<Vec<String>, Reason> {
+    let text = |a: &Arg| {
+        let text = a.literal_text().map(str::to_owned);
+        text.ok_or_else(|| "a notify is not literal".to_owned())
+    };
+    match Arg::of(n) {
+        Arg::List(items) => items.iter().map(text).collect(),
+        a => Ok(vec![text(&a)?]),
+    }
 }
 
 /// The operations by the fields of their results.

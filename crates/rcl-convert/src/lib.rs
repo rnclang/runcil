@@ -9,13 +9,16 @@
 //! the report. docs/convert.md lists what is converted and how.
 
 mod args;
+mod become_user;
 mod expr;
 mod flush;
 mod inventory;
 mod jinja;
+mod listeners;
 mod modules;
 mod options;
 mod play;
+mod results;
 mod roles;
 mod source;
 mod system_vars;
