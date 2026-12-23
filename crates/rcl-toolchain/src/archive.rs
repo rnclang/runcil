@@ -7,7 +7,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 use sha2::{Digest, Sha256};
@@ -61,25 +61,178 @@ pub fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// Copies the archive at `url` into the file `to` and gives its SHA-256.
-/// `url` is `https://…`, `http://…` or `file:<path>`.
+/// How often a download starts before it fails.
+const ATTEMPTS: u32 = 3;
+
+/// The time between two calls of [`Network::progress`] in one attempt.
+const TICK: Duration = Duration::from_millis(100);
+
+/// How archives are downloaded.
+#[derive(Debug, Clone, Copy)]
+pub struct Network {
+    /// The longest time without a byte of the server, and for the lookup of
+    /// its address.
+    pub idle: Duration,
+    /// The pause before the second attempt. The next one is twice as long.
+    pub pause: Duration,
+    /// The largest size of a file, in bytes. toolchain.lock knows the digest
+    /// of an archive and not its size.
+    pub limit: u64,
+    /// Gets the state of a download at the start and the end of an attempt
+    /// and about ten times a second while bytes arrive, and `None` when the
+    /// download is over.
+    pub progress: Option<fn(Option<Progress<'_>>)>,
+}
+
+impl Default for Network {
+    /// The limit is about ten times the size of the largest archive.
+    fn default() -> Network {
+        Network {
+            idle: Duration::from_secs(30),
+            pause: Duration::from_secs(1),
+            limit: 512 << 20,
+            progress: None,
+        }
+    }
+}
+
+/// The state of a download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress<'a> {
+    /// The name of the file.
+    pub name: &'a str,
+    /// The attempt, from 1.
+    pub attempt: u32,
+    /// The bytes that this attempt has.
+    pub done: u64,
+    /// The size of the file, if the server gives it.
+    pub total: Option<u64>,
+}
+
+/// Why an attempt failed.
+enum Failed {
+    /// Another attempt can succeed.
+    Again(String),
+    /// Another attempt would fail too.
+    Final(String),
+}
+
+/// Copies the file at `url` into the file `to` and gives its SHA-256, with
+/// the limits of [`Network::default`]. `url` is `https://…`, `http://…` or
+/// `file:<path>`.
 pub fn download(url: &str, to: &Path) -> Result<String, Error> {
-    let mut out = File::create(to).map_err(|e| Error::io(to, &e))?;
-    let digest = if let Some(path) = url.strip_prefix("file:") {
-        let path = Path::new(path);
-        let mut file = File::open(path).map_err(|e| Error::io(path, &e))?;
-        copy_hashing(&mut file, &mut out)
-    } else {
-        let response = agent()
+    Network::default().download(url, to)
+}
+
+impl Network {
+    /// Like [`download`], with these limits. An attempt that the network or
+    /// the server broke off is made again, from the first byte.
+    pub(crate) fn download(&self, url: &str, to: &Path) -> Result<String, Error> {
+        let mut attempt = 1;
+        let result = loop {
+            match self.attempt(url, to, attempt) {
+                Ok(digest) => break Ok(digest),
+                Err(Failed::Final(e)) => break Err(e),
+                Err(Failed::Again(e)) if attempt == ATTEMPTS => {
+                    break Err(format!("{e} ({ATTEMPTS} attempts)"));
+                }
+                Err(Failed::Again(_)) => {
+                    std::thread::sleep(self.pause * attempt);
+                    attempt += 1;
+                }
+            }
+        };
+        if let Some(progress) = self.progress {
+            progress(None);
+        }
+        result.map_err(|e| Error(format!("cannot download {url}: {e}")))
+    }
+
+    fn attempt(&self, url: &str, to: &Path, attempt: u32) -> Result<String, Failed> {
+        let mut state = Progress {
+            name: url.rsplit('/').next().unwrap_or(url),
+            attempt,
+            done: 0,
+            total: None,
+        };
+        self.report(state);
+        if let Some(path) = url.strip_prefix("file:") {
+            let file = File::open(path).map_err(|e| Failed::Final(format!("{path}: {e}")))?;
+            return self.receive(file, to, state);
+        }
+        let response = agent(self.idle)
             .get(url)
             .call()
-            .map_err(|e| Error(format!("cannot download {url}: {e}")))?;
-        let mut body = response.into_body().into_reader();
-        copy_hashing(&mut body, &mut out)
-    };
-    let digest = digest.map_err(|e| Error(format!("cannot download {url}: {e}")))?;
-    out.sync_all().map_err(|e| Error::io(to, &e))?;
-    Ok(digest)
+            .map_err(|e| self.failed(e))?;
+        state.total = response.body().content_length();
+        if state.total.is_some_and(|n| n > self.limit) {
+            return Err(self.too_large());
+        }
+        self.receive(response.into_body().into_reader(), to, state)
+    }
+
+    /// Writes `from` to the file `to` and gives the SHA-256 of the bytes.
+    fn receive(
+        &self,
+        mut from: impl Read,
+        to: &Path,
+        mut state: Progress<'_>,
+    ) -> Result<String, Failed> {
+        let local = |e: io::Error| Failed::Final(format!("{}: {e}", to.display()));
+        let mut out = File::create(to).map_err(local)?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0; 1 << 16];
+        self.report(state);
+        let mut told = Instant::now();
+        loop {
+            let n = match from.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(self.failed(e.into())),
+            };
+            state.done += n as u64;
+            if state.done > self.limit {
+                return Err(self.too_large());
+            }
+            hasher.update(&buf[..n]);
+            out.write_all(&buf[..n]).map_err(local)?;
+            if told.elapsed() >= TICK {
+                self.report(state);
+                told = Instant::now();
+            }
+        }
+        self.report(state);
+        out.sync_all().map_err(local)?;
+        Ok(hex(&hasher.finalize()))
+    }
+
+    fn report(&self, state: Progress<'_>) {
+        if let Some(progress) = self.progress {
+            progress(Some(state));
+        }
+    }
+
+    fn too_large(&self) -> Failed {
+        Failed::Final(format!("the file is larger than {} bytes", self.limit))
+    }
+
+    /// Whether another attempt can help after `error`. A host without an
+    /// address is most often a machine without a network, which should not
+    /// wait for its answer.
+    fn failed(&self, error: ureq::Error) -> Failed {
+        use ureq::{Error as E, Timeout};
+        match error {
+            E::Timeout(Timeout::PerRead) => Failed::Again(format!(
+                "the server sent nothing for {} s",
+                self.idle.as_secs_f32()
+            )),
+            E::Timeout(_) | E::Io(_) | E::ConnectionFailed | E::StatusCode(408 | 429 | 500..) => {
+                Failed::Again(error.to_string())
+            }
+            _ => Failed::Final(error.to_string()),
+        }
+    }
 }
 
 /// The HTTP client: rustls on ring with the roots of webpki-roots. The
@@ -90,7 +243,7 @@ pub fn download(url: &str, to: &Path) -> Result<String, Error> {
 /// time to connect among them, the first getting the most. A network
 /// without a route for IPv6 would spend all of it on the IPv6 addresses,
 /// which a resolver gives first, so [`Interleave`] alternates the families.
-fn agent() -> ureq::Agent {
+fn agent(idle: Duration) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     use ureq::unversioned::transport::DefaultConnector;
     // The design takes ring, the provider of the runtime. rustls marks it
@@ -106,7 +259,9 @@ fn agent() -> ureq::Agent {
                 .root_certs(RootCerts::WebPki)
                 .build(),
         )
+        .timeout_resolve(Some(idle))
         .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_per_read(Some(idle))
         .build();
     ureq::Agent::with_parts(config, DefaultConnector::new(), Interleave::default())
 }
@@ -124,7 +279,12 @@ impl ureq::unversioned::resolver::Resolver for Interleave {
         config: &ureq::config::Config,
         timeout: ureq::unversioned::transport::NextTimeout,
     ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
-        let addrs = self.0.resolve(uri, config, timeout)?;
+        // The resolver of ureq reports a name without an address as an
+        // error of the connection, which another attempt could cure.
+        let addrs = self.0.resolve(uri, config, timeout).map_err(|e| match e {
+            ureq::Error::Io(_) => ureq::Error::HostNotFound,
+            e => e,
+        })?;
         let Some(first) = addrs.first() else {
             return Ok(addrs);
         };

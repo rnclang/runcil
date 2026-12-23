@@ -97,9 +97,10 @@ help shows that command.
 
 Before the program starts, `runcil` prints on standard error the
 diagnostics of the check, the warnings about parts of `RUNCIL_TOOLCHAIN`, and
-`Building <path>` if a build takes longer than half a second. That line
-appears on a terminal only, not with `--events json`, and is removed when
-the build ends. A scenario with an error ends `run` with the status 3, an
+`Building <path>` if a build takes longer than half a second. While the bare
+binary downloads a kit or a pack, it prints its name and the size so far.
+Both lines appear on a terminal only, not with `--events json`, and are
+removed at the end. A scenario with an error ends `run` with the status 3, an
 invalid command line or `runcil.yaml` with 2, and a failed build with 1.
 Standard output
 holds the output of the scenario and nothing else. In a dry run it holds the

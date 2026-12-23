@@ -92,7 +92,7 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
     }
 
     let dir = rcl_cache::dir().map_err(Failure::Error)?;
-    let toolchain = Toolchain::from_env(&dir, options.offline)?;
+    let toolchain = toolchain::open(&dir, options.offline, true)?;
     if options.emit == Emit::Ir {
         let part = toolchain.pack(options.target)?;
         toolchain::warn(std::iter::once(&part));

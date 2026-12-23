@@ -108,6 +108,7 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
         link,
         offline,
         no_cache,
+        progress: true,
     }
     .execute(
         "runcil test",

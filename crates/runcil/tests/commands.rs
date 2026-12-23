@@ -682,6 +682,7 @@ fn no_toolchain(target: &str, cache: &Path, pack_only: bool) -> String {
         release: None,
         cache: cache.join("toolchain"),
         offline: true,
+        network: rcl_toolchain::Network::default(),
     };
     let target = rcl_toolchain::Target::parse(target).expect("a target");
     let err = if pack_only {

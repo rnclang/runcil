@@ -551,6 +551,7 @@ fn run_fails_before_the_program_starts() {
         release: None,
         cache: world.dir.join("cache/toolchain"),
         offline: true,
+        network: rcl_toolchain::Network::default(),
     }
     .resolve(rcl_toolchain::Target::host().expect("the host"))
     .expect_err("no kit");
