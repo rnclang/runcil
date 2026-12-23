@@ -127,6 +127,7 @@ fn plan(types: Vec<RecordType>, variables: Vec<Variable>, scenario: Scenario) ->
         scenario,
         modules: Vec::new(),
         command_line: Vec::new(),
+        hosts: None,
     }
 }
 

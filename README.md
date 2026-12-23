@@ -941,16 +941,58 @@ message "$(len(inventory.hosts)) hosts"
 ```
 
 The parameter has no option of its own, and the entry scenario can have
-only one (`RCL2211`). The runtime that runcil uses does not read the file
-yet, so such a run still stops with the status 2.
+only one (`RCL2211`).
 
-A scenario without such a parameter runs once for each host through a
-wrapper, with the options `--forks`, `--max-failures`, `--user`,
-`--identity-file`, `--ask-password`, `--verify`, `--os`, `--become`,
-`--become-user` and `--ask-become-password` before the path. `run` checks
-these options, and refuses them without `--inventory` or for a scenario
-with an `Inventory` parameter, with the status 2. It cannot build the
-wrapper yet and stops with the status 1.
+A scenario without such a parameter runs on every selected host, over `ssh`:
+
+```yaml
+# hosts.yaml
+defaults:
+  user: deploy
+groups:
+  web: {vars: {domain: example.com}}
+hosts:
+  web01: {address: 10.0.0.11, groups: [web]}
+  web02: {address: 10.0.0.12, groups: [web]}
+  db01: {address: 10.0.0.21, vars: {domain: db.example.com}}
+```
+
+```text
+$ runcil run --inventory hosts.yaml --limit web --become site.rcl
+```
+
+The run first opens a session to every selected host, logs in, tests `sudo`
+and binds the parameters of the scenario. If a host fails this check, no
+host changes. Then the scenario runs on the hosts, five at a time. After the
+first failure no further host starts, and those that run go on to their end.
+
+A parameter gets the value of its option, else the value of `vars` with its
+name, else its default. A parameter of the type `Host` gets the host itself.
+With `--verbose`, the run says for each host where the values come from.
+
+At its end, the run lists the selected hosts and names those that are left:
+
+```text
+Hosts:
+  changed      web01
+  not reached  web02 (RCL5301)
+Run again on the rest: --limit=web02
+```
+
+These options stand before the path of the scenario:
+
+| Option | Meaning |
+|---|---|
+| `--forks n` | How many hosts are checked, and run, at the same time. The default is 5 |
+| `--max-failures n` | After how many failed hosts no further host starts. The default is 1. A host that fails the check counts |
+| `--user name` | The user to log in as, before the one of the file |
+| `--identity-file path` | A file with a private key for the login. The agent is always tried |
+| `--ask-password` | Ask for the password of the login |
+| `--verify known\|new` | Whether the key of a host must be in `~/.ssh/known_hosts`, the default, or a new host is added |
+| `--os linux\|darwin` | The system of the hosts. The default is `linux` |
+| `--become` | Work through `sudo` |
+| `--become-user name` | The user of `sudo`. The default is `root` |
+| `--ask-become-password` | Ask for the password of `sudo` |
 
 ## Preview a run
 

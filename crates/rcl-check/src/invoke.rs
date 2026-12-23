@@ -38,6 +38,7 @@ fn constant(value: &rcl_contract::Value) -> Constant {
         }
         Value::String(text) => Constant::String(text.clone()),
         Value::List(items) => Constant::List(items.iter().map(constant).collect()),
+        Value::EmptyMap => Constant::Map(BTreeMap::new()),
     }
 }
 
@@ -1364,7 +1365,7 @@ impl<'a> Checker<'a> {
                             name: f.name.clone(),
                             ty: self.contract_type(&f.ty).unwrap_or(Type::String),
                             optional: f.optional,
-                            default: None,
+                            default: f.default.as_ref().map(constant),
                         })
                         .collect();
                     if let Some(entry) = self.records.get_mut(&full) {

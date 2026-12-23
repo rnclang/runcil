@@ -857,6 +857,7 @@ fn run_checks_the_options_of_a_run_over_an_inventory_before_it_needs_a_kit() {
     let temp = Temp::new("inventory");
     fs::write(temp.0.join("site.rcl"), "exec \"uptime\"\n").expect("write a source");
     fs::write(temp.0.join("hosts.rcl"), "param inventory: Inventory\n").expect("write a source");
+    fs::write(temp.0.join("linux.rcl"), "service \"nginx\"\n").expect("write a source");
     fs::write(temp.0.join("hosts.yaml"), "hosts:\n  web01: {}\n").expect("write a file");
     // Each row: the arguments, the status, and a part of the message.
     let rows: [(&[&str], i32, &str); 14] = [
@@ -905,17 +906,11 @@ fn run_checks_the_options_of_a_run_over_an_inventory_before_it_needs_a_kit() {
             2,
             "parameter of the type Inventory",
         ),
+        // The scenario is checked with the profile of the hosts.
         (
-            &[
-                "run",
-                "--inventory=hosts.yaml",
-                "--become",
-                "--os",
-                "darwin",
-                "site.rcl",
-            ],
-            1,
-            "wrapper",
+            &["run", "--inventory=hosts.yaml", "--os=darwin", "linux.rcl"],
+            3,
+            "RCL2104",
         ),
     ];
     for (args, want, part) in rows {

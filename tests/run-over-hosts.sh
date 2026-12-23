@@ -1,0 +1,187 @@
+#!/bin/sh
+# Runs a scenario over an inventory with `runcil run` on three real SSH
+# servers: containers with the server of rnclang/runtime. It shows what the
+# scripted machines of the specification cannot: that a host that is down
+# stops the run before any host changes, and that a failure on one host does
+# not change the others or what is said about them.
+#
+# usage: run-over-hosts.sh runcil runtime directory
+#
+# runcil is the command, with RUNCIL_TOOLCHAIN set, runtime a checkout of
+# rnclang/runtime, and directory an empty directory for the files of the
+# test, which stay there. DOCKER is the docker command. The servers listen on
+# ports of 127.0.0.1 of the machine of Docker. If that is another machine,
+# FORWARD is a command that gets a port and forwards the same port of
+# 127.0.0.1 here to it.
+set -eu
+runcil=$1
+servers=$2/crates/rcl-rt/tests/ssh
+work=$3
+docker=${DOCKER:-docker}
+prefix=${PREFIX:-runcil-hosts-$$}
+names="web1 web2 db1"
+case="the start of the servers"
+
+# The containers go away when they stop.
+trap 'for name in $names; do $docker stop -t 1 "$prefix-$name" >/dev/null 2>&1 || true; done' EXIT
+
+fail() {
+    echo "run-over-hosts.sh: $case: $1" >&2
+    if [ -e "$work/err" ]; then cat "$work/out" "$work/err" >&2; fi
+    exit 1
+}
+
+mkdir "$work/home" "$work/public"
+sh "$servers/keys.sh" "$work/keys"
+cp "$work"/keys/*.pub "$work/public"
+for name in $names; do
+    $docker create --rm --name "$prefix-$name" -p 127.0.0.1::22 \
+        -e RCL_TEST_SSH_PASSWORD="$(head -c 12 /dev/urandom | base64 | tr -d '/+=')" \
+        debian:12 sh /server.sh >/dev/null
+    $docker cp "$servers/server.sh" "$prefix-$name:/server.sh"
+    $docker cp "$work/public/." "$prefix-$name:/keys"
+    $docker start "$prefix-$name" >/dev/null
+done
+for name in $names; do
+    tries=0
+    until $docker logs "$prefix-$name" 2>&1 | grep -q 'Server listening'; do
+        tries=$((tries + 1))
+        [ "$tries" -le 180 ] || fail "$prefix-$name did not start"
+        sleep 1
+    done
+    $docker exec "$prefix-$name" sh -c \
+        'echo "rcl ALL=(ALL) NOPASSWD: ALL" >/etc/sudoers.d/rcl'
+    port=$($docker port "$prefix-$name" 22/tcp | head -n 1 | sed 's/.*://')
+    ${FORWARD:-true} "$port"
+    eval "port_$name=$port"
+done
+
+cat >"$work/site.rcl" <<'EOF'
+param text: string
+param broken: bool = false
+param self: Host
+
+exec ["false"]:
+    when: broken
+
+file "/etc/runcil-host", content: "$(self.name) $(text)\n"
+
+exec.read ["id", "-un"] as user
+
+output: user.text
+EOF
+
+# hosts text [broken]: writes the inventory. The hosts get text from their
+# group or from themselves, and with broken the step of web1 fails.
+hosts() {
+    cat >"$work/hosts.yaml" <<EOF
+defaults:
+  user: rcl
+groups:
+  web: {vars: {text: $1}}
+hosts:
+  web1: {address: 127.0.0.1, port: $port_web1, groups: [web], vars: {broken: ${2:-false}}}
+  web2: {address: 127.0.0.1, port: $port_web2, groups: [web]}
+  db1: {address: 127.0.0.1, port: $port_db1, vars: {text: $1}}
+EOF
+}
+
+# run status [option...]: runs the scenario over the hosts. HOME has the
+# known hosts.
+run() {
+    want=$1
+    shift
+    status=0
+    HOME="$work/home" RUNCIL_CACHE="$work/cache" RUNCIL_HISTORY="$work/records" \
+        SSH_AUTH_SOCK='' \
+        "$runcil" run --inventory "$work/hosts.yaml" --verify new \
+        --identity-file "$work/keys/id_ed25519" --become "$@" \
+        "$work/site.rcl" >"$work/out" 2>"$work/err" || status=$?
+    [ "$status" = "$want" ] || fail "the status is $status, not $want"
+}
+
+# has pattern: a line of the progress fits.
+has() {
+    grep -Eq -e "$1" "$work/err" || fail "no line fits $1"
+}
+
+# content host text: what the scenario wrote on a host.
+content() {
+    got=$($docker exec "$prefix-$1" cat /etc/runcil-host)
+    [ "$got" = "$1 $2" ] || fail "the file of $1 has '$got', not '$1 $2'"
+}
+
+case="every host changes, then none"
+hosts one
+run 0
+[ "$(jq -cS . "$work/out")" = '{"db1":"root","web1":"root","web2":"root"}' ] ||
+    fail "the output is not that of three hosts"
+for name in $names; do
+    content "$name" one
+    has "^  changed +$name\$"
+done
+run 0 --verbose
+for name in $names; do has "^  unchanged +$name\$"; done
+has '^web1: text from the group web, broken from the host$'
+has '^db1: text from the host, broken from the default$'
+
+case="a value that does not fit stops the run before a host changes"
+hosts 7
+run 1
+has 'RCL6103 InvalidExternalData at .*hosts\.yaml:[0-9]+:[0-9]+$'
+for name in $names; do content "$name" one; done
+
+case="a failure on one host starts no further host"
+hosts two true
+run 1 --forks 1
+has '^  changed +db1$'
+has '^  failed +web1 \(RCL5101\)$'
+has '^  not started +web2$'
+has '--limit=web1,web2$'
+content db1 two
+content web1 one
+content web2 one
+
+case="with a failure limit of two, the other hosts run"
+hosts three true
+run 1 --forks 1 --max-failures 2
+has '^  changed +db1$'
+has '^  failed +web1 \(RCL5101\)$'
+has '^  changed +web2$'
+has '--limit=web1$'
+content db1 three
+content web1 one
+content web2 three
+
+case="a host that is down stops the run before a host changes"
+$docker stop -t 1 "$prefix-db1" >/dev/null
+hosts four
+run 1
+has '^  not reached +db1 \(RCL5301\)$'
+has '^  not started +web1$'
+has '^  not started +web2$'
+has '--limit=db1,web1,web2$'
+content web1 one
+content web2 three
+
+case="--limit selects the hosts that are up"
+run 0 --limit '!db1'
+has '^  changed +web1$'
+has '^  changed +web2$'
+if grep -Eq '^  (changed|not started|not reached) +db1' "$work/err"; then
+    fail "the list has a host that is not selected"
+fi
+content web1 four
+content web2 four
+
+case="with a failure limit of two, a host that is down does not stop the others"
+hosts five
+run 1 --max-failures 2
+has '^  not reached +db1 \(RCL5301\)$'
+has '^  changed +web1$'
+has '^  changed +web2$'
+has '--limit=db1$'
+content web1 five
+content web2 five
+
+echo "run-over-hosts.sh: every run behaves as expected"

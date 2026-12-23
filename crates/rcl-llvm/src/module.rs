@@ -26,6 +26,9 @@ use crate::{Error, SPEC_COMMIT};
 /// The number of the interface that this generator writes.
 const INTERFACE: u32 = 1;
 
+/// The type of a parameter that `--inventory` and `--limit` bind.
+const INVENTORY: &str = "core/Inventory";
+
 /// Writes the module of `plan` for `pack`. The same plan and the same pack
 /// give the same bytes.
 pub fn generate(plan: &Plan, pack: &Pack) -> Result<String, Error> {
@@ -46,7 +49,15 @@ pub fn generate_with_resources(
     let entry = g.entry("")?;
     let positions = positions(&mut g)?;
     g.program("program", entry, &positions)?;
-    let main = g.main("rcl_run", &["%argc", "%argv", "@program"])?;
+    // Only a program that takes an inventory holds the code for it.
+    let takes_inventory = plan.scenario.params.iter().any(
+        |p| matches!(&plan.variables[p.var as usize].ty, Type::Record(name) if name == INVENTORY),
+    );
+    let run = match takes_inventory {
+        true => "rcl_run_inventory",
+        false => "rcl_run",
+    };
+    let main = g.main(run, &["%argc", "%argv", "@program"])?;
 
     Ok(finish(g, &main))
 }

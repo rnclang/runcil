@@ -35,6 +35,9 @@ pub struct Abi {
     pub step_frame: BTreeMap<String, u64>,
     /// The operations.
     pub operations: Vec<Operation>,
+    /// The numbers of the origins of a parameter, by name.
+    #[serde(default)]
+    pub param_origins: BTreeMap<String, u64>,
     /// The numbers of the kinds of a session, by name.
     #[serde(default)]
     pub session_kinds: BTreeMap<String, u64>,

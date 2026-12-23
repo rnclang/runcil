@@ -5,7 +5,8 @@ use std::path::Path;
 
 use crate::yaml::Node;
 use crate::{
-    Expected, Target, cases, expected, keys, optional_text, project, std_files, target, with_std,
+    Expected, Target, cases, expected, inventory, keys, optional_text, project, std_files, target,
+    with_std,
 };
 
 /// A case of the stage `run`.
@@ -45,8 +46,8 @@ pub struct RunCase {
     pub end: RunEnd,
     /// Whether the run is a dry run.
     pub dry_run: bool,
-    /// Whether the case has an inventory file.
-    pub inventory: bool,
+    /// The name and the contents of the inventory file, if any.
+    pub inventory: Option<(String, String)>,
     /// Whether the case continues an earlier run.
     pub earlier: bool,
 }
@@ -138,7 +139,7 @@ pub fn run_cases(path: &Path) -> Result<Vec<RunCase>, String> {
             output: case.get("output").cloned(),
             end: end(case)?,
             dry_run: matches!(case.get("dryRun"), Some(Node::Scalar(s)) if s == "true"),
-            inventory: case.get("inventory").is_some(),
+            inventory: inventory(case)?,
             earlier: case.get("earlier").is_some(),
         })
     })

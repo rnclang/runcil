@@ -11,6 +11,7 @@ use rcl_conformance::yaml::Node;
 use rcl_contract::{Contract, Profile, Profiles, Target};
 use rcl_llvm::{Case, LinkMode, Pack, Stop, Tools};
 use rcl_plan::{Plan, ResourceStore};
+use rcl_project::{Login, Project, Wrapper};
 use rcl_toolchain::Toolchain;
 use serde_json::Value;
 
@@ -29,13 +30,18 @@ impl From<Option<String>> for Outcome {
     }
 }
 
-/// The parts of a case that its program is built from: the entry file, the
-/// other files and the target.
-pub type Source<'a> = (
-    &'a str,
-    &'a [(String, String)],
-    Option<&'a rcl_conformance::Target>,
-);
+/// The parts of a case that its program is built from.
+#[derive(Default)]
+pub struct Source<'a> {
+    /// The text of `main.rcl`.
+    pub entry: &'a str,
+    /// The other files.
+    pub files: &'a [(String, String)],
+    /// The build target, if the case names one.
+    pub target: Option<&'a rcl_conformance::Target>,
+    /// The options of a case with an inventory.
+    pub hosts: Option<Login>,
+}
 
 /// Builds one program for the cases of a file with one target, and runs
 /// each case. The outcomes have the order of the cases.
@@ -51,11 +57,11 @@ pub fn run_file<T>(
         let mut places = Vec::new();
         let mut checked = Vec::new();
         for (place, case) in cases.iter().enumerate() {
-            let (entry, files, wanted) = source(case);
-            if programs.target(wanted).as_ref() != Some(target) {
+            let source = source(case);
+            if programs.target(source.target).as_ref() != Some(target) {
                 continue;
             }
-            match programs.check(entry, files, target) {
+            match programs.check(&source, target) {
                 Ok(case) => {
                     places.push(place);
                     checked.push(case);
@@ -79,8 +85,9 @@ pub fn run_file<T>(
 
 /// The profiles of a run case, which provide everything. A session keeps
 /// the name and the kernel of the profile that its setting `os` names
-/// (`sessions.md`, section 9).
-fn everything(contracts: &[Contract]) -> Profiles {
+/// (`sessions.md`, section 9). `target` names that of the hosts of a run
+/// over an inventory.
+fn everything(contracts: &[Contract], target: Option<String>) -> Profiles {
     let program = Profile::all(contracts);
     let named = rcl_contract::profiles()
         .into_iter()
@@ -93,7 +100,7 @@ fn everything(contracts: &[Contract]) -> Profiles {
         program,
         named,
         fallback: None,
-        target: None,
+        target,
     }
 }
 
@@ -175,19 +182,28 @@ impl Programs {
     /// Checks a case for `target`. The error says why no program can hold
     /// it: the check rejects it, or the generator does not know a part of
     /// its plan.
-    pub fn check(
-        &self,
-        source: &str,
-        files: &[(String, String)],
-        target: &Target,
-    ) -> Result<Checked, String> {
+    pub fn check(&self, source: &Source<'_>, target: &Target) -> Result<Checked, String> {
         let limits = rcl_project::Limits::default();
-        let project = rcl_project::Project::memory(source, files, target, limits)
-            .map_err(|e| format!("cannot load the project: {e}"))?;
-        let plan = project
-            .check_profiles(&self.contracts, &everything(&self.contracts))
-            .map_err(|d| format!("the check failed: {} at {}", d[0].code, d[0].position))?
-            .plan;
+        let load = |e| format!("cannot load the project: {e}");
+        let checked = |project: &Project, os| {
+            project
+                .check_profiles(&self.contracts, &everything(&self.contracts, os))
+                .map(|checked| checked.plan)
+                .map_err(|d| format!("the check failed: {} at {}", d[0].code, d[0].position))
+        };
+        let mut project =
+            Project::memory(source.entry, source.files, target, limits).map_err(load)?;
+        let hosts = source.hosts.as_ref().filter(|_| !project.takes_inventory());
+        let os = hosts.map(|h| h.os.clone().unwrap_or_else(|| "linux".to_owned()));
+        let mut plan = checked(&project, os)?;
+        if let Some(login) = hosts {
+            let wrapper = Wrapper::new(&plan, login);
+            project = Project::wrapped_memory(&wrapper, source.entry, source.files, target, limits)
+                .map_err(load)?;
+            let entry = plan;
+            plan = checked(&project, None)?;
+            wrapper.complete(&entry, &mut plan);
+        }
         let store = project.into_resources();
         let checked = Checked { plan, store };
         // One case that the generator refuses must not stop the program of
@@ -265,6 +281,13 @@ pub struct Program {
 }
 
 impl Program {
+    /// A new directory for the files of the case `index`.
+    pub fn directory(&self, index: usize) -> Result<PathBuf, String> {
+        let dir = self.path.with_extension(format!("case-{index}"));
+        fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(dir)
+    }
+
     /// The command of a case, which reports its events as JSON.
     pub fn command(&self) -> Command {
         let mut command = match self.emulator {

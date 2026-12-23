@@ -491,13 +491,7 @@ pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
                 Some((file, text(f, "text")?))
             }
         };
-        let inventory = match case.get("inventory") {
-            None => None,
-            Some(f) => {
-                keys(f, &["name", "text"])?;
-                Some((text(f, "name")?, text(f, "text")?))
-            }
-        };
+        let inventory = inventory(case)?;
         let result = match (case.get("args"), case.get("status")) {
             (Some(args @ Node::Map(_)), None) => ToolResult::Arguments(args.clone()),
             (None, Some(Node::Scalar(s))) if s == "0" || s == "2" => {
@@ -514,6 +508,15 @@ pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
             result,
         })
     })
+}
+
+/// The name and the contents of the inventory file of a case.
+fn inventory(case: &Node) -> Result<Option<(String, String)>, String> {
+    let Some(file) = case.get("inventory") else {
+        return Ok(None);
+    };
+    keys(file, &["name", "text"])?;
+    Ok(Some((text(file, "name")?, text(file, "text")?)))
 }
 
 /// The name and the source of every single-file case of a file of any stage.

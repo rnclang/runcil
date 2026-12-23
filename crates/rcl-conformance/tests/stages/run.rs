@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 
 use rcl_conformance::{RunCase, RunEnd, RunError};
+use rcl_project::{Login, WRAPPER};
 use serde_json::{Value, json};
 
-use super::program::{Outcome, Program, Programs, notation, run_file, value};
+use super::program::{Outcome, Program, Programs, Source, notation, run_file, value};
 use super::world;
 
 /// Runs the cases of a file and gives the outcome of each, in their order.
@@ -15,17 +16,19 @@ pub fn file(programs: &Programs, name: &str, cases: &[RunCase]) -> Vec<Outcome> 
         programs,
         name,
         cases,
-        |case| (&case.source, &case.files, case.target.as_ref()),
+        |case| Source {
+            entry: &case.source,
+            files: &case.files,
+            target: case.target.as_ref(),
+            hosts: case.inventory.is_some().then(|| login(&case.options).0),
+        },
         run,
     )
 }
 
 /// Runs the case with the number `index` and compares what it did.
 fn run(program: &Program, index: usize, case: &RunCase) -> Option<String> {
-    let unsupported = [
-        (case.inventory, "an inventory"),
-        (case.earlier, "an earlier run"),
-    ];
+    let unsupported = [(case.earlier, "an earlier run")];
     if let Some((_, what)) = unsupported.iter().find(|(has, _)| *has) {
         return Some(format!("the harness does not support {what}"));
     }
@@ -92,6 +95,21 @@ fn run(program: &Program, index: usize, case: &RunCase) -> Option<String> {
     (!problems.is_empty()).then(|| problems.join("; "))
 }
 
+/// The options of a run over an inventory that the wrapper depends on
+/// (inventory.md, section 6), and those that the program reads.
+pub fn login(options: &[String]) -> (Login, Vec<&str>) {
+    let mut login = Login::default();
+    let mut program = Vec::new();
+    for option in options {
+        match option.split_once('=') {
+            Some(("--os", name)) => login.os = Some(name.to_owned()),
+            None if option == "--become" => login.sudo = true,
+            _ => program.push(option.as_str()),
+        }
+    }
+    (login, program)
+}
+
 fn same_error(want: &RunError, got: &Value) -> bool {
     let place = &want.expected;
     let at = format!("{}:{}:{}", place.file, place.line, place.column);
@@ -125,8 +143,13 @@ fn call(event: &Value) -> Option<Value> {
                     entry.insert(key.to_owned(), value.clone());
                 }
             }
+            // The wrapper of a run over an inventory has no file, and its
+            // step `fail` only ends the run (inventory.md, section 9).
             let (file, _) = event["at"].as_str()?.split_once(':')?;
-            if file != "main.rcl" {
+            if file == WRAPPER && event["operation"] == "fail" {
+                return None;
+            }
+            if file != "main.rcl" && file != WRAPPER {
                 entry.insert("file".to_owned(), file.into());
             }
             Some(entry.into())

@@ -2,7 +2,7 @@
 //! cases, and the plans that the checker writes.
 
 use rcl_contract::{Contract, Profile};
-use rcl_plan::{ExprKind, Plan, Step, Type, VarKind};
+use rcl_plan::{Constant, ExprKind, Plan, Step, Type, VarKind};
 
 fn contracts() -> Vec<Contract> {
     rcl_contract::spec()
@@ -2030,6 +2030,24 @@ fn collect_checks_local_types_and_result_shape() {
         Type::list(Type::list(Type::Int))
     );
 
+    // An item that can be null has its own type, as an element of a list
+    // has, if nothing expects another one.
+    let exit = "exec [\"true\"] as r\n";
+    for (item, want) in [
+        (
+            "[r.exitCode for x in [1]]",
+            Type::list(Type::nullable(Type::Int)),
+        ),
+        (
+            "collect\n    each: x in [\"a\"]\n    key: x\n    item: r.exitCode",
+            Type::map(Type::nullable(Type::Int)),
+        ),
+    ] {
+        let plan = check_all(&format!("{exit}output: {item}\n")).unwrap();
+        round_trip("collect values that can be null", &plan);
+        assert_eq!(plan.scenario.output.as_ref().unwrap().ty, want);
+    }
+
     let later = "values:\n    selected: collect\n        each: later in [1]\n        item: later\nexec [\"true\"] as later\noutput: later.skipped\n";
     check_all(later).expect("a later result is outside the collect scope");
 
@@ -2063,10 +2081,37 @@ fn collect_checks_local_types_and_result_shape() {
             "param x: int\noutput: collect\n    each: x in [1]\n    item: x\n",
             "RCL2007",
         ),
+        (
+            "output: collect\n    each: x in [1]\n    item: null\n",
+            "RCL2304",
+        ),
+        (
+            "param y: int?\noutput: list[int] = [y for x in [1]]\n",
+            "RCL2304",
+        ),
     ] {
         let diags = check_all(source).unwrap_err();
         assert_eq!(diags[0].code.to_string(), code, "{source}: {diags:?}");
     }
+}
+
+/// Data and a typed record can leave out a field of `Host` that has a
+/// default in the contract.
+#[test]
+fn the_fields_of_a_contract_type_have_its_defaults() {
+    let plan = check_all("output: Host {name: \"a\"}\n").unwrap();
+    round_trip("a record of a contract type", &plan);
+    let host = plan.record("core/Host").unwrap();
+    let defaults: Vec<_> = host.fields.iter().map(|f| f.default.clone()).collect();
+    let want = [
+        None,
+        None,
+        Some(Constant::Int(22)),
+        None,
+        Some(Constant::List(Vec::new())),
+        Some(Constant::Map(Default::default())),
+    ];
+    assert_eq!(defaults, want);
 }
 
 #[test]

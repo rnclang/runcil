@@ -1,0 +1,177 @@
+//! The wrapper of a run over an inventory (inventory.md, section 5).
+
+use rcl_contract::{Profiles, Target};
+use rcl_plan::{Hosts, Origin, Plan, Step};
+use rcl_project::{Limits, Login, Project, Wrapper};
+
+/// A scenario that uses names of the wrapper.
+const ENTRY: &str = r#"
+param user: string
+param port: int = 80
+param self: Host
+param h: list[string] = ["a"]
+
+secret password: string
+secret token: string
+
+exec ["login", user] as failed:
+    stdin: password
+
+message "$(self.name) $(port) $(len(h))"
+
+output: failed.exitCode
+"#;
+
+fn target() -> Target {
+    Target::parse("linux/amd64").unwrap()
+}
+
+fn plan(project: &Project, os: Option<&str>) -> Plan {
+    let mut profiles = Profiles::spec("linux").unwrap();
+    profiles.target = os.map(str::to_owned);
+    let checked = project.check_profiles(&rcl_contract::spec(), &profiles);
+    checked.unwrap_or_else(|d| panic!("{d:?}")).plan
+}
+
+/// The plan of the wrapper around `entry`, and its source.
+fn wrapped(entry: &str, login: &Login) -> (Plan, String) {
+    let limits = Limits::default();
+    let project = Project::memory(entry, &[], &target(), limits).unwrap();
+    let entry_plan = plan(&project, Some(login.os.as_deref().unwrap_or("linux")));
+    let wrapper = Wrapper::new(&entry_plan, login);
+    let project = Project::wrapped_memory(&wrapper, entry, &[], &target(), limits).unwrap();
+    let mut plan = plan(&project, None);
+    wrapper.complete(&entry_plan, &mut plan);
+    plan.validate().unwrap();
+    (plan, wrapper.source)
+}
+
+/// Every option of a run over an inventory, one bit each.
+fn login(bits: u32) -> Login {
+    let is = |bit: u32| bits & 1 << bit != 0;
+    let text = |bit, text: &str| is(bit).then(|| text.to_owned());
+    Login {
+        user: text(0, "de\"plo\\y$(x)@example ü"),
+        identity: is(1),
+        password: is(2),
+        verify: text(3, "new"),
+        os: text(4, "darwin"),
+        sudo: is(5),
+        sudo_user: text(6, "app"),
+        sudo_password: is(7),
+    }
+}
+
+#[test]
+fn the_wrapper_passes_the_check_with_every_option() {
+    for entry in [ENTRY, "message \"x\"\n"] {
+        // No option, every pair of options, and all of them without one.
+        let some = (0..1u32 << 8).filter(|bits| !(3..7).contains(&bits.count_ones()));
+        for bits in some {
+            wrapped(entry, &login(bits));
+        }
+    }
+}
+
+#[test]
+fn the_wrapper_says_where_its_values_come_from() {
+    let all = login(0b1111_1111);
+    let (plan, _) = wrapped(ENTRY, &all);
+    let Hosts {
+        module,
+        command_line,
+        origins,
+    } = plan.hosts.unwrap();
+    let module = &plan.modules[module as usize];
+    assert_eq!(&*module.scenario.file, "main.rcl");
+    let options: Vec<_> = command_line
+        .iter()
+        .map(|o| (&*o.option, &*module.variables[o.param as usize].name))
+        .collect();
+    let same = ["user", "port", "self", "h"].map(|n| (n, n));
+    assert_eq!(options, same);
+
+    let named = |want: &Origin| -> Vec<&str> {
+        let vars = origins.iter().filter(|(_, o)| *o == want);
+        vars.map(|(&v, _)| &*plan.variables[v as usize].name)
+            .collect()
+    };
+    assert_eq!(named(&Origin::Given), ["given"]);
+    assert_eq!(named(&Origin::Forks), ["parallel"]);
+    assert_eq!(named(&Origin::MaxFailures), ["failureLimit"]);
+    assert_eq!(named(&Origin::User), ["localUser"]);
+    // The entry scenario has the names user and password.
+    let defaults = ["names", "hostParams", "user2", "verify", "becomeUser"];
+    assert_eq!(named(&Origin::Default), defaults);
+    let secrets = plan.scenario.secrets.iter();
+    let secrets: Vec<_> = secrets
+        .map(|s| (&*plan.variables[*s as usize].name, origins.get(s)))
+        .collect();
+    assert_eq!(secrets[0], ("identity", None));
+    assert!(matches!(secrets[1], ("password2", Some(Origin::Prompt(_)))));
+    assert!(matches!(
+        secrets[2],
+        ("becomePassword", Some(Origin::Prompt(_)))
+    ));
+    assert_eq!(secrets[3..], [("password", None), ("token", None)]);
+}
+
+#[test]
+fn a_wrapper_names_its_module_and_its_own_parameters() {
+    type Change = fn(&mut Hosts);
+    let changes: [(&str, Change); 4] = [
+        ("another module", |h| h.module = 1),
+        ("a parameter that is no parameter", |h| {
+            h.origins.insert(10_000, Origin::Given);
+        }),
+        ("a parameter with a prompt", |h| {
+            let given = h.origins.iter().find(|(_, o)| **o == Origin::Given);
+            let given = *given.unwrap().0;
+            h.origins.insert(given, Origin::Prompt("Password".into()));
+        }),
+        ("an option of another module", |h| {
+            h.command_line[0].param = 10_000
+        }),
+    ];
+    for (name, change) in changes {
+        let (mut plan, _) = wrapped(ENTRY, &Login::default());
+        change(plan.hosts.as_mut().unwrap());
+        assert!(plan.validate().is_err(), "{name}");
+    }
+}
+
+#[test]
+fn a_run_without_options_works_as_the_user_of_the_host() {
+    let (plan, source) = wrapped("message \"x\"\n", &Login::default());
+    let sessions = |step: &Step| match step {
+        Step::Group(group) => Some(group.steps.sessions.iter().map(|s| s.ty.clone()).collect()),
+        _ => None,
+    };
+    let sessions: Vec<Vec<_>> = plan.scenario.steps.iter().filter_map(sessions).collect();
+    assert_eq!(sessions, [["ssh/ssh"], ["ssh/ssh"]], "{source}");
+    assert!(!source.contains("secret"), "{source}");
+    assert!(!source.contains("output:"), "{source}");
+}
+
+/// Only a parameter of the prelude type takes the hosts itself.
+#[test]
+fn a_scenario_that_takes_the_hosts_needs_no_wrapper() {
+    for (source, takes) in [
+        ("param all: Inventory\n", true),
+        ("param port: int\nparam all: Inventory\n", true),
+        ("param all: list[Host]\n", false),
+        (
+            "type Inventory:\n    id: int\n\nparam all: Inventory\n",
+            false,
+        ),
+        ("message \"x\"\n", false),
+    ] {
+        let project = Project::memory(source, &[], &target(), Limits::default()).unwrap();
+        assert_eq!(project.takes_inventory(), takes, "{source}");
+        let plan = plan(&project, None);
+        let var = |v: u32| &plan.variables[v as usize].ty;
+        let mut types = plan.scenario.params.iter().map(|p| var(p.var));
+        let prelude = types.any(|ty| *ty == rcl_plan::Type::Record("core/Inventory".into()));
+        assert_eq!(prelude, takes, "{source}");
+    }
+}

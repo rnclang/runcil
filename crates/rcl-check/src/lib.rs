@@ -905,6 +905,7 @@ impl<'a> Checker<'a> {
             scenario,
             modules: Vec::new(),
             command_line,
+            hosts: None,
         }
     }
 }

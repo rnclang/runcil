@@ -243,6 +243,13 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           sh tests/run-over-ssh.sh target/debug/runcil runtime
 
+      - name: Run a scenario over an inventory of real SSH servers
+        if: runner.os == 'Linux'
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          mkdir "$RUNNER_TEMP/hosts"
+          sh tests/run-over-hosts.sh target/debug/runcil runtime "$RUNNER_TEMP/hosts"
+
       # The checker evaluates constants with the same runtime functions as
       # the program, so both runs must give the same results.
       - name: Run the evaluate cases with folding off
