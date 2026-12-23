@@ -213,6 +213,8 @@ struct Checker<'a> {
     module_source: &'a Source,
     /// The file of the declarations of [`Checker::module_source`].
     parsed: &'a Parsed,
+    /// The index of the module of [`Checker::module_source`].
+    module: usize,
     source: &'a Source,
     file: Arc<str>,
     contracts: &'a [Contract],
@@ -260,6 +262,9 @@ struct Checker<'a> {
     generics: HashMap<String, &'a ast::Record>,
     /// One diagnostic per failed instance lets each dependent fail in turn.
     failed_instances: HashMap<String, Diagnostic>,
+    /// The same for the record types of this file that have no layout, by
+    /// their identities in the plan.
+    failed_records: HashMap<String, Diagnostic>,
     /// A formal has no concrete type while checking the declaration itself.
     type_arguments: HashMap<&'a str, Option<Type>>,
     /// Expanding one declaration can require instances of others.
@@ -340,6 +345,7 @@ impl<'a> Checker<'a> {
             folding,
             module_source: &parsed.source,
             parsed,
+            module: 0,
             source: &parsed.source,
             file: parsed.source.name().into(),
             contracts,
@@ -362,6 +368,7 @@ impl<'a> Checker<'a> {
             cyclic_params: HashSet::new(),
             generics: HashMap::new(),
             failed_instances: HashMap::new(),
+            failed_records: HashMap::new(),
             type_arguments: HashMap::new(),
             expanding: Vec::new(),
             names: HashMap::new(),
@@ -768,7 +775,12 @@ impl<'a> Checker<'a> {
                         id.name_span,
                     )?
                 } else {
-                    Type::Record(self.record_names.get(name)?.clone())
+                    let id = self.record_names.get(name)?.clone();
+                    if let Some(reason) = self.failed_records.get(&id) {
+                        self.diags.push(reason.clone());
+                        return None;
+                    }
+                    Type::Record(id)
                 }
             }
         };

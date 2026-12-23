@@ -355,7 +355,8 @@ impl Checker<'_> {
             let mut default = match (&source.inherited, &source.ty) {
                 _ if source.infer => inferred[i].take(),
                 (Some(Inherited::Constant(value)), Some(ty)) => {
-                    Some(expr::default_expr(value, ty, &self.pos(source.name.span)))
+                    let at = self.pos(source.name.span);
+                    Some(expr::default_expr(value, ty, &at, &self.records))
                 }
                 (Some(Inherited::Computed(computed)), _) => {
                     let own = |name: &str| indices.get(name).and_then(|&i| vars[i]);

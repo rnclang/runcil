@@ -53,6 +53,7 @@ impl Checker<'_> {
                     self.presence(fallback)
                 }
             }
+            ExprKind::Missing => Presence::Optional,
             ExprKind::Narrow { present: true, .. } => Presence::Present,
             ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => self.presence(value),
             _ => Presence::Present,
@@ -92,6 +93,40 @@ impl Checker<'_> {
             return None;
         }
         Some(value)
+    }
+
+    /// The argument that `wrap` makes of `value`. If the value can be missing
+    /// and the argument is not `required`, a missing value leaves the
+    /// argument unbound (language.md, section 5.7).
+    pub(crate) fn wrap_argument(
+        &mut self,
+        value: Expr,
+        span: Span,
+        required: bool,
+        wrap: impl FnOnce(&mut Self, Expr) -> Option<Expr>,
+    ) -> Option<Expr> {
+        if required || self.presence(&value) == Presence::Present {
+            let value = self.require_present(value, span)?;
+            return wrap(self, value);
+        }
+        let present = value.clone();
+        let wrapped = wrap(self, value)?;
+        let node = |ty: &Type, kind| Expr {
+            ty: ty.clone(),
+            at: wrapped.at.clone(),
+            level: Level::Public,
+            kind,
+        };
+        let condition = ExprKind::Test {
+            operand: Box::new(present),
+            test: PresenceTest::Present,
+        };
+        let kind = ExprKind::Conditional {
+            condition: Box::new(node(&Type::Bool, condition)),
+            fallback: Box::new(node(&wrapped.ty, ExprKind::Missing)),
+            value: Box::new(wrapped.clone()),
+        };
+        Some(node(&wrapped.ty, kind))
     }
 
     pub(super) fn presence_test(

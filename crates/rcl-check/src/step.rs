@@ -171,10 +171,11 @@ impl<'a> Checker<'a> {
     pub(crate) fn visible(&self, decl: &Decl, place: Place) -> bool {
         match (decl.kind, place) {
             (VarKind::Collect | VarKind::Each | VarKind::Param, _) => return true,
-            (_, Place::Default | Place::ArgumentDefault | Place::FieldDefault) => return false,
-            // A secret is visible in the whole scenario, but in no default
-            // (language.md, section 6.3).
+            (_, Place::Default | Place::FieldDefault) => return false,
+            // A secret is visible in the whole scenario, but in no default of
+            // a parameter (language.md, section 6.3).
             (VarKind::Secret, _) => return true,
+            (_, Place::ArgumentDefault) => return false,
             _ => {}
         }
         let depth = self.levels.len() - 1;
@@ -845,6 +846,7 @@ impl<'a> Checker<'a> {
         let mut target = self.target();
         let on = on.and_then(|on| {
             let Some(session) = self.on(on) else {
+                target = Machine::Unknown;
                 failed = true;
                 return None;
             };

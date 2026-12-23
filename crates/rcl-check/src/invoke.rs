@@ -1021,9 +1021,13 @@ impl<'a> Checker<'a> {
             (ArgValue::Expr(ast::Expr::Str(s)), _) if literal == Some(Literal::Script) => {
                 self.script(s, place)
             }
-            (ArgValue::Expr(expr), Type::Bytes) if arg.utf8 => self.utf8_input(expr, place),
-            (ArgValue::Expr(expr), Type::Stream) => self.stream_input(expr, place),
-            (_, Type::List(item)) if arg.single => self.list_or_item(value, place, &base, item),
+            (ArgValue::Expr(expr), Type::Bytes) if arg.utf8 => {
+                self.utf8_input(expr, place, &ty, arg.required)
+            }
+            (ArgValue::Expr(expr), Type::Stream) => self.stream_input(expr, place, arg.required),
+            (_, Type::List(item)) if arg.single => {
+                self.list_or_item(value, place, &ty, item, arg.required)
+            }
             (ArgValue::Fields(fields), _) => self.map(fields, &ty, place),
             // A value that can be missing leaves an argument that is not
             // required unbound (language.md, section 5.7).
@@ -1115,53 +1119,72 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// S7 applies at the argument boundary. A list that already fits wins,
-    /// even when the element type is itself a list.
+    /// The value of an argument with `single` (language.md, section 39.6). A
+    /// list in brackets or in a block is the list. Another value is taken as
+    /// it is if it is assignable to `ty`, the type of the argument, and is
+    /// one item otherwise.
     fn list_or_item(
         &mut self,
         arg: &ArgValue,
         place: Place,
         ty: &Type,
         item: &Type,
+        required: bool,
     ) -> Option<Expr> {
-        let value = match arg {
+        let list = crate::expr::required(ty);
+        let mut written = false;
+        let mut value = match arg {
             ArgValue::Fields(fields) => self.map(fields, item, place)?,
             ArgValue::Expr(expr) => {
-                let mut inner = expr;
-                while let ast::Expr::Paren { inner: child, .. } = inner {
-                    inner = child;
-                }
-                // Give an empty list its type and diagnose a bad element at
-                // its own span. Infer nonempty nested lists before choosing
-                // between the argument type and the element type.
-                let elements = inner.elements();
+                let inner = crate::expr::ungroup(expr);
+                written = inner.elements().is_some();
                 let hint = match inner {
-                    _ if elements.is_some_and(|items| {
-                        !matches!(item, Type::List(_))
-                            || items.is_empty()
-                            || items.into_iter().any(crate::expr::is_empty_list)
-                    }) =>
-                    {
-                        Some(ty)
-                    }
+                    _ if written => Some(list),
                     ast::Expr::Collect(c) if c.key.is_some() => Some(item),
-                    ast::Expr::Collect(_) if !matches!(item, Type::List(_)) => Some(ty),
+                    ast::Expr::Collect(_) if !matches!(item, Type::List(_)) => Some(list),
                     ast::Expr::Fields(_) | ast::Expr::Record(_) => Some(item),
-                    _ => None,
+                    // The type of the value decides. Its literals take the
+                    // type that they are checked against.
+                    _ => {
+                        let found = self.probe(|checker| checker.first_look(expr, place, None));
+                        match found.as_ref().map(|value| &value.ty) {
+                            // A list whose elements do not say its type.
+                            Some(found @ Type::List(_)) if self.unknown(found) => Some(list),
+                            Some(found) if self.takes_list(found, ty) => None,
+                            Some(Type::List(_)) if !matches!(item, Type::List(_) | Type::Any) => {
+                                Some(list)
+                            }
+                            _ => Some(item),
+                        }
+                    }
                 };
-                self.expr(expr, place, hint)?
+                self.optional(expr, place, hint)?
             }
         };
-        if &value.ty == ty || matches!(&value.ty, Type::Nullable(t) if t.as_ref() == ty) {
-            return self.fits(arg.span(), value, Some(ty));
+        let span = arg.span();
+        if written || self.takes_list(&value.ty, ty) {
+            if required {
+                value = self.require_present(value, span)?;
+            }
+            return self.fits(span, value, Some(ty));
         }
-        let value = self.fits(arg.span(), value, Some(item))?;
-        Some(Expr {
-            ty: ty.clone(),
-            at: self.pos(arg.span()),
-            level: Level::Public,
-            kind: ExprKind::List { items: vec![value] },
+        self.wrap_argument(value, span, required, |checker, value| {
+            let value = checker.fits(span, value, Some(item))?;
+            Some(Expr {
+                ty: list.clone(),
+                at: checker.pos(span),
+                level: Level::Public,
+                kind: ExprKind::List { items: vec![value] },
+            })
         })
+    }
+
+    /// Whether an argument of the type `ty` with `single` takes a value of the
+    /// type `found` as the list. A list that can be null does not become an
+    /// item: it is the error of every argument.
+    fn takes_list(&self, found: &Type, ty: &Type) -> bool {
+        let list = crate::expr::required(found);
+        self.assignable(found, ty) || (matches!(list, Type::List(_)) && self.assignable(list, ty))
     }
 
     /// A block of fields for an argument of the type `map[E]`
@@ -1258,7 +1281,7 @@ impl<'a> Checker<'a> {
                 // The error of a constant key is reported with the whole
                 // argument, by `argument`.
                 let same = if consts::is_constant(key) {
-                    match consts::eval(key) {
+                    match consts::eval(key, &self.records) {
                         Ok(Some(value)) => value.as_str().map(str::to_owned),
                         _ => None,
                     }
@@ -1342,7 +1365,8 @@ impl<'a> Checker<'a> {
             let (Some(default), Ok(ty)) = (&arg.default, arg.ty.parse::<Type>()) else {
                 continue;
             };
-            let default = |at: &Pos| crate::expr::default_expr(&constant(default), &ty, at);
+            let default = constant(default);
+            let default = |at: &Pos| crate::expr::default_expr(&default, &ty, at, &self.records);
             if let Some(bound) = args.iter_mut().find(|a| a.name == arg.name) {
                 if self.presence(&bound.value) != Presence::Present {
                     let default = default(&bound.at);

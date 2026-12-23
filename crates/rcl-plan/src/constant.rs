@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::Type;
+use crate::{RecordType, Type};
 
 /// A checked field default. An explicit null survives a plan round trip
 /// independently of a field without a default.
@@ -26,31 +26,58 @@ pub enum Constant {
     Duration(i64),
     /// A Unicode string.
     String(String),
+    /// Bytes.
+    Bytes(Vec<u8>),
     /// Values of one element type.
     List(Vec<Constant>),
     /// Named values of one element type.
     Map(BTreeMap<String, Constant>),
+    /// The fields of a record that are present, by their names.
+    Record(BTreeMap<String, Constant>),
 }
 
 impl Constant {
-    pub(super) fn fits(&self, ty: &Type) -> bool {
+    /// Whether the constant has the type `ty`. `record` gives the layout of
+    /// a record type.
+    pub(super) fn fits<'a>(
+        &self,
+        ty: &Type,
+        record: &impl Fn(&str) -> Option<&'a RecordType>,
+    ) -> bool {
+        let fits = |value: &Self, ty: &Type| value.fits(ty, record);
         match (self, ty) {
             (
-                Self::Null | Self::Bool(_) | Self::Int(_) | Self::String(_) | Self::Duration(_),
+                Self::Null
+                | Self::Bool(_)
+                | Self::Int(_)
+                | Self::String(_)
+                | Self::Bytes(_)
+                | Self::Duration(_),
                 Type::Any,
             )
             | (Self::Null, Type::Nullable(_))
             | (Self::Bool(_), Type::Bool)
             | (Self::Int(_), Type::Int)
             | (Self::String(_), Type::String)
+            | (Self::Bytes(_), Type::Bytes)
             | (Self::Duration(_), Type::Duration) => true,
             (Self::Float(bits), Type::Float | Type::Any) => f64::from_bits(*bits).is_finite(),
             (Self::Datetime(s), Type::Datetime | Type::Any) => utc_instant(s),
-            (Self::List(items), Type::Any) => items.iter().all(|v| v.fits(ty)),
-            (Self::Map(items), Type::Any) => items.values().all(|v| v.fits(ty)),
-            (_, Type::Nullable(inner)) => self.fits(inner),
-            (Self::List(items), Type::List(inner)) => items.iter().all(|v| v.fits(inner)),
-            (Self::Map(items), Type::Map(inner)) => items.values().all(|v| v.fits(inner)),
+            (Self::List(items), Type::Any) => items.iter().all(|v| fits(v, ty)),
+            (Self::Map(items), Type::Any) => items.values().all(|v| fits(v, ty)),
+            (_, Type::Nullable(inner)) => fits(self, inner),
+            (Self::List(items), Type::List(inner)) => items.iter().all(|v| fits(v, inner)),
+            (Self::Map(items), Type::Map(inner)) => items.values().all(|v| fits(v, inner)),
+            (Self::Record(values), Type::Record(name)) => record(name).is_some_and(|declared| {
+                let fields = &declared.fields;
+                values
+                    .keys()
+                    .all(|name| fields.iter().any(|f| f.name == *name))
+                    && fields.iter().all(|field| match values.get(&field.name) {
+                        Some(value) => fits(value, &field.ty),
+                        None => field.optional,
+                    })
+            }),
             _ => false,
         }
     }
@@ -71,13 +98,34 @@ impl Constant {
             Self::Datetime(text) => json!({"$datetime": text}),
             Self::Duration(n) => json!({"$duration": format!("{n}ns")}),
             Self::String(s) => Value::String(s.clone()),
+            Self::Bytes(bytes) => json!({"$bytes": base64(bytes)}),
             Self::List(items) => Value::Array(items.iter().map(Self::json).collect()),
             Self::Map(items) => {
                 let map: Value = items.iter().map(|(k, v)| (k.clone(), v.json())).collect();
                 json!({"$map": map})
             }
+            // The name of a field is an identifier, so it is no marker.
+            Self::Record(fields) => fields.iter().map(|(k, v)| (k.clone(), v.json())).collect(),
         }
     }
+}
+
+/// The base64 form with padding (RFC 4648, section 4), as the notation has it.
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for group in bytes.chunks(3) {
+        let byte = |i: usize| u32::from(group.get(i).copied().unwrap_or(0));
+        let bits = byte(0) << 16 | byte(1) << 8 | byte(2);
+        for i in 0..4 {
+            out.push(if i <= group.len() {
+                char::from(DIGITS[(bits >> (18 - 6 * i)) as usize & 63])
+            } else {
+                '='
+            });
+        }
+    }
+    out
 }
 
 // The fold crate writes UTC with an optional fractional second. Validate

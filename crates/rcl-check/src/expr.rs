@@ -441,9 +441,16 @@ impl Checker<'_> {
         self.fits(expr.span(), value, expected)
     }
 
-    /// A bytes argument marked `utf8` also accepts a string. Apply the
-    /// conversion once to the complete argument, including a default.
-    pub(super) fn utf8_input(&mut self, expr: &ast::Expr, place: Place) -> Option<Expr> {
+    /// An argument of the type `ty`, `bytes` or `bytes?`, with the marker
+    /// `utf8` also accepts a string. Apply the conversion once to the
+    /// complete argument, including a default.
+    pub(super) fn utf8_input(
+        &mut self,
+        expr: &ast::Expr,
+        place: Place,
+        ty: &Type,
+        required: bool,
+    ) -> Option<Expr> {
         // A byte context can infer a generic result such as first([]).
         // Probe in an isolated checker: string expressions must retain their
         // own type so the complete argument is encoded only once below.
@@ -458,28 +465,29 @@ impl Checker<'_> {
             self.optional(expr, place, None)?
         };
         let span = ungroup(expr).span();
-        let ty = match &value.ty {
-            Type::Nullable(t) => t.as_ref(),
-            t => t,
-        };
-        if !matches!(ty, Type::String | Type::Bytes | Type::Null) {
+        if !matches!(
+            self::required(&value.ty),
+            Type::String | Type::Bytes | Type::Null
+        ) {
             self.error(Code::TypeMismatch, span, "expected bytes or a string");
             return None;
         }
-        let value = self.require_present(value, span)?;
-        let value = self.fits(span, value, None)?;
-        if value.ty == Type::Bytes {
-            return Some(value);
-        }
-        Some(Expr {
-            at: value.at.clone(),
-            ty: Type::Bytes,
-            level: Level::Public,
-            kind: ExprKind::Call {
-                function: "convert".into(),
-                args: vec![value],
-                argument_indices: Vec::new(),
-            },
+        self.wrap_argument(value, span, required, |checker, value| {
+            // A value that already has the type stays, also a null.
+            if checker.assignable(&value.ty, ty) {
+                return Some(value);
+            }
+            let value = checker.fits(span, value, None)?;
+            Some(Expr {
+                at: value.at.clone(),
+                ty: Type::Bytes,
+                level: Level::Public,
+                kind: ExprKind::Call {
+                    function: "convert".into(),
+                    args: vec![value],
+                    argument_indices: Vec::new(),
+                },
+            })
         })
     }
 
@@ -1694,8 +1702,17 @@ impl Checker<'_> {
             return None;
         }
         // A module's templates and its scenario are checked separately.
-        // The block's position identifies it in both scopes.
-        let name = format!("record.{}.{}", self.catalog.module, block.span.start);
+        // The block's position identifies it in both scopes. The default of a
+        // field of an imported type has a position in the file of its module.
+        // A template file has positions of its own, and several templates can
+        // share it with other types of their parameters.
+        let module = self.module;
+        let start = block.span.start;
+        let name = if std::ptr::eq(self.source, self.module_source) {
+            format!("record.{module}.{start}")
+        } else {
+            format!("record.{module}.{}.{start}", self.scope)
+        };
         self.records.insert(
             name.clone(),
             RecordType {

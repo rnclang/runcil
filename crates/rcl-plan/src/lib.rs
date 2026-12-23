@@ -1828,7 +1828,8 @@ impl<'a> Validator<'a> {
             for field in &record.fields {
                 self.ty(&field.ty)?;
                 if let Some(value) = &field.default
-                    && (field.optional || !value.fits(&field.ty))
+                    && (field.optional
+                        || !value.fits(&field.ty, &|name| self.records.get(name).copied()))
                 {
                     fail!("invalid default for field {}.{}", record.name, field.name);
                 }

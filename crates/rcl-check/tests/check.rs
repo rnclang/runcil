@@ -25,6 +25,11 @@ fn unfolded(source: &str) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
         .map(|checked| checked.plan)
 }
 
+/// The value of a constant without a record.
+fn eval(expr: &rcl_plan::Expr) -> Result<Option<rcl_fold::Value>, rcl_diag::Diagnostic> {
+    rcl_fold::eval(expr, &rcl_fold::Records::new())
+}
+
 #[test]
 fn record_declarations_resolve_later_types_and_keep_embedded_field_order() {
     let source = r#"type Node:
@@ -722,6 +727,150 @@ output: server
     assert!(p.validate().is_err());
 }
 
+/// A constant expression can hold records (language.md, section 8.10).
+#[test]
+fn records_and_bytes_are_constant() {
+    use rcl_plan::Constant;
+    let source = r#"type R:
+    a: int
+    b?: string
+
+type Q:
+    r: R = R {a: 1 + 1}
+    rs: list[R?] = [{a: 1}, null, {b: "x", a: 2}]
+    n: int = {deep: {port: 80}}.deep.port
+    data: bytes = hex.decode("00ff")
+    dynamic: any = {a: 1, data: hex.decode("ff")}
+
+param q: Q = Q {}
+param p: partial[Q]
+
+output: q.r.a
+"#;
+    let int = Constant::Int;
+    let record = |fields: &[(&str, Constant)]| {
+        let fields = fields.iter().map(|(k, v)| ((*k).to_owned(), v.clone()));
+        Constant::Record(fields.collect())
+    };
+    let expected = [
+        record(&[("a", int(2))]),
+        Constant::List(vec![
+            record(&[("a", int(1))]),
+            Constant::Null,
+            record(&[("a", int(2)), ("b", Constant::String("x".into()))]),
+        ]),
+        int(80),
+        Constant::Bytes(vec![0, 255]),
+        Constant::Map(
+            [
+                ("a".to_owned(), int(1)),
+                ("data".to_owned(), Constant::Bytes(vec![255])),
+            ]
+            .into(),
+        ),
+    ];
+    for plan in [check_all(source).unwrap(), unfolded(source).unwrap()] {
+        round_trip("records in defaults", &plan);
+        let fields = &plan.record("Q").unwrap().fields;
+        let defaults: Vec<_> = fields.iter().map(|f| f.default.clone().unwrap()).collect();
+        assert_eq!(defaults, expected);
+    }
+    // A default of the wrong shape is no plan.
+    let mut plan = check_all(source).unwrap();
+    let i = plan.types.iter().position(|t| t.name == "Q").unwrap();
+    for default in [record(&[]), record(&[("a", int(1)), ("c", int(1))])] {
+        plan.types[i].fields[0].default = Some(default);
+        assert!(plan.validate().is_err());
+    }
+
+    // A part that the evaluation does not reach has no error, as in the same
+    // expression with a list.
+    for (value, error) in [
+        ("1 if {a: 1} == {a: 1} else 1 / 0", None),
+        (r#"json({a: 1}) if true else "$(1 / 0)""#, None),
+        ("{a: 1, b: 2}.b == 2 or 1 / 0 == 1", None),
+        ("json({a: 1}) == '{}' or 1 / 0 == 1", Some("RCL4002")),
+        ("[1, {a: 1}.a - 1][1] / {a: 0}.a", Some("RCL4002")),
+    ] {
+        let source = format!("values:\n    v: {value}\n");
+        for result in [check_all(&source), unfolded(&source)] {
+            let errors = result.err().unwrap_or_default();
+            let codes: Vec<_> = errors.iter().map(|d| d.code.to_string()).collect();
+            assert_eq!(codes, Vec::from_iter(error), "{source}");
+        }
+    }
+}
+
+/// An error in a declaration explains every use of its name (values.md,
+/// section 17).
+#[test]
+fn an_error_in_a_declaration_gives_no_second_diagnostic() {
+    let default = "type D:\n    a: string = nosuch\n    b: int = 1\n\n";
+    // Each row: the source, and the only error.
+    for (source, code, at) in [
+        (
+            "template t:\n    param nodes: list[Node]\n    values:\n        names: collect\n            each: node in nodes\n            item: node.name\n    text: json(names)\n".to_owned(),
+            "RCL2005",
+            (2, 23),
+        ),
+        (
+            format!("{default}param d: D\nparam p: partial[D]\n\nmessage \"$(d.b) $(p.b)\"\nmessage json(D {{b: 2}})\n"),
+            "RCL2001",
+            (2, 17),
+        ),
+        (
+            format!("{default}type E:\n    embed D\n    d: list[D]\n\nparam e: E\n\ntemplate t:\n    param d: D\n    text: \"$(d.b)\"\n\nmessage \"$(e.b)\"\nmessage render(t, d: {{b: 1}})\n"),
+            "RCL2001",
+            (2, 17),
+        ),
+        (
+            "type A:\n    b: B?\n\ntype B:\n    a: A?\n    n: int\n\ntype C:\n    a: A\n\nparam b: B\nparam c: C\n\nmessage \"$(b.n) $(c.a.b.n)\"\n".to_owned(),
+            "RCL2008",
+            (1, 6),
+        ),
+    ] {
+        let errors = check_all(&source).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(errors[0].code.to_string(), code);
+        assert_eq!((errors[0].position.line, errors[0].position.column), at);
+    }
+}
+
+/// An argument of `render` and an entry of `input` have the type of the
+/// parameter, like an argument of a module.
+#[test]
+fn the_parameter_of_a_template_gives_an_argument_its_type() {
+    let head = "type Server:\n    host: string\n    port: int = 80\n\ntemplate t:\n    param ratio: float = 1.5\n    param ratios: list[float] = []\n    param server: Server = Server {host: \"x\"}\n    text: \"$ratio $(json(ratios)) $(json(server))\"\n\n";
+    for (short, full) in [
+        ("ratio: 2", "ratio: 2.0"),
+        ("2", "2.0"),
+        ("ratios: [1, 2]", "ratios: [1.0, 2.0]"),
+        ("server: {host: \"a\"}", "server: Server {host: \"a\"}"),
+    ] {
+        let [short, full] = [short, full].map(|args| {
+            let source = format!("{head}output: render(t, {args})\n");
+            let plan = check_all(&source).unwrap_or_else(|d| panic!("{args}: {d:?}"));
+            round_trip(args, &plan);
+            without_positions(&plan)
+        });
+        assert_eq!(short, full);
+    }
+    let test = format!(
+        "{head}test \"input\":\n    template: t\n    input:\n        ratio: 2\n        server:\n            host: \"b\"\n    expect: \"\"\n"
+    );
+    check_all(&test).unwrap();
+    // The error is still that of the argument, after those of the call.
+    for (args, code) in [
+        ("ratio: \"a\"", "RCL2301"),
+        ("server: {}", "RCL2203"),
+        ("ratio: \"a\", other: 1", "RCL2202"),
+    ] {
+        let errors = check_all(&format!("{head}output: render(t, {args})\n")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{args}: {errors:?}");
+        assert_eq!(errors[0].code.to_string(), code, "{args}");
+    }
+}
+
 #[test]
 fn record_field_defaults_diagnose_even_unused_types() {
     for (expr, code, column) in [
@@ -988,7 +1137,7 @@ fn conversions_reuse_value_rules_for_scalars_bytes_and_collections() {
     ] {
         let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
         round_trip(source, &plan);
-        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+        let value = eval(plan.scenario.output.as_ref().unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(value.as_bool(), Some(true), "{source}");
@@ -1065,9 +1214,7 @@ fn scalar_types_share_runtime_conversions_for_constants() {
         ),
     ] {
         let p = check_all(&format!("output: {expr}\n")).unwrap();
-        let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
-            .unwrap()
-            .unwrap();
+        let value = eval(p.scenario.output.as_ref().unwrap()).unwrap().unwrap();
         assert_eq!(value.as_bool(), Some(expected), "{expr}");
     }
     for (ty, bad) in [
@@ -1300,7 +1447,7 @@ fn document_encoders_keep_data_types_and_named_defaults() {
     ] {
         let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
         round_trip(source, &plan);
-        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+        let value = eval(plan.scenario.output.as_ref().unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(value.as_bool(), Some(true), "{source}");
@@ -1370,7 +1517,7 @@ fn ordered_overloads_fold_the_common_type_and_compare_equal_inputs() {
     ] {
         let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
         round_trip(source, &plan);
-        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+        let value = eval(plan.scenario.output.as_ref().unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(value.as_bool(), Some(true), "{source}");
@@ -1418,7 +1565,7 @@ fn collection_calls_infer_elements_and_apply_expected_types() {
     ] {
         let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
         round_trip(source, &plan);
-        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+        let value = eval(plan.scenario.output.as_ref().unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(value.as_bool(), Some(true), "{source}");
@@ -1711,7 +1858,7 @@ fn format_checks_follow_argument_binding_and_preserve_missing_results() {
     ] {
         let plan = check_all(source).unwrap();
         round_trip(source, &plan);
-        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+        let value = eval(plan.scenario.output.as_ref().unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(value.as_bool(), Some(true), "{source}");
@@ -1724,10 +1871,7 @@ fn eager_calls_bind_by_name_and_reject_invalid_parameter_layouts() {
     let plan = unfolded(source).unwrap();
     round_trip("named function arguments", &plan);
     let output = plan.scenario.output.as_ref().unwrap();
-    assert_eq!(
-        rcl_fold::eval(output).unwrap().unwrap().as_str(),
-        Some("one-two")
-    );
+    assert_eq!(eval(output).unwrap().unwrap().as_str(), Some("one-two"));
     for indices in [vec![1], vec![1, 1], vec![1, 2], vec![], vec![0, 1]] {
         let mut bad = plan.clone();
         let ExprKind::Call {
@@ -1792,7 +1936,7 @@ fn eager_calls_follow_source_order_in_the_folder_and_use_parameter_types() {
     ] {
         let plan = check_all(&format!("output: {expr}\n")).unwrap();
         round_trip(expr, &plan);
-        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+        let value = eval(plan.scenario.output.as_ref().unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(value.as_str(), Some(expected), "{expr}");
@@ -1914,7 +2058,6 @@ fn utf8_arguments_obey_the_contract_and_report_the_original_position() {
         ("42", "RCL2301"),
         ("null", "RCL2304"),
         ("text", "RCL2304"),
-        (r#"bindings["key"]"#, "RCL2303"),
         ("(42)", "RCL2301"),
         ("(null)", "RCL2304"),
         ("(text)", "RCL2304"),
@@ -1933,6 +2076,19 @@ fn utf8_arguments_obey_the_contract_and_report_the_original_position() {
     let parsed = rcl_syntax::parse("main.rcl", b"exec \"cat\", stdin: \"x\"\n");
     let errors = rcl_check::check(&parsed, &contracts, &Profile::all(&contracts)).unwrap_err();
     assert_eq!(errors[0].code.to_string(), "RCL2301");
+}
+
+/// A value that has the type of the argument stays, and a missing one leaves
+/// an argument without a default unbound (language.md, sections 5.7 and 6.7).
+#[test]
+fn utf8_arguments_take_a_value_that_can_be_missing() {
+    let source = r#"param bindings: map[string]
+param data: bytes = convert[bytes]("x")
+exec "cat", stdin: bindings["key"]
+exec "cat", stdin: args.data
+"#;
+    let plan = check_utf8(source).unwrap();
+    round_trip("utf8 arguments that can be missing", &plan);
 }
 
 /// The expression that a stream argument reads, without the widening to
@@ -2300,9 +2456,7 @@ fn signed_arithmetic_and_ordering_fold_like_the_runtime() {
     ] {
         let p = check_all(&format!("output: {expr}\n")).unwrap();
         round_trip(expr, &p);
-        let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
-            .unwrap()
-            .unwrap();
+        let value = eval(p.scenario.output.as_ref().unwrap()).unwrap().unwrap();
         assert_eq!(value.as_int(), Some(want), "{expr}");
     }
     for (expr, want) in [
@@ -2314,9 +2468,7 @@ fn signed_arithmetic_and_ordering_fold_like_the_runtime() {
         ("true or 1 / 0 < 2", true),
     ] {
         let p = check_all(&format!("output: {expr}\n")).unwrap();
-        let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
-            .unwrap()
-            .unwrap();
+        let value = eval(p.scenario.output.as_ref().unwrap()).unwrap().unwrap();
         assert_eq!(value.as_bool(), Some(want), "{expr}");
     }
 }
@@ -2326,9 +2478,7 @@ fn arithmetic_with_floats_durations_and_instants_uses_the_runtime_rules() {
     let folded = |expr: &str| {
         let p = check_all(&format!("output: {expr}\n")).unwrap();
         round_trip(expr, &p);
-        rcl_fold::eval(p.scenario.output.as_ref().unwrap())
-            .unwrap()
-            .unwrap()
+        eval(p.scenario.output.as_ref().unwrap()).unwrap().unwrap()
     };
     for (expr, want) in [
         ("1.25 + 0.25", 1.5),
@@ -2435,9 +2585,7 @@ output:
         ("9223372036854775808 + 0.0", 9223372036854775808.0),
     ] {
         let p = check_all(&format!("output: {expr}\n")).unwrap();
-        let actual = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
-            .unwrap()
-            .unwrap();
+        let actual = eval(p.scenario.output.as_ref().unwrap()).unwrap().unwrap();
         assert_eq!(actual.as_float(), Some(want), "{expr}");
     }
 }
@@ -2701,9 +2849,7 @@ fn nullable_values_keep_their_common_type_and_source_order() {
     }
 
     let p = check_all("output: [[], null, [1], []]\n").unwrap();
-    let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
-        .unwrap()
-        .unwrap();
+    let value = eval(p.scenario.output.as_ref().unwrap()).unwrap().unwrap();
     let items = value.as_list().unwrap();
     assert!(items[0].as_list().unwrap().is_empty());
     assert!(items[1].is_null());
@@ -2718,9 +2864,7 @@ fn null_defaults_accept_both_alternatives_and_compare_as_values() {
     round_trip("nullable parameters", &p);
     for (expr, expected) in [("null == null", true), ("null != null", false)] {
         let p = check_all(&format!("output: {expr}\n")).unwrap();
-        let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
-            .unwrap()
-            .unwrap();
+        let value = eval(p.scenario.output.as_ref().unwrap()).unwrap().unwrap();
         assert_eq!(value.as_bool(), Some(expected));
     }
 }
@@ -2840,7 +2984,7 @@ commands:
             "defaults for install: names: \"curl\"\ninstall\n",
             1,
         ),
-        ("list[int]", "install [1, 2]\n", 1),
+        ("list[int]", "param x: list[int]\ninstall x\n", 1),
         ("list[int]", "install [[1], [2]]\n", 2),
         ("list[int]", "install [[]]\n", 1),
         ("map[int]", "install:\n    names:\n        \"a\": 1\n", 1),
@@ -2864,6 +3008,12 @@ commands:
         ("install [80]\n", "RCL2301", (1, 10)),
         ("param x: string?\ninstall x\n", "RCL2304", (2, 9)),
         ("param x: list[string]?\ninstall x\n", "RCL2304", (2, 9)),
+        // An argument that is required needs a value.
+        (
+            "param x: string = \"a\"\ninstall args.x\n",
+            "RCL2303",
+            (2, 9),
+        ),
         (
             "install [\"a\", \"b\"], hosts: \"one\"\n",
             "RCL2301",
@@ -2874,6 +3024,64 @@ commands:
         let d = &errors[0];
         assert_eq!(d.code.to_string(), code, "{source}: {d:?}");
         assert_eq!((d.position.line, d.position.column), at, "{source}: {d:?}");
+    }
+}
+
+/// Every value of an argument with `single` that is assignable to its type is
+/// the list, and only another value is one item (language.md, section 39.6).
+#[test]
+fn an_argument_with_single_takes_an_assignable_value_as_it_is() {
+    let check = |ty: &str, source: &str| {
+        let contract = Contract::parse(&format!(
+            "contract: 1\nname: case\ncommands:\n  install:\n    changed: computed\n    arguments:\n      names:\n        type: {ty}\n        single: true\n"
+        ))
+        .unwrap();
+        let source = format!(
+            "param names: list[string]\nparam maybe: list[string]?\nparam c: bool\nparam one: string = \"x\"\ninstall names: {source}\n"
+        );
+        let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+        let mut cs = contracts();
+        cs.push(contract);
+        rcl_check::check(&parsed, &cs, &Profile::all(&cs))
+    };
+    // Each row: the type of the argument, a value, and the value that means
+    // the same.
+    for (ty, value, same) in [
+        ("list[any]", "names", "(names)"),
+        ("list[any]", "one", "[one]"),
+        ("list[string?]", "names", "(names)"),
+        ("list[float]", "1", "[1.0]"),
+        ("list[float]", "1 if c else 2", "[1.0 if c else 2.0]"),
+        ("list[float]", "[1] if c else [2]", "[1.0] if c else [2.0]"),
+        ("list[list[string]]", "names", "[names]"),
+        ("list[any]", "[] if c else []", "([] if c else [])"),
+        ("list[map[int]]", "{a: 1}", "[{a: 1}]"),
+        ("list[map[int]]", "{}", "[{}]"),
+    ] {
+        let [value, same] = [value, same].map(|source| {
+            let plan = check(ty, source).unwrap_or_else(|d| panic!("{ty} {source}: {d:?}"));
+            round_trip(source, &plan);
+            without_positions(&plan)
+        });
+        assert_eq!(value, same, "{ty}");
+    }
+    // A value that can be missing leaves the argument unbound, alone and as
+    // an item (section 5.7).
+    for (ty, value) in [("list[string]", "args.one"), ("list[any]", "args.one")] {
+        round_trip(value, &check(ty, value).unwrap());
+    }
+    for (ty, value, code) in [
+        ("list[any]", "maybe", "RCL2304"),
+        ("list[int]", "names", "RCL2301"),
+        ("list[list[int]]", "[1, 2]", "RCL2301"),
+    ] {
+        let errors = check(ty, value).unwrap_err();
+        assert_eq!(
+            errors.len(),
+            if value == "[1, 2]" { 2 } else { 1 },
+            "{errors:?}"
+        );
+        assert_eq!(errors[0].code.to_string(), code, "{ty} {value}");
     }
 }
 
@@ -3093,14 +3301,12 @@ fn fallback_values_infer_types_and_bind_arguments() {
 fn fallback_constants_never_evaluate_an_unused_branch() {
     for expr in ["7 ?? 1 / 0", "default(7, parse[int](\"x\"))", "null ?? 7"] {
         let p = check_all(&format!("output: {expr}\n")).unwrap();
-        let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
-            .unwrap()
-            .unwrap();
+        let value = eval(p.scenario.output.as_ref().unwrap()).unwrap().unwrap();
         assert_eq!(value.as_int(), Some(7));
     }
     let p = check_all("output: default(null, 1 / 0)\n").unwrap();
     assert!(
-        rcl_fold::eval(p.scenario.output.as_ref().unwrap())
+        eval(p.scenario.output.as_ref().unwrap())
             .unwrap()
             .unwrap()
             .is_null()
@@ -3199,9 +3405,7 @@ fn conditional_values_share_types_and_use_the_expected_branch_type() {
 fn conditional_constants_evaluate_only_the_selected_branch() {
     for expr in ["7 if true else 1 / 0", "parse[int](\"x\") if false else 7"] {
         let p = check_all(&format!("output: {expr}\n")).unwrap();
-        let value = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
-            .unwrap()
-            .unwrap();
+        let value = eval(p.scenario.output.as_ref().unwrap()).unwrap().unwrap();
         assert_eq!(value.as_int(), Some(7));
     }
     // A constant within a dynamic conditional is checked on its own.
@@ -3255,9 +3459,7 @@ fn match_constants_only_evaluate_the_selected_arm() {
         let source =
             format!("output: match {subject}\n    {pattern}: 1\n    else: parse[int](\"x\")\n");
         let p = check_all(&source).unwrap();
-        let chosen = rcl_fold::eval(p.scenario.output.as_ref().unwrap())
-            .unwrap()
-            .unwrap();
+        let chosen = eval(p.scenario.output.as_ref().unwrap()).unwrap().unwrap();
         assert_eq!(chosen.as_int(), Some(1));
     }
     let source = "param n: int\noutput: match n\n    0: 1\n    else: parse[int](\"x\")\n";
@@ -4143,14 +4345,22 @@ fn values_that_stay_public() {
 }
 
 #[test]
-fn a_secret_is_no_default() {
-    for source in [
-        "secret token: string\nparam name = token\n",
-        "secret token: string\n\ndefaults for exec:\n    env:\n        TOKEN: token\n",
-    ] {
-        let errors = check_all(source).unwrap_err();
-        assert_eq!(errors[0].code.to_string(), "RCL2009", "{source}");
-    }
+fn a_secret_is_visible_everywhere_but_in_the_default_of_a_parameter() {
+    let source = "secret token: string\nparam name = token\n";
+    let errors = check_all(source).unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2009");
+    // `defaults` reads the names that are visible where it stands: not a
+    // value of the scenario, which follows it.
+    let source = "defaults for exec:\n    workdir: later\n\nvalues:\n    later: \"x\"\n";
+    let errors = check_all(source).unwrap_err();
+    assert_eq!(errors[0].code.to_string(), "RCL2009");
+    let env = "env: \"TOKEN\": token";
+    let short = format!("secret token: string\n\ndefaults for exec:\n    {env}\n\nexec [\"x\"]\n");
+    let full = format!("secret token: string\n\nexec [\"x\"]:\n    {env}\n");
+    assert_eq!(
+        without_positions(&check_all(&short).unwrap()),
+        without_positions(&check_all(&full).unwrap())
+    );
 }
 
 #[test]
@@ -5648,7 +5858,7 @@ fn type_tests_of_constants_use_exact_runtime_kinds() {
         let p = check_all(&format!("output: {expr}")).unwrap_or_else(|d| panic!("{expr} {d:?}"));
         let out = p.scenario.output.as_ref().unwrap();
         assert_eq!(
-            rcl_fold::eval(out).unwrap(),
+            eval(out).unwrap(),
             Some(rcl_fold::Value::bool(expected)),
             "{expr}"
         );
@@ -5696,7 +5906,7 @@ fn presence_tests_treat_false_zero_and_empty_values_as_supplied() {
             let source = format!("output: {expr} {predicate}\n");
             let p = check_all(&source).unwrap();
             let out = p.scenario.output.as_ref().unwrap();
-            let value = rcl_fold::eval(out).unwrap().unwrap();
+            let value = eval(out).unwrap().unwrap();
             assert_eq!(value.as_bool(), Some(want), "{source}");
         }
     }
@@ -5991,7 +6201,7 @@ fn document_decoders_fold_typed_selections_and_keep_the_parameter_order() {
     ] {
         let plan = check_all(source).unwrap_or_else(|e| panic!("{source} {e:?}"));
         round_trip(source, &plan);
-        let value = rcl_fold::eval(plan.scenario.output.as_ref().unwrap())
+        let value = eval(plan.scenario.output.as_ref().unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(value.as_bool(), Some(true), "{source}");

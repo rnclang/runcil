@@ -801,6 +801,73 @@ fn a_step_is_checked_with_the_profile_of_its_target() {
     }
 }
 
+/// A marker takes a value of the type of the parameter as it is, also one
+/// that can be null, and a missing value leaves the parameter unbound
+/// (language.md, sections 5.7 and 6.7).
+#[test]
+fn a_marked_parameter_takes_a_value_of_its_type() {
+    let op = r#"primary param single items: list[string]? = null
+param single names: list[any] = ["x"]
+param utf8 data: bytes? = null
+
+message "$(json(items)) $(json(names)) $(data == null)"
+"#;
+    let source = r#"import "./op.rcl"
+
+param items: list[string]? = null
+param data: bytes? = null
+param name: string = "a"
+
+op items, data: data
+op null, names: items ?? []
+op names: args.name, data: args.name
+"#;
+    let plan = check(source, &[("op.rcl", op)]).unwrap().plan;
+    plan.validate().unwrap();
+    let types: Vec<Vec<_>> = plan
+        .scenario
+        .steps
+        .iter()
+        .map(|step| match step {
+            Step::Operation(op) => op.args.iter().map(|a| a.value.ty.to_string()).collect(),
+            step => panic!("an operation: {step:?}"),
+        })
+        .collect();
+    assert_eq!(
+        types,
+        [
+            vec!["list[string]?", "bytes?"],
+            vec!["list[string]?", "list[any]"],
+            vec!["list[any]", "bytes?"],
+        ]
+    );
+}
+
+/// A step on a session with an error gets no profile, so it has no second
+/// error (values.md, section 17).
+#[test]
+fn a_session_with_an_error_gives_its_steps_no_profile() {
+    let contracts = rcl_contract::spec();
+    for (session, code) in [
+        ("sessions:\n    web: ssh:\n        host: \"h\"\n", "RCL2203"),
+        ("session web: nosuch\n", "RCL2005"),
+        ("", "RCL2301"),
+    ] {
+        let source = format!(
+            "import \"./a.rcl\"\n\n{session}\ngroup \"g\":\n    on: web\n    steps:\n        file \"/a\", content: \"\"\n        a\n"
+        );
+        let files = [(
+            "a.rcl".to_owned(),
+            "file \"/a\", content: \"\"\n".to_owned(),
+        )];
+        let project = Project::memory(&source, &files, &linux(), Limits::default()).unwrap();
+        let profiles = profiles("darwin", None, true);
+        let errors = project.check_profiles(&contracts, &profiles).unwrap_err();
+        assert_eq!(errors.len(), 1, "{session}: {errors:?}");
+        assert_eq!(errors[0].code.to_string(), code);
+    }
+}
+
 /// The steps of the entry, the modules `a.rcl` and `b.rcl`, and the place of
 /// the only error.
 type ModuleRow<'a> = (&'a str, &'a str, &'a str, Option<(&'a str, u32, u32)>);

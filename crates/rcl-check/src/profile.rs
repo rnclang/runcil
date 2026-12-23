@@ -22,6 +22,8 @@ pub(crate) enum Machine<'a> {
     /// Each invocation of the module gives it: 0 is the target, and the
     /// required sessions follow in the order of their declarations.
     Given(usize),
+    /// The session has an error, so a step on it gets no second one.
+    Unknown,
 }
 
 impl<'a> Machine<'a> {
@@ -112,6 +114,7 @@ impl<'a> Checker<'a> {
                 self.uses.needs.push((index, position, need));
                 true
             }
+            Machine::Unknown => true,
         }
     }
 
