@@ -122,6 +122,7 @@ fn plan(types: Vec<RecordType>, variables: Vec<Variable>, scenario: Scenario) ->
 
 fn scenario(steps: Vec<Step>) -> Scenario {
     Scenario {
+        sessions: Vec::new(),
         file: "main.rcl".into(),
         params: Vec::new(),
         steps,
@@ -750,7 +751,7 @@ fn collect_shape_and_local_types_are_validated() {
 #[test]
 fn invalid_plans_are_refused() {
     type Change = fn(&mut Plan);
-    let rows: [(&str, Change, &str); 21] = [
+    let rows: [(&str, Change, &str); 22] = [
         ("another version", |p| p.version = 1, "version 1 is not 0"),
         (
             "a default that reads itself",
@@ -805,6 +806,20 @@ fn invalid_plans_are_refused() {
             "a position in another file",
             |p| p.variables[0].at = Pos::new("other.rcl", 1, 1),
             "other.rcl:1:1 names a file",
+        ),
+        (
+            "a session in another file",
+            |p| {
+                p.scenario.sessions.push(rcl_plan::Session {
+                    name: "web".into(),
+                    ty: "ssh".into(),
+                    required: false,
+                    profile: "linux".into(),
+                    kernel: Some("Linux".into()),
+                    at: Pos::new("other.rcl", 2, 5),
+                });
+            },
+            "other.rcl:2:5 names a file",
         ),
         (
             "an identifier that is not the index",

@@ -284,9 +284,38 @@ pub struct Scenario {
     /// output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handlers: Vec<Handler>,
+    /// The sessions that the file declares, in the order of the
+    /// declarations (`sessions.md`, sections 1 and 3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<Session>,
     /// The output, evaluated after the last step of a run that succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Expr>,
+}
+
+/// A session that a scenario declares in a `sessions` block, or that its
+/// caller binds (`session name: type`), with the profile of its machine
+/// (`sessions.md`, section 1.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Session {
+    /// The name of the session.
+    pub name: String,
+    /// The session type or the interface, as the declaration writes it.
+    #[serde(rename = "type")]
+    pub ty: String,
+    /// Whether the caller binds the session: `session name: type`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+    /// The name of the profile of its machine.
+    pub profile: String,
+    /// The kernel of that profile, as `uname -s` prints it. When a session
+    /// of a type that can report its kernel opens, the run compares the two
+    /// (`sessions.md`, section 4.2). Without it nothing is compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel: Option<String>,
+    /// The name of the session in its declaration.
+    pub at: Pos,
 }
 
 /// A sequence of steps inside a step: the steps of a group, of a hook or
@@ -1534,6 +1563,9 @@ impl<'a> Validator<'a> {
                 "the scenario names the file {:?}, which is not listed",
                 scenario.file
             );
+        }
+        for session in &scenario.sessions {
+            self.pos(&session.at)?;
         }
         let mut defaults = BTreeSet::new();
         for (index, param) in scenario.params.iter().enumerate() {

@@ -243,6 +243,9 @@ struct Checker<'a> {
     names: HashMap<String, Decl>,
     /// The sessions that a step can name, by their names.
     sessions: HashMap<String, session::Session<'a>>,
+    /// The declared sessions for the plan, in the order of the
+    /// declarations.
+    plan_sessions: Vec<rcl_plan::Session>,
     /// The parameters in the order of their declarations.
     params: Vec<VarId>,
     /// Which parameters have a default.
@@ -319,6 +322,7 @@ impl<'a> Checker<'a> {
             expanding: Vec::new(),
             names: HashMap::new(),
             sessions: HashMap::new(),
+            plan_sessions: Vec::new(),
             params: Vec::new(),
             defaults: Vec::new(),
             args_var: None,
@@ -537,6 +541,7 @@ impl<'a> Checker<'a> {
             params,
             steps,
             handlers,
+            sessions: std::mem::take(&mut self.plan_sessions),
             output,
         }
     }
