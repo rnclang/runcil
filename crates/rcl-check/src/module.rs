@@ -76,6 +76,9 @@ pub(crate) struct PreludeOperation<'a> {
     pub timeout: Option<String>,
     /// `once: session`.
     pub once: bool,
+    /// Whether the operation is one of the prelude, which a profile lists,
+    /// rather than one of a standard package.
+    pub prelude: bool,
 }
 
 /// The module that the head of an invocation names.
@@ -211,6 +214,44 @@ impl<'a> Checker<'a> {
     /// (language.md, section 12.9). `None` after an error, also after one
     /// in the module itself, which needs no second diagnostic.
     pub(crate) fn module_head(&mut self, head: &[ast::Ident]) -> Option<Head<'a>> {
+        // The alias of a standard package and the name of one of its
+        // operations (std.md).
+        if let Some(operations) = self.packages.get(&head[0].name) {
+            let Some(part) = head.get(1).filter(|_| head.len() == 2) else {
+                self.error(
+                    Code::UnknownCommand,
+                    head[0].span,
+                    format!(
+                        "the package {} needs the name of an operation",
+                        head[0].name
+                    ),
+                );
+                return None;
+            };
+            let found = operations.get(&part.name).cloned();
+            return match found {
+                None => {
+                    self.error(
+                        Code::UnknownCommand,
+                        part.span,
+                        format!(
+                            "the package {} has no operation {}",
+                            head[0].name, part.name
+                        ),
+                    );
+                    None
+                }
+                Some(Some(op)) if !op.interface.failed => {
+                    Some(Head::Prelude(format!("{}.{}", head[0].name, part.name), op))
+                }
+                // The module has an error of its own, or the loader did not
+                // load it.
+                Some(_) => {
+                    self.silenced = true;
+                    None
+                }
+            };
+        }
         let Some(module) = self.imports.get(&head[0].name).cloned() else {
             let name = head
                 .iter()

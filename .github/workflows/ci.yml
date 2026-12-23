@@ -58,6 +58,7 @@ jobs:
           --skip test_projects_of_the_specification
           --skip evaluate_cases_of_the_specification
           --skip run_cases_of_the_specification
+          --skip run_cases_of_the_examples
 
       # A new checkout has no rnclang/. Its build takes the files of the
       # specification from the cache of archives that the steps above filled,

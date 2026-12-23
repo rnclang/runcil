@@ -23,7 +23,6 @@ pub fn file(programs: &Programs, name: &str, cases: &[RunCase]) -> Vec<Outcome> 
 /// Runs the case with the number `index` and compares what it did.
 fn run(program: &Program, index: usize, case: &RunCase) -> Option<String> {
     let unsupported = [
-        (!case.std.is_empty(), "packages of std/"),
         (case.inventory, "an inventory"),
         (case.earlier, "an earlier run"),
     ];

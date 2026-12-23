@@ -117,8 +117,20 @@ pub fn prelude() -> Manifest {
 /// The text of a file of `std/prelude/` of the pinned specification, by its
 /// name in that directory.
 pub fn prelude_file(name: &str) -> Option<&'static str> {
-    crate::files::PRELUDE
+    std_file(&format!("prelude/{name}"))
+}
+
+/// The text of a file of `std/` of the pinned specification, by its path
+/// below `std/`, such as `apt/package.yaml`.
+pub fn std_file(path: &str) -> Option<&'static str> {
+    crate::files::STD
         .iter()
-        .find(|(file, _)| *file == name)
+        .find(|(file, _)| *file == path)
         .map(|(_, text)| *text)
+}
+
+/// Whether `name` is a standard package that a scenario can import: a
+/// directory of `std/` with a manifest, other than the prelude.
+pub fn is_std_package(name: &str) -> bool {
+    name != "prelude" && std_file(&format!("{name}/package.yaml")).is_some()
 }

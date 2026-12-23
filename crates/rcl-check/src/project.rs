@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-use rcl_contract::{Contract, Profile, Profiles, manifest::Manifest};
+use rcl_contract::manifest::{Manifest, Operation};
+use rcl_contract::{Contract, Profile, Profiles};
 use rcl_diag::{Code, Diagnostic};
 use rcl_syntax::{
     Parsed,
@@ -29,6 +30,26 @@ pub struct Module {
     pub resources: Vec<rcl_plan::Resource>,
     /// External template bodies, keyed by their declaration names.
     pub external: HashMap<String, rcl_syntax::TemplateFile>,
+    /// The standard packages that the module imports, in source order.
+    pub packages: Vec<Package>,
+}
+
+/// A standard package that a module imports, such as `import "std/apt"`
+/// (std.md). Its operations stand behind the alias of the import.
+pub struct Package {
+    /// The alias of the import.
+    pub alias: String,
+    /// The operations of the manifest, each with the index of its module
+    /// when the importing module can invoke it. The loader loads only those.
+    pub operations: Vec<(Operation, Option<usize>)>,
+}
+
+/// Whether an import names a standard package: its path starts with `std/`.
+pub fn is_package(import: &Import) -> bool {
+    import
+        .path
+        .literal()
+        .is_some_and(|path| path.starts_with("std/"))
 }
 
 impl Module {
@@ -38,7 +59,7 @@ impl Module {
             .declarations
             .iter()
             .filter_map(|decl| match decl {
-                Decl::Import(import) => Some(import),
+                Decl::Import(import) if !is_package(import) => Some(import),
                 _ => None,
             })
     }
@@ -121,6 +142,11 @@ pub fn check_project_with(
         .map(|(m, invoked)| {
             let mut reads = m.imports.clone();
             reads.extend(invoked.iter().map(|name| prelude.index[name]));
+            reads.extend(
+                m.packages
+                    .iter()
+                    .flat_map(|p| p.operations.iter().filter_map(|(_, index)| *index)),
+            );
             reads
         })
         .collect();
@@ -184,7 +210,7 @@ pub fn check_project_with(
         let parsed = &modules[i].parsed;
         let mut checker = Checker::new(parsed, contracts, profiles, folding);
         checker.entry = i == 0;
-        checker.std = i >= own;
+        checker.std = i >= own || parsed.source.name().starts_with("std/");
         checker.prelude_body = i >= own;
         checker.prelude = prelude.invoked[i]
             .iter()
@@ -194,8 +220,32 @@ pub fn check_project_with(
                     interface: interfaces[prelude.index[name]].clone()?,
                     timeout: op.timeout.clone(),
                     once: op.once,
+                    prelude: true,
                 };
                 Some((name.clone(), operation))
+            })
+            .collect();
+        checker.packages = modules[i]
+            .packages
+            .iter()
+            .map(|package| {
+                let operations = package
+                    .operations
+                    .iter()
+                    .map(|(op, index)| {
+                        let operation =
+                            index
+                                .and_then(|at| interfaces[at].clone())
+                                .map(|interface| crate::module::PreludeOperation {
+                                    interface,
+                                    timeout: op.timeout.clone(),
+                                    once: op.once,
+                                    prelude: false,
+                                });
+                        (op.name.clone(), operation)
+                    })
+                    .collect();
+                (package.alias.clone(), operations)
             })
             .collect();
         checker.records.clone_from(&layouts);

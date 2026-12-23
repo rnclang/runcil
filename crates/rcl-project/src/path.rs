@@ -126,6 +126,18 @@ impl<'a> Reader<'a> {
     }
 
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>, Problem> {
+        // The files of std/ are compiled in. A conformance case can give
+        // more of them, under names that the specification does not use.
+        if let Some(path) = name.strip_prefix("std/") {
+            if let Files::Memory(files) = &self.files
+                && let Some(bytes) = files.get(name)
+            {
+                return Ok(bytes.to_vec());
+            }
+            return rcl_contract::manifest::std_file(path)
+                .map(|text| text.as_bytes().to_vec())
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound).into());
+        }
         match &self.files {
             Files::Disk(root) => {
                 let (file, id, size) = open(root, name)?;

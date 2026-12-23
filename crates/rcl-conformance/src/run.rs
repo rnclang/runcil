@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use crate::yaml::Node;
-use crate::{Expected, Target, cases, expected, keys, optional_text, project, std_files, target};
+use crate::{
+    Expected, Target, cases, expected, keys, optional_text, project, std_files, target, with_std,
+};
 
 /// A case of the stage `run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +104,7 @@ pub fn run_cases(path: &Path) -> Result<Vec<RunCase>, String> {
             ],
         )?;
         let (source, files) = project(case)?;
+        let std = std_files(case)?;
         let args = match case.get("args") {
             None => Node::Map(Vec::new()),
             Some(args @ Node::Map(_)) => args.clone(),
@@ -117,8 +120,8 @@ pub fn run_cases(path: &Path) -> Result<Vec<RunCase>, String> {
         Ok(RunCase {
             name,
             source,
-            files,
-            std: std_files(case)?,
+            files: with_std(files, &std),
+            std,
             target: case.get("target").map(target).transpose()?,
             args,
             options: texts(case, "options")?.unwrap_or_default(),

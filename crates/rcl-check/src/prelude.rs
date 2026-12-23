@@ -72,6 +72,7 @@ pub(crate) fn load<'m>(
                     imports: Vec::new(),
                     resources: Vec::new(),
                     external: HashMap::new(),
+                    packages: Vec::new(),
                 });
                 let at = count + loaded.len() - 1;
                 by_module.insert(op.module.clone(), at);
@@ -88,6 +89,22 @@ pub(crate) fn load<'m>(
     }
 }
 
+/// The heads of the invocations of the steps of `file`, also of those in
+/// hooks, groups, cases and handlers, and the operations that its
+/// `defaults` blocks name, as written.
+pub fn invocation_heads(file: &ast::File) -> Vec<&[ast::Ident]> {
+    let mut heads = Vec::new();
+    items(&file.items, &mut heads);
+    for decl in &file.declarations {
+        match decl {
+            Decl::Handler(handler) => items(&handler.body.items, &mut heads),
+            Decl::Defaults(defaults) => heads.extend(defaults.operations.iter().map(Vec::as_slice)),
+            _ => {}
+        }
+    }
+    heads
+}
+
 /// The operations of `manifest` that the steps of `file` can invoke: every
 /// head of an invocation that names one, also after a name that can be a
 /// session: one that the file declares or one of `session_words`.
@@ -96,12 +113,10 @@ fn invocations(
     manifest: &Manifest,
     session_words: &BTreeSet<&str>,
 ) -> BTreeSet<String> {
-    let mut heads = Vec::new();
-    items(&file.items, &mut heads);
+    let heads = invocation_heads(file);
     let mut sessions: BTreeSet<&str> = session_words.clone();
     for decl in &file.declarations {
         match decl {
-            Decl::Handler(handler) => items(&handler.body.items, &mut heads),
             Decl::Session(session) => {
                 sessions.insert(&session.name.name);
             }
@@ -154,7 +169,10 @@ fn items<'a>(items: &'a [Item], heads: &mut Vec<&'a [ast::Ident]>) {
                         GroupPart::Property(property) => hook(property, heads),
                         GroupPart::Handler(handler) => self::items(&handler.body.items, heads),
                         GroupPart::Steps(steps) => self::items(&steps.items, heads),
-                        GroupPart::Values(_) | GroupPart::Defaults(_) => {}
+                        GroupPart::Defaults(defaults) => {
+                            heads.extend(defaults.operations.iter().map(Vec::as_slice));
+                        }
+                        GroupPart::Values(_) => {}
                     }
                 }
             }

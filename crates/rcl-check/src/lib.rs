@@ -37,7 +37,8 @@ mod stream;
 mod template;
 
 pub use invoke::complete_operation;
-pub use project::{Module, check_project, check_project_with};
+pub use prelude::invocation_heads;
+pub use project::{Module, Package, check_project, check_project_with, is_package};
 pub use select::{Selection, select};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -228,6 +229,9 @@ struct Checker<'a> {
     /// The operations of the prelude that are modules and that this file
     /// can invoke, by their names (language.md, section 13.16).
     prelude: HashMap<String, module::PreludeOperation<'a>>,
+    /// The standard packages that this file imports, by their aliases: the
+    /// operations of each, with their modules if the file can invoke them.
+    packages: HashMap<String, HashMap<String, Option<module::PreludeOperation<'a>>>>,
     /// Whether the file is a module of `std/`, which can bind an argument
     /// that only such a module binds, such as `code` of `fail`.
     std: bool,
@@ -334,6 +338,7 @@ impl<'a> Checker<'a> {
             record_origins: HashMap::new(),
             imports: HashMap::new(),
             prelude: HashMap::new(),
+            packages: HashMap::new(),
             std: false,
             prelude_body: false,
             silenced: false,
@@ -520,6 +525,9 @@ impl<'a> Checker<'a> {
                         );
                     }
                     inventory = true;
+                } else if !self.entry {
+                    // Only the parameters of the entry scenario are options
+                    // of the program (diagnostics.yaml, RCL2210).
                 } else if name.starts_with('_') || name.ends_with('_') || name.contains("__") {
                     self.error(
                         Code::OptionCollision,
@@ -668,9 +676,13 @@ impl<'a> Checker<'a> {
         ) && !self.record_names.contains_key(&id.name)
             && !self.type_arguments.contains_key(id.name.as_str())
         {
-            if matches!(id.name.as_str(), "Host" | "Inventory") {
-                // The record types of an inventory are in the prelude
-                // (inventory.md, section 1).
+            // The record types of an inventory are in the prelude
+            // (inventory.md, section 1), and so are HostFacts, the output of
+            // facts, and OsRelease, which it holds (rnclang/rnclang#318).
+            if matches!(
+                id.name.as_str(),
+                "Host" | "Inventory" | "HostFacts" | "OsRelease"
+            ) {
                 if let Some(arg) = id.args.first() {
                     self.error(
                         Code::InvalidTypeArguments,
@@ -679,7 +691,8 @@ impl<'a> Checker<'a> {
                     );
                     return None;
                 }
-                return self.contract_type(&id.name);
+                let ty = self.contract_type(&id.name)?;
+                return Some(if id.nullable { Type::nullable(ty) } else { ty });
             }
             self.error(
                 Code::UnknownType,
