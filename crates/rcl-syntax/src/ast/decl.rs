@@ -9,6 +9,9 @@ pub enum Decl {
     Import(Import),
     /// A single parameter or the entries of a parameters block.
     Params(Params),
+    /// A secret: a value that the scenario needs and never shows
+    /// (language.md, section 24.1).
+    Secret(Secret),
     /// A required session supplied by the caller.
     Session(Box<Session>),
     /// The header and configured sessions of a sessions block.
@@ -33,6 +36,7 @@ impl Decl {
         match self {
             Self::Import(i) => Some(i.span),
             Self::Params(_) => None,
+            Self::Secret(s) => Some(s.span),
             Self::Session(s) => Some(s.header),
             Self::Sessions(header, _) => Some(*header),
             Self::Record(record) => Some(record.header),
@@ -73,6 +77,19 @@ pub enum ParamEntry {
     Named(Box<Param>),
     /// The header of the block and the embedded type.
     Embed(Span, Embed),
+}
+
+/// `secret name: T`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Secret {
+    /// The directives before the secret.
+    pub directives: Vec<Directive>,
+    /// The name of the secret.
+    pub name: Ident,
+    /// The type, `string` or `bytes` in a valid scenario.
+    pub ty: TypeRef,
+    /// From the keyword through the type.
+    pub span: Span,
 }
 
 /// A session requirement or an entry of a sessions block.

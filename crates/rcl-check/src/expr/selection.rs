@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use rcl_diag::Code;
-use rcl_plan::{Expr, ExprKind, MatchArm, MatchPattern, Type};
+use rcl_plan::{Expr, ExprKind, Level, MatchArm, MatchPattern, Type};
 use rcl_syntax::ast;
 
 use crate::stream::Streams;
@@ -73,6 +73,7 @@ impl Checker<'_> {
         Some(Expr {
             ty,
             at: self.pos(span),
+            level: Level::Public,
             kind: ExprKind::Match {
                 subject: Box::new(subject),
                 label: label(&selection.subject).unwrap_or_else(|| "subject".to_owned()),

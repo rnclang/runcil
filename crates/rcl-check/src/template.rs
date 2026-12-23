@@ -7,7 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use rcl_diag::Code;
-use rcl_plan::{Entry, Expr, ExprKind, Template, TemplateId, TemplateTest, Type, VarId, VarKind};
+use rcl_plan::{
+    Entry, Expr, ExprKind, Level, Template, TemplateId, TemplateTest, Type, VarId, VarKind,
+};
 use rcl_syntax::{
     Parsed,
     ast::{self, ArgValue, Decl, Item, SectionPart, TemplatePart},
@@ -187,7 +189,7 @@ impl<'a> Checker<'a> {
                     "checking imports needs the project loader",
                 ),
                 // The scenario checks its sessions after its names.
-                Decl::Session(_) | Decl::Sessions(..) => {}
+                Decl::Session(_) | Decl::Sessions(..) | Decl::Secret(_) => {}
                 Decl::Record(_) | Decl::Params(_) => {}
                 Decl::Resources(_) | Decl::Test(_) | Decl::Defaults(_) | Decl::Handler(_) => {}
             }
@@ -665,6 +667,7 @@ impl<'a> Checker<'a> {
         let node = |kind| Expr {
             ty: strings.clone(),
             at: at.clone(),
+            level: Level::Public,
             kind,
         };
         let texts = match each {

@@ -135,7 +135,7 @@ pub(crate) fn roots<'a>(tree: &Tree<'a>, f: &mut dyn FnMut(Part<'a>, &Place)) {
                 }
             }
             Decl::Handler(handler) => items(tree, &handler.body.items, f),
-            Decl::Import(_) | Decl::Resources(_) => {}
+            Decl::Import(_) | Decl::Resources(_) | Decl::Secret(_) => {}
         }
     }
     items(tree, &tree.file.items, f);
@@ -443,6 +443,7 @@ pub(crate) fn uses<'a>(tree: &Tree<'a>) -> HashSet<&'a str> {
             }
             Decl::Test(test) => names.extend(test.target.first().map(|id| id.name.as_str())),
             Decl::Session(session) => types(&session.ty, &mut names),
+            Decl::Secret(secret) => types(&secret.ty, &mut names),
             Decl::Sessions(_, sessions) => {
                 for session in sessions {
                     types(&session.ty, &mut names);

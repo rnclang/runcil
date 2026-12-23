@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use rcl_diag::{Code, Span};
-use rcl_plan::{Expr, ExprKind, TemplateArg, TemplateTest, VarId};
+use rcl_plan::{Expr, ExprKind, Level, TemplateArg, TemplateTest, VarId};
 use rcl_syntax::ast::{self, ArgValue};
 
 use super::{Catalog, Signature};
@@ -164,6 +164,7 @@ impl Checker<'_> {
             return Some(Expr {
                 at: self.pos(at),
                 ty: result,
+                level: Level::Public,
                 kind: ExprKind::Render {
                     target: sig.id.clone(),
                     args: Vec::new(),
@@ -244,6 +245,7 @@ impl Checker<'_> {
         Some(Expr {
             at: self.pos(at),
             ty: result,
+            level: Level::Public,
             kind: ExprKind::Render {
                 target: sig.id.clone(),
                 args: bound,

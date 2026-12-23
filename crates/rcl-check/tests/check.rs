@@ -3686,13 +3686,90 @@ output: batch.items
     }
 }
 
+fn operation(plan: &Plan, index: usize) -> &rcl_plan::Operation {
+    match &plan.scenario.steps[index] {
+        Step::Operation(op) => op,
+        step => panic!("step {index} is no operation: {step:?}"),
+    }
+}
+
 #[test]
-fn unimplemented_properties_cannot_silently_change_a_program() {
-    // sensitive waits for the levels of secrets (#31).
-    let errors = check_all("exec \"x\":\n    sensitive: true\n").unwrap_err();
-    let d = &errors[0];
-    assert_eq!(d.code.to_string(), "RCL2104");
-    assert_eq!((d.position.line, d.position.column), (2, 5));
+fn the_plan_marks_sensitive_fields_and_levels() {
+    // Each row: the source, and the sensitive fields of the last step.
+    let rows: [(&str, &[&str]); 5] = [
+        (
+            "exec \"x\":\n    sensitive: true\n",
+            &["stdout", "stderr", "exitCode", "text"],
+        ),
+        ("exec \"x\":\n    sensitive: [\"stdout\"]\n", &["stdout"]),
+        (
+            "secret token: string\n\nexec \"x\":\n    env:\n        TOKEN: token\n",
+            &["stdout", "stderr", "text"],
+        ),
+        (
+            "secret token: string\n\nexec \"x\":\n    env:\n        TOKEN: token\n    sensitive: false\n",
+            &[],
+        ),
+        ("exec \"x\"\n", &[]),
+    ];
+    for (source, fields) in rows {
+        let plan = check_all(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let op = operation(&plan, plan.scenario.steps.len() - 1);
+        assert_eq!(op.sensitive, fields, "{source}");
+    }
+}
+
+#[test]
+fn the_plan_holds_secrets_without_values() {
+    let source = "secret token: string\n\nexec \"x\":\n    env:\n        TOKEN: token\n\nexec [\"tool\", expose(token)]\n";
+    let plan = check_all(source).unwrap();
+    let [secret] = plan.scenario.secrets[..] else {
+        panic!("one secret: {:?}", plan.scenario.secrets);
+    };
+    let var = &plan.variables[secret as usize];
+    assert_eq!((var.kind, &var.ty), (VarKind::Secret, &Type::String));
+    assert_eq!(var.level, rcl_plan::Level::Sensitive);
+    let env = &operation(&plan, 0)
+        .args
+        .iter()
+        .find(|a| a.name == "env")
+        .unwrap()
+        .value;
+    assert_eq!(env.level, rcl_plan::Level::Sensitive, "{env:?}");
+    let cmd = &operation(&plan, 1).args[0].value;
+    assert_eq!(cmd.level, rcl_plan::Level::Marked);
+    let ExprKind::List { items } = &cmd.kind else {
+        panic!("a list: {cmd:?}");
+    };
+    assert_eq!(items[0].level, rcl_plan::Level::Public);
+    assert_eq!(items[1].level, rcl_plan::Level::Marked);
+    plan.validate().unwrap();
+    let json = plan.to_json();
+    assert!(json.contains("\"level\": \"marked\""), "{json}");
+    assert_eq!(rcl_plan::Plan::from_json(&json).unwrap(), plan);
+}
+
+#[test]
+fn values_that_stay_public() {
+    for source in [
+        // expose keeps a nullable type, and a public value stays public.
+        "param x: string? = null\n\noutput: expose(x)\n",
+        // sensitive: true covers no output that the result does not have.
+        "message \"x\" as m:\n    sensitive: true\n\noutput: m\n",
+    ] {
+        check_all(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    }
+}
+
+#[test]
+fn a_secret_is_no_default() {
+    for source in [
+        "secret token: string\nparam name = token\n",
+        "secret token: string\n\ndefaults for exec:\n    env:\n        TOKEN: token\n",
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), "RCL2009", "{source}");
+    }
 }
 
 #[test]

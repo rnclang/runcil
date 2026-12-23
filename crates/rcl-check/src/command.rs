@@ -1,11 +1,22 @@
 //! Command lines (language.md, section 12.10): a string literal in the
 //! place of an argument whose contract allows one is split into words.
 
+use rcl_contract::Sink;
 use rcl_diag::{Code, Span};
-use rcl_plan::{Expr, ExprKind, Type, Word};
+use rcl_plan::{Expr, ExprKind, Level, Type, Word};
 use rcl_syntax::ast::{self, Piece};
 
-use crate::{Checker, Place};
+use crate::secret::Written;
+use crate::{Checker, Place, expr::ungroup};
+
+/// The expression of an insertion, where `RCL2401` stands.
+pub(crate) fn inserted(piece: &Piece) -> Span {
+    match piece {
+        Piece::Name(id) => id.span,
+        Piece::Insert { expr, .. } | Piece::Fragments { expr, .. } => ungroup(expr).span(),
+        Piece::Text { span, .. } | Piece::Escape { span, .. } => *span,
+    }
+}
 
 /// A character of the text of the literal after its escapes, or an
 /// insertion.
@@ -33,8 +44,10 @@ fn blank(c: char) -> bool {
 
 impl Checker<'_> {
     /// The words of a command line, as an expression of the type
-    /// `list[string]`.
-    pub(crate) fn command(&mut self, s: &ast::Str, place: Place) -> Option<Expr> {
+    /// `list[string]`. Each insertion is a sink of the class `sink`
+    /// (secrets.md, section 4): `RCL2401` is at the first one that does not
+    /// accept its value.
+    pub(crate) fn command(&mut self, s: &ast::Str, place: Place, sink: Sink) -> Option<Expr> {
         let mut items = Vec::new();
         for piece in &s.pieces {
             match piece {
@@ -86,10 +99,14 @@ impl Checker<'_> {
                         Piece::Insert { span, .. } | Piece::Fragments { span, .. } => *span,
                         _ => unreachable!("an insertion"),
                     };
-                    let Some(value) = self.insertion(piece, place, true) else {
+                    let Some(mut value) = self.insertion(piece, place, true) else {
                         failed = true;
                         continue;
                     };
+                    if !failed && !self.sink(sink, Written::At(inserted(piece)), &mut value) {
+                        failed = true;
+                        continue;
+                    }
                     if value.ty == Type::list(Type::String) {
                         let next_ends = match items.get(i + 1) {
                             None => true,
@@ -140,6 +157,7 @@ impl Checker<'_> {
         Some(Expr {
             ty: Type::list(Type::String),
             at: self.pos(s.span),
+            level: Level::Public,
             kind: ExprKind::Command { words },
         })
     }
@@ -179,6 +197,7 @@ impl Checker<'_> {
             value: Expr {
                 ty: Type::String,
                 at: self.pos(at),
+                level: Level::Public,
                 kind: ExprKind::Text { parts: word.parts },
             },
         });

@@ -8,7 +8,7 @@ mod presence;
 mod selection;
 
 use rcl_diag::{Code, Span};
-use rcl_plan::{BinaryOp, Each, Expr, ExprKind, Field, RecordType, Type, VarKind};
+use rcl_plan::{BinaryOp, Each, Expr, ExprKind, Field, Level, RecordType, Type, VarKind};
 use rcl_syntax::ast::{self, BinOp, Piece};
 
 use crate::stream::Streams;
@@ -410,6 +410,7 @@ impl Checker<'_> {
         Some(Expr {
             at: value.at.clone(),
             ty: Type::Bytes,
+            level: Level::Public,
             kind: ExprKind::Call {
                 function: "convert".into(),
                 args: vec![value],
@@ -558,6 +559,7 @@ impl Checker<'_> {
             Some(Expr {
                 ty,
                 at: at.clone(),
+                level: Level::Public,
                 kind,
             })
         };
@@ -715,6 +717,7 @@ impl Checker<'_> {
                 Some(Expr {
                     at: self.pos(*keyword),
                     ty: value.ty.clone(),
+                    level: Level::Public,
                     kind: ExprKind::Conditional {
                         condition: Box::new(condition),
                         value: Box::new(value),
@@ -749,6 +752,7 @@ impl Checker<'_> {
             Some(Expr {
                 at: self.pos(span),
                 ty: Type::Float,
+                level: Level::Public,
                 kind: ExprKind::Float {
                     bits: value.to_bits(),
                 },
@@ -779,6 +783,7 @@ impl Checker<'_> {
             Some(Expr {
                 ty,
                 at: at.clone(),
+                level: Level::Public,
                 kind: ExprKind::Binary {
                     op,
                     left: Box::new(left),
@@ -878,6 +883,7 @@ impl Checker<'_> {
                 Some(Expr {
                     at,
                     ty: Type::Bool,
+                    level: Level::Public,
                     kind: ExprKind::Not {
                         operand: Box::new(member),
                     },
@@ -911,6 +917,7 @@ impl Checker<'_> {
         Some(Expr {
             at: self.pos(at),
             ty: Type::Any,
+            level: Level::Public,
             kind: ExprKind::Binary {
                 op,
                 left: Box::new(base),
@@ -976,6 +983,7 @@ impl Checker<'_> {
         Some(Expr {
             at: self.pos(at),
             ty,
+            level: Level::Public,
             kind: ExprKind::Binary {
                 op,
                 left: Box::new(collection),
@@ -1040,6 +1048,7 @@ impl Checker<'_> {
         Some(Expr {
             at: self.pos(op_span),
             ty: Type::Bool,
+            level: Level::Public,
             kind: ExprKind::Binary {
                 op,
                 left: Box::new(needle),
@@ -1082,6 +1091,7 @@ impl Checker<'_> {
         Some(Expr {
             ty,
             at,
+            level: Level::Public,
             kind: ExprKind::List { items: out },
         })
     }
@@ -1212,6 +1222,7 @@ impl Checker<'_> {
                 Expr {
                     at: value.at.clone(),
                     ty: Type::Null,
+                    level: Level::Public,
                     kind: ExprKind::Null,
                 },
             ));
@@ -1304,7 +1315,7 @@ impl Checker<'_> {
         kind: VarKind,
         body: impl FnOnce(&mut Self, Each) -> Option<T>,
     ) -> Option<T> {
-        let source = self.value(&each.items, place, None)?;
+        let mut source = self.value(&each.items, place, None)?;
         let (first_ty, element_ty) = match &source.ty {
             Type::List(item) => (Type::Int, (**item).clone()),
             Type::Map(item) => (Type::String, (**item).clone()),
@@ -1364,6 +1375,11 @@ impl Checker<'_> {
             saved.push((name.name.clone(), previous));
             ids.push(var);
         }
+        // A name of each has the level of the collection (secrets.md,
+        // section 2).
+        for &var in &ids {
+            self.element_level(var, &mut source);
+        }
         let mark = self.facts.len();
         let checked = body(
             self,
@@ -1403,9 +1419,18 @@ impl Checker<'_> {
             if let Some(test) = &when {
                 checker.assume(test, true);
             }
+            // The keys of a map are public (secrets.md, section 4).
             let key = match &collect.key {
                 Some((_, expr)) => {
-                    Some(Box::new(checker.value(expr, place, Some(&Type::String))?))
+                    let mut key = checker.value(expr, place, Some(&Type::String))?;
+                    if !checker.sink(
+                        rcl_contract::Sink::Reject,
+                        crate::secret::Written::Expr(expr),
+                        &mut key,
+                    ) {
+                        return None;
+                    }
+                    Some(Box::new(key))
                 }
                 None => None,
             };
@@ -1428,6 +1453,7 @@ impl Checker<'_> {
             Some(Expr {
                 ty,
                 at: checker.pos(collect.marker),
+                level: Level::Public,
                 kind: ExprKind::Collect {
                     source: Box::new(each.source),
                     first: each.first,
@@ -1499,6 +1525,7 @@ impl Checker<'_> {
         Some(Expr {
             ty: Type::Record(name),
             at: self.pos(block.span),
+            level: Level::Public,
             kind: ExprKind::Record {
                 fields: values,
                 field_indices: Vec::new(),
@@ -1508,6 +1535,8 @@ impl Checker<'_> {
 
     /// A string literal that is no command line.
     fn string(&mut self, s: &ast::Str, place: Place) -> Option<Expr> {
+        // The insertions of a script are sinks; those of its parts are not.
+        let sink = self.insertions.take();
         let mut parts: Vec<Expr> = Vec::new();
         let mut fragments = Vec::new();
         let mut text = String::new();
@@ -1565,7 +1594,19 @@ impl Checker<'_> {
                         }
                     } else {
                         match self.insertion(piece, place, false) {
-                            Some(value) => parts.push(value),
+                            Some(mut value) => {
+                                if let Some(sink) = sink
+                                    && !failed
+                                    && !self.sink(
+                                        sink,
+                                        crate::secret::Written::At(crate::command::inserted(piece)),
+                                        &mut value,
+                                    )
+                                {
+                                    failed = true;
+                                }
+                                parts.push(value);
+                            }
                             None => failed = true,
                         }
                     }
@@ -1580,6 +1621,7 @@ impl Checker<'_> {
             return Some(Expr {
                 ty: Type::String,
                 at,
+                level: Level::Public,
                 kind: ExprKind::String { value: text },
             });
         }
@@ -1589,6 +1631,7 @@ impl Checker<'_> {
         Some(Expr {
             ty: Type::String,
             at,
+            level: Level::Public,
             kind: if fragments.is_empty() {
                 ExprKind::Text { parts }
             } else {
@@ -1615,6 +1658,7 @@ impl Checker<'_> {
         Some(Expr {
             ty: Type::String,
             at: value.at.clone(),
+            level: Level::Public,
             kind: ExprKind::Var { var: separator },
         })
     }
@@ -1623,6 +1667,7 @@ impl Checker<'_> {
         Expr {
             ty: Type::String,
             at: self.pos(span),
+            level: Level::Public,
             kind: ExprKind::String { value },
         }
     }
@@ -1670,6 +1715,7 @@ impl Checker<'_> {
             Some(Expr {
                 ty,
                 at: at.clone(),
+                level: Level::Public,
                 kind: ExprKind::Var { var },
             })
         };
@@ -1707,12 +1753,14 @@ impl Checker<'_> {
                         Some(id) => id,
                         None => {
                             let binding_at = binding.at.clone();
+                            let shape = binding.shape.clone();
                             let id = self.new_var(
                                 "result",
                                 VarKind::ResultBinding,
                                 Some(ty.clone()),
                                 binding_at,
                             );
+                            self.set_shape(id, shape);
                             if let Some(binding) = self.bindings.last_mut() {
                                 binding.var = Some(id);
                             }
@@ -1899,6 +1947,7 @@ impl Checker<'_> {
             return Some(Expr {
                 ty,
                 at: self.pos(whole.span()),
+                level: Level::Public,
                 kind: ExprKind::Var { var: param },
             });
         }
@@ -1909,6 +1958,7 @@ impl Checker<'_> {
             let key = Expr {
                 ty: Type::String,
                 at: self.pos(name.span),
+                level: Level::Public,
                 kind: ExprKind::String {
                     value: name.name.clone(),
                 },
@@ -1986,6 +2036,7 @@ impl Checker<'_> {
         Expr {
             ty: field.ty,
             at: self.pos(whole),
+            level: Level::Public,
             kind: ExprKind::Field {
                 base: Box::new(base),
                 name: field.name,
@@ -2103,6 +2154,7 @@ fn widen(value: &mut Expr, target: &Type) {
         let inner = Expr {
             at: value.at.clone(),
             ty: std::mem::replace(&mut value.ty, target.clone()),
+            level: Level::Public,
             kind: std::mem::replace(&mut value.kind, ExprKind::Null),
         };
         value.kind = ExprKind::Widen {

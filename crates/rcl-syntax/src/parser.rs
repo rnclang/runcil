@@ -523,7 +523,7 @@ impl<'a> Parser<'a> {
                 Kind::Ident => {
                     let word = self.text(token.span);
                     let owner = match word {
-                        "import" | "param" | "primary" => Owner::Directives,
+                        "import" | "param" | "primary" | "secret" => Owner::Directives,
                         "params" | "type" | "defaults" | "resources" | "template" | "test"
                         | "handler" | "match" => Owner::Build,
                         "group" => Owner::Group,
@@ -563,6 +563,10 @@ impl<'a> Parser<'a> {
                                 }));
                             })
                         }
+                        "secret" if phase == 0 => self.secret().map(|mut s| {
+                            s.directives = directives;
+                            declarations.push(Decl::Secret(s));
+                        }),
                         "session" if phase == 0 => self
                             .required_session()
                             .map(|s| declarations.push(Decl::Session(Box::new(s)))),
@@ -1123,7 +1127,7 @@ impl<'a> Parser<'a> {
                 return Ok(Property::Forward(forward?));
             }
             "each" | "concurrency" | "maxFailures" | "sensitive" | "notify" => self.control()?,
-            "policy" | "args" | "outputs" => return self.field_property(false),
+            "policy" | "args" | "outputs" | "using" => return self.field_property(false),
             word if PROPERTY_WORDS.contains(&word) => {
                 return Err(self.unexpected(token, "the name of an argument"));
             }
@@ -1290,8 +1294,8 @@ impl<'a> Parser<'a> {
         match self.text(token.span) {
             "when" | "title" => self.guard_or_title(),
             "output" => Ok(Property::Output(self.output_value(false)?)),
-            "each" | "concurrency" | "maxFailures" | "notify" => self.control(),
-            "policy" | "outputs" | "args" => self.field_property(true),
+            "each" | "concurrency" | "maxFailures" | "notify" | "sensitive" => self.control(),
+            "policy" | "outputs" | "args" | "using" => self.field_property(true),
             word if PROPERTY_WORDS.contains(&word) => {
                 Err(self.unexpected(token, "the name of an argument"))
             }

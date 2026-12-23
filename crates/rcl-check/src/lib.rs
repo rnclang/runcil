@@ -28,6 +28,7 @@ mod project;
 mod record;
 mod resource;
 mod script;
+mod secret;
 mod select;
 mod session;
 mod step;
@@ -192,6 +193,8 @@ struct Binding {
     ty: Type,
     at: Pos,
     var: Option<VarId>,
+    /// The levels of the fields of the result.
+    shape: secret::Shape,
     /// Whether the optional fields of the result are present: after a try
     /// that did its work, but not in a hook.
     present: bool,
@@ -285,6 +288,14 @@ struct Checker<'a> {
     /// What the place of the next expression takes besides data. The
     /// expression resets it for its parts.
     streams: stream::Streams,
+    /// The secrets in the order of their declarations.
+    secrets: Vec<VarId>,
+    /// The levels of the fields of each result, by its variable.
+    shapes: HashMap<VarId, secret::Shape>,
+    /// The class of the sink that each insertion of the next string literal
+    /// is, for a script (language.md, section 12.11). The string takes it,
+    /// so its parts do not see it.
+    insertions: Option<rcl_contract::Sink>,
 }
 
 /// The names that every scenario predeclares (language.md, section 28.8).
@@ -342,6 +353,9 @@ impl<'a> Checker<'a> {
             facts: Vec::new(),
             separators: HashMap::new(),
             streams: stream::Streams::None,
+            secrets: Vec::new(),
+            shapes: HashMap::new(),
+            insertions: None,
         }
     }
 
@@ -462,7 +476,22 @@ impl<'a> Checker<'a> {
         let mut param_vars = Vec::new();
         let mut options = HashSet::new();
         let mut inventory = false;
+        // A secret and a parameter are declared in the order of the source,
+        // so that a second name is the one that clashes.
+        let mut secrets = file
+            .declarations
+            .iter()
+            .filter_map(|d| match d {
+                ast::Decl::Secret(secret) => Some(secret),
+                _ => None,
+            })
+            .peekable();
         for param in sources {
+            while let Some(secret) = secrets.next_if(|s| s.span.start < param.name.span.start) {
+                if let Some(var) = self.secret(secret) {
+                    self.secrets.push(var);
+                }
+            }
             let var = self.declare(&param.name, VarKind::Param, 0, false);
             if let Some(var) = var {
                 let name = &param.name.name;
@@ -497,6 +526,11 @@ impl<'a> Checker<'a> {
                 self.defaults.push(param.default.is_some());
             }
             param_vars.push(var);
+        }
+        for secret in secrets {
+            if let Some(var) = self.secret(secret) {
+                self.secrets.push(var);
+            }
         }
         self.bound = step::bound_names(&file.items);
         let parts = step::parts(&file.items);
@@ -534,25 +568,44 @@ impl<'a> Checker<'a> {
                 None => self.inferred_output(&out.value)?,
             };
             self.constant(&mut value);
+            // A tool prints the output of the entry scenario: a public sink
+            // (secrets.md, section 4). The output of a module passes its
+            // level on to the caller.
+            if self.entry {
+                self.sink(
+                    rcl_contract::Sink::Reject,
+                    secret::Written::Expr(&out.value),
+                    &mut value,
+                );
+            }
             Some(value)
         });
-        Scenario {
+        let mut scenario = Scenario {
             file: self.file.clone(),
             params,
+            secrets: self.secrets.clone(),
             steps,
             handlers,
             sessions: std::mem::take(&mut self.plan_sessions),
             output,
+        };
+        // Every variable has its level now, and so has every node.
+        for expr in scenario.exprs_mut() {
+            self.mark(expr);
         }
+        scenario
     }
 
     /// Resolve a source type and report the first excess type argument at its source.
     fn type_name(&mut self, id: &ast::TypeRef) -> Option<Type> {
-        if id.name == "stream" {
+        if matches!(id.name.as_str(), "stream" | "secret" | "session") {
             self.error(
                 Code::ResourceEscape,
                 id.name_span,
-                "stream is a resource type; a place for data cannot have it",
+                format!(
+                    "{} is a resource type; a place for data cannot have it",
+                    id.name
+                ),
             );
             return None;
         }
@@ -725,6 +778,9 @@ impl<'a> Checker<'a> {
                     self.set_type(var, value.ty.clone());
                     self.vars[var as usize].presence = self.presence(&value);
                     self.constant(&mut value);
+                    // A value keeps the level of its expression, also the
+                    // mark (secrets.md, section 2).
+                    self.vars[var as usize].level = self.mark(&mut value);
                     entries.push(Entry { var, value });
                 }
                 _ => failed = true,

@@ -2,7 +2,7 @@
 
 use rcl_contract::Function;
 use rcl_diag::{Code, Span};
-use rcl_plan::{BinaryOp, Expr, ExprKind, Type};
+use rcl_plan::{BinaryOp, Expr, ExprKind, Level, Type};
 use rcl_syntax::ast;
 
 use super::super::{is_empty_list, required};
@@ -181,6 +181,7 @@ impl Checker<'_> {
         Some(Expr {
             at: self.pos(span),
             ty,
+            level: Level::Public,
             kind: ExprKind::Binary {
                 op,
                 left: Box::new(left),

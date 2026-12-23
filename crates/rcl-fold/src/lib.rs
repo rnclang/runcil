@@ -210,6 +210,10 @@ fn evaluate(expr: &Expr) -> Result<Value, Diagnostic> {
                 .ok_or_else(|| report(ops::no_matching_case(Pos::NONE, label, &value)))?;
             evaluate(&arm.value)?
         }
+        // `expose` changes no value (language.md, section 24.4).
+        ExprKind::Call { function, args, .. } if function == "expose" && args.len() == 1 => {
+            evaluate(&args[0])?
+        }
         ExprKind::Call {
             function,
             args,

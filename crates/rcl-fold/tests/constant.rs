@@ -32,6 +32,7 @@ fn a_fragment_row_with_a_separator_joins_with_the_next_part() {
     let node = |ty, kind| Expr {
         ty,
         at: Pos::new("main.rcl", 1, 1),
+        level: rcl_plan::Level::Public,
         kind,
     };
     let string = |value: &str| {

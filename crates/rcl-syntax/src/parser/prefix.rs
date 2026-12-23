@@ -324,7 +324,7 @@ impl Parser<'_> {
                 self.bump();
                 self.prefix_hook(open, token, Hook::Always)
             }
-            "when" | "title" | "each" | "concurrency" | "maxFailures" | "notify" => {
+            "when" | "title" | "each" | "concurrency" | "maxFailures" | "notify" | "sensitive" => {
                 self.bump();
                 self.prefix_line(open, token)
             }
@@ -340,7 +340,7 @@ impl Parser<'_> {
                 })
             }
             word if PROPERTY_WORDS.contains(&word)
-                && !matches!(word, "policy" | "outputs" | "args") =>
+                && !matches!(word, "policy" | "outputs" | "args" | "using") =>
             {
                 Err(self.unexpected(token, "the key of a property"))
             }
@@ -389,14 +389,14 @@ impl Parser<'_> {
         Ok((brackets, property))
     }
 
-    /// `policy`, `outputs`, `args` or an argument, each with an optional
+    /// `policy`, `outputs`, `args`, `using` or an argument, each with an optional
     /// dotted key, and the value that the key takes in a block.
     fn prefix_value(&mut self, open: Span, key: &Token) -> R<(Span, Property)> {
         let path = self.dotted_path()?;
         let brackets = self.close_key(open)?;
         self.expect(Kind::Colon, "\":\" after the key")?;
         let name = self.ident(key);
-        let fields = matches!(name.name.as_str(), "policy" | "outputs" | "args");
+        let fields = matches!(name.name.as_str(), "policy" | "outputs" | "args" | "using");
         if fields
             && path.is_empty()
             && let Some((at, wanted)) = self.not_fields(0)

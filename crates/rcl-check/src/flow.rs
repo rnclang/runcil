@@ -1,6 +1,6 @@
 //! Branch-local knowledge about immutable references (language.md, 8.7).
 
-use rcl_plan::{BinaryOp, Expr, ExprKind, PresenceTest, Type, VarId, VarKind};
+use rcl_plan::{BinaryOp, Expr, ExprKind, Level, PresenceTest, Type, VarId, VarKind};
 
 use crate::Checker;
 
@@ -189,6 +189,7 @@ impl Checker<'_> {
         Expr {
             at: value.at.clone(),
             ty,
+            level: Level::Public,
             kind: ExprKind::Narrow {
                 value: Box::new(value),
                 present,

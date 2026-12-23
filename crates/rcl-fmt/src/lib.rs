@@ -646,7 +646,8 @@ impl Printer<'_> {
             Property::Limit { name, value } => {
                 Some(self.after(&format!("{}:", name.name), value, indent))
             }
-            Property::Hook { .. } | Property::Sensitive { .. } | Property::Forward(_) => None,
+            Property::Sensitive { value, .. } => Some(self.after("sensitive:", value, indent)),
+            Property::Hook { .. } | Property::Forward(_) => None,
             Property::Notify {
                 names, bracketed, ..
             } => {
@@ -678,10 +679,6 @@ impl Printer<'_> {
         let span = prop.span();
         match prop {
             Property::Hook { kind, body } => self.suite(kind.text(), body, indent),
-            Property::Sensitive { value, .. } => {
-                let line = self.after("sensitive:", value, indent);
-                self.unit(indent, span.start, span.end, &line);
-            }
             Property::Output(output) => {
                 let line = self.output(output, indent);
                 self.unit(indent, span.start, span.end, &line);

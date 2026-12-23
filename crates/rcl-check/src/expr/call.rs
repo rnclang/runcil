@@ -8,7 +8,7 @@ mod generic;
 
 use rcl_contract::Function;
 use rcl_diag::{Code, Span};
-use rcl_plan::{Expr, ExprKind, Type};
+use rcl_plan::{Expr, ExprKind, Level, Type};
 use rcl_syntax::ast;
 
 use crate::{Checker, Place};
@@ -305,6 +305,7 @@ impl Checker<'_> {
         Some(Expr {
             at: self.pos(at),
             ty,
+            level: Level::Public,
             kind: ExprKind::Call {
                 function: name.clone(),
                 args: vec![value],
@@ -358,6 +359,7 @@ impl Checker<'_> {
         Some(Expr {
             at: self.pos(name),
             ty,
+            level: Level::Public,
             kind: ExprKind::Parse {
                 text: Box::new(text),
             },

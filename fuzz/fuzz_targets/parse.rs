@@ -43,6 +43,9 @@ fuzz_target!(|data: &[u8]| {
                     }
                 }
             }
+            Decl::Secret(s) => {
+                assert!(inside(s.span) && inside(s.name.span) && inside(s.ty.span));
+            }
             Decl::Session(s) => {
                 assert!(inside(s.name.span) && inside(s.ty.span) && s.settings.is_none());
             }

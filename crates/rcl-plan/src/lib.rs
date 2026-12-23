@@ -14,7 +14,10 @@
 //!   head is the [`Operation::title`], a command line is a
 //!   [`ExprKind::Command`] with its words, and a property on the line of a
 //!   head is a property like any other.
-//! - Every expression has its [`Type`] and its position.
+//! - Every expression has its [`Type`] and its position, and its
+//!   [`Level`] if the value cannot be shown. The plan holds no value of a
+//!   secret: a secret is a [`Variable`] that the program fills before the
+//!   first step (`secrets.md`, section 8).
 //! - The order of evaluation is the order of the nodes. Nothing is left to a
 //!   rule that a reader of the plan would have to know.
 //!
@@ -243,6 +246,10 @@ pub enum VarKind {
     Args,
     /// The predeclared record `params`: the values of all parameters.
     Params,
+    /// A secret of the scenario. The entry gets its value from the sources
+    /// of a program, a module from the `using` of its caller
+    /// (`secrets.md`, sections 6 and 8).
+    Secret,
 }
 
 /// Whether a value can be missing.
@@ -255,15 +262,28 @@ pub enum Presence {
     Optional,
 }
 
-/// Whether a value can be shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// Whether a value can be shown (`secrets.md`, section 2). The levels are
+/// ordered: a value computed from parts has the highest level of its parts.
+/// A value that is not public is redacted wherever it would be shown, in
+/// events, in messages of errors and in the record of a run (section 7).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     /// The value can be shown.
+    #[default]
     Public,
-    /// The value is protected: it is redacted wherever it would be shown.
-    /// Slice 1 has no sensitive value.
+    /// The value is sensitive, and the author allowed it in an exposing
+    /// sink with `expose`.
+    Marked,
+    /// The value must not be shown.
     Sensitive,
+}
+
+impl Level {
+    /// Whether the value can be shown.
+    pub fn is_public(&self) -> bool {
+        *self == Level::Public
+    }
 }
 
 /// A scenario: its parameters, its sequence of steps and its output.
@@ -277,6 +297,11 @@ pub struct Scenario {
     /// that are not bound, and otherwise in this order (`language.md`,
     /// section 13.14).
     pub params: Vec<Param>,
+    /// The secrets, variables of the kind [`VarKind::Secret`], in the order
+    /// of their declarations. A program obtains the secrets of the entry in
+    /// this order before the first step (`secrets.md`, section 8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<VarId>,
     /// The sequence of steps. They run in this order.
     pub steps: Vec<Step>,
     /// The handlers that the file declares, in the order of the
@@ -316,6 +341,80 @@ pub struct Session {
     pub kernel: Option<String>,
     /// The name of the session in its declaration.
     pub at: Pos,
+}
+
+impl Scenario {
+    /// Every expression at the top of the scenario, to change it: the
+    /// defaults of the parameters, the expressions of every step and
+    /// handler, also in nested sequences, and the output. The operands of
+    /// an expression are reached through [`Expr::children_mut`].
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        let mut out = Vec::new();
+        out.extend(self.params.iter_mut().filter_map(|p| p.default.as_mut()));
+        for step in &mut self.steps {
+            step_exprs(step, &mut out);
+        }
+        for handler in &mut self.handlers {
+            sequence_exprs(&mut handler.steps, &mut out);
+        }
+        out.extend(self.output.as_mut());
+        out
+    }
+}
+
+fn sequence_exprs<'a>(seq: &'a mut Sequence, out: &mut Vec<&'a mut Expr>) {
+    for step in &mut seq.steps {
+        step_exprs(step, out);
+    }
+    for handler in &mut seq.handlers {
+        sequence_exprs(&mut handler.steps, out);
+    }
+    out.extend(seq.output.as_mut());
+}
+
+fn hook_exprs<'a>(hooks: &'a mut Option<Hooks>, out: &mut Vec<&'a mut Expr>) {
+    if let Some(hooks) = hooks {
+        for seq in hooks.on_failure.iter_mut().chain(&mut hooks.always) {
+            sequence_exprs(seq, out);
+        }
+    }
+}
+
+fn step_exprs<'a>(step: &'a mut Step, out: &mut Vec<&'a mut Expr>) {
+    match step {
+        Step::Values(values) => out.extend(values.entries.iter_mut().map(|e| &mut e.value)),
+        Step::Operation(op) => {
+            out.extend(op.each.as_mut().map(|e| &mut e.source));
+            out.extend(op.concurrency.as_mut().map(|l| &mut l.value));
+            out.extend(op.max_failures.as_mut().map(|l| &mut l.value));
+            out.extend(op.guard.as_mut());
+            out.extend(op.title.as_mut());
+            out.extend(op.policies.iter_mut().map(|p| &mut p.value));
+            out.extend(op.args.iter_mut().map(|a| &mut a.value));
+            out.extend(op.using.iter_mut().map(|a| &mut a.value));
+            out.extend(op.output.as_mut());
+            hook_exprs(&mut op.hooks, out);
+        }
+        Step::Group(group) => {
+            out.extend(group.each.as_mut().map(|e| &mut e.source));
+            out.extend(group.concurrency.as_mut().map(|l| &mut l.value));
+            out.extend(group.max_failures.as_mut().map(|l| &mut l.value));
+            out.extend(group.guard.as_mut());
+            out.push(&mut group.title);
+            out.extend(group.policies.iter_mut().map(|p| &mut p.value));
+            sequence_exprs(&mut group.steps, out);
+            hook_exprs(&mut group.hooks, out);
+        }
+        Step::Match(step) => {
+            out.push(&mut step.subject);
+            for case in &mut step.cases {
+                sequence_exprs(&mut case.steps, out);
+            }
+            if let Some(fallback) = &mut step.fallback {
+                sequence_exprs(fallback, out);
+            }
+        }
+    }
 }
 
 /// A sequence of steps inside a step: the steps of a group, of a hook or
@@ -729,6 +828,17 @@ pub struct Operation {
     /// bound has the default of its contract, which the plan does not
     /// repeat.
     pub args: Vec<Arg>,
+    /// The secrets of a module invocation that `using` binds, each by the
+    /// name of a secret of the module, in the order of the source. Each
+    /// value is protected (`secrets.md`, section 6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub using: Vec<Arg>,
+    /// The fields of the result that are sensitive, in the order of the
+    /// result type: an event reports no piece of the output of a process for
+    /// such a field, and the value of the field is redacted wherever it
+    /// would be shown (`secrets.md`, sections 3 and 7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sensitive: Vec<String>,
     /// The output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Expr>,
@@ -799,9 +909,131 @@ pub struct Expr {
     /// The position of an error of the evaluation of this node: an
     /// operator for an operator, the first character for every other node.
     pub at: Pos,
+    /// Whether the value can be shown. An error of the evaluation of a node
+    /// that is not public quotes no value (`secrets.md`, section 7).
+    #[serde(default, skip_serializing_if = "Level::is_public")]
+    pub level: Level,
     /// What the node computes.
     #[serde(flatten)]
     pub kind: ExprKind,
+}
+
+impl Expr {
+    /// The operands of the node, in the order of their evaluation.
+    pub fn children(&self) -> Vec<&Expr> {
+        let mut out = Vec::new();
+        match &self.kind {
+            ExprKind::Null
+            | ExprKind::Missing
+            | ExprKind::Bytes { .. }
+            | ExprKind::Datetime { .. }
+            | ExprKind::Resource { .. }
+            | ExprKind::String { .. }
+            | ExprKind::Float { .. }
+            | ExprKind::Duration { .. }
+            | ExprKind::Int { .. }
+            | ExprKind::Bool { .. }
+            | ExprKind::Var { .. } => {}
+            ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => out.push(&**value),
+            ExprKind::Parse { text } => out.push(text),
+            ExprKind::Neg { operand }
+            | ExprKind::Test { operand, .. }
+            | ExprKind::Not { operand } => out.push(operand),
+            ExprKind::Field { base, .. } => out.push(base),
+            ExprKind::Record { fields, .. } => out.extend(fields),
+            ExprKind::Call { args, .. } => out.extend(args),
+            ExprKind::Render { args, .. } => out.extend(args.iter().map(|a| &a.value)),
+            ExprKind::Binary { left, right, .. } => out.extend([&**left, &**right]),
+            ExprKind::List { items } => out.extend(items),
+            ExprKind::Conditional {
+                condition,
+                value,
+                fallback,
+            } => out.extend([&**condition, &**value, &**fallback]),
+            ExprKind::Match { subject, arms, .. } => {
+                out.push(subject);
+                out.extend(arms.iter().map(|a| &a.value));
+            }
+            ExprKind::Collect {
+                source,
+                when,
+                key,
+                item,
+                ..
+            } => {
+                out.push(source);
+                out.extend(when.as_deref());
+                out.extend(key.as_deref());
+                out.push(item);
+            }
+            ExprKind::Map { entries } => {
+                for entry in entries {
+                    out.extend([&entry.key, &entry.value]);
+                }
+            }
+            ExprKind::Text { parts } | ExprKind::Block { parts, .. } => out.extend(parts),
+            ExprKind::Command { words } => out.extend(words.iter().map(|w| &w.value)),
+        }
+        out
+    }
+
+    /// The operands of the node, as [`Expr::children`], to change them.
+    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+        let mut out = Vec::new();
+        match &mut self.kind {
+            ExprKind::Null
+            | ExprKind::Missing
+            | ExprKind::Bytes { .. }
+            | ExprKind::Datetime { .. }
+            | ExprKind::Resource { .. }
+            | ExprKind::String { .. }
+            | ExprKind::Float { .. }
+            | ExprKind::Duration { .. }
+            | ExprKind::Int { .. }
+            | ExprKind::Bool { .. }
+            | ExprKind::Var { .. } => {}
+            ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => out.push(&mut **value),
+            ExprKind::Parse { text } => out.push(text),
+            ExprKind::Neg { operand }
+            | ExprKind::Test { operand, .. }
+            | ExprKind::Not { operand } => out.push(operand),
+            ExprKind::Field { base, .. } => out.push(base),
+            ExprKind::Record { fields, .. } => out.extend(fields),
+            ExprKind::Call { args, .. } => out.extend(args),
+            ExprKind::Render { args, .. } => out.extend(args.iter_mut().map(|a| &mut a.value)),
+            ExprKind::Binary { left, right, .. } => out.extend([&mut **left, &mut **right]),
+            ExprKind::List { items } => out.extend(items),
+            ExprKind::Conditional {
+                condition,
+                value,
+                fallback,
+            } => out.extend([&mut **condition, &mut **value, &mut **fallback]),
+            ExprKind::Match { subject, arms, .. } => {
+                out.push(subject);
+                out.extend(arms.iter_mut().map(|a| &mut a.value));
+            }
+            ExprKind::Collect {
+                source,
+                when,
+                key,
+                item,
+                ..
+            } => {
+                out.push(source);
+                out.extend(when.as_deref_mut());
+                out.extend(key.as_deref_mut());
+                out.push(item);
+            }
+            ExprKind::Map { entries } => {
+                for entry in entries {
+                    out.extend([&mut entry.key, &mut entry.value]);
+                }
+            }
+            ExprKind::Text { parts } | ExprKind::Block { parts, .. } => out.extend(parts),
+            ExprKind::Command { words } => out.extend(words.iter_mut().map(|w| &mut w.value)),
+        }
+        out
+    }
 }
 
 /// The kinds of expression nodes. The operands of a node are evaluated in
@@ -1567,6 +1799,15 @@ impl<'a> Validator<'a> {
         for session in &scenario.sessions {
             self.pos(&session.at)?;
         }
+        let mut secrets = BTreeSet::new();
+        for &secret in &scenario.secrets {
+            self.var_of(secret, VarKind::Secret)?;
+            if !matches!(self.var(secret)?.ty, Type::String | Type::Bytes)
+                || !secrets.insert(secret)
+            {
+                fail!("the secret {secret} is invalid");
+            }
+        }
         let mut defaults = BTreeSet::new();
         for (index, param) in scenario.params.iter().enumerate() {
             self.var_of(param.var, VarKind::Param)?;
@@ -1743,6 +1984,29 @@ impl<'a> Validator<'a> {
                 for arg in &op.args {
                     self.pos(&arg.at)?;
                     self.expr_in(&arg.value, &inner)?;
+                }
+                // The secrets of a module, and the sensitive fields of the
+                // result in the order of the record.
+                if !op.using.is_empty() && op.module.is_none() {
+                    fail!("{} binds secrets of an operation", op.at);
+                }
+                for arg in &op.using {
+                    self.pos(&arg.at)?;
+                    self.expr_in(&arg.value, &inner)?;
+                }
+                let fields = op
+                    .result_type
+                    .record()
+                    .and_then(|name| self.plan.record(name))
+                    .map_or(&[][..], |record| &record.fields[..]);
+                let mut rest = fields.iter();
+                for name in &op.sensitive {
+                    if !rest.any(|f| f.name == *name) {
+                        fail!(
+                            "{} marks the field {name}, which the result does not have in this order",
+                            op.at
+                        );
+                    }
                 }
                 for notify in &op.notify {
                     self.pos(&notify.at)?;

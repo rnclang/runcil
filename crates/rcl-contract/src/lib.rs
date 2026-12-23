@@ -75,6 +75,32 @@ pub struct Field {
     pub ty: String,
     /// Whether the field can be missing.
     pub optional: bool,
+    /// Whether a field of a result is sensitive (`sensitive`).
+    pub sensitive: Option<Sensitive>,
+}
+
+/// When a field of a result is sensitive (contracts/README.md, "Result
+/// fields").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sensitive {
+    /// Always.
+    Always,
+    /// If the value of the named argument is not public.
+    Argument(String),
+}
+
+/// How an argument treats a sensitive value: the class of its sink
+/// (secrets.md, section 4). For a list or a map the class holds for every
+/// element; the keys of a map are always public.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Sink {
+    /// `reject`, or no key: it accepts only public values.
+    #[default]
+    Reject,
+    /// `expose`: it accepts public values and values marked with `expose`.
+    Expose,
+    /// `accept`: it accepts every value and keeps it protected.
+    Accept,
 }
 
 /// A session interface.
@@ -217,6 +243,8 @@ pub struct Argument {
     pub std: bool,
     /// The default as text, if the contract gives a scalar one.
     pub default: Option<String>,
+    /// The class of the sink (`sensitive`).
+    pub sensitive: Sink,
 }
 
 /// What a target provides.
@@ -424,7 +452,7 @@ impl Contract {
             keys(decl, type_name, &["fields", "scalar"])?;
             let mut fields = Vec::new();
             for (field, decl) in map(decl, "fields")? {
-                fields.push(field_of(field, decl)?);
+                fields.push(field_of(field, decl, None)?);
             }
             contract.types.push(RecordType {
                 name: type_name.clone(),
@@ -602,7 +630,7 @@ fn operation(
         .collect::<Result<Vec<_>, _>>()?;
     let mut result = Vec::new();
     for (field, decl) in map(decl, "result")? {
-        result.push(field_of(field, decl)?);
+        result.push(field_of(field, decl, Some(&args))?);
     }
     let primary = decl
         .get("primary")
@@ -738,7 +766,23 @@ fn argument(name: &str, arg: &str, decl: &Node) -> Result<Argument, Error> {
     if single && !(ty.starts_with("list[") && ty.ends_with(']')) {
         return Err(Error(format!("{} needs a list argument", at("single"))));
     }
+    let sensitive = match decl
+        .get("sensitive")
+        .map(|_| text_of(decl, "sensitive"))
+        .transpose()?
+    {
+        None | Some("reject") => Sink::Reject,
+        Some("expose") => Sink::Expose,
+        Some("accept") => Sink::Accept,
+        Some(other) => {
+            return Err(Error(format!(
+                "{} is {other:?}, not accept, expose or reject",
+                at("sensitive")
+            )));
+        }
+    };
     Ok(Argument {
+        sensitive,
         name: arg.to_owned(),
         ty: ty.to_owned(),
         single,
@@ -760,7 +804,9 @@ fn argument(name: &str, arg: &str, decl: &Node) -> Result<Argument, Error> {
     })
 }
 
-fn field_of(name: &str, decl: &Node) -> Result<Field, Error> {
+/// A field of a record type or of a result. Only a field of a result can be
+/// `sensitive`; `args` names the arguments that it can refer to.
+fn field_of(name: &str, decl: &Node, args: Option<&[Argument]>) -> Result<Field, Error> {
     let allowed = [
         "type",
         "optional",
@@ -772,10 +818,24 @@ fn field_of(name: &str, decl: &Node) -> Result<Field, Error> {
         "minItems",
     ];
     keys(decl, name, &allowed)?;
+    let sensitive = match (decl.get("sensitive").map(Node::as_str), args) {
+        (None, _) => None,
+        (Some(Some("true")), Some(_)) => Some(Sensitive::Always),
+        (Some(Some("false")), Some(_)) => None,
+        (Some(Some(arg)), Some(args)) if args.iter().any(|a| a.name == arg) => {
+            Some(Sensitive::Argument(arg.to_owned()))
+        }
+        _ => {
+            return Err(Error(format!(
+                "{name}.sensitive must be true, false or the name of an argument"
+            )));
+        }
+    };
     Ok(Field {
         name: name.to_owned(),
         ty: text_of(decl, "type")?.to_owned(),
         optional: flag(decl, "optional")?,
+        sensitive,
     })
 }
 

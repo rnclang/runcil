@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rcl_diag::{Code, Span};
-use rcl_plan::{BinaryOp, Constant, Expr, ExprKind, Field, MapEntry, Pos, Presence, Type};
+use rcl_plan::{BinaryOp, Constant, Expr, ExprKind, Field, Level, MapEntry, Pos, Presence, Type};
 use rcl_syntax::ast;
 
 use super::{required, widen};
@@ -102,6 +102,7 @@ impl Checker<'_> {
         Some(Expr {
             ty: Type::Record(name.into()),
             at,
+            level: Level::Public,
             kind: ExprKind::Record {
                 fields,
                 field_indices,
@@ -179,6 +180,7 @@ impl Checker<'_> {
             return Some(Expr {
                 at: value.at.clone(),
                 ty: ty.clone(),
+                level: Level::Public,
                 kind: ExprKind::Binary {
                     op: BinaryOp::Default,
                     left: Box::new(value),
@@ -196,6 +198,7 @@ pub(crate) fn default_expr(value: &Constant, ty: &Type, at: &Pos) -> Expr {
     let string = |s: &str| Expr {
         ty: Type::String,
         at: at.clone(),
+        level: Level::Public,
         kind: ExprKind::String {
             value: s.to_owned(),
         },
@@ -242,6 +245,7 @@ pub(crate) fn default_expr(value: &Constant, ty: &Type, at: &Pos) -> Expr {
     let mut result = Expr {
         ty: actual,
         at: at.clone(),
+        level: Level::Public,
         kind,
     };
     widen(&mut result, ty);
