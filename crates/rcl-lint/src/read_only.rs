@@ -166,20 +166,29 @@ fn change(command: &[Word]) -> Option<String> {
 }
 
 /// Where an invocation declares a process read-only: the start of the
-/// value of `readOnly`, or of the word `read` of `exec.read`, as a
-/// property of the invocation; `None` for `probe` and for `readOnly` from
-/// `defaults`, whose advice is about the invocation. Returns nothing if
-/// the process is not declared read-only.
+/// value of `readOnly`, or of the word `read` of `exec.read`, with the path
+/// of the property; `None` for `probe` and for `readOnly` from `defaults`,
+/// whose advice is about the invocation. Returns nothing if the process is
+/// not declared read-only.
 fn declared(
     tree: &Tree<'_>,
     invoke: &Invoke,
     scope: &[&rcl_syntax::ast::Defaults],
-) -> Option<Option<u32>> {
+) -> Option<Option<(u32, &'static str)>> {
     match tree.operation(invoke).as_str() {
-        "exec.read" => Some(invoke.operation_head().last().map(|read| read.span.start)),
+        "exec.read" => {
+            let read = invoke.operation_head().last();
+            Some(read.map(|read| (read.span.start, "readOnly")))
+        }
         "probe" => Some(None),
         "exec" => match value(properties(invoke), "readOnly") {
-            Some(Expr::Bool(true, span)) => Some(Some(span.start)),
+            Some(Expr::Bool(true, span)) => {
+                let path = match value(properties(invoke), "args.readOnly") {
+                    Some(_) => "args.readOnly",
+                    None => "readOnly",
+                };
+                Some(Some((span.start, path)))
+            }
             Some(_) => None,
             None => match tree.defaulted(invoke, scope, "readOnly") {
                 Some(Expr::Bool(true, _)) => Some(None),
@@ -207,10 +216,10 @@ pub(crate) fn suspicious_read_only(tree: &Tree<'_>, out: &mut Vec<Finding>) {
         let head = invoke.head[0].span.start;
         out.push(tree.finding(
             Code::SuspiciousReadOnly,
-            at.unwrap_or(head),
+            at.map_or(head, |(start, _)| start),
             format!("the process is declared read-only, and {change} changes a machine"),
             Some(head),
-            at.map(|_| "readOnly"),
+            at.map(|(_, path)| path),
         ));
     });
 }

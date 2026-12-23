@@ -117,6 +117,11 @@ const ROWS: &[Row] = &[
     ),
     (
         "unconditional-process",
+        "defaults for exec:\n    args:\n        creates: \"/opt/app\"\n\nexec \"make install\"\nsh \"make\", args.removes: \"/tmp/x\"\nsh \"make\"\n",
+        &[(7, 1)],
+    ),
+    (
+        "unconditional-process",
         "defaults for exec: creates: \"/opt/app\"\n\nexec \"make install\"\nsh \"make\", policy.changedWhen: false\nsh \"make\"\nexec \"make\", when: true\nprobe \"make check\"\n\ngroup \"Clean\":\n    defaults for sh: removes: \"/tmp/x\"\n    steps:\n        sh \"rm /tmp/x\"\n        exec \"make\", readOnly: false\n",
         &[(5, 1)],
     ),
@@ -164,6 +169,22 @@ const ROWS: &[Row] = &[
         "suspicious-read-only",
         "exec.read \"sed -i s/a/b/ /etc/app.conf\"\nexec.read \"curl -X POST https://example.com/hook\"\nexec.read [\"curl\", \"-O\", \"https://example.com/a.tgz\"]\nprobe \"/usr/bin/docker run --rm alpine true\"\nexec.read \"apt-get -y install nginx\"\n\ngroup \"Check\":\n    defaults for exec: readOnly: true\n    steps:\n        exec \"systemctl stop web\"\n",
         &[(1, 6), (2, 6), (3, 6), (4, 1), (5, 6), (10, 9)],
+    ),
+    // `args` gives an argument in every place that takes its name.
+    (
+        "suspicious-read-only",
+        "defaults for exec: args.readOnly: true\n\nexec \"git push\"\nexec \"git pull\", readOnly: false\nexec \"git fetch\", args.readOnly: false\n\ngroup \"Nested\":\n    defaults for exec: readOnly: false\n    steps:\n        exec \"git push\"\n",
+        &[(3, 1)],
+    ),
+    (
+        "suspicious-read-only",
+        "defaults for exec:\n    args:\n        readOnly: true\n\nexec \"git push\"\n",
+        &[(5, 1)],
+    ),
+    (
+        "suspicious-read-only",
+        "exec \"git push\", args.readOnly: true\nexec:\n    args:\n        cmd: \"git push\"\n        readOnly: true\n",
+        &[(1, 33), (5, 19)],
     ),
     (
         "suspicious-read-only",
@@ -233,6 +254,12 @@ fn a_selector_suppresses_advice_about_its_property_only() {
             ("attempts-without-delay".to_owned(), 5, 51),
         ]
     );
+}
+
+#[test]
+fn a_selector_names_an_argument_by_the_path_that_the_source_gives() {
+    let source = "@nolint(suspicious-read-only)[args.readOnly]: \"A dry run\"\nexec \"git push\":\n    args:\n        readOnly: true\n";
+    assert_eq!(advice("suspicious-read-only", source), []);
 }
 
 #[test]
