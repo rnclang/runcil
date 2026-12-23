@@ -1,0 +1,30 @@
+## The role common
+##
+## Converted from the role roles/common.
+
+## The packages of every machine.
+param common_packages: list[string] = ["curl", "vim"]
+## The time zone, as a path below /usr/share/zoneinfo.
+param common_timezone: string = "Etc/UTC"
+param common_motd: bool = true
+## The host of the inventory, in a run over an inventory.
+param host: Host
+
+template motd:
+    param inventory_hostname: string
+    param common_timezone: string
+
+    source: "./templates/motd.rclt"
+
+package common_packages:
+    title: "Install the common packages"
+
+link "/etc/localtime":
+    title: "Set the time zone"
+    to: "/usr/share/zoneinfo/$common_timezone"
+
+file "/etc/motd":
+    title: "Write the greeting"
+    when: common_motd
+    content: render(motd, inventory_hostname: host.name, common_timezone: common_timezone)
+    mode: 0o644

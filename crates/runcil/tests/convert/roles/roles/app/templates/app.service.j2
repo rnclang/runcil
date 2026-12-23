@@ -1,0 +1,6 @@
+[Service]
+User={{ app_user }}
+ExecStart={{ app_root }}/bin/server --port {{ app_port }}{% if app_debug %} --debug{% endif %}
+
+[Install]
+WantedBy=multi-user.target

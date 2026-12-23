@@ -1,0 +1,22 @@
+users/defaults/main.yml:52: not converted: the value of users_group is not converted (a value is empty): give it as the parameter users_group
+users/tasks/manage.yml:3: note: the variable users_group became the parameter users_group
+users/tasks/manage.yml:13: note: the variable users_groups became the parameter users_groups
+users/tasks/manage.yml:15: note: the variable users_user_create became the parameter users_user_create
+users/tasks/manage.yml:15: note: the variable users_home_create became the parameter users_home_create
+users/tasks/manage.yml:15: note: the variable users_home became the parameter users_home
+users/tasks/manage.yml:17: note: the variable users became the parameter users
+users/tasks/manage.yml:21: not converted: the two values of an if have different types, in {{ item.username if item.username is defined else item }}
+users/tasks/manage_user.yml:3: not converted: omit is converted only as default(omit), in {{ omit if user.group is defined and user.group == user.user...
+users/tasks/manage_user.yml:3: note: the variable users_user_create became the parameter users_user_create
+users/tasks/manage_user.yml:3: note: the variable user became the parameter user
+users/tasks/manage_user.yml:26: note: the variable users_home_create became the parameter users_home_create
+users/tasks/manage_user.yml:26: note: the variable users_home became the parameter users_home
+users/tasks/manage_user.yml:26: note: the variable users_group became the parameter users_group
+users/tasks/manage_user_home.yml:3: not converted: the fact ansible_check_mode is not converted: read it with a step, such as exec.read, in {{ ansible_check_mode }}
+users/tasks/manage_user_home.yml:11: note: the variable users_home became the parameter users_home
+users/tasks/manage_user_home.yml:11: note: the variable user became the parameter user
+users/tasks/manage_user_home.yml:11: note: the variable users_group became the parameter users_group
+users/tasks/manage_user_home.yml:19: not converted: no_log is not converted: declare the values as secrets
+users/tasks/manage_user_home.yml:29: not converted: the loop with_dict is not converted
+users/tasks/manage_user_home.yml:39: not converted: the fact ansible_check_mode is not converted: read it with a step, such as exec.read, in {{ ansible_check_mode }}
+users/tasks/manage_user_home.yml:46: not converted: a src that is not literal is not converted

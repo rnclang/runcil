@@ -1,0 +1,5 @@
+[Service]
+User=$app_user
+ExecStart=$app_root/bin/server --port $app_port$(" --debug" if app_debug else "")
+[Install]
+WantedBy=multi-user.target

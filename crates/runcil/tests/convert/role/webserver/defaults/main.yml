@@ -1,0 +1,10 @@
+---
+apache_listen_port: 80
+apache_admin: "webmaster@{{ apache_domain }}"
+
+# Set it to false to keep the default site.
+apache_remove_default: true
+apache_package: "{{ __apache_package }}"
+apache_password: !vault |
+  $ANSIBLE_VAULT;1.1;AES256
+  62313365396662343061393464336163383764373764613633653634306231386433626436623361

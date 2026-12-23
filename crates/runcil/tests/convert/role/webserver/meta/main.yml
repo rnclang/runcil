@@ -1,0 +1,6 @@
+galaxy_info:
+  author: someone
+  description: Apache with the sites of one machine.
+dependencies:
+  - role: firewall
+    firewall_ports: [80, 443]

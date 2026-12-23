@@ -1,0 +1,5 @@
+- name: Install Apache
+  apt:
+    name: "{{ apache_package }}"
+    state: present
+    update_cache: yes

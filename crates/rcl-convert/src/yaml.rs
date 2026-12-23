@@ -109,7 +109,42 @@ const BUDGET: usize = 64 * 1024 * 1024;
 /// Reads one document. A file without a document is the null scalar. A
 /// second document, a duplicate key and a key that is not a scalar are
 /// errors.
+///
+/// PyYAML accepts a line of a quoted scalar that is not indented more than
+/// its key, such as a `}}"` at the start of a line, and YAML does not. The
+/// indentation of such a line is no part of the value, so it gets more.
 pub fn parse(text: &str) -> Result<Node, Error> {
+    let mut text = std::borrow::Cow::Borrowed(text);
+    for _ in 0..1000 {
+        match read(&text) {
+            Err(e) if e.message.contains("invalid indentation in quoted scalar") => {
+                match indented(&text, e.line) {
+                    Some(better) => text = better.into(),
+                    None => return Err(e),
+                }
+            }
+            result => return result,
+        }
+    }
+    read(&text)
+}
+
+/// `text` with more indentation on the first line that has too little for the
+/// quoted scalar that starts at `line`.
+fn indented(text: &str, line: usize) -> Option<String> {
+    let spaces = |l: &str| l.len() - l.trim_start_matches([' ', '-']).len();
+    let mut lines: Vec<&str> = text.lines().collect();
+    let key = spaces(lines.get(line.checked_sub(1)?)?);
+    let more = (line..lines.len()).find(|i| {
+        let l = lines[*i];
+        !l.trim().is_empty() && l.len() - l.trim_start().len() <= key
+    })?;
+    let better = format!("{}{}", " ".repeat(key + 1), lines[more].trim_start());
+    lines[more] = &better;
+    Some(lines.join("\n") + "\n")
+}
+
+fn read(text: &str) -> Result<Node, Error> {
     let mut reader = Reader {
         parser: Parser::new_from_str(text),
         anchors: HashMap::new(),
@@ -352,6 +387,15 @@ fn estimate(node: &Node) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quoted_scalar_ends_at_any_column() {
+        let node = parse("a: \"{{\n  b\n}}\"\nlist:\n  - c: 'x\n  y'\nd: 1\n").expect("yaml");
+        assert_eq!(node.get("a").and_then(Node::text), Some("{{ b }}"));
+        let item = &node.get("list").and_then(Node::items).expect("a list")[0];
+        assert_eq!(item.get("c").and_then(Node::text), Some("x y"));
+        assert_eq!(node.get("d").map(|n| n.line), Some(7));
+    }
 
     #[test]
     fn lines_count_from_one() {

@@ -1,0 +1,9 @@
+## The tasks of setup-Debian
+##
+## Converted from webserver/tasks/setup-Debian.yml.
+
+param apache_package: string
+
+package apache_package:
+    title: "Install Apache"
+    refresh: true

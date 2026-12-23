@@ -1,0 +1,5 @@
+# Public roles of different authors: the name, the repository at GitHub and
+# the commit. The file <name>.txt holds the report of runcil convert.
+nginx geerlingguy/ansible-role-nginx 5ff0b235006390a0d5666fd4cce7477410982cdf
+swapfile Oefenweb/ansible-swapfile b05d99d798cd74b2c0c16b0cf62c425d8a844ac4
+users weareinteractive/ansible-users 97a28c195d3ad47388abed8bba705dbe2fe6a8f9

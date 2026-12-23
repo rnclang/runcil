@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use crate::jinja::{self, Args, Expr, Op, Piece};
-use crate::typed::Ty;
+use crate::typed::{Field, Ty};
 use crate::yaml::{Kind, Node};
 
 /// How the play reads one variable.
@@ -16,91 +16,278 @@ pub struct Uses {
     pub defaults: Vec<Expr>,
     /// An expression tests whether the variable is defined.
     pub tested: bool,
+    /// An option is left out without the variable: `default(omit)`.
+    pub omitted: bool,
     /// The type that a use needs.
     pub ty: Option<Ty>,
+}
+
+impl Uses {
+    /// Adds what another part of the input says about the variable.
+    fn merge(&mut self, other: Uses) {
+        self.ty = match (self.ty.take(), other.ty) {
+            (Some(a @ Ty::List(_)), Some(b @ Ty::List(_))) => Some(joined(&a, &b)),
+            (Some(a), Some(b)) if self.defaults.is_empty() == other.defaults.is_empty() => {
+                Some(joined(&a, &b))
+            }
+            // The type of a default wins over that of another use.
+            (Some(_), Some(b)) if self.defaults.is_empty() => Some(b),
+            (a, b) => a.or(b),
+        };
+        self.tested |= other.tested;
+        self.omitted |= other.omitted;
+        for d in other.defaults {
+            if !self.defaults.contains(&d) {
+                self.defaults.push(d);
+            }
+        }
+    }
+}
+
+/// The type `a` with the fields that only `b` has. A field that one of them
+/// needs is needed.
+fn joined(a: &Ty, b: &Ty) -> Ty {
+    match (a, b) {
+        (Ty::List(a), Ty::List(b)) => Ty::List(Box::new(joined(a, b))),
+        (Ty::Str, r @ Ty::Record(_)) => r.clone(),
+        (Ty::Record(a), Ty::Record(b)) => {
+            let mut out: Vec<Field> = a
+                .iter()
+                .map(|f| match b.iter().find(|g| g.name == f.name) {
+                    Some(g) => Field {
+                        name: f.name.clone(),
+                        ty: joined(&f.ty, &g.ty),
+                        optional: f.optional || g.optional,
+                    },
+                    None => f.clone(),
+                })
+                .collect();
+            let more = b.iter().filter(|g| a.iter().all(|f| f.name != g.name));
+            out.extend(more.cloned());
+            Ty::Record(out)
+        }
+        _ => a.clone(),
+    }
+}
+
+/// The type of the elements of a list by the uses of the loop variable
+/// `name`: a record if something reads a field of it. The uses of the
+/// variable are removed.
+fn element(name: &str, out: &mut HashMap<String, Uses>) -> Ty {
+    let prefix = format!("{name}.");
+    let mut fields = Vec::new();
+    let mut names: Vec<String> = out
+        .keys()
+        .filter_map(|k| k.strip_prefix(&prefix))
+        .filter(|k| !k.contains('.'))
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    for field in names {
+        let path = format!("{prefix}{field}");
+        let uses = out.get(&path).cloned().unwrap_or_default();
+        let ty = match element(&path, out) {
+            Ty::Str => uses.ty.unwrap_or(Ty::Str),
+            record => record,
+        };
+        fields.push(Field {
+            name: field,
+            ty,
+            optional: uses.tested || uses.omitted || !uses.defaults.is_empty(),
+        });
+        out.remove(&path);
+    }
+    let whole = out.remove(name);
+    // The element itself is used too, so it is no mapping.
+    let text = whole.is_some_and(|u| u.ty.is_some());
+    if fields.is_empty() || text {
+        return Ty::Str;
+    }
+    Ty::Record(fields)
+}
+
+/// The files that a playbook or a role names.
+pub struct Files<'a> {
+    /// The text of a template by the value of its `src`.
+    pub template: &'a dyn Fn(&str) -> Option<String>,
+    /// The tasks of a file by the name in `include_tasks`.
+    pub tasks: &'a dyn Fn(&str) -> Option<Node>,
+    /// The types of the variables that the playbook or the role sets.
+    pub known: &'a Known,
+}
+
+pub type Known = HashMap<String, Ty>;
+
+/// The type that an option of a module needs, for the options that say more
+/// than a string and mean the same in every module.
+fn option_type(name: &str) -> Option<Ty> {
+    Some(match name {
+        "append" | "backup" | "create_home" | "createhome" | "daemon_reload" | "enabled"
+        | "force" | "generate_ssh_key" | "move_home" | "recurse" | "remote_src" | "remove"
+        | "system" | "update_cache" => Ty::Bool,
+        "gid" | "uid" => Ty::Int,
+        _ => return None,
+    })
 }
 
 /// The keywords whose strings are expressions without marks.
 const CONDITIONS: [&str; 4] = ["when", "until", "failed_when", "changed_when"];
 
-/// Collects the uses of variables below a node of the playbook. `file` gives
-/// the text of a template by the value of its `src`.
-pub fn collect(
+/// The keywords of the loops that the converter reads.
+const LOOPS: [&str; 3] = ["loop", "with_items", "with_list"];
+
+/// Collects the uses of variables below a node of the playbook.
+pub fn collect(node: &Node, files: &Files<'_>, out: &mut HashMap<String, Uses>) {
+    below(node, None, files, 0, out);
+}
+
+fn below(
     node: &Node,
-    file: &dyn Fn(&str) -> Option<String>,
+    want: Option<&Ty>,
+    files: &Files<'_>,
+    depth: usize,
     out: &mut HashMap<String, Uses>,
 ) {
     match &node.kind {
         Kind::Scalar(s) if s.quiet || s.tag.is_some() => {}
-        Kind::Scalar(s) => text(&s.text, None, out),
-        Kind::Seq(items) => items.iter().for_each(|n| collect(n, file, out)),
+        Kind::Scalar(s) => text(&s.text, want, files.known, out),
+        Kind::Seq(items) => items.iter().for_each(|n| below(n, None, files, depth, out)),
         Kind::Map(entries) => {
-            for (k, v) in entries {
-                let key = k.text().unwrap_or_default();
-                let short = key.strip_prefix("ansible.builtin.").unwrap_or(key);
-                if CONDITIONS.contains(&key) {
-                    conditions(v, out);
-                } else if matches!(key, "loop" | "with_items" | "with_list") {
-                    match v.text() {
-                        Some(t) => text(t, Some(&Ty::strings()), out),
-                        None => collect(v, file, out),
-                    }
-                } else {
-                    collect(v, file, out);
-                }
-                if short == "template"
-                    && let Some(src) = v.get("src").and_then(Node::text)
-                    && let Some(template) = file(src)
-                {
-                    text(&template, None, out);
-                }
+            let looped = entries
+                .iter()
+                .find(|(k, _)| k.text().is_some_and(|k| LOOPS.contains(&k)));
+            let Some((_, list)) = looped else {
+                keys(entries, files, depth, false, out);
+                return;
+            };
+            // What the task does with an element tells what the list holds.
+            let mut inner = HashMap::new();
+            keys(entries, files, depth, true, &mut inner);
+            let name = node
+                .get("loop_control")
+                .and_then(|c| c.get("loop_var"))
+                .and_then(Node::text)
+                .unwrap_or("item");
+            let ty = Ty::List(Box::new(element(name, &mut inner)));
+            for (name, uses) in inner {
+                out.entry(name).or_default().merge(uses);
+            }
+            match list.text() {
+                Some(t) => text(t, Some(&ty), files.known, out),
+                None => below(list, None, files, depth, out),
             }
         }
     }
 }
 
-fn conditions(node: &Node, out: &mut HashMap<String, Uses>) {
+/// The uses in the entries of a mapping. `looped` says that they belong to a
+/// task with a loop, whose list is read apart.
+fn keys(
+    entries: &[(Node, Node)],
+    files: &Files<'_>,
+    depth: usize,
+    looped: bool,
+    out: &mut HashMap<String, Uses>,
+) {
+    for (k, v) in entries {
+        let key = k.text().unwrap_or_default();
+        let short = key.strip_prefix("ansible.builtin.").unwrap_or(key);
+        if CONDITIONS.contains(&key) {
+            conditions(v, files.known, out);
+        } else if !(looped && (LOOPS.contains(&key) || key == "loop_control")) {
+            below(v, option_type(key).as_ref(), files, depth, out);
+        }
+        if short == "template"
+            && let Some(src) = v.get("src").and_then(Node::text)
+            && let Some(template) = (files.template)(src)
+        {
+            text(&template, None, files.known, out);
+        }
+        // A file that no loop reaches is read for itself.
+        if (looped || depth > 0)
+            && matches!(short, "include_tasks" | "import_tasks")
+            && depth < 10
+            && let Some(name) = v.text().or(v.get("file").and_then(Node::text))
+            && let Some(tasks) = (files.tasks)(name)
+        {
+            below(&tasks, None, files, depth + 1, out);
+        }
+    }
+}
+
+fn conditions(node: &Node, known: &Known, out: &mut HashMap<String, Uses>) {
     if let Some(items) = node.items() {
-        items.iter().for_each(|n| conditions(n, out));
+        items.iter().for_each(|n| conditions(n, known, out));
     } else if let Some(t) = node.text() {
         if t.contains("{{") {
-            text(t, Some(&Ty::Bool), out);
+            text(t, Some(&Ty::Bool), known, out);
         } else if let Ok(e) = jinja::parse(t) {
-            walk(&e, Some(&Ty::Bool), out);
+            walk(&e, Some(&Ty::Bool), known, out);
         }
     }
 }
 
 /// The uses in a template or a string.
-pub fn text(text: &str, want: Option<&Ty>, out: &mut HashMap<String, Uses>) {
+fn text(text: &str, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
     let Ok(pieces) = jinja::pieces(text) else {
         return;
     };
     let alone = pieces.len() == 1;
+    // The loops that are open: the variable, the list, and the uses around.
+    let mut loops: Vec<(String, Expr, HashMap<String, Uses>)> = Vec::new();
     for piece in &pieces {
         match piece {
             Piece::Text(_) => {}
-            Piece::Insert(e) => walk(e, want.filter(|_| alone), out),
+            Piece::Insert(e) => walk(e, want.filter(|_| alone), known, out),
             Piece::Tag(tag, _) => {
                 let tag = tag.trim();
                 if let Some(test) = tag.strip_prefix("if ").or(tag.strip_prefix("elif ")) {
                     if let Ok(e) = jinja::parse(test) {
-                        walk(&e, Some(&Ty::Bool), out);
+                        walk(&e, Some(&Ty::Bool), known, out);
                     }
-                } else if let Some((_, list)) =
+                } else if let Some((name, list)) =
                     tag.strip_prefix("for ").and_then(|t| t.split_once(" in "))
                     && let Ok(e) = jinja::parse(list)
                 {
-                    walk(&e, Some(&Ty::strings()), out);
+                    loops.push((name.trim().to_owned(), e, std::mem::take(out)));
+                } else if tag == "endfor"
+                    && let Some((name, list, around)) = loops.pop()
+                {
+                    close(&name, &list, around, known, out);
                 }
             }
         }
     }
+    while let Some((name, list, around)) = loops.pop() {
+        close(&name, &list, around, known, out);
+    }
 }
 
-fn name(e: &Expr) -> Option<&str> {
+/// Ends the loop over `list`: `out` holds the uses in its body.
+fn close(
+    name: &str,
+    list: &Expr,
+    around: HashMap<String, Uses>,
+    known: &Known,
+    out: &mut HashMap<String, Uses>,
+) {
+    let ty = Ty::List(Box::new(element(name, out)));
+    let inner = std::mem::replace(out, around);
+    for (name, uses) in inner {
+        out.entry(name).or_default().merge(uses);
+    }
+    walk(list, Some(&ty), known, out);
+}
+
+/// The name of a variable, or the path of a field, such as `item.name`.
+fn name(e: &Expr) -> Option<String> {
     match e {
-        Expr::Name(n) => Some(n),
+        Expr::Name(n) => Some(n.clone()),
+        Expr::Attr(a, field) => Some(format!("{}.{field}", name(a)?)),
+        Expr::Index(a, i) => match i.as_ref() {
+            Expr::Str(field) if !field.contains('.') => Some(format!("{}.{field}", name(a)?)),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -120,32 +307,41 @@ fn literal(e: &Expr) -> Option<Ty> {
     })
 }
 
-fn walk(e: &Expr, want: Option<&Ty>, out: &mut HashMap<String, Uses>) {
+fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
     match e {
         Expr::Name(n) => {
             let uses = out.entry(n.clone()).or_default();
-            if uses.ty.is_none() {
-                uses.ty = want.cloned();
-            }
+            uses.merge(Uses {
+                ty: want.cloned(),
+                ..Uses::default()
+            });
+        }
+        Expr::Attr(a, _) | Expr::Index(a, _) if let Some(path) = name(e) => {
+            walk(a, None, known, out);
+            let uses = out.entry(path).or_default();
+            uses.merge(Uses {
+                ty: want.cloned(),
+                ..Uses::default()
+            });
         }
         Expr::Str(_) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::None => {}
-        Expr::List(items) => items.iter().for_each(|i| walk(i, None, out)),
-        Expr::Dict(entries) => entries.iter().for_each(|(_, v)| walk(v, None, out)),
-        Expr::Attr(a, _) | Expr::Neg(a) => walk(a, None, out),
+        Expr::List(items) => items.iter().for_each(|i| walk(i, None, known, out)),
+        Expr::Dict(entries) => entries.iter().for_each(|(_, v)| walk(v, None, known, out)),
+        Expr::Attr(a, _) | Expr::Neg(a) => walk(a, None, known, out),
         Expr::Index(a, b) => {
-            walk(a, None, out);
-            walk(b, None, out);
+            walk(a, None, known, out);
+            walk(b, None, known, out);
         }
-        Expr::Not(a) => walk(a, Some(&Ty::Bool), out),
+        Expr::Not(a) => walk(a, Some(&Ty::Bool), known, out),
         Expr::And(a, b) | Expr::Or(a, b) => {
-            walk(a, Some(&Ty::Bool), out);
-            walk(b, Some(&Ty::Bool), out);
+            walk(a, Some(&Ty::Bool), known, out);
+            walk(b, Some(&Ty::Bool), known, out);
         }
         Expr::If(a, test, b) => {
-            walk(a, want, out);
-            walk(test, Some(&Ty::Bool), out);
+            walk(a, want, known, out);
+            walk(test, Some(&Ty::Bool), known, out);
             if let Some(b) = b {
-                walk(b, want, out);
+                walk(b, want, known, out);
             }
         }
         Expr::Op(op, a, b) => {
@@ -159,12 +355,12 @@ fn walk(e: &Expr, want: Option<&Ty>, out: &mut HashMap<String, Uses>) {
                 Op::Div | Op::Mul | Op::Sub => Some(literal(e).unwrap_or(Ty::Int)),
                 _ => literal(e),
             };
-            walk(a, other(b).as_ref(), out);
+            walk(a, other(b).as_ref(), known, out);
             let right = match op {
                 Op::In | Op::NotIn => literal(a).map(|t| Ty::List(Box::new(t))),
                 _ => other(a),
             };
-            walk(b, right.as_ref(), out);
+            walk(b, right.as_ref(), known, out);
         }
         Expr::Filter(a, filter, args) => {
             let want = filter_type(filter, args, want);
@@ -176,9 +372,16 @@ fn walk(e: &Expr, want: Option<&Ty>, out: &mut HashMap<String, Uses>) {
                     .first()
                     .cloned()
                     .unwrap_or(Expr::Str(String::new()));
-                let uses = out.entry(n.to_owned()).or_default();
+                if !matches!(**a, Expr::Name(_)) {
+                    walk(a, None, known, out);
+                }
+                let uses = out.entry(n).or_default();
                 // The type of the default wins over that of another use.
-                if let Some(ty) = literal(&default)
+                let typed = match &default {
+                    Expr::Name(n) => known.get(n).cloned(),
+                    e => literal(e),
+                };
+                if let Some(ty) = typed
                     && uses.defaults.is_empty()
                 {
                     let known = matches!(&default, Expr::List(items) if items.is_empty());
@@ -186,28 +389,43 @@ fn walk(e: &Expr, want: Option<&Ty>, out: &mut HashMap<String, Uses>) {
                         uses.ty = Some(ty);
                     }
                 }
+                if let Some(list @ Ty::List(_)) = &want {
+                    let ty = uses.ty.take();
+                    uses.ty = Some(ty.map_or_else(|| list.clone(), |t| joined(&t, list)));
+                }
                 let omit = matches!(&default, Expr::Name(n) if n == "omit");
+                uses.omitted |= omit;
+                if uses.ty.is_none() {
+                    uses.ty = want.filter(|_| omit);
+                }
                 if !omit && !uses.defaults.contains(&default) {
                     uses.defaults.push(default);
                 }
             } else {
-                walk(a, want.as_ref(), out);
+                walk(a, want.as_ref(), known, out);
             }
             for arg in args.list.iter().chain(args.named.iter().map(|(_, v)| v)) {
                 if *arg != Expr::Name("omit".into()) {
-                    walk(arg, None, out);
+                    walk(arg, None, known, out);
                 }
             }
         }
         Expr::Test(a, test, _) => match (name(a), test.as_str()) {
             (Some(n), "defined" | "undefined" | "none") => {
-                out.entry(n.to_owned()).or_default().tested = true;
+                if !matches!(**a, Expr::Name(_)) {
+                    walk(a, None, known, out);
+                }
+                out.entry(n).or_default().tested = true;
             }
-            _ => walk(a, None, out),
+            _ => walk(a, None, known, out),
         },
         Expr::Call(f, args) => {
-            walk(f, None, out);
-            args.list.iter().for_each(|a| walk(a, None, out));
+            // The name before the parentheses is a method and no field.
+            match f.as_ref() {
+                Expr::Attr(a, _) => walk(a, None, known, out),
+                f => walk(f, None, known, out),
+            }
+            args.list.iter().for_each(|a| walk(a, None, known, out));
         }
     }
 }
@@ -229,15 +447,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_loop_says_what_a_list_holds() {
+        let tasks = "- template: {src: site.j2, dest: '/etc/{{ item.name }}'}\n  \
+            loop: '{{ sites }}'\n  when: item.state | default('on') != 'off'\n\
+            - include_tasks: user.yml\n  loop: '{{ users | default([]) }}'\n  \
+            loop_control: {loop_var: user}\n\
+            - command: a {{ item }}\n  with_items: '{{ words }}'\n";
+        let template = "{{ item.port }}{% for h in item.hosts %}{{ h.name }}{% endfor %}\
+            {% if item.tls is defined %}{{ item.tls.key }}{% endif %}{{ item.name.split('.') }}";
+        let user = "- command: a {{ user.name }} {{ user.uid | default(1) }}\n\
+            - user: {name: x, shell: '{{ user.shell | default(omit) }}', system: '{{ user.system | default(omit) }}'}\n  \
+            when: user.login | default(shells)\n";
+        let known = Known::from([("shells".to_owned(), Ty::Bool)]);
+        let files = Files {
+            template: &|_| Some(template.into()),
+            tasks: &|_| crate::yaml::parse(user).ok(),
+            known: &known,
+        };
+        let mut out = HashMap::new();
+        collect(&crate::yaml::parse(tasks).expect("yaml"), &files, &mut out);
+        let field = |name: &str, ty, optional| Field {
+            name: name.into(),
+            ty,
+            optional,
+        };
+        let list = |fields| Some(Ty::List(Box::new(Ty::Record(fields))));
+        let name = || field("name", Ty::Str, false);
+        let rows = [
+            (
+                "sites",
+                list(vec![
+                    field("hosts", Ty::List(Box::new(Ty::Record(vec![name()]))), false),
+                    name(),
+                    field("port", Ty::Str, false),
+                    field("state", Ty::Str, true),
+                    field("tls", Ty::Record(vec![field("key", Ty::Str, false)]), true),
+                ]),
+            ),
+            (
+                "users",
+                list(vec![
+                    field("login", Ty::Bool, true),
+                    name(),
+                    field("shell", Ty::Str, true),
+                    field("system", Ty::Bool, true),
+                    field("uid", Ty::Int, true),
+                ]),
+            ),
+            ("words", Some(Ty::strings())),
+        ];
+        for (name, want) in rows {
+            assert_eq!(out.get(name).and_then(|u| u.ty.clone()), want, "{name}");
+        }
+    }
+
+    #[test]
     fn a_use_says_what_a_variable_is() {
         let mut out = HashMap::new();
         let template = "{{ a | default(80) }} {{ b }} {{ c | int + 1 }}{% if d %}x{% endif %}\
             {% for x in e %}{{ x }}{% endfor %}{{ f | default('x') }}{{ f | default('y') }}\
             {{ 'z' if g is defined and h == 'q' else i }}{{ j | default([]) }}";
-        text(template, None, &mut out);
+        text(template, None, &Known::new(), &mut out);
         let uses = |defaults: Vec<Expr>, tested, ty| Uses {
             defaults,
             tested,
+            omitted: false,
             ty,
         };
         let rows = [

@@ -1,0 +1,2160 @@
+//! Roles and files of tasks. Each becomes a module of its own, which the
+//! scenario of a play or another module imports and invokes. A module sees
+//! only its parameters, so this module also decides what each one takes and
+//! what its callers give.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
+
+use crate::args::{Arg, Args};
+use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in, names_set};
+use crate::source::{File, Item, Param, Prop, Step, Value};
+use crate::typed::{Absent, Ty, Typed};
+use crate::value::Scalar;
+use crate::yaml::{self, Kind, Node};
+use crate::{Conversion, Error, Line};
+
+/// What the files of one conversion share.
+#[derive(Default)]
+pub struct Project {
+    shared: RefCell<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    out: Conversion,
+    /// The files of the input in the order in which they were read.
+    inputs: Vec<String>,
+    /// The templates and the resources of the result by their paths, also
+    /// those of a file that is not finished.
+    claims: HashMap<PathBuf, Vec<u8>>,
+    /// The scenarios and the modules of the result.
+    sources: HashSet<PathBuf>,
+    /// The modules by the role or the file of tasks that they come from.
+    modules: HashMap<PathBuf, Rc<Module>>,
+    /// The roles and the files of tasks that are being converted.
+    open: Vec<PathBuf>,
+    /// The playbooks that are converted, and the names of their scenarios.
+    playbooks: HashMap<PathBuf, String>,
+    /// The tags by their symbols.
+    tags: HashMap<String, String>,
+    /// The first file that is not YAML.
+    error: Option<Error>,
+}
+
+impl Project {
+    /// The files and the report, or the error of an input that cannot be read.
+    pub fn finish(self) -> Result<Conversion, Error> {
+        let Shared {
+            mut out,
+            inputs,
+            error,
+            ..
+        } = self.shared.into_inner();
+        if let Some(e) = error {
+            return Err(e);
+        }
+        let place = |file: &str| inputs.iter().position(|i| i == file);
+        out.report
+            .sort_by_key(|l| (place(&l.file).unwrap_or(usize::MAX), l.line));
+        Ok(out)
+    }
+
+    /// Adds the lines of a file to the report.
+    pub fn report(&self, lines: &mut Vec<Line>) {
+        self.shared.borrow_mut().out.report.append(lines);
+    }
+
+    /// Adds a file of the result. Two parts of the input can give the same
+    /// file, and not two different ones.
+    pub fn add(&self, path: PathBuf, bytes: Vec<u8>) -> Result<(), Error> {
+        let mut shared = self.shared.borrow_mut();
+        match shared.out.files.iter().find(|(p, _)| *p == path) {
+            None => {
+                shared.out.files.push((path, bytes));
+                Ok(())
+            }
+            Some((_, same)) if *same == bytes => Ok(()),
+            Some(_) => Err(Error(format!(
+                "two inputs give different files with the name {}: convert them into different directories",
+                path.display()
+            ))),
+        }
+    }
+
+    /// Adds a source file, in its canonical text, with the files that belong
+    /// to it.
+    pub fn write(&self, path: &Path, file: &File) -> Result<(), Error> {
+        let source = file.text();
+        let name = path.to_string_lossy();
+        let formatted = rcl_fmt::format(&name, source.as_bytes()).map_err(|diags| {
+            let first = diags.first().map(|d| d.to_string()).unwrap_or_default();
+            Error(format!(
+                "{name}: the converter wrote source that does not parse ({first}); please report it:\n{source}"
+            ))
+        })?;
+        self.add(path.to_owned(), formatted.into_bytes())
+    }
+
+    /// Whether the result can have the file `path` with these bytes, and no
+    /// other file takes the name later.
+    pub fn claim(&self, path: &Path, bytes: &[u8]) -> bool {
+        let mut shared = self.shared.borrow_mut();
+        match shared.claims.get(path) {
+            Some(same) => same == bytes,
+            None => {
+                shared.claims.insert(path.to_owned(), bytes.to_vec());
+                true
+            }
+        }
+    }
+
+    /// The name of a new source file in `dir`: `base`, or `base` with a
+    /// number.
+    pub fn source(&self, dir: &Path, base: &str) -> PathBuf {
+        let mut shared = self.shared.borrow_mut();
+        let mut path = dir.join(format!("{base}.rcl"));
+        let mut n = 1;
+        while !shared.sources.insert(path.clone()) {
+            n += 1;
+            path = dir.join(format!("{base}_{n}.rcl"));
+        }
+        path
+    }
+
+    /// Reads a file of YAML. An error of its syntax ends the conversion.
+    pub fn load(&self, path: &Path) -> Option<(Input, Node)> {
+        let shown = path.to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(path).ok()?;
+        self.read(&shown);
+        match yaml::parse(&text) {
+            Ok(node) => Some((Input::new(&shown, &text), node)),
+            Err(e) => {
+                let error = Error(format!("{shown}:{}: {}", e.line, e.message));
+                self.shared.borrow_mut().error.get_or_insert(error);
+                None
+            }
+        }
+    }
+
+    /// Remembers the order of the files for the report.
+    pub fn read(&self, shown: &str) {
+        let mut shared = self.shared.borrow_mut();
+        if !shared.inputs.iter().any(|i| i == shown) {
+            shared.inputs.push(shown.to_owned());
+        }
+    }
+
+    /// The name for the scenarios of the playbook `path`, or `None` if it is
+    /// converted already: two playbooks can import the same one. A name that
+    /// another playbook has gets a number if this one is `imported`.
+    pub fn playbook(&self, path: &Path, name: &str, imported: bool) -> Option<String> {
+        let mut shared = self.shared.borrow_mut();
+        let key = key(path);
+        if shared.playbooks.contains_key(&key) {
+            return None;
+        }
+        let mut out = name.to_owned();
+        let mut n = 1;
+        while imported && shared.playbooks.values().any(|other| *other == out) {
+            n += 1;
+            out = format!("{name}_{n}");
+        }
+        shared.playbooks.insert(key, out.clone());
+        Some(out)
+    }
+
+    fn fail(&self, error: Error) {
+        self.shared.borrow_mut().error.get_or_insert(error);
+    }
+
+    /// The first tag of the input that got the name `symbol`: `tag`, or one of
+    /// an earlier place.
+    pub(crate) fn tag(&self, symbol: &str, tag: &str) -> String {
+        let mut shared = self.shared.borrow_mut();
+        let known = shared.tags.entry(symbol.to_owned());
+        known.or_insert_with(|| tag.to_owned()).clone()
+    }
+
+    fn module(&self, key: &Path) -> Option<Rc<Module>> {
+        self.shared.borrow().modules.get(key).cloned()
+    }
+
+    /// Notes that the role or the file `key` is being converted. `false` if
+    /// it is already: it includes itself.
+    fn open(&self, key: &Path) -> bool {
+        let mut shared = self.shared.borrow_mut();
+        if shared.open.iter().any(|k| k == key) {
+            return false;
+        }
+        shared.open.push(key.to_owned());
+        true
+    }
+
+    fn close(&self) {
+        self.shared.borrow_mut().open.pop();
+    }
+}
+
+/// How the caller of a module gives a parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Give {
+    /// The value of the variable.
+    Value,
+    /// The value, if there is one: only `default(omit)` reads it.
+    Omitted,
+    /// A secret, through `using`.
+    Secret,
+    /// The host of the run.
+    Host,
+    /// Nothing: the role itself sets the variable.
+    Nothing,
+}
+
+/// A parameter of a module.
+#[derive(Debug, Clone)]
+pub struct Take {
+    /// The variable of Ansible.
+    pub name: String,
+    /// The name in the module.
+    pub ident: String,
+    /// The type.
+    pub ty: Ty,
+    /// The default of the module.
+    pub default: Option<String>,
+    /// The parameter can be null: the variable can be undefined.
+    pub nullable: bool,
+    /// How the caller gives it.
+    pub give: Give,
+}
+
+/// A module that the converter wrote.
+pub struct Module {
+    /// The path below the output directory.
+    pub path: PathBuf,
+    /// The name of the role or of the file of tasks.
+    pub name: String,
+    /// The parameters.
+    pub takes: Vec<Take>,
+    /// The variables that it sets.
+    pub sets: Vec<String>,
+    /// It comes from a role, with defaults of its own.
+    pub role: bool,
+    /// The names of its handlers, each with the text of the handler.
+    pub handlers: Vec<(String, String)>,
+    /// The roles that it runs, itself included, each with its variables.
+    pub ran: Vec<(PathBuf, String)>,
+    /// A task has `become: false`: it does not run as the caller of the
+    /// module does.
+    pub plain: bool,
+    /// It has a step, so it can be invoked.
+    pub steps: bool,
+    /// A step of it, or of a module that it invokes, has a tag of its own.
+    pub tagged: bool,
+    /// One has the tag `never`.
+    pub never: bool,
+}
+
+/// A variable of the caller of a module.
+#[derive(Debug, Clone)]
+pub struct Hint {
+    ty: Ty,
+    nullable: bool,
+    secret: bool,
+}
+
+/// What the caller of a module knows about the variables that it reads.
+#[derive(Debug, Clone, Default)]
+pub struct Outer {
+    /// The variables that it can give.
+    hints: HashMap<String, Hint>,
+    /// The variables that it cannot give, and why.
+    foreign: HashMap<String, Reason>,
+}
+
+/// The files of a role.
+struct Role {
+    name: String,
+    dir: PathBuf,
+    defaults: Option<(Input, Node)>,
+    vars: Option<(Input, Node)>,
+    handlers: Option<(Input, Node)>,
+    tasks: Option<(Input, Node)>,
+    meta: Option<(Input, Node)>,
+}
+
+impl Role {
+    /// Reads the role in `dir`, or `None` if the directory holds no role.
+    fn load(project: &Project, name: &str, dir: &Path) -> Option<Role> {
+        let main = |part: &str| {
+            ["main.yml", "main.yaml", "main"]
+                .iter()
+                .map(|f| dir.join(part).join(f))
+                .find(|p| p.is_file())
+                .and_then(|p| project.load(&p))
+        };
+        let role = Role {
+            name: name.to_owned(),
+            dir: dir.to_owned(),
+            defaults: main("defaults"),
+            vars: main("vars"),
+            handlers: main("handlers"),
+            tasks: main("tasks"),
+            meta: main("meta"),
+        };
+        let parts = ["defaults", "vars", "handlers", "tasks", "meta"];
+        parts.iter().any(|p| dir.join(p).is_dir()).then_some(role)
+    }
+
+    fn parts(&self) -> impl Iterator<Item = &(Input, Node)> {
+        [
+            &self.tasks,
+            &self.handlers,
+            &self.defaults,
+            &self.vars,
+            &self.meta,
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+/// The key of a role or of a file in the project.
+fn key(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
+/// The directory of the role `name` in one of `dirs`. `place` says in the
+/// error where it should be.
+fn find_role(name: &str, dirs: &[PathBuf], place: &str) -> Result<PathBuf, Reason> {
+    let rel = Path::new(name);
+    let plain = rel
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    let found = plain.then(|| dirs.iter().map(|d| d.join(rel)).find(|p| p.is_dir()));
+    found
+        .flatten()
+        .ok_or_else(|| format!("the role {name} is not {place}: put it there and convert again"))
+}
+
+/// Where a role finds other roles.
+fn dirs_of(role: &Path) -> Vec<PathBuf> {
+    [Some(role.join("roles")), role.parent().map(Path::to_owned)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// The names of the roles that `role` depends on.
+fn dependencies(role: &Role) -> Vec<String> {
+    let list = role
+        .meta
+        .as_ref()
+        .and_then(|(_, m)| m.get("dependencies")?.items());
+    role_names(list.unwrap_or_default())
+}
+
+/// The literal names in a list of roles.
+fn role_names(list: &[Node]) -> Vec<String> {
+    list.iter()
+        .filter_map(|n| {
+            n.text()
+                .or_else(|| n.get("role").or(n.get("name")).and_then(Node::text))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether Ansible runs the role in `dir` every time that a play names it.
+fn duplicates(project: &Project, dir: &Path) -> bool {
+    let role = Role::load(project, "", dir);
+    role.and_then(|r| r.meta)
+        .and_then(|(_, m)| m.get("allow_duplicates").map(is_true))
+        .unwrap_or(false)
+}
+
+/// The names in `vars` of a task or of an entry of `roles`.
+fn own_names(node: &Node) -> Vec<String> {
+    node.get("vars")
+        .and_then(Node::entries)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|(k, _)| k.text().map(str::to_owned))
+        .collect()
+}
+
+/// The files below `dir`, in the order of their names.
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_owned()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            // A link to a directory could lead back here.
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                todo.push(path);
+            } else if path.is_file() {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn is_yaml(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("yml" | "yaml")
+    )
+}
+
+/// The words in the strings below `node` that can be names of variables,
+/// without the keys of mappings.
+pub(crate) fn words_of(node: &Node, out: &mut HashSet<String>) {
+    match &node.kind {
+        Kind::Scalar(s) => {
+            let mut words = Vec::new();
+            names_in(&s.text, &mut words);
+            out.extend(words);
+        }
+        Kind::Seq(items) => items.iter().for_each(|n| words_of(n, out)),
+        Kind::Map(entries) => entries.iter().for_each(|(_, v)| words_of(v, out)),
+    }
+}
+
+/// The lists of tasks in a block.
+const PARTS: [&str; 3] = ["block", "rescue", "always"];
+
+/// Whether a task of `list` has the keyword `key` with a value that `test`
+/// accepts.
+fn has(list: &Node, key: &str, test: &dyn Fn(&Node) -> bool) -> bool {
+    list.items().unwrap_or_default().iter().any(|task| {
+        task.get(key).is_some_and(test)
+            || PARTS
+                .iter()
+                .any(|p| task.get(p).is_some_and(|inner| has(inner, key, test)))
+    })
+}
+
+/// A path from the directory `from` to the file `to`, both below the output
+/// directory.
+fn relative(from: &Path, to: &Path) -> String {
+    let from: Vec<Component<'_>> = from.components().collect();
+    let to: Vec<Component<'_>> = to.components().collect();
+    let same = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut out = if same == from.len() {
+        "./".to_owned()
+    } else {
+        "../".repeat(from.len() - same)
+    };
+    let rest: Vec<_> = to[same..]
+        .iter()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    out.push_str(&rest.join("/"));
+    out
+}
+
+/// The names that a property of an invocation has: an argument with such a
+/// name is written with `args`.
+const PROPERTIES: [&str; 17] = [
+    "title",
+    "when",
+    "each",
+    "concurrency",
+    "maxFailures",
+    "policy",
+    "args",
+    "env",
+    "using",
+    "notify",
+    "output",
+    "outputs",
+    "always",
+    "on",
+    "values",
+    "forward",
+    "steps",
+];
+
+/// The first words of the operations of the prelude. A module with such an
+/// alias would hide them in its file.
+const OPERATIONS: [&str; 24] = [
+    "exec",
+    "sh",
+    "probe",
+    "file",
+    "directory",
+    "link",
+    "fs",
+    "package",
+    "service",
+    "systemd",
+    "user",
+    "net",
+    "http",
+    "facts",
+    "message",
+    "fail",
+    "sleep",
+    "reboot",
+    "wait",
+    "temp",
+    "copy",
+    "local",
+    "sudo",
+    "target",
+];
+
+/// The directory of the result for the role in `dir`, among other inputs.
+pub fn place(dir: &Path) -> PathBuf {
+    let name = key(dir);
+    let name = name.file_name().map(|n| n.to_string_lossy().into_owned());
+    Path::new("roles").join(ident(&name.unwrap_or_default()))
+}
+
+/// Converts the role in `dir` as an input of the command line: its module
+/// stands in `out`.
+pub fn convert_role(project: &Project, dir: &Path, out: &Path) -> Result<(), Error> {
+    let shown = dir.to_string_lossy().into_owned();
+    // The name is that of the directory, also for the path `.`.
+    let name = key(dir)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "role".into());
+    let Some(role) = Role::load(project, &name, dir) else {
+        return Err(Error(format!(
+            "{shown}: the directory holds no role: it has no tasks, handlers, defaults, vars or meta"
+        )));
+    };
+    module_of(project, &role, Outer::default(), out);
+    Ok(())
+}
+
+/// The module of a role. The caller made sure that the role does not depend
+/// on itself.
+fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Module> {
+    let base = ident(&role.name);
+    let path = project.source(out, &base);
+    let empty = Input::new(&role.dir.to_string_lossy(), "");
+    let input = role.parts().next().map_or(empty, |(i, _)| i.clone());
+    let mut p = Play::new(project, input, &role.dir, out);
+    p.outer = outer;
+    p.tasks_dir = Some(role.dir.join("tasks"));
+    p.role_dirs = dirs_of(&role.dir);
+    for (_, values) in role.defaults.iter().chain(role.vars.iter()) {
+        p.read_types(Some(values));
+    }
+    let mut read = HashSet::new();
+    let mut sets = Vec::new();
+    let tasks = ["tasks", "handlers"]
+        .iter()
+        .flat_map(|part| files_below(&role.dir.join(part)))
+        .filter(|path| is_yaml(path))
+        .filter_map(|path| project.load(&path));
+    let values = [&role.defaults, &role.vars, &role.meta];
+    for (input, node) in tasks.chain(values.into_iter().flatten().cloned()) {
+        names_set(&node, &mut sets);
+        let words = p.reading(&input, |p| {
+            p.read_uses(&node);
+            p.read_words(&node)
+        });
+        read.extend(words);
+    }
+    for path in files_below(&role.dir.join("templates")) {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let mut words = Vec::new();
+            names_in(&text, &mut words);
+            read.extend(words);
+        }
+    }
+    let file = p.role(role, &read);
+    for (_, node) in role.vars.iter() {
+        let entries = node.entries().unwrap_or_default();
+        sets.extend(
+            entries
+                .iter()
+                .filter_map(|(k, _)| k.text().map(str::to_owned)),
+        );
+    }
+    let handlers = role
+        .handlers
+        .iter()
+        .flat_map(|(_, list)| list.items().unwrap_or_default())
+        .map(|h| {
+            let name = h.get("name").and_then(Node::text).unwrap_or_default();
+            (name.to_owned(), shape(h))
+        })
+        .collect();
+    let done = close(p, file, path, role.name.clone(), sets, Some(handlers));
+    project
+        .shared
+        .borrow_mut()
+        .modules
+        .insert(key(&role.dir), Rc::clone(&done));
+    done
+}
+
+/// Writes the file of a unit and gives the module.
+fn close(
+    mut p: Play<'_>,
+    file: File,
+    path: PathBuf,
+    name: String,
+    sets: Vec<String>,
+    handlers: Option<Vec<(String, String)>>,
+) -> Rc<Module> {
+    p.project.report(&mut p.st.lines);
+    for (file, bytes) in p.st.resources.drain(..) {
+        if let Err(e) = p.project.add(p.out.join(file), bytes) {
+            p.project.fail(e);
+        }
+    }
+    let steps = file
+        .steps
+        .iter()
+        .any(|i| matches!(i, Item::Step(_) | Item::Group(_)));
+    if let Err(e) = p.project.write(&path, &file) {
+        p.project.fail(e);
+    }
+    Rc::new(Module {
+        path,
+        name,
+        takes: std::mem::take(&mut p.st.takes),
+        sets,
+        role: handlers.is_some(),
+        handlers: handlers.unwrap_or_default(),
+        ran: std::mem::take(&mut p.st.ran),
+        plain: p.st.plain,
+        tagged: p.st.tagged,
+        never: p.st.never,
+        steps,
+    })
+}
+
+impl Play<'_> {
+    /// The words of the tasks below `node`, and of the templates that they
+    /// name.
+    fn file_words(&self, node: &Node) -> HashSet<String> {
+        let mut out = HashSet::new();
+        words_of(node, &mut out);
+        out.extend(self.template_words(node));
+        out
+    }
+
+    /// The words of the templates that the tasks below `node` name.
+    pub(crate) fn template_words(&self, node: &Node) -> Vec<String> {
+        let mut out = Vec::new();
+        for src in template_names(node) {
+            if let Some(text) = template_text(&self.search(), &src) {
+                names_in(&text, &mut out);
+            }
+        }
+        out
+    }
+
+    /// Remembers the words of the file that is being read, and gives them.
+    fn read_words(&mut self, node: &Node) -> HashSet<String> {
+        let path = self.input.path.to_string();
+        let words = self.file_words(node);
+        self.counts.insert(path.clone(), self.counted(node));
+        self.words.insert(path, words.clone());
+        words
+    }
+
+    /// Collects the uses of variables below `node`, a part of this file.
+    fn read_uses(&mut self, node: &Node) {
+        let mut uses = std::mem::take(&mut self.uses);
+        let dirs = self.search();
+        let files = crate::uses::Files {
+            template: &|src| template_text(&dirs, src),
+            tasks: &|name| {
+                let (_, node) = self.project.load(&self.find_tasks(name)?)?;
+                Some(node)
+            },
+            known: &self.literals,
+        };
+        crate::uses::collect(node, &files, &mut uses);
+        self.uses = uses;
+    }
+
+    /// Remembers the types of the plain values in `vars`.
+    fn read_types(&mut self, vars: Option<&Node>) {
+        for (k, v) in vars.and_then(Node::entries).unwrap_or_default() {
+            let ty = match Arg::of(v).scalar() {
+                Some(Scalar::Str(_)) => Ty::Str,
+                Some(Scalar::Int(_)) => Ty::Int,
+                Some(Scalar::Bool(_)) => Ty::Bool,
+                _ => continue,
+            };
+            let name = k.text().unwrap_or_default().to_owned();
+            self.literals.insert(name, ty);
+        }
+    }
+
+    /// Collects the words and the uses of variables in the play `node` and in
+    /// the files of tasks that it includes.
+    pub(crate) fn read_play(&mut self, node: &Node) {
+        self.read_types(node.get("vars"));
+        self.read_words(node);
+        self.read_uses(node);
+        let mut todo = vec![(self.input.clone(), node.clone())];
+        while let Some((input, node)) = todo.pop() {
+            for name in includes(&node) {
+                let Some(path) = self.reading(&input, |p| p.find_tasks(&name)) else {
+                    continue;
+                };
+                if self.words.contains_key(&*path.to_string_lossy()) {
+                    continue;
+                }
+                if let Some((input, node)) = self.project.load(&path) {
+                    self.reading(&input, |p| {
+                        p.read_uses(&node);
+                        p.read_words(&node);
+                    });
+                    todo.push((input, node));
+                }
+            }
+        }
+    }
+
+    /// The steps for a task that includes a role or a file of tasks.
+    #[allow(clippy::too_many_arguments, reason = "the parts of one task")]
+    pub(crate) fn include(
+        &mut self,
+        node: &Node,
+        module: &str,
+        args: &mut Args,
+        inh: &Inherit,
+        title: Option<String>,
+        when: &Typed,
+        each: Option<String>,
+    ) -> Result<Vec<Item>, Reason> {
+        for key in [
+            "register",
+            "notify",
+            "until",
+            "retries",
+            "failed_when",
+            "changed_when",
+            "delegate_to",
+        ] {
+            if node.get(key).is_some() {
+                return Err(format!(
+                    "{key} on {module} is not converted: write it on the tasks"
+                ));
+            }
+        }
+        let role = module.ends_with("_role");
+        let dynamic = module.starts_with("include");
+        if !dynamic && each.is_some() {
+            return Err(format!("Ansible does not accept a loop on {module}"));
+        }
+        for key in [
+            "become",
+            "become_user",
+            "become_method",
+            "environment",
+            "ignore_errors",
+        ] {
+            if dynamic && node.get(key).is_some() {
+                return Err(format!(
+                    "{key} on {module} is not converted: Ansible does not give it to the tasks of the file. Write it on them, or use import instead of include"
+                ));
+            }
+        }
+        if dynamic && args.get(&["apply"]).is_some() && !crate::play::applies_tags(node) {
+            return Err(format!(
+                "apply is converted only with the tags that the {module} has itself: write the other keywords on the tasks"
+            ));
+        }
+        let name = match args.free.take() {
+            Some(text) => Some(Arg::string(text.trim())),
+            None => args.get(if role { &["name", "role"] } else { &["file"] }),
+        };
+        let name = name
+            .as_ref()
+            .and_then(Arg::literal_text)
+            .ok_or_else(|| {
+                format!("{module} with a computed name is not converted: name each case in a task of its own")
+            })?
+            .to_owned();
+        if !role {
+            args.finish()?;
+            return self.task_file(&name, inh, node, title, when, each);
+        }
+        for key in ["tasks_from", "vars_from", "defaults_from", "handlers_from"] {
+            if let Some(a) = args.get(&[key])
+                && !matches!(a.literal_text(), Some("main" | "main.yml" | "main.yaml"))
+            {
+                return Err(format!(
+                    "{key} is not converted: a role has one module, which starts at tasks/main.yml"
+                ));
+            }
+        }
+        // The names of the role are reported where a task reads them later.
+        args.ignore(&["public", "allow_duplicates", "rolespec_validate"]);
+        args.finish()?;
+        let dir = self.role_dir(&name)?;
+        self.role_step(&name, &dir, &own_names(node), inh, node, title, when, each)
+    }
+
+    /// The file of a role. `read` holds the words of its files.
+    fn role(&mut self, role: &Role, read: &HashSet<String>) -> File {
+        let mut file = File::default();
+        let about = role
+            .meta
+            .as_ref()
+            .and_then(|(_, m)| m.get("galaxy_info")?.get("description")?.text())
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        file.doc.push(match about {
+            Some(text) => text.to_owned(),
+            None => format!("The role {}", role.name),
+        });
+        file.doc.push(String::new());
+        file.doc
+            .push(format!("Converted from the role {}.", role.dir.display()));
+        for part in ["defaults", "vars", "handlers", "tasks", "meta"] {
+            if role.dir.join(part).join("main").is_dir() {
+                self.report(
+                    1,
+                    format!("the directory {part}/main of the role is not converted: put its files into {part}/main.yml"),
+                );
+            }
+        }
+        let keys = |part: &Option<(Input, Node)>| -> Vec<String> {
+            let entries = part.as_ref().and_then(|(_, n)| n.entries());
+            let names = entries.unwrap_or_default().iter();
+            names
+                .filter_map(|(k, _)| k.text().map(str::to_owned))
+                .collect()
+        };
+        let in_vars = keys(&role.vars);
+        let mut own = keys(&role.defaults);
+        own.extend(in_vars.iter().cloned());
+        let mut others = dependencies(role);
+        for part in ["tasks", "handlers"] {
+            for path in files_below(&role.dir.join(part)) {
+                if let Some((_, n)) = is_yaml(&path).then(|| self.project.load(&path)).flatten() {
+                    others.extend(imported_roles(&n));
+                }
+            }
+        }
+        let shared = self.share(others, &own);
+        if let Some((input, vars)) = &role.vars {
+            for (k, _) in vars.entries().unwrap_or_default() {
+                let name = k.text().unwrap_or_default().to_owned();
+                let reason = format!(
+                    "{name} is a value of {}, and the default of a parameter reads only other parameters",
+                    input.path
+                );
+                self.st.hidden.insert(name, reason);
+            }
+        }
+        if let Some((input, defaults)) = &role.defaults {
+            self.reading(input, |p| p.role_defaults(defaults, read));
+        }
+        self.st.hidden.clear();
+        let shared = shared
+            .into_iter()
+            .filter(|(n, _)| !in_vars.contains(n))
+            .collect::<HashMap<_, _>>();
+        self.st.hidden.extend(shared);
+        let mut steps = Vec::new();
+        if let Some((input, vars)) = &role.vars {
+            let taken = self.st.takes.len();
+            let values = self.reading(input, |p| p.play_vars(vars));
+            // The role sets them itself, whatever its caller has.
+            let own: Vec<&str> = vars
+                .entries()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|(k, _)| k.text())
+                .collect();
+            for take in &mut self.st.takes[taken..] {
+                if own.contains(&take.name.as_str()) && take.give == Give::Value {
+                    take.give = Give::Nothing;
+                }
+            }
+            if !values.is_empty() {
+                steps.push(Item::Values(Vec::new(), values));
+            }
+        }
+        let handler_nodes: Vec<Node> = role
+            .handlers
+            .as_ref()
+            .and_then(|(_, h)| h.items())
+            .map(<[Node]>::to_vec)
+            .unwrap_or_default();
+        self.name_handlers(&handler_nodes);
+        let inh = Inherit::default();
+        if let Some((input, meta)) = &role.meta
+            && let Some(list) = meta.get("dependencies")
+        {
+            steps.extend(self.reading(input, |p| {
+                let end = p.input.lines.len() + 1;
+                p.role_list(list, end, &inh, true)
+            }));
+        }
+        if let Some((input, tasks)) = &role.tasks {
+            steps.extend(self.reading(input, |p| {
+                let end = p.input.lines.len() + 1;
+                p.tasks(Some(tasks), end, &inh)
+            }));
+        }
+        let handlers = match &role.handlers {
+            Some((input, _)) => self.reading(input, |p| {
+                let end = p.input.lines.len() + 1;
+                p.handler_bodies(&handler_nodes, end, &inh)
+            }),
+            None => Vec::new(),
+        };
+        self.finish(&mut file, steps, 0, handlers);
+        file
+    }
+
+    /// The defaults of a role as parameters with defaults.
+    fn role_defaults(&mut self, defaults: &Node, read: &HashSet<String>) {
+        let mut wanted = Vec::new();
+        for (k, v) in defaults.entries().unwrap_or_default() {
+            let name = k.text().unwrap_or_default();
+            if read.contains(name) {
+                wanted.push((k.clone(), v.clone()));
+            } else {
+                self.note(
+                    k.line,
+                    format!("no file of the role reads the default {name}: it is left out"),
+                );
+            }
+        }
+        let node = Node {
+            kind: Kind::Map(wanted),
+            ..defaults.clone()
+        };
+        self.defaults = true;
+        let left = self.play_vars(&node);
+        self.defaults = false;
+        debug_assert!(left.is_empty(), "a default is a parameter");
+    }
+
+    /// Runs `f` where `input` is the file that is read.
+    pub(crate) fn reading<T>(&mut self, input: &Input, f: impl FnOnce(&mut Self) -> T) -> T {
+        let before = std::mem::replace(&mut self.input, input.clone());
+        let out = f(self);
+        self.input = before;
+        out
+    }
+
+    /// The comment lines right above the line of a default, as its
+    /// documentation. Lines that look like YAML are examples and no text.
+    pub(crate) fn comment_above(&self, line: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        for l in self.input.lines[..line.saturating_sub(1)].iter().rev() {
+            let Some(text) = l.strip_prefix('#') else {
+                break;
+            };
+            out.push(text.trim().trim_matches('#').trim().to_owned());
+        }
+        out.reverse();
+        let yaml = |l: &String| {
+            l.starts_with("- ")
+                || l.split_once(':')
+                    .is_some_and(|(k, _)| !k.is_empty() && !k.contains(' '))
+        };
+        while out.last().is_some_and(String::is_empty) {
+            out.pop();
+        }
+        while out.first().is_some_and(String::is_empty) {
+            out.remove(0);
+        }
+        if out.iter().any(yaml) || out.iter().any(|l| l.starts_with("---")) {
+            return Vec::new();
+        }
+        out
+    }
+
+    /// What the caller of this module knows about `name`, where the module
+    /// itself does not define it.
+    pub(crate) fn hinted(&mut self, name: &str, line: usize) -> Option<Result<Binding, Reason>> {
+        let hint = self.outer.hints.get(name)?.clone();
+        if !hint.secret {
+            return Some(self.parameter(name, hint.ty, None, hint.nullable, line));
+        }
+        Some(Ok(self.secret(name, line)))
+    }
+
+    /// The reason if the caller of this module cannot give `name`.
+    pub(crate) fn foreign(&self, name: &str) -> Option<&Reason> {
+        self.outer.foreign.get(name)
+    }
+
+    /// The type that the caller of this module has for `name`.
+    pub(crate) fn hint(&self, name: &str) -> Option<&Ty> {
+        self.outer.hints.get(name).map(|h| &h.ty)
+    }
+
+    /// Declares a secret of the file.
+    pub(crate) fn secret(&mut self, name: &str, line: usize) -> Binding {
+        let ident = self.fresh(name, line, "variable");
+        self.st.file.params.push(Param {
+            doc: Vec::new(),
+            name: ident.clone(),
+            ty: "string".into(),
+            default: None,
+            secret: true,
+        });
+        self.st.takes.push(Take {
+            name: name.to_owned(),
+            ident: ident.clone(),
+            ty: Ty::Str,
+            default: None,
+            nullable: false,
+            give: Give::Secret,
+        });
+        let binding = Binding::secret(ident);
+        self.st.scopes[0].insert(name.to_owned(), binding.clone());
+        binding
+    }
+
+    /// What this file knows about the variables in `read`, for a module.
+    fn known_to(&mut self, read: &HashSet<String>, line: usize) -> Outer {
+        let mut outer = Outer::default();
+        for name in read {
+            if let Some(reason) = self.clash.get(name) {
+                outer.foreign.insert(name.clone(), reason.clone());
+                continue;
+            }
+            let hint = match self.lookup(name) {
+                None => {
+                    if let Some(h) = self.outer.hints.get(name) {
+                        outer.hints.insert(name.clone(), h.clone());
+                    } else if let Some(r) = self.outer.foreign.get(name) {
+                        outer.foreign.insert(name.clone(), r.clone());
+                    }
+                    continue;
+                }
+                Some(Found::Hidden(reason)) => Err(reason),
+                Some(Found::Bound(b)) => {
+                    let t = self.bound(&b);
+                    Ok(t)
+                }
+                Some(Found::Value(v)) => {
+                    let before = self.st.clone();
+                    let t = self.arg(&v, None, line);
+                    self.st = before;
+                    t
+                }
+            };
+            let hint = hint.and_then(|t| match t.ty {
+                Ty::Str
+                | Ty::Int
+                | Ty::Bool
+                | Ty::Float
+                | Ty::Any
+                | Ty::Empty
+                | Ty::List(_)
+                | Ty::Record(_) => Ok(Hint {
+                    nullable: matches!(t.absent, Absent::Undefined(_)),
+                    secret: t.secret,
+                    ty: t.ty,
+                }),
+                _ => Err(format!(
+                    "{name} is the result of a step of {}, and a module gets only values",
+                    self.input.path
+                )),
+            });
+            match hint {
+                Ok(h) => outer.hints.insert(name.clone(), h).map(|_| ()),
+                Err(r) => outer.foreign.insert(name.clone(), r).map(|_| ()),
+            };
+        }
+        outer
+    }
+
+    /// The steps for a list of roles: `roles` of a play or `dependencies` of
+    /// a role.
+    pub(crate) fn role_list(
+        &mut self,
+        list: &Node,
+        end: usize,
+        inh: &Inherit,
+        dependencies: bool,
+    ) -> Vec<Item> {
+        let Some(entries) = list.items() else {
+            if list.is_null() {
+                return Vec::new();
+            }
+            return vec![self.not_converted(list, end, "the roles are not a list".into())];
+        };
+        let mut out = Vec::new();
+        for (i, node) in entries.iter().enumerate() {
+            let next = entries.get(i + 1).map_or(end, |n| n.line);
+            let mut inh = inh.clone();
+            self.tags(node, &mut inh);
+            let before = self.st.clone();
+            match self.role_entry(node, &inh, dependencies) {
+                Ok(items) => out.extend(items),
+                Err(reason) => {
+                    self.st = before;
+                    let item = self.not_converted(node, next, reason);
+                    out.push(self.guarded(item, node, &inh));
+                }
+            }
+        }
+        out
+    }
+
+    fn role_entry(
+        &mut self,
+        node: &Node,
+        inh: &Inherit,
+        dependency: bool,
+    ) -> Result<Vec<Item>, Reason> {
+        const KEYS: [&str; 10] = [
+            "role",
+            "name",
+            "when",
+            "tags",
+            "vars",
+            "become",
+            "become_user",
+            "become_method",
+            "environment",
+            "ignore_errors",
+        ];
+        self.st.expansions = 0;
+        self.st.depth = 0;
+        let mut inh = inh.clone();
+        let name = match node.text() {
+            Some(name) => name.to_owned(),
+            None => {
+                let entries = node.entries().ok_or("the role is no name and no mapping")?;
+                for (k, v) in entries {
+                    let key = k.text().unwrap_or_default();
+                    if KEYS.contains(&key) {
+                        continue;
+                    }
+                    if crate::play::is_keyword(key) {
+                        return Err(crate::play::keyword_reason(key));
+                    }
+                    if dependency && matches!(key, "src" | "scm" | "version") {
+                        return Err("a role that Ansible Galaxy installs is not converted: install it next to the role".into());
+                    }
+                    // Every other key is a variable for the role.
+                    inh.vars.push((key.to_owned(), Arg::of(v)));
+                }
+                let name = node.get("role").or(node.get("name"));
+                name.map(Arg::of)
+                    .as_ref()
+                    .and_then(Arg::literal_text)
+                    .ok_or("a role with a computed name is not converted")?
+                    .to_owned()
+            }
+        };
+        let when = self.include_keywords(node, &mut inh)?;
+        let role = self.role_dir(&name)?;
+        let given = (key(&role), shape(node));
+        if self.st.ran.contains(&given) && !duplicates(self.project, &role) {
+            self.note(
+                node.line,
+                format!(
+                    "the role {name} stands here again with the same variables: Ansible runs it once, and so does the scenario"
+                ),
+            );
+            return Ok(Vec::new());
+        }
+        let names: Vec<String> = node
+            .entries()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|(k, _)| k.text())
+            .filter(|k| !KEYS.contains(k))
+            .map(str::to_owned)
+            .chain(own_names(node))
+            .collect();
+        let out = self.role_step(&name, &role, &names, &inh, node, None, &when, None)?;
+        self.st.ran.push(given);
+        Ok(out)
+    }
+
+    /// Reads the keywords of a role or of an include, and gives its condition.
+    pub(crate) fn include_keywords(
+        &mut self,
+        node: &Node,
+        inh: &mut Inherit,
+    ) -> Result<Typed, Reason> {
+        if let Some(v) = node.get("vars") {
+            inh.vars.extend(crate::play::own_vars(v, &inh.reads)?);
+        }
+        self.st.vars = inh.vars.clone();
+        self.st.known.clone_from(&inh.known);
+        if node.entries().is_some() {
+            self.keywords(node, inh)?;
+        }
+        let mut when = inh.when.clone();
+        if let Some(w) = node.get("when") {
+            let own = self.cond(&Arg::of(w), node.line)?;
+            self.st.known.extend_from_slice(&own.yes);
+            when.push(own);
+            let mut words = Vec::new();
+            crate::play::condition_words(&Arg::of(w), &mut words);
+            let words = self.reached(words);
+            inh.reads.extend(words);
+        }
+        Ok(crate::options::joined_and(&when))
+    }
+
+    /// The directory of the role `name`.
+    fn role_dir(&self, name: &str) -> Result<PathBuf, Reason> {
+        let place = if self.tasks_dir.is_some() {
+            "next to this role"
+        } else {
+            "in roles/ next to the playbook"
+        };
+        find_role(name, &self.role_dirs, place)
+    }
+
+    /// The invocation of the module of a role.
+    #[allow(clippy::too_many_arguments, reason = "the parts of one step")]
+    pub(crate) fn role_step(
+        &mut self,
+        name: &str,
+        dir: &Path,
+        names: &[String],
+        inh: &Inherit,
+        node: &Node,
+        title: Option<String>,
+        when: &Typed,
+        each: Option<String>,
+    ) -> Result<Vec<Item>, Reason> {
+        if !inh.env.is_empty() {
+            return Err(format!(
+                "the environment does not reach the steps of the module {name}: write it into the role"
+            ));
+        }
+        if inh.ignore_errors {
+            return Err(format!(
+                "ignore_errors on a role is not converted: Ansible goes on after each task that fails, and the module {name} stops at the first"
+            ));
+        }
+        let key = key(dir);
+        let module = match self.project.module(&key) {
+            Some(m) => m,
+            None => {
+                if !self.project.open(&key) {
+                    return Err(format!("the role {name} depends on itself"));
+                }
+                let made = self.make_role(name, dir, node.line);
+                self.project.close();
+                made?
+            }
+        };
+        if !module.steps {
+            self.note(
+                node.line,
+                format!("the role {name} has no tasks, so nothing invokes its module"),
+            );
+            return Ok(Vec::new());
+        }
+        // Of several handlers with one name, Ansible runs the last one of
+        // the play, also for the tasks of another role.
+        for (handler, text) in &module.handlers {
+            let other = self
+                .known_handlers
+                .iter()
+                .find(|(n, t)| n == handler && t != text);
+            if other.is_some() && !handler.is_empty() {
+                return Err(format!(
+                    "the handler {handler:?} of the role {name} has another meaning elsewhere in the play, and Ansible runs only the last one with a name: give one of them another name"
+                ));
+            }
+        }
+        let step = self.invoke(&module, names, inh, node, title, when, each)?;
+        if !module.handlers.is_empty() {
+            self.known_handlers.extend(module.handlers.iter().cloned());
+            self.st.with_handlers.push((name.to_owned(), node.line));
+        }
+        let again: Vec<String> = module
+            .ran
+            .iter()
+            .filter(|r| self.st.ran.contains(r) && !duplicates(self.project, &r.0))
+            .filter_map(|(dir, _)| Some(dir.file_name()?.to_string_lossy().into_owned()))
+            .collect();
+        if !again.is_empty() {
+            self.note(
+                node.line,
+                format!(
+                    "the role {name} runs {} again: Ansible runs a role once in a play with the same variables",
+                    again.join(", ")
+                ),
+            );
+        }
+        for role in &module.ran {
+            if !self.st.ran.contains(role) {
+                self.st.ran.push(role.clone());
+            }
+        }
+        Ok(vec![Item::Step(step)])
+    }
+
+    fn make_role(&mut self, name: &str, dir: &Path, line: usize) -> Result<Rc<Module>, Reason> {
+        let role = Role::load(self.project, name, dir)
+            .ok_or_else(|| format!("the directory {} holds no role", dir.display()))?;
+        let mut read = HashSet::new();
+        for path in files_below(dir) {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                let mut words = Vec::new();
+                names_in(&text, &mut words);
+                read.extend(words);
+            }
+        }
+        let outer = self.known_to(&read, line);
+        let out = Path::new("roles").join(ident(name));
+        Ok(module_of(self.project, &role, outer, &out))
+    }
+
+    /// The steps for `include_tasks` and `import_tasks`.
+    #[allow(clippy::too_many_arguments, reason = "the parts of one step")]
+    pub(crate) fn task_file(
+        &mut self,
+        file: &str,
+        inh: &Inherit,
+        node: &Node,
+        title: Option<String>,
+        when: &Typed,
+        each: Option<String>,
+    ) -> Result<Vec<Item>, Reason> {
+        let path = self
+            .find_tasks(file)
+            .ok_or_else(|| format!("the file {file} is not next to {}", self.input.path))?;
+        let Some((input, list)) = self.project.load(&path) else {
+            return Err(format!("the file {file} cannot be read"));
+        };
+        if list.items().is_none() {
+            if list.is_null() {
+                return Ok(Vec::new());
+            }
+            return Err(format!("the file {file} is not a list of tasks"));
+        }
+        let key = key(&path);
+        if !self.project.open(&key) {
+            return Err(format!("the file {file} includes itself"));
+        }
+        let files = self.with_includes(&input, &list);
+        let out = match self.kept_inside(&files, inh, node) {
+            // A module cannot do it: the tasks stand in this file.
+            Some(reason) if each.is_some() => {
+                Err(format!("a loop over {file} is not converted: {reason}"))
+            }
+            Some(_) => self.in_place(&input, &list, inh, node, title),
+            None => self.tasks_module(&key, &files, inh, node, title, when, each),
+        };
+        self.project.close();
+        out
+    }
+
+    /// A file of tasks and the files that it includes.
+    fn with_includes(&mut self, input: &Input, list: &Node) -> Vec<(Input, Node)> {
+        let mut out = vec![(input.clone(), list.clone())];
+        let mut at = 0;
+        while at < out.len() {
+            let (input, node) = out[at].clone();
+            at += 1;
+            for name in includes(&node) {
+                let Some(path) = self.reading(&input, |p| p.find_tasks(&name)) else {
+                    continue;
+                };
+                if out.iter().any(|(i, _)| Path::new(&*i.path) == path) {
+                    continue;
+                }
+                out.extend(self.project.load(&path));
+            }
+        }
+        out
+    }
+
+    /// The file of tasks `name`: next to the file that includes it, among the
+    /// tasks of the role, or next to the playbook.
+    fn find_tasks(&self, name: &str) -> Option<PathBuf> {
+        let rel = Path::new(name);
+        if rel.is_absolute() {
+            return None;
+        }
+        let here = Path::new(&*self.input.path).parent().map(Path::to_path_buf);
+        here.into_iter()
+            .chain(self.tasks_dir.clone())
+            .chain([self.dir.clone()])
+            .map(|d| d.join(rel))
+            .find(|p| p.is_file())
+    }
+
+    /// The directories where the tasks of this file find templates and other
+    /// files: first the role, or first the directory of the file.
+    pub(crate) fn search(&self) -> Vec<PathBuf> {
+        let here = Path::new(&*self.input.path).parent().map(Path::to_path_buf);
+        let mut out: Vec<PathBuf> = here.into_iter().collect();
+        if self.tasks_dir.is_some() {
+            out.insert(0, self.dir.clone());
+        } else {
+            out.push(self.dir.clone());
+        }
+        out.dedup();
+        out
+    }
+
+    /// Why the tasks of a file have to stand in this one: a module keeps its
+    /// names and does not see the handlers and the results of its caller.
+    fn kept_inside(
+        &mut self,
+        files: &[(Input, Node)],
+        inh: &Inherit,
+        node: &Node,
+    ) -> Option<Reason> {
+        let any = |key: &str, test: &dyn Fn(&Node) -> bool| {
+            files.iter().any(|(_, list)| has(list, key, test))
+        };
+        if any("notify", &|_| true) {
+            return Some("a task notifies a handler, which a module does not see".into());
+        }
+        if !inh.env.is_empty() || inh.ignore_errors {
+            return Some("its tasks take the environment or ignore_errors of the include".into());
+        }
+        if inh.elevate == Some(true) && any("become", &|b| !is_true(b)) {
+            return Some("a task has become: false".into());
+        }
+        let never = |tags: &Node| {
+            crate::play::tags_of(tags)
+                .iter()
+                .any(|t| t.as_deref() == Ok("never"))
+        };
+        if !inh.handler {
+            // The tasks get the tags of the include in their own lists.
+            if (inh.hook || !inh.tags.is_empty()) && any("tags", &never) {
+                return Some("a task has the tag never, and its other tags open it too".into());
+            }
+            if (inh.hook || inh.on_request()) && any("tags", &|_| true) {
+                return Some("a task has a tag of its own, which opens the include".into());
+            }
+        }
+        let mut sets = Vec::new();
+        let mut words = HashSet::new();
+        for (input, list) in files {
+            names_set(list, &mut sets);
+            words.extend(self.reading(input, |p| p.file_words(list)));
+        }
+        let others = |name: &String| {
+            inh.reads.contains(name)
+                || self.words.iter().any(|(path, words)| {
+                    words.contains(name) && files.iter().all(|(input, _)| *path != *input.path)
+                })
+        };
+        if let Some(name) = sets.iter().find(|n| others(n)) {
+            return Some(format!("it sets {name}, which other tasks read"));
+        }
+        // A name that the file sets and nothing else knows is its own.
+        words.retain(|n| !sets.contains(n) || self.lookup(n).is_some());
+        let outer = self.known_to(&words, node.line);
+        let mut foreign: Vec<(String, Reason)> = outer.foreign.into_iter().collect();
+        foreign.sort();
+        foreign.into_iter().next().map(|(_, reason)| reason)
+    }
+
+    /// The tasks of a file as steps of this one.
+    fn in_place(
+        &mut self,
+        input: &Input,
+        list: &Node,
+        inh: &Inherit,
+        node: &Node,
+        title: Option<String>,
+    ) -> Result<Vec<Item>, Reason> {
+        let mut sets = Vec::new();
+        names_set(list, &mut sets);
+        self.settled(&own_names(node), &sets, &input.path)?;
+        let mut inner = inh.clone();
+        if let Some(w) = node.get("when") {
+            let c = self.cond(&Arg::of(w), node.line)?;
+            inner.known.extend_from_slice(&c.yes);
+            inner.when.push(c);
+            let mut words = Vec::new();
+            crate::play::condition_words(&Arg::of(w), &mut words);
+            inner.reads.extend(self.reached(words));
+        }
+        let name = node.get("name").and_then(Node::text);
+        let about = match (title, name) {
+            (Some(_), Some(name)) => name.to_owned(),
+            _ => format!("The tasks of {}", input.path),
+        };
+        let mut out = vec![Item::Comment(vec![about])];
+        out.extend(self.reading(input, |p| {
+            let end = p.input.lines.len() + 1;
+            p.tasks(Some(list), end, &inner)
+        }));
+        Ok(out)
+    }
+
+    /// The invocation of the module of a file of tasks.
+    #[allow(clippy::too_many_arguments, reason = "the parts of one step")]
+    fn tasks_module(
+        &mut self,
+        key: &Path,
+        files: &[(Input, Node)],
+        inh: &Inherit,
+        node: &Node,
+        title: Option<String>,
+        when: &Typed,
+        each: Option<String>,
+    ) -> Result<Vec<Item>, Reason> {
+        let module = match self.project.module(key) {
+            Some(m) => m,
+            None => {
+                let mut words = HashSet::new();
+                for (input, list) in files {
+                    words.extend(self.reading(input, |p| p.file_words(list)));
+                }
+                let outer = self.known_to(&words, node.line);
+                self.make_tasks(key, files, outer)
+            }
+        };
+        if !module.steps {
+            return Ok(Vec::new());
+        }
+        let step = self.invoke(&module, &own_names(node), inh, node, title, when, each)?;
+        Ok(vec![Item::Step(step)])
+    }
+
+    fn make_tasks(&mut self, key: &Path, files: &[(Input, Node)], outer: Outer) -> Rc<Module> {
+        let (input, list) = &files[0];
+        let stem = Path::new(&*input.path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "tasks".into());
+        let path = self.project.source(&self.out, &ident(&stem));
+        let mut p = Play::new(self.project, input.clone(), &self.dir, &self.out);
+        p.outer = outer;
+        p.uses.clone_from(&self.uses);
+        p.words.clone_from(&self.words);
+        p.counts.clone_from(&self.counts);
+        p.tasks_dir.clone_from(&self.tasks_dir);
+        p.role_dirs.clone_from(&self.role_dirs);
+        let mut file = File {
+            doc: vec![
+                format!("The tasks of {stem}"),
+                String::new(),
+                format!("Converted from {}.", input.path),
+            ],
+            ..File::default()
+        };
+        let end = input.lines.len() + 1;
+        let steps = p.tasks(Some(list), end, &Inherit::default());
+        p.finish(&mut file, steps, 0, Vec::new());
+        let mut sets = Vec::new();
+        for (_, list) in files {
+            names_set(list, &mut sets);
+        }
+        let done = close(p, file, path, stem, sets, None);
+        self.project
+            .shared
+            .borrow_mut()
+            .modules
+            .insert(key.to_owned(), Rc::clone(&done));
+        done
+    }
+
+    /// The step that invokes a module, with the arguments that this file has.
+    #[allow(clippy::too_many_arguments, reason = "the parts of one step")]
+    fn invoke(
+        &mut self,
+        module: &Module,
+        names: &[String],
+        inh: &Inherit,
+        node: &Node,
+        title: Option<String>,
+        when: &Typed,
+        each: Option<String>,
+    ) -> Result<Step, Reason> {
+        let line = node.line;
+        if module.plain && inh.elevate == Some(true) {
+            return Err(format!(
+                "a task of {} has become: false, and the module runs as a whole through sudo: write become on the tasks of the role",
+                module.name
+            ));
+        }
+        self.settled(names, &module.sets, &module.name)?;
+        self.module_tags(module, inh, node)?;
+        for name in &module.sets {
+            if inh.reads.contains(name) {
+                return Err(format!(
+                    "{} sets {name}, which the condition of the step reads: Ansible evaluates the condition again for every task",
+                    module.name
+                ));
+            }
+        }
+        let alias = self.module_alias(module);
+        let free = |take: &Take| {
+            !self.st.used.contains(&take.ident)
+                && match take.give {
+                    Give::Nothing => true,
+                    Give::Secret => false,
+                    Give::Host => self.st.host.is_none(),
+                    Give::Value | Give::Omitted => self.lookup(&take.name).is_none(),
+                }
+        };
+        let embed = module.role && !module.takes.is_empty() && module.takes.iter().all(free);
+        if embed {
+            self.embed(&alias, &module.takes, line);
+        }
+        let mut given = Vec::new();
+        let mut using = Vec::new();
+        // The parameters that `forward` can take from this file.
+        let mut same = Vec::new();
+        let mut rest = Vec::new();
+        for take in module.takes.iter().filter(|_| !embed) {
+            match take.give {
+                Give::Nothing if let Some(default) = &take.default => {
+                    // `forward` must not bring the value of the caller.
+                    if self.lookup(&take.name).is_some() {
+                        given.push((take.ident.clone(), default.clone()));
+                    }
+                }
+                Give::Nothing => {
+                    if self.lookup(&take.name).is_some() {
+                        return Err(format!(
+                            "the value of {} in the vars of the role {} is not converted",
+                            take.name, module.name
+                        ));
+                    }
+                    rest.push(take);
+                }
+                Give::Host => {
+                    let host = self.host(line);
+                    given.push((take.ident.clone(), host));
+                }
+                Give::Secret => {
+                    let b = match self.lookup(&take.name) {
+                        Some(Found::Bound(b)) if b.secret => b,
+                        None => self.secret(&take.name, line),
+                        _ => {
+                            return Err(format!(
+                                "the module {} takes {} as a secret, and the value here is none",
+                                module.name, take.name
+                            ));
+                        }
+                    };
+                    using.push(Prop::expr(&take.ident, b.ident));
+                }
+                Give::Value | Give::Omitted => {
+                    match self.lookup(&take.name) {
+                        Some(Found::Hidden(reason)) => return Err(reason),
+                        Some(Found::Value(v)) => {
+                            self.typed = true;
+                            let t = self.arg(&v, Some(&take.ty), line);
+                            self.typed = false;
+                            let code = self.fitting(module, take, t?)?;
+                            given.push((take.ident.clone(), code));
+                        }
+                        Some(Found::Bound(b)) => {
+                            let t = self.bound(&b);
+                            if self.st.omitted.contains(&b.ident) {
+                                let code = format!("args.{}", b.ident);
+                                given.push((take.ident.clone(), code));
+                                continue;
+                            }
+                            // A parameter of this file with the same type.
+                            let own = self.st.takes.iter().find(|t| t.ident == b.ident);
+                            let fits = own.is_some_and(|o| {
+                                o.ident == take.ident
+                                    && o.ty == take.ty
+                                    && !b.fact
+                                    && (take.nullable || t.absent == Absent::Never && !o.nullable)
+                                    && (!module.role
+                                        || take.default.is_some()
+                                        || o.default.is_none())
+                            });
+                            if fits {
+                                same.push(take);
+                            } else if let Some(o) = own
+                                && module.role
+                                && o.default.is_some()
+                                && take.default.is_some()
+                                && o.default != take.default
+                            {
+                                return Err(format!(
+                                    "{} has a default here and another one in the role {}, with different types: Ansible takes that of the role",
+                                    take.name, module.name
+                                ));
+                            } else {
+                                let code = self.fitting(module, take, t)?;
+                                given.push((take.ident.clone(), code));
+                            }
+                        }
+                        None => rest.push(take),
+                    }
+                }
+            }
+        }
+        let mut forward = embed || !same.is_empty();
+        let mut kept = Vec::new();
+        for take in rest {
+            if take.default.is_some() && module.role {
+                kept.push(take.name.as_str());
+                continue;
+            }
+            let default = if take.nullable {
+                None
+            } else {
+                take.default.clone()
+            };
+            let b = self.parameter(&take.name, take.ty.clone(), default, take.nullable, line)?;
+            if take.give == Give::Omitted {
+                self.st.omitted.insert(b.ident.clone());
+                if let Some(t) = self.st.takes.last_mut() {
+                    t.give = Give::Omitted;
+                }
+                given.push((take.ident.clone(), format!("args.{}", b.ident)));
+            } else if b.ident == take.ident {
+                forward = true;
+            } else {
+                given.push((take.ident.clone(), b.ident));
+            }
+        }
+        if !kept.is_empty() {
+            self.note(
+                line,
+                format!(
+                    "these defaults of the role {} are not parameters here: {}. Declare one and give it to the role to set it from outside",
+                    module.name,
+                    kept.join(", ")
+                ),
+            );
+        }
+        for name in &module.sets {
+            let reason = format!(
+                "{name} is set inside the module {}, which keeps its names",
+                module.name
+            );
+            self.st.hidden.insert(name.clone(), reason);
+        }
+        let mut step = Step::new(&alias, None);
+        step.session = self.session(inh, line)?;
+        if !inh.hook {
+            step.tags = inh.own_tags();
+        }
+        if let Some(t) = title {
+            step.prop("title", t);
+        }
+        if when.constant() != Some(true) {
+            step.prop("when", when.code.clone());
+        }
+        if let Some(e) = each {
+            step.prop("each", e);
+        }
+        if forward {
+            step.props.push(Prop {
+                key: if module.role {
+                    "forward args".into()
+                } else {
+                    "forward params".into()
+                },
+                value: Value::Bare,
+            });
+        }
+        for (name, value) in given {
+            if PROPERTIES.contains(&name.as_str()) {
+                step.prop(&format!("args.{name}"), value);
+            } else {
+                step.prop(&name, value);
+            }
+        }
+        if !using.is_empty() {
+            step.props.push(Prop {
+                key: "using".into(),
+                value: Value::Block(using),
+            });
+        }
+        Ok(step)
+    }
+
+    /// Reports the tags that mean something else around a module: it is one
+    /// text for every place that invokes it, so its steps cannot carry the
+    /// tags of one of them.
+    fn module_tags(&mut self, module: &Module, inh: &Inherit, node: &Node) -> Result<(), Reason> {
+        if inh.handler {
+            return Ok(());
+        }
+        let name = &module.name;
+        if inh.hook && module.never {
+            return Err(format!(
+                "a task of {name} has the tag never, and every step of a module runs inside rescue or always of a block"
+            ));
+        }
+        let keys = node.entries().unwrap_or_default().iter();
+        let line = keys
+            .filter(|(k, _)| k.text() == Some("tags"))
+            .map(|(k, _)| k.line)
+            .next()
+            .unwrap_or(node.line);
+        if inh.hook && module.tagged {
+            self.report(
+                line,
+                format!("the tags in {name} select nothing here: the steps of rescue and always run with their block"),
+            );
+        } else if inh.on_request() && module.tagged {
+            self.report(
+                line,
+                format!("a tag of a task in {name} does not open the module, as it does in Ansible: only the tags in the list with never do. Write never on the tasks of {name}"),
+            );
+        } else if !inh.tags.is_empty() && module.never {
+            self.report(
+                line,
+                format!(
+                    "a task of {name} has the tag never, and {} selects it too in Ansible: here only a tag in the list with never does. Write the tags on the task itself",
+                    inh.tags.join(", ")
+                ),
+            );
+        }
+        self.st.tagged |= module.tagged;
+        self.st.never |= module.never;
+        Ok(())
+    }
+
+    /// An error if a variable that the task gives to `what` is also set by a
+    /// task. Which one wins depends on the kind of the include in Ansible.
+    fn settled(&self, names: &[String], sets: &[String], what: &str) -> Result<(), Reason> {
+        for name in names {
+            let fact = self.st.hidden.contains_key(name)
+                || self
+                    .st
+                    .scopes
+                    .iter()
+                    .any(|s| s.get(name).is_some_and(|b| b.fact));
+            if fact || sets.contains(name) {
+                return Err(format!(
+                    "{name} is given to {what} and also set by a task or by the vars of a role: give one of them another name"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes the variables that the roles `names`, and the roles that they
+    /// depend on, give to the whole play or role: Ansible makes their defaults
+    /// and their vars visible everywhere. `own` are the variables that this
+    /// file defines itself. The result are the names in the vars of the roles.
+    pub(crate) fn share(&mut self, names: Vec<String>, own: &[String]) -> Vec<(String, Reason)> {
+        let mut vars: Vec<(String, Reason)> = Vec::new();
+        let mut given: HashMap<String, (String, String)> = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut todo: Vec<(String, Vec<PathBuf>)> = names
+            .into_iter()
+            .map(|n| (n, self.role_dirs.clone()))
+            .collect();
+        let mut at = 0;
+        while at < todo.len() {
+            let (name, dirs) = todo[at].clone();
+            at += 1;
+            let Ok(dir) = find_role(&name, &dirs, "") else {
+                continue;
+            };
+            if !seen.insert(key(&dir)) {
+                continue;
+            }
+            let Some(role) = Role::load(self.project, &name, &dir) else {
+                continue;
+            };
+            let entries = |part: &Option<(Input, Node)>| -> Vec<(String, String)> {
+                let entries = part.as_ref().and_then(|(_, n)| n.entries());
+                let entries = entries.unwrap_or_default().iter();
+                entries
+                    .filter_map(|(k, v)| Some((k.text()?.to_owned(), value_shape(v))))
+                    .collect()
+            };
+            for (var, _) in entries(&role.vars) {
+                let reason = format!(
+                    "{var} is set in the vars of the role {name}, which Ansible gives to the whole play: write it into the vars of the play"
+                );
+                self.outer.foreign.insert(var.clone(), reason.clone());
+                vars.push((var, reason));
+            }
+            for (var, value) in entries(&role.defaults) {
+                if own.contains(&var) || vars.iter().any(|(n, _)| *n == var) {
+                    continue;
+                }
+                if let Some((other, same)) = given.get(&var) {
+                    if *same != value {
+                        let reason = format!(
+                            "the roles {other} and {name} have different defaults for {var}, and Ansible gives the last one to the whole play: write it into the vars of the play"
+                        );
+                        self.clash.insert(var, reason);
+                    }
+                    continue;
+                }
+                let reason = format!(
+                    "{var} is a default of the role {name}, which Ansible gives to the whole play: write it into the vars of the play"
+                );
+                self.outer.foreign.insert(var.clone(), reason);
+                given.insert(var, (name.clone(), value));
+            }
+            let dirs = dirs_of(&role.dir);
+            todo.extend(dependencies(&role).into_iter().map(|n| (n, dirs.clone())));
+        }
+        vars
+    }
+
+    /// The source of a value for a parameter of a module.
+    fn fitting(&self, module: &Module, take: &Take, t: Typed) -> Result<String, Reason> {
+        let name = &take.name;
+        if t.secret {
+            return Err(format!(
+                "{name} is a secret, and the module {} takes it as a parameter",
+                module.name
+            ));
+        }
+        match &t.absent {
+            Absent::Never => {}
+            Absent::Undefined(_) if take.nullable && !t.code.contains('.') => {}
+            _ => {
+                return Err(format!(
+                    "{name} can be undefined there, and the module {} needs it",
+                    module.name
+                ));
+            }
+        }
+        let fits = t.ty == take.ty
+            || (t.ty == Ty::Empty && matches!(take.ty, Ty::List(_)))
+            || take.ty == Ty::Any
+            || take.ty.common(&t.ty).as_ref() == Some(&take.ty);
+        if fits {
+            return Ok(t.code);
+        }
+        if take.ty == Ty::Str && t.ty.is_scalar() {
+            return Ok(Typed::joined(t.into_parts()?).code);
+        }
+        Err(format!(
+            "the module {} takes {name} with another type than the value here",
+            module.name
+        ))
+    }
+
+    /// Takes the parameters of the module of a role over into this file.
+    fn embed(&mut self, alias: &str, takes: &[Take], line: usize) {
+        self.st.file.embeds.push(format!("{alias}.Params"));
+        let mut needed = Vec::new();
+        for take in takes {
+            self.st.used.insert(take.ident.clone());
+            self.st.takes.push(take.clone());
+            match take.give {
+                Give::Host => self.st.host = Some(take.ident.clone()),
+                Give::Omitted => {
+                    self.st.omitted.insert(take.ident.clone());
+                }
+                Give::Value | Give::Secret | Give::Nothing => {}
+            }
+            if !matches!(take.give, Give::Value | Give::Omitted) {
+                continue;
+            }
+            let binding = Binding::of(take);
+            self.st.scopes[0].insert(take.name.clone(), binding);
+            if take.default.is_none() && !take.nullable {
+                needed.push(take.name.as_str());
+            }
+        }
+        if !needed.is_empty() {
+            self.note(
+                line,
+                format!(
+                    "the role gives no default for {}: the scenario needs a value",
+                    needed.join(", ")
+                ),
+            );
+        }
+    }
+
+    /// The alias of a module in this file.
+    fn module_alias(&mut self, module: &Module) -> String {
+        let path = relative(&self.out, &module.path);
+        if let Some((_, alias)) = self.st.file.imports.iter().find(|(p, _)| *p == path) {
+            return alias.clone();
+        }
+        let mut base = ident(&module.name);
+        if OPERATIONS.contains(&base.as_str()) || self.st.used.contains(&base) {
+            base = format!("{base}_{}", if module.role { "role" } else { "tasks" });
+        }
+        let alias = self.free_ident(&base);
+        self.st.file.imports.push((path, alias.clone()));
+        alias
+    }
+
+    /// Notes once where the handlers of roles run.
+    pub(crate) fn handlers_note(&mut self, line: usize) {
+        let list = std::mem::take(&mut self.st.with_handlers);
+        let names: Vec<&str> = list.iter().map(|(n, _)| n.as_str()).collect();
+        if names.is_empty() {
+            return;
+        }
+        self.note(
+            line,
+            format!(
+                "the handlers of the roles run at the end of each role ({}), and Ansible runs them after the tasks of the play",
+                names.join(", ")
+            ),
+        );
+    }
+}
+
+/// The variables and the keywords of an entry of `roles`, without its name:
+/// Ansible runs a role once for each set of them.
+pub(crate) fn shape(node: &Node) -> String {
+    let mut out = String::new();
+    for (k, v) in node.entries().unwrap_or_default() {
+        if !matches!(k.text(), Some("role" | "name")) {
+            out.push_str(k.text().unwrap_or_default());
+            out.push(':');
+            write_shape(v, &mut out);
+            out.push(';');
+        }
+    }
+    out
+}
+
+/// The text of a value, by which two values are the same.
+fn value_shape(node: &Node) -> String {
+    let mut out = String::new();
+    write_shape(node, &mut out);
+    out
+}
+
+fn write_shape(node: &Node, out: &mut String) {
+    match &node.kind {
+        Kind::Scalar(s) => out.push_str(&format!("{s:?}")),
+        Kind::Seq(items) => {
+            out.push('[');
+            for item in items {
+                write_shape(item, out);
+                out.push(',');
+            }
+            out.push(']');
+        }
+        Kind::Map(entries) => {
+            out.push('{');
+            for (k, v) in entries {
+                out.push_str(&format!("{:?}:", k.text()));
+                write_shape(v, out);
+                out.push(';');
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// The literal files of tasks that the tasks below `node` include.
+fn includes(node: &Node) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![node];
+    while let Some(n) = todo.pop() {
+        todo.extend(n.items().unwrap_or_default());
+        for (k, v) in n.entries().unwrap_or_default() {
+            let key = k.text().unwrap_or_default();
+            let key = key.strip_prefix("ansible.builtin.").unwrap_or(key);
+            if matches!(key, "include_tasks" | "import_tasks") {
+                let file = v.text().or_else(|| v.get("file").and_then(Node::text));
+                out.extend(file.map(str::to_owned));
+            }
+            todo.push(v);
+        }
+    }
+    out
+}
+
+/// The literal roles that `import_role` below `node` names.
+fn imported_roles(node: &Node) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![node];
+    while let Some(n) = todo.pop() {
+        todo.extend(n.items().unwrap_or_default());
+        for (k, v) in n.entries().unwrap_or_default() {
+            if matches!(
+                k.text(),
+                Some("import_role" | "ansible.builtin.import_role")
+            ) {
+                let name = v.get("name").or(v.get("role")).and_then(Node::text);
+                out.extend(name.map(str::to_owned));
+            }
+            todo.push(v);
+        }
+    }
+    out
+}
+
+/// The roles that a play names for the whole play.
+pub(crate) fn roles_of_play(node: &Node) -> Vec<String> {
+    let list = node.get("roles").and_then(Node::items);
+    let mut out = role_names(list.unwrap_or_default());
+    out.extend(imported_roles(node));
+    out
+}
+
+/// The literal `src` of the templates below `node`.
+fn template_names(node: &Node) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![node];
+    while let Some(n) = todo.pop() {
+        todo.extend(n.items().unwrap_or_default());
+        for (k, v) in n.entries().unwrap_or_default() {
+            if matches!(k.text(), Some("template" | "ansible.builtin.template"))
+                && let Some(src) = v.get("src").and_then(Node::text)
+            {
+                out.push(src.to_owned());
+            }
+            todo.push(v);
+        }
+    }
+    out
+}
+
+/// The text of the template `src` of a role or of a playbook.
+fn template_text(dirs: &[PathBuf], src: &str) -> Option<String> {
+    std::fs::read_to_string(crate::play::template_file(dirs, src)?).ok()
+}
+
+pub(crate) fn is_true(node: &Node) -> bool {
+    matches!(
+        node.text().map(str::to_ascii_lowercase).as_deref(),
+        Some("true" | "yes" | "on" | "1")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_of_imports_start_at_the_file() {
+        let rows = [
+            ("", "roles/web/web.rcl", "./roles/web/web.rcl"),
+            ("roles/web", "roles/web/install.rcl", "./install.rcl"),
+            (
+                "roles/web",
+                "roles/common/common.rcl",
+                "../common/common.rcl",
+            ),
+            ("roles/web", "site.rcl", "../../site.rcl"),
+        ];
+        for (from, to, want) in rows {
+            assert_eq!(relative(Path::new(from), Path::new(to)), want);
+        }
+    }
+
+    #[test]
+    fn the_names_that_tasks_set_are_found_in_blocks() {
+        let text = "- command: a\n  register: one\n- block:\n    - set_fact:\n        two: 1\n  always:\n    - command: b\n      register: three\n";
+        let mut out = Vec::new();
+        names_set(&yaml::parse(text).expect("yaml"), &mut out);
+        out.sort();
+        assert_eq!(out, ["one", "three", "two"]);
+    }
+}

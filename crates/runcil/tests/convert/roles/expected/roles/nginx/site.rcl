@@ -1,0 +1,34 @@
+## The tasks of site
+##
+## Converted from roles/nginx/tasks/site.yml.
+
+type Item:
+    name: string
+    root: string
+    cache?: string
+
+param item: Item
+param nginx_conf_dir: string
+
+template site_conf:
+    param item_name: string
+    param item_root: string
+    param item_cache: string?
+
+    section item_cache_lines:
+        when: item_cache has value
+        text: "expires $item_cache;"
+
+    source: "./templates/site.conf.rclt"
+
+directory item.root:
+    title: "Create the root of the site"
+
+file "$nginx_conf_dir/conf.d/$(item.name).conf":
+    title: "Write the site"
+    content: render(
+        site_conf,
+        item_name: item.name,
+        item_root: item.root,
+        item_cache: item.cache ?? null,
+    )
