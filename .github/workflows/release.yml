@@ -20,6 +20,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The options of cosign change between its versions.
+  COSIGN_VERSION: v3.1.7
 
 # Nothing here uses a cache: what a tag publishes is built from the pinned
 # sources only, and a rehearsal does the same.
@@ -47,6 +49,42 @@ jobs:
           runtime=$(sed -n 's/^ *RUNTIME_REVISION: *//p' .github/workflows/ci.yml)
           [[ "$runtime" =~ ^[0-9a-f]{40}$ ]]
           { echo "build=$build"; echo "runtime=$runtime"; } | tee -a "$GITHUB_OUTPUT"
+
+  signature:
+    name: Rehearsal of the signature
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      # The signature of a release has the identity of this workflow at the
+      # tag and leaves an entry in the public log of Sigstore. This one uses
+      # a key that nobody keeps, and no service. It needs no release files,
+      # so it does not wait for the builds.
+      - name: Sign a file with a throwaway key and verify it
+        env:
+          COSIGN_PASSWORD: ""
+        run: |
+          cd "$(mktemp -d)"
+          echo "a rehearsal" > SHA256SUMS
+          cosign signing-config create --out no-services.json
+          cosign generate-key-pair
+          cosign sign-blob --yes --key cosign.key --signing-config no-services.json \
+            --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          verify() {
+            cosign verify-blob --key cosign.pub --rekor-threshold 0 --timestamp-threshold 0 \
+              --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          }
+          verify
+          echo "another line" >> SHA256SUMS
+          if verify; then
+            echo "The signature fits a file that was changed." >&2
+            exit 1
+          fi
 
   parts:
     name: Parts of a rehearsal (${{ matrix.os }})
@@ -236,7 +274,7 @@ jobs:
           retention-days: 7
 
   digests:
-    name: Digests and a rehearsal of the signature
+    name: Digests of the release files
     needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
@@ -256,25 +294,6 @@ jobs:
           test "$(wc -l < SHA256SUMS)" -eq 8
           { echo '```text'; ls -l; cat SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-
-      # The signature of a release has the identity of this workflow at the
-      # tag and leaves an entry in the public log of Sigstore. This one uses
-      # a key that nobody keeps, and no service.
-      - name: Sign the digests with a throwaway key and verify them
-        env:
-          COSIGN_PASSWORD: ""
-        run: |
-          cd "$(mktemp -d)"
-          cp "$GITHUB_WORKSPACE/files/SHA256SUMS" .
-          cosign signing-config create --out no-services.json
-          cosign generate-key-pair
-          cosign sign-blob --yes --key cosign.key --signing-config no-services.json \
-            --bundle SHA256SUMS.sigstore.json SHA256SUMS
-          cosign verify-blob --key cosign.pub --rekor-threshold 0 --timestamp-threshold 0 \
-            --bundle SHA256SUMS.sigstore.json SHA256SUMS
-
       - name: Upload the file of digests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -285,8 +304,8 @@ jobs:
 
   publish:
     name: Sign and publish the release
-    if: ${{ !cancelled() && needs.digests.result == 'success' && github.event_name == 'push' && github.ref_type == 'tag' }}
-    needs: digests
+    if: ${{ !cancelled() && needs.digests.result == 'success' && needs.signature.result == 'success' && github.event_name == 'push' && github.ref_type == 'tag' }}
+    needs: [digests, signature]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -309,6 +328,8 @@ jobs:
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
 
       # Sigstore gives a certificate for ten minutes to the identity of this
       # workflow at this tag, so there is no key to keep.
