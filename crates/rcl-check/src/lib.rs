@@ -24,6 +24,7 @@ mod invoke;
 mod module;
 mod order;
 mod parameter;
+mod prelude;
 mod project;
 mod record;
 mod resource;
@@ -224,6 +225,15 @@ struct Checker<'a> {
     record_origins: HashMap<String, Vec<module::Origin<'a>>>,
     /// The modules that the file imports, by their aliases.
     imports: HashMap<String, Rc<module::Interface<'a>>>,
+    /// The operations of the prelude that are modules and that this file
+    /// can invoke, by their names (language.md, section 13.16).
+    prelude: HashMap<String, module::PreludeOperation<'a>>,
+    /// Whether the file is a module of `std/`, which can bind an argument
+    /// that only such a module binds, such as `code` of `fail`.
+    std: bool,
+    /// Whether the file is a module of the prelude. Its operations are not
+    /// checked against the profile: the invocation of the operation is.
+    prelude_body: bool,
     /// Whether an error in another module explains a name without a type
     /// here, so that it needs no diagnostic of its own.
     silenced: bool,
@@ -323,6 +333,9 @@ impl<'a> Checker<'a> {
             record_names: HashMap::new(),
             record_origins: HashMap::new(),
             imports: HashMap::new(),
+            prelude: HashMap::new(),
+            std: false,
+            prelude_body: false,
             silenced: false,
             params_declared: false,
             generated_later: false,

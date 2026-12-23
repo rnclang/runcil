@@ -978,6 +978,9 @@ impl<'a> Gen<'a> {
         if invoked.operation {
             row.push(("operation", Word::Int(1)));
         }
+        if invoked.once {
+            row.push(("once", Word::Int(1)));
+        }
         if timeout != Word::Null {
             row.push(("timeout", timeout));
         }

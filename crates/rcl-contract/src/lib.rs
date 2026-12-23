@@ -12,6 +12,7 @@
 //! reads them.
 
 mod function;
+pub mod manifest;
 pub mod target;
 pub mod yaml;
 
@@ -25,6 +26,7 @@ use yaml::Node;
 mod files {
     include!(concat!(env!("OUT_DIR"), "/contracts.rs"));
     include!(concat!(env!("OUT_DIR"), "/profiles.rs"));
+    include!(concat!(env!("OUT_DIR"), "/prelude.rs"));
 }
 
 /// An error in a contract file or a profile.
@@ -339,8 +341,11 @@ impl Profile {
                     operations: c.operations.iter().map(|o| o.name.clone()).collect(),
                 })
                 .collect(),
-            // runcil does not load the modules of the prelude yet.
-            prelude: Vec::new(),
+            prelude: manifest::prelude()
+                .operations
+                .into_iter()
+                .map(|o| o.name)
+                .collect(),
         }
     }
 

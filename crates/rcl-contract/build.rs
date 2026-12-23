@@ -1,6 +1,8 @@
-//! Embeds the contract files and the profiles of the pinned specification:
-//! `rnclang/spec/contracts/*.yaml` and `rnclang/spec/profiles/*.yaml`.
-//! `rcl_spec::for_build` fetches the files if they are missing.
+//! Embeds the contract files, the profiles and the prelude of the pinned
+//! specification: `rnclang/spec/contracts/*.yaml`,
+//! `rnclang/spec/profiles/*.yaml`, and the manifest and the modules of
+//! `rnclang/std/prelude/`. `rcl_spec::for_build` fetches the files if they
+//! are missing.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -8,11 +10,12 @@ use std::path::{Path, PathBuf};
 fn main() {
     let spec = rcl_spec::for_build();
     let mut out = String::new();
-    for (name, dir) in [
-        ("CONTRACTS", "spec/contracts"),
-        ("PROFILES", "spec/profiles"),
+    for (name, dir, extensions) in [
+        ("CONTRACTS", "spec/contracts", &["yaml"][..]),
+        ("PROFILES", "spec/profiles", &["yaml"][..]),
+        ("PRELUDE", "std/prelude", &["yaml", "rcl"][..]),
     ] {
-        let files = yaml_files(&spec.join(dir));
+        let files = files_of(&spec.join(dir), extensions);
         out.clear();
         writeln!(
             out,
@@ -32,15 +35,19 @@ fn main() {
     }
 }
 
-/// The YAML files of a directory, sorted by name.
-fn yaml_files(dir: &Path) -> Vec<PathBuf> {
+/// The files of a directory with one of `extensions`, sorted by name.
+fn files_of(dir: &Path, extensions: &[&str]) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let mut files: Vec<PathBuf> = entries
         .map(|e| {
             e.unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
                 .path()
         })
-        .filter(|p| p.extension().is_some_and(|e| e == "yaml"))
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| extensions.contains(&e))
+        })
         .collect();
     files.sort();
     files
