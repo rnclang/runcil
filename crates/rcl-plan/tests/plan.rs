@@ -381,10 +381,12 @@ fn hello() -> Plan {
         Param {
             var: 0,
             default: None,
+            reads: Vec::new(),
         },
         Param {
             var: 1,
             default: Some(boolean(at(3, 23), false)),
+            reads: Vec::new(),
         },
     ];
     scenario.output = Some(binary(
@@ -520,6 +522,7 @@ fn operators() -> Plan {
     scenario.params = vec![Param {
         var: 0,
         default: Some(int(at(1, 20), 2)),
+        reads: Vec::new(),
     }];
     let mut types = result_types(None);
     types.retain(|t| t.name != "core/message.result");
@@ -747,8 +750,52 @@ fn collect_shape_and_local_types_are_validated() {
 #[test]
 fn invalid_plans_are_refused() {
     type Change = fn(&mut Plan);
-    let rows: [(&str, Change, &str); 17] = [
+    let rows: [(&str, Change, &str); 21] = [
         ("another version", |p| p.version = 1, "version 1 is not 0"),
+        (
+            "a default that reads itself",
+            |p| p.scenario.params[1].reads = vec![1],
+            "reads invalid parameters",
+        ),
+        (
+            "a required parameter that reads another",
+            |p| p.scenario.params[0].reads = vec![1],
+            "reads invalid parameters",
+        ),
+        (
+            "reads out of their order",
+            |p| {
+                let param = p.scenario.params[0].clone();
+                p.scenario.params.push(param);
+                p.scenario.params[1].reads = vec![2, 0];
+            },
+            "reads invalid parameters",
+        ),
+        (
+            "a default deadline of a module that is no operation",
+            |p| {
+                p.modules.push(Module {
+                    id: 0,
+                    variables: Vec::new(),
+                    scenario: scenario(Vec::new()),
+                });
+                let Some(Step::Operation(op)) = p.scenario.steps.get_mut(1) else {
+                    unreachable!("the second step is an operation");
+                };
+                op.contract = String::new();
+                op.module = Some(Invoked {
+                    module: 0,
+                    name: "lib".into(),
+                    operation: false,
+                    timeout: Some(node(
+                        Type::Duration,
+                        at(1, 1),
+                        ExprKind::Duration { nanos: 1 },
+                    )),
+                });
+            },
+            "has an invalid default deadline",
+        ),
         (
             "a file twice",
             |p| p.files.push("main.rcl".into()),
@@ -826,6 +873,8 @@ fn invalid_plans_are_refused() {
                 op.module = Some(Invoked {
                     module: 3,
                     name: "lib".into(),
+                    operation: false,
+                    timeout: None,
                 });
             },
             "invokes an unknown module",
@@ -839,6 +888,8 @@ fn invalid_plans_are_refused() {
                 op.module = Some(Invoked {
                     module: 0,
                     name: "lib".into(),
+                    operation: false,
+                    timeout: None,
                 });
             },
             "names both a module and an operation",

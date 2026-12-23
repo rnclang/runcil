@@ -22,6 +22,17 @@ pub struct Abi {
     pub kinds: BTreeMap<String, u64>,
     /// Type tags for the kind field of a structural type description.
     pub type_kinds: BTreeMap<String, u64>,
+    /// The numbers of the keys of the properties of a step, by name.
+    #[serde(default)]
+    pub properties: BTreeMap<String, u64>,
+    /// The fields of the results that belong to no operation in their
+    /// order, by the name of the layout: `sequence` and `repeated`.
+    #[serde(default)]
+    pub results: BTreeMap<String, Vec<String>>,
+    /// The slots of the frame of a step by name: `first`, `element` and
+    /// `result`.
+    #[serde(default)]
+    pub step_frame: BTreeMap<String, u64>,
     /// The operations.
     pub operations: Vec<Operation>,
 }

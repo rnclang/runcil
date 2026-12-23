@@ -128,4 +128,7 @@ declare void @rcl_v_null(ptr)
 declare void @rcl_v_str(ptr, i64, ptr)
 declare i32 @rcl_v_truth(ptr)
 @rcl_op_exec = external constant <{ ptr, ptr }>
+@rcl_op_fail = external constant <{ ptr, ptr }>
 @rcl_op_message = external constant <{ ptr, ptr }>
+@rcl_op_probe = external constant <{ ptr, ptr }>
+@rcl_op_sleep = external constant <{ ptr, ptr }>

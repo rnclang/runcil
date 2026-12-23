@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# Build and start a program for every kind of step: groups with hooks,
+# match steps, repeated steps, policies, nested modules and handlers.
+# Pass the path of runcil. RUNCIL_TOOLCHAIN names the packs and the kit,
+# and RUN the targets whose programs this machine starts, such as
+# "darwin/arm64 darwin/amd64". Each program is built in both link modes.
+set -euo pipefail
+
+: "${RUN:?name the targets to start}"
+runcil=$(cd "$(dirname "${1:?pass the path of runcil}")" && pwd)/$(basename "$1")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+cat >hooks.rcl <<'EOF'
+param code: int = 0
+
+group "Install" as install:
+    policy.allowFail: true
+
+    values:
+        dir: "/opt/app"
+
+    steps:
+        exec ["sh", "-c", "exit $code"] as made
+
+    output: made.exitCode
+
+    on failure:
+        message "failed: $(result.status)"
+
+    always:
+        message "always: $(result.status)"
+
+output: "$(install.status) $(install.output ?? -1)"
+EOF
+
+cat >match.rcl <<'EOF'
+param family: string
+
+match family as tool:
+    "debian", "ubuntu":
+        message "apt"
+        output: "apt"
+
+    "fedora":
+        output: "dnf"
+
+    else:
+        output: "none"
+
+output: tool.output ?? "skipped"
+EOF
+
+cat >repeated.rcl <<'EOF'
+param names: list[string] = ["a", "b", "c"]
+param ports: map[int]
+
+exec ["echo", name] as echoed:
+    each: name in names
+    concurrency: 2
+    output: result.text
+
+group "Sites" as sites:
+    each: site, port in ports
+    maxFailures: 1
+
+    steps:
+        message "$site on $port"
+
+    output: "$site:$port"
+
+output: {echoed: echoed.items, sites: sites.items, iterations: len(echoed.iterations), status: sites.status}
+EOF
+printf '{"ports":{"web":80,"db":5432}}\n' >ports.json
+
+cat >policies.rcl <<'EOF'
+param skip: bool = false
+
+exec ["sh", "-c", "test -e marker || { touch marker; exit 1; }"] as retried:
+    title: "Retry once"
+    when: not skip
+    policy:
+        attempts: 3
+        delay: 10ms
+        timeout: 5s
+        changedWhen: result.exitCode == 0
+        failedWhen: result.exitCode != 0
+
+exec ["sh", "-c", "echo oops >&2"] as checked:
+    policy:
+        allowFail: true
+        failedWhen: result.stderr != ""
+
+output: {attempts: retried.attempts, status: retried.status, changed: retried.changed, checked: checked.status}
+EOF
+
+# A default that reads a parameter declared after it, a module that
+# invokes another one, and handlers of a group and of a module.
+cat >modules.rcl <<'EOF'
+import "./outer.rcl" as outer
+
+param skip: bool = false
+
+group "Outer" as all:
+    handler restart:
+        message "restart"
+
+    steps:
+        outer "x" as first:
+            notify: restart
+
+        outer "y" as second:
+            when: not skip
+            title: "Second"
+            policy:
+                timeout: 1m
+                allowFail: true
+
+    output: {first: first.output, second: second.output ?? "none", status: second.status}
+
+output: all.output
+EOF
+cat >outer.rcl <<'EOF'
+import "./inner.rcl" as inner
+
+param label: string = "[$name]"
+primary param name: string
+
+handler done:
+    message "done $label"
+
+inner label as wrapped:
+    notify: done
+
+output: wrapped.output
+EOF
+cat >inner.rcl <<'EOF'
+primary param text: string
+
+exec ["echo", text] as echoed:
+    policy.changedWhen: true
+
+output: echoed.text + "!"
+EOF
+
+start() {
+    case "$1" in
+    linux/arm64) qemu-aarch64 "./$2" "${@:3}" ;;
+    darwin/amd64) arch -x86_64 "./$2" "${@:3}" ;;
+    *) "./$2" "${@:3}" ;;
+    esac
+}
+
+# expect TARGET SCENARIO OUTPUT [LINE OF STANDARD ERROR] -- ARGUMENTS
+expect() {
+    local target=$1 scenario=$2 want=$3 line=
+    shift 3
+    if [ "$1" != -- ]; then
+        line=$1
+        shift
+    fi
+    shift
+    local mode program
+    for mode in merged objects; do
+        program="$scenario-${target/\//-}-$mode"
+        if [ ! -e "$program" ]; then
+            "$runcil" build --target "$target" --link "$mode" -o "$program" "$scenario.rcl" 2>build.err ||
+                { cat build.err; exit 1; }
+        fi
+        rm -f marker
+        start "$target" "$program" "$@" >out.txt 2>err.txt || { cat err.txt; exit 1; }
+        if [ "$(cat out.txt)" != "$want" ]; then
+            echo "$program $*: got $(cat out.txt), want $want"
+            cat err.txt
+            exit 1
+        fi
+        if [ -n "$line" ] && ! grep -Eq "$line" err.txt; then
+            echo "$program $*: no line $line in standard error"
+            cat err.txt
+            exit 1
+        fi
+    done
+}
+
+for target in $RUN; do
+    echo "Programs for $target"
+    expect "$target" hooks '"success 0"' '^ +always: success$' --
+    expect "$target" hooks '"failed -1"' '^ +failed: failed$' -- --code 3
+    expect "$target" match '"apt"' '^apt$' -- --family ubuntu
+    expect "$target" match '"dnf"' -- --family fedora
+    expect "$target" match '"none"' -- --family arch
+    expect "$target" repeated \
+        '{"echoed":["a","b","c"],"sites":["db:5432","web:80"],"iterations":3,"status":"success"}' \
+        '^ +web on 80$' -- --args-file ports.json
+    expect "$target" policies '{"attempts":2,"status":"success","changed":true,"checked":"failed"}' \
+        'RCL5005' --
+    expect "$target" policies '{"attempts":0,"status":"skipped","changed":false,"checked":"failed"}' -- --skip
+    expect "$target" modules '{"first":"[x]!","second":"[y]!","status":"success"}' '^ +restart$' --
+    expect "$target" modules '{"first":"[x]!","second":"none","status":"skipped"}' '^ +done \[x\]$' -- --skip
+done
+echo "Every kind of step runs"

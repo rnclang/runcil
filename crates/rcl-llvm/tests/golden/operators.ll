@@ -131,23 +131,26 @@ declare void @rcl_v_null(ptr)
 declare void @rcl_v_str(ptr, i64, ptr)
 declare i32 @rcl_v_truth(ptr)
 @rcl_op_exec = external constant <{ ptr, ptr }>
+@rcl_op_fail = external constant <{ ptr, ptr }>
 @rcl_op_message = external constant <{ ptr, ptr }>
+@rcl_op_probe = external constant <{ ptr, ptr }>
+@rcl_op_sleep = external constant <{ ptr, ptr }>
 
 @s.0 = private unnamed_addr constant [1 x i8] c"x"
 @s.1 = private unnamed_addr constant [1 x i8] c"y"
 @s.2 = private unnamed_addr constant [8 x i8] c"main.rcl"
 
-@steps = private unnamed_addr constant [3 x { i64, i64, i64, i64, i64, i64, i64, i64, ptr }] [
-  { i64, i64, i64, i64, i64, i64, i64, i64, ptr } { i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, ptr @e.0 },
-  { i64, i64, i64, i64, i64, i64, i64, i64, ptr } { i64 0, i64 0, i64 1, i64 1, i64 0, i64 0, i64 0, i64 0, ptr @e.1 },
-  { i64, i64, i64, i64, i64, i64, i64, i64, ptr } { i64 0, i64 0, i64 2, i64 2, i64 0, i64 0, i64 0, i64 0, ptr @e.2 }
+@steps.2 = private unnamed_addr constant [3 x { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64 }] [
+  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64 } { i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, ptr @e.0, i64 0 },
+  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64 } { i64 0, i64 0, i64 1, i64 1, i64 0, i64 0, i64 0, i64 0, ptr @e.1, i64 0 },
+  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64 } { i64 0, i64 0, i64 2, i64 2, i64 0, i64 0, i64 0, i64 0, ptr @e.2, i64 0 }
 ]
 @positions = private unnamed_addr constant [3 x { ptr, i64, i64, i64 }] [
   { ptr, i64, i64, i64 } { ptr @s.2, i64 8, i64 2, i64 5 },
   { ptr, i64, i64, i64 } { ptr @s.2, i64 8, i64 3, i64 5 },
   { ptr, i64, i64, i64 } { ptr @s.2, i64 8, i64 4, i64 5 }
 ]
-@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr } { ptr @positions, i64 3, ptr null, i64 0, i64 3, ptr @steps, i64 3, ptr @e.3 }
+@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64 } { ptr @positions, i64 3, ptr null, i64 0, i64 3, ptr @steps.2, i64 3, ptr @e.3, ptr null, i64 0 }
 
 define internal i32 @e.0(ptr %ctx, ptr %frame, ptr %out) {
 entry:

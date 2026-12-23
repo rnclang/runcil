@@ -1,0 +1,13 @@
+## Greets one person. The greeting counts as a change, so that a handler
+## of the caller runs after it.
+
+## The name of the person.
+primary param name: string
+
+## The greeting.
+param greeting: string = "Hello"
+
+exec ["echo", "$greeting, $name"] as echoed:
+    policy.changedWhen: true
+
+output: echoed.text

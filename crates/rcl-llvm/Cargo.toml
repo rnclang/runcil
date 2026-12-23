@@ -22,5 +22,6 @@ rcl-spec.workspace = true
 rcl-check.workspace = true
 rcl-conformance.workspace = true
 rcl-contract.workspace = true
+rcl-project.workspace = true
 rcl-spec.workspace = true
 rcl-syntax.workspace = true

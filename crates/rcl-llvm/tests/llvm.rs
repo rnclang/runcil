@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 9d26c26452d7. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 03bba59655dd. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::io::Write;
@@ -38,6 +38,23 @@ fn pack_with(edit: impl Fn(&mut serde_json::Value)) -> Pack {
 
 fn plan(source: &str) -> Plan {
     plan_with_folding(source, rcl_check::Folding::On)
+}
+
+/// The plan of a project: `main.rcl` with `source`, and `files`.
+fn project_plan(source: &str, files: &[(&str, &str)]) -> Plan {
+    let files: Vec<(String, String)> = files
+        .iter()
+        .map(|(n, t)| ((*n).to_owned(), (*t).to_owned()))
+        .collect();
+    let target = rcl_contract::Target::new("linux", "amd64").expect("a target");
+    let project =
+        rcl_project::Project::memory(source, &files, &target, rcl_project::Limits::default())
+            .expect("the project");
+    let contracts = rcl_contract::spec();
+    project
+        .check(&contracts, &Profile::all(&contracts))
+        .unwrap_or_else(|d| panic!("{source:?}: {d:?}"))
+        .plan
 }
 
 fn plan_with_folding(source: &str, folding: rcl_check::Folding) -> Plan {
@@ -105,7 +122,42 @@ fn assemble(llvm_as: &Path, name: &str, ir: &str) -> Result<(), String> {
     Ok(())
 }
 
-const GOLDEN: [(&str, &str); 12] = [
+/// Modules of the golden projects, by the name of the golden file.
+const MODULES: [(&str, &str, &str); 1] = [(
+    "module",
+    "retention.rcl",
+    "primary param dir: string\nparam keep: int = 3\n\nhandler report:\n    message \"Pruned $dir\"\n\nexec [\"prune\", dir, \"$keep\"] as pruned:\n    notify: report\n    output: result.text\n\noutput: pruned.output\n",
+)];
+
+const GOLDEN: [(&str, &str); 19] = [
+    (
+        "group",
+        "param fresh: bool\n\ngroup \"Install\" as install:\n    when: fresh\n\n    values:\n        dir: \"/opt/app\"\n\n    steps:\n        exec [\"mkdir\", \"-p\", dir] as made\n\n    output: made.changed\n\n    on failure:\n        message \"The installation failed: $(result.status)\"\n\noutput: install.status\n",
+    ),
+    (
+        "match-step",
+        "param family: string\n\nmatch family as packages:\n    \"debian\", \"ubuntu\":\n        exec \"apt-get update\"\n        output: \"apt\"\n\n    else:\n        exec \"dnf makecache\"\n        output: \"dnf\"\n\noutput: packages.status\n",
+    ),
+    (
+        "handler",
+        "param config: string\n\nhandler reload:\n    exec \"systemctl reload nginx\"\n\ngroup \"Configure\":\n    steps:\n        exec [\"write\", config]:\n            notify: reload\n",
+    ),
+    (
+        "repeated",
+        "param hosts: list[string]\n\nexec [\"ping\", \"-c\", \"1\", host] as pings:\n    each: host in hosts\n    concurrency: 4\n    output: result.text\n\noutput: pings.items\n",
+    ),
+    (
+        "repeated-group",
+        "param sites: map[int]\n\ngroup \"Sites\" as deployed:\n    each: name, port in sites\n    maxFailures: 1\n\n    steps:\n        message \"$name on $port\"\n\n    output: port\n\noutput: deployed.iterations\n",
+    ),
+    (
+        "policies",
+        "exec \"make\" as built:\n    title: \"Build\"\n    policy:\n        timeout: 5m\n        attempts: 3\n        delay: 1s\n        allowFail: true\n        changedWhen: result.exitCode == 0\n        failedWhen: result.stderr != \"\"\n\n    on failure:\n        message \"failed: $(result.status)\"\n\n    always:\n        message \"done\"\n\noutput: built.attempts\n",
+    ),
+    (
+        "module",
+        "import \"./retention.rcl\" as retention\n\nretention \"/opt/releases\" as cleanup:\n    keep: 5\n\nretention \"/opt/logs\"\n\noutput: cleanup.status\n",
+    ),
     (
         "arguments",
         "param name: string\nparam port: int = 80\n\nvalues:\n    input: args\n    bound: params\n\nmessage input.name\n\noutput: bound\n",
@@ -156,6 +208,16 @@ const GOLDEN: [(&str, &str); 12] = [
     ),
 ];
 
+/// The plan of a golden file, with its modules.
+fn golden_plan(name: &str, source: &str) -> Plan {
+    let files: Vec<(&str, &str)> = MODULES
+        .iter()
+        .filter(|(n, _, _)| *n == name)
+        .map(|(_, file, text)| (*file, *text))
+        .collect();
+    project_plan(source, &files)
+}
+
 #[test]
 fn concurrent_assemblies_keep_same_named_modules_separate() {
     // The golden modules and the conformance suite both include "message".
@@ -190,7 +252,8 @@ fn golden_modules() {
     let update = std::env::var_os("RCL_UPDATE").is_some();
     let mut failed = Vec::new();
     for (name, source) in GOLDEN {
-        let ir = generate(&plan(source), &pack).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let ir =
+            generate(&golden_plan(name, source), &pack).unwrap_or_else(|e| panic!("{name}: {e}"));
         let path = dir().join("golden").join(format!("{name}.ll"));
         if update {
             std::fs::write(&path, &ir).expect("the golden file");
@@ -300,9 +363,9 @@ fn a_name_that_the_pack_does_not_know_stops_the_build() {
                 step["fields"]
                     .as_array_mut()
                     .expect("fields")
-                    .retain(|f| f["name"] != "guard");
+                    .retain(|f| f["name"] != "props");
             }),
-            "the field guard of the table rcl_step",
+            "the field props of the table rcl_step",
         ),
     ];
     let plan = plan(source);
@@ -405,28 +468,37 @@ fn binding_requires_the_type_tag_and_the_pointer_field() {
     );
 }
 
-/// Default evaluation can use a different order than record fields.
+/// The parameters keep the order of their declarations, also when a
+/// default reads a parameter that is declared after it: the row of the
+/// default lists that parameter in `reads`.
 #[test]
 fn parameter_records_keep_declaration_order() {
     let pack = pack();
     for record in ["args", "params"] {
-        let mut p = plan(&format!(
-            "param z: string = \"abc\"\nparam a: int = 1\noutput: {record}\n"
+        let p = plan(&format!(
+            "param z: string = a + \"bc\"\nparam a: string = \"a\"\noutput: {record}\n"
         ));
-        p.scenario.params.reverse();
+        assert_eq!(p.scenario.params[0].reads, [1]);
         let ir = generate(&p, &pack).expect("a parameter record");
+        assert!(
+            ir.contains("@reads.1 = private unnamed_addr constant [1 x i64] [i64 1]"),
+            "{ir}"
+        );
         let read = if record == "args" {
             "rcl_frame_arg"
         } else {
             "rcl_frame_get"
         };
+        // The function of the output reads the record last.
         let slots: Vec<_> = ir
             .lines()
             .filter(|l| l.contains(&format!("@{read}(ptr %frame")))
             .collect();
-        assert_eq!(slots.len(), 2);
-        assert!(slots[0].contains("i64 0, i64 0"));
-        assert!(slots[1].contains("i64 0, i64 1"));
+        let [.., first, second] = slots.as_slice() else {
+            panic!("{ir}");
+        };
+        assert!(first.contains("i64 0, i64 0"), "{first}");
+        assert!(second.contains("i64 0, i64 1"), "{second}");
         assemble(&llvm_as(), record, &ir).expect("valid module");
     }
 }
@@ -911,40 +983,6 @@ fn a_step_on_another_machine_never_runs_on_this_one() {
 }
 
 #[test]
-fn repeated_operations_cannot_run_once_by_accident() {
-    // Even a constant body that never reads the binding needs a loop.
-    let p = plan("message \"once\", each: n in [1, 2]\n");
-    let err = generate(&p, &pack()).unwrap_err();
-    assert!(err.to_string().contains("repeated operations"), "{err}");
-}
-
-// The generator has no rows for sequences yet (#28). A plan that has
-// them stops the build instead of running without them.
-#[test]
-fn sequences_stop_the_build_until_the_generator_writes_them() {
-    for (source, want) in [
-        (
-            "group \"g\":\n    steps:\n        message \"ok\"\n",
-            "groups",
-        ),
-        ("match true:\n    true: message \"one\"\n", "match steps"),
-        (
-            "handler h:\n    message \"done\"\n\nmessage \"x\", notify: h\n",
-            "handlers",
-        ),
-        (
-            "message \"x\":\n    always:\n        message \"done\"\n",
-            "hooks",
-        ),
-        ("message \"x\", policy.timeout: 1m\n", "policies"),
-    ] {
-        let p = plan(source);
-        let err = generate(&p, &pack()).unwrap_err();
-        assert!(err.to_string().contains(want), "{source}: {err}");
-    }
-}
-
-#[test]
 fn collection_access_uses_one_native_call_for_each_operation() {
     let source = "param n: int\nparam xs: list[int]\nparam m: map[int?]\noutput: [xs[n] in xs, \"k\" not in m]\n";
     let ir = generate(&plan(source), &pack()).unwrap();
@@ -972,33 +1010,52 @@ fn integer_and_ordered_operators_select_their_pack_functions() {
     assemble(&llvm_as(), "arithmetic", &ir).expect("arithmetic module");
 }
 
-/// The generator refuses a module invocation, which it cannot run yet.
+/// A module that is an operation of a package has `operation` and its
+/// default deadline in its row. The same module under another head or as
+/// a plain module gets a row of its own, and its tables are written once.
 #[test]
-fn a_module_invocation_stops_the_build() {
-    let mut plan = plan("exec \"make\"\n");
-    let scenario = plan.scenario.clone();
-    plan.modules.push(rcl_plan::Module {
-        id: 0,
-        variables: Vec::new(),
-        scenario: rcl_plan::Scenario {
-            steps: Vec::new(),
-            params: Vec::new(),
-            handlers: Vec::new(),
-            output: None,
-            ..scenario
+fn an_operation_that_is_a_module_marks_its_row() {
+    let (_, file, text) = MODULES[0];
+    let mut p = project_plan(
+        "import \"./retention.rcl\" as retention\n\nretention \"/a\"\n\nretention \"/b\"\n",
+        &[(file, text)],
+    );
+    let invocations: Vec<&mut rcl_plan::Operation> = p
+        .scenario
+        .steps
+        .iter_mut()
+        .filter_map(|step| match step {
+            rcl_plan::Step::Operation(op) => Some(op.as_mut()),
+            _ => None,
+        })
+        .collect();
+    let [first, _] = invocations
+        .try_into()
+        .unwrap_or_else(|_| panic!("two invocations"));
+    let invoked = first.module.as_mut().expect("a module invocation");
+    invoked.operation = true;
+    invoked.name = "files/prune".to_owned();
+    invoked.timeout = Some(rcl_plan::Expr {
+        ty: rcl_plan::Type::Duration,
+        at: first.at.clone(),
+        kind: rcl_plan::ExprKind::Duration {
+            nanos: 30_000_000_000,
         },
     });
-    let Some(rcl_plan::Step::Operation(op)) = plan.scenario.steps.first_mut() else {
-        panic!("the first step is an operation");
-    };
-    op.contract = String::new();
-    op.module = Some(rcl_plan::Invoked {
-        module: 0,
-        name: "lib".into(),
-    });
-    let error = generate(&plan, &pack()).expect_err("a module invocation").0;
+    p.validate().expect("a valid plan");
+    let ir = generate(&p, &pack()).expect("an operation that is a module");
+    let rows: Vec<&str> = ir.lines().filter(|l| l.starts_with("@module.")).collect();
+    assert_eq!(rows.len(), 2, "{ir}");
+    assert!(rows[0].ends_with(", i64 1, ptr @e.0 }"), "{}", rows[0]);
     assert!(
-        error.ends_with("native execution of module invocations is not supported yet"),
-        "{error}"
+        rows[1].ends_with(", ptr @seq.2, i64 0, i64 0 }"),
+        "{}",
+        rows[1]
     );
+    assert!(
+        ir.contains("call void @rcl_v_duration(i64 30000000000, ptr %out)"),
+        "{ir}"
+    );
+    assert_eq!(ir.matches("@params.m0 = ").count(), 1);
+    assemble(&llvm_as(), "operation-module", &ir).expect("valid module");
 }

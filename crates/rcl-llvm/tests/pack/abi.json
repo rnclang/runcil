@@ -1381,7 +1381,9 @@
     }
   ],
   "kinds": {
+    "group": 2,
     "invocation": 1,
+    "match": 3,
     "value": 0
   },
   "operations": [
@@ -1433,8 +1435,129 @@
         "text"
       ],
       "symbol": "rcl_op_exec"
+    },
+    {
+      "args": [
+        "cmd",
+        "env",
+        "workdir",
+        "stdin",
+        "creates",
+        "removes"
+      ],
+      "name": "core/probe",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output",
+        "stdout",
+        "stderr",
+        "exitCode",
+        "text",
+        "ok"
+      ],
+      "symbol": "rcl_op_probe"
+    },
+    {
+      "args": [
+        "duration"
+      ],
+      "name": "core/sleep",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_sleep"
+    },
+    {
+      "args": [
+        "text",
+        "code"
+      ],
+      "name": "core/fail",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_fail"
     }
   ],
+  "properties": {
+    "always": 11,
+    "case": 13,
+    "concurrency": 17,
+    "each": 16,
+    "else": 14,
+    "maxFailures": 18,
+    "notify": 15,
+    "on failure": 10,
+    "output": 2,
+    "policy.allowFail": 6,
+    "policy.attempts": 4,
+    "policy.changedWhen": 7,
+    "policy.delay": 5,
+    "policy.failedWhen": 8,
+    "policy.timeout": 3,
+    "steps": 9,
+    "subject": 12,
+    "title": 1,
+    "when": 0
+  },
+  "results": {
+    "repeated": [
+      "status",
+      "outcome",
+      "succeeded",
+      "failed",
+      "skipped",
+      "changed",
+      "attempts",
+      "duration",
+      "error",
+      "items",
+      "iterations"
+    ],
+    "sequence": [
+      "status",
+      "outcome",
+      "succeeded",
+      "failed",
+      "skipped",
+      "changed",
+      "attempts",
+      "duration",
+      "error",
+      "output"
+    ]
+  },
+  "step_frame": {
+    "element": 1,
+    "first": 0,
+    "result": 2
+  },
   "tables": [
     {
       "fields": [
@@ -1481,6 +1604,27 @@
     {
       "fields": [
         {
+          "name": "key",
+          "optional": false
+        },
+        {
+          "name": "pos",
+          "optional": false
+        },
+        {
+          "name": "thunk",
+          "optional": true
+        },
+        {
+          "name": "seq",
+          "optional": true
+        }
+      ],
+      "name": "rcl_prop"
+    },
+    {
+      "fields": [
+        {
           "name": "kind",
           "optional": false
         },
@@ -1497,14 +1641,6 @@
           "optional": false
         },
         {
-          "name": "guard",
-          "optional": true
-        },
-        {
-          "name": "description",
-          "optional": true
-        },
-        {
           "name": "args",
           "optional": true
         },
@@ -1513,7 +1649,19 @@
           "optional": true
         },
         {
+          "name": "props",
+          "optional": true
+        },
+        {
+          "name": "prop_count",
+          "optional": true
+        },
+        {
           "name": "expr",
+          "optional": true
+        },
+        {
+          "name": "module",
           "optional": true
         }
       ],
@@ -1531,23 +1679,23 @@
         },
         {
           "name": "option",
-          "optional": false
+          "optional": true
         },
         {
           "name": "option_len",
-          "optional": false
+          "optional": true
         },
         {
           "name": "type_ref",
-          "optional": false
+          "optional": true
         },
         {
           "name": "ty",
-          "optional": false
+          "optional": true
         },
         {
           "name": "ty_len",
-          "optional": false
+          "optional": true
         },
         {
           "name": "default_text",
@@ -1575,6 +1723,14 @@
         },
         {
           "name": "default",
+          "optional": true
+        },
+        {
+          "name": "reads",
+          "optional": true
+        },
+        {
+          "name": "read_count",
           "optional": true
         }
       ],
@@ -1613,9 +1769,108 @@
         {
           "name": "output",
           "optional": true
+        },
+        {
+          "name": "handlers",
+          "optional": true
+        },
+        {
+          "name": "handler_count",
+          "optional": true
         }
       ],
       "name": "rcl_program"
+    },
+    {
+      "fields": [
+        {
+          "name": "slots",
+          "optional": false
+        },
+        {
+          "name": "steps",
+          "optional": true
+        },
+        {
+          "name": "step_count",
+          "optional": true
+        },
+        {
+          "name": "handlers",
+          "optional": true
+        },
+        {
+          "name": "handler_count",
+          "optional": true
+        },
+        {
+          "name": "output",
+          "optional": true
+        }
+      ],
+      "name": "rcl_seq"
+    },
+    {
+      "fields": [
+        {
+          "name": "name",
+          "optional": false
+        },
+        {
+          "name": "name_len",
+          "optional": false
+        },
+        {
+          "name": "pos",
+          "optional": false
+        },
+        {
+          "name": "seq",
+          "optional": false
+        }
+      ],
+      "name": "rcl_handler"
+    },
+    {
+      "fields": [
+        {
+          "name": "name",
+          "optional": false
+        },
+        {
+          "name": "name_len",
+          "optional": false
+        },
+        {
+          "name": "file",
+          "optional": false
+        },
+        {
+          "name": "file_len",
+          "optional": false
+        },
+        {
+          "name": "params",
+          "optional": true
+        },
+        {
+          "name": "param_count",
+          "optional": true
+        },
+        {
+          "name": "seq",
+          "optional": false
+        },
+        {
+          "name": "operation",
+          "optional": true
+        },
+        {
+          "name": "timeout",
+          "optional": true
+        }
+      ],
+      "name": "rcl_module"
     },
     {
       "fields": [
