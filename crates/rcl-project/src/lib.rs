@@ -425,14 +425,14 @@ impl Project {
     /// uses are compiled into the tool and are not among them, and neither is
     /// the wrapper of a run over an inventory.
     pub fn files(&self) -> impl Iterator<Item = &str> {
-        let names = self.own_files().map(|file| file.path.as_str());
-        names.filter(|name| *name != WRAPPER)
+        self.own_files().map(|file| file.path.as_str())
     }
 
-    /// The files of the project without those of `std/`.
+    /// The files of the project without those of `std/` and the wrapper.
     fn own_files(&self) -> impl Iterator<Item = &Resource> {
+        let modules = self.files.iter().filter(|file| file.path != WRAPPER);
         let assets = self.assets.iter().filter(|(name, _)| !name.standard);
-        self.files.iter().chain(assets.map(|(_, file)| file))
+        modules.chain(assets.map(|(_, file)| file))
     }
 
     /// Transfer the resources to a backend without rereading the file system.

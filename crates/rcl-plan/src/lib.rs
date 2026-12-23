@@ -303,6 +303,9 @@ pub enum VarKind {
     Args,
     /// The predeclared record `params`: the values of all parameters.
     Params,
+    /// The predeclared record `run`: when the run began, and its identifier.
+    /// It is the same in every scenario of a program.
+    Run,
     /// A secret of the scenario. The entry gets its value from the sources
     /// of a program, a module from the `using` of its caller
     /// (`secrets.md`, sections 6 and 8).

@@ -11,7 +11,7 @@
 //! target names (constraint B8 of `design/backends.md` in rnclang/rnclang).
 //! It expands the built-in short forms against the supplied contracts.
 //! It knows the common fields of a result (`operations.md`, section 1.1)
-//! and the predeclared names `args`, `params`, `resources` and `result`.
+//! and the predeclared names `args`, `params`, `resources`, `result` and `run`.
 //!
 //! Diagnostics are ordered by position and then by code. An expression with
 //! an error has no type and causes no second diagnostic.
@@ -284,6 +284,7 @@ struct Checker<'a> {
     /// The predeclared records, once an expression reads them as a whole.
     args_var: Option<VarId>,
     params_var: Option<VarId>,
+    run_var: Option<VarId>,
     /// The bindings of `result` that are open, the innermost last.
     bindings: Vec<Binding>,
     /// The sequences that are open, the scenario first.
@@ -332,7 +333,7 @@ struct Checker<'a> {
 }
 
 /// The names that every scenario predeclares (language.md, section 28.8).
-const PREDECLARED: [&str; 4] = ["args", "params", "resources", "result"];
+const PREDECLARED: [&str; 5] = ["args", "params", "resources", "result", "run"];
 
 impl<'a> Checker<'a> {
     fn new(
@@ -379,6 +380,7 @@ impl<'a> Checker<'a> {
             defaults: Vec::new(),
             args_var: None,
             params_var: None,
+            run_var: None,
             bindings: Vec::new(),
             levels: vec![step::Level::default()],
             bound: HashSet::new(),

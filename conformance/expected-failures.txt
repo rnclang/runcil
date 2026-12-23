@@ -13,10 +13,6 @@ check/packages.yaml	a package that was not fetched
 check/packages.yaml	a package whose files do not have the digest of the lock file
 check/packages.yaml	code that is not Runcil in a package that allow.native does not name
 check/packages.yaml	code that is not Runcil in a package that allow.native names
-check/prelude-names.yaml	a session hides no operation after defaults for
-check/secrets.yaml	a field that run does not have
-check/secrets.yaml	a parameter named run
-check/secrets.yaml	the record run
 check/tags.yaml	a guard reads a step on request
 check/tags.yaml	a handler of a step of the run reads a step on request
 check/tags.yaml	a hook of a step of the run reads a step on request
@@ -51,7 +47,6 @@ lint/rules.yaml	a secret on standard input
 lint/rules.yaml	an exposed secret in a command line
 lint/rules.yaml	an operation of local in a group with on
 lint/rules.yaml	an operation of local outside a group with on
-lint/rules.yaml	tries with a delay of the step and of defaults
 run/package-upgrade.yaml	a dry run names the packages of the plan	rnclang/runtime#207
 run/package-upgrade.yaml	a dry run without a plan knows nothing	rnclang/runtime#207
 run/tags.yaml	a dry run goes through the steps that the selection kept	rnclang/runcil#414
