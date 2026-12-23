@@ -7,12 +7,14 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
+use rcl_diag::one_line;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::print::{message, print};
 use crate::{Failure, status};
 
 /// The variable that names the directory of the records.
@@ -61,19 +63,14 @@ pub fn history(args: &[&str]) -> Result<u8, Failure> {
             )));
         }
         (_, None) => {
-            eprintln!("runcil: {} holds no record", dir.display());
+            message(&format!("runcil: {} holds no record", dir.display()));
             String::new()
         }
         (Select::List, Some(_)) => list(&records),
         (Select::Last | Select::Id(_), Some((id, record))) => show(id, record),
     };
-    let mut out = io::stdout().lock();
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        // The reader has seen enough, as in `runcil history | head`.
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(status::OK),
-        Err(e) => Err(Failure::Input(format!("standard output: {e}"))),
-        Ok(()) => Ok(status::OK),
-    }
+    print(&text).map_err(|e| Failure::Input(e.to_string()))?;
+    Ok(status::OK)
 }
 
 /// Reads the command line: the directory of `--history`, and the records.
@@ -325,7 +322,7 @@ fn read(path: &Path) -> Result<Record, String> {
 
 /// Prints a warning. Its text can hold a piece of a record.
 fn warn(text: &str) {
-    eprintln!("runcil: warning: {}", plain(text));
+    message(&format!("runcil: warning: {}", one_line(text)));
 }
 
 impl Record {
@@ -378,11 +375,11 @@ fn list(records: &[(String, Record)]) -> String {
     rows.extend(records.iter().map(|(id, record)| {
         [
             id.clone(),
-            plain(&record.start.started),
-            plain(&record.start.user),
-            plain(&record.start.machine),
-            plain(&record.start.program.entry),
-            plain(record.status()),
+            one_line(&record.start.started),
+            one_line(&record.start.user),
+            one_line(&record.start.machine),
+            one_line(&record.start.program.entry),
+            one_line(record.status()),
             record.changed().to_string(),
         ]
     }));
@@ -447,7 +444,7 @@ fn show(id: &str, record: &Record) -> String {
 
 /// A line of the text of [`show`].
 fn fact(out: &mut String, name: &str, value: &str) {
-    let _ = writeln!(out, "{name:<9}{}", plain(value));
+    let _ = writeln!(out, "{name:<9}{}", one_line(value));
 }
 
 fn step(step: &Step) -> String {
@@ -506,20 +503,6 @@ fn failure(error: &Error) -> String {
     }
     if let Some(message) = &error.message {
         out += &format!(": {message}");
-    }
-    out
-}
-
-/// `text` on one line. Titles and messages can hold the output of a process,
-/// and its control characters must not reach the terminal.
-fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_control() {
-            out.extend(c.escape_default());
-        } else {
-            out.push(c);
-        }
     }
     out
 }

@@ -229,6 +229,7 @@ impl Diagnostic {
     /// positions can name; a position in another file is shown without its
     /// line. Conversion errors omit both excerpts to avoid printing input
     /// that failed to convert. With `color`, add terminal escape sequences.
+    /// Those of the source are made [`visible`].
     pub fn render(&self, sources: &[Source], color: bool) -> String {
         self.render_as(Severity::Error, sources, color)
     }
@@ -243,7 +244,12 @@ impl Diagnostic {
         let mut out = String::new();
         out.push_str(&format!(
             "{}{}:{} {tint}{word} {}{}: {}\n",
-            style.bold, self.position, style.reset, self.code, style.reset, self.message
+            style.bold,
+            one_line(&self.position.to_string()),
+            style.reset,
+            self.code,
+            style.reset,
+            one_line(&self.message)
         ));
         let sources = if self.code == Code::ConversionFailed {
             &[][..]
@@ -254,7 +260,12 @@ impl Diagnostic {
         if let Some(note) = &self.second {
             out.push_str(&format!(
                 "{}{}:{} {}note{}: {}\n",
-                style.bold, note.position, style.reset, style.blue, style.reset, note.message
+                style.bold,
+                one_line(&note.position.to_string()),
+                style.reset,
+                style.blue,
+                style.reset,
+                one_line(&note.message)
             ));
             excerpt(&mut out, &note.position, sources, &style);
         }
@@ -290,6 +301,32 @@ pub fn sort(diagnostics: &mut [Diagnostic]) {
         let key = |d: &Diagnostic| (d.position.file.clone(), d.position.offset, d.code);
         key(a).cmp(&key(b))
     });
+}
+
+/// `text` for a person: a control character is shown as its escape, such as
+/// `\u{1b}`, so that it does nothing to a terminal. So is a character that
+/// changes the direction of a text, because it shows a line in another order
+/// than the one that `runcil` reads. Line feeds and tabs stay.
+pub fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' | '\t' => out.push(c),
+            '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => out.extend(c.escape_unicode()),
+            c if c.is_control() => out.extend(c.escape_default()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// [`visible`] on one line.
+pub fn one_line(text: &str) -> String {
+    visible(text).replace('\n', "\\n").replace('\t', "\\t")
 }
 
 /// Escape sequences of a terminal, or empty texts.
@@ -329,14 +366,15 @@ fn excerpt(out: &mut String, position: &Position, sources: &[Source], style: &St
     let Some(source) = sources.iter().find(|s| *s.name == *position.file) else {
         return;
     };
-    let text = source.line(position.line);
+    let line = source.line(position.line);
+    let text = visible(line);
     let number = position.line.to_string();
     let pad = " ".repeat(number.len());
     // The mark keeps the tabs of the line before it, so that it stands under
     // the column in a terminal.
-    let before: String = text
+    let before: String = line.chars().take(position.column as usize - 1).collect();
+    let before: String = visible(&before)
         .chars()
-        .take(position.column as usize - 1)
         .map(|c| if c == '\t' { '\t' } else { ' ' })
         .collect();
     out.push_str(&format!("{}{number} |{} {text}\n", style.blue, style.reset));

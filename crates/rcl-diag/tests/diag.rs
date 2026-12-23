@@ -148,3 +148,31 @@ fn conversion_errors_do_not_echo_the_input() {
         assert!(!text.contains("sensitive"));
     }
 }
+
+#[test]
+fn a_mark_stands_under_its_column_after_characters_that_are_not_shown() {
+    // Each row: the text before the place, and how it is shown.
+    for (before, shown) in [
+        ("\tab ", "\tab "),
+        ("a\x1b[2Jb\x07 ", "a\\u{1b}[2Jb\\u{7} "),
+        ("a\rb ", "a\\rb "),
+        ("a\u{9b}2J ", "a\\u{9b}2J "),
+        ("a\u{202e}b\u{2066} ", "a\\u{202e}b\\u{2066} "),
+    ] {
+        let source = Source::new("a\x1b\n.rcl", format!("{before}x\n"));
+        let at = source.position(before.len() as u32);
+        let text = Diagnostic::new(Code::UnexpectedToken, at, "an \x1b\n")
+            .render(std::slice::from_ref(&source), false);
+        let column = before.chars().count() + 1;
+        let pad: String = shown
+            .chars()
+            .map(|c| if c == '\t' { '\t' } else { ' ' })
+            .collect();
+        assert_eq!(
+            text,
+            format!(
+                "a\\u{{1b}}\\n.rcl:1:{column}: error RCL1101: an \\u{{1b}}\\n\n1 | {shown}x\n  | {pad}^\n"
+            )
+        );
+    }
+}

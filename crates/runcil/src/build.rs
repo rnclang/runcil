@@ -125,7 +125,7 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
 /// Opens the build cache in the cache directory `dir`, with the size limit
 /// of `RUNCIL_CACHE_SIZE`.
 pub fn open_cache(dir: &Path) -> Result<Cache, Failure> {
-    let limit = rcl_cache::size_limit().map_err(|e| Failure::Usage(e.0))?;
+    let limit = rcl_cache::size_limit().map_err(|e| Failure::Input(e.0))?;
     Ok(Cache::open(dir, limit)?)
 }
 
@@ -207,7 +207,7 @@ pub fn link_mode(option: Option<LinkMode>, default: LinkMode) -> Result<LinkMode
     }
     match std::env::var(LINK_VAR) {
         Ok(v) if !v.is_empty() => LinkMode::parse(&v).ok_or_else(|| {
-            Failure::Usage(format!("{LINK_VAR}={v}: the mode is merged or objects"))
+            Failure::Input(format!("{LINK_VAR}={v}: the mode is merged or objects"))
         }),
         _ => Ok(default),
     }
@@ -301,7 +301,7 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
 /// without an extension cannot replace the source.
 fn check_output(input: &Path, output: &Path) -> Result<(), Failure> {
     if output.file_name().is_none() {
-        return Err(Failure::Usage(format!(
+        return Err(Failure::Input(format!(
             "{}: the output is not a file",
             output.display()
         )));
@@ -313,13 +313,13 @@ fn check_output(input: &Path, output: &Path) -> Result<(), Failure> {
     };
     let source = input.metadata().map_err(|e| unreadable(input, &e))?;
     if (source.dev(), source.ino()) == (dest.dev(), dest.ino()) {
-        return Err(Failure::Usage(format!(
+        return Err(Failure::Input(format!(
             "{}: input and output are the same file, choose another path with -o",
             output.display()
         )));
     }
     if !dest.is_file() {
-        return Err(Failure::Usage(format!(
+        return Err(Failure::Input(format!(
             "{}: the output is not a regular file",
             output.display()
         )));

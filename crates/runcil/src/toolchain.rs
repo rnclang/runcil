@@ -5,10 +5,11 @@ use std::path::PathBuf;
 
 use rcl_toolchain::{Entry, Kind, Part, Target, Toolchain};
 
-use crate::Failure;
+use crate::print::{message, print};
+use crate::{Failure, status};
 
 /// `runcil toolchain …`.
-pub fn toolchain(args: &[&str]) -> Result<(), Failure> {
+pub fn toolchain(args: &[&str]) -> Result<u8, Failure> {
     let (command, rest) = args
         .split_first()
         .ok_or_else(|| Failure::Usage("toolchain needs a command".to_owned()))?;
@@ -46,15 +47,15 @@ pub fn toolchain(args: &[&str]) -> Result<(), Failure> {
         "list" => {
             let entries = toolchain.list()?;
             if entries.is_empty() {
-                eprintln!("runcil: no pack and no kit: toolchain.lock of this runcil names none");
+                message("runcil: no pack and no kit: toolchain.lock of this runcil names none");
             }
             let rows: Vec<[String; 4]> = entries.iter().map(row).collect();
-            print_rows(&rows);
+            print_rows(&rows)?;
             warn(entries.iter().filter_map(|e| match e {
                 Entry::Present(p) => Some(p),
                 Entry::Missing(..) => None,
             }));
-            Ok(())
+            Ok(status::OK)
         }
         "fetch" => {
             let targets: Vec<Target> = if all {
@@ -64,8 +65,8 @@ pub fn toolchain(args: &[&str]) -> Result<(), Failure> {
             };
             let parts = toolchain.fetch(&targets)?;
             let rows: Vec<[String; 4]> = parts.iter().map(part_row).collect();
-            print_rows(&rows);
-            Ok(())
+            print_rows(&rows)?;
+            Ok(status::OK)
         }
         "install" => {
             if files.is_empty() {
@@ -73,43 +74,40 @@ pub fn toolchain(args: &[&str]) -> Result<(), Failure> {
                     "toolchain install needs one archive or more".to_owned(),
                 ));
             }
-            let mut failed = false;
+            let mut code = status::OK;
             for file in &files {
                 match toolchain.install(file) {
-                    Ok(part) => print_rows(&[part_row(&part)]),
+                    Ok(part) => print_rows(&[part_row(&part)])?,
                     Err(e) => {
-                        eprintln!("runcil: {e}");
-                        failed = true;
+                        message(&format!("runcil: {e}"));
+                        code = status::FAILED;
                     }
                 }
             }
-            if failed {
-                Err(Failure::Reported)
-            } else {
-                Ok(())
-            }
+            Ok(code)
         }
         "verify" => {
             let parts = toolchain.present()?;
             if parts.is_empty() {
-                eprintln!("runcil: no part is present");
+                message("runcil: no part is present");
             }
-            let mut failed = false;
+            let mut code = status::OK;
             let mut repairs = Vec::new();
             for part in &parts {
                 let problems = part.verify();
                 let state = if problems.is_empty() { "ok" } else { "failed" };
-                println!(
-                    "{state} {} {} {}",
+                let mut text = format!(
+                    "{state} {} {} {}\n",
                     part.kind,
                     part.label(),
                     part.dir.display()
                 );
                 for p in &problems {
-                    println!("  {p}");
+                    text += &format!("  {p}\n");
                 }
+                print(&text)?;
                 if !problems.is_empty() {
-                    failed = true;
+                    code = status::FAILED;
                     let repair = toolchain.repair(&part.digest, part.source);
                     if !repairs.contains(&repair) {
                         repairs.push(repair);
@@ -117,19 +115,15 @@ pub fn toolchain(args: &[&str]) -> Result<(), Failure> {
                 }
             }
             for repair in repairs {
-                eprintln!("runcil: {repair}");
+                message(&format!("runcil: {repair}"));
             }
-            if failed {
-                Err(Failure::Reported)
-            } else {
-                Ok(())
-            }
+            Ok(code)
         }
         "clean" => {
             for dir in toolchain.clean(all)? {
-                println!("removed {}", dir.display());
+                print(&format!("removed {}\n", dir.display()))?;
             }
-            Ok(())
+            Ok(status::OK)
         }
         other => Err(Failure::Usage(format!("unknown command toolchain {other}"))),
     }
@@ -168,26 +162,28 @@ fn part_row(part: &Part) -> [String; 4] {
 }
 
 /// Prints rows with their columns aligned.
-fn print_rows(rows: &[[String; 4]]) {
+fn print_rows(rows: &[[String; 4]]) -> std::io::Result<()> {
     let mut widths = [0; 3];
     for row in rows {
         for (w, cell) in widths.iter_mut().zip(row) {
             *w = (*w).max(cell.chars().count());
         }
     }
+    let mut text = String::new();
     for [a, b, c, d] in rows {
-        println!(
-            "{a:<wa$}  {b:<wb$}  {c:<wc$}  {d}",
+        text += &format!(
+            "{a:<wa$}  {b:<wb$}  {c:<wc$}  {d}\n",
             wa = widths[0],
             wb = widths[1],
             wc = widths[2]
         );
     }
+    print(&text)
 }
 
 /// Prints the warning of every part that is not verified.
 pub fn warn<'a>(parts: impl Iterator<Item = &'a Part>) {
     for warning in parts.filter_map(Part::warning) {
-        eprintln!("runcil: {warning}");
+        message(&format!("runcil: {warning}"));
     }
 }

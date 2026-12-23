@@ -46,9 +46,17 @@ pub fn lint(args: &[&str]) -> Result<u8, Failure> {
     let profiles = source::profiles_of(&target, os)?;
     let registry = Registry::standard();
     let mut code = status::OK;
-    for file in &files {
-        let project = source::load(file, &target, &options)?;
-        if project.excluded() && !named.contains(file) {
+    let mut failures = source::Failures::default();
+    for file in files {
+        let loaded = file.and_then(|file| Ok((source::load(&file, &target, &options)?, file)));
+        let (project, file) = match loaded {
+            Ok(loaded) => loaded,
+            Err(failure) => {
+                code = code.max(failures.add(failure));
+                continue;
+            }
+        };
+        if project.excluded() && !named.contains(&file) {
             continue;
         }
         let levels = &project.manifest().lint;
@@ -56,7 +64,7 @@ pub fn lint(args: &[&str]) -> Result<u8, Failure> {
         let result = project.check_with(&contracts, &profiles, &registry);
         let checked = result.is_ok();
         if let Err(diags) = result {
-            source::report_project(&project, file, diags);
+            source::report_project(&project, &file, diags);
             code = code.max(status::INVALID);
         }
         let parsed = project.entry_syntax();

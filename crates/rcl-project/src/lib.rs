@@ -74,7 +74,8 @@ impl Options {
 pub enum LoadError {
     /// The entry file cannot be read, or it is above a limit of size.
     Entry(io::Error),
-    /// The manifest at this path cannot be read.
+    /// The directory of [`Options::root`] or the manifest at this path
+    /// cannot be read.
     Unreadable(PathBuf, io::Error),
     /// The manifest at this path has errors.
     Manifest(PathBuf, Vec<ManifestError>),
@@ -156,7 +157,7 @@ impl Project {
         target: &Target,
         options: &Options,
     ) -> Result<Self, LoadError> {
-        let (root, name) = path::root(entry, options.root.as_deref()).map_err(LoadError::Entry)?;
+        let (root, name) = path::root(entry, options.root.as_deref())?;
         let manifest = read_manifest(&root.join(MANIFEST))?;
         let reader = Reader::new(Files::Disk(root.clone()), options.limits(&manifest));
         let (name, source) = match wrapper {

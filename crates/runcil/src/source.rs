@@ -2,7 +2,7 @@
 //! "fmt").
 
 use std::collections::HashSet;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{Error, ErrorKind, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ use rcl_contract::Target;
 use rcl_diag::{Diagnostic, Severity, Source};
 use rcl_project::{Login, Project, Wrapper};
 
+use crate::print::{message, print};
 use crate::{Failure, output, status};
 
 /// Project options before the scenario path are consumed by the tool.
@@ -110,24 +111,40 @@ pub fn check(args: &[&str]) -> Result<u8, Failure> {
     }
     let files = files(&paths, "check")?;
     let named = named(&paths);
+    let mut failures = Failures::default();
     let target = target_or_host(target, "check")?;
     let contracts = rcl_contract::spec();
     let profiles = profiles_of(&target, os)?;
     let mut code = status::OK;
-    for file in &files {
-        let entry = entry(
-            file,
-            &target,
-            named.contains(file),
-            &options,
-            &contracts,
-            &profiles,
-        )?;
-        if matches!(entry, Entry::Invalid) {
-            code = status::INVALID;
-        }
+    for file in files {
+        let result = file.and_then(|file| {
+            let named = named.contains(&file);
+            entry(&file, &target, named, &options, &contracts, &profiles)
+        });
+        code = code.max(match result {
+            Ok(Entry::Invalid) => status::INVALID,
+            Ok(_) => status::OK,
+            Err(failure) => failures.add(failure),
+        });
     }
     Ok(code)
+}
+
+/// The errors of single files, for a command that goes on with the next one.
+/// An error of the project concerns each of its files and is printed once.
+#[derive(Default)]
+pub struct Failures(HashSet<String>);
+
+impl Failures {
+    /// Prints the error of a file and gives its status.
+    pub fn add(&mut self, failure: Failure) -> u8 {
+        let (text, code) = failure.report("");
+        if !self.0.contains(&text) {
+            message(&text);
+            self.0.insert(text);
+        }
+        code
+    }
 }
 
 /// The files that a command names directly, not through a directory. The
@@ -149,42 +166,49 @@ pub fn fmt(args: &[&str]) -> Result<u8, Failure> {
             "fmt -: - must be the only argument".to_owned(),
         ));
     }
-    let files = files(paths, "fmt")?;
+    let mut failures = Failures::default();
     let mut code = status::OK;
-    let mut out = std::io::stdout().lock();
-    for file in &files {
-        let (name, bytes) = read(file)?;
-        let text = match rcl_fmt::format(&name, &bytes) {
-            Ok(text) => text,
-            Err(diags) => {
-                let source = Source::new(name.as_str(), String::from_utf8_lossy(&bytes));
-                report(&diags, &source);
-                code = code.max(status::INVALID);
-                continue;
-            }
-        };
-        if text.as_bytes() == bytes {
-            continue;
-        }
-        let written = match mode {
-            Mode::Write => output::rewrite(file, text.as_bytes())
-                .map_err(|e| Failure::Error(format!("{name}: {e}")))
-                .and_then(|()| writeln!(out, "{name}").map_err(io)),
-            Mode::Check => {
-                code = code.max(status::FAILED);
-                writeln!(out, "{name}").map_err(io)
-            }
-            Mode::Diff => {
-                let old = String::from_utf8_lossy(&bytes);
-                let diff = similar::TextDiff::from_lines(old.as_ref(), text.as_str());
-                let a = format!("{name} (as it is)");
-                let b = format!("{name} (canonical)");
-                write!(out, "{}", diff.unified_diff().header(&a, &b)).map_err(io)
-            }
-        };
-        written?;
+    for file in files(paths, "fmt")? {
+        let result = file.and_then(|file| fmt_file(mode, &file));
+        code = code.max(result.unwrap_or_else(|failure| failures.add(failure)));
     }
     Ok(code)
+}
+
+/// `runcil fmt` for one file.
+fn fmt_file(mode: Mode, file: &Path) -> Result<u8, Failure> {
+    let (name, bytes) = read(file)?;
+    let text = match rcl_fmt::format(&name, &bytes) {
+        Ok(text) => text,
+        Err(diags) => {
+            let source = Source::new(name.as_str(), String::from_utf8_lossy(&bytes));
+            report(&diags, &source);
+            return Ok(status::INVALID);
+        }
+    };
+    if text.as_bytes() == bytes {
+        return Ok(status::OK);
+    }
+    match mode {
+        Mode::Write => {
+            output::rewrite(file, text.as_bytes())
+                .map_err(|e| Failure::Error(format!("{name}: {e}")))?;
+            print(&format!("{name}\n"))?;
+            Ok(status::OK)
+        }
+        Mode::Check => {
+            print(&format!("{name}\n"))?;
+            Ok(status::FAILED)
+        }
+        Mode::Diff => {
+            let old = String::from_utf8_lossy(&bytes);
+            let diff = similar::TextDiff::from_lines(old.as_ref(), text.as_str());
+            let a = format!("{name} (as it is)");
+            let b = format!("{name} (canonical)");
+            print(&diff.unified_diff().header(&a, &b).to_string())?;
+            Ok(status::OK)
+        }
+    }
 }
 
 /// What `fmt` does with a file that is not canonical.
@@ -204,7 +228,7 @@ fn fmt_stdin() -> Result<u8, Failure> {
     let name = "<stdin>";
     match rcl_fmt::format(name, &bytes) {
         Ok(text) => {
-            std::io::stdout().write_all(text.as_bytes()).map_err(io)?;
+            print(&text)?;
             Ok(status::OK)
         }
         Err(diags) => {
@@ -221,8 +245,9 @@ const PACKAGES: &str = ".runcil";
 /// file below each directory, in the order of their paths. A directory
 /// selects no file below a directory named `.runcil`: the packages there stay
 /// as they were fetched. A path that does not exist is an error of the
-/// command line.
-pub fn files(paths: &[&str], command: &str) -> Result<Vec<PathBuf>, Failure> {
+/// command line. A place below a directory that cannot be read stands in the
+/// list with its error.
+pub fn files(paths: &[&str], command: &str) -> Result<Vec<Result<PathBuf, Failure>>, Failure> {
     if paths.is_empty() {
         return Err(Failure::Usage(format!("{command} needs a path")));
     }
@@ -244,40 +269,54 @@ pub fn files(paths: &[&str], command: &str) -> Result<Vec<PathBuf>, Failure> {
             }
             let mut found = Vec::new();
             if path.iter().all(|part| part != PACKAGES) {
-                walk(path, &mut found, command != "doc")?;
+                walk(path, &mut found, command != "doc");
             }
-            found.sort();
-            out.extend(found);
+            found.sort_by(|(a, _), (b, _)| a.cmp(b));
+            out.extend(found.into_iter().map(|(path, error)| match error {
+                None => Ok(path),
+                Some(e) => Err(unreadable(&path, &e)),
+            }));
         } else {
-            out.push(path.to_path_buf());
+            out.push(Ok(path.to_path_buf()));
         }
     }
     Ok(out)
 }
 
-/// The `.rcl` files below `dir`, without those of packages. Symbolic links to
-/// directories are not followed.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>, follow_files: bool) -> Result<(), Failure> {
-    let read = std::fs::read_dir(dir).map_err(|e| unreadable(dir, &e))?;
-    for entry in read {
-        let entry = entry.map_err(|e| unreadable(dir, &e))?;
+/// The `.rcl` files below `dir`, without those of packages, and the places
+/// that cannot be read, with their errors. Symbolic links to directories are
+/// not followed. A link that points nowhere is no file. Emacs makes one next
+/// to a file that it edits.
+fn walk(dir: &Path, out: &mut Vec<(PathBuf, Option<Error>)>, follow_files: bool) {
+    let entries = std::fs::read_dir(dir).and_then(|read| read.collect::<Result<Vec<_>, _>>());
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(e) => return out.push((dir.to_owned(), Some(e))),
+    };
+    for entry in entries {
         let path = entry.path();
-        let kind = entry.file_type().map_err(|e| unreadable(&path, &e))?;
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(e) => {
+                out.push((path, Some(e)));
+                continue;
+            }
+        };
         if kind.is_dir() {
             if entry.file_name() != PACKAGES {
-                walk(&path, out, follow_files)?;
+                walk(&path, out, follow_files);
             }
-        } else if (kind.is_file() || follow_files)
-            && path.extension().is_some_and(|e| e == "rcl")
-            && path
-                .metadata()
-                .map_err(|e| unreadable(&path, &e))?
-                .is_file()
-        {
-            out.push(path);
+        } else if (kind.is_file() || follow_files) && path.extension().is_some_and(|e| e == "rcl") {
+            match path.metadata() {
+                Ok(meta) if meta.is_file() => out.push((path, None)),
+                Ok(_) => {}
+                Err(e)
+                    if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(libc::ELOOP) => {
+                }
+                Err(e) => out.push((path, Some(e))),
+            }
         }
     }
-    Ok(())
 }
 
 /// The name of a file for diagnostics and its bytes. A file that cannot be
@@ -291,12 +330,8 @@ pub fn unreadable(path: &Path, e: &std::io::Error) -> Failure {
     Failure::Input(format!("{}: {e}", path.display()))
 }
 
-fn io(e: std::io::Error) -> Failure {
-    Failure::Error(format!("standard output: {e}"))
-}
-
-/// Loads the project of the entry `path`. The errors of its manifest are
-/// printed here, each with its place in the file (project.md, section 1).
+/// Loads the project of the entry `path`. Each error of its manifest has its
+/// place in the file (project.md, section 1).
 pub fn load(
     path: &Path,
     target: &Target,
@@ -313,10 +348,11 @@ fn not_loaded(path: &Path, error: rcl_project::LoadError) -> Failure {
         LoadError::Unreadable(path, error) => unreadable(&relative(&path), &error),
         LoadError::Manifest(path, errors) => {
             let path = relative(&path);
-            for error in errors {
-                eprintln!("{}:{error}", path.display());
-            }
-            Failure::Refused
+            let lines: Vec<_> = errors
+                .iter()
+                .map(|error| format!("{}:{error}", path.display()))
+                .collect();
+            Failure::Refused(lines.join("\n"))
         }
     }
 }
@@ -367,7 +403,7 @@ pub fn checked_plan(
         _ => None,
     });
     if let Some(name) = required {
-        return Err(Failure::Usage(format!(
+        return Err(Failure::Input(format!(
             "{}: the scenario requires the session {name}, which nothing binds",
             path.display()
         )));

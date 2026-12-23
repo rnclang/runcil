@@ -118,7 +118,7 @@ fn commands_give_their_output_and_status() {
     let stdin_syntax = SYNTAX.replace("syntax.rcl", "<stdin>");
     // Each row: the arguments, standard input, the status, standard output,
     // and standard error. A standard error that ends with "..." is compared
-    // up to there, because the usage text follows.
+    // up to there, because the line with the help follows.
     let host = rcl_toolchain::Target::host().expect("the host");
     let no_toolchain = format!(
         "{}...",
@@ -1310,22 +1310,272 @@ fn test_checks_its_options_and_all_sources_before_it_needs_a_kit() {
 }
 
 #[test]
-fn discovery_reports_broken_scenario_links_before_any_file_is_processed() {
+fn a_link_in_a_directory_that_points_nowhere_is_no_file() {
+    use std::os::unix::fs::symlink;
     let temp = Temp::new("dangling");
     let dir = temp.0.join("dir");
-    std::os::unix::fs::symlink("missing.rcl", dir.join("absent.rcl")).expect("link");
-    for command in ["test", "check", "fmt"] {
-        let (code, out, err) = runcil(&temp.0, &[command, "dir"], "");
-        assert_eq!(code, 2, "{command}: {err}");
-        assert!(
-            out.is_empty() && err.contains("dir/absent.rcl"),
-            "{command}: {err}"
+    // Emacs marks a file that has changes with such a link.
+    symlink("user@host.123", dir.join(".#ugly.rcl")).expect("link");
+    symlink("loop.rcl", dir.join("loop.rcl")).expect("link");
+    for (args, status, out) in [
+        (&["check", "dir"][..], 0, ""),
+        (&["lint", "dir"], 0, ""),
+        (&["test", "dir"], 0, ""),
+        (&["fmt", "--check", "dir"], 1, "dir/ugly.rcl\n"),
+        (&["fmt", "dir"], 0, "dir/ugly.rcl\n"),
+    ] {
+        assert_eq!(
+            runcil(&temp.0, args, ""),
+            (status, out.to_owned(), String::new()),
+            "{args:?}"
         );
     }
+    // A path of the command line has to exist.
+    for command in ["check", "lint", "test", "fmt"] {
+        let (status, _, err) = runcil(&temp.0, &[command, "dir/.#ugly.rcl"], "");
+        assert_eq!(status, 2, "{command}");
+        assert_eq!(
+            err, "runcil: dir/.#ugly.rcl: No such file or directory (os error 2)\n",
+            "{command}"
+        );
+    }
+}
+
+/// Sets the mode of `path`, and tells whether it keeps this process out.
+/// It does not for root.
+fn lock(path: &Path, mode: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+    if path.is_dir() {
+        fs::read_dir(path).is_err()
+    } else {
+        fs::read(path).is_err()
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_read_hides_no_other_file() {
+    let temp = Temp::new("unreadable");
+    fs::write(temp.0.join("secret.rcl"), "message \"hi\"\n").expect("write");
+    if !lock(&temp.0.join("secret.rcl"), 0) {
+        return;
+    }
+    let denied = "runcil: secret.rcl: Permission denied (os error 13)\n";
+    for command in ["check", "lint"] {
+        for paths in [["syntax.rcl", "secret.rcl"], ["secret.rcl", "syntax.rcl"]] {
+            let (status, _, err) = runcil(&temp.0, &[command, paths[0], paths[1]], "");
+            assert_eq!(status, 3, "{command} {paths:?}");
+            assert!(err.contains(denied) && err.contains(SYNTAX), "{err}");
+        }
+    }
+    let args = ["fmt", "syntax.rcl", "secret.rcl", "dir/ugly.rcl"];
     assert_eq!(
-        fs::read_to_string(dir.join("ugly.rcl")).expect("scenario"),
-        "message   \"hi\"\n"
+        runcil(&temp.0, &args, ""),
+        (3, "dir/ugly.rcl\n".to_owned(), format!("{SYNTAX}{denied}"))
     );
+
+    // The same for a directory below the one of the command line.
+    fs::write(temp.0.join("dir/z.rcl"), "message \"x\n").expect("write");
+    assert!(lock(&temp.0.join("dir/sub"), 0));
+    let (status, _, err) = runcil(&temp.0, &["check", "dir"], "");
+    lock(&temp.0.join("dir/sub"), 0o755);
+    assert_eq!(status, 3, "{err}");
+    assert!(
+        err.starts_with("runcil: dir/sub: Permission denied (os error 13)\ndir/z.rcl:1:9:"),
+        "{err}"
+    );
+
+    // An error of the project is the same for each of its files.
+    fs::write(temp.0.join("dir/runcil.yaml"), "language: 2\n").expect("write");
+    let (status, _, err) = runcil(&temp.0, &["check", "dir", "syntax.rcl"], "");
+    assert_eq!(status, 3, "{err}");
+    assert_eq!(err.matches("dir/runcil.yaml:1:11").count(), 1, "{err}");
+    assert!(err.ends_with(SYNTAX), "{err}");
+}
+
+#[test]
+fn a_directory_that_cannot_be_listed_can_hold_a_scenario() {
+    let temp = Temp::new("unlisted");
+    fs::write(temp.0.join("dir/main.rcl"), "import \"./sub/good.rcl\"\n").expect("write");
+    if !lock(&temp.0.join("dir"), 0o311) {
+        return;
+    }
+    let rows = ["dir/main.rcl", "dir/sub/good.rcl", "dir/Main.rcl"];
+    let results = rows.map(|path| runcil(&temp.0, &["check", path], ""));
+    lock(&temp.0.join("dir"), 0o755);
+    for result in &results[..2] {
+        assert_eq!(*result, (0, String::new(), String::new()));
+    }
+    // Also on a volume that ignores the case.
+    assert_eq!(results[2].0, 2, "{}", results[2].2);
+}
+
+#[test]
+fn a_project_root_that_does_not_exist_is_named() {
+    let temp = Temp::new("root");
+    for (root, reason) in [
+        ("nodir", "No such file or directory (os error 2)"),
+        ("good.rcl", "not a directory"),
+    ] {
+        for command in ["check", "lint", "test", "doc", "run", "build"] {
+            assert_eq!(
+                runcil(&temp.0, &[command, "--project-root", root, "good.rcl"], ""),
+                (2, String::new(), format!("runcil: {root}: {reason}\n")),
+                "{command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_argument_that_is_not_utf_8_is_named() {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = Temp::new("bytes");
+    for args in [
+        &[&b"check"[..], b"\xff.rcl"][..],
+        &[b"run", b"good.rcl", b"\xff"],
+        &[b"\xff"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_runcil"))
+            .args(args.iter().map(|arg| std::ffi::OsStr::from_bytes(arg)))
+            .current_dir(&temp.0)
+            .output()
+            .expect("start runcil");
+        let err = String::from_utf8_lossy(&out.stderr);
+        let want = format!("runcil: the argument {} is not valid UTF-8:", args.len());
+        assert_eq!(out.status.code(), Some(2), "{err}");
+        assert!(err.starts_with(&want), "{err}");
+        assert_eq!(err.lines().count(), 1, "{err}");
+    }
+}
+
+#[test]
+fn a_reader_that_ended_changes_no_status_and_stops_no_work() {
+    let temp = Temp::new("pipe");
+    fs::write(temp.0.join("dir/zebra.rcl"), "message   \"hi\"\n").expect("write");
+    fs::create_dir(temp.0.join("history")).expect("mkdir");
+    // Each command starts with a pipe that nobody reads, for its standard
+    // output and for its standard error, and has the status that it has
+    // with a reader.
+    let rows: [(&[&str], i32); 14] = [
+        (&["--help"], 0),
+        (&["check", "--help"], 0),
+        (&["run", "--help"], 0),
+        (&["version"], 0),
+        (&["cache", "dir"], 0),
+        (&["toolchain", "list"], 0),
+        (&["history"], 0),
+        (&["doc", "good.rcl"], 0),
+        (&["fmt", "--diff", "dir"], 0),
+        (&["fmt", "--check", "dir"], 1),
+        (&["fmt", "dir"], 0),
+        (&["check", "syntax.rcl"], 3),
+        (&["check", "missing.rcl"], 2),
+        (&["check", "--bad"], 2),
+    ];
+    for (args, status) in rows {
+        let closed = || {
+            let (reader, writer) = std::io::pipe().expect("a pipe");
+            drop(reader);
+            writer
+        };
+        let got = Command::new(env!("CARGO_BIN_EXE_runcil"))
+            .args(args)
+            .current_dir(&temp.0)
+            .env("RUNCIL_CACHE", temp.0.join("cache"))
+            .env("RUNCIL_HISTORY", temp.0.join("history"))
+            .stdout(closed())
+            .stderr(closed())
+            .status()
+            .expect("start runcil");
+        assert_eq!(got.code(), Some(status), "{args:?}");
+    }
+    for name in ["dir/ugly.rcl", "dir/zebra.rcl"] {
+        let text = fs::read_to_string(temp.0.join(name)).expect("read");
+        assert_eq!(text, "message \"hi\"\n", "{name}");
+    }
+}
+
+#[test]
+fn a_source_sends_no_escape_sequence_to_the_terminal() {
+    let temp = Temp::new("escape");
+    let title = "\x1b]0;owned\x07";
+    let source = format!("message \"a\" + # {title}\x1b[2Jno error\n");
+    let name = format!("{title}.rcl");
+    for name in ["x.rcl", &name] {
+        fs::write(temp.0.join(name), &source).expect("write");
+    }
+    fs::create_dir(temp.0.join("yaml")).expect("mkdir");
+    fs::write(temp.0.join("yaml/a.rcl"), "message \"hi\"\n").expect("write");
+    fs::write(temp.0.join("yaml/runcil.yaml"), format!("\"{title}\": 1\n")).expect("write");
+    for (args, status) in [
+        (&["check", "x.rcl"][..], 3),
+        (&["fmt", "x.rcl"], 3),
+        (&["lint", &name], 3),
+        (&["check", &format!("no{name}")], 2),
+        (&["check", &format!("--{title}")], 2),
+        (&["check", "yaml/a.rcl"], 2),
+    ] {
+        let (got, _, err) = runcil(&temp.0, args, "");
+        assert_eq!(got, status, "{args:?}: {err}");
+        assert!(
+            !err.contains(|c: char| c.is_control() && c != '\n'),
+            "{args:?}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn an_error_of_the_command_line_is_visible() {
+    let temp = Temp::new("short");
+    let hint = |command: &str| format!("Run runcil{command} --help for the usage.\n");
+    // Only an error of the form of the command line points to the help.
+    let rows: [(&[&str], String); 7] = [
+        (
+            &["check", "--bad"],
+            format!("unknown option \"--bad\" of check\n{}", hint(" check")),
+        ),
+        (
+            &["toolchain", "get"],
+            format!("unknown command toolchain get\n{}", hint(" toolchain")),
+        ),
+        (
+            &["bogus"],
+            format!("unknown command \"bogus\"\n{}", hint("")),
+        ),
+        (&[], format!("no command\n{}", hint(""))),
+        (
+            &["build", "--link=merged", "-o", "good.rcl", "good.rcl"],
+            "good.rcl: input and output are the same file, choose another path with -o\n".into(),
+        ),
+        (
+            &["run", "--link=merged", "session.rcl"],
+            "session.rcl: the scenario requires the session db, which nothing binds\n".into(),
+        ),
+        (
+            &["build", "good.rcl"],
+            "RUNCIL_LINK=fast: the mode is merged or objects\n".into(),
+        ),
+    ];
+    fs::write(temp.0.join("session.rcl"), "session db: host\n").expect("write");
+    for (args, text) in rows {
+        assert_eq!(
+            runcil_with(&temp.0, args, "", &[("RUNCIL_LINK", "fast")]),
+            (2, String::new(), format!("runcil: {text}")),
+            "{args:?}"
+        );
+    }
+
+    // --help stands anywhere in the arguments of a command.
+    for (args, start) in [
+        (&["check", "good.rcl", "--help"][..], "usage: runcil check"),
+        (&["toolchain", "list", "--help"], "usage: runcil toolchain"),
+        (&["test", "good.rcl", "-h"], "usage: runcil test"),
+    ] {
+        let (status, out, err) = runcil(&temp.0, args, "");
+        assert_eq!((status, err.as_str()), (0, ""), "{args:?}");
+        assert!(out.starts_with(start), "{args:?}: {out}");
+    }
 }
 
 #[test]

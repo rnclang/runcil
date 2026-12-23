@@ -5,6 +5,9 @@
 //! rnclang/rnclang. `run` follows design/architecture.md, section 3,
 //! `build` section 4, and `lint` section 9.
 
+// The macros panic if the reader of the output has ended. See `print`.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 mod build;
 mod cache;
 mod convert;
@@ -14,6 +17,7 @@ mod inventory;
 mod licenses;
 mod lint;
 mod output;
+mod print;
 mod run;
 mod secrets;
 mod source;
@@ -403,19 +407,40 @@ and with --all every one. Another runcil that uses them fetches them again.
 const LANGUAGE: u32 = 1;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let result = match args.as_slice() {
-        [] => Err(Failure::Usage("no command".to_owned())),
-        ["help" | "--help" | "-h"] => {
-            print!("{USAGE}");
-            Ok(status::OK)
+    let args: Result<Vec<String>, _> = (1..)
+        .zip(std::env::args_os().skip(1))
+        .map(|(i, arg)| {
+            arg.into_string()
+                .map_err(|arg| format!("the argument {i} is not valid UTF-8: {}", arg.display()))
+        })
+        .collect();
+    let (command, result) = match &args {
+        Ok(args) => {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let command = args.first().copied().unwrap_or_default();
+            (command, start(&args))
         }
+        Err(e) => ("", Err(Failure::Input(e.clone()))),
+    };
+    ExitCode::from(result.unwrap_or_else(|failure| {
+        let (text, code) = failure.report(command);
+        print::message(&text);
+        code
+    }))
+}
+
+/// Runs the command that `args` name.
+fn start(args: &[&str]) -> Result<u8, Failure> {
+    match args {
+        [] => Err(Failure::Usage("no command".to_owned())),
+        ["help" | "--help" | "-h"] => print(USAGE),
         ["--version"] => version(&[]),
         [command, rest @ ..] => match HELP.iter().find(|(name, _)| name == command) {
-            Some((_, help)) if rest.first().is_some_and(|a| matches!(*a, "--help" | "-h")) => {
-                print!("{help}");
-                Ok(status::OK)
+            // The arguments of `run` can belong to the scenario.
+            Some((name, help))
+                if *name != "run" && rest.iter().any(|a| matches!(*a, "--help" | "-h")) =>
+            {
+                print(help)
             }
             Some(_) => match *command {
                 "check" => source::check(rest),
@@ -430,44 +455,56 @@ fn main() -> ExitCode {
                 "cache" => cache::cache(rest),
                 "version" => version(rest),
                 "licenses" => licenses::licenses(rest),
-                _ => toolchain::toolchain(rest).map(|()| status::OK),
+                _ => toolchain::toolchain(rest),
             },
             None => Err(Failure::Usage(format!("unknown command {command:?}"))),
         },
-    };
-    let code = match result {
-        Ok(code) => code,
-        Err(Failure::Usage(msg)) => {
-            eprintln!("runcil: {msg}\n\n{USAGE}");
-            status::USAGE
-        }
-        Err(Failure::Input(msg)) => {
-            eprintln!("runcil: {msg}");
-            status::USAGE
-        }
-        Err(Failure::Error(msg)) => {
-            eprintln!("runcil: {msg}");
-            status::FAILED
-        }
-        Err(Failure::Reported) => status::FAILED,
-        Err(Failure::Refused) => status::USAGE,
-    };
-    ExitCode::from(code)
+    }
+}
+
+/// Prints `text` as the whole work of a command.
+fn print(text: &str) -> Result<u8, Failure> {
+    print::print(text)?;
+    Ok(status::OK)
 }
 
 /// Why a command failed.
 pub enum Failure {
-    /// The command line is not valid.
+    /// The form of the command line is not valid, and the help of the
+    /// command says how to write it.
     Usage(String),
-    /// A path of the command line does not exist or cannot be read.
+    /// The input is not valid: a path that does not exist or cannot be read,
+    /// or a value that the command cannot work with.
     Input(String),
     /// The command failed with a message.
     Error(String),
-    /// The command failed and has printed why.
-    Reported,
-    /// The project or the command line is not valid, and the errors are
-    /// printed.
-    Refused,
+    /// The project or the command line is not valid. The lines of the text
+    /// name their places.
+    Refused(String),
+}
+
+impl Failure {
+    /// The message for standard error, and the exit status of `command`.
+    pub fn report(self, command: &str) -> (String, u8) {
+        match self {
+            Failure::Usage(text) => {
+                let known = HELP.iter().find(|(name, _)| *name == command);
+                let command = known.map_or(String::new(), |(name, _)| format!(" {name}"));
+                let hint = format!("Run runcil{command} --help for the usage.");
+                (format!("runcil: {text}\n{hint}"), status::USAGE)
+            }
+            Failure::Input(text) => (format!("runcil: {text}"), status::USAGE),
+            Failure::Error(text) => (format!("runcil: {text}"), status::FAILED),
+            Failure::Refused(text) => (text, status::USAGE),
+        }
+    }
+}
+
+/// An error of standard output.
+impl From<std::io::Error> for Failure {
+    fn from(e: std::io::Error) -> Self {
+        Failure::Error(e.to_string())
+    }
 }
 
 impl From<rcl_toolchain::Error> for Failure {
@@ -490,16 +527,18 @@ pub fn version(args: &[&str]) -> Result<u8, Failure> {
             "unknown argument {arg:?} of version"
         )));
     }
-    println!("runcil {}", env!("CARGO_PKG_VERSION"));
-    println!("language {LANGUAGE}");
-    println!("specification {}", rcl_llvm::SPEC_COMMIT);
+    let mut text = format!(
+        "runcil {}\nlanguage {LANGUAGE}\nspecification {}\n",
+        env!("CARGO_PKG_VERSION"),
+        rcl_llvm::SPEC_COMMIT
+    );
     if let Ok(lock) = rcl_toolchain::Lock::parse(rcl_toolchain::LOCK) {
         if let Some(runtime) = lock.runtime {
-            println!("runtime {runtime}");
+            text += &format!("runtime {runtime}\n");
         }
         if let Some(rust) = lock.rust {
-            println!("rust {rust}");
+            text += &format!("rust {rust}\n");
         }
     }
-    Ok(status::OK)
+    print(&text)
 }
