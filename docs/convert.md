@@ -222,7 +222,7 @@ playbook it stands in `roles/web/`.
 | Part of the role | Runcil |
 |---|---|
 | `tasks/main.yml` | the steps of the module `web.rcl` |
-| `defaults/main.yml` | `param` declarations with defaults. The comment above a line becomes the documentation of the parameter. A default that no file of the role reads is left out, with a note |
+| `defaults/main.yml` | `param` declarations with defaults. The comment above a line becomes the documentation of the parameter. A default that no file of the role reads is left out, with a note, and so is one that `vars/main.yml` sets too, because that value wins |
 | `vars/main.yml` | a `values` block |
 | `handlers/main.yml` | `handler` declarations of the module |
 | `templates/`, `files/` | templates and resources of the module |

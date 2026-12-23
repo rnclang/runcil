@@ -849,8 +849,10 @@ impl<'a> Play<'a> {
         }
         let mut out = Vec::new();
         for (i, l) in lines.iter().enumerate() {
-            let cut = if i == 0 {
-                // The first line starts with "- " before the node.
+            // The first line starts with "- " before the node, or with the
+            // key of a list such as `roles: [web]`.
+            let item = l.get(..margin).is_some_and(|before| before.ends_with("- "));
+            let cut = if i == 0 && item {
                 margin.saturating_sub(2)
             } else {
                 l.len() - l.trim_start().len()

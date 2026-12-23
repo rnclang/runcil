@@ -886,7 +886,7 @@ impl Play<'_> {
             }
         }
         if let Some((input, defaults)) = &role.defaults {
-            self.reading(input, |p| p.role_defaults(defaults, read));
+            self.reading(input, |p| p.role_defaults(defaults, read, &in_vars));
         }
         self.st.hidden.clear();
         let shared = shared
@@ -948,11 +948,18 @@ impl Play<'_> {
     }
 
     /// The defaults of a role as parameters with defaults.
-    fn role_defaults(&mut self, defaults: &Node, read: &HashSet<String>) {
+    fn role_defaults(&mut self, defaults: &Node, read: &HashSet<String>, in_vars: &[String]) {
         let mut wanted = Vec::new();
         for (k, v) in defaults.entries().unwrap_or_default() {
             let name = k.text().unwrap_or_default();
-            if read.contains(name) {
+            if in_vars.iter().any(|n| n == name) {
+                self.note(
+                    k.line,
+                    format!(
+                        "the vars of the role set {name} too, and win: the default is left out"
+                    ),
+                );
+            } else if read.contains(name) {
                 wanted.push((k.clone(), v.clone()));
             } else {
                 self.note(

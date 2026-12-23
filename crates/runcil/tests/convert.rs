@@ -1580,6 +1580,28 @@ const ROWS: &[Row] = &[
         lacks: &["param unused"],
     },
     Row {
+        name: "the vars of a role win over its defaults",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            ("roles/web/defaults/main.yml", "root: /srv\n"),
+            (
+                "roles/web/vars/main.yml",
+                "logs: \"{{ root }}/logs\"\nroot: /var/www\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: serve {{ logs }} {{ root }}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "values:\n    root: \"/var/www\"\n    logs: \"$root/logs\"",
+            "roles/web/defaults/main.yml:1: note: the vars of the role set root too, and win",
+        ],
+        lacks: &["param root", "root_2"],
+    },
+    Row {
         name: "a task sets a variable that a default reads",
         files: &[
             ("a.yml", "- hosts: all\n  roles: [web]\n"),
