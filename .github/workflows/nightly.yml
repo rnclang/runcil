@@ -74,3 +74,44 @@ jobs:
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           cargo test --locked -p rcl-conformance --test stages random_expressions -- --ignored --nocapture
+
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        target: [lex, parse, format, fold]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install a nightly toolchain
+        run: rustup toolchain install nightly --profile minimal
+
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+
+      - name: Seed the parser and formatter
+        run: |
+          for target in parse format; do
+            mkdir -p "fuzz/corpus/$target"
+            cp fuzz/seeds/*.rcl "fuzz/corpus/$target/"
+          done
+
+      - name: Fuzz for ten minutes
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$TARGET" -- -max_total_time=600 -timeout=10
+        env:
+          TARGET: ${{ matrix.target }}
+
+      - name: Keep an input that failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts
+          if-no-files-found: ignore

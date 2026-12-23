@@ -4,10 +4,18 @@ name: Kits
 # A tag kit-<rust version> attaches them to its release. Every other run does
 # the same work and publishes nothing, so each pull request rehearses it.
 on:
+  # What a kit is made of. GitHub does not compare paths for a tag, so every
+  # tag builds the kits.
   push:
     branches: [master]
     tags: ["kit-*"]
+    paths: &parts
+      - .github/workflows/kits.yml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - xtask/**
   pull_request:
+    paths: *parts
   workflow_dispatch:
 
 permissions:

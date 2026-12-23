@@ -58,8 +58,9 @@ several changes are in progress. Do not touch changes that are not yours.
   release of `rust-toolchain.toml` into `target/kits/`, so
   `RUNCIL_TOOLCHAIN=target/kits:<runtime>/target/packs` gives a build both
   parts. It needs `tar` with xz and `zstd`.
-- The workflow `Kits` builds the kits of all hosts. A tag
-  `kit-<rust version>` publishes them, once for each Rust release.
+- The workflow `Kits` builds the kits of all hosts when a change touches what
+  a kit is made of. A tag `kit-<rust version>` publishes them, once for each
+  Rust release.
 - `cargo xtask release --target <os/arch>` builds the files of a release for
   one system from the parts of `toolchain.lock`. The workflow `Release` does
   it for all four, and a tag `v*` publishes them. To rehearse it on a pull
