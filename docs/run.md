@@ -152,7 +152,8 @@ the cache. `runcil cache trim` does it at once:
 
 An entry that was used in the last hour is never removed. If a trim removes
 an entry between its lookup and the start of its program, `run` builds it
-once more. `runcil cache clean` removes every entry.
+once more. `runcil cache clean` removes every entry. The packs and kits stay;
+[`runcil toolchain clean`](build.md#the-toolchain) removes them.
 
 ```text
 runcil cache dir       Print the cache directory

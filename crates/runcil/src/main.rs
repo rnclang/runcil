@@ -68,6 +68,10 @@ Commands:
                         toolchain.lock and unpack them into the cache
   toolchain verify      Check the files of every unpacked part against the
                         digests in its pack.json or kit.json
+  toolchain clean [--all]
+                        Remove the parts from the cache that toolchain.lock
+                        does not name, such as those of an older runcil, or
+                        every part
   help                  Print this text
 
 `runcil <command> --help` prints the help of a command.
@@ -345,7 +349,10 @@ days, and then the least recently used entries until the rest fit into
 RUNCIL_CACHE_SIZE, 1GiB by default. It never removes an entry that was used
 in the last hour. run, test and build trim at most once a day by themselves.
 
-clean removes every entry of the build cache.
+clean removes every entry of the build cache. The packs and kits stay;
+runcil toolchain clean removes them.
+
+Both remove what a download left that was interrupted a day ago or earlier.
 ",
     ),
     (
@@ -380,6 +387,11 @@ the result that exists already. Nothing is written then.
        runcil toolchain fetch [--target os/arch | --all] [--offline]
        runcil toolchain install <file>...
        runcil toolchain verify
+       runcil toolchain clean [--all]
+
+fetch and install replace a part of the cache that is damaged. clean removes
+the parts from the cache that toolchain.lock of this runcil does not name,
+and with --all every one. Another runcil that uses them fetches them again.
 ",
     ),
 ];

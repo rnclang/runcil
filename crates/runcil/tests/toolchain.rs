@@ -272,3 +272,40 @@ fn licenses_prints_the_license_files_of_the_pack() {
         }
     }
 }
+
+#[test]
+fn verify_names_the_way_out_and_clean_removes_an_old_part() {
+    let temp = Temp::new("clean");
+    let cache = temp.0.join("cache");
+    let part = cache.join("toolchain").join("0".repeat(64));
+    fs::create_dir_all(&part).expect("mkdir");
+    fs::write(
+        part.join("pack.json"),
+        r#"{"target": "aarch64-unknown-linux-musl", "llvm": "23.1.5", "files": {"rt.a": "00"}}"#,
+    )
+    .expect("write");
+    fs::write(part.join("rt.a"), "damaged").expect("write");
+
+    let out = runcil(&["toolchain", "verify"], &cache, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).starts_with("failed pack linux/arm64 "));
+    assert_eq!(
+        text(&out.stderr),
+        "runcil: This runcil does not use the part; `runcil toolchain clean` removes it\n"
+    );
+
+    // The parts are no part of the build cache.
+    let out = runcil(&["cache", "clean"], &cache, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(part.is_dir());
+
+    let out = runcil(&["toolchain", "clean"], &cache, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), format!("removed {}\n", part.display()));
+    assert!(!part.exists());
+    let out = runcil(&["toolchain", "clean", "--all"], &cache, &[]);
+    assert_eq!(
+        (out.status.code(), text(&out.stdout)),
+        (Some(0), String::new())
+    );
+}

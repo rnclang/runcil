@@ -253,6 +253,21 @@ pub fn publish(part: &Path, place: &Path) -> Result<(), Error> {
     }
 }
 
+/// Moves the published part `place` to `to`, if there is one. A directory
+/// that moves to another parent must be writable.
+pub fn take_away(place: &Path, to: &Path) -> Result<(), Error> {
+    if !place.is_dir() {
+        return Ok(());
+    }
+    let moved = set_mode(place, 0o755)
+        .and_then(|()| fs::rename(place, to).map_err(|e| Error::io(place, &e)));
+    match moved {
+        // Another process took it away first.
+        Err(_) if !place.is_dir() => Ok(()),
+        moved => moved,
+    }
+}
+
 /// Makes the top directory of a published part read-only if it is not.
 pub fn read_only(part: &Path) -> Result<(), Error> {
     let mode = fs::metadata(part)
