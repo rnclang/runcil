@@ -5,7 +5,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rcl_syntax::ast::{Decl, GroupPart, Item, Member, ParamEntry, Property, TemplatePart};
+use rcl_syntax::ast::{Decl, GroupPart, Item, Member, ParamEntry, Property, Session, TemplatePart};
 use rcl_syntax::parse;
 
 fuzz_target!(|data: &[u8]| {
@@ -17,6 +17,12 @@ fuzz_target!(|data: &[u8]| {
     let parsed = parse("fuzz.rcl", data);
     let len = parsed.source.text().len() as u32;
     let inside = |span: rcl_diag::Span| span.start <= span.end && span.end <= len;
+    let session = |s: &Session| {
+        inside(s.header)
+            && inside(s.name.span)
+            && inside(s.ty.span)
+            && s.settings.as_ref().is_none_or(|f| inside(f.span))
+    };
     let mut items: Vec<_> = parsed.file.items.iter().collect();
     for decl in &parsed.file.declarations {
         if let Some(header) = decl.header() {
@@ -50,10 +56,7 @@ fuzz_target!(|data: &[u8]| {
                 assert!(inside(s.name.span) && inside(s.ty.span) && s.settings.is_none());
             }
             Decl::Sessions(_, entries) => {
-                for s in entries {
-                    assert!(inside(s.header) && inside(s.name.span) && inside(s.ty.span));
-                    assert!(s.settings.as_ref().is_none_or(|f| inside(f.span)));
-                }
+                assert!(entries.iter().all(session));
             }
             Decl::Record(record) => {
                 assert!(inside(record.header) && inside(record.name.span));
@@ -118,6 +121,10 @@ fuzz_target!(|data: &[u8]| {
                         GroupPart::Defaults(d) => assert!(inside(d.header)),
                         GroupPart::Steps(body) => items.extend(&body.items),
                         GroupPart::Values(v) => assert!(inside(v.span)),
+                        GroupPart::Sessions(header, entries) => {
+                            assert!(inside(*header) && entries.iter().all(session));
+                        }
+                        GroupPart::On(on) => assert!(inside(on.key) && inside(on.value.span())),
                     }
                 }
             }

@@ -7,7 +7,8 @@ use std::fmt::Write as _;
 
 use rcl_plan::{
     Arg, Each, Expr, ExprKind, Form, Group, Handler, Hooks, Invoked, Level, Limit, MatchStep,
-    ModuleId, Operation, Plan, Pos, Scenario, Sequence, Step, Type, VarId, VarKind, Variable,
+    ModuleId, Operation, Plan, Pos, Scenario, Sequence, Session, SessionKind, Settings, Step, Type,
+    VarId, VarKind, Variable,
 };
 
 use super::{Error, Gen, Row, Word, len};
@@ -21,8 +22,44 @@ pub(super) type ModuleKey = (ModuleId, String, bool, Option<i64>);
 /// names them in a message: the operation or the layout.
 type Layout<'a> = (&'a [String], String);
 
-/// The steps, the handlers and the output of a sequence.
-type Parts = ((Word, u64), (Word, u64), Word);
+/// The parts of a sequence that `rcl_seq` and `rcl_program` have.
+pub(super) struct Parts {
+    sessions: (Word, u64),
+    steps: (Word, u64),
+    handlers: (Word, u64),
+    /// The function of the output.
+    output: Word,
+}
+
+impl Parts {
+    /// The words of the parts in a table. A table without sessions leaves
+    /// their fields out.
+    pub(super) fn words(self) -> Row {
+        let mut row = vec![
+            ("steps", self.steps.0),
+            ("step_count", Word::Int(self.steps.1)),
+            ("handlers", self.handlers.0),
+            ("handler_count", Word::Int(self.handlers.1)),
+            ("output", self.output),
+        ];
+        if self.sessions.1 > 0 {
+            row.push(("sessions", self.sessions.0));
+            row.push(("session_count", Word::Int(self.sessions.1)));
+        }
+        row
+    }
+}
+
+/// The row of a session in the table of its sequence.
+pub(super) struct SessionRow {
+    /// Its address, which names the session.
+    address: Word,
+    index: u64,
+    /// The name of the session in the plan.
+    at: Pos,
+    /// The type of a managed session.
+    ty: String,
+}
 
 /// The tables of the entry scenario or of a module.
 pub(super) struct Tables {
@@ -30,12 +67,8 @@ pub(super) struct Tables {
     pub params: (Word, u64),
     /// The number of slots of the frame.
     pub slots: u64,
-    /// The steps.
-    pub steps: (Word, u64),
-    /// The handlers.
-    pub handlers: (Word, u64),
-    /// The function of the output.
-    pub output: Word,
+    /// The sessions, the steps, the handlers and the output.
+    pub parts: Parts,
 }
 
 /// A part of an argument that is not public.
@@ -104,6 +137,7 @@ fn bind(steps: &[Step], frame: &mut BTreeMap<VarId, u64>) {
     for step in steps {
         match step {
             Step::Values(values) => values.entries.iter().for_each(|e| add(e.var)),
+            Step::Session(_) => {}
             Step::Operation(op) => op.name.into_iter().for_each(&mut add),
             Step::Group(group) => group.name.into_iter().for_each(&mut add),
             Step::Match(step) => step.name.into_iter().for_each(&mut add),
@@ -156,17 +190,8 @@ impl<'a> Gen<'a> {
             walk(&scenario.steps, &scenario.handlers, &mut steps);
             for step in steps {
                 let (single, ty, name, each, bindings) = match step {
-                    Step::Values(_) => continue,
+                    Step::Values(_) | Step::Session(_) => continue,
                     Step::Operation(op) => {
-                        if let Some(target) = op.target.as_ref().filter(|t| *t != "local") {
-                            // The runtime opens no session yet
-                            // (rnclang/runtime#33). The session local is the
-                            // machine of the program.
-                            return Err(Error(format!(
-                                "{}: the runtime cannot run a step on the session {target} yet",
-                                op.at
-                            )));
-                        }
                         let single = if op.module.is_some() {
                             self.layout("sequence")?
                         } else {
@@ -265,6 +290,7 @@ impl<'a> Gen<'a> {
             None => self.case.clone(),
         };
         self.handlers.clear();
+        self.sessions.clear();
         self.parameter_slots.clear();
         let mut frame = BTreeMap::new();
         for var in inputs(scenario) {
@@ -283,7 +309,8 @@ impl<'a> Gen<'a> {
             rows.push(self.secret(secret, module.is_none())?);
         }
         let params = self.array(&self.params_name(module), "rcl_param", &rows)?;
-        let (steps, handlers, output) = self.parts(
+        let parts = self.parts(
+            &scenario.sessions,
             &scenario.steps,
             &scenario.handlers,
             scenario.output.as_ref(),
@@ -292,9 +319,7 @@ impl<'a> Gen<'a> {
         Ok(Tables {
             params,
             slots,
-            steps,
-            handlers,
-            output,
+            parts,
         })
     }
 
@@ -318,9 +343,7 @@ impl<'a> Gen<'a> {
             self.seq_table(
                 &seq,
                 tables.slots,
-                tables.steps,
-                tables.handlers,
-                tables.output,
+                tables.parts,
                 output_level(module.scenario.output.as_ref()),
             )?;
             i += 1;
@@ -519,14 +542,148 @@ impl<'a> Gen<'a> {
         Some(parts)
     }
 
-    /// The steps, the handlers and the output of a sequence whose frame is
-    /// the innermost one.
+    /// The table of the sessions of a sequence. An address of a row names a
+    /// session, so the table has no `unnamed_addr`.
+    fn session_table(&mut self, sessions: &[Session]) -> Result<(Word, u64), Error> {
+        if sessions.is_empty() {
+            return Ok((Word::Null, 0));
+        }
+        let pack: &'a crate::Pack = self.pack;
+        let words = pack
+            .table("rcl_session")
+            .ok_or_else(|| self.unknown("the table rcl_session"))?
+            .fields
+            .len();
+        let table = self.name("ses");
+        let mut rows = Vec::new();
+        for (index, session) in (0..).zip(sessions) {
+            let kind = match session.kind {
+                SessionKind::Managed => "managed",
+                SessionKind::Required => "required",
+                SessionKind::Undeclared => "undeclared",
+            };
+            let number = pack
+                .abi
+                .session_kinds
+                .get(kind)
+                .copied()
+                .ok_or_else(|| self.unknown(&format!("the kind {kind} of a session")))?;
+            let mut row = vec![
+                ("kind", Word::Int(number)),
+                ("name", Word::Ptr(self.strings.get(&session.name))),
+                ("name_len", Word::Int(len(&session.name))),
+            ];
+            // The caller of a module gives the type of a required session.
+            if session.kind != SessionKind::Required {
+                let ty = self.session_type(&session.ty)?;
+                row.push(("type", Word::Ptr(ty.symbol.clone())));
+                if session.via.is_some() && ty.via.is_none() {
+                    return Err(self.unknown(&format!(
+                        "a setting of the session type {} that holds a session",
+                        session.ty
+                    )));
+                }
+            }
+            if session.via.is_some() {
+                row.push(("via", self.session(session.via)?));
+            }
+            for (name, length, text) in [
+                ("profile", "profile_len", &session.profile),
+                ("kernel", "kernel_len", &session.kernel),
+            ] {
+                if let Some(text) = text {
+                    row.push((name, Word::Ptr(self.strings.get(text))));
+                    row.push((length, Word::Int(len(text))));
+                }
+            }
+            rows.push(row);
+            self.sessions.insert(
+                session.id,
+                SessionRow {
+                    address: Word::Row(table.clone(), words, index),
+                    index,
+                    at: session.at.clone(),
+                    ty: session.ty.clone(),
+                },
+            );
+        }
+        self.define(&table, "constant", "rcl_session", &rows)?;
+        Ok((Word::Ptr(table), super::len_of(&rows)))
+    }
+
+    /// The session type of the pack for its name in the plan, such as
+    /// `ssh/ssh`.
+    fn session_type(&self, name: &str) -> Result<&'a crate::pack::SessionType, Error> {
+        let pack: &'a crate::Pack = self.pack;
+        pack.session(name)
+            .ok_or_else(|| self.unknown(&format!("the session type {name}")))
+    }
+
+    /// The address of the row of a session, or null for the target.
+    fn session(&self, session: Option<rcl_plan::SessionId>) -> Result<Word, Error> {
+        let Some(id) = session else {
+            return Ok(Word::Null);
+        };
+        self.sessions
+            .get(&id)
+            .map(|row| row.address.clone())
+            .ok_or_else(|| Error(format!("no sequence around has the session {id}")))
+    }
+
+    /// The step that binds the settings of a managed session of the
+    /// innermost sequence.
+    fn settings(&mut self, settings: &Settings) -> Result<Row, Error> {
+        let kind = self.kind("session")?;
+        let row = self
+            .sessions
+            .get(&settings.session)
+            .ok_or_else(|| Error(format!("no sequence has the session {}", settings.session)))?;
+        let (index, at, name) = (row.index, row.at.clone(), row.ty.clone());
+        let ty = self.session_type(&name)?;
+        let mut args = Vec::new();
+        for arg in &settings.args {
+            if !ty.settings.contains(&arg.name) {
+                return Err(self.unknown(&format!(
+                    "the setting {} of the session type {name}",
+                    arg.name
+                )));
+            }
+            args.push(self.arg(arg, arg.value.level)?);
+        }
+        let table = self.name("args");
+        let (args, count) = self.array(&table, "rcl_arg", &args)?;
+        Ok(vec![
+            ("kind", Word::Int(kind)),
+            ("pos", Word::Int(self.pos(&at))),
+            ("slot", Word::Int(index)),
+            ("args", args),
+            ("arg_count", Word::Int(count)),
+        ])
+    }
+
+    /// A property that names a session.
+    fn session_prop(
+        &mut self,
+        key: &str,
+        at: &Pos,
+        session: Option<rcl_plan::SessionId>,
+    ) -> Result<Row, Error> {
+        let address = self.session(session)?;
+        let mut row = self.prop(key, at, Word::Null, Word::Null)?;
+        row.push(("session", address));
+        Ok(row)
+    }
+
+    /// The tables of the parts of a sequence whose frame is the innermost
+    /// one.
     fn parts(
         &mut self,
+        sessions: &[Session],
         steps: &'a [Step],
         handlers: &'a [Handler],
         output: Option<&'a Expr>,
     ) -> Result<Parts, Error> {
+        let sessions = self.session_table(sessions)?;
         // A step and a handler can notify every handler of the scope, also
         // one that is declared after them.
         let names: Vec<String> = handlers
@@ -556,7 +713,12 @@ impl<'a> Gen<'a> {
         let table = self.name("steps");
         let steps = self.array(&table, "rcl_step", &rows)?;
         let output = self.optional(output)?;
-        Ok((steps, handlers, output))
+        Ok(Parts {
+            sessions,
+            steps,
+            handlers,
+            output,
+        })
     }
 
     /// Writes the `rcl_seq` of a sequence and gives its name.
@@ -573,11 +735,15 @@ impl<'a> Gen<'a> {
         bind(&seq.steps, &mut frame);
         let slots = width(&frame);
         self.frames.push(frame);
-        let parts = self.parts(&seq.steps, &seq.handlers, seq.output.as_ref());
+        let parts = self.parts(
+            &seq.sessions,
+            &seq.steps,
+            &seq.handlers,
+            seq.output.as_ref(),
+        );
         self.frames.pop();
-        let (steps, handlers, output) = parts?;
         let level = output_level(seq.output.as_ref());
-        self.seq_table(name, slots, steps, handlers, output, level)
+        self.seq_table(name, slots, parts?, level)
     }
 
     /// The constant `rcl_seq`. Its address names the sequence, so it has
@@ -586,19 +752,11 @@ impl<'a> Gen<'a> {
         &mut self,
         name: &str,
         slots: u64,
-        steps: (Word, u64),
-        handlers: (Word, u64),
-        output: Word,
+        parts: Parts,
         level: Level,
     ) -> Result<(), Error> {
-        let mut row = vec![
-            ("slots", Word::Int(slots)),
-            ("steps", steps.0),
-            ("step_count", Word::Int(steps.1)),
-            ("handlers", handlers.0),
-            ("handler_count", Word::Int(handlers.1)),
-            ("output", output),
-        ];
+        let mut row = parts.words();
+        row.push(("slots", Word::Int(slots)));
         if !level.is_public() {
             row.push(("output_level", Word::Int(number(level))));
         }
@@ -629,6 +787,7 @@ impl<'a> Gen<'a> {
                     rows.push(row);
                 }
             }
+            Step::Session(settings) => rows.push(self.settings(settings)?),
             Step::Operation(op) => rows.push(self.invocation(op)?),
             Step::Group(group) => rows.push(self.group(group)?),
             Step::Match(step) => rows.push(self.match_step(step)?),
@@ -804,6 +963,13 @@ impl<'a> Gen<'a> {
         for arg in &op.using {
             args.push(self.arg(arg, Level::Sensitive)?);
         }
+        // The target is named by the first word of the head.
+        if op.target.is_some() {
+            props.push(self.session_prop("target", &op.at, op.target)?);
+        }
+        for bound in &op.sessions {
+            props.push(self.session_prop("using", &bound.at, bound.session)?);
+        }
         if let Some(output) = &op.output {
             props.push(self.value_prop("output", output)?);
         }
@@ -870,7 +1036,12 @@ impl<'a> Gen<'a> {
             &group.policies,
             &mut props,
         )?;
-        props.push(self.seq_prop("steps", &group.steps)?);
+        // `on` can name a session of the steps of the group.
+        let steps = self.seq_prop("steps", &group.steps)?;
+        if let Some(on) = &group.on {
+            props.push(self.session_prop("on", &on.at, Some(on.session))?);
+        }
+        props.push(steps);
         self.hooks(group.hooks.as_ref(), &mut props)?;
         self.frames.pop();
         let (props, prop_count) = self.props(&props)?;

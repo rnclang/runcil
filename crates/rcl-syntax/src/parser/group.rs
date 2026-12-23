@@ -1,7 +1,7 @@
 //! Groups and their local declarations.
 
 use super::{Kind, Parser, R, merge_keys};
-use crate::ast::{Group, GroupPart, Prefix, Property};
+use crate::ast::{Group, GroupPart, On, Prefix, Property};
 use rcl_diag::{Code, Span};
 
 impl Parser<'_> {
@@ -44,13 +44,17 @@ impl Parser<'_> {
         }
 
         let mut has_steps = false;
+        let mut has_on = false;
         for part in &parts {
-            if let GroupPart::Steps(body) = part {
-                if has_steps {
-                    self.issue(Code::Repeated, body.header, "steps is given twice");
-                }
-                has_steps = true;
+            let (seen, at, name) = match part {
+                GroupPart::Steps(body) => (&mut has_steps, body.header, "steps"),
+                GroupPart::On(on) => (&mut has_on, on.key, "on"),
+                _ => continue,
+            };
+            if *seen {
+                self.issue(Code::Repeated, at, format!("{name} is given twice"));
             }
+            *seen = true;
         }
         let checked = if prefixes.is_empty() { &parts } else { &all };
         let properties = || {
@@ -98,12 +102,22 @@ impl Parser<'_> {
             "defaults" => self.defaults().map(GroupPart::Defaults),
             "values" => self.values().map(GroupPart::Values),
             "handler" => self.handler().map(GroupPart::Handler),
+            "sessions" => self
+                .sessions()
+                .map(|(header, entries)| GroupPart::Sessions(header, entries)),
             "on" if !self
                 .tokens
                 .get(self.pos + 1)
                 .is_some_and(|t| self.is_word(t, "failure")) =>
             {
-                Err(self.unexpected(token, "on failure"))
+                self.bump();
+                self.expect(Kind::Colon, "a colon after on")?;
+                let value = self.expr()?;
+                self.expect(Kind::Newline, "the end of the line")?;
+                Ok(GroupPart::On(On {
+                    key: token.span,
+                    value,
+                }))
             }
             "title" | "each" | "concurrency" | "maxFailures" | "when" | "policy" | "on"
             | "always" | "output" | "outputs" => {

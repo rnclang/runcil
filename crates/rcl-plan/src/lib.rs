@@ -18,6 +18,10 @@
 //!   [`Level`] if the value cannot be shown. The plan holds no value of a
 //!   secret: a secret is a [`Variable`] that the program fills before the
 //!   first step (`secrets.md`, section 8).
+//! - The target of every step is known. A place that names a session holds
+//!   the identifier of a [`Session`] of a sequence around it, and a place
+//!   without one works on the target of its scope ([`Group::on`],
+//!   [`Operation::target`]).
 //! - The order of evaluation is the order of the nodes. Nothing is left to a
 //!   rule that a reader of the plan would have to know.
 //!
@@ -52,6 +56,7 @@ mod constant;
 mod function;
 mod public_type;
 mod resource;
+mod session;
 mod ty;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -64,6 +69,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use constant::Constant;
 pub use function::{call_type, fixed_signature, generic_function, valid_call};
 pub use resource::ResourceStore;
+pub use session::{Bound, On, Session, SessionId, SessionKind, Settings};
 pub use ty::{BadType, Type};
 
 /// The version of the JSON form that this crate writes and reads.
@@ -315,38 +321,13 @@ pub struct Scenario {
     /// output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handlers: Vec<Handler>,
-    /// The sessions that the file declares, in the order of the
-    /// declarations (`sessions.md`, sections 1 and 3).
+    /// The sessions that the file declares, and those that its steps use
+    /// without a declaration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<Session>,
     /// The output, evaluated after the last step of a run that succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Expr>,
-}
-
-/// A session that a scenario declares in a `sessions` block, or that its
-/// caller binds (`session name: type`), with the profile of its machine
-/// (`sessions.md`, section 1.3).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Session {
-    /// The name of the session.
-    pub name: String,
-    /// The session type or the interface, as the declaration writes it.
-    #[serde(rename = "type")]
-    pub ty: String,
-    /// Whether the caller binds the session: `session name: type`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub required: bool,
-    /// The name of the profile of its machine.
-    pub profile: String,
-    /// The kernel of that profile, as `uname -s` prints it. When a session
-    /// of a type that can report its kernel opens, the run compares the two
-    /// (`sessions.md`, section 4.2). Without it nothing is compared.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kernel: Option<String>,
-    /// The name of the session in its declaration.
-    pub at: Pos,
 }
 
 impl Scenario {
@@ -389,6 +370,7 @@ fn hook_exprs<'a>(hooks: &'a mut Option<Hooks>, out: &mut Vec<&'a mut Expr>) {
 fn step_exprs<'a>(step: &'a mut Step, out: &mut Vec<&'a mut Expr>) {
     match step {
         Step::Values(values) => out.extend(values.entries.iter_mut().map(|e| &mut e.value)),
+        Step::Session(settings) => out.extend(settings.args.iter_mut().map(|a| &mut a.value)),
         Step::Operation(op) => {
             out.extend(op.each.as_mut().map(|e| &mut e.source));
             out.extend(op.concurrency.as_mut().map(|l| &mut l.value));
@@ -434,6 +416,11 @@ pub struct Sequence {
     /// The first word of the block: `steps`, `on failure`, `always`, the
     /// first pattern of a case or `else`, or the name of a handler.
     pub at: Pos,
+    /// The sessions that a group declares, and those that the steps of a
+    /// group, of a hook or of a handler use without a declaration. A use in
+    /// a case of a `match` step belongs to the sequence around that step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<Session>,
     /// The steps. They run in this order.
     pub steps: Vec<Step>,
     /// The handlers that a group declares, in the order of the
@@ -543,13 +530,17 @@ pub struct Param {
 }
 
 /// A step of a sequence. In JSON a step is an object whose `kind` is
-/// `values`, `operation`, `group` or `match`, with the fields of the
-/// variant.
+/// `values`, `session`, `operation`, `group` or `match`, with the fields of
+/// the variant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Step {
     /// A `values` block.
     Values(Values),
+    /// The settings of a managed session. At the top of a scenario they
+    /// stand before every other step, and in a group before its steps, in
+    /// the order of the source with its `values` blocks.
+    Session(Settings),
     /// An invocation of an operation.
     Operation(Box<Operation>),
     /// A group of steps.
@@ -569,7 +560,7 @@ impl Step {
                 .collect()
         }
         match self {
-            Step::Values(_) => Vec::new(),
+            Step::Values(_) | Step::Session(_) => Vec::new(),
             Step::Operation(op) => hooks(&op.hooks),
             Step::Group(group) => {
                 let mut all = vec![&group.steps];
@@ -625,8 +616,12 @@ pub struct Group {
     /// The policies `timeout` and `allowFail`, in the order of the source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<Policy>,
-    /// The `values` blocks of the group, then its steps; its handlers and
-    /// its output.
+    /// The target of the group. Without it, the group has the target of the
+    /// scope that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<On>,
+    /// The `values` blocks and the settings of the sessions of the group,
+    /// then its steps; its sessions, its handlers and its output.
     pub steps: Sequence,
     /// The hooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -809,12 +804,12 @@ pub struct Operation {
     /// An argument whose value is missing leaves its parameter unbound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<Invoked>,
-    /// The first word of the head.
+    /// The first word of the head, also if it is a session.
     pub at: Pos,
     /// The session that the step names before its head, which is its
-    /// target. Without it, the step works on the target of its scenario.
+    /// target. Without it, the step works on the target of its scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<String>,
+    pub target: Option<SessionId>,
     /// The record type of a single result, with the field `output` if the
     /// operation has an output.
     pub result_type: Type,
@@ -859,6 +854,10 @@ pub struct Operation {
     /// value is protected (`secrets.md`, section 6).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub using: Vec<Arg>,
+    /// The sessions that `using` binds: one for each required session of
+    /// the module, in the order of their declarations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<Bound>,
     /// The fields of the result that are sensitive, in the order of the
     /// result type: an event reports no piece of the output of a process for
     /// such a field, and the value of the field is redacted wherever it
@@ -1827,6 +1826,7 @@ impl<'a> Validator<'a> {
         for session in &scenario.sessions {
             self.pos(&session.at)?;
         }
+        session::validate(self.plan, scenario)?;
         let mut secrets = BTreeSet::new();
         for &secret in &scenario.secrets {
             self.var_of(secret, VarKind::Secret)?;
@@ -1978,6 +1978,12 @@ impl<'a> Validator<'a> {
                     self.expr_in(&entry.value, scope)?;
                 }
             }
+            Step::Session(settings) => {
+                for arg in &settings.args {
+                    self.pos(&arg.at)?;
+                    self.expr_in(&arg.value, scope)?;
+                }
+            }
             Step::Operation(op) => {
                 // The output of a module gives `items` too.
                 let mut output = op.output.as_ref().map(|o| &o.ty);
@@ -2061,6 +2067,9 @@ impl<'a> Validator<'a> {
                     self.pos(&arg.at)?;
                     self.expr_in(&arg.value, &inner)?;
                 }
+                for bound in &op.sessions {
+                    self.pos(&bound.at)?;
+                }
                 let fields = op
                     .result_type
                     .record()
@@ -2117,6 +2126,9 @@ impl<'a> Validator<'a> {
                 for policy in &group.policies {
                     self.policy(policy, true, &inner)?;
                 }
+                if let Some(on) = &group.on {
+                    self.pos(&on.at)?;
+                }
                 self.sequence(&group.steps, &inner)?;
                 if let Some(hooks) = &group.hooks {
                     self.hooks(hooks, &inner)?;
@@ -2152,6 +2164,9 @@ impl<'a> Validator<'a> {
     /// The steps, the handlers and the output of a sequence.
     fn sequence(&self, seq: &Sequence, scope: &[VarId]) -> Result<(), Error> {
         self.pos(&seq.at)?;
+        for session in &seq.sessions {
+            self.pos(&session.at)?;
+        }
         for step in &seq.steps {
             self.step(step, scope)?;
         }

@@ -122,9 +122,8 @@ impl Wrapper {
             }
             return Ok(());
         }
-        // The wrapper needs secrets, sessions in groups, `on` and `using`
-        // (rnclang/runcil#25, #26 and #31), and the runtime opens no ssh
-        // session yet (rnclang/runtime#33).
+        // The wrapper that opens a session for each host (inventory.md,
+        // section 5) is rnclang/runcil#39.
         Err(Failure::Error(
             "runcil cannot run a scenario over an inventory through the wrapper yet; \
              a scenario with a parameter of the type Inventory gets the hosts itself"

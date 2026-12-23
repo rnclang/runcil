@@ -177,7 +177,10 @@ impl Project {
                     let used: HashSet<&str> = rcl_check::invocation_heads(&parsed.file)
                         .into_iter()
                         .filter_map(|head| match head {
-                            [first, op] if first.name == *alias => Some(op.name.as_str()),
+                            // A session can stand before the alias.
+                            [first, op] | [_, first, op] if first.name == *alias => {
+                                Some(op.name.as_str())
+                            }
                             _ => None,
                         })
                         .collect();

@@ -1337,6 +1337,7 @@ impl Checker<'_> {
             let issue = if !seen.insert(name.name.as_str()) {
                 Some((Code::DuplicateDeclaration, "is declared twice in each"))
             } else if PREDECLARED.contains(&name.name.as_str())
+                || self.sessions.contains_key(&name.name)
                 || self.names.get(&name.name).is_some_and(|decl| {
                     place == Place::End
                         || matches!(decl.kind, VarKind::Collect | VarKind::Each)
@@ -1786,7 +1787,14 @@ impl Checker<'_> {
                 var(Type::Record(record), id)
             }
             name => {
-                if self.sessions.contains_key(name) || name == "target" {
+                // A template has a name space of its own without sessions. A
+                // value with the name of one of the prelude has its error at
+                // the declaration, and is a value here.
+                if !self.isolated
+                    && (self.sessions.contains_key(name)
+                        || (matches!(name, "target" | "local" | "sudo")
+                            && !self.names.contains_key(name)))
+                {
                     self.error(
                         Code::ResourceEscape,
                         id.span,

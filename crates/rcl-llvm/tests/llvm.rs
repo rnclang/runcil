@@ -50,9 +50,9 @@ fn project_plan(source: &str, files: &[(&str, &str)]) -> Plan {
     let project =
         rcl_project::Project::memory(source, &files, &target, rcl_project::Limits::default())
             .expect("the project");
-    let contracts = rcl_contract::spec();
+    let profiles = rcl_contract::Profiles::spec("linux").expect("the profile linux");
     project
-        .check(&contracts, &Profile::all(&contracts))
+        .check_profiles(&rcl_contract::spec(), &profiles)
         .unwrap_or_else(|d| panic!("{source:?}: {d:?}"))
         .plan
 }
@@ -123,7 +123,7 @@ fn assemble(llvm_as: &Path, name: &str, ir: &str) -> Result<(), String> {
 }
 
 /// Modules of the golden projects, by the name of the golden file.
-const MODULES: [(&str, &str, &str); 2] = [
+const MODULES: [(&str, &str, &str); 3] = [
     (
         "module",
         "retention.rcl",
@@ -134,9 +134,18 @@ const MODULES: [(&str, &str, &str); 2] = [
         "login.rcl",
         "primary param user: string\nsecret password: string\n\nexec [\"login\", user]:\n    stdin: password\n",
     ),
+    (
+        "sessions",
+        "archive.rcl",
+        "primary param path: string\n\nsession backup: host\n\nexec [\"tar\", \"-czf\", \"/tmp/app.tar.gz\", path]\nbackup.exec \"ls /srv/backup\"\n",
+    ),
 ];
 
-const GOLDEN: [(&str, &str); 20] = [
+const GOLDEN: [(&str, &str); 21] = [
+    (
+        "sessions",
+        "import \"./archive.rcl\"\n\nparam server: string\nsecret pass: string\n\nsessions:\n    web: ssh:\n        host: server\n        user: \"deploy\"\n        password: pass\n    root: sudo via: web\n\nroot.exec \"systemctl restart app\"\n\ngroup \"As the app\":\n    values:\n        user: \"app\"\n\n    sessions:\n        app: sudo via: root, user: user\n\n    on: app\n\n    steps:\n        exec \"id -un\"\n\nsudo.archive \"/var/lib/app\":\n    using:\n        backup: web\n\narchive \"/etc/app\":\n    using:\n        backup: target\n",
+    ),
     (
         "secrets",
         "import \"./login.rcl\" as login\n\nparam host: string\nsecret token: string\nsecret key: bytes\n\nvalues:\n    header: \"Bearer $token\"\n\nexec [\"curl\", \"-H\", expose(header), host] as answer:\n    env:\n        TOKEN: token\n        HOST: host\n\nlogin \"web\":\n    using:\n        password: token\n\nfile \"/etc/app/key\":\n    content: key\n    sensitive: true\n",
@@ -330,7 +339,7 @@ fn accepted_sources_of_slice_1_assemble() {
 
 #[test]
 fn a_name_that_the_pack_does_not_know_stops_the_build() {
-    let source = "exec \"make\":\n    workdir: \"/srv\"\n";
+    let source = "sessions:\n    web: ssh host: \"a\", user: \"b\", agent: true\n\nweb.exec \"make\":\n    workdir: \"/srv\"\n";
     let remove = |field: &'static str, name: &'static str| {
         move |abi: &mut serde_json::Value| {
             let ops = abi["operations"].as_array_mut().expect("operations");
@@ -342,7 +351,7 @@ fn a_name_that_the_pack_does_not_know_stops_the_build() {
             list.retain(|a| a != name);
         }
     };
-    let rows: [(&str, Pack, &str); 4] = [
+    let rows: [(&str, Pack, &str); 7] = [
         (
             "an argument",
             pack_with(remove("args", "workdir")),
@@ -378,6 +387,41 @@ fn a_name_that_the_pack_does_not_know_stops_the_build() {
             }),
             "the field props of the table rcl_step",
         ),
+        (
+            "a session type",
+            pack_with(|abi| {
+                abi["sessions"]
+                    .as_array_mut()
+                    .expect("sessions")
+                    .retain(|s| s["name"] != "ssh/ssh");
+            }),
+            "the session type ssh/ssh",
+        ),
+        (
+            "a setting",
+            pack_with(|abi| {
+                abi["sessions"]
+                    .as_array_mut()
+                    .expect("sessions")
+                    .iter_mut()
+                    .find(|s| s["name"] == "ssh/ssh")
+                    .expect("ssh")["settings"]
+                    .as_array_mut()
+                    .expect("settings")
+                    .retain(|s| s != "agent");
+            }),
+            "the setting agent of the session type ssh/ssh",
+        ),
+        (
+            "a kind of a session",
+            pack_with(|abi| {
+                abi["session_kinds"]
+                    .as_object_mut()
+                    .expect("session_kinds")
+                    .remove("managed");
+            }),
+            "the kind managed of a session",
+        ),
     ];
     let plan = plan(source);
     for (case, pack, what) in rows {
@@ -389,6 +433,39 @@ fn a_name_that_the_pack_does_not_know_stops_the_build() {
         );
         assert_eq!(error, want, "{case}");
     }
+}
+
+/// The run compares the kernel of the profile of an `ssh` session with
+/// that of the machine. Every other row leaves both out, so a module that
+/// is invoked on machines of two profiles is one table.
+#[test]
+fn a_module_on_two_profiles_is_one_table() {
+    let ssh = |name: &str, os: &str| {
+        format!("    {name}: ssh host: \"{name}\", user: \"deploy\", agent: true{os}\n")
+    };
+    let source = format!(
+        "import \"./uptime.rcl\"\n\nsessions:\n{}{}\nweb.uptime\nmac.uptime\nsudo.uptime\n",
+        ssh("web", ""),
+        ssh("mac", ", os: \"darwin\"")
+    );
+    let plan = project_plan(
+        &source,
+        &[("uptime.rcl", "exec \"uptime\"\nsudo.exec \"id\"\n")],
+    );
+    let ir = generate(&plan, &pack()).expect("a module on three sessions");
+    for text in ["linux", "Linux", "darwin", "Darwin"] {
+        assert_eq!(ir.matches(&format!("c\"{text}\"")).count(), 1, "{text}");
+    }
+    let lines = |start: &str| ir.lines().filter(|l| l.starts_with(start)).count();
+    assert_eq!(lines("@module."), 1, "{ir}");
+    assert_eq!(lines("@seq."), 1, "{ir}");
+    // One table for the scenario, and one for the module.
+    assert_eq!(lines("@ses."), 2, "{ir}");
+    assert!(
+        !ir.lines()
+            .any(|l| l.starts_with("@ses.") && l.contains("unnamed_addr"))
+    );
+    assemble(&llvm_as(), "profiles", &ir).expect("a module on three sessions");
 }
 
 /// A pack without a function that a scenario needs stops the build.
@@ -1051,22 +1128,6 @@ fn a_probe_has_its_own_operation_and_a_script_has_none() {
         let steps = |symbol: &str| ir.matches(&format!("ptr {symbol},")).count();
         let got = (steps("@rcl_op_probe"), steps("@rcl_op_exec"));
         assert_eq!(got, (probes, processes), "{source}\n{ir}");
-    }
-}
-
-#[test]
-fn a_step_on_another_machine_never_runs_on_this_one() {
-    let ir = generate(&plan("local.exec \"id\"\n"), &pack()).unwrap();
-    assemble(&llvm_as(), "local", &ir).expect("a step on the session local");
-    for source in [
-        "sessions:\n    web: ssh host: \"a\", user: \"b\", agent: true\n\nweb.exec \"id\"\n",
-        "sudo.exec \"id\"\n",
-    ] {
-        let error = generate(&plan(source), &pack()).unwrap_err().0;
-        assert!(
-            error.contains("cannot run a step on the session"),
-            "{source}: {error}"
-        );
     }
 }
 

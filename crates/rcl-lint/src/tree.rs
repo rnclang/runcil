@@ -232,7 +232,7 @@ fn walk_items<'a>(
                             walk_items(&handler.body.items, scope, visit);
                         }
                         GroupPart::Steps(steps) => walk_items(&steps.items, scope, visit),
-                        GroupPart::Defaults(_) => {}
+                        GroupPart::Defaults(_) | GroupPart::Sessions(..) | GroupPart::On(_) => {}
                     }
                 }
                 scope.truncate(outer);

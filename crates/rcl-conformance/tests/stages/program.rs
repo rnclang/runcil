@@ -8,7 +8,7 @@ use std::process::{Command, Output, Stdio};
 use std::{env, fs};
 
 use rcl_conformance::yaml::Node;
-use rcl_contract::{Contract, Profile, Target};
+use rcl_contract::{Contract, Profile, Profiles, Target};
 use rcl_llvm::{Case, LinkMode, Pack, Stop, Tools};
 use rcl_plan::{Plan, ResourceStore};
 use rcl_toolchain::Toolchain;
@@ -75,6 +75,26 @@ pub fn run_file<T>(
         }
     }
     outcomes
+}
+
+/// The profiles of a run case, which provide everything. A session keeps
+/// the name and the kernel of the profile that its setting `os` names
+/// (`sessions.md`, section 9).
+fn everything(contracts: &[Contract]) -> Profiles {
+    let program = Profile::all(contracts);
+    let named = rcl_contract::profiles()
+        .into_iter()
+        .map(|profile| Profile {
+            contracts: program.contracts.clone(),
+            ..profile
+        })
+        .collect();
+    Profiles {
+        program,
+        named,
+        fallback: None,
+        target: None,
+    }
 }
 
 /// A checked case that the generator can write.
@@ -165,7 +185,7 @@ impl Programs {
         let project = rcl_project::Project::memory(source, files, target, limits)
             .map_err(|e| format!("cannot load the project: {e}"))?;
         let plan = project
-            .check(&self.contracts, &Profile::all(&self.contracts))
+            .check_profiles(&self.contracts, &everything(&self.contracts))
             .map_err(|d| format!("the check failed: {} at {}", d[0].code, d[0].position))?
             .plan;
         let store = project.into_resources();

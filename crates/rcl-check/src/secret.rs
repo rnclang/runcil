@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use rcl_contract::{Operation as Contracted, Sensitive, Sink};
 use rcl_diag::{Code, Span};
-use rcl_plan::{Arg, BinaryOp, Expr, ExprKind, Level, Type, VarId, VarKind};
+use rcl_plan::{Arg, BinaryOp, Bound, Expr, ExprKind, Level, Type, VarId, VarKind};
 use rcl_syntax::ast;
 
 use crate::{
@@ -365,16 +365,18 @@ impl Checker<'_> {
         shape
     }
 
-    /// The bindings of `using`: each names a secret of `module` and gives
-    /// it a value of its type. Every level is accepted (secrets.md, section
-    /// 6). `named` gets each name that the block binds. False after an
-    /// error.
+    /// The bindings of `using`. Each names a secret of `module` and gives it
+    /// a value of its type, of every level (secrets.md, section 6), or
+    /// names a required session and gives it a session (sessions.md,
+    /// section 3). `named` gets each name that the block binds. False after
+    /// an error.
     pub(crate) fn using(
         &mut self,
         module: Option<&Interface<'_>>,
         fields: &ast::Fields,
         place: Place,
         using: &mut Vec<Arg>,
+        sessions: &mut Vec<Bound>,
         named: &mut Vec<String>,
     ) -> bool {
         let mut ok = true;
@@ -389,18 +391,17 @@ impl Checker<'_> {
                 ok = false;
                 continue;
             }
-            // A session is no data. Binding the required session of a
-            // module is not checked yet.
-            if let ast::Expr::Name(id) = &field.value
-                && (self.sessions.contains_key(&id.name)
-                    || session::RESERVED.contains(&id.name.as_str()))
-            {
-                self.error(
-                    Code::NotSupported,
-                    at,
-                    "binding a session with using is not supported yet",
-                );
-                ok = false;
+            let required = module.and_then(|m| m.sessions.iter().find(|(name, _)| *name == key));
+            if let Some((_, ty)) = required {
+                named.push(key.clone());
+                match self.bound_session(&field.value, ty) {
+                    Some(session) => sessions.push(Bound {
+                        name: key,
+                        session: session.id,
+                        at: self.pos(field.value.span()),
+                    }),
+                    None => ok = false,
+                }
                 continue;
             }
             let Some((_, ty)) =
@@ -409,7 +410,7 @@ impl Checker<'_> {
                 self.error(
                     Code::UnknownArgument,
                     at,
-                    format!("the invocation binds no secret named {key}"),
+                    format!("the module has no secret and no session named {key}"),
                 );
                 ok = false;
                 continue;

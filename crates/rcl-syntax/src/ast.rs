@@ -210,8 +210,21 @@ pub enum GroupPart {
     Values(Values),
     /// A handler local to the group.
     Handler(Handler),
+    /// The header and the sessions of a sessions block of the group.
+    Sessions(Span, Vec<Session>),
+    /// `on`: the session that is the target of the group.
+    On(On),
     /// The steps of the group.
     Steps(Suite),
+}
+
+/// The target of a group: `on: name`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct On {
+    /// The word `on`.
+    pub key: Span,
+    /// The value. The check accepts the name of a session.
+    pub value: Expr,
 }
 
 /// A `match` step, including an optional name for its result.

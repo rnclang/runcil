@@ -171,7 +171,8 @@ impl Walk<'_> {
                             GroupPart::Values(values) => self.values(values),
                             GroupPart::Handler(handler) => self.items(&handler.body.items),
                             GroupPart::Steps(steps) => self.items(&steps.items),
-                            GroupPart::Defaults(_) => {}
+                            GroupPart::Defaults(_) | GroupPart::Sessions(..) | GroupPart::On(_) => {
+                            }
                         }
                     }
                 }

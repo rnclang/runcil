@@ -87,6 +87,7 @@ records! {
     Param { directives, group, primary, marker, name, ty, default, span }
     Marker { span; keep kind }
     Session { header, name, ty, settings }
+    On { key, value }
     Secret { directives, name, ty, span }
     Record { directives, header, name, formals, members }
     RecordField { name, optional, ty, default, span }
@@ -147,7 +148,10 @@ variants! {
     TemplatePart { Param(p), Values(v), Section(s) }
     SectionPart { Each(e), When(k, v), Separator(k, v) }
     Item { Values(v), Invoke(i), Group(g), Match(m) }
-    GroupPart { Property(p), Defaults(d), Values(v), Handler(h), Steps(s) }
+    GroupPart {
+        Property(p), Defaults(d), Values(v), Handler(h), Sessions(header, entries), On(o),
+        Steps(s)
+    }
     Key { Name(n), Str(s) }
     ArgValue { Expr(e), Fields(f) }
 }

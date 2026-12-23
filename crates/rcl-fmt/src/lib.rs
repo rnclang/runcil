@@ -553,6 +553,12 @@ impl<'a> Printer<'a> {
                 GroupPart::Handler(h) => {
                     self.suite(&format!("handler {}", h.name.name), &h.body, inner)
                 }
+                GroupPart::Sessions(head, entries) => self.sessions(*head, entries, inner),
+                GroupPart::On(on) => {
+                    let end = on.value.span().end;
+                    let line = self.settle(inner, end, &|p| format!("on: {}", p.expr(&on.value)));
+                    self.unit(inner, on.key.start, end, &line);
+                }
                 GroupPart::Steps(body) => self.suite("steps", body, inner),
             }
         }

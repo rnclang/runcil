@@ -7,9 +7,10 @@
 use std::path::{Path, PathBuf};
 
 use rcl_plan::{
-    Arg, BinaryOp, BlockFragment, CliOption, Entry, Expr, ExprKind, Field, Form, Handler, Invoked,
-    Level, Limit, MapEntry, Module, Notify, Operation, Param, Plan, Policy, Pos, Presence,
-    RecordType, Resource, Scenario, Sequence, Step, Type, Values, VarId, VarKind, Variable, Word,
+    Arg, BinaryOp, BlockFragment, Bound, CliOption, Entry, Expr, ExprKind, Field, Form, Group,
+    Handler, Hooks, Invoked, Level, Limit, MapEntry, Module, Notify, On, Operation, Param, Plan,
+    Policy, Pos, Presence, RecordType, Resource, Scenario, Sequence, Session, SessionKind,
+    Settings, Step, Type, Values, VarId, VarKind, Variable, Word,
 };
 
 fn dir() -> PathBuf {
@@ -98,6 +99,7 @@ fn op(contract: &str, pos: Pos, result_type: &str) -> Operation {
         policies: Vec::new(),
         args: Vec::new(),
         using: Vec::new(),
+        sessions: Vec::new(),
         sensitive: Vec::new(),
         output: None,
         notify: Vec::new(),
@@ -842,14 +844,9 @@ fn invalid_plans_are_refused() {
         (
             "a session in another file",
             |p| {
-                p.scenario.sessions.push(rcl_plan::Session {
-                    name: "web".into(),
-                    ty: "ssh".into(),
-                    required: false,
-                    profile: "linux".into(),
-                    kernel: Some("Linux".into()),
-                    at: Pos::new("other.rcl", 2, 5),
-                });
+                let mut session = session(0, SessionKind::Undeclared, "sudo", None);
+                session.at = Pos::new("other.rcl", 2, 5);
+                p.scenario.sessions.push(session);
             },
             "other.rcl:2:5 names a file",
         ),
@@ -1040,10 +1037,187 @@ fn handler(id: u32, line: u32) -> Handler {
         at: at(line, 9),
         steps: Sequence {
             at: at(line, 9),
+            sessions: Vec::new(),
             steps: vec![Step::Operation(Box::new(text))],
             handlers: Vec::new(),
             output: None,
         },
+    }
+}
+
+fn session(id: u32, kind: SessionKind, name: &str, via: Option<u32>) -> Session {
+    Session {
+        id,
+        kind,
+        name: name.into(),
+        ty: "core/sudo".into(),
+        via,
+        profile: None,
+        kernel: None,
+        at: at(1, 1),
+    }
+}
+
+/// The settings of a managed session, which gives none.
+fn settings(session: u32) -> Step {
+    Step::Session(Settings {
+        session,
+        args: Vec::new(),
+    })
+}
+
+/// A group on a session of its own. Session 0 belongs to the scenario, and
+/// the message of the plan works on it.
+fn group_on_a_session() -> Plan {
+    let mut plan = message();
+    let ty = Type::Record("core/message.result".into());
+    plan.scenario.sessions = vec![
+        session(0, SessionKind::Managed, "root", None),
+        session(1, SessionKind::Undeclared, "sudo", None),
+    ];
+    message_op(&mut plan).target = Some(0);
+    plan.scenario.steps.insert(0, settings(0));
+    let hook = |target| {
+        let mut op = op("core/message", at(8, 9), "core/message.result");
+        op.args.push(arg("text", string(at(8, 17), "done")));
+        op.target = Some(target);
+        Sequence {
+            at: at(8, 5),
+            sessions: vec![session(target, SessionKind::Undeclared, "sudo", None)],
+            steps: vec![Step::Operation(Box::new(op))],
+            handlers: Vec::new(),
+            output: None,
+        }
+    };
+    plan.scenario.steps.push(Step::Group(Box::new(Group {
+        at: at(3, 1),
+        result_type: ty,
+        name: None,
+        each: None,
+        concurrency: None,
+        max_failures: None,
+        guard: None,
+        title: string(at(3, 7), "as app"),
+        policies: Vec::new(),
+        on: Some(On {
+            session: 2,
+            at: at(4, 9),
+        }),
+        steps: Sequence {
+            at: at(5, 5),
+            sessions: vec![session(2, SessionKind::Managed, "app", Some(1))],
+            steps: vec![settings(2)],
+            handlers: Vec::new(),
+            output: None,
+        },
+        hooks: Some(Hooks {
+            result: None,
+            on_failure: None,
+            always: Some(hook(3)),
+        }),
+    })));
+    plan
+}
+
+#[test]
+fn the_sessions_of_each_sequence_are_validated() {
+    fn group(plan: &mut Plan) -> &mut Group {
+        let Some(Step::Group(group)) = plan.scenario.steps.last_mut() else {
+            unreachable!("the last step is a group");
+        };
+        group
+    }
+    let valid = group_on_a_session();
+    valid.validate().unwrap();
+    assert_eq!(Plan::from_json(&valid.to_json()).as_ref(), Ok(&valid));
+
+    type Change = fn(&mut Plan);
+    let rows: [(&str, Change, &str); 11] = [
+        (
+            "two sessions with one identifier",
+            |p| group(p).steps.sessions[0].id = 0,
+            "the identifier of another session",
+        ),
+        (
+            "a session that works through a later one",
+            |p| p.scenario.sessions[0].via = Some(1),
+            "names the session 1, which is not visible",
+        ),
+        (
+            "a session of a group outside it",
+            |p| {
+                p.scenario.steps.push(p.scenario.steps[1].clone());
+                let Some(Step::Operation(op)) = p.scenario.steps.last_mut() else {
+                    unreachable!("the last step is an operation");
+                };
+                op.target = Some(2);
+            },
+            "names the session 2, which is not visible",
+        ),
+        (
+            "a session of a group in its hook",
+            |p| {
+                let hooks = group(p).hooks.as_mut().expect("the group has a hook");
+                let always = hooks.always.as_mut().expect("the hook has steps");
+                let Some(Step::Operation(op)) = always.steps.first_mut() else {
+                    unreachable!("the hook has an operation");
+                };
+                op.target = Some(2);
+            },
+            "names the session 2, which is not visible",
+        ),
+        (
+            "on without a session of the group or around it",
+            |p| group(p).on.as_mut().expect("the group has on").session = 3,
+            "names the session 3, which is not visible",
+        ),
+        (
+            "a managed session without its settings",
+            |p| {
+                p.scenario.steps.remove(0);
+            },
+            "do not fit its sessions",
+        ),
+        (
+            "the settings of a session without a declaration",
+            |p| p.scenario.steps.insert(1, settings(1)),
+            "do not fit its sessions",
+        ),
+        (
+            "a required session of a group",
+            |p| group(p).steps.sessions[0].kind = SessionKind::Required,
+            "declares a session of another sequence",
+        ),
+        (
+            "a session type without its contract",
+            |p| p.scenario.sessions[0].ty = "sudo".into(),
+            "is no name of a session type",
+        ),
+        (
+            "a kernel without a profile",
+            |p| p.scenario.sessions[0].kernel = Some("Linux".into()),
+            "has a kernel without a profile",
+        ),
+        (
+            "a session for an operation",
+            |p| {
+                let Some(Step::Operation(op)) = p.scenario.steps.get_mut(1) else {
+                    unreachable!("the second step is an operation");
+                };
+                op.sessions.push(Bound {
+                    name: "store".into(),
+                    session: None,
+                    at: at(1, 9),
+                });
+            },
+            "does not bind the sessions of the module",
+        ),
+    ];
+    for (case, change, want) in rows {
+        let mut plan = valid.clone();
+        change(&mut plan);
+        let err = plan.validate().expect_err(case);
+        assert!(err.0.contains(want), "{case}: {err}");
     }
 }
 

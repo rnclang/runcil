@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use rcl_syntax::ast::{
     ArgValue, Body, Decl, Elements, Expr, Fields, GroupPart, Ident, Item, Key, Member, ParamEntry,
-    Piece, Predicate, Property, SectionPart, Str, TemplatePart, TypeRef,
+    Piece, Predicate, Property, SectionPart, Session, Str, TemplatePart, TypeRef,
 };
 
 use crate::tree::Tree;
@@ -142,13 +142,7 @@ pub(crate) fn roots<'a>(tree: &Tree<'a>, f: &mut dyn FnMut(Part<'a>, &Place)) {
                     fields(settings, &none, f);
                 }
             }
-            Decl::Sessions(_, sessions) => {
-                for session in sessions {
-                    if let Some(settings) = &session.settings {
-                        fields(settings, &none, f);
-                    }
-                }
-            }
+            Decl::Sessions(_, sessions) => settings(sessions, f),
             Decl::Handler(handler) => items(tree, &handler.body.items, f),
             Decl::Import(_) | Decl::Resources(_) | Decl::Secret(_) => {}
         }
@@ -156,6 +150,13 @@ pub(crate) fn roots<'a>(tree: &Tree<'a>, f: &mut dyn FnMut(Part<'a>, &Place)) {
     items(tree, &tree.file.items, f);
     if let Some(output) = &tree.file.output {
         f(Part::Expr(&output.value), &Place::owner(output.span.start));
+    }
+}
+
+/// The settings of the entries of a sessions block.
+fn settings<'a>(sessions: &'a [Session], f: &mut dyn FnMut(Part<'a>, &Place)) {
+    for settings in sessions.iter().filter_map(|s| s.settings.as_ref()) {
+        fields(settings, &Place::default(), f);
     }
 }
 
@@ -211,6 +212,8 @@ fn items<'a>(tree: &Tree<'a>, list: &'a [Item], f: &mut dyn FnMut(Part<'a>, &Pla
                             }
                         }
                         GroupPart::Handler(handler) => items(tree, &handler.body.items, f),
+                        GroupPart::Sessions(_, sessions) => settings(sessions, f),
+                        GroupPart::On(on) => f(Part::Expr(&on.value), &place.at("on")),
                         GroupPart::Steps(steps) => items(tree, &steps.items, f),
                     }
                 }

@@ -129,6 +129,7 @@ fn collect_items<'f>(items: &'f [Item], out: &mut Vec<&'f Directive>) {
                             collect_items(&handler.body.items, out);
                         }
                         GroupPart::Steps(steps) => collect_items(&steps.items, out),
+                        GroupPart::Sessions(..) | GroupPart::On(_) => {}
                     }
                 }
             }
@@ -488,6 +489,7 @@ impl Pruner<'_> {
                     }
                     GroupPart::Defaults(defaults) => self.keep(&defaults.directives),
                     GroupPart::Values(values) => self.values(values),
+                    GroupPart::Sessions(..) | GroupPart::On(_) => true,
                     GroupPart::Handler(handler) => {
                         if !self.keep(&handler.directives) {
                             return false;

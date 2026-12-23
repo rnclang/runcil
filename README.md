@@ -88,8 +88,7 @@ rules that need the syntax: `shell-in-exec`, `needless-shell`,
 rules that need the check are `missing-title`, `unused`,
 `ignored-failure`, `untrimmed-stdout`, `short-form`, `constant-guard`,
 `deprecated`, `unconditional-process` and `misleading-type-reference`.
-`exposed-secret` and `local-in-group` are not part of this version: they
-wait for secrets and sessions in the checker.
+`exposed-secret` and `local-in-group` are not part of this version.
 
 `suspicious-read-only` compares a declaration of `readOnly` with the
 command: `exec.read`, `readOnly: true` of the step or of `defaults`, and
@@ -877,13 +876,49 @@ profile of the session of `via`, and `local` that of the program. So
 `root.file` is checked with `linux` even in a program for macOS. The check
 reports a setting that the type does not have, a missing setting, a
 session that a setting names before it is declared, and a session where a
-value is needed. `local` and `sudo` stand for a session without a
-declaration, as in `sudo.exec "id"`.
+value is needed.
 
-`build` and `run` stop at a step on another session for now: the runtime
-does not open sessions yet. `local.exec` runs on this machine. They refuse
-an entry scenario with a required session, `session backup: host`, with
-the status 2: only a module call binds one.
+A session is opened when the first operation needs it, and closed when its
+scope ends. The program then compares the kernel of an `ssh` machine with
+that of its profile and stops the operation with `RCL5307` if they differ,
+so no step runs on a machine of another system.
+
+`local` and `sudo` stand for a session without a declaration, as in
+`sudo.exec "id"`. A group can have sessions of its own, and `on` names the
+machine of all its steps:
+
+```rcl
+group "Restart the web server":
+    sessions:
+        root: sudo
+
+    on: root
+
+    steps:
+        exec "nginx -t"
+        exec "systemctl restart nginx"
+```
+
+A module works on the machine that its caller gives it: `web.deploy "1.4"`
+runs the module `deploy` on `web`. A module that needs a second machine
+declares it with `session backup: host`, and the caller binds it:
+
+```rcl
+import "./archive.rcl"
+
+sessions:
+    storage: ssh:
+        host: "backup01"
+        user: "backup"
+        agent: true
+
+archive "/var/lib/app":
+    using:
+        backup: storage
+```
+
+`build` and `run` refuse an entry scenario with such a declaration with the
+status 2, because only a caller binds the session.
 
 ## Run over an inventory
 
