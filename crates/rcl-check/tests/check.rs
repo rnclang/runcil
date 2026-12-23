@@ -27,7 +27,11 @@ fn unfolded(source: &str) -> Result<Plan, Vec<rcl_diag::Diagnostic>> {
 
 /// The value of a constant without a record.
 fn eval(expr: &rcl_plan::Expr) -> Result<Option<rcl_fold::Value>, rcl_diag::Diagnostic> {
-    rcl_fold::eval(expr, &rcl_fold::Records::new())
+    rcl_fold::eval(
+        expr,
+        &rcl_fold::Records::new(),
+        &rcl_fold::Budget::default(),
+    )
 }
 
 #[test]
@@ -574,6 +578,117 @@ fn generic_records_bound_repeated_expansion() {
     source.push_str("type L18[T]:\n    item: T\nparam root: L0[int]\n");
     let d = &check_all(&source).unwrap_err()[0];
     assert_eq!(d.code.to_string(), "RCL4012", "{d:?}");
+}
+
+/// Runs a check of deeply nested source. The frames of a build without
+/// optimization are large, and the stack of a test is small.
+fn deep(check: impl FnOnce() + Send + 'static) {
+    let thread = std::thread::Builder::new().stack_size(64 << 20);
+    thread.spawn(check).unwrap().join().unwrap();
+}
+
+/// A type that uses the one before it twice doubles the number of record types
+/// with every declaration.
+#[test]
+fn generic_records_bound_the_number_of_instances() {
+    let source = |levels: usize| {
+        let mut source = String::from("type G0[A]:\n    a: A\n    b: A\n\n");
+        for i in 1..levels {
+            let last = i - 1;
+            source.push_str(&format!(
+                "type G{i}[A]:\n    a: G{last}[list[A]]\n    b: G{last}[map[A]]\n\n"
+            ));
+        }
+        source + &format!("param p: G{}[int]\n", levels - 1)
+    };
+    // values.md, section 18 : at least 1,000.
+    check_all(&source(10)).unwrap();
+    for levels in [23, 60] {
+        let errors = check_all(&source(levels)).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code.to_string(), "RCL4012");
+        // The reference of the parameter, and no place inside a type.
+        let line = source(levels).lines().count() as u32;
+        let at = &errors[0].position;
+        assert_eq!((at.line, at.column), (line, 10));
+    }
+}
+
+/// A check computes the constants of a source, which can be of anybody, and
+/// stops before they take the memory of the machine.
+#[test]
+fn constants_have_a_limit_of_size() {
+    deep(|| {
+        // A text of 10 to the power of `levels + 1` bytes.
+        let text = |levels: usize| {
+            let open = "replace(".repeat(levels);
+            let close = ", \"a\", \"aaaaaaaaaa\")".repeat(levels);
+            format!("{open}\"aaaaaaaaaa\"{close}")
+        };
+        let mega = text(5);
+        let accepted = [
+            format!("len({mega})"),
+            // Few matches of a long text, with a long replacement.
+            format!("len(regex.replace({mega}, 'b', \"{}\"))", "x".repeat(1000)),
+            format!("len(regex.split({mega}, 'b'))"),
+            "len(yaml.decode[list[string]](\"- &a x\\n- *a\\n\"))".to_owned(),
+            format!("len(regex.findAll({mega}, 'a+'))"),
+            format!("len(\"{}\" + \"y\")", "x".repeat(1 << 20)),
+        ];
+        for value in accepted {
+            check_all(&format!("output: {value}\n")).unwrap_or_else(|e| panic!("{value}: {e:?}"));
+        }
+        let kilo = text(2);
+        let refused = [
+            format!("len({})", text(30)),
+            format!("len(join(split({mega}, \"a\"), {kilo}))"),
+            format!("len(regex.replace({}, 'a', {kilo}))", text(4)),
+            format!("len(regex.findAll({}, 'a{}'))", text(4), "()".repeat(20)),
+            format!("len(\"{}\")", format!("$({mega})").repeat(100)),
+            format!("len({}\"\")", format!("{mega} + ").repeat(100)),
+            format!("len(json([[[[split({mega}, \"a\")]]]], indent: 16))"),
+            format!(
+                "len(yaml.decode[list[string]](\"- &a {}\\n{}\"))",
+                "x".repeat(10_000),
+                "- *a\\n".repeat(10_000)
+            ),
+            format!("len(min({}\"\"))", format!("{mega}, ").repeat(100)),
+        ];
+        for value in refused {
+            let errors = check_all(&format!("output: {value}\n")).unwrap_err();
+            assert_eq!(errors.len(), 1, "{value}: {errors:?}");
+            assert_eq!(errors[0].code.to_string(), "RCL4012", "{value}");
+        }
+        // The error stands at the function that makes the value too large. The
+        // seventh one makes 100 MB, and 23 stand around it.
+        let errors = check_all(&format!("output: len({})\n", text(30))).unwrap_err();
+        assert_eq!(errors[0].position.column, 13 + 23 * 8);
+        // The limit holds for all constants of a source together.
+        let line = format!("message \"$(len({mega}))\"\n");
+        check_all(&line.repeat(10)).unwrap();
+        let errors = check_all(&line.repeat(100)).unwrap_err();
+        assert_eq!(errors[0].code.to_string(), "RCL4012");
+        // A program computes a large value itself.
+        let plan = check_all(&format!("output: {mega}\n")).unwrap();
+        assert!(plan.to_json().len() < 10_000);
+    });
+}
+
+/// The time of the check must not double with every level.
+#[test]
+fn membership_in_nested_literals_is_checked_once_for_each_level() {
+    deep(|| {
+        for (branch, code) in [
+            ("1", None),
+            ("null", Some("RCL2304")),
+            ("nosuch", Some("RCL2001")),
+        ] {
+            let open = format!("1 in [{branch} if ").repeat(60);
+            let source = format!("output: {open}1 in [1]{}\n", " else 2]".repeat(60));
+            let errors = check_all(&source).err().unwrap_or_default();
+            assert_eq!(errors.first().map(|e| e.code.to_string()).as_deref(), code);
+        }
+    });
 }
 
 #[test]

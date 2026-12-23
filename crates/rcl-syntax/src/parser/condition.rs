@@ -32,24 +32,16 @@ impl Parser<'_> {
 
     /// `BuildAnd ("or" BuildAnd)*`.
     fn build_or(&mut self) -> R<Expr> {
-        let mut left = self.build_and()?;
-        while self.is_word(self.peek(), "or") {
-            let op = self.bump().span;
-            let right = self.build_and()?;
-            left = self.binary(BinOp::Or, op, left, right);
-        }
-        Ok(left)
+        self.chain(Self::build_and, |p| {
+            p.is_word(p.peek(), "or").then_some(BinOp::Or)
+        })
     }
 
     /// `BuildNot ("and" BuildNot)*`.
     fn build_and(&mut self) -> R<Expr> {
-        let mut left = self.build_not()?;
-        while self.is_word(self.peek(), "and") {
-            let op = self.bump().span;
-            let right = self.build_not()?;
-            left = self.binary(BinOp::And, op, left, right);
-        }
-        Ok(left)
+        self.chain(Self::build_not, |p| {
+            p.is_word(p.peek(), "and").then_some(BinOp::And)
+        })
     }
 
     /// `"not" BuildNot | BuildTest`.

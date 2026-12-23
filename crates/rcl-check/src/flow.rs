@@ -19,14 +19,14 @@ struct Reference {
 }
 
 impl Reference {
-    fn of(expr: &Expr, records: &rcl_fold::Records) -> Option<Self> {
+    fn of(expr: &Expr, checker: &Checker) -> Option<Self> {
         match &expr.kind {
             ExprKind::Var { var } => Some(Self {
                 root: *var,
                 parts: Vec::new(),
             }),
             ExprKind::Field { base, name, .. } => {
-                let mut reference = Self::of(base, records)?;
+                let mut reference = Self::of(base, checker)?;
                 reference.parts.push(Part::Field(name.clone()));
                 Some(reference)
             }
@@ -39,8 +39,8 @@ impl Reference {
                 left,
                 right,
             } => {
-                let mut reference = Self::of(left, records)?;
-                let index = rcl_fold::eval(right, records).ok()??;
+                let mut reference = Self::of(left, checker)?;
+                let index = rcl_fold::eval(right, &checker.records, &checker.budget).ok()??;
                 reference
                     .parts
                     .push(if matches!(op, BinaryOp::ListIndex | BinaryOp::AnyIndex) {
@@ -50,7 +50,7 @@ impl Reference {
                     });
                 Some(reference)
             }
-            ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => Self::of(value, records),
+            ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => Self::of(value, checker),
             _ => None,
         }
     }
@@ -125,7 +125,7 @@ impl Checker<'_> {
     }
 
     fn remember(&mut self, expr: &Expr, property: Property) {
-        if let Some(reference) = Reference::of(expr, &self.records) {
+        if let Some(reference) = Reference::of(expr, self) {
             self.facts.push(Fact(reference, property));
         }
     }
@@ -134,7 +134,7 @@ impl Checker<'_> {
         if self.facts.is_empty() {
             return false;
         }
-        let Some(reference) = Reference::of(expr, &self.records) else {
+        let Some(reference) = Reference::of(expr, self) else {
             return false;
         };
         self.facts
@@ -172,7 +172,7 @@ impl Checker<'_> {
         // Keep the guard's fact alongside the narrowed type in the plan.
         let present = self.known_present(&value)
             || matches!(&value.kind, ExprKind::Field {base, ..} if self.present(base));
-        let tested = Reference::of(&value, &self.records).and_then(|reference| {
+        let tested = Reference::of(&value, self).and_then(|reference| {
             self.facts
                 .iter()
                 .rev()

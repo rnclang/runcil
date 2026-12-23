@@ -375,10 +375,18 @@ fn syntax_cases_of_the_specification() {
 
 #[test]
 fn check_cases_of_the_specification() {
-    let contracts = rcl_contract::spec();
-    stage("check", check_cases, |case| {
-        (&case.name, check(case, &contracts))
+    // A case can nest calls and types. The frames of a build without
+    // optimization are large, and the stack of a test is small.
+    let thread = std::thread::Builder::new().stack_size(64 << 20);
+    let stage = thread.spawn(|| {
+        let contracts = rcl_contract::spec();
+        stage("check", check_cases, |case| {
+            (&case.name, check(case, &contracts))
+        });
     });
+    if let Err(problems) = stage.expect("a thread").join() {
+        std::panic::resume_unwind(problems);
+    }
 }
 
 #[test]

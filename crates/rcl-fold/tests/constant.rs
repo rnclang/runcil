@@ -74,9 +74,13 @@ fn a_fragment_row_with_a_separator_joins_with_the_next_part() {
                 }],
             },
         );
-        let value = rcl_fold::eval(&block, &rcl_fold::Records::new())
-            .unwrap()
-            .unwrap();
+        let value = rcl_fold::eval(
+            &block,
+            &rcl_fold::Records::new(),
+            &rcl_fold::Budget::default(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(value.as_str(), Some(expected), "{separator}");
     }
 }

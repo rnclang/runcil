@@ -179,7 +179,7 @@ impl Checker<'_> {
         for (value, &slot) in inputs.iter().zip(&slots) {
             let arg = &sig.arguments[slot.min(sig.arguments.len() - 1)];
             if (arg.minimum.is_some() || arg.maximum.is_some())
-                && let Ok(Some(value)) = rcl_fold::eval(value, &self.records)
+                && let Ok(Some(value)) = rcl_fold::eval(value, &self.records, &self.budget)
                 && let Some(n) = value.as_int()
                 && (arg.minimum.is_some_and(|min| n < min)
                     || arg.maximum.is_some_and(|max| n > max))
@@ -226,7 +226,7 @@ impl Checker<'_> {
     /// A computed key uses the same check in the native function, even
     /// when the input list contains no records.
     fn sort_field(&mut self, elem: &Type, key: &Expr, at: Span) -> Option<()> {
-        let Ok(Some(value)) = rcl_fold::eval(key, &self.records) else {
+        let Ok(Some(value)) = rcl_fold::eval(key, &self.records, &self.budget) else {
             return Some(());
         };
         let name = value.as_str()?;

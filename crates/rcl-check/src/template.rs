@@ -68,6 +68,7 @@ impl<'a> Checker<'a> {
         checker.catalog = Rc::clone(&self.catalog);
         checker.isolated = true;
         checker.module = self.module;
+        checker.budget = Rc::clone(&self.budget);
         // An error in a declaration, such as the type of a parameter,
         // explains a name without a type.
         checker.silenced = self.silenced || !self.diags.is_empty();

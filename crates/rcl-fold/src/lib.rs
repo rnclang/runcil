@@ -5,9 +5,12 @@ use rcl_diag::{Code, Diagnostic, Position};
 use rcl_plan::{BinaryOp, Expr, ExprKind, MatchPattern, PresenceTest, Type};
 use rcl_value::{EvalError, Pos, func, ops, value};
 
+mod budget;
 mod materialize;
 mod record;
 
+pub use budget::Budget;
+use budget::{before, size, text_size};
 pub use materialize::{literal_expr, replace};
 pub use rcl_value::Value;
 pub use rcl_value::value::{parse_duration, parse_float};
@@ -133,14 +136,15 @@ pub fn is_constant(expr: &Expr) -> bool {
 }
 
 /// Evaluate a constant. An expression with a variable needs generated code.
-/// `records` has the layout of every record type in the expression.
+/// `records` has the layout of every record type in the expression, and
+/// `budget` what the check can still compute.
 ///
 /// # Errors
 ///
 /// Report the first failing operation at its original source position.
-pub fn eval(expr: &Expr, records: &Records) -> Result<Option<Value>, Diagnostic> {
+pub fn eval(expr: &Expr, records: &Records, budget: &Budget) -> Result<Option<Value>, Diagnostic> {
     if is_constant(expr) {
-        evaluate(expr, records).map(Some)
+        evaluate(expr, records, budget).map(Some)
     } else {
         Ok(None)
     }
@@ -161,9 +165,9 @@ fn diagnostic(expr: &Expr, error: EvalError) -> Diagnostic {
 
 // Every descendant is constant. Do not visit the unused branch of a
 // short-circuiting operator, even for the purpose of checking its errors.
-fn evaluate(expr: &Expr, records: &Records) -> Result<Value, Diagnostic> {
+fn evaluate(expr: &Expr, records: &Records, budget: &Budget) -> Result<Value, Diagnostic> {
     let report = |e| diagnostic(expr, e);
-    let evaluate = |expr: &Expr| evaluate(expr, records);
+    let evaluate = |expr: &Expr| evaluate(expr, records, budget);
     Ok(match &expr.kind {
         ExprKind::Null => Value::NULL,
         ExprKind::Missing => Value::MISSING,
@@ -260,9 +264,12 @@ fn evaluate(expr: &Expr, records: &Records) -> Result<Value, Diagnostic> {
                 values[index] = evaluate(arg)?;
             }
             let call = func::checked::lookup(function).expect("a checked standard function");
+            before(budget, function, &values).map_err(report)?;
             let target = rcl_plan::call_type(function, &expr.ty)
                 .and_then(|ty| value::Type::parse(&ty.to_string()));
-            call(Pos::NONE, &values, target.as_ref()).map_err(report)?
+            let result = call(Pos::NONE, &values, target.as_ref()).map_err(report)?;
+            budget.take(size(&result)).map_err(report)?;
+            result
         }
         ExprKind::Parse { text } => {
             let input = evaluate(text)?;
@@ -379,7 +386,11 @@ fn evaluate(expr: &Expr, records: &Records) -> Result<Value, Diagnostic> {
                 BinaryOp::DatetimeDiff => {
                     ops::datetime_diff(Pos::NONE, &a, &evaluate(right)?).map_err(report)?
                 }
-                BinaryOp::Concat => ops::str_concat(&a, &evaluate(right)?),
+                BinaryOp::Concat => {
+                    let b = evaluate(right)?;
+                    budget.take(size(&a) + size(&b)).map_err(report)?;
+                    ops::str_concat(&a, &b)
+                }
             }
         }
         ExprKind::List { items } => {
@@ -387,6 +398,7 @@ fn evaluate(expr: &Expr, records: &Records) -> Result<Value, Diagnostic> {
         }
         ExprKind::Block { parts, fragments } => {
             let mut out = rcl_value::text::Block::default();
+            let take = |bytes| budget.take(bytes).map_err(report);
             let mut rows = fragments.iter().peekable();
             let mut parts = parts.iter().enumerate();
             while let Some((i, part)) = parts.next() {
@@ -397,15 +409,23 @@ fn evaluate(expr: &Expr, records: &Records) -> Result<Value, Diagnostic> {
                     } else {
                         None
                     };
+                    take(fragment_size(&row.indent, &item, separator.as_ref()))?;
                     out.fragments(&row.indent, &item, separator.as_ref(), row.line_feed);
                 } else {
+                    take(text_size(&item))?;
                     out.scalar(&item);
                 }
             }
             out.finish()
         }
         ExprKind::Text { parts } => {
-            ops::str_build(&parts.iter().map(evaluate).collect::<Result<Vec<_>, _>>()?)
+            let mut values = Vec::with_capacity(parts.len());
+            for part in parts {
+                let value = evaluate(part)?;
+                budget.take(text_size(&value)).map_err(report)?;
+                values.push(value);
+            }
+            ops::str_build(&values)
         }
         ExprKind::Map { entries } => {
             let mut items = Vec::with_capacity(entries.len());
@@ -426,5 +446,20 @@ fn evaluate(expr: &Expr, records: &Records) -> Result<Value, Diagnostic> {
             }
             Value::list(out)
         }
+    })
+}
+
+/// An upper bound for the text of the elements of `items` in a block, each
+/// line after `indent`.
+fn fragment_size(indent: &str, items: &Value, separator: Option<&Value>) -> u64 {
+    let between = separator.map_or(1, text_size) + indent.len() as u64;
+    let items = items.as_list().unwrap_or_default().iter();
+    items.fold(0u64, |total, item| {
+        let lines = item.as_str().map_or(0, |text| text.matches('\n').count()) + 1;
+        let indents = (lines as u64).saturating_mul(indent.len() as u64);
+        total
+            .saturating_add(text_size(item))
+            .saturating_add(indents)
+            .saturating_add(between)
     })
 }

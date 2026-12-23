@@ -1073,7 +1073,38 @@ impl Checker<'_> {
         })
     }
 
+    /// `left in right`. The check of a literal can check its elements twice,
+    /// so an `in` inside another one keeps its result. Without that the time
+    /// doubles with every level.
     fn membership(
+        &mut self,
+        op_span: Span,
+        left: &ast::Expr,
+        right: &ast::Expr,
+        place: Place,
+    ) -> Option<Expr> {
+        let Some(known) = &self.memberships else {
+            self.memberships = Some(std::collections::HashMap::new());
+            let value = self.checked_membership(op_span, left, right, place);
+            self.memberships = None;
+            return value;
+        };
+        // The tree of the source does not move while the outer one is checked.
+        let key = std::ptr::from_ref(right) as usize;
+        if let Some((value, diags)) = known.get(&key) {
+            self.diags.extend(diags.iter().cloned());
+            return value.clone();
+        }
+        let before = self.diags.len();
+        let value = self.checked_membership(op_span, left, right, place);
+        let diags = self.diags[before..].to_vec();
+        if let Some(known) = &mut self.memberships {
+            known.insert(key, (value.clone(), diags));
+        }
+        value
+    }
+
+    fn checked_membership(
         &mut self,
         op_span: Span,
         left: &ast::Expr,

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rcl_diag::{Code, Span};
+use rcl_diag::{Code, Diagnostic, Span};
 use rcl_plan::{Field, RecordType, Type};
 use rcl_syntax::ast::{self, Decl, Member, ParamEntry};
 
@@ -275,6 +275,11 @@ impl<'a> Checker<'a> {
         args: Vec<Type>,
         at: Span,
     ) -> Option<Type> {
+        // A limit is reported at the reference outside of the generic types,
+        // which does not depend on how far the expansion came.
+        if self.expanding.is_empty() {
+            self.expanded_at = Some(self.source.position(at.start));
+        }
         let base = source.name.name.as_str();
         let mut name = self.record_names[base].clone();
         name.push('(');
@@ -286,11 +291,7 @@ impl<'a> Checker<'a> {
             // Repeated substitution can double the expanded name at each
             // level, even when the number of declarations grows linearly.
             if name.len() > 64 * 1024 {
-                self.error(
-                    Code::LimitExceeded,
-                    at,
-                    "the expanded record type is too large",
-                );
+                self.instance_limit("the expanded record type is too large for a check");
                 return None;
             }
         }
@@ -310,6 +311,12 @@ impl<'a> Checker<'a> {
                 source.name.span,
                 format!("the record type {base} depends on itself"),
             );
+            return None;
+        }
+        // Two instances of a type in the next one double their number with
+        // every declaration (values.md, section 18).
+        if !self.budget.spend(INSTANCE_BYTES + name.len() as u64) {
+            self.instance_limit("the generic types make too many record types for a check");
             return None;
         }
         if self.expanding.len() >= rcl_syntax::parser::MAX_DEPTH {
@@ -343,6 +350,15 @@ impl<'a> Checker<'a> {
             return None;
         }
         Some(Type::Record(name))
+    }
+
+    /// Reports `RCL4012` for the reference that is being expanded.
+    fn instance_limit(&mut self, message: &str) {
+        let position = self.expanded_at.clone().expect("an expansion has a start");
+        let error = Diagnostic::new(Code::LimitExceeded, position, message);
+        // Every type that needs another instance fails with the first error.
+        let error = self.failed_limit.get_or_insert(error).clone();
+        self.diags.push(error);
     }
 
     fn resolve_fields(&mut self, source: &'a ast::Record, layout: Option<String>) {
@@ -455,6 +471,9 @@ impl<'a> Checker<'a> {
         false
     }
 }
+
+/// What a record type of a generic type takes in the check, about.
+const INSTANCE_BYTES: u64 = 4096;
 
 /// A declaration whose type can name a record type of its file.
 enum Node<'s> {

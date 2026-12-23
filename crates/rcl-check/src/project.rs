@@ -214,6 +214,7 @@ pub fn check_project_with(
     let mut layouts = BTreeMap::new();
     let mut selected = None;
     let folding = crate::Folding::from_env();
+    let budget = Rc::new(rcl_fold::Budget::default());
     // What each module exports, and the declarations of every record type
     // so far, for the parameter blocks that embed one.
     let mut interfaces: Vec<Option<Rc<Interface>>> = vec![None; modules.len()];
@@ -226,6 +227,7 @@ pub fn check_project_with(
         let parsed = &modules[i].parsed;
         let mut checker = Checker::new(parsed, contracts, profiles, folding);
         checker.entry = i == 0;
+        checker.budget = Rc::clone(&budget);
         checker.std = modules[i].standard;
         checker.prelude_body = i >= own;
         checker.prelude = prelude.invoked[i]

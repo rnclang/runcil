@@ -959,6 +959,21 @@ fn nesting_has_a_limit() {
     assert_eq!(errors(&parse("main.rcl", sum.as_bytes())).len(), 1);
     let nots = format!("a {}b\n", "not ".repeat(MAX_DEPTH));
     assert_eq!(errors(&parse("main.rcl", nots.as_bytes())).len(), 1);
+    // The operators of a condition count like those of an expression.
+    for op in ["or", "and"] {
+        let condition = |n: usize| {
+            format!(
+                "@build: true{}\nexec \"a\"\n",
+                format!(" {op} true").repeat(n)
+            )
+        };
+        assert_eq!(errors(&parse("main.rcl", condition(64).as_bytes())), []);
+        for n in [MAX_DEPTH, 100_000] {
+            let deep = parse("main.rcl", condition(n).as_bytes());
+            assert_eq!(errors(&deep).len(), 1, "{op}");
+            assert_eq!(errors(&deep)[0].0, "RCL1102", "{op}");
+        }
+    }
     // A much deeper text stops at the limit instead of the stack.
     let huge = parse("main.rcl", parens(100_000).as_bytes());
     assert_eq!(huge.diagnostics.len(), 1);

@@ -141,7 +141,11 @@ impl<'a> Checker<'a> {
             let default = param
                 .and_then(|p| p.default.as_ref())
                 .filter(|value| rcl_fold::is_constant(value))
-                .and_then(|value| rcl_fold::eval(value, &self.records).ok().flatten())
+                .and_then(|value| {
+                    rcl_fold::eval(value, &self.records, &self.budget)
+                        .ok()
+                        .flatten()
+                })
                 .and_then(|value| rcl_fold::literal(&value));
             if let Some(record) = self.records.get_mut(&params)
                 && let Some(field) = record.fields.get_mut(index)

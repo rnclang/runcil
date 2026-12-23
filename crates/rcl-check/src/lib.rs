@@ -206,6 +206,9 @@ struct Binding {
     present: bool,
 }
 
+/// What the check of an expression gave: its value and the diagnostics.
+type Checking = (Option<rcl_plan::Expr>, Vec<Diagnostic>);
+
 #[derive(Clone)]
 struct Checker<'a> {
     folding: Folding,
@@ -267,6 +270,16 @@ struct Checker<'a> {
     failed_records: HashMap<String, Diagnostic>,
     /// A formal has no concrete type while checking the declaration itself.
     type_arguments: HashMap<&'a str, Option<Type>>,
+    /// The checked `in` expressions inside the one that is being checked, by
+    /// the address of the right operand.
+    memberships: Option<HashMap<usize, Checking>>,
+    /// The place of the reference that is being expanded, outside of the
+    /// generic types.
+    expanded_at: Option<rcl_diag::Position>,
+    /// The error of the first reference with too many or too large instances.
+    failed_limit: Option<Diagnostic>,
+    /// What the check can still compute.
+    budget: Rc<rcl_fold::Budget>,
     /// Expanding one declaration can require instances of others.
     expanding: Vec<&'a str>,
     names: HashMap<String, Decl>,
@@ -371,6 +384,10 @@ impl<'a> Checker<'a> {
             failed_instances: HashMap::new(),
             failed_records: HashMap::new(),
             type_arguments: HashMap::new(),
+            memberships: None,
+            expanded_at: None,
+            failed_limit: None,
+            budget: Rc::default(),
             expanding: Vec::new(),
             names: HashMap::new(),
             sessions: HashMap::new(),
