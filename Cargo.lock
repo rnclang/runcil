@@ -361,6 +361,7 @@ dependencies = [
 name = "runcil"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "rcl-cache",
  "rcl-check",
  "rcl-contract",
