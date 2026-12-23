@@ -1,0 +1,78 @@
+---
+# Installs a new release and asks it whether it works.
+- name: Deploy the shop
+  hosts: shop
+  become: true
+  vars:
+    shop_port: 8080
+  pre_tasks:
+    - name: Add the repository of the company
+      ansible.builtin.copy:
+        src: company.list
+        dest: /etc/apt/sources.list.d/company.list
+        mode: "0644"
+      notify: Refresh the packages
+
+  tasks:
+    - name: Install the shop
+      ansible.builtin.apt:
+        name: company-shop
+        state: present
+      notify: Restart the shop
+
+    - name: Install the unit
+      ansible.builtin.copy:
+        src: shop.service
+        dest: /etc/systemd/system/shop.service
+        mode: "0644"
+      notify:
+        - Restart the shop
+        - Read the units again
+
+    - name: Start the new release before the check
+      ansible.builtin.meta: flush_handlers
+
+    - name: Wait for the shop
+      ansible.builtin.command: curl -fsS http://localhost:{{ shop_port }}/health
+      register: health
+      changed_when: false
+      until: health is succeeded
+      retries: 10
+      delay: 3
+
+    - name: Publish the shop
+      ansible.builtin.copy:
+        dest: /etc/nginx/conf.d/shop.conf
+        mode: "0644"
+        content: |
+          server {
+            listen 80;
+            location / { proxy_pass http://127.0.0.1:{{ shop_port }}; }
+          }
+      notify: Reload nginx
+
+    - name: Keep fewer old logs
+      ansible.builtin.lineinfile:
+        path: /etc/shop/logging.conf
+        regexp: "^keep="
+        line: keep=7
+      notify: Restart the shop
+
+  handlers:
+    - name: Refresh the packages
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Read the units again
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Reload nginx
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
+
+    - name: Restart the shop
+      ansible.builtin.service:
+        name: shop
+        state: restarted

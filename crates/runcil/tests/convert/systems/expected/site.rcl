@@ -1,0 +1,31 @@
+## Install the web server
+##
+## Converted from site.yml:3. Ansible ran the play on the hosts web.
+
+import "./roles/webserver/webserver.rcl" as webserver
+
+params:
+    embed webserver.Params
+
+facts as system
+
+# Names that differ by the distribution
+values:
+    tools: match system.os.id
+        "debian", "ubuntu": ["curl", "ca-certificates", "dnsutils"]
+        "rocky": ["curl", "ca-certificates", "bind-utils"]
+
+# Settings of the site
+values:
+    site_name: "shop"
+    site_root: "/srv/$site_name"
+
+sudo.package tools:
+    title: "Install the tools"
+
+message "$site_name is in $site_root":
+    title: "Say where the site is"
+
+sudo.webserver:
+    title: "Set up the web server"
+    forward args

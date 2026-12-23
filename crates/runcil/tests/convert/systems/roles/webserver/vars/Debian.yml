@@ -1,0 +1,8 @@
+---
+webserver_package: apache2
+webserver_service: apache2
+webserver_user: www-data
+webserver_conf: /etc/apache2/conf-enabled/site.conf
+webserver_log_dir: /var/log/apache2
+webserver_modules: [headers, rewrite]
+webserver_keepalive: true

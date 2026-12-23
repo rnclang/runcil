@@ -1,0 +1,5 @@
+---
+tools:
+  - curl
+  - ca-certificates
+  - dnsutils

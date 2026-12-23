@@ -359,7 +359,7 @@ pub fn tests(when: &Node, list: &Node) -> bool {
 }
 
 /// The name of a variable, or the path of a field, such as `item.name`.
-fn name(e: &Expr) -> Option<String> {
+pub(crate) fn name(e: &Expr) -> Option<String> {
     match e {
         Expr::Name(n) => Some(n.clone()),
         Expr::Attr(a, field) => Some(format!("{}.{field}", name(a)?)),

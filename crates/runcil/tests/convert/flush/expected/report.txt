@@ -1,0 +1,1 @@
+flush.yml:23: not converted: Ansible runs the handler read_the_units_again before restart_the_shop, in the order of their definition; the scenario runs first what is notified first, and that is restart_the_shop: notify read_the_units_again in an earlier step, or put both into one handler

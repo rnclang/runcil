@@ -7,11 +7,12 @@ use std::rc::Rc;
 
 use crate::args::{Arg, Args};
 use crate::expr::both;
+use crate::flush::{Known, Segment, distinct, meta_of};
 use crate::modules::{self, Op};
 use crate::options::joined_and;
 use crate::roles::{Give, Outer, Project, Take};
 use crate::source::{self, File, Group, Handler, Item, Param, Prop, Step, Value};
-use crate::typed::{self, Absent, Part, Ty, Typed, level, text_value};
+use crate::typed::{self, Absent, Part, Ty, Typed, level};
 use crate::uses::{self, Uses};
 use crate::value::{self, Scalar};
 use crate::yaml::Node;
@@ -63,6 +64,16 @@ impl Binding {
                 Absent::Never
             },
             ..Binding::new(take.ident.clone(), take.ty.clone())
+        }
+    }
+
+    /// The name of a value that a task gives.
+    pub fn fact(ident: String, t: Typed) -> Binding {
+        Binding {
+            known: t.known,
+            secret: t.secret,
+            fact: true,
+            ..Binding::new(ident, t.ty)
         }
     }
 
@@ -142,9 +153,20 @@ pub struct State {
     /// The values of the play that read other variables, by the name of the
     /// scenario. Ansible evaluates such a value where it is used.
     lazy: HashMap<String, Lazy>,
+    /// The pairs of handlers whose other order is reported.
+    pub(crate) disordered: HashSet<(String, String)>,
+    /// The handlers that were notified and did not run yet.
+    pub(crate) notified: Vec<String>,
+    /// The handlers that a group around the tasks before `flush_handlers` has.
+    pub(crate) grouped: HashSet<String>,
+    /// The file has `flush_handlers`, also as its last task.
+    pub(crate) flushes: bool,
+    pub(crate) flushed_last: bool,
+    /// The names of the scenario that `include_vars` gave.
+    pub(crate) included: HashSet<String>,
     /// Variables of the play that are not converted yet: a value that reads
     /// one waits for it.
-    pending: HashSet<String>,
+    pub(crate) pending: HashSet<String>,
     /// A repository of APT was added since the index of the packages was read.
     /// `apt_repository` refreshes the index itself, and `apt.repository`
     /// leaves that to `package`.
@@ -190,6 +212,10 @@ pub(crate) struct Inherit {
     pub hook: bool,
     /// The task stands in a handler, where Ansible reads no tags.
     pub handler: bool,
+    /// Nothing follows the task before the handlers of the file run.
+    pub last: bool,
+    /// A block or a file of tasks around the task has a condition.
+    pub conditional: bool,
     pub env: Vec<(String, Arg)>,
     /// A block around the task gives an environment.
     block_env: bool,
@@ -197,6 +223,14 @@ pub(crate) struct Inherit {
 }
 
 impl Inherit {
+    /// The keywords for the tasks of a role: its handlers run after them.
+    pub fn to_the_end() -> Inherit {
+        Inherit {
+            last: true,
+            ..Inherit::default()
+        }
+    }
+
     /// The symbols of `@tags` before a step or a group: what nothing around it
     /// passes down. Only a tag of its own list opens the gate of `never`, so a
     /// step with `never` gets all its tags in its list.
@@ -482,7 +516,11 @@ pub struct Play<'a> {
     pub(crate) outer: Outer,
     /// The state.
     pub st: State,
-    pub(crate) handlers: Vec<(String, Vec<String>, String)>,
+    pub(crate) handlers: Vec<crate::flush::Known>,
+    /// The keywords of the play for its handlers.
+    pub(crate) handler_inherit: Inherit,
+    /// The tasks of the last list since a handler was notified.
+    pub(crate) segment: Option<Segment>,
     /// How the expressions of the play read each variable.
     pub(crate) uses: HashMap<String, Uses>,
     /// The words in the files of the play or of the role, by their paths.
@@ -523,6 +561,8 @@ impl<'a> Play<'a> {
             outer: Outer::default(),
             st,
             handlers: Vec::new(),
+            handler_inherit: Inherit::default(),
+            segment: None,
             uses: HashMap::new(),
             words: HashMap::new(),
             counts: HashMap::new(),
@@ -537,29 +577,37 @@ impl<'a> Play<'a> {
     }
 
     pub fn note(&mut self, line: usize, text: String) {
-        self.st.lines.push(Line {
-            file: self.input.path.to_string(),
-            line,
-            kind: Kind::Note,
-            text,
-        });
+        self.line(line, Kind::Note, text);
     }
 
     pub(crate) fn report(&mut self, line: usize, text: String) {
-        self.st.lines.push(Line {
+        self.line(line, Kind::NotConverted, text);
+    }
+
+    /// Adds a line to the report, once: a handler can stand in several groups.
+    fn line(&mut self, line: usize, kind: Kind, text: String) {
+        let line = Line {
             file: self.input.path.to_string(),
             line,
-            kind: Kind::NotConverted,
+            kind,
             text,
-        });
+        };
+        if !self.st.lines.contains(&line) {
+            self.st.lines.push(line);
+        }
     }
 
     /// A new identifier of the file for `name`.
     pub fn fresh(&mut self, name: &str, line: usize, what: &str) -> String {
         let base = ident(name);
+        // __user leaves the name user to a variable that has it.
+        let taken = base != name && self.words.values().any(|w| w.contains(&base));
         let mut candidate = base.clone();
         let mut n = 1;
-        while RESERVED.contains(&candidate.as_str()) || self.st.used.contains(&candidate) {
+        while RESERVED.contains(&candidate.as_str())
+            || self.st.used.contains(&candidate)
+            || taken && candidate == base
+        {
             n += 1;
             candidate = if RESERVED.contains(&base.as_str()) && n == 2 {
                 format!("{base}_var")
@@ -586,7 +634,7 @@ impl<'a> Play<'a> {
         candidate
     }
 
-    fn bind(&mut self, name: &str, mut binding: Binding) {
+    pub(crate) fn bind(&mut self, name: &str, mut binding: Binding) {
         binding.on_request = binding.fact && self.st.on_request;
         let scope = self.st.scopes.last_mut().expect("a scope");
         scope.insert(name.to_owned(), binding);
@@ -694,6 +742,12 @@ impl<'a> Play<'a> {
         }
         let bound = self.st.scopes.iter().rev().find_map(|s| s.get(name));
         if let Some(b) = bound.filter(|b| b.fact) {
+            // Ansible evaluates a value of include_vars where it is used.
+            if self.st.included.contains(&b.ident) && self.moved(&b.ident) {
+                return Some(Found::Hidden(format!(
+                    "the value of {name} from include_vars reads a variable that a task sets again: give that one another name"
+                )));
+            }
             return Some(Found::Bound(b.clone()));
         }
         if let Some((_, v)) = self.st.vars.iter().rev().find(|(k, _)| k == name) {
@@ -720,11 +774,11 @@ impl<'a> Play<'a> {
                 continue;
             };
             for (name, was) in &lazy.reads {
-                let fact = |s: &HashMap<String, Binding>| s.get(name).is_some_and(|b| b.fact);
+                let now = self.st.scopes.iter().rev().find_map(|s| s.get(name));
                 if self.st.hidden.contains_key(name)
                     || self.st.vars.iter().any(|(k, _)| k == name)
                     || self.st.item.as_ref().is_some_and(|(n, _)| n == name)
-                    || self.st.scopes.iter().any(fact)
+                    || now.is_some_and(|b| b.fact && b.ident != *was)
                 {
                     return true;
                 }
@@ -780,7 +834,10 @@ impl<'a> Play<'a> {
                     "{name} is set by a task with the tag never, which a run without --tags leaves out"
                 ));
             }
-            None if self.st.pending.contains(name) => return Err(WAIT.into()),
+            // Also where an earlier value has the name: the new one wins.
+            None | Some(Found::Bound(_)) if self.st.pending.contains(name) => {
+                return Err(WAIT.into());
+            }
             None if let Some(reason) = self.foreign(name) => return Err(reason.clone()),
             _ => {}
         }
@@ -789,7 +846,29 @@ impl<'a> Play<'a> {
 
     /// The value of a variable of the play or of `set_fact`. `name` names the
     /// type of the records in it.
-    fn value(&mut self, name: &str, a: &Arg, line: usize) -> Result<(Value, Typed), Reason> {
+    pub(crate) fn value(
+        &mut self,
+        name: &str,
+        a: &Arg,
+        line: usize,
+    ) -> Result<(Value, Typed), Reason> {
+        let t = self.plain_value(name, a, line)?;
+        if t.ty == Ty::Empty {
+            // Nothing says what the elements are.
+            return Err("an empty list is not converted: its elements have no type".into());
+        }
+        let t = self.closed(t, name)?;
+        Ok((t.to_value(), t))
+    }
+
+    /// The value of a variable that is data and always there. An empty list
+    /// has no type yet.
+    pub(crate) fn plain_value(
+        &mut self,
+        name: &str,
+        a: &Arg,
+        line: usize,
+    ) -> Result<Typed, Reason> {
         let t = match a {
             Arg::List(items) => {
                 let mut values = Vec::new();
@@ -800,27 +879,16 @@ impl<'a> Play<'a> {
             }
             _ => self.arg(a, None, line)?,
         };
-        let t = match t.ty {
+        match t.ty {
             Ty::Distribution | Ty::Family => {
-                return Err(format!("{} is converted only in a comparison", t.code));
+                Err(format!("{} is converted only in a comparison", t.code))
             }
             Ty::Result(_) | Ty::Stat | Ty::Mode | Ty::Encoded => {
-                return Err("a copy of a whole result is not converted".into());
+                Err("a copy of a whole result is not converted".into())
             }
-            Ty::Empty => {
-                // Nothing says what the elements are.
-                return Err("an empty list is not converted: its elements have no type".into());
-            }
-            Ty::Major => Typed { ty: Ty::Int, ..t },
-            _ => t,
+            Ty::Major => Typed { ty: Ty::Int, ..t }.present(),
+            _ => t.present(),
         }
-        .present()?;
-        let t = self.closed(t, name)?;
-        let value = match &t.parts {
-            Some(parts) => text_value(parts),
-            None => Value::Expr(t.code.clone()),
-        };
-        Ok((value, t))
     }
 
     /// The text of the input from `node` to the next node at its level, as
@@ -929,11 +997,28 @@ impl<'a> Play<'a> {
             )];
         };
         let mut out = Vec::new();
+        let outside = self.st.notified.len();
+        let mut segment: Option<Segment> = None;
         for (i, node) in items.iter().enumerate() {
             let next = items.get(i + 1).map_or(end, |n| n.line);
             let mut inh = inh.clone();
+            inh.last &= i + 1 == items.len();
             self.tags(node, &mut inh);
             let before = self.st.clone();
+            if let Some(action) = meta_of(node) {
+                if let Err(reason) = self.meta(node, action, &inh, outside, &mut segment, &mut out)
+                {
+                    self.st = before;
+                    let item = self.not_converted(node, next, reason);
+                    out.push(self.guarded(item, node, &inh));
+                }
+                continue;
+            }
+            let start = Segment {
+                at: out.len(),
+                notified: self.st.notified.len(),
+                scope: self.st.scopes.last().cloned().unwrap_or_default(),
+            };
             let outer = self.st.on_request;
             self.st.on_request = inh.on_request();
             match self.task(node, next, &inh) {
@@ -942,10 +1027,17 @@ impl<'a> Play<'a> {
                     self.st = before;
                     let item = self.not_converted(node, next, reason);
                     out.push(self.guarded(item, node, &inh));
+                    // Its handlers stand where the step by hand needs them.
+                    let handlers = self.notified_by(node);
+                    self.st.notified.extend(handlers);
                 }
             }
             self.st.on_request = outer;
+            if self.st.notified.len() > start.notified {
+                segment.get_or_insert(start);
+            }
         }
+        self.segment = segment;
         out
     }
 
@@ -1148,6 +1240,9 @@ impl<'a> Play<'a> {
         let ops = match out {
             modules::Out::Values(entries) => {
                 return self.set_fact(node, entries, &inh, each.is_some());
+            }
+            modules::Out::File(file) => {
+                return self.include_vars(node, &file, &inh, each.is_some());
             }
             modules::Out::Ops(ops) => ops,
         };
@@ -1470,6 +1565,8 @@ impl<'a> Play<'a> {
                 });
             }
             if !notify.is_empty() {
+                self.out_of_order(&notify, line);
+                self.st.notified.extend(notify.iter().cloned());
                 // changed is null after an upgrade, which notifies nothing.
                 let latest = Prop::expr("state", source::string("latest"));
                 if step.head == "package" && props.contains(&latest) {
@@ -1575,7 +1672,7 @@ impl<'a> Play<'a> {
         Ok(Some(name))
     }
 
-    fn notify(&mut self, n: &Node) -> Result<Vec<String>, Reason> {
+    pub(crate) fn notify(&self, n: &Node) -> Result<Vec<String>, Reason> {
         let names: Vec<String> = match Arg::of(n) {
             Arg::List(items) => items
                 .iter()
@@ -1594,13 +1691,13 @@ impl<'a> Play<'a> {
         let mut out = Vec::new();
         for name in names {
             // Of several handlers with one name, the last one counts.
-            let named = self.handlers.iter().rposition(|(n, _, _)| *n == name);
+            let named = self.handlers.iter().rposition(|h| h.name == name);
             let found: Vec<String> = self
                 .handlers
                 .iter()
                 .enumerate()
-                .filter(|(i, (_, listen, _))| Some(*i) == named || listen.contains(&name))
-                .map(|(_, (_, _, ident))| ident.clone())
+                .filter(|(i, h)| Some(*i) == named || h.listen.contains(&name))
+                .map(|(_, h)| h.ident.clone())
                 .collect();
             if found.is_empty() {
                 return Err(format!("no handler of the play has the name {name:?}"));
@@ -1611,27 +1708,31 @@ impl<'a> Play<'a> {
                 }
             }
         }
+        // Ansible runs them in the order of their definition.
+        out.sort_by_key(|ident| self.handler_place(ident));
         Ok(out)
     }
 
-    fn set_fact(
-        &mut self,
+    /// Whether a task that sets variables has a tag that a run can leave out,
+    /// or why a `values` block cannot stand in its place.
+    pub(crate) fn settable(
+        &self,
         node: &Node,
-        entries: Vec<(String, Arg)>,
         inh: &Inherit,
         looped: bool,
-    ) -> Result<Vec<Item>, Reason> {
+        module: &str,
+    ) -> Result<bool, Reason> {
         if looped || node.get("when").is_some() || !inh.when.is_empty() {
-            return Err(
-                "set_fact with a condition or a loop is not converted: write the \
-                        value as an expression with if and else"
-                    .into(),
-            );
+            return Err(format!(
+                "{module} with a condition or a loop is not converted: write the \
+                 value as an expression with if and else"
+            ));
         }
         if inh.on_request() {
-            return Err("set_fact with the tag never is not converted: values has no tags".into());
+            return Err(format!(
+                "{module} with the tag never is not converted: values has no tags"
+            ));
         }
-        let selected = !inh.hook && inh.tags.iter().any(|t| t != "always");
         for key in [
             "register",
             "notify",
@@ -1641,9 +1742,32 @@ impl<'a> Play<'a> {
             "retries",
         ] {
             if node.get(key).is_some() {
-                return Err(format!("set_fact with {key} is not converted"));
+                return Err(format!("{module} with {key} is not converted"));
             }
         }
+        Ok(!inh.hook && inh.tags.iter().any(|t| t != "always"))
+    }
+
+    /// Notes that a run without the tags of a task has its variables too.
+    pub(crate) fn untagged(&mut self, line: usize, values: &[(String, Value)]) {
+        let names: Vec<&str> = values.iter().map(|(n, _)| n.as_str()).collect();
+        self.note(
+            line,
+            format!(
+                "values has no tags: every run has {}, also one that leaves its tags out",
+                names.join(", ")
+            ),
+        );
+    }
+
+    fn set_fact(
+        &mut self,
+        node: &Node,
+        entries: Vec<(String, Arg)>,
+        inh: &Inherit,
+        looped: bool,
+    ) -> Result<Vec<Item>, Reason> {
+        let selected = self.settable(node, inh, looped, "set_fact")?;
         let mut out = Vec::new();
         let mut converted = Vec::new();
         for (k, v) in &entries {
@@ -1663,24 +1787,11 @@ impl<'a> Play<'a> {
         }
         for (k, value, t) in converted {
             let ident = self.fresh(&k, node.line, "variable");
-            let binding = Binding {
-                known: t.known,
-                secret: t.secret,
-                fact: true,
-                ..Binding::new(ident.clone(), t.ty)
-            };
-            self.bind(&k, binding);
+            self.bind(&k, Binding::fact(ident.clone(), t));
             out.push((ident, value));
         }
         if selected {
-            let names: Vec<&str> = out.iter().map(|(n, _)| n.as_str()).collect();
-            self.note(
-                node.line,
-                format!(
-                    "values has no tags: every run has {}, also one that leaves its tags out",
-                    names.join(", ")
-                ),
-            );
+            self.untagged(node.line, &out);
         }
         let comments = node
             .get("name")
@@ -1723,6 +1834,7 @@ impl<'a> Play<'a> {
             let c = self.cond(&Arg::of(w), node.line)?;
             inner.known.extend_from_slice(&c.yes);
             inner.when.push(c);
+            inner.conditional = true;
             let mut words = Vec::new();
             condition_words(&Arg::of(w), &mut words);
             inner.reads.extend(self.reached(words));
@@ -1777,6 +1889,8 @@ impl<'a> Play<'a> {
         ] {
             self.st.scopes.push(HashMap::new());
             let mut inner = inner.clone();
+            // A hook runs before the handlers of the file, and only then.
+            inner.last &= !hooks;
             if part > 0 {
                 inner.hook = true;
                 inner.tags.clear();
@@ -1803,7 +1917,7 @@ impl<'a> Play<'a> {
     /// sets.
     fn private(&self, block: &Node) -> bool {
         let mut names = Vec::new();
-        names_set(block, &mut names);
+        self.sets(block, &mut names);
         let inside = self.counted(block);
         let path = &*self.input.path;
         let count = |n: &String| self.counts.get(path)?.get(n).copied();
@@ -1830,6 +1944,9 @@ impl<'a> Play<'a> {
         count_words(node, &mut out);
         for word in self.template_words(node) {
             *out.entry(word).or_default() += 1;
+        }
+        for (_, vars) in self.included_vars(node) {
+            count_words(&vars, &mut out);
         }
         out
     }
@@ -1967,7 +2084,10 @@ impl<'a> Play<'a> {
             .and_then(Node::items)
             .map(<[Node]>::to_vec)
             .unwrap_or_default();
-        self.name_handlers(&handler_nodes);
+        // The handlers end where the next key of the play starts.
+        let handlers_end = list_end(node, "handlers", end);
+        self.name_handlers(&handler_nodes, handlers_end);
+        self.handler_inherit = inh.clone();
         let mut steps = first;
         let start = steps.len();
         if !values.is_empty() {
@@ -1990,20 +2110,16 @@ impl<'a> Play<'a> {
                     .and_then(Node::items)
                     .is_some_and(|l| !l.is_empty())
             });
-            if later
-                && node.get("handlers").is_some()
-                && node.get(key).is_some_and(notifies)
-                && let Some((k, _)) = entries.iter().find(|(k, _)| k.text() == Some(key))
-            {
-                self.report(
-                    k.line,
-                    format!(
-                        "Ansible runs the notified handlers at the end of {key}, and the scenario only at its end: \
-                         the steps after {key} run before the handlers"
-                    ),
-                );
+            let inh = Inherit {
+                last: !later,
+                ..inh.clone()
+            };
+            let mut list = self.tasks(node.get(key), next, &inh);
+            if later && let Some(segment) = self.segment.take() {
+                let title = format!("Run the handlers of {key}");
+                let place = format!("the end of {key}");
+                self.run_handlers(&title, Vec::new(), &place, segment, &mut list);
             }
-            let list = self.tasks(node.get(key), next, &inh);
             steps.extend(list);
         }
         // The last role has nothing after it that its handlers could follow.
@@ -2017,16 +2133,14 @@ impl<'a> Play<'a> {
         };
         self.st.with_handlers.retain(|(_, line)| follows(*line));
         self.handlers_note(node.line);
-        // The handlers end where the next key of the play starts.
-        let handlers_end = list_end(node, "handlers", end);
-        let handlers = self.handler_bodies(&handler_nodes, handlers_end, &inh);
+        let handlers = self.file_handlers();
         self.finish(&mut file, steps, start, handlers);
         Some(file)
     }
 
     /// Names the handlers. It stands before the tasks, which notify them.
-    pub(crate) fn name_handlers(&mut self, nodes: &[Node]) {
-        for h in nodes {
+    pub(crate) fn name_handlers(&mut self, nodes: &[Node], end: usize) {
+        for (i, h) in nodes.iter().enumerate() {
             let name = h.get("name").and_then(Node::text).map(str::to_owned);
             let listen: Vec<String> = h
                 .get("listen")
@@ -2040,57 +2154,55 @@ impl<'a> Play<'a> {
             let name = name.unwrap_or_default();
             self.known_handlers
                 .push((name.clone(), crate::roles::shape(h)));
-            self.handlers.push((name, listen, ident));
+            self.handlers.push(Known {
+                name,
+                listen,
+                ident,
+                input: self.input.clone(),
+                node: h.clone(),
+                end: nodes.get(i + 1).map_or(end, |n| n.line),
+            });
         }
     }
 
-    /// Converts the handlers `nodes`, whose list ends at the line `end`.
-    pub(crate) fn handler_bodies(
-        &mut self,
-        nodes: &[Node],
-        end: usize,
-        inh: &Inherit,
-    ) -> Vec<Handler> {
-        let mut handlers = Vec::new();
-        for (i, h) in nodes.iter().enumerate() {
-            let next = nodes.get(i + 1).map_or(end, |n| n.line);
-            let ident = self.handlers[i].2.clone();
-            let before = self.st.clone();
-            // listen names the handler; it is no keyword of the task.
-            let mut task = h.clone();
-            if let crate::yaml::Kind::Map(list) = &mut task.kind {
-                list.retain(|(k, _)| !matches!(k.text(), Some("listen" | "tags")));
-            }
-            // A handler has no tags, in Ansible and in Runcil.
-            let inh = Inherit {
-                hook: true,
-                handler: true,
-                tags: Vec::new(),
-                ..inh.clone()
-            };
-            self.st.scopes.push(HashMap::new());
-            let body = match self.task(&task, next, &inh) {
-                Ok(items) => {
-                    let scope = self.st.scopes.pop().unwrap_or_default();
-                    for name in scope.into_keys() {
-                        let reason = kept(&name, h.line);
-                        self.st.hidden.insert(name, reason);
-                    }
-                    items
-                }
-                Err(reason) => {
-                    self.st = before;
-                    let item = self.not_converted(h, next, reason);
-                    vec![self.guarded(item, &task, &inh)]
-                }
-            };
-            handlers.push(Handler {
-                comments: Vec::new(),
-                name: ident,
-                steps: body,
-            });
+    /// Converts a handler.
+    pub(crate) fn handler_body(&mut self, handler: &Known, inh: &Inherit) -> Handler {
+        let h = &handler.node;
+        let before = self.st.clone();
+        // listen names the handler; it is no keyword of the task.
+        let mut task = h.clone();
+        if let crate::yaml::Kind::Map(list) = &mut task.kind {
+            list.retain(|(k, _)| !matches!(k.text(), Some("listen" | "tags")));
         }
-        handlers
+        // A handler has no tags, in Ansible and in Runcil.
+        let inh = Inherit {
+            hook: true,
+            handler: true,
+            last: false,
+            tags: Vec::new(),
+            ..inh.clone()
+        };
+        self.st.scopes.push(HashMap::new());
+        let steps = match self.task(&task, handler.end, &inh) {
+            Ok(items) => {
+                let scope = self.st.scopes.pop().unwrap_or_default();
+                for name in scope.into_keys() {
+                    let reason = kept(&name, h.line);
+                    self.st.hidden.insert(name, reason);
+                }
+                items
+            }
+            Err(reason) => {
+                self.st = before;
+                let item = self.not_converted(h, handler.end, reason);
+                vec![self.guarded(item, &task, &inh)]
+            }
+        };
+        Handler {
+            comments: Vec::new(),
+            name: handler.ident.clone(),
+            steps,
+        }
     }
 
     /// Puts the declarations and the steps into the file. The step `facts`,
@@ -2113,6 +2225,8 @@ impl<'a> Play<'a> {
             }
             steps.insert(start, Item::Step(step));
         }
+        let names: HashSet<String> = handlers.iter().map(|h| h.name.clone()).collect();
+        distinct(&mut steps, &names);
         let own = std::mem::take(&mut self.st.file);
         *file = File {
             doc: std::mem::take(&mut file.doc),
@@ -2128,12 +2242,25 @@ impl<'a> Play<'a> {
         let mut candidate = base.clone();
         let mut n = 1;
         while RESERVED.contains(&candidate.as_str())
-            || self.handlers.iter().any(|(_, _, i)| *i == candidate)
+            || self.handlers.iter().any(|h| h.ident == candidate)
         {
             n += 1;
             candidate = format!("{base}_{n}");
         }
         candidate
+    }
+
+    /// Declares a secret for a value under `!vault`, and reports it.
+    pub(crate) fn vault(&mut self, name: &str, line: usize) -> Binding {
+        let b = self.secret(name, line);
+        self.report(
+            line,
+            format!(
+                "the value of {name} is under !vault and is not converted: give it as the secret {}",
+                b.ident
+            ),
+        );
+        b
     }
 
     pub(crate) fn play_vars(&mut self, vars: &Node) -> Vec<(String, Value)> {
@@ -2154,14 +2281,7 @@ impl<'a> Play<'a> {
             }
             let arg = Arg::of(v);
             if arg.scalar() == Some(&Scalar::Vault) {
-                let b = self.secret(&name, k.line);
-                self.report(
-                    k.line,
-                    format!(
-                        "the value of {name} is under !vault and is not converted: give it as the secret {}",
-                        b.ident
-                    ),
-                );
+                let b = self.vault(&name, k.line);
                 self.bind(&name, b);
                 continue;
             }
@@ -2262,7 +2382,7 @@ impl<'a> Play<'a> {
     }
 
     /// Declares a parameter for a variable whose value is not converted.
-    fn unread_value(&mut self, line: usize, name: &str, reason: &str) {
+    pub(crate) fn unread_value(&mut self, line: usize, name: &str, reason: &str) {
         let ident = self.fresh(name, line, "variable");
         self.report(
             line,
@@ -2324,6 +2444,24 @@ impl<'a> Play<'a> {
     }
 
     /// Remembers the variables that the value of `ident` reads.
+    /// What a value reads, and what those names stand for.
+    pub(crate) fn reads_of(&self, ident: &str) -> Vec<(String, String)> {
+        let lazy = self.st.lazy.get(ident);
+        lazy.map(|l| l.reads.clone()).unwrap_or_default()
+    }
+
+    /// Remembers what a value of `include_vars` reads.
+    pub(crate) fn reads_later(&mut self, ident: &str, reads: Vec<(String, String)>) {
+        if !reads.is_empty() {
+            let lazy = Lazy {
+                value: Arg::string(""),
+                default: false,
+                reads,
+            };
+            self.st.lazy.insert(ident.to_owned(), lazy);
+        }
+    }
+
     fn remember(&mut self, ident: &str, arg: &Arg, default: bool) {
         let reads: Vec<(String, String)> = names_read(arg)
             .into_iter()
@@ -2446,16 +2584,6 @@ impl<'a> Play<'a> {
     }
 }
 
-/// Whether a task of the list, or of a block in it, notifies a handler.
-fn notifies(list: &Node) -> bool {
-    list.items().unwrap_or_default().iter().any(|task| {
-        task.get("notify").is_some()
-            || ["block", "rescue", "always"]
-                .iter()
-                .any(|k| task.get(k).is_some_and(notifies))
-    })
-}
-
 /// Where the list under `key` of a play or a block ends: at the next key, or
 /// at `end`.
 fn list_end(node: &Node, key: &str, end: usize) -> usize {
@@ -2514,7 +2642,7 @@ pub(crate) fn template_file(dirs: &[PathBuf], src: &str) -> Option<PathBuf> {
 }
 
 /// The file `src` below the directory `kind` of one of `dirs`, or right in it.
-fn source_file(dirs: &[PathBuf], kind: &str, src: &str) -> Option<PathBuf> {
+pub(crate) fn source_file(dirs: &[PathBuf], kind: &str, src: &str) -> Option<PathBuf> {
     let rel = Path::new(src);
     let plain = rel
         .components()
@@ -2570,7 +2698,7 @@ fn kept(name: &str, line: usize) -> Reason {
 /// An error if a task sets a variable that the condition of an enclosing
 /// block reads. Ansible evaluates that condition again for every task, and
 /// the scenario evaluates it once, for the block.
-fn not_read(what: &str, name: &str, reads: &[String]) -> Result<(), Reason> {
+pub(crate) fn not_read(what: &str, name: &str, reads: &[String]) -> Result<(), Reason> {
     if !reads.iter().any(|r| r == name) {
         return Ok(());
     }
@@ -2599,7 +2727,7 @@ pub(crate) fn condition_words(a: &Arg, out: &mut Vec<String>) {
 }
 
 /// The names that the templates in `a` read, and other words in them.
-fn names_read(a: &Arg) -> Vec<String> {
+pub(crate) fn names_read(a: &Arg) -> Vec<String> {
     let mut out = Vec::new();
     let mut todo = vec![a];
     while let Some(a) = todo.pop() {

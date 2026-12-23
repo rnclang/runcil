@@ -10,6 +10,7 @@
 
 mod args;
 mod expr;
+mod flush;
 mod inventory;
 mod jinja;
 mod modules;
@@ -17,6 +18,7 @@ mod options;
 mod play;
 mod roles;
 mod source;
+mod system_vars;
 mod template;
 mod typed;
 mod uses;

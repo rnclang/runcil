@@ -1,0 +1,350 @@
+//! `meta: flush_handlers`, and the end of a section of a play, where Ansible
+//! runs the notified handlers before the next task. A group with the handlers
+//! does the same: they run when the group ends.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::play::{Binding, Inherit, Input, Play, Reason};
+use crate::source::{self, Group, Handler, Item, Prop, Value};
+use crate::yaml::Node;
+
+/// A handler of the input.
+#[derive(Debug, Clone)]
+pub(crate) struct Known {
+    /// The name, empty for a handler that has none.
+    pub name: String,
+    /// The topics of `listen`.
+    pub listen: Vec<String>,
+    /// The name of the scenario.
+    pub ident: String,
+    /// The file and the node, and the line where it ends.
+    pub input: Input,
+    pub node: Node,
+    pub end: usize,
+}
+
+/// The tasks of a list since the first one that notified a handler which did
+/// not run yet.
+#[derive(Debug, Clone)]
+pub(crate) struct Segment {
+    /// How many items stand before them.
+    pub at: usize,
+    /// How many notifications waited before them.
+    pub notified: usize,
+    /// The names that the list had before them.
+    pub scope: HashMap<String, Binding>,
+}
+
+/// The value of `meta`, if the task is one.
+pub(crate) fn meta_of(node: &Node) -> Option<&str> {
+    let entries = node.entries()?.iter();
+    let mut found =
+        entries.filter(|(k, _)| matches!(k.text(), Some("meta" | "ansible.builtin.meta")));
+    Some(found.next()?.1.text().unwrap_or_default().trim())
+}
+
+/// Whether the value of a key `meta` is `flush_handlers`.
+pub(crate) fn flushes(value: &Node) -> bool {
+    value.text().is_some_and(|t| t.trim() == "flush_handlers")
+}
+
+/// The handlers that the steps notify themselves.
+fn targets(prop: &Prop) -> Vec<&str> {
+    match &prop.value {
+        Value::Expr(list) if prop.key == "notify" => {
+            let list = list.trim_matches(['[', ']']);
+            list.split(", ").collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Gives the handlers in `names` their new names below `list`. A group that
+/// declares a handler with the same name means its own.
+fn rename(list: &mut [Item], names: &HashMap<String, String>) {
+    for item in list {
+        match item {
+            Item::Step(step) => {
+                for prop in &mut step.props {
+                    let new: Vec<&str> = targets(prop)
+                        .into_iter()
+                        .map(|n| names.get(n).map_or(n, String::as_str))
+                        .collect();
+                    if new.len() > 1 {
+                        prop.value = Value::Expr(format!("[{}]", new.join(", ")));
+                    } else if let [name] = new[..] {
+                        prop.value = Value::Expr(name.to_owned());
+                    }
+                }
+            }
+            Item::Group(group) => {
+                let mut names = names.clone();
+                names.retain(|name, _| group.handlers.iter().all(|h| h.name != *name));
+                for list in [&mut group.steps, &mut group.on_failure, &mut group.always] {
+                    rename(list, &names);
+                }
+                for handler in &mut group.handlers {
+                    rename(&mut handler.steps, &names);
+                }
+            }
+            Item::Values(..) | Item::Comment(_) => {}
+        }
+    }
+}
+
+/// Gives a handler of a group another name if a scope around the group has a
+/// handler with the same one: a name cannot hide another.
+pub(crate) fn distinct(list: &mut [Item], outer: &HashSet<String>) {
+    for item in list {
+        let Item::Group(group) = item else {
+            continue;
+        };
+        let mut inner = outer.clone();
+        inner.extend(group.handlers.iter().map(|h| h.name.clone()));
+        let mut names = HashMap::new();
+        for handler in group
+            .handlers
+            .iter_mut()
+            .filter(|h| outer.contains(&h.name))
+        {
+            let free = (2..).map(|n| format!("{}_{n}", handler.name));
+            let new = free
+                .into_iter()
+                .find(|n| !inner.contains(n))
+                .expect("a number");
+            inner.insert(new.clone());
+            names.insert(std::mem::replace(&mut handler.name, new.clone()), new);
+        }
+        for list in [&mut group.steps, &mut group.on_failure, &mut group.always] {
+            rename(list, &names);
+            distinct(list, &inner);
+        }
+        for handler in &mut group.handlers {
+            rename(&mut handler.steps, &names);
+        }
+    }
+}
+
+impl Play<'_> {
+    /// Converts a task `meta` at the end of `out`.
+    pub(crate) fn meta(
+        &mut self,
+        node: &Node,
+        action: &str,
+        inh: &Inherit,
+        outside: usize,
+        segment: &mut Option<Segment>,
+        out: &mut Vec<Item>,
+    ) -> Result<(), Reason> {
+        match action {
+            "noop" => return Ok(()),
+            "flush_handlers" => {}
+            "end_host" | "end_play" | "end_batch" | "end_role" => {
+                return Err(format!(
+                    "meta: {action} is not converted: no step ends a scenario with success, so put the tasks after it into a group with the opposite condition"
+                ));
+            }
+            "reset_connection" => {
+                return Err("meta: reset_connection is not converted: a scenario keeps its session, so put the tasks after it into a scenario of its own".into());
+            }
+            _ => return Err(format!("meta: {action} is not converted")),
+        }
+        for (k, _) in node.entries().unwrap_or_default() {
+            let key = k.text().unwrap_or_default();
+            if !matches!(key, "name" | "tags" | "meta" | "ansible.builtin.meta") {
+                return Err(format!(
+                    "flush_handlers with {key} is not converted: a group runs its handlers in every run"
+                ));
+            }
+        }
+        // The condition of a block around it needs no care: the tasks that
+        // notify the handlers of the group have the same one.
+        if inh.handler {
+            return Err("flush_handlers in a handler is not converted".into());
+        }
+        if inh.on_request() {
+            return Err("flush_handlers with the tag never is not converted: a group runs its handlers in every run".into());
+        }
+        self.st.flushes = true;
+        // The handlers of the file run there anyway.
+        if inh.last {
+            self.st.flushed_last = !inh.conditional;
+            return Ok(());
+        }
+        if outside > 0 {
+            return Err("flush_handlers is not converted there: a task before the block or the file notified a handler, and the group for flush_handlers has to hold that task too".into());
+        }
+        let title = node.get("name").and_then(Node::text);
+        let comment = title.map(|t| vec![t.to_owned()]).unwrap_or_default();
+        let Some(segment) = segment.take() else {
+            self.note(
+                node.line,
+                "no converted task before flush_handlers notifies a handler, so it is left out"
+                    .into(),
+            );
+            return Ok(());
+        };
+        if !self.st.tags.is_empty() && !inh.tags.iter().any(|t| t == "always") {
+            self.note(
+                node.line,
+                "the handlers run at the end of the group in every run, also in one with --tags that leaves flush_handlers out in Ansible".into(),
+            );
+        }
+        let kept = format!("flush_handlers at line {}", node.line);
+        self.run_handlers(
+            "Run the handlers after these steps",
+            comment,
+            &kept,
+            segment,
+            out,
+        );
+        Ok(())
+    }
+
+    /// Puts the steps of the segment into a group with the handlers that they
+    /// notify. `place` names where the group ends.
+    pub(crate) fn run_handlers(
+        &mut self,
+        title: &str,
+        comments: Vec<String>,
+        place: &str,
+        segment: Segment,
+        out: &mut Vec<Item>,
+    ) {
+        let notified = std::mem::take(&mut self.st.notified);
+        let names = self.reached_handlers(notified);
+        let handlers = self.handlers_named(&names);
+        self.st.grouped.extend(names);
+        let mut steps = out.split_off(segment.at);
+        let mut group = match steps.as_mut_slice() {
+            // A group whose end is the same place gets the handlers itself.
+            [Item::Group(g)]
+                if g.on_failure.is_empty() && g.always.is_empty() && g.handlers.is_empty() =>
+            {
+                std::mem::take(g)
+            }
+            _ => Group {
+                title: source::string(title),
+                steps,
+                ..Group::default()
+            },
+        };
+        group.comments.splice(0..0, comments);
+        group.handlers = handlers;
+        out.push(Item::Group(group));
+        // A group keeps the names of its steps.
+        let scope = self.st.scopes.last_mut().expect("a scope");
+        let new: Vec<String> = scope
+            .iter()
+            .filter(|(name, b)| {
+                b.fact
+                    && segment
+                        .scope
+                        .get(*name)
+                        .is_none_or(|old| old.ident != b.ident)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in new {
+            match segment.scope.get(&name) {
+                Some(old) => scope.insert(name.clone(), old.clone()),
+                None => scope.remove(&name),
+            };
+            let reason = format!(
+                "{name} is set before {place}, whose steps are a group, and a group keeps its names"
+            );
+            self.st.hidden.insert(name, reason);
+        }
+    }
+
+    /// The place of a handler in the order of the input.
+    pub(crate) fn handler_place(&self, ident: &str) -> Option<usize> {
+        self.handlers.iter().position(|h| h.ident == ident)
+    }
+
+    /// Reports the handlers that Ansible runs before one that waits already.
+    /// It runs them in the order of their definition, and a scenario in the
+    /// order in which they are notified. A handler that an earlier step
+    /// notifies too is no exception: that step can change nothing.
+    pub(crate) fn out_of_order(&mut self, notify: &[String], line: usize) {
+        for new in notify {
+            let place = self.handler_place(new);
+            let waits = self.st.notified.iter();
+            let Some(first) = waits
+                .clone()
+                .find(|n| self.handler_place(n) > place)
+                .cloned()
+            else {
+                continue;
+            };
+            if self.st.disordered.insert((first.clone(), new.clone())) {
+                self.report(
+                    line,
+                    format!(
+                        "Ansible runs the handler {new} before {first}, in the order of their definition; the scenario runs first what is notified first, and that is {first}: notify {new} in an earlier step, or put both into one handler"
+                    ),
+                );
+            }
+        }
+    }
+
+    /// `names` and the handlers that these handlers notify, in the order of
+    /// the input.
+    fn reached_handlers(&mut self, names: Vec<String>) -> Vec<String> {
+        let mut found: HashSet<String> = HashSet::new();
+        let mut todo = names;
+        while let Some(name) = todo.pop() {
+            let node = self.handlers.iter().find(|h| h.ident == name);
+            let Some(node) = node.map(|h| h.node.clone()) else {
+                continue;
+            };
+            if found.insert(name) {
+                todo.extend(self.notified_by(&node));
+            }
+        }
+        let all = self.handlers.iter().map(|h| h.ident.clone());
+        all.filter(|i| found.contains(i)).collect()
+    }
+
+    /// The handlers that the task, or the tasks of a block, name in `notify`.
+    pub(crate) fn notified_by(&self, node: &Node) -> Vec<String> {
+        let own = node.get("notify").and_then(|n| self.notify(n).ok());
+        let mut out = own.unwrap_or_default();
+        for part in ["block", "rescue", "always"] {
+            for task in node.get(part).and_then(Node::items).unwrap_or_default() {
+                out.extend(self.notified_by(task));
+            }
+        }
+        out
+    }
+
+    /// Converts the handlers with these names of the scenario.
+    fn handlers_named(&mut self, names: &[String]) -> Vec<Handler> {
+        let nodes: Vec<Known> = self
+            .handlers
+            .iter()
+            .filter(|h| names.contains(&h.ident))
+            .cloned()
+            .collect();
+        let inh = self.handler_inherit.clone();
+        let before = self.st.notified.clone();
+        let out = nodes
+            .iter()
+            .map(|h| self.reading(&h.input, |p| p.handler_body(h, &inh)))
+            .collect();
+        self.st.notified = before;
+        out
+    }
+
+    /// The handlers of the file: all of them, except those that only the
+    /// steps of groups with their own handlers notify.
+    pub(crate) fn file_handlers(&mut self) -> Vec<Handler> {
+        let notified = self.st.notified.clone();
+        let reached = self.reached_handlers(notified);
+        let all = self.handlers.iter().map(|h| h.ident.clone());
+        let names: Vec<String> = all
+            .filter(|i| reached.contains(i) || !self.st.grouped.contains(i))
+            .collect();
+        self.handlers_named(&names)
+    }
+}

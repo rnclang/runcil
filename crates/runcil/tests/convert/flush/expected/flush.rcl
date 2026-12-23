@@ -1,0 +1,76 @@
+## Deploy the shop
+##
+## Converted from flush.yml:3. Ansible ran the play on the hosts shop.
+
+import "std/systemd" as systemd
+
+resources:
+    company_list: text "./files/company.list"
+    shop_service: text "./files/shop.service"
+
+handler reload_nginx:
+    sudo.service.reload "nginx":
+        title: "Reload nginx"
+
+handler restart_the_shop:
+    sudo.service.restart "shop":
+        title: "Restart the shop"
+
+values:
+    shop_port: 8080
+
+group "Run the handlers of pre_tasks":
+    handler refresh_the_packages:
+        sudo.exec "apt-get update":
+            title: "Refresh the packages"
+
+    steps:
+        sudo.file "/etc/apt/sources.list.d/company.list":
+            title: "Add the repository of the company"
+            content: resources.company_list
+            mode: 0o644
+            notify: refresh_the_packages
+
+# Start the new release before the check
+group "Run the handlers after these steps":
+    handler read_the_units_again:
+        sudo.systemd.reload:
+            title: "Read the units again"
+
+    handler restart_the_shop_2:
+        sudo.service.restart "shop":
+            title: "Restart the shop"
+
+    steps:
+        sudo.package "company-shop":
+            title: "Install the shop"
+            notify: restart_the_shop_2
+
+        sudo.file "/etc/systemd/system/shop.service":
+            title: "Install the unit"
+            content: resources.shop_service
+            mode: 0o644
+            notify: [read_the_units_again, restart_the_shop_2]
+
+sudo.exec "curl -fsS http://localhost:$shop_port/health" as health:
+    title: "Wait for the shop"
+    policy:
+        attempts: 11
+        delay: 3s
+        changedWhen: false
+
+sudo.file "/etc/nginx/conf.d/shop.conf":
+    title: "Publish the shop"
+    content: f|
+        server {
+          listen 80;
+          location / { proxy_pass http://127.0.0.1:$shop_port; }
+        }
+    mode: 0o644
+    notify: reload_nginx
+
+sudo.file.line "/etc/shop/logging.conf":
+    title: "Keep fewer old logs"
+    line: "keep=7"
+    pattern: "^keep="
+    notify: restart_the_shop

@@ -1,0 +1,25 @@
+---
+# A web server on Debian and on Red Hat.
+- name: Install the web server
+  hosts: web
+  become: true
+  tasks:
+    - name: Names that differ by the distribution
+      ansible.builtin.include_vars: "packages-{{ ansible_facts['distribution'] | lower }}.yml"
+
+    - name: Settings of the site
+      ansible.builtin.include_vars:
+        file: site-settings.yml
+
+    - name: Install the tools
+      ansible.builtin.package:
+        name: "{{ tools }}"
+        state: present
+
+    - name: Say where the site is
+      ansible.builtin.debug:
+        msg: "{{ site_name }} is in {{ site_root }}"
+
+    - name: Set up the web server
+      ansible.builtin.include_role:
+        name: webserver

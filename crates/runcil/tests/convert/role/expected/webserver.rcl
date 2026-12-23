@@ -28,7 +28,7 @@ fail "Not converted: the role firewall is not next to this role: put it there an
 
 # - name: Read the variables of the system
 #   include_vars: "{{ ansible_os_family }}.yml"
-fail "Not converted: include_vars is not converted: write the variables into vars or give them as parameters (webserver/tasks/main.yml:2)"
+fail "Not converted: include_vars finds no file in vars/ for a system that the converter knows (webserver/tasks/main.yml:2)"
 
 # - name: Install for the system
 #   include_tasks: "setup-{{ ansible_os_family }}.yml"
