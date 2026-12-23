@@ -40,11 +40,16 @@ curl -fLO "$url/runcil-$version-$system.tar.zst"
 curl -fLO "$url/SHA256SUMS"
 ```
 
-Compare the digest. It must print `OK` for the archive.
+Compare the digest. It must print `OK` for the archive. On Linux:
 
 ```sh
-sha256sum --ignore-missing --check SHA256SUMS         # Linux
-shasum -a 256 --ignore-missing --check SHA256SUMS     # macOS
+sha256sum --ignore-missing --check SHA256SUMS
+```
+
+On macOS:
+
+```sh
+shasum -a 256 --ignore-missing --check SHA256SUMS
 ```
 
 The digests show that the download is complete. To see that the files come
@@ -52,7 +57,8 @@ from the release workflow of this repository, check the provenance
 attestation with the [GitHub CLI](https://cli.github.com/):
 
 ```sh
-gh attestation verify "runcil-$version-$system.tar.zst" --repo rnclang/runcil
+gh attestation verify "runcil-$version-$system.tar.zst" --repo rnclang/runcil \
+  --source-ref "refs/tags/v$version"
 ```
 
 or the signature of `SHA256SUMS` with
@@ -66,8 +72,8 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   SHA256SUMS
 ```
 
-Either check is enough. There is no key to download: the signature has the
-identity of the workflow and of the tag.
+Either check is enough. There is no key to download: both look for this
+repository and this tag, so an older release under a new name does not pass.
 
 ## Install the full archive
 
