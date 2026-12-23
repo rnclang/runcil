@@ -14,6 +14,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # A program that a step starts writes no record of its run.
+  RUNCIL_HISTORY: "off"
 
 jobs:
   check:
@@ -55,6 +57,7 @@ jobs:
           --skip tool_cases_of_the_specification
           --skip test_projects_of_the_specification
           --skip evaluate_cases_of_the_specification
+          --skip run_cases_of_the_specification
 
       # A new checkout has no rnclang/. Its build takes the files of the
       # specification from the cache of archives that the steps above filled,
@@ -178,7 +181,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 9d323bb42250d8acc282f33a99fc707baaa2f2c0
+      RUNTIME_REVISION: e72b171770e3e3a67ca6bd3c9b6191d7de3b9e5a
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}
@@ -244,6 +247,14 @@ jobs:
           cargo xtask spec
           for target in $TARGETS; do
             cargo xtask pack --target "$target" > /dev/null
+          done
+          # The programs of the stage run that this runner starts need the
+          # packs that speak the world protocol.
+          for target in $TARGETS; do
+            case "$HOST $target" in
+              *apple*linux*) ;;
+              *) cargo xtask pack --target "$target" --variant test > /dev/null ;;
+            esac
           done
           ls target/packs
 

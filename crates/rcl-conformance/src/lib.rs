@@ -6,9 +6,11 @@
 
 use std::path::Path;
 
+mod run;
 mod tests;
 pub mod yaml;
 
+pub use run::{RunCase, RunEnd, RunError, run_cases};
 pub use tests::{DocCase, FailedTest, TestCase, doc_cases, test_cases};
 
 use rcl_contract::{Contract, Profile};

@@ -1735,6 +1735,241 @@
         "output"
       ],
       "symbol": "rcl_op_random_string"
+    },
+    {
+      "args": [
+        "url",
+        "headers",
+        "expect",
+        "maxBody",
+        "redirects",
+        "user",
+        "password",
+        "ca",
+        "connectTimeout"
+      ],
+      "name": "net/http.get",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output",
+        "statusCode",
+        "headers",
+        "body"
+      ],
+      "symbol": "rcl_op_http_get"
+    },
+    {
+      "args": [
+        "url",
+        "headers",
+        "body",
+        "expect",
+        "maxBody",
+        "readOnly",
+        "user",
+        "password",
+        "ca",
+        "connectTimeout"
+      ],
+      "name": "net/http.post",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output",
+        "statusCode",
+        "headers",
+        "body"
+      ],
+      "symbol": "rcl_op_http_post"
+    },
+    {
+      "args": [
+        "url",
+        "headers",
+        "body",
+        "expect",
+        "maxBody",
+        "readOnly",
+        "user",
+        "password",
+        "ca",
+        "connectTimeout"
+      ],
+      "name": "net/http.put",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output",
+        "statusCode",
+        "headers",
+        "body"
+      ],
+      "symbol": "rcl_op_http_put"
+    },
+    {
+      "args": [
+        "url",
+        "headers",
+        "body",
+        "expect",
+        "maxBody",
+        "readOnly",
+        "user",
+        "password",
+        "ca",
+        "connectTimeout"
+      ],
+      "name": "net/http.patch",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output",
+        "statusCode",
+        "headers",
+        "body"
+      ],
+      "symbol": "rcl_op_http_patch"
+    },
+    {
+      "args": [
+        "url",
+        "headers",
+        "expect",
+        "maxBody",
+        "readOnly",
+        "user",
+        "password",
+        "ca",
+        "connectTimeout"
+      ],
+      "name": "net/http.delete",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output",
+        "statusCode",
+        "headers",
+        "body"
+      ],
+      "symbol": "rcl_op_http_delete"
+    },
+    {
+      "args": [
+        "url",
+        "headers",
+        "expect",
+        "user",
+        "password",
+        "ca",
+        "connectTimeout"
+      ],
+      "name": "net/http.check",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output",
+        "statusCode"
+      ],
+      "symbol": "rcl_op_http_check"
+    },
+    {
+      "args": [
+        "url",
+        "to",
+        "sha256",
+        "mode",
+        "headers",
+        "redirects",
+        "user",
+        "password",
+        "ca",
+        "connectTimeout"
+      ],
+      "name": "net/net.download",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_net_download"
+    },
+    {
+      "args": [
+        "path",
+        "to",
+        "method",
+        "headers",
+        "expect",
+        "user",
+        "password",
+        "ca",
+        "connectTimeout"
+      ],
+      "name": "net/net.upload",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output",
+        "statusCode"
+      ],
+      "symbol": "rcl_op_net_upload"
     }
   ],
   "properties": {
@@ -1809,6 +2044,27 @@
         "connectTimeout"
       ],
       "symbol": "rcl_session_sudo",
+      "via": "via"
+    },
+    {
+      "name": "ssh/ssh",
+      "settings": [
+        "host",
+        "port",
+        "user",
+        "os",
+        "identity",
+        "passphrase",
+        "password",
+        "agent",
+        "verify",
+        "knownHosts",
+        "hostKey",
+        "via",
+        "connectTimeout",
+        "keepAlive"
+      ],
+      "symbol": "rcl_session_ssh",
       "via": "via"
     }
   ],
@@ -2097,9 +2353,42 @@
         {
           "name": "session_count",
           "optional": true
+        },
+        {
+          "name": "entry",
+          "optional": true
+        },
+        {
+          "name": "entry_len",
+          "optional": true
+        },
+        {
+          "name": "sources",
+          "optional": true
+        },
+        {
+          "name": "source_count",
+          "optional": true
         }
       ],
       "name": "rcl_program"
+    },
+    {
+      "fields": [
+        {
+          "name": "file",
+          "optional": false
+        },
+        {
+          "name": "file_len",
+          "optional": false
+        },
+        {
+          "name": "sha256",
+          "optional": false
+        }
+      ],
+      "name": "rcl_source"
     },
     {
       "fields": [

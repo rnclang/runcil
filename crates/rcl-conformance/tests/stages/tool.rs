@@ -158,7 +158,8 @@ impl Runner {
         }
         command
             .current_dir(path)
-            .env("RUNCIL_CACHE", self.work.join("cache"));
+            .env("RUNCIL_CACHE", self.work.join("cache"))
+            .env("RUNCIL_HISTORY", "off");
         command
     }
 }

@@ -92,6 +92,8 @@ pub struct Programs {
     targets: Vec<Target>,
     host: Target,
     work: PathBuf,
+    /// Whether the programs work on the machines of the harness.
+    scripted: bool,
 }
 
 impl Programs {
@@ -99,7 +101,10 @@ impl Programs {
     /// `RUN` names the targets whose programs this machine starts, such as
     /// `linux/amd64 linux/arm64`. Without it, there is only the target of
     /// this machine.
-    pub fn new(stage: &str) -> Self {
+    ///
+    /// `scripted` programs come from the test pack, which is next to the
+    /// pack of its target.
+    pub fn new(stage: &str, scripted: bool) -> Self {
         let host = Target::host().expect("a machine that is a build target");
         let targets = match env::var("RUN") {
             Ok(names) => names
@@ -118,6 +123,7 @@ impl Programs {
             targets,
             host,
             work,
+            scripted,
         }
     }
 
@@ -176,7 +182,11 @@ impl Programs {
             .toolchain
             .pack(toolchain_target(target))
             .map_err(|e| e.0)?;
-        Pack::load(&part.dir).map_err(|e| e.0)
+        let mut dir = part.dir.into_os_string();
+        if self.scripted {
+            dir.push("-test");
+        }
+        Pack::load(Path::new(&dir)).map_err(|e| e.0)
     }
 
     /// Builds the program of `cases` for `target` with one link. Its cases
@@ -196,7 +206,7 @@ impl Programs {
             llvm_as: program("llvm-as")?,
             lld: program("lld")?,
         };
-        let pack = Pack::load(&parts.pack.dir).map_err(|e| e.0)?;
+        let pack = self.pack(target)?;
         let cases: Vec<Case<'_>> = cases
             .iter()
             .map(|c| Case {
@@ -235,8 +245,8 @@ pub struct Program {
 }
 
 impl Program {
-    /// Starts the case `index` with `args` and waits for its end.
-    pub fn run(&self, index: usize, args: &Value) -> Result<Output, String> {
+    /// The command of a case, which reports its events as JSON.
+    pub fn command(&self) -> Command {
         let mut command = match self.emulator {
             Some(emulator) => {
                 let mut command = Command::new(emulator);
@@ -245,9 +255,17 @@ impl Program {
             }
             None => Command::new(&self.path),
         };
-        let mut child = command
+        command
             .args(["--events", "json"])
-            .env_remove("RUNCIL_WORLD")
+            .env("RUNCIL_HISTORY", "off")
+            .env_remove("RUNCIL_WORLD");
+        command
+    }
+
+    /// Starts the case `index` with `args` and waits for its end.
+    pub fn run(&self, index: usize, args: &Value) -> Result<Output, String> {
+        let mut child = self
+            .command()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

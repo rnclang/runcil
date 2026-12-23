@@ -484,6 +484,12 @@ fn development_parts_come_first_and_are_not_verified() {
     fs::create_dir_all(&kit_dir).expect("mkdir");
     let pack_json = manifest(Kind::Pack, host().rust(), "23.1.5", &[]);
     fs::write(pack_dir.join("pack.json"), &pack_json).expect("write");
+    // The name sorts before the normal pack, and the pack is still not used.
+    let test_dir = packs.0.join("a-test");
+    fs::create_dir_all(&test_dir).expect("mkdir");
+    let mut test: serde_json::Value = serde_json::from_slice(&pack_json).expect("JSON");
+    test["variant"] = "test".into();
+    fs::write(test_dir.join("pack.json"), test.to_string()).expect("write");
 
     // Each row: the LLVM of the kit, and the error, if any.
     let rows: [(&str, Option<&str>); 2] = [("23.1.5", None), ("22.1.2", Some("has LLVM 22.1.2"))];

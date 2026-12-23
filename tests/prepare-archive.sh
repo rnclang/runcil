@@ -9,7 +9,9 @@ kit=target/kits/kit-${HOST:?set HOST to the host triple}.tar.zst
 mkdir "$dest"
 dest=$(cd "$dest" && pwd)
 mkdir -p "$dest/bin" "$dest/lib" "$dest/archives"
-cp "$kit" "$packs"/pack-*.tar.zst "$dest/archives/"
+# A pack of a variant, such as pack-linux-amd64-test, is for the
+# conformance harness and never part of a release.
+cp "$kit" "$packs"/pack-*-{amd64,arm64}.tar.zst "$dest/archives/"
 
 # Compile the local digests into the binary. Restore the checkout even
 # when the build fails. A release must work without RUNCIL_TOOLCHAIN.

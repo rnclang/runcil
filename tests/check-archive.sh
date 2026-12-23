@@ -3,6 +3,9 @@
 # Only the commands the test programs call are on their PATH.
 set -euo pipefail
 
+# A program writes no record of its run into the home directory.
+export RUNCIL_HISTORY=off
+
 root=$(cd "${1:?pass the prepared directory}" && pwd)
 work=$(mktemp -d "$root/check.XXXXXXXX")
 cp examples/hello.rcl fuzz/seeds/{collect-item,layout,servers}.rcl "$work/"
@@ -14,7 +17,7 @@ for utility in echo printf cat wc od true false; do
     ln -s "$(type -P "$utility")" "path/$utility"
 done
 offline() {
-    env -i PATH="$work/path" RUNCIL_OFFLINE=1 RUNCIL_CACHE="$work/cache" "$@"
+    env -i PATH="$work/path" RUNCIL_OFFLINE=1 RUNCIL_CACHE="$work/cache" RUNCIL_HISTORY=off "$@"
 }
 runcil="$root/bin/runcil"
 offline "$runcil" toolchain list | tee parts

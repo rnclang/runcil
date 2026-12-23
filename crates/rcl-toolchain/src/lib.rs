@@ -212,6 +212,9 @@ pub struct Part {
     pub source: Source,
     /// The version of LLVM that wrote or reads the bitcode.
     pub llvm: String,
+    /// The variant of a pack, such as `test`. A normal pack and a kit have
+    /// none.
+    pub variant: Option<String>,
     /// The programs of a kit by their names, such as `lld` and `llvm-as`,
     /// with their paths below the directory.
     pub programs: BTreeMap<String, String>,
@@ -225,6 +228,7 @@ struct Manifest {
     target: Option<String>,
     host: Option<String>,
     llvm: String,
+    variant: Option<String>,
     #[serde(default)]
     programs: BTreeMap<String, String>,
     files: BTreeMap<String, String>,
@@ -255,6 +259,7 @@ impl Part {
             digest,
             source,
             llvm: manifest.llvm,
+            variant: manifest.variant,
             programs: manifest.programs,
             files: manifest.files,
         })
@@ -491,7 +496,9 @@ impl Toolchain {
     }
 
     /// Every part of `RUNCIL_TOOLCHAIN`: the directories directly below
-    /// each named directory that hold a `pack.json` or a `kit.json`.
+    /// each named directory that hold a `pack.json` or a `kit.json`. A pack
+    /// of a variant is left out. It is for the conformance harness, and a
+    /// program for a user is never built with it.
     pub fn development(&self) -> Result<Vec<Part>, Error> {
         let mut parts = Vec::new();
         for dir in &self.development {
@@ -507,7 +514,10 @@ impl Toolchain {
             for child in children {
                 for kind in [Kind::Pack, Kind::Kit] {
                     if child.join(kind.manifest()).is_file() {
-                        parts.push(Part::load(kind, &child, None, Source::Development)?);
+                        let part = Part::load(kind, &child, None, Source::Development)?;
+                        if part.variant.is_none() {
+                            parts.push(part);
+                        }
                     }
                 }
             }

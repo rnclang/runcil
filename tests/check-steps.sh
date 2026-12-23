@@ -6,6 +6,9 @@
 # "darwin/arm64 darwin/amd64". Each program is built in both link modes.
 set -euo pipefail
 
+# A program writes no record of its run into the home directory.
+export RUNCIL_HISTORY=off
+
 : "${RUN:?name the targets to start}"
 runcil=$(cd "$(dirname "${1:?pass the path of runcil}")" && pwd)/$(basename "$1")
 work=$(mktemp -d)

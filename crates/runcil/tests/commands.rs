@@ -62,6 +62,7 @@ fn runcil_with(
         .env_remove("RUNCIL_LINK")
         .env_remove("RUNCIL_OFFLINE")
         .env("RUNCIL_CACHE", dir.join("cache"))
+        .env("RUNCIL_HISTORY", "off")
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

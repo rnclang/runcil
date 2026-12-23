@@ -1,14 +1,17 @@
-//! The syntax, check, evaluate, tool, doc and test stages of the pinned
+//! The syntax, check, evaluate, run, tool, doc and test stages of the pinned
 //! specification. Each stage owns its part of the list of expected failures.
 
 mod evaluate;
 mod program;
 mod random;
+mod run;
 mod tool;
+mod world;
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use std::time::Instant;
 
 use rcl_conformance::{CheckCase, Expected, LintCase, SyntaxCase, check_cases, syntax_cases};
 use rcl_contract::{Contract, Profile, Profiles};
@@ -33,27 +36,39 @@ impl Results {
             .lines()
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
         {
-            let (file, name) = line
-                .split_once('\t')
-                .expect("a path and name separated by a tab");
+            let mut fields = line.split('\t');
+            let file = fields.next().expect("a stage and file");
+            let name = fields.next().expect("a path and name separated by a tab");
+            let issue = fields.next();
+            assert!(fields.next().is_none(), "too many fields in {line:?}");
             let (part, path) = file.split_once('/').expect("a stage and file");
             assert!(
                 matches!(
                     part,
-                    "syntax" | "check" | "evaluate" | "lint" | "tool" | "test" | "doc"
+                    "syntax" | "check" | "evaluate" | "run" | "lint" | "tool" | "test" | "doc"
                 ),
                 "unknown stage in {line:?}"
             );
             assert!(
-                path.ends_with(".yaml")
-                    && path != "slice1.yaml"
-                    && !name.is_empty()
-                    && !name.contains('\t'),
+                path.ends_with(".yaml") && path != "slice1.yaml" && !name.is_empty(),
                 "invalid expected failure {line:?}"
+            );
+            let has_issue = issue.is_some_and(|issue| {
+                issue.split_once('#').is_some_and(|(repo, number)| {
+                    repo.starts_with("rnclang/") && number.parse::<u32>().is_ok()
+                })
+            });
+            assert!(
+                has_issue || (issue.is_none() && part != "run"),
+                "a line of the stage run ends with its issue: {line:?}"
+            );
+            assert!(
+                issue.is_none() || part == "run",
+                "only a line of the stage run has an issue: {line:?}"
             );
             if part == stage {
                 assert!(
-                    pending.insert(line.to_owned()),
+                    pending.insert(format!("{file}\t{name}")),
                     "duplicate expected failure {line:?}"
                 );
             }
@@ -360,7 +375,7 @@ fn lint_cases_of_the_specification() {
 
 #[test]
 fn evaluate_cases_of_the_specification() {
-    let programs = Programs::new("evaluate");
+    let programs = Programs::new("evaluate", false);
     stage_files(
         "evaluate",
         rcl_conformance::evaluate_cases,
@@ -371,6 +386,17 @@ fn evaluate_cases_of_the_specification() {
     );
 }
 
+#[test]
+fn run_cases_of_the_specification() {
+    let start = Instant::now();
+    let programs = Programs::new("run", true);
+    stage_files("run", rcl_conformance::run_cases, |file, cases| {
+        let names = cases.iter().map(|case| case.name.clone());
+        names.zip(run::file(&programs, file, cases)).collect()
+    });
+    println!("run: {:.1} s", start.elapsed().as_secs_f64());
+}
+
 /// The nightly job sets `RCL_SEED`, so that every run has new expressions.
 /// The seed of a failed run gives the same expressions again.
 #[test]
@@ -378,7 +404,7 @@ fn evaluate_cases_of_the_specification() {
 fn random_expressions_have_the_kinds_of_their_types() {
     let seed = std::env::var("RCL_SEED").map_or(1, |s| s.parse().expect("RCL_SEED is a number"));
     println!("RCL_SEED={seed}");
-    let programs = Programs::new("random");
+    let programs = Programs::new("random", false);
     random::check(&programs, seed, 1000);
 }
 

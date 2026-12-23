@@ -6,11 +6,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use rcl_plan::{
-    Each, Expr, ExprKind, Group, Handler, Hooks, Invoked, Limit, MatchStep, ModuleId, Operation,
-    Plan, Pos, Scenario, Sequence, Step, Type, VarId, VarKind, Variable,
+    Arg, Each, Expr, ExprKind, Group, Handler, Hooks, Invoked, Level, Limit, MatchStep, ModuleId,
+    Operation, Plan, Pos, Scenario, Sequence, Step, Type, VarId, VarKind, Variable,
 };
 
-use super::{Error, Gen, Row, Word, len, len_of};
+use super::{Error, Gen, Row, Word, len};
 
 /// What tells two `rcl_module` tables apart: the module, the name of the
 /// head, whether it is an operation, and its default deadline in
@@ -36,6 +36,35 @@ pub(super) struct Tables {
     pub handlers: (Word, u64),
     /// The function of the output.
     pub output: Word,
+}
+
+/// A part of an argument that is not public.
+enum Part {
+    /// An element of a list, by its index.
+    Index(u64),
+    /// A value of a map or a block, by its key.
+    Key(String),
+}
+
+/// The number of a level in the tables.
+fn number(level: Level) -> u64 {
+    match level {
+        Level::Public => 0,
+        Level::Marked => 1,
+        Level::Sensitive => 2,
+    }
+}
+
+/// The level of the output of a sequence.
+fn output_level(output: Option<&Expr>) -> Level {
+    output.map_or(Level::Public, |output| output.level)
+}
+
+/// The variables that a scenario gets from its caller, in the order of
+/// their rows: the parameters, then the secrets.
+fn inputs(scenario: &Scenario) -> impl Iterator<Item = VarId> {
+    let params = scenario.params.iter().map(|param| param.var);
+    params.chain(scenario.secrets.iter().copied())
 }
 
 /// Every step of `steps` and of the sequences and handlers inside them.
@@ -221,14 +250,6 @@ impl<'a> Gen<'a> {
         vars: &'a [Variable],
         module: Option<ModuleId>,
     ) -> Result<Tables, Error> {
-        // The runtime has no source of secrets and does not redact a value
-        // yet.
-        if let Some(&secret) = scenario.secrets.first() {
-            return Err(Error(format!(
-                "{}: native execution of secrets is not supported yet",
-                vars[secret as usize].at
-            )));
-        }
         self.vars = vars;
         self.scope = match module {
             Some(id) => format!("{}m{id}.", self.case),
@@ -237,9 +258,9 @@ impl<'a> Gen<'a> {
         self.handlers.clear();
         self.parameter_slots.clear();
         let mut frame = BTreeMap::new();
-        for param in &scenario.params {
+        for var in inputs(scenario) {
             let slot = width(&frame);
-            frame.insert(param.var, slot);
+            frame.insert(var, slot);
         }
         bind(&scenario.steps, &mut frame);
         let slots = width(&frame);
@@ -248,6 +269,9 @@ impl<'a> Gen<'a> {
         let mut rows = Vec::new();
         for param in &scenario.params {
             rows.push(self.param(param, module.is_none())?);
+        }
+        for &secret in &scenario.secrets {
+            rows.push(self.secret(secret, module.is_none())?);
         }
         let params = self.array(&self.params_name(module), "rcl_param", &rows)?;
         let (steps, handlers, output) = self.parts(
@@ -288,6 +312,7 @@ impl<'a> Gen<'a> {
                 tables.steps,
                 tables.handlers,
                 tables.output,
+                output_level(module.scenario.output.as_ref()),
             )?;
             i += 1;
         }
@@ -372,6 +397,119 @@ impl<'a> Gen<'a> {
         Ok(row)
     }
 
+    /// The row of a secret, which has a value before the first step. Only
+    /// the entry scenario has the type, which a source of a secret needs.
+    fn secret(&mut self, secret: VarId, entry: bool) -> Result<Row, Error> {
+        let var = &self.vars[secret as usize];
+        let mut row = vec![
+            ("name", Word::Ptr(self.strings.get(&var.name))),
+            ("name_len", Word::Int(len(&var.name))),
+            ("slot", Word::Int(self.frames[0][&secret])),
+            ("primary", Word::Int(0)),
+            ("secret", Word::Int(1)),
+        ];
+        if entry {
+            let ty = self
+                .plan
+                .public_type(&var.ty)
+                .map_err(|why| Error(why.into()))?;
+            row.extend([
+                ("type_ref", self.type_ref(&var.ty)?),
+                ("ty", Word::Ptr(self.strings.get(&ty))),
+                ("ty_len", Word::Int(len(&ty))),
+            ]);
+        }
+        Ok(row)
+    }
+
+    /// The row of an argument. A value that is not public has a level, and
+    /// the parts that are not public if the source writes it in place.
+    fn arg(&mut self, arg: &Arg, level: Level) -> Result<Row, Error> {
+        let mut row = vec![
+            ("name", Word::Ptr(self.strings.get(&arg.name))),
+            ("name_len", Word::Int(len(&arg.name))),
+            ("pos", Word::Int(self.pos(&arg.at))),
+            ("thunk", Word::Ptr(self.thunk(&arg.value)?)),
+        ];
+        if level.is_public() {
+            return Ok(row);
+        }
+        row.push(("level", Word::Int(number(level))));
+        let mut rows = Vec::new();
+        for part in self.parts_not_public(&arg.value).unwrap_or_default() {
+            rows.push(match part {
+                Part::Index(index) => vec![("index", Word::Int(index))],
+                Part::Key(key) => vec![
+                    ("index", Word::Int(0)),
+                    ("key", Word::Ptr(self.strings.get(&key))),
+                    ("key_len", Word::Int(len(&key))),
+                ],
+            });
+        }
+        if !rows.is_empty() {
+            let name = self.name("parts");
+            let (parts, count) = self.array(&name, "rcl_part", &rows)?;
+            row.push(("parts", parts));
+            row.push(("part_count", Word::Int(count)));
+        }
+        Ok(row)
+    }
+
+    /// The parts of a list or a block written in place that are not public
+    /// (secrets.md, section 7). `None` if the value has to be redacted as a
+    /// whole: it is not written in place, or the place of a part is known
+    /// only during the run.
+    fn parts_not_public(&self, value: &Expr) -> Option<Vec<Part>> {
+        let mut parts = Vec::new();
+        match &value.kind {
+            ExprKind::Widen { value } | ExprKind::Narrow { value, .. } => {
+                return self.parts_not_public(value);
+            }
+            ExprKind::List { items } => {
+                for (index, item) in (0..).zip(items) {
+                    if !item.level.is_public() {
+                        parts.push(Part::Index(index));
+                    }
+                }
+            }
+            ExprKind::Command { words } => {
+                for (index, word) in (0..).zip(words) {
+                    if word.spread {
+                        return None;
+                    }
+                    if !word.value.level.is_public() {
+                        parts.push(Part::Index(index));
+                    }
+                }
+            }
+            ExprKind::Map { entries } => {
+                for entry in entries {
+                    match &entry.key.kind {
+                        ExprKind::String { value } if !entry.value.level.is_public() => {
+                            parts.push(Part::Key(value.clone()));
+                        }
+                        ExprKind::String { .. } => {}
+                        _ => return None,
+                    }
+                }
+            }
+            ExprKind::Record {
+                fields,
+                field_indices,
+            } => {
+                let ty = self.plan.record(value.ty.record()?)?;
+                for (place, field) in fields.iter().enumerate() {
+                    let index = field_indices.get(place).map_or(place, |i| *i as usize);
+                    if !field.level.is_public() {
+                        parts.push(Part::Key(ty.fields.get(index)?.name.clone()));
+                    }
+                }
+            }
+            _ => return None,
+        }
+        Some(parts)
+    }
+
     /// The steps, the handlers and the output of a sequence whose frame is
     /// the innermost one.
     fn parts(
@@ -429,7 +567,8 @@ impl<'a> Gen<'a> {
         let parts = self.parts(&seq.steps, &seq.handlers, seq.output.as_ref());
         self.frames.pop();
         let (steps, handlers, output) = parts?;
-        self.seq_table(name, slots, steps, handlers, output)
+        let level = output_level(seq.output.as_ref());
+        self.seq_table(name, slots, steps, handlers, output, level)
     }
 
     /// The constant `rcl_seq`. Its address names the sequence, so it has
@@ -441,18 +580,20 @@ impl<'a> Gen<'a> {
         steps: (Word, u64),
         handlers: (Word, u64),
         output: Word,
+        level: Level,
     ) -> Result<(), Error> {
-        let (ty, value) = self.row(
-            "rcl_seq",
-            &[
-                ("slots", Word::Int(slots)),
-                ("steps", steps.0),
-                ("step_count", Word::Int(steps.1)),
-                ("handlers", handlers.0),
-                ("handler_count", Word::Int(handlers.1)),
-                ("output", output),
-            ],
-        )?;
+        let mut row = vec![
+            ("slots", Word::Int(slots)),
+            ("steps", steps.0),
+            ("step_count", Word::Int(steps.1)),
+            ("handlers", handlers.0),
+            ("handler_count", Word::Int(handlers.1)),
+            ("output", output),
+        ];
+        if !level.is_public() {
+            row.push(("output_level", Word::Int(number(level))));
+        }
+        let (ty, value) = self.row("rcl_seq", &row)?;
         let _ = writeln!(self.tables, "@{name} = private constant {ty} {value}");
         Ok(())
     }
@@ -467,12 +608,16 @@ impl<'a> Gen<'a> {
                     let pos = self.pos(&at);
                     let expr = self.thunk(&entry.value)?;
                     let slot = self.frames.last().expect("a sequence has a frame")[&entry.var];
-                    rows.push(vec![
+                    let mut row = vec![
                         ("kind", Word::Int(kind)),
                         ("pos", Word::Int(pos)),
                         ("slot", Word::Int(slot)),
                         ("expr", Word::Ptr(expr)),
-                    ]);
+                    ];
+                    if !entry.value.level.is_public() {
+                        row.push(("level", Word::Int(number(entry.value.level))));
+                    }
+                    rows.push(row);
                 }
             }
             Step::Operation(op) => rows.push(self.invocation(op)?),
@@ -534,8 +679,17 @@ impl<'a> Gen<'a> {
 
     /// A property with the function of `expr`.
     fn value_prop(&mut self, key: &str, expr: &Expr) -> Result<Row, Error> {
+        self.value_prop_at(key, &expr.at, expr)
+    }
+
+    /// A property at `at` with the function of `expr`.
+    fn value_prop_at(&mut self, key: &str, at: &Pos, expr: &Expr) -> Result<Row, Error> {
         let thunk = Word::Ptr(self.thunk(expr)?);
-        self.prop(key, &expr.at, thunk, Word::Null)
+        let mut row = self.prop(key, at, thunk, Word::Null)?;
+        if !expr.level.is_public() {
+            row.push(("level", Word::Int(number(expr.level))));
+        }
+        Ok(row)
     }
 
     /// A property with a sequence.
@@ -557,8 +711,7 @@ impl<'a> Gen<'a> {
         }
         for (key, limit) in [("concurrency", concurrency), ("maxFailures", max_failures)] {
             if let Some(limit) = limit {
-                let thunk = Word::Ptr(self.thunk(&limit.value)?);
-                props.push(self.prop(key, &limit.at, thunk, Word::Null)?);
+                props.push(self.value_prop_at(key, &limit.at, &limit.value)?);
             }
         }
         Ok(())
@@ -580,13 +733,8 @@ impl<'a> Gen<'a> {
             props.push(self.value_prop("title", title)?);
         }
         for policy in policies {
-            let thunk = Word::Ptr(self.thunk(&policy.value)?);
-            props.push(self.prop(
-                &format!("policy.{}", policy.name),
-                &policy.at,
-                thunk,
-                Word::Null,
-            )?);
+            let key = format!("policy.{}", policy.name);
+            props.push(self.value_prop_at(&key, &policy.at, &policy.value)?);
         }
         Ok(())
     }
@@ -613,13 +761,6 @@ impl<'a> Gen<'a> {
 
     /// The row of an invocation of an operation or a module.
     fn invocation(&mut self, op: &'a Operation) -> Result<Row, Error> {
-        // The runtime does not redact a field of a result yet.
-        if !op.sensitive.is_empty() {
-            return Err(Error(format!(
-                "{}: native execution of sensitive results is not supported yet",
-                op.at
-            )));
-        }
         let kind = self.kind("invocation")?;
         let pos = self.pos(&op.at);
         let slot = self.step_slot(op.name);
@@ -647,15 +788,12 @@ impl<'a> Gen<'a> {
         )?;
         let mut args = Vec::new();
         for arg in &op.args {
-            let name = self.strings.get(&arg.name);
-            let pos = self.pos(&arg.at);
-            let thunk = self.thunk(&arg.value)?;
-            args.push(vec![
-                ("name", Word::Ptr(name)),
-                ("name_len", Word::Int(len(&arg.name))),
-                ("pos", Word::Int(pos)),
-                ("thunk", Word::Ptr(thunk)),
-            ]);
+            args.push(self.arg(arg, arg.value.level)?);
+        }
+        // A secret of the module protects its value, whatever level the
+        // caller gives it (secrets.md, section 6).
+        for arg in &op.using {
+            args.push(self.arg(arg, Level::Sensitive)?);
         }
         if let Some(output) = &op.output {
             props.push(self.value_prop("output", output)?);
@@ -674,7 +812,7 @@ impl<'a> Gen<'a> {
         let table = self.name("args");
         let (args, arg_count) = self.array(&table, "rcl_arg", &args)?;
         let (props, prop_count) = self.props(&props)?;
-        Ok(vec![
+        let mut row = vec![
             ("kind", Word::Int(kind)),
             body,
             ("pos", Word::Int(pos)),
@@ -683,7 +821,24 @@ impl<'a> Gen<'a> {
             ("arg_count", Word::Int(arg_count)),
             ("props", props),
             ("prop_count", Word::Int(prop_count)),
-        ])
+        ];
+        if !op.sensitive.is_empty() {
+            let fields: Vec<Row> = op
+                .sensitive
+                .iter()
+                .map(|name| {
+                    vec![
+                        ("ptr", Word::Ptr(self.strings.get(name))),
+                        ("len", Word::Int(len(name))),
+                    ]
+                })
+                .collect();
+            let name = self.name("sensitive");
+            let (fields, count) = self.array(&name, "rcl_field", &fields)?;
+            row.push(("sensitive", fields));
+            row.push(("sensitive_count", Word::Int(count)));
+        }
+        Ok(row)
     }
 
     /// The row of a group.
@@ -800,7 +955,8 @@ impl<'a> Gen<'a> {
                 seq
             }
         };
-        let params = if module.scenario.params.is_empty() {
+        let param_count = inputs(&module.scenario).count();
+        let params = if param_count == 0 {
             Word::Null
         } else {
             Word::Ptr(self.params_name(Some(invoked.module)))
@@ -816,7 +972,7 @@ impl<'a> Gen<'a> {
             ("file", Word::Ptr(self.strings.get(file))),
             ("file_len", Word::Int(len(file))),
             ("params", params),
-            ("param_count", Word::Int(len_of(&module.scenario.params))),
+            ("param_count", Word::Int(param_count as u64)),
             ("seq", Word::Ptr(seq)),
         ];
         if invoked.operation {

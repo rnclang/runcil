@@ -140,14 +140,23 @@ declare i32 @rcl_v_truth(ptr)
 @rcl_op_fs_list = external constant <{ ptr, ptr }>
 @rcl_op_fs_read = external constant <{ ptr, ptr }>
 @rcl_op_fs_stat = external constant <{ ptr, ptr }>
+@rcl_op_http_check = external constant <{ ptr, ptr }>
+@rcl_op_http_delete = external constant <{ ptr, ptr }>
+@rcl_op_http_get = external constant <{ ptr, ptr }>
+@rcl_op_http_patch = external constant <{ ptr, ptr }>
+@rcl_op_http_post = external constant <{ ptr, ptr }>
+@rcl_op_http_put = external constant <{ ptr, ptr }>
 @rcl_op_link = external constant <{ ptr, ptr }>
 @rcl_op_message = external constant <{ ptr, ptr }>
+@rcl_op_net_download = external constant <{ ptr, ptr }>
+@rcl_op_net_upload = external constant <{ ptr, ptr }>
 @rcl_op_probe = external constant <{ ptr, ptr }>
 @rcl_op_prompt = external constant <{ ptr, ptr }>
 @rcl_op_prompt_secret = external constant <{ ptr, ptr }>
 @rcl_op_random_string = external constant <{ ptr, ptr }>
 @rcl_op_sleep = external constant <{ ptr, ptr }>
 @rcl_session_local = external constant <{ ptr, ptr }>
+@rcl_session_ssh = external constant <{ ptr, ptr }>
 @rcl_session_sudo = external constant <{ ptr, ptr }>
 
 @s.0 = private unnamed_addr constant [4 x i8] c"name"
@@ -190,7 +199,7 @@ declare i32 @rcl_v_truth(ptr)
   { ptr, i64, i64, i64 } { ptr @s.8, i64 8, i64 8, i64 1 },
   { ptr, i64, i64, i64 } { ptr @s.8, i64 8, i64 8, i64 9 }
 ]
-@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64, i64, i64 } { ptr @positions, i64 4, ptr @params, i64 2, i64 4, ptr @steps.4, i64 3, ptr @e.4, ptr null, i64 0, i64 0, i64 0 }
+@program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64 } { ptr @positions, i64 4, ptr @params, i64 2, i64 4, ptr @steps.4, i64 3, ptr @e.4, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
 
 define internal i32 @e.0(ptr %ctx, ptr %frame, ptr %out) {
 entry:
