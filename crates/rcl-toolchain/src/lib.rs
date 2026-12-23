@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 use sha2::Digest as _;
@@ -35,6 +36,10 @@ pub const LOCK: &str = include_str!(concat!(env!("OUT_DIR"), "/toolchain.lock"))
 
 /// Whether this crate was built for a release, with `RUNCIL_RELEASE=1`.
 pub const RELEASE: bool = cfg!(runcil_release);
+
+/// Work directories older than this belong to a download that was
+/// interrupted. The build cache has the same limit.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The variable that names directories of unverified parts.
 pub const TOOLCHAIN_VAR: &str = "RUNCIL_TOOLCHAIN";
@@ -544,10 +549,58 @@ impl Toolchain {
                 if source == Source::Cache {
                     archive::read_only(&dir)?;
                 }
-                return self.load(archive, &dir, source).map(Some);
+                return match self.load(archive, &dir, source) {
+                    Ok(part) => Ok(Some(part)),
+                    Err(e) => Err(Error(format!(
+                        "{e}. {}",
+                        self.repair(&archive.digest, source)
+                    ))),
+                };
             }
         }
         Ok(None)
+    }
+
+    /// The unpacked part of an archive of the lock whose files have the
+    /// digests of its manifest. A damaged part of the cache counts as
+    /// missing, so that a new one replaces it. A damaged part next to the
+    /// binary is an error: it is found first, so another one in the cache
+    /// would not be used.
+    fn intact(&self, archive: &Archive) -> Result<Option<Part>, Error> {
+        let in_release = self
+            .release
+            .as_ref()
+            .is_some_and(|root| root.join(&archive.digest).is_dir());
+        match self.installed(archive) {
+            Ok(Some(part)) => match part.verify().into_iter().next() {
+                None => Ok(Some(part)),
+                Some(problem) if part.source == Source::Release => Err(Error(format!(
+                    "{problem}. {}",
+                    self.repair(&part.digest, part.source)
+                ))),
+                Some(_) => Ok(None),
+            },
+            Err(_) if !in_release => Ok(None),
+            other => other,
+        }
+    }
+
+    /// A sentence that says how to replace a damaged part.
+    pub fn repair(&self, digest: &str, source: Source) -> String {
+        match (source, self.lock.by_digest(digest)) {
+            (Source::Development, _) => format!("Build the part of {TOOLCHAIN_VAR} again"),
+            (Source::Release, _) => {
+                "Unpack the full archive of this runcil again to replace the part".to_owned()
+            }
+            (Source::Cache, None) => {
+                "This runcil does not use the part; `runcil toolchain clean` removes it".to_owned()
+            }
+            (Source::Cache, Some(archive)) => {
+                let target = Target::all().find(|t| t.pack_archive() == archive.name);
+                let option = target.map_or_else(String::new, |t| format!(" --target {t}"));
+                format!("`runcil toolchain fetch{option}` replaces a damaged part")
+            }
+        }
     }
 
     /// Reads the part of `archive` in `dir` and checks that it is the part
@@ -575,9 +628,9 @@ impl Toolchain {
     }
 
     /// Fetches the kit of this machine and the packs of `targets` from the
-    /// address of the lock into the cache, unless they are there. Parts of
-    /// `RUNCIL_TOOLCHAIN` play no role. Offline, a missing part is an error
-    /// that names the files to install by hand.
+    /// address of the lock into the cache, unless they are there and
+    /// intact. Parts of `RUNCIL_TOOLCHAIN` play no role. Offline, a missing
+    /// or damaged part is an error that names the files to install by hand.
     pub fn fetch(&self, targets: &[Target]) -> Result<Vec<Part>, Error> {
         let host = Target::host()?;
         let mut wanted = vec![self.archive(Kind::Kit, host.kit_host(), &host.kit_archive())?];
@@ -587,7 +640,7 @@ impl Toolchain {
         let mut parts = Vec::new();
         let mut missing = Vec::new();
         for archive in wanted {
-            match self.installed(archive)? {
+            match self.intact(archive)? {
                 Some(part) => parts.push(part),
                 None if self.offline => missing.push(self.lock.url(archive)),
                 None => parts.push(self.fetch_one(archive)?),
@@ -606,7 +659,7 @@ impl Toolchain {
         if self.offline {
             return Err(offline(&[url]));
         }
-        let work = archive::new_dir(&self.cache.join("tmp"))?;
+        let work = self.work()?;
         let result = (|| {
             let file = work.join(&archive.name);
             let digest = archive::download(&url, &file)?;
@@ -624,9 +677,9 @@ impl Toolchain {
     }
 
     /// Checks an archive that was copied by hand against the lock and
-    /// unpacks it into the cache.
+    /// unpacks it into the cache, unless its part is there and intact.
     pub fn install(&self, file: &Path) -> Result<Part, Error> {
-        let work = archive::new_dir(&self.cache.join("tmp"))?;
+        let work = self.work()?;
         let result = self.install_copy(file, &work);
         let _ = archive::remove(&work);
         result
@@ -649,19 +702,50 @@ impl Toolchain {
                 file.display()
             )));
         };
-        if let Some(part) = self.installed(archive)? {
+        if let Some(part) = self.intact(archive)? {
             return Ok(part);
         }
         self.unpack(archive, &copy, work)
     }
 
+    /// A new work directory in `tmp/` of the cache.
+    fn work(&self) -> Result<PathBuf, Error> {
+        // What another process left is no reason to stop this one.
+        let tmp = self.cache.join("tmp");
+        let _ = sweep_dir(&tmp);
+        archive::new_dir(&tmp)
+    }
+
+    /// Removes parts from the cache and gives their directories: those that
+    /// the lock does not name, or every one with `all`. Old work directories
+    /// go too.
+    pub fn clean(&self, all: bool) -> Result<Vec<PathBuf>, Error> {
+        sweep_dir(&self.cache.join("tmp"))?;
+        let mut removed = Vec::new();
+        for dir in children(&self.cache)? {
+            let Some(digest) = digest_of(&dir) else {
+                continue;
+            };
+            if all || self.lock.by_digest(digest).is_none() {
+                archive::remove(&dir).map_err(|e| Error::io(&dir, &e))?;
+                removed.push(dir);
+            }
+        }
+        Ok(removed)
+    }
+
     /// Unpacks a checked archive into `work` and renames the part to its
-    /// place in the cache.
+    /// place in the cache. A damaged part goes away first. An intact one,
+    /// which another process has put there in the meantime, stays: a build
+    /// may be using it.
     fn unpack(&self, archive: &Archive, file: &Path, work: &Path) -> Result<Part, Error> {
         let unpacked = work.join("part");
         archive::unpack(file, &unpacked)?;
         let place = self.cache.join(&archive.digest);
         self.load(archive, &unpacked, Source::Cache)?;
+        if self.intact(archive)?.is_none() {
+            archive::take_away(&place, &work.join("damaged"))?;
+        }
         archive::publish(&unpacked, &place)?;
         self.load(archive, &place, Source::Cache)
     }
@@ -693,33 +777,19 @@ impl Toolchain {
         ];
         for (root, source) in places {
             let Some(root) = root else { continue };
-            let mut dirs: Vec<PathBuf> = match fs::read_dir(root) {
-                Ok(read) => read
-                    .map(|e| e.map(|e| e.path()))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| Error::io(root, &e))?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(Error::io(root, &e)),
-            };
-            dirs.retain(|p| {
-                p.is_dir()
-                    && p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(lock::is_digest)
-            });
-            dirs.sort();
-            for dir in dirs {
-                let digest = dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default()
-                    .to_owned();
+            for dir in children(root)? {
+                let Some(digest) = digest_of(&dir) else {
+                    continue;
+                };
                 let kind = if dir.join(Kind::Kit.manifest()).is_file() {
                     Kind::Kit
                 } else {
                     Kind::Pack
                 };
-                parts.push(Part::load(kind, &dir, Some(&digest), source)?);
+                parts.push(
+                    Part::load(kind, &dir, Some(digest), source)
+                        .map_err(|e| Error(format!("{e}. {}", self.repair(digest, source))))?,
+                );
             }
         }
         Ok(parts)
@@ -767,6 +837,45 @@ impl Toolchain {
         lock.check().map_err(Error)?;
         Ok(lock)
     }
+}
+
+/// Removes what downloads into the cache directory `cache` of `runcil` left
+/// that were interrupted a day ago or earlier.
+pub fn sweep(cache: &Path) -> Result<(), Error> {
+    sweep_dir(&cache.join("toolchain/tmp"))
+}
+
+fn sweep_dir(tmp: &Path) -> Result<(), Error> {
+    for dir in children(tmp)? {
+        let age = fs::symlink_metadata(&dir)
+            .and_then(|m| m.modified())
+            .map(|t| t.elapsed().unwrap_or_default());
+        if age.is_ok_and(|a| a > DAY) {
+            archive::remove(&dir).map_err(|e| Error::io(&dir, &e))?;
+        }
+    }
+    Ok(())
+}
+
+/// The paths in `dir`, sorted. A directory that is not there has none.
+fn children(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let read = match fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(Error::io(dir, &e)),
+    };
+    let mut paths = read
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Error::io(dir, &e))?;
+    paths.sort();
+    Ok(paths)
+}
+
+/// The digest that names the directory of an unpacked part.
+fn digest_of(dir: &Path) -> Option<&str> {
+    let name = dir.file_name()?.to_str()?;
+    (lock::is_digest(name) && dir.is_dir()).then_some(name)
 }
 
 /// The error of a fetch that may not download.

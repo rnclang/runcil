@@ -144,8 +144,12 @@ a product that ships it.
 
 Unpack a new version next to the old one and change the `PATH`. To remove a
 version, delete its directory. The [build cache](build.md#the-toolchain) is
-separate: `runcil cache clean` empties it, and `runcil cache dir` prints the
-directory with the parts that the bare binary downloaded.
+separate: `runcil cache clean` empties it.
+
+The bare binary keeps the parts that it downloaded in the cache, and a new
+version downloads its own. `runcil toolchain clean` removes those that the
+version you run does not use, and with `--all` every part. The files are
+read-only, so a plain `rm -r` of the cache directory fails.
 
 ## Install from source
 

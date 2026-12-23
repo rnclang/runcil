@@ -20,7 +20,7 @@ pub fn toolchain(args: &[&str]) -> Result<(), Failure> {
     while let Some(arg) = rest.next() {
         match (*command, *arg) {
             ("fetch", "--offline") => offline = true,
-            ("fetch", "--all") => all = true,
+            ("fetch" | "clean", "--all") => all = true,
             ("fetch", "--target") => {
                 let name = rest
                     .next()
@@ -95,6 +95,7 @@ pub fn toolchain(args: &[&str]) -> Result<(), Failure> {
                 eprintln!("runcil: no part is present");
             }
             let mut failed = false;
+            let mut repairs = Vec::new();
             for part in &parts {
                 let problems = part.verify();
                 let state = if problems.is_empty() { "ok" } else { "failed" };
@@ -107,13 +108,28 @@ pub fn toolchain(args: &[&str]) -> Result<(), Failure> {
                 for p in &problems {
                     println!("  {p}");
                 }
-                failed |= !problems.is_empty();
+                if !problems.is_empty() {
+                    failed = true;
+                    let repair = toolchain.repair(&part.digest, part.source);
+                    if !repairs.contains(&repair) {
+                        repairs.push(repair);
+                    }
+                }
+            }
+            for repair in repairs {
+                eprintln!("runcil: {repair}");
             }
             if failed {
                 Err(Failure::Reported)
             } else {
                 Ok(())
             }
+        }
+        "clean" => {
+            for dir in toolchain.clean(all)? {
+                println!("removed {}", dir.display());
+            }
+            Ok(())
         }
         other => Err(Failure::Usage(format!("unknown command toolchain {other}"))),
     }

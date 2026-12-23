@@ -416,6 +416,164 @@ fn verify_finds_a_changed_or_missing_file() {
     }
 }
 
+/// Damages the part in `dir`: a file of another content, no file, or a
+/// manifest that is no JSON.
+fn damage(dir: &Path, how: &str) {
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let file = dir.join(if how == "manifest" {
+        "pack.json"
+    } else {
+        "rt.bc"
+    });
+    fs::remove_file(&file).expect("remove");
+    if how != "remove" {
+        fs::write(&file, "damaged").expect("write");
+    }
+}
+
+#[test]
+fn fetch_and_install_replace_a_damaged_part() {
+    let archives = Temp::new("repair-archives");
+    write_archives(&archives.0);
+    let lock = Toolchain::lock_from_dir(&archives.0).expect("a lock");
+    let pack = archives.0.join(host().pack_archive());
+    let cache = Temp::new("repair-cache");
+    let toolchain = toolchain(lock, &cache.0);
+    let part = toolchain.install(&pack).expect("install");
+
+    for how in ["change", "remove", "manifest"] {
+        for with in ["fetch", "install"] {
+            damage(&part.dir, how);
+            if with == "fetch" {
+                toolchain.fetch(&[host()]).expect("fetch");
+            } else {
+                toolchain.install(&pack).expect("install");
+            }
+            let parts = toolchain.present().expect("present");
+            for part in &parts {
+                assert_eq!(part.verify(), Vec::<String>::new(), "{with} after {how}");
+            }
+            assert!(parts.contains(&part), "{with} after {how}");
+            let mode = fs::metadata(&part.dir).expect("metadata").permissions();
+            assert_eq!(mode.mode() & 0o777, 0o555, "{with} after {how}");
+            let tmp = fs::read_dir(cache.0.join("toolchain/tmp")).expect("tmp");
+            assert_eq!(tmp.count(), 0, "{with} after {how}");
+        }
+    }
+
+    // Offline, a damaged part is one that has to be installed by hand.
+    damage(&part.dir, "change");
+    let mut offline = toolchain.clone();
+    offline.offline = true;
+    let err = offline.fetch(&[host()]).expect_err("offline");
+    assert!(err.0.contains(&host().pack_archive()), "{err}");
+
+    // A manifest that cannot be read stops a build, and the error says what
+    // to do.
+    damage(&part.dir, "manifest");
+    let err = toolchain.pack(host()).expect_err("a damaged manifest");
+    let repair = format!("`runcil toolchain fetch --target {}`", host().name());
+    assert!(err.0.contains(&repair), "{err}");
+}
+
+#[test]
+fn a_damaged_part_of_the_full_archive_needs_the_archive() {
+    let archives = Temp::new("full-archives");
+    write_archives(&archives.0);
+    let lock = Toolchain::lock_from_dir(&archives.0).expect("a lock");
+    let full = Temp::new("full-lib");
+    toolchain(lock.clone(), &full.0)
+        .fetch(&[host()])
+        .expect("fetch");
+    let cache = Temp::new("full-cache");
+    let mut toolchain = toolchain(lock, &cache.0);
+    toolchain.release = Some(full.0.join("toolchain"));
+    let part = toolchain.pack(host()).expect("a pack");
+    assert_eq!(part.source, Source::Release);
+
+    for how in ["change", "manifest"] {
+        damage(&part.dir, how);
+        let pack = archives.0.join(host().pack_archive());
+        for result in [
+            toolchain.fetch(&[host()]).map(|_| ()),
+            toolchain.install(&pack).map(|_| ()),
+        ] {
+            let err = result.expect_err("a damaged part");
+            assert!(err.0.contains("Unpack the full archive"), "{how}: {err}");
+        }
+    }
+}
+
+#[test]
+fn clean_removes_parts_and_the_leftovers_of_a_download() {
+    let archives = Temp::new("clean-archives");
+    write_archives(&archives.0);
+    let lock = Toolchain::lock_from_dir(&archives.0).expect("a lock");
+    let cache = Temp::new("clean-cache");
+    let toolchain = toolchain(lock, &cache.0);
+    let used = toolchain
+        .install(&archives.0.join(host().pack_archive()))
+        .expect("install");
+    let parts = cache.0.join("toolchain");
+    let old = parts.join("0".repeat(64));
+    let leftovers = |now: &str| {
+        // An unpacked part of an interrupted download is read-only.
+        for name in ["old", now] {
+            let dir = parts.join("tmp").join(name).join("part/licenses");
+            fs::create_dir_all(&dir).expect("mkdir");
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).expect("chmod");
+        }
+        let two_days = std::time::Duration::from_secs(48 * 60 * 60);
+        fs::File::open(parts.join("tmp/old"))
+            .and_then(|f| f.set_modified(std::time::SystemTime::now() - two_days))
+            .expect("make it old");
+    };
+    let names = || {
+        let mut names: Vec<String> = read_names(&parts.join("tmp"));
+        names.sort();
+        names
+    };
+
+    // Each row: what is done, and the parts that it removes.
+    let rows: [(&str, Vec<&PathBuf>); 4] = [
+        ("sweep", vec![]),
+        ("install", vec![]),
+        ("clean", vec![&old]),
+        ("clean --all", vec![&old, &used.dir]),
+    ];
+    for (how, expected) in rows {
+        fs::create_dir_all(old.join("bin")).expect("mkdir");
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o555)).expect("chmod");
+        leftovers("new");
+        let removed = match how {
+            "sweep" => rcl_toolchain::sweep(&cache.0).map(|()| Vec::new()),
+            "install" => toolchain
+                .install(&archives.0.join(host().kit_archive()))
+                .map(|kit| {
+                    rcl_toolchain::remove(&kit.dir).expect("remove the kit");
+                    Vec::new()
+                }),
+            _ => toolchain.clean(how.ends_with("--all")),
+        }
+        .expect(how);
+        assert_eq!(removed.iter().collect::<Vec<_>>(), expected, "{how}");
+        assert_eq!(names(), ["new"], "{how}");
+        assert_eq!(old.exists(), expected.is_empty(), "{how}");
+        assert_eq!(used.dir.exists(), expected.len() < 2, "{how}");
+    }
+}
+
+/// The names in `dir`.
+fn read_names(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .expect("read the directory")
+        .map(|e| {
+            let name = e.expect("an entry").file_name();
+            name.into_string().expect("a name")
+        })
+        .collect()
+}
+
 #[test]
 fn unsafe_entries_are_refused() {
     // Each row: the name of the entry, its kind, and a part of the message.

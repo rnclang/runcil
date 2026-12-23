@@ -18,9 +18,14 @@ pub fn cache(args: &[&str]) -> Result<u8, Failure> {
     }
     let dir = rcl_cache::dir().map_err(Failure::Error)?;
     match *command {
-        "dir" => println!("{}", dir.display()),
+        "dir" => {
+            println!("{}", dir.display());
+            return Ok(status::OK);
+        }
         "trim" => open_cache(&dir)?.trim()?,
         _ => open_cache(&dir)?.clean()?,
     }
+    // Interrupted downloads are in the cache directory too.
+    rcl_toolchain::sweep(&dir)?;
     Ok(status::OK)
 }

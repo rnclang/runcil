@@ -118,11 +118,17 @@ runcil toolchain fetch [--target os/arch | --all] [--offline]
                                               Download the kit and the packs ahead of time
 runcil toolchain install <file>...            Install archives that were copied by hand
 runcil toolchain verify                       Check the files of every part against its manifest
+runcil toolchain clean [--all]                Remove the parts of an older runcil from the cache, or every part
 runcil licenses [--target os/arch]            Print the notices of the runtime in a program for a target
 ```
 
 On a machine without network, `runcil toolchain fetch --offline` names the
 files to copy, and `runcil toolchain install` checks and unpacks them.
+
+If `verify` finds a damaged part in the cache, `runcil toolchain fetch` or
+`install` replaces it. For another target than your own machine, name it with
+`--target`. A damaged part of a full archive needs the archive again: unpack
+it anew.
 
 | Variable | Meaning |
 |---|---|
