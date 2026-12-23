@@ -691,6 +691,41 @@ fn membership_in_nested_literals_is_checked_once_for_each_level() {
     });
 }
 
+/// An outer `in` checks its list twice, and an inner one keeps its result. The
+/// name of a comprehension is one variable for both checks.
+#[test]
+fn membership_over_the_name_of_a_comprehension_in_another_membership() {
+    for (name, source) in [
+        (
+            "a literal on the left",
+            "output: 1 in [len([p for p in ports when p in [80, 8080]])]\n",
+        ),
+        (
+            "a name on the left",
+            "output: count in [len([p for p in ports when p in [80, 8080]])]\n",
+        ),
+        (
+            "a comprehension on the left",
+            "output: [p for p in ports when p in [80]] in [[80]]\n",
+        ),
+        (
+            "a comprehension in a comprehension",
+            "output: 1 in [len([p for p in ports when 1 in [len([q for q in ports when q in [p]])]])]\n",
+        ),
+    ] {
+        let source = format!("param ports: list[int] = [80, 443]\nparam count: int = 1\n{source}");
+        round_trip(name, &check_all(&source).unwrap());
+    }
+    deep(|| {
+        let mut value = "1".to_owned();
+        for i in 0..40 {
+            value = format!("len([p{i} for p{i} in ports when p{i} in [{value}]])");
+        }
+        let source = format!("param ports: list[int] = [80, 443]\noutput: 1 in [{value}]\n");
+        check_all(&source).unwrap().validate().unwrap();
+    });
+}
+
 #[test]
 fn generic_records_check_declarations_arity_and_cycles() {
     check_all("type Box[T]:\n    value: T\n").unwrap();
@@ -3952,6 +3987,46 @@ fn forward_gives_no_script() {
     assert_eq!(d.code.to_string(), "RCL2208");
     assert_eq!((d.position.line, d.position.column), (4, 13));
     check_all(&format!("{source}sh \"make\":\n    forward params\n")).unwrap();
+}
+
+/// Only a module of `std/` has the argument `code` of `fail` (operations.md,
+/// section 5), so nothing in a project gives it a value.
+#[test]
+fn a_project_never_binds_the_code_of_fail() {
+    for param in ["string = \"RCL5101\"", "string = \"blue\"", "int = 7"] {
+        for step in [
+            "fail \"x\" forward params",
+            "fail \"x\":\n    forward params",
+        ] {
+            let source = format!("param code: {param}\n{step}\n");
+            let plan = check_all(&source).unwrap();
+            let args = &operation(&plan, 0).args;
+            assert!(args.iter().all(|a| a.name == "text"), "{source}: {args:?}");
+        }
+    }
+    let param = "param code: string = \"RCL5101\"\n";
+    for (step, at) in [
+        ("fail \"x\" code: \"RCL5101\"\n", (2, 10)),
+        ("fail \"x\" forward params only [code]\n", (2, 31)),
+        (
+            "defaults for fail: args.code: \"RCL5101\"\nfail \"x\"\n",
+            (2, 25),
+        ),
+        (
+            "defaults for fail:\n    args: {code}\nfail \"x\"\n",
+            (3, 12),
+        ),
+        (
+            "defaults for fail:\n    code: \"RCL5101\"\nfail \"x\"\n",
+            (3, 5),
+        ),
+    ] {
+        let errors = check_all(&format!("{param}{step}")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{step}: {errors:?}");
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), "RCL2202", "{step}");
+        assert_eq!((d.position.line, d.position.column), at, "{step}");
+    }
 }
 
 /// The engine accepts every exit code and adds `ok` for the form `probe`

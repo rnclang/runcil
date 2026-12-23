@@ -86,6 +86,9 @@ const EXEC_READ: &str = "exec.read";
 /// The message of `RCL2208` for a script (language.md, section 12.11).
 const COMPUTED_SCRIPT: &str = "a script is a string literal or a constant expression. Use exec with a list to run a computed script";
 
+/// The message of `RCL2208` for the code of `fail` (operations.md, section 5).
+const COMPUTED_CODE: &str = "the code of fail is a constant";
+
 /// The value of a default in a contract.
 fn constant(value: &rcl_contract::Value) -> Constant {
     use rcl_contract::Value;
@@ -107,6 +110,12 @@ fn path_condition(op: &Contracted, name: &str) -> bool {
     op.contract == "core"
         && matches!(op.name.as_str(), "exec" | "probe")
         && matches!(name, "creates" | "removes")
+}
+
+/// The argument `code` of `fail`, which a module of `std/` has (operations.md,
+/// section 5).
+fn fail_code(op: &Contracted, arg: &Argument) -> bool {
+    arg.std && op.name == "fail" && arg.name == "code"
 }
 
 /// S12 needs the built-in contract. An exact operation name takes precedence.
@@ -249,12 +258,7 @@ impl<'a> Checker<'a> {
         defaults: &mut Defaults,
     ) {
         for op in operations {
-            let Some(arg) = op.arg(&name.name) else {
-                self.error(
-                    Code::UnknownArgument,
-                    name.span,
-                    format!("{} has no argument {}", op.name, name.name),
-                );
+            let Some(arg) = self.known_argument(op, name) else {
                 continue;
             };
             if !seen.insert((op.name.clone(), arg.name.clone())) {
@@ -988,6 +992,7 @@ impl<'a> Checker<'a> {
             .args
             .iter()
             .enumerate()
+            .filter(|(_, arg)| !arg.std || self.std)
             .map(|(i, arg)| (arg.name.as_str(), i))
             .collect();
         let Some(selected) = self.select_fields(fwd, &indices, place) else {
@@ -1003,8 +1008,14 @@ impl<'a> Checker<'a> {
                 continue;
             }
             bound.push(&arg.name);
-            if arg.literal == Some(Literal::Script) {
-                self.error(Code::NotConstant, span, COMPUTED_SCRIPT);
+            // The value of these two is a constant, and a source is none.
+            let constant = if arg.literal == Some(Literal::Script) {
+                Some(COMPUTED_SCRIPT)
+            } else {
+                fail_code(op, arg).then_some(COMPUTED_CODE)
+            };
+            if let Some(message) = constant {
+                self.error(Code::NotConstant, span, message);
                 ok = false;
                 continue;
             }
@@ -1040,6 +1051,27 @@ impl<'a> Checker<'a> {
         ok
     }
 
+    /// The argument `name` of `op`, or the error `RCL2202` at the name. Only a
+    /// module of `std/` has an argument that the contract marks with `std`
+    /// (operations.md, section 5).
+    fn known_argument<'b>(
+        &mut self,
+        op: &'b Contracted,
+        name: &ast::Ident,
+    ) -> Option<&'b Argument> {
+        let arg = op.arg(&name.name);
+        let message = match arg {
+            Some(arg) if !arg.std || self.std => return Some(arg),
+            Some(_) => format!(
+                "only a module of std/ binds the argument {} of {}",
+                name.name, op.name
+            ),
+            None => format!("{} has no argument {}", op.name, name.name),
+        };
+        self.error(Code::UnknownArgument, name.span, message);
+        None
+    }
+
     /// Binds the argument `name` of `op` to `value`: in the block, on the
     /// line, before the invocation or in `args`. An argument that is bound
     /// already is `RCL2204` at the second binding (language.md, section
@@ -1053,27 +1085,9 @@ impl<'a> Checker<'a> {
         bound: &mut Vec<&'b str>,
         args: &mut Vec<Arg>,
     ) -> bool {
-        let Some(arg) = op.arg(&name.name) else {
-            self.error(
-                Code::UnknownArgument,
-                name.span,
-                format!("{} has no argument {}", op.name, name.name),
-            );
+        let Some(arg) = self.known_argument(op, name) else {
             return false;
         };
-        // Only a module of std/ binds such an argument (operations.md,
-        // section 5).
-        if arg.std && !self.std {
-            self.error(
-                Code::UnknownArgument,
-                name.span,
-                format!(
-                    "only a module of std/ binds the argument {} of {}",
-                    name.name, op.name
-                ),
-            );
-            return false;
-        }
         if bound.contains(&arg.name.as_str()) {
             self.error(
                 Code::DuplicateBinding,
@@ -1185,13 +1199,13 @@ impl<'a> Checker<'a> {
         // The code of fail in a module of std/: a constant code of
         // diagnostics.yaml in the range RCL4xxx or RCL5xxx (operations.md,
         // section 5).
-        if arg.std && op.name == "fail" && arg.name == "code" {
+        if fail_code(op, arg) {
             let mut failed = false;
             if let ArgValue::Expr(expr) = source
                 && !rcl_fold::is_constant(&value)
                 && let Some(at) = crate::expr::first_variable(expr)
             {
-                self.error(Code::NotConstant, at, "the code of fail is a constant");
+                self.error(Code::NotConstant, at, COMPUTED_CODE);
                 failed = true;
             }
             let mut folded = value.clone();

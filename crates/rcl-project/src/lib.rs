@@ -16,6 +16,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use path::{Files, Name, Problem, Reader};
 use rcl_check::{Checked, Module};
@@ -465,14 +466,19 @@ impl Project {
         files
     }
 
-    /// The source of a file under its logical name.
-    pub fn source(&self, name: &str) -> Option<&Source> {
-        self.modules
-            .iter()
-            .flat_map(|m| {
-                std::iter::once(&m.parsed.source).chain(m.external.values().map(|f| &f.source))
+    /// The source of the file that a position names, and whether it is a file
+    /// of `std/`. A file of the project can have the same path.
+    pub fn source(&self, file: &Arc<str>) -> Option<(&Source, bool)> {
+        let sources = || {
+            self.modules.iter().flat_map(|m| {
+                let external = m.external.values().map(|f| &f.source);
+                let sources = std::iter::once(&m.parsed.source).chain(external);
+                sources.map(|source| (source, m.standard))
             })
-            .find(|src| src.name() == name)
+        };
+        sources()
+            .find(|(source, _)| source.holds(file))
+            .or_else(|| sources().find(|(source, _)| source.name() == &**file))
     }
 
     /// Whether the target excludes the entry file by `@unit.build`. A tool

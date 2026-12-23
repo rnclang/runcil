@@ -503,27 +503,35 @@ pub fn report_project(project: &rcl_project::Project, path: &Path, mut diags: Ve
     let root = project.root();
     let files: HashSet<&str> = project.files().collect();
     // Never relabel diagnostics from an imported file with the name of the
-    // caller.
-    let display = |name: &str| -> Arc<str> {
-        if name == project.entry() {
+    // caller. A file of the project and one of `std/` can have the same path.
+    let mut names: Vec<(Arc<str>, Arc<str>)> = Vec::new();
+    let mut sources = Vec::new();
+    let mut show = |file: &mut Arc<str>| {
+        if let Some((_, name)) = names.iter().find(|(from, _)| Arc::ptr_eq(from, file)) {
+            *file = name.clone();
+            return;
+        }
+        let (source, standard) = project.source(file).unzip();
+        let name: Arc<str> = if standard == Some(true) {
+            (&**file).into()
+        } else if **file == *project.entry() {
             path.to_string_lossy().into()
-        } else if files.contains(name) {
-            relative(&root.join(name)).to_string_lossy().into()
+        } else if files.contains(&**file) {
+            relative(&root.join(&**file)).to_string_lossy().into()
         } else {
-            name.into()
-        }
+            (&**file).into()
+        };
+        sources.push(Source::new(name.clone(), source.map_or("", Source::text)));
+        names.push((std::mem::replace(file, name.clone()), name));
     };
-    for group in diags.chunk_by_mut(|a, b| a.position.file == b.position.file) {
-        let name = group[0].position.file.clone();
-        let file = display(&name);
-        let text = project.source(&name).map_or("", Source::text);
-        for d in group.iter_mut() {
-            d.position.file = file.clone();
-            if let Some(note) = &mut d.second {
-                note.position.file = display(&note.position.file);
-            }
+    for d in &mut diags {
+        show(&mut d.position.file);
+        if let Some(note) = &mut d.second {
+            show(&mut note.position.file);
         }
-        report(group, &Source::new(file, text));
+    }
+    for d in &diags {
+        render(d, &sources, Severity::Error);
     }
 }
 
@@ -543,14 +551,15 @@ pub fn report(diags: &[Diagnostic], source: &Source) {
 
 /// [`report`] with the word of `severity`.
 pub fn report_as(diags: &[Diagnostic], source: &Source, severity: Severity) {
+    for d in diags {
+        render(d, std::slice::from_ref(source), severity);
+    }
+}
+
+/// Prints a diagnostic with the lines of the `sources` that hold it.
+fn render(d: &Diagnostic, sources: &[Source], severity: Severity) {
     let color = std::io::stderr().is_terminal()
         && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
-    let mut err = std::io::stderr().lock();
-    for d in diags {
-        let _ = write!(
-            err,
-            "{}",
-            d.render_as(severity, std::slice::from_ref(source), color)
-        );
-    }
+    let text = d.render_as(severity, sources, color);
+    let _ = write!(std::io::stderr().lock(), "{text}");
 }

@@ -230,6 +230,17 @@ struct Binding {
 /// What the check of an expression gave: its value and the diagnostics.
 type Checking = (Option<rcl_plan::Expr>, Vec<Diagnostic>);
 
+/// What an `in` keeps while it checks its operands, which it can do twice.
+/// The keys are addresses in the tree of the source, which does not move.
+#[derive(Clone, Default)]
+struct Memberships {
+    /// The checked `in` expressions, by the right operand.
+    values: HashMap<usize, Checking>,
+    /// The variables of the comprehensions, by the names after `for`. Both
+    /// checks give a name the same variable, because a kept value reads it.
+    variables: HashMap<usize, VarId>,
+}
+
 #[derive(Clone)]
 struct Checker<'a> {
     folding: Folding,
@@ -305,9 +316,8 @@ struct Checker<'a> {
     own_types: Option<HashMap<u32, bool>>,
     /// A formal has no concrete type while checking the declaration itself.
     type_arguments: HashMap<&'a str, Option<Type>>,
-    /// The checked `in` expressions inside the one that is being checked, by
-    /// the address of the right operand.
-    memberships: Option<HashMap<usize, Checking>>,
+    /// What the outermost `in` that is being checked keeps.
+    memberships: Option<Memberships>,
     /// The place of the reference that is being expanded, outside of the
     /// generic types.
     expanded_at: Option<rcl_diag::Position>,

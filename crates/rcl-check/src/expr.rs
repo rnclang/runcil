@@ -10,7 +10,7 @@ mod presence;
 mod selection;
 
 use rcl_diag::{Code, Span};
-use rcl_plan::{BinaryOp, Each, Expr, ExprKind, Field, Level, RecordType, Type, VarKind};
+use rcl_plan::{BinaryOp, Each, Expr, ExprKind, Field, Level, RecordType, Type, VarId, VarKind};
 use rcl_syntax::ast::{self, BinOp, Piece};
 
 use crate::stream::Streams;
@@ -1103,14 +1103,13 @@ impl Checker<'_> {
         place: Place,
     ) -> Option<Expr> {
         let Some(known) = &self.memberships else {
-            self.memberships = Some(std::collections::HashMap::new());
+            self.memberships = Some(crate::Memberships::default());
             let value = self.checked_membership(op_span, left, right, place);
             self.memberships = None;
             return value;
         };
-        // The tree of the source does not move while the outer one is checked.
         let key = std::ptr::from_ref(right) as usize;
-        if let Some((value, diags)) = known.get(&key) {
+        if let Some((value, diags)) = known.values.get(&key) {
             self.diags.extend(diags.iter().cloned());
             return value.clone();
         }
@@ -1118,7 +1117,7 @@ impl Checker<'_> {
         let value = self.checked_membership(op_span, left, right, place);
         let diags = self.diags[before..].to_vec();
         if let Some(known) = &mut self.memberships {
-            known.insert(key, (value.clone(), diags));
+            known.values.insert(key, (value.clone(), diags));
         }
         value
     }
@@ -1560,7 +1559,7 @@ impl Checker<'_> {
             } else {
                 element_ty.clone()
             };
-            let var = self.new_var(&name.name, kind, Some(ty), self.pos(name.span));
+            let var = self.iteration_var(name, kind, ty);
             let previous = self.names.insert(
                 name.name.clone(),
                 Decl {
@@ -1598,6 +1597,23 @@ impl Checker<'_> {
             }
         }
         checked
+    }
+
+    /// The variable of a name after `for` or `each`. A second check of the
+    /// same source inside an `in` takes the variable of the first one.
+    fn iteration_var(&mut self, name: &ast::Ident, kind: VarKind, ty: Type) -> VarId {
+        let key = std::ptr::from_ref(name) as usize;
+        let known = self.memberships.as_ref();
+        if let Some(&var) = known.and_then(|known| known.variables.get(&key))
+            && self.vars[var as usize].ty == ty
+        {
+            return var;
+        }
+        let var = self.new_var(&name.name, kind, Some(ty), self.pos(name.span));
+        if let Some(known) = &mut self.memberships {
+            known.variables.insert(key, var);
+        }
+        var
     }
 
     fn collect(

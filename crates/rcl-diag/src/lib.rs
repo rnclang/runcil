@@ -115,6 +115,13 @@ impl Source {
         &self.name
     }
 
+    /// Whether a position with the name `file` is in this source. Two sources
+    /// can have the same name: a project can have a file with the path of a
+    /// module of `std/`. The positions of a source share its name.
+    pub fn holds(&self, file: &Arc<str>) -> bool {
+        Arc::ptr_eq(&self.name, file)
+    }
+
     /// The text of the file.
     pub fn text(&self) -> &str {
         &self.text
@@ -363,7 +370,13 @@ impl Style {
 /// Writes the line of `position` and a mark under its column, if one of
 /// `sources` is its file.
 fn excerpt(out: &mut String, position: &Position, sources: &[Source], style: &Style) {
-    let Some(source) = sources.iter().find(|s| *s.name == *position.file) else {
+    let holds = |s: &&Source| s.holds(&position.file);
+    let named = |s: &&Source| *s.name == *position.file;
+    let Some(source) = sources
+        .iter()
+        .find(holds)
+        .or_else(|| sources.iter().find(named))
+    else {
         return;
     };
     let line = source.line(position.line);
