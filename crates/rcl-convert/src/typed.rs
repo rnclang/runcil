@@ -188,6 +188,107 @@ pub enum Absent {
     Omit,
 }
 
+/// The texts that the input gives for a value. Ansible puts the text of a
+/// value into a command before it splits the command or runs it, so the
+/// converter has to know what stands in it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Given {
+    /// The texts of a string, with U+0000 in the place of what the input does
+    /// not give.
+    pub texts: Vec<String>,
+    /// The value has no other text: nobody gives another one in a run, and a
+    /// text that is not in the list is one plain word.
+    pub all: bool,
+    /// The texts of the elements of a list, together.
+    element: Option<Box<Given>>,
+    /// The texts of the fields of a record.
+    fields: Vec<(String, Given)>,
+}
+
+impl Given {
+    /// One text.
+    pub fn text(s: &str) -> Given {
+        Given {
+            texts: vec![s.to_owned()],
+            all: true,
+            ..Given::default()
+        }
+    }
+
+    /// A word without a character that a command reads, such as a number or
+    /// the name of a host.
+    pub fn word() -> Given {
+        Given {
+            all: true,
+            ..Given::default()
+        }
+    }
+
+    /// A list of values.
+    pub fn list<'a>(items: impl IntoIterator<Item = &'a Given>) -> Given {
+        let element = items.into_iter().cloned().reduce(Given::or);
+        Given {
+            all: element.is_some(),
+            element: element.map(Box::new),
+            ..Given::default()
+        }
+    }
+
+    /// A record.
+    pub fn record(fields: Vec<(String, Given)>) -> Given {
+        Given {
+            all: true,
+            fields,
+            ..Given::default()
+        }
+    }
+
+    /// The value of a parameter: a caller can give another one.
+    pub fn open(self) -> Given {
+        Given { all: false, ..self }
+    }
+
+    /// An element of the list.
+    pub fn element(&self) -> Given {
+        self.part(self.element.as_deref())
+    }
+
+    /// The field `name` of the record.
+    pub fn field(&self, name: &str) -> Given {
+        self.part(self.fields.iter().find(|(n, _)| n == name).map(|(_, g)| g))
+    }
+
+    fn part(&self, part: Option<&Given>) -> Given {
+        let part = part.cloned().unwrap_or_default();
+        Given {
+            all: part.all && self.all,
+            ..part
+        }
+    }
+
+    /// What one of two values has.
+    pub fn or(self, other: Given) -> Given {
+        let mut out = self;
+        out.all &= other.all;
+        for text in other.texts {
+            if !out.texts.contains(&text) {
+                out.texts.push(text);
+            }
+        }
+        out.element = match (out.element, other.element) {
+            (Some(a), Some(b)) => Some(Box::new(a.or(*b))),
+            (a, b) => a.or(b),
+        };
+        for (name, given) in other.fields {
+            match out.fields.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, own)) => *own = std::mem::take(own).or(given),
+                None => out.fields.push((name, given)),
+            }
+        }
+        out
+    }
+}
+
 /// The precedence of an expression, from `if` to a name.
 pub mod level {
     /// `a if b else c`.
@@ -233,6 +334,8 @@ pub struct Code {
     pub string: bool,
     /// Its text, if the input gives it.
     pub known: Option<String>,
+    /// The texts that it can have.
+    pub given: Given,
 }
 
 /// An expression of Runcil.
@@ -250,6 +353,8 @@ pub struct Typed {
     pub parts: Option<Vec<Part>>,
     /// The text of a string that the input gives.
     pub known: Option<String>,
+    /// The texts that the value can have.
+    pub given: Given,
     /// The source and the precedence of the negated condition, where it is
     /// shorter than `not (...)`.
     pub not: Option<(String, u8)>,
@@ -271,6 +376,7 @@ impl Typed {
             absent: Absent::Never,
             parts: None,
             known: None,
+            given: Given::default(),
             not: None,
             yes: Vec::new(),
             no: Vec::new(),
@@ -278,10 +384,19 @@ impl Typed {
         }
     }
 
+    /// A value whose text is always one plain word.
+    pub fn word(code: impl Into<String>, ty: Ty, level: u8) -> Typed {
+        Typed {
+            given: Given::word(),
+            ..Typed::new(code, ty, level)
+        }
+    }
+
     /// A string that the input gives.
     pub fn text(s: &str) -> Typed {
         Typed {
             known: Some(s.to_owned()),
+            given: Given::text(s),
             parts: Some(vec![Part::Text(s.to_owned())]),
             ..Typed::new(source::string(s), Ty::Str, level::ATOM)
         }
@@ -374,6 +489,11 @@ impl Typed {
                 level,
                 string,
                 known: t.known.clone(),
+                given: match &t.ty {
+                    Ty::Str => t.given.clone(),
+                    // A number, True and False are plain words.
+                    _ => Given::word(),
+                },
             })])
         };
         match &t.ty {
@@ -421,11 +541,22 @@ impl Typed {
         {
             return Typed {
                 known: c.known.clone(),
+                given: c.given.clone(),
                 ..Typed::new(c.code.clone(), Ty::Str, c.level)
             };
         }
+        let fixed = |p: &Part| match p {
+            Part::Text(_) => true,
+            Part::Code(c) => c.known.is_some() || c.given.all && c.given.texts.is_empty(),
+            Part::Words(_) => false,
+        };
         Typed {
             known: known(&merged),
+            given: Given {
+                texts: vec![shown(&merged)],
+                all: merged.iter().all(fixed),
+                ..Given::default()
+            },
             parts: Some(merged.clone()),
             ..Typed::new(quoted(&merged), Ty::Str, level::ATOM)
         }
@@ -520,6 +651,7 @@ mod tests {
             level: level::ATOM,
             string: true,
             known: None,
+            given: Given::default(),
         })
     }
 

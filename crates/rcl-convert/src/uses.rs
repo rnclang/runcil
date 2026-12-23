@@ -386,6 +386,22 @@ fn literal(e: &Expr) -> Option<Ty> {
     })
 }
 
+/// The type that an operand of `and` or `or` shows, which is the type of the
+/// other operand too.
+pub(crate) fn operand_type(e: &Expr) -> Option<Ty> {
+    match e {
+        Expr::And(_, b) => operand_type(b),
+        Expr::Or(a, b) => operand_type(b).or_else(|| operand_type(a)),
+        Expr::Not(_) | Expr::Test(..) => Some(Ty::Bool),
+        Expr::Op(op, ..) => matches!(
+            op,
+            Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::In | Op::NotIn
+        )
+        .then_some(Ty::Bool),
+        e => literal(e),
+    }
+}
+
 fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
     match e {
         Expr::Name(n) => {
@@ -412,9 +428,22 @@ fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Us
             walk(b, None, known, out);
         }
         Expr::Not(a) => walk(a, Some(&Ty::Bool), known, out),
-        Expr::And(a, b) | Expr::Or(a, b) => {
-            walk(a, Some(&Ty::Bool), known, out);
-            walk(b, Some(&Ty::Bool), known, out);
+        // The value is one of the operands, which have one type. The left side of `and` before an `or` is a condition.
+        Expr::Or(a, b) => {
+            let (left, right) = (operand_type(a), operand_type(b));
+            match a.as_ref() {
+                Expr::And(test, a) => {
+                    walk(test, Some(&Ty::Bool), known, out);
+                    walk(a, right.as_ref().or(want), known, out);
+                }
+                a => walk(a, right.as_ref().or(want), known, out),
+            }
+            walk(b, left.as_ref().or(want), known, out);
+        }
+        Expr::And(a, b) => {
+            let (left, right) = (operand_type(a), operand_type(b));
+            walk(a, right.as_ref().or(want), known, out);
+            walk(b, left.as_ref().or(want), known, out);
         }
         Expr::If(a, test, b) => {
             walk(a, want, known, out);

@@ -1,4 +1,5 @@
 swapfile/tasks/main.yml:3: note: the variable apt_install_state became the parameter apt_install_state
+swapfile/tasks/main.yml:21: note: the value of swapfile_size is one word in a command: Ansible reads the spaces, quotes and other signs in it as a part of the command
 swapfile/tasks/main.yml:21: note: the result _write_swapfile is named write_swapfile
 swapfile/tasks/main.yml:39: note: the result _create_swapfile is named create_swapfile
 swapfile/tasks/main.yml:56: not converted: the module ansible.posix.mount is not in the basic subset

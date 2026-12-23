@@ -5,6 +5,7 @@
 use crate::args::{Arg, Args, Form, plain_words, shell_words};
 use crate::expr::{checked_pattern, either};
 use crate::jinja;
+use crate::line::unexpanded;
 use crate::play::{Play, Reason};
 use crate::source::{self, Prop, Step, Value};
 use crate::typed::{Part, Ty, Typed, inserted, shown};
@@ -997,37 +998,46 @@ fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Resul
             }
             words.push(parts);
         }
+        unexpanded(&words)?;
         exec(p.command(&words)?)
     } else {
         let text = text.ok_or_else(|| format!("{module} has no command"))?;
         if !shell && executable.is_some() {
             return Err("executable of command is not converted".into());
         }
-        let parts = match text.scalar() {
-            Some(Scalar::Template(t)) if shell => p.line_parts(t, shell_reads, line)?,
-            Some(Scalar::Template(t)) => p.line_parts(t, splits, line)?,
-            _ => vec![Part::Text(
-                text.literal_text()
-                    .ok_or_else(|| format!("the command of {module} is not a text"))?
-                    .to_owned(),
-            )],
+        let literal = || {
+            let text = text.literal_text();
+            text.ok_or_else(|| format!("the command of {module} is not a text"))
         };
-        if p.st.sensitive {
-            return Err(SECRET_WORD.into());
-        }
         if !shell {
-            let words = shell_words(&parts).ok_or("the command has an open quote")?;
+            let words = match text.scalar() {
+                Some(Scalar::Template(t)) => p.command_words(t, line)?,
+                _ => shell_words(&[Part::Text(literal()?.to_owned())])
+                    .ok_or("the command has an open quote")?,
+            };
+            if p.st.sensitive {
+                return Err(SECRET_WORD.into());
+            }
             if words.is_empty() {
                 return Err("the command is empty".into());
             }
             exec(p.command(&words)?)
         } else {
+            // sh has neither creates nor removes, exec has both.
+            let exact = creates.is_some() || removes.is_some();
+            let (parts, raw) = match text.scalar() {
+                Some(Scalar::Template(t)) => p.script_parts(t, exact, line)?,
+                _ => (vec![Part::Text(literal()?.to_owned())], exact),
+            };
+            if p.st.sensitive {
+                return Err(SECRET_WORD.into());
+            }
             let exe = match &executable {
                 Some(e) => Some(p.string(e, line)?),
                 None => None,
             };
-            if creates.is_some() || removes.is_some() {
-                // sh has neither creates nor removes, exec has both.
+            if raw {
+                // The value is a part of the script, as in Ansible.
                 let program = exe.unwrap_or_else(|| source::string("/bin/sh"));
                 let script = Typed::joined(parts).code;
                 Step::new("exec", Some(format!("[{program}, \"-c\", {script}]")))
@@ -1088,16 +1098,6 @@ fn exec(command: Value) -> Step {
             step
         }
     }
-}
-
-/// The characters that split a command line, and quote its words.
-fn splits(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '\'' | '"' | '\\')
-}
-
-/// The characters that can mean something to a shell.
-fn shell_reads(c: char) -> bool {
-    !c.is_ascii_alphanumeric() && !"_./:=@%+,-".contains(c)
 }
 
 /// Whether `script` has more than one command: a `;` or a line break outside
@@ -1185,9 +1185,6 @@ fn script(parts: &[Part]) -> Result<Value, Reason> {
         });
     }
     for (i, part) in parts.iter().enumerate() {
-        if matches!(part, Part::Words(_)) {
-            return Err("a list that is joined with spaces is not converted in a script: write a loop over the step".into());
-        }
         let after = matches!(part, Part::Code(_)) && i > 0;
         if after && matches!(&parts[i - 1], Part::Text(t) if t.ends_with('\\')) {
             return Err("a value after a backslash in a script is not converted".into());

@@ -175,8 +175,8 @@ runs. Runcil does none of this, so such a path or word is reported.
 | `file` | `file`, `directory`, `link` | `path`, `state` (`file`, `directory`, `link`, `absent`), `owner`, `group`, `mode`, `src` of a link. `recurse`, `touch` and `hard` are reported. The converter cannot see what the path names: without `state` it writes `file`, and for `absent` a `file` with `state: "absent"`. Both fail on a directory, and then the step is a `directory`. `directory` gives the owner and the mode to the last directory only, Ansible also to the ones that it makes on the way |
 | `lineinfile` | `file.line` | `path`, `line`, `regexp` as `pattern`, `search_string` (escaped into `pattern`), `state`, `create`, `owner`, `group`, `mode`, `validate`, `insertafter: EOF`. Other places, `backrefs` and `backup` are reported |
 | `blockinfile` | `file.block` | `path`, `block` (an empty one is reported), `marker` (Ansible's marker is written out, so the blocks that Ansible wrote are found), `state`, `create`, `owner`, `group`, `mode`, `validate` |
-| `command` | `exec` | the command line, `cmd`, `argv`, `chdir` as `workdir`, `creates`, `removes` (a pattern such as `app-*` is reported), `stdin`. A word that a line would have to escape makes the command a list of words. Ansible splits the line after it puts the values in: text that the input gives, also in a variable such as `opts: "--port {{ port }}"`, is split, and what a parameter brings stays one word |
-| `shell` | `sh` | the script, `cmd`, `chdir`, `executable` as `shell`. `sh` stops a script at the first command that fails, and Ansible goes on: a script of several commands without `set -e` gets the line `set +e`. With `creates` or `removes` it becomes `exec ["/bin/sh", "-c", script]` |
+| `command` | `exec` | the command line, `cmd`, `argv`, `chdir` as `workdir`, `creates`, `removes` (a pattern such as `app-*` is reported), `stdin`. A word that a line would have to escape makes the command a list of words. See "Values in commands" for the insertions |
+| `shell` | `sh` | the script, `cmd`, `chdir`, `executable` as `shell`. `sh` stops a script at the first command that fails, and Ansible goes on: a script of several commands without `set -e` gets the line `set +e`. With `creates` or `removes`, and for some values, it becomes `exec ["/bin/sh", "-c", script]`: see "Values in commands" |
 | `user` | `user` | `name`, `uid`, `group`, `groups`, `append`, `shell`, `home`, `system`, `state`. The home directory of a system account is made by Ansible and not by `user`: a note says so, unless the task has `create_home: no`. For another account `create_home: no` is reported, and so are the password options |
 | `group` | `user.group` | `name`, `gid`, `system`, `state` |
 | `authorized_key` | `openssh.authorizedKey` of `std/openssh` | `user`, `key` (one key; a URL is reported), `state`. `exclusive` and `manage_dir: no` are reported |
@@ -197,6 +197,34 @@ runs. Runcil does none of this, so such a path or word is reported.
 | `reboot` | `reboot` | without options |
 
 `apt_key` is reported: give the key to `apt.repository`.
+
+### Values in commands
+
+Ansible puts the text of a value into the command first. Then `command`
+splits the line at the white space outside of quotes, and `shell` gives the
+text to the shell. In Runcil an insertion is one word, whatever its value
+holds. The converter knows the texts that the input gives for a value: that of
+a variable of the play, the default of a parameter, and the items of a loop
+with their fields. It tries each of them in its place in the line, and an
+insertion stays only where it gives the words of Ansible.
+
+| The texts that the input gives | `command` | `shell` |
+|---|---|---|
+| each is one word in its place, such as `web`, or `a b` between quotes | `$x` | `$x` |
+| one text of a variable of the play, such as `opts: "-a -b"` or an empty one | the text in the place of the variable | the text in the place of the variable |
+| several words with single spaces | `$(split(x, " "))` | `exec ["/bin/sh", "-c", script]`, where the value is a part of the script as in Ansible |
+| an empty text, other white space, a default with several words | `$([w for w in regex.split(x, '\s+') when w != ""])` | as in the row above |
+| quotes, a backslash, or several words inside of a longer word | reported | as in the row above |
+| a home directory or a variable of the environment, such as `~/a` and `$HOME` | reported | as in the row above |
+
+A note says once for each variable of a file that Ansible would read the
+spaces and quotes in its value, if the input does not give all its texts: a
+run or a caller of the role can give another one. Numbers,
+Booleans, facts and names of hosts have no such note, because their text is
+one word. A `command` that is only such a variable is reported, and a `shell`
+that is only one becomes `exec ["/bin/sh", "-c", x]`. To give several
+arguments in a parameter, declare it as `list[string]`: `exec` makes a word of
+each element, and the converter does so for `{{ list | join(' ') }}`.
 
 **Assertions.** `assert` becomes a step `fail` with the opposite condition.
 With `fail_msg` there is one step for all conditions. Without it each condition
@@ -394,9 +422,12 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | Jinja2 | Runcil |
 |---|---|
 | a name, `a.b`, `a['b']`, `a[0]`, a literal, a list, a mapping | the same |
-| `==`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not`, `+`, `-`, `*` | the same; `0 < a < 5` becomes `0 < a and a < 5`, and `+` of two lists `concat` |
+| `==`, `!=`, `<`, `<=`, `>`, `>=`, `not`, `+`, `-`, `*` | the same; `0 < a < 5` becomes `0 < a and a < 5`, and `+` of two lists `concat` |
 | `a / b` | `convert[float](a) / convert[float](b)`, as Python divides; `(a / b) \| int` becomes `a / b` |
 | `a ~ b`, `"text {{ a }}"` | `"$a$b"`, `"text $a"` |
+| `a and b`, `a or b` in a condition, or between Booleans | the same |
+| `a or b` as a value | `a if a != "" else b`: Jinja2 gives the first operand that counts as true, and else the last one. `c and a or b` is `a if c else b` |
+| `a and b` as a value | `b if a != "" else ""`. Operands of different types are reported, for `or` too |
 | `a in b` | `a in b` for a list, `contains(b, a)` for a text |
 | `x if c else y` | the same |
 | `x is defined`, `x is undefined` | `x has value`, `x is null` for a variable; `is present`, `is missing` for a field |

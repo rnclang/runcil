@@ -13,7 +13,7 @@ use crate::become_user::{Ask, Elevation};
 use crate::listeners::{Call, Listener, lost};
 use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in};
 use crate::source::{File, Item, Param, Prop, Step, Value};
-use crate::typed::{Absent, Ty, Typed};
+use crate::typed::{Absent, Given, Ty, Typed};
 use crate::value::Scalar;
 use crate::yaml::{self, Kind, Node};
 use crate::{Conversion, Error, Line};
@@ -264,6 +264,8 @@ pub struct Take {
     pub nullable: bool,
     /// How the caller gives it.
     pub give: Give,
+    /// The texts that the input has for it.
+    pub given: Given,
 }
 
 /// A module that the converter wrote.
@@ -305,6 +307,7 @@ pub struct Module {
 /// A variable of the caller of a module.
 #[derive(Debug, Clone)]
 pub struct Hint {
+    given: Given,
     ty: Ty,
     nullable: bool,
     secret: bool,
@@ -1071,7 +1074,12 @@ impl Play<'_> {
     pub(crate) fn hinted(&mut self, name: &str, line: usize) -> Option<Result<Binding, Reason>> {
         let hint = self.outer.hints.get(name)?.clone();
         if !hint.secret {
-            return Some(self.parameter(name, hint.ty, None, hint.nullable, line));
+            let b = self.parameter(name, hint.ty, None, hint.nullable, line);
+            self.gives(name, hint.given.clone());
+            return Some(b.map(|mut b| {
+                b.given = hint.given.open();
+                b
+            }));
         }
         Some(Ok(self.secret(name, line)))
     }
@@ -1086,6 +1094,12 @@ impl Play<'_> {
     pub(crate) fn hint(&self, name: &str) -> Option<Ty> {
         let outer = self.outer.hints.get(name).map(|h| h.ty.clone());
         outer.or_else(|| self.project.inventory_type(name))
+    }
+
+    /// The texts that the caller of this module has for `name`.
+    pub(crate) fn hint_given(&self, name: &str) -> Given {
+        let hint = self.outer.hints.get(name);
+        hint.map(|h| h.given.clone()).unwrap_or_default()
     }
 
     /// Declares a secret of the file.
@@ -1105,6 +1119,7 @@ impl Play<'_> {
             default: None,
             nullable: false,
             constant: false,
+            given: Given::default(),
             give: Give::Secret,
         });
         let binding = Binding::secret(ident);
@@ -1154,6 +1169,7 @@ impl Play<'_> {
                 | Ty::Empty
                 | Ty::List(_)
                 | Ty::Record(_) => Ok(Hint {
+                    given: t.given,
                     nullable: matches!(t.absent, Absent::Undefined(_)),
                     secret: t.secret,
                     ty: t.ty,
@@ -1866,6 +1882,7 @@ impl Play<'_> {
                     // `forward args` gives it only if the inventory has it.
                     let default = Some(default.clone());
                     self.parameter(&take.name, take.ty.clone(), default, false, line)?;
+                    self.gives(&take.name, take.given.clone());
                     forward = true;
                 } else {
                     self.report(
@@ -1884,6 +1901,7 @@ impl Play<'_> {
                 take.default.clone()
             };
             let b = self.parameter(&take.name, take.ty.clone(), default, take.nullable, line)?;
+            self.gives(&take.name, take.given.clone());
             if take.give == Give::Omitted {
                 self.st.omitted.insert(b.ident.clone());
                 if let Some(t) = self.st.takes.last_mut() {

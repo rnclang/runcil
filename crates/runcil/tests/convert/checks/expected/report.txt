@@ -7,4 +7,5 @@ checks.yml:35: note: the variable app_users became the parameter app_users
 checks.yml:50: note: the variable app_tls_port became the parameter app_tls_port
 checks.yml:57: note: the variable app_tls_certificate became the parameter app_tls_certificate
 checks.yml:57: note: left out of the assertion, because the types and the values of the scenario decide it: app_tls_certificate is defined
+checks.yml:70: note: the value of app_version is one word in a command: Ansible reads the spaces, quotes and other signs in it as a part of the command
 checks.yml:82: not converted: an assertion with ignore_errors is not converted: write its text with message and the opposite condition

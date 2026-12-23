@@ -14,6 +14,7 @@ mod expr;
 mod flush;
 mod inventory;
 mod jinja;
+mod line;
 mod listeners;
 mod modules;
 mod options;

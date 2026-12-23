@@ -9,13 +9,14 @@ use crate::args::{Arg, Args};
 use crate::become_user::{Ask, Elevation};
 use crate::expr::both;
 use crate::flush::{Known, Segment, distinct, meta_of};
+use crate::jinja::{self, Piece};
 use crate::listeners::{Call, lost, topics};
 use crate::modules::{self, Op};
 use crate::options::joined_and;
 use crate::results::Registered;
 use crate::roles::{Give, Outer, Project, Take};
 use crate::source::{self, File, Group, Handler, Item, Param, Prop, Step, Value};
-use crate::typed::{self, Absent, Part, Ty, Typed, level};
+use crate::typed::{self, Absent, Given, Part, Ty, Typed, level};
 use crate::uses::{self, Uses};
 use crate::value::{self, Scalar};
 use crate::yaml::Node;
@@ -40,6 +41,8 @@ pub(crate) struct Binding {
     pub absent: Absent,
     /// The text of the value, if the input gives it.
     pub known: Option<String>,
+    /// The texts that the value can have.
+    pub given: Given,
     pub secret: bool,
     /// `register` or `set_fact` gave the name. Ansible prefers it to the
     /// `vars` of a task or a block.
@@ -66,6 +69,7 @@ impl Binding {
             } else {
                 Absent::Never
             },
+            given: take.given.clone(),
             ..Binding::new(take.ident.clone(), take.ty.clone())
         }
     }
@@ -74,6 +78,7 @@ impl Binding {
     pub fn fact(ident: String, t: Typed) -> Binding {
         Binding {
             known: t.known,
+            given: t.given,
             secret: t.secret,
             fact: true,
             ..Binding::new(ident, t.ty)
@@ -86,6 +91,7 @@ impl Binding {
             ty,
             absent: Absent::Never,
             known: None,
+            given: Given::default(),
             secret: false,
             fact: false,
             on_request: false,
@@ -151,6 +157,8 @@ pub struct State {
     pub(crate) render: Option<crate::template::Render>,
     /// The parameters that only `default(omit)` reads.
     pub(crate) omitted: HashSet<String>,
+    /// The values in commands that have a note, which stands once in a file.
+    pub(crate) one_word: HashSet<String>,
     /// The values of the play that read other variables, by the name of the
     /// scenario. Ansible evaluates such a value where it is used.
     lazy: HashMap<String, Lazy>,
@@ -680,6 +688,7 @@ impl<'a> Play<'a> {
         Typed {
             absent,
             known: b.known.clone(),
+            given: b.given.clone(),
             secret: b.secret,
             ..Typed::new(b.ident.clone(), b.ty.clone(), level::ATOM)
         }
@@ -729,6 +738,7 @@ impl<'a> Play<'a> {
             nullable,
             constant: false,
             give: Give::Value,
+            given: Given::default(),
         });
         let binding = Binding {
             absent: if nullable {
@@ -740,6 +750,18 @@ impl<'a> Play<'a> {
         };
         self.st.scopes[0].insert(name.to_owned(), binding.clone());
         Ok(binding)
+    }
+
+    /// Remembers the texts that the input has for the last parameter, which
+    /// is the one of `name`. A run can give another one.
+    pub(crate) fn gives(&mut self, name: &str, given: Given) {
+        let given = given.open();
+        if let Some(b) = self.st.scopes[0].get_mut(name) {
+            b.given = given.clone();
+        }
+        if let Some(t) = self.st.takes.last_mut().filter(|t| t.name == name) {
+            t.given = given;
+        }
     }
 
     /// What `name` means here, in the order of precedence of Ansible: the
@@ -1386,6 +1408,7 @@ impl<'a> Play<'a> {
         self.st.used.remove(&ident);
         let binding = Binding {
             secret: list.secret,
+            given: list.given.element(),
             ..Binding::new(ident.clone(), ty)
         };
         self.st.item = Some((name.to_owned(), binding));
@@ -1419,11 +1442,12 @@ impl<'a> Play<'a> {
                 .ok_or("the elements of the loop have different types")?;
         }
         let codes: Vec<&str> = lists.iter().map(|l| l.code.as_str()).collect();
-        Ok(Typed::new(
-            format!("concat({})", codes.join(", ")),
-            ty,
-            level::ATOM,
-        ))
+        let code = format!("concat({})", codes.join(", "));
+        let given = lists.into_iter().map(|l| l.given).reduce(Given::or);
+        Ok(Typed {
+            given: given.unwrap_or_default(),
+            ..Typed::new(code, ty, level::ATOM)
+        })
     }
 
     /// Puts the keywords of a task on its steps.
@@ -2341,11 +2365,11 @@ impl<'a> Play<'a> {
                     self.st.pending.remove(name);
                     let reason =
                         "the default of a parameter reads only other parameters".to_owned();
-                    self.unread_value(line, name, &reason);
+                    self.unread_value(line, name, shown_type(arg), &reason);
                     return true;
                 }
                 if let Err(reason) = self.default_of(line, name, arg, t) {
-                    self.unread_value(line, name, &reason);
+                    self.unread_value(line, name, shown_type(arg), &reason);
                 }
                 true
             }
@@ -2360,6 +2384,7 @@ impl<'a> Play<'a> {
                 self.remember(&ident, arg, false);
                 let binding = Binding {
                     known: t.known,
+                    given: t.given,
                     secret: t.secret,
                     ..Binding::new(ident.clone(), t.ty)
                 };
@@ -2374,14 +2399,15 @@ impl<'a> Play<'a> {
             Err(reason) => {
                 self.st = before;
                 self.st.pending.remove(name);
-                self.unread_value(line, name, &reason);
+                self.unread_value(line, name, shown_type(arg), &reason);
                 true
             }
         }
     }
 
-    /// Declares a parameter for a variable whose value is not converted.
-    pub(crate) fn unread_value(&mut self, line: usize, name: &str, reason: &str) {
+    /// Declares a parameter for a variable whose value is not converted. Its
+    /// type is a text or a Boolean.
+    pub(crate) fn unread_value(&mut self, line: usize, name: &str, ty: Ty, reason: &str) {
         let ident = self.fresh(name, line, "variable");
         self.report(
             line,
@@ -2392,20 +2418,21 @@ impl<'a> Play<'a> {
         self.st.file.params.push(Param {
             doc: Vec::new(),
             name: ident.clone(),
-            ty: "string".into(),
+            ty: if ty == Ty::Bool { "bool" } else { "string" }.into(),
             default: None,
             secret: false,
         });
         self.st.takes.push(Take {
             name: name.to_owned(),
             ident: ident.clone(),
-            ty: Ty::Str,
+            ty: ty.clone(),
             default: None,
             nullable: false,
             constant: false,
             give: Give::Value,
+            given: Given::default(),
         });
-        self.bind(name, Binding::new(ident, Ty::Str));
+        self.bind(name, Binding::new(ident, ty));
     }
 
     /// Declares a parameter for a default of a role. The type is that of the
@@ -2421,6 +2448,7 @@ impl<'a> Play<'a> {
                 ty => ty.is_scalar(),
             };
         let b = self.declare(name, ty, Some(t.code), false, line)?;
+        self.gives(name, t.given.or(self.hint_given(name)));
         self.constant(constant);
         self.document(&b.ident, line);
         self.remember(&b.ident, arg, true);
@@ -2753,6 +2781,20 @@ pub(crate) fn names_read(a: &Arg) -> Vec<String> {
         }
     }
     out
+}
+
+/// The type of a value that is not converted: a comparison is a Boolean, and
+/// every other one is a text.
+fn shown_type(a: &Arg) -> Ty {
+    let Some(Scalar::Template(text)) = a.scalar() else {
+        return Ty::Str;
+    };
+    match jinja::pieces(text).as_deref() {
+        Ok([Piece::Insert(e)]) => uses::operand_type(e)
+            .filter(|t| *t == Ty::Bool)
+            .unwrap_or(Ty::Str),
+        _ => Ty::Str,
+    }
 }
 
 /// The words of `text` that can be names.
