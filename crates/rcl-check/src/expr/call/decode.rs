@@ -56,7 +56,7 @@ impl Checker<'_> {
             )?);
         }
         if let Some(i) = slots.iter().position(|&slot| slot == 1) {
-            if let Ok(Some(value)) = rcl_fold::eval(&inputs[i], &self.records)
+            if let Ok(Some(value)) = rcl_fold::eval(&inputs[i], &self.records, &self.budget)
                 && let Err((code, message)) = rcl_fold::check_format("json-pointer", &value)
             {
                 self.error(code, at, message);

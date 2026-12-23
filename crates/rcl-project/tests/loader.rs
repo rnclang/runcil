@@ -1110,14 +1110,192 @@ fn a_record_type_can_hold_the_arguments_of_its_module() {
     let entry = "type T:\n    all: Args\n\nparam a: int = 3\n\noutput: T = {all: args}\n";
     let checked = check(entry, &[]).unwrap();
     checked.plan.validate().unwrap();
-    let errors = check(
-        "type T:\n    embed Params\n\nparam a: int = 3\n\nmessage \"x\"\n",
-        &[],
-    )
-    .unwrap_err();
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].code, Code::NotSupported);
-    assert_eq!(errors[0].position.line, 2);
+}
+
+/// A record type that embeds `Args` or `Params` gets the parameters with
+/// their types and without defaults (language.md, sections 4.5 and 6.5).
+#[test]
+fn a_record_type_embeds_the_parameters_of_a_module() {
+    const LIB: &str = "import \"./lib.rcl\"\n\n";
+    const TWO: &str = "param a: string = \"a\"\nparam b: int\n\n";
+    for (name, types, params, rest, want) in [
+        (
+            "Params",
+            "type X:\n    embed Params\n    extra: int = 1\n\n",
+            TWO,
+            "values:\n    x: X {a: a, b: b}\n\nmessage \"$(x.a) $(x.b) $(x.extra)\"\n",
+            "",
+        ),
+        (
+            "Params without a default",
+            "type X:\n    embed Params\n\n",
+            TWO,
+            "values:\n    x: X {b: b}\n",
+            "RCL2203 at 8:8",
+        ),
+        (
+            "Args",
+            "type X:\n    embed Args\n\n",
+            TWO,
+            "values:\n    x: X {b: b}\n\nmessage x.a ?? \"none\"\n",
+            "",
+        ),
+        (
+            "Args with a field that can be missing",
+            "type X:\n    embed Args\n\n",
+            TWO,
+            "values:\n    x: X {b: b}\n\nmessage x.a\n",
+            "RCL2303 at 10:9",
+        ),
+        (
+            "an inferred type",
+            "type X:\n    embed Params\n\n",
+            "param a = [1, 2]\n\n",
+            "values:\n    x: X {a: [3]}\n\nmessage \"$(x.a[0] + 1)\"\n",
+            "",
+        ),
+        (
+            "a value that is not of the inferred type",
+            "type X:\n    embed Params\n\n",
+            "param a = [1, 2]\n\n",
+            "values:\n    x: X {a: [\"one\"]}\n",
+            "RCL2301 at 7:15",
+        ),
+        (
+            "an inferred type through another parameter",
+            "type X:\n    embed Params\n\n",
+            "param a = b + 1\nparam b = 2\n\n",
+            "values:\n    x: X {a: 1, b: 2}\n\nmessage \"$(x.a + x.b)\"\n",
+            "",
+        ),
+        (
+            "a default with an error",
+            "type X:\n    embed Params\n\n",
+            "param a = nothing\n\n",
+            "message \"x\"\n",
+            "RCL2001 at 4:11",
+        ),
+        (
+            "a type inside another one",
+            "type Y:\n    all: list[X]\n\ntype X:\n    embed Params\n\n",
+            "param a = 1\n\n",
+            "values:\n    y: Y {all: [{a: 2}]}\n\nmessage \"$(y.all[0].a + 1)\"\n",
+            "",
+        ),
+        (
+            "a type that embeds one that embeds Params",
+            "type Y:\n    embed X\n\ntype X:\n    embed Params\n\n",
+            "param a = 1\n\n",
+            "values:\n    y: Y {a: 2}\n\nmessage \"$(y.a + 1)\"\n",
+            "",
+        ),
+        (
+            "a generic type",
+            "type Box[T]:\n    embed Params\n    item: T\n\n",
+            "param a = 1\n\n",
+            "values:\n    x: Box[string] {a: 2, item: \"x\"}\n\nmessage \"$(x.a + 1) $(x.item)\"\n",
+            "",
+        ),
+        (
+            "a parameter of a template",
+            "type X:\n    embed Params\n\n",
+            "param a = 1\n\n",
+            "template show:\n    param x: X\n    text: \"a is $(x.a)\"\n\nmessage render(show, x: params)\n",
+            "",
+        ),
+        (
+            "a parameter of the type",
+            "type X:\n    embed Params\n\n",
+            "param a: list[X]\n\n",
+            "message \"x\"\n",
+            "RCL2008 at 1:6",
+        ),
+        (
+            "a parameter whose default has the type",
+            "type X:\n    embed Params\n\n",
+            "param a = X {a: 1}\n\n",
+            "message \"x\"\n",
+            "RCL2307 at 4:7",
+        ),
+        (
+            "a field with the name of a parameter",
+            "type X:\n    embed Params\n    a: int\n\n",
+            TWO,
+            "message \"x\"\n",
+            "RCL2006 at 3:5",
+        ),
+        (
+            "Params of a module",
+            "type X:\n    embed lib.Params\n\n",
+            "",
+            "values:\n    x: X {root: \"/srv\", path: \"/etc\", mode: 1}\n\nmessage x.path\n",
+            "",
+        ),
+        (
+            "Params of a module without a constant default",
+            "type X:\n    embed lib.Params\n\n",
+            "",
+            "values:\n    x: X {root: \"/srv\", path: \"/etc\"}\n",
+            "RCL2203 at 7:8",
+        ),
+        (
+            "a typed record of Params of a module",
+            "",
+            "",
+            "values:\n    x: lib.Params {root: \"/srv\", path: \"/etc\"}\n",
+            "RCL2203 at 4:8",
+        ),
+        (
+            "a type of a module that embeds Params",
+            "",
+            "",
+            "values:\n    x: lib.All {root: \"/srv\", path: \"/etc\", mode: 1}\n\nmessage x.path\n",
+            "",
+        ),
+        (
+            "a generic type of a module that embeds Params",
+            "",
+            "param root: int = 1\n\n",
+            "values:\n    x: lib.Box[int] {root: \"/srv\", path: \"/etc\", mode: 1, item: root}\n\nmessage x.root + x.path\n",
+            "",
+        ),
+        (
+            "a generic type of a module without a default",
+            "",
+            "",
+            "values:\n    x: lib.Box[int] {root: \"/srv\", item: 1}\n",
+            "RCL2203 at 4:8",
+        ),
+        (
+            "a parameter block",
+            "",
+            "params:\n    embed lib.Params\n\n",
+            "message \"$path $mode\"\n",
+            "",
+        ),
+    ] {
+        let module = "type All:\n    embed Params\n\ntype Box[T]:\n    embed Params\n    item: T\n\nparam root: string\nparam path: string = \"$root/etc\"\nparam mode = 3\n\nmessage path\n";
+        let used = [types, params, rest]
+            .iter()
+            .any(|part| part.contains("lib."));
+        let import = if used { LIB } else { "" };
+        let entry = format!("{import}{types}{params}{rest}");
+        let got = match check(&entry, &[("lib.rcl", module)]) {
+            Ok(checked) => {
+                checked
+                    .plan
+                    .validate()
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                String::new()
+            }
+            Err(errors) => errors
+                .iter()
+                .map(|d| format!("{} at {}:{}", d.code, d.position.line, d.position.column))
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        assert_eq!(got, want, "{name}");
+    }
 }
 
 #[test]

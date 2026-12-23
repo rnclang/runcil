@@ -206,6 +206,9 @@ struct Binding {
     present: bool,
 }
 
+/// What the check of an expression gave: its value and the diagnostics.
+type Checking = (Option<rcl_plan::Expr>, Vec<Diagnostic>);
+
 #[derive(Clone)]
 struct Checker<'a> {
     folding: Folding,
@@ -255,6 +258,16 @@ struct Checker<'a> {
     params_declared: bool,
     /// Whether a type named `Args` or `Params` before that.
     generated_later: bool,
+    /// The inferred types of the parameters of the module of
+    /// [`Checker::parsed`], for a record type that embeds `Args` or
+    /// `Params`. A first pass finds them.
+    param_types: Option<Rc<HashMap<String, Type>>>,
+    /// The first error of the first pass. It explains a parameter without a
+    /// type.
+    failed_types: Option<Diagnostic>,
+    /// Whether this check only finds the types of the parameters. A record
+    /// type that embeds an inferred one has no layout in it.
+    first_pass: bool,
     /// The parameters and embeds, by the start of their names or types,
     /// whose types contain themselves through `Args` or `Params`.
     cyclic_params: HashSet<u32>,
@@ -267,6 +280,16 @@ struct Checker<'a> {
     failed_records: HashMap<String, Diagnostic>,
     /// A formal has no concrete type while checking the declaration itself.
     type_arguments: HashMap<&'a str, Option<Type>>,
+    /// The checked `in` expressions inside the one that is being checked, by
+    /// the address of the right operand.
+    memberships: Option<HashMap<usize, Checking>>,
+    /// The place of the reference that is being expanded, outside of the
+    /// generic types.
+    expanded_at: Option<rcl_diag::Position>,
+    /// The error of the first reference with too many or too large instances.
+    failed_limit: Option<Diagnostic>,
+    /// What the check can still compute.
+    budget: Rc<rcl_fold::Budget>,
     /// Expanding one declaration can require instances of others.
     expanding: Vec<&'a str>,
     names: HashMap<String, Decl>,
@@ -366,11 +389,18 @@ impl<'a> Checker<'a> {
             silenced: false,
             params_declared: false,
             generated_later: false,
+            param_types: None,
+            failed_types: None,
+            first_pass: false,
             cyclic_params: HashSet::new(),
             generics: HashMap::new(),
             failed_instances: HashMap::new(),
             failed_records: HashMap::new(),
             type_arguments: HashMap::new(),
+            memberships: None,
+            expanded_at: None,
+            failed_limit: None,
+            budget: Rc::default(),
             expanding: Vec::new(),
             names: HashMap::new(),
             sessions: HashMap::new(),

@@ -2,11 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rcl_diag::{Code, Span};
+use rcl_diag::{Code, Diagnostic, Span};
 use rcl_plan::{Field, RecordType, Type};
 use rcl_syntax::ast::{self, Decl, Member, ParamEntry};
 
-use crate::{Checker, Place, order::order};
+use crate::{Checker, Place, module::Origin, order::order};
 
 impl<'a> Checker<'a> {
     /// Register all type names before ordering their field dependencies.
@@ -275,6 +275,11 @@ impl<'a> Checker<'a> {
         args: Vec<Type>,
         at: Span,
     ) -> Option<Type> {
+        // A limit is reported at the reference outside of the generic types,
+        // which does not depend on how far the expansion came.
+        if self.expanding.is_empty() {
+            self.expanded_at = Some(self.source.position(at.start));
+        }
         let base = source.name.name.as_str();
         let mut name = self.record_names[base].clone();
         name.push('(');
@@ -286,11 +291,7 @@ impl<'a> Checker<'a> {
             // Repeated substitution can double the expanded name at each
             // level, even when the number of declarations grows linearly.
             if name.len() > 64 * 1024 {
-                self.error(
-                    Code::LimitExceeded,
-                    at,
-                    "the expanded record type is too large",
-                );
+                self.instance_limit("the expanded record type is too large for a check");
                 return None;
             }
         }
@@ -310,6 +311,12 @@ impl<'a> Checker<'a> {
                 source.name.span,
                 format!("the record type {base} depends on itself"),
             );
+            return None;
+        }
+        // Two instances of a type in the next one double their number with
+        // every declaration (values.md, section 18).
+        if !self.budget.spend(INSTANCE_BYTES + name.len() as u64) {
+            self.instance_limit("the generic types make too many record types for a check");
             return None;
         }
         if self.expanding.len() >= rcl_syntax::parser::MAX_DEPTH {
@@ -343,6 +350,15 @@ impl<'a> Checker<'a> {
             return None;
         }
         Some(Type::Record(name))
+    }
+
+    /// Reports `RCL4012` for the reference that is being expanded.
+    fn instance_limit(&mut self, message: &str) {
+        let position = self.expanded_at.clone().expect("an expansion has a start");
+        let error = Diagnostic::new(Code::LimitExceeded, position, message);
+        // Every type that needs another instance fails with the first error.
+        let error = self.failed_limit.get_or_insert(error).clone();
+        self.diags.push(error);
     }
 
     fn resolve_fields(&mut self, source: &'a ast::Record, layout: Option<String>) {
@@ -408,24 +424,26 @@ impl<'a> Checker<'a> {
                     ) else {
                         continue;
                     };
-                    let Some(declared) = self.records.get(&name) else {
-                        // Args and Params of the module have no fields yet.
-                        if [
-                            self.predeclared_name("args"),
-                            self.predeclared_name("params"),
-                        ]
-                        .contains(&name)
-                        {
-                            self.error(
-                                Code::NotSupported,
-                                embed.ty.span,
-                                "a record type cannot embed the parameters of its module yet",
-                            );
-                        }
-                        continue;
+                    let embedded = if name == self.predeclared_name("args") {
+                        self.parameter_fields(true)
+                    } else if name == self.predeclared_name("params") {
+                        self.parameter_fields(false)
+                    } else {
+                        self.records.get(&name).map(|declared| {
+                            let origins = self.record_origins.get(&name);
+                            let origins = origins.cloned().unwrap_or_default();
+                            // `Args` and `Params` of another module have no
+                            // defaults (language.md, section 6.5).
+                            let origins = origins.into_iter().map(|origin| Origin {
+                                default: origin.default.filter(|_| origin.computed.is_none()),
+                                computed: None,
+                                ..origin
+                            });
+                            declared.fields.clone().into_iter().zip(origins).collect()
+                        })
                     };
-                    let origins = self.record_origins.get(&name).cloned().unwrap_or_default();
-                    for (field, origin) in declared.fields.clone().into_iter().zip(origins) {
+                    let Some(embedded) = embedded else { continue };
+                    for (field, origin) in embedded {
                         if self.unique_field(&mut seen, &field.name, embed.ty.span) {
                             sources.push(origin);
                             fields.push(field);
@@ -443,6 +461,54 @@ impl<'a> Checker<'a> {
             .insert(name.clone(), RecordType { name, fields });
     }
 
+    /// The fields of `Args` or `Params` of this module for a record type that
+    /// embeds it: the parameters with their types and without defaults.
+    /// `None` without the type of a parameter, whose error is reported.
+    fn parameter_fields(&mut self, args: bool) -> Option<Vec<(Field, Origin<'a>)>> {
+        let file: &'a ast::File = &self.parsed.file;
+        // An error of a declaration is reported there.
+        let sources = self.probe(|checker| checker.parameter_sources(file));
+        let mut fields = Vec::new();
+        let mut names = HashSet::new();
+        for source in sources {
+            let name = source.name.name.clone();
+            if !names.insert(name.clone()) {
+                continue;
+            }
+            let known = self.param_types.as_ref();
+            let ty = source
+                .ty
+                .or_else(|| known.and_then(|types| types.get(&name).cloned()));
+            let Some(ty) = ty else {
+                let at = self.module_source.position(source.name.span.start);
+                self.diags
+                    .push(self.failed_types.clone().unwrap_or_else(|| {
+                        Diagnostic::new(
+                            Code::CannotInferType,
+                            at,
+                            format!("the record type needs the type of {name}: write the type"),
+                        )
+                    }));
+                return None;
+            };
+            let default = source.default.is_some() || source.inherited.is_some();
+            let field = Field {
+                name,
+                ty,
+                optional: args && default,
+                default: None,
+            };
+            let origin = Origin {
+                file: source.file,
+                doc_at: source.doc_at,
+                default: None,
+                computed: None,
+            };
+            fields.push((field, origin));
+        }
+        Some(fields)
+    }
+
     fn unique_field(&mut self, seen: &mut HashSet<String>, name: &str, span: Span) -> bool {
         if seen.insert(name.to_owned()) {
             return true;
@@ -455,6 +521,9 @@ impl<'a> Checker<'a> {
         false
     }
 }
+
+/// What a record type of a generic type takes in the check, about.
+const INSTANCE_BYTES: u64 = 4096;
 
 /// A declaration whose type can name a record type of its file.
 enum Node<'s> {

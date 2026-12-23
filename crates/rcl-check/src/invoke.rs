@@ -1397,7 +1397,7 @@ impl<'a> Checker<'a> {
                 // The error of a constant key is reported with the whole
                 // argument, by `argument`.
                 let same = if consts::is_constant(key) {
-                    match consts::eval(key, &self.records) {
+                    match consts::eval(key, &self.records, &self.budget) {
                         Ok(Some(value)) => value.as_str().map(str::to_owned),
                         _ => None,
                     }

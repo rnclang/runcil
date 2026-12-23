@@ -28,7 +28,7 @@ pub(crate) struct Origin<'a> {
     pub doc_at: Span,
     /// The default, as written.
     pub default: Option<&'a ast::Expr>,
-    /// The default of a parameter of a module that is not constant.
+    /// The default of a parameter of a module.
     pub computed: Option<Rc<Computed>>,
 }
 
@@ -43,6 +43,8 @@ pub(crate) struct Scope<'a> {
     /// The record types that the file declares, by their names in the plan.
     pub records: HashMap<String, String>,
     pub generics: HashMap<String, &'a ast::Record>,
+    /// The types of the parameters, by their names.
+    pub param_types: Rc<HashMap<String, Type>>,
     pub imports: HashMap<String, Rc<Interface<'a>>>,
     /// The aliases of the prelude.
     pub prelude: std::collections::HashSet<String>,
@@ -130,27 +132,15 @@ impl<'a> Checker<'a> {
         let failed = !self.diags.is_empty();
         let args = self.predeclared_layout("args");
         let params = self.predeclared_layout("params");
-        // `Params` brings the defaults of the parameters (language.md,
-        // section 6.2). A field of a record type holds a constant one, and
-        // the declaration of the field the others.
+        // The types have no defaults. A parameter block that embeds `Params`
+        // takes them from the declarations of the fields (language.md,
+        // sections 6.2 and 6.5).
         let mut origins = Vec::new();
         let mut arguments = Vec::new();
         let mut primary = None;
         for (index, (&var, source)) in self.params.iter().zip(sources).enumerate() {
             let param = scenario.params.iter().find(|p| p.var == var);
-            let default = param
-                .and_then(|p| p.default.as_ref())
-                .filter(|value| rcl_fold::is_constant(value))
-                .and_then(|value| rcl_fold::eval(value, &self.records).ok().flatten())
-                .and_then(|value| rcl_fold::literal(&value));
-            if let Some(record) = self.records.get_mut(&params)
-                && let Some(field) = record.fields.get_mut(index)
-            {
-                field.default.clone_from(&default);
-            }
-            let computed = param
-                .filter(|_| default.is_none())
-                .and_then(|p| Computed::new(p, &scenario.params, &self.vars));
+            let computed = param.and_then(|p| Computed::new(p, &scenario.params, &self.vars));
             origins.push(Origin {
                 file: source.file,
                 doc_at: source.doc_at,
@@ -205,6 +195,7 @@ impl<'a> Checker<'a> {
                 module: self.module,
                 records: self.record_names.clone(),
                 generics: self.generics.clone(),
+                param_types: Rc::new(self.parameter_types()),
                 imports: self.imports.clone(),
                 prelude: self.prelude_aliases.clone(),
             },
@@ -374,6 +365,10 @@ impl<'a> Checker<'a> {
     /// record type that they give later.
     pub(crate) fn generated_type(&mut self, base: &str) -> Type {
         let name = base.to_lowercase();
+        if self.module != self.catalog.module {
+            // A generic type of another module names its own parameters.
+            return Type::Record(self.predeclared_name(&name));
+        }
         if self.params_declared {
             return Type::Record(self.predeclared_layout(&name));
         }
@@ -526,6 +521,7 @@ impl<'a> Checker<'a> {
         let source = std::mem::replace(&mut self.module_source, &scope.parsed.source);
         let parsed = std::mem::replace(&mut self.parsed, scope.parsed);
         let module = std::mem::replace(&mut self.module, scope.module);
+        let param_types = self.param_types.replace(Rc::clone(&scope.param_types));
         let out = check(self);
         self.record_names = records;
         self.generics = generics;
@@ -534,6 +530,7 @@ impl<'a> Checker<'a> {
         self.module_source = source;
         self.parsed = parsed;
         self.module = module;
+        self.param_types = param_types;
         out
     }
 

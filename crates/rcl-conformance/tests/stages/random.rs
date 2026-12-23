@@ -79,7 +79,7 @@ const KINDS: [Kind; 11] = [
 ];
 
 /// A generator of expressions. One seed gives one sequence.
-struct Generator {
+pub struct Generator {
     state: u64,
     /// The names of the comprehensions around the place of the expression,
     /// with their kinds.
@@ -89,7 +89,7 @@ struct Generator {
 }
 
 impl Generator {
-    fn new(seed: u64) -> Self {
+    pub fn new(seed: u64) -> Self {
         Self {
             state: seed,
             names: Vec::new(),
@@ -98,7 +98,7 @@ impl Generator {
     }
 
     /// A number below `limit`, from SplitMix64.
-    fn below(&mut self, limit: usize) -> usize {
+    pub fn below(&mut self, limit: usize) -> usize {
         self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.state;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

@@ -12,7 +12,7 @@ impl Checker<'_> {
     /// of `expr` if it is constant.
     pub(crate) fn constant(&mut self, expr: &mut Expr) -> Option<Value> {
         if is_constant(expr) {
-            return match eval(expr, &self.records) {
+            return match eval(expr, &self.records, &self.budget) {
                 Ok(value) => {
                     if self.folding == crate::Folding::On
                         && let Some(data) = &value

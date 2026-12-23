@@ -61,7 +61,7 @@ impl Checker<'_> {
         // short-circuiting expression never evaluates. Folding will report
         // errors in evaluating the argument only if that path is taken.
         for (i, span, format) in formats {
-            if let Ok(Some(value)) = rcl_fold::eval(&values[i], &self.records)
+            if let Ok(Some(value)) = rcl_fold::eval(&values[i], &self.records, &self.budget)
                 && let Err((code, message)) = rcl_fold::check_format(format, &value)
             {
                 let position = if code == Code::InvalidPattern {

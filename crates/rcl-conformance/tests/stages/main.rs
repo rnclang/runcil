@@ -3,6 +3,7 @@
 //! its part of the list of expected failures.
 
 mod evaluate;
+mod mutated;
 mod program;
 mod random;
 mod run;
@@ -375,10 +376,18 @@ fn syntax_cases_of_the_specification() {
 
 #[test]
 fn check_cases_of_the_specification() {
-    let contracts = rcl_contract::spec();
-    stage("check", check_cases, |case| {
-        (&case.name, check(case, &contracts))
+    // A case can nest calls and types. The frames of a build without
+    // optimization are large, and the stack of a test is small.
+    let thread = std::thread::Builder::new().stack_size(64 << 20);
+    let stage = thread.spawn(|| {
+        let contracts = rcl_contract::spec();
+        stage("check", check_cases, |case| {
+            (&case.name, check(case, &contracts))
+        });
     });
+    if let Err(problems) = stage.expect("a thread").join() {
+        std::panic::resume_unwind(problems);
+    }
 }
 
 #[test]
@@ -468,10 +477,29 @@ fn no_output_of_a_program_shows_a_secret() {
 #[test]
 #[ignore = "the nightly job runs it"]
 fn random_expressions_have_the_kinds_of_their_types() {
+    let programs = Programs::new("random", false);
+    random::check(&programs, seed(), 1000);
+}
+
+/// The check and the generator read sources of anybody. The seed and the
+/// number of the source of a failed run give the same source again.
+#[test]
+#[ignore = "the nightly job runs it"]
+fn random_changes_of_sources_break_nothing() {
+    let mut cases = Vec::new();
+    for path in case_files("check") {
+        cases.extend(check_cases(&path).unwrap_or_else(|e| panic!("{e}")));
+    }
+    // The programs have the contracts and the profiles of the specification.
+    cases.retain(|case| case.ok && case.contracts.is_empty() && case.std.is_empty());
+    let programs = Programs::new("mutated", false);
+    mutated::check(&programs, &cases, seed(), 20_000);
+}
+
+fn seed() -> u64 {
     let seed = std::env::var("RCL_SEED").map_or(1, |s| s.parse().expect("RCL_SEED is a number"));
     println!("RCL_SEED={seed}");
-    let programs = Programs::new("random", false);
-    random::check(&programs, seed, 1000);
+    seed
 }
 
 #[test]

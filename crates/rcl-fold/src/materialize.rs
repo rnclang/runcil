@@ -4,11 +4,19 @@ use rcl_plan::{Expr, ExprKind, MapEntry, Pos, Type};
 use rcl_value::Value;
 
 use crate::Records;
+use crate::budget::{LITERAL, size};
 
 /// Write `value`, the value of the constant `expr`, into it as literals. The
 /// records and the lists of records of the source keep their nodes and
-/// positions, because a program builds them all the same.
+/// positions, because a program builds them all the same. A large value stays
+/// a calculation.
 pub fn replace(expr: &mut Expr, value: &Value, records: &Records) {
+    if size(value) <= LITERAL {
+        replace_parts(expr, value, records);
+    }
+}
+
+fn replace_parts(expr: &mut Expr, value: &Value, records: &Records) {
     match &mut expr.kind {
         ExprKind::Record {
             fields,
@@ -17,13 +25,13 @@ pub fn replace(expr: &mut Expr, value: &Value, records: &Records) {
             let record = value.as_record().expect("the value of a record");
             for (i, field) in fields.iter_mut().enumerate() {
                 let index = field_indices.get(i).map_or(i, |&j| j as usize);
-                replace(field, &record.fields()[index], records);
+                replace_parts(field, &record.fields()[index], records);
             }
         }
         ExprKind::List { items } if expr.ty.contains_record() => {
             let values = value.as_list().expect("the value of a list");
             for (item, value) in items.iter_mut().zip(values) {
-                replace(item, value, records);
+                replace_parts(item, value, records);
             }
         }
         _ => {

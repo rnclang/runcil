@@ -148,7 +148,38 @@ pub(super) fn names(file: &ast::File, records: &[&ast::Record]) -> HashSet<Strin
     names
 }
 
+/// Whether a record type of the file embeds `Args` or `Params` and the type
+/// of a parameter is inferred.
+pub(super) fn needs_types(file: &ast::File) -> bool {
+    let embeds = file.declarations.iter().any(|decl| match decl {
+        Decl::Record(record) => record.members.iter().any(|member| match member {
+            ast::Member::Embed(e) => matches!(e.ty.name.as_str(), "Args" | "Params"),
+            ast::Member::Field(_) => false,
+        }),
+        _ => false,
+    });
+    embeds
+        && file.declarations.iter().any(|decl| match decl {
+            Decl::Params(params) => params.entries.iter().any(|entry| match entry {
+                ParamEntry::Named(param) => param.ty.is_none(),
+                ParamEntry::Embed(..) => false,
+            }),
+            _ => false,
+        })
+}
+
 impl<'a> Checker<'a> {
+    /// The types of the parameters that have one, by their names.
+    pub(super) fn parameter_types(&self) -> HashMap<String, Type> {
+        self.params
+            .iter()
+            .filter_map(|&var| {
+                let ty = self.var_types[var as usize].clone()?;
+                Some((self.vars[var as usize].name.clone(), ty))
+            })
+            .collect()
+    }
+
     /// Expand parameter embeds after resolving their record layouts.
     pub(super) fn parameter_sources(&mut self, file: &'a ast::File) -> Vec<Source<'a>> {
         let mut sources = Vec::new();
@@ -535,8 +566,12 @@ impl Checker<'_> {
             };
             self.error(Code::CannotInferType, at.span(), "null needs a type");
         }
+        // The error of a record type stands at another place and is
+        // reported there too.
+        let span = default.span();
+        let inside = |offset: u32| (span.start..span.end).contains(&offset);
         for d in &mut self.diags[before..] {
-            if d.code == Code::CannotInferType {
+            if d.code == Code::CannotInferType && inside(d.position.offset) {
                 d.message
                     .push_str(&format!(". Add a type annotation after {}", name.name));
             }
