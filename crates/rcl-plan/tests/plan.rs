@@ -149,10 +149,8 @@ fn scenario(steps: Vec<Step>) -> Scenario {
 
 fn f(name: &str, ty: Type, optional: bool) -> Field {
     Field {
-        name: name.to_owned(),
-        ty,
         optional,
-        default: None,
+        ..Field::new(name, ty)
     }
 }
 

@@ -333,18 +333,6 @@
       "result": "i32"
     },
     {
-      "name": "rcl_fn_emptyMap",
-      "params": [
-        "ptr",
-        "i32",
-        "ptr",
-        "ptr",
-        "i64",
-        "ptr"
-      ],
-      "result": "i32"
-    },
-    {
       "name": "rcl_fn_endsWith",
       "params": [
         "ptr",
@@ -2809,6 +2797,14 @@
         },
         {
           "name": "default_len",
+          "optional": true
+        },
+        {
+          "name": "minimum",
+          "optional": true
+        },
+        {
+          "name": "maximum",
           "optional": true
         }
       ],

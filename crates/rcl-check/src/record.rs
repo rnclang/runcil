@@ -187,6 +187,24 @@ impl<'a> Checker<'a> {
         None
     }
 
+    /// The declarations of the fields of `record`. A type of the prelude is
+    /// declared in no file: its fields have no documentation, and their
+    /// defaults are in the layout.
+    pub(super) fn field_origins(&self, record: &str) -> Vec<Origin<'a>> {
+        if let Some(origins) = self.record_origins.get(record) {
+            return origins.clone();
+        }
+        let origin = Origin {
+            file: self.parsed,
+            // Nothing stands above the start of a file.
+            doc_at: Span::default(),
+            default: None,
+            computed: None,
+        };
+        let fields = self.records.get(record).map_or(0, |r| r.fields.len());
+        vec![origin; fields]
+    }
+
     /// Remove defaults and required presence at exactly one level.
     /// The fields still refer to the original nested layouts.
     pub(super) fn partial_record(&mut self, id: &ast::TypeRef) -> Option<Type> {
@@ -200,17 +218,16 @@ impl<'a> Checker<'a> {
         }
         let name = format!("partial[{base}]");
         if !self.records.contains_key(&name) {
-            let origins = self.record_origins.get(&base)?.clone();
+            let origins = self.field_origins(&base);
             let fields = self
                 .records
                 .get(&base)?
                 .fields
                 .iter()
                 .map(|field| Field {
-                    name: field.name.clone(),
-                    ty: field.ty.clone(),
                     optional: true,
                     default: None,
+                    ..field.clone()
                 })
                 .collect();
             self.record_origins.insert(name.clone(), origins);
@@ -409,10 +426,9 @@ impl<'a> Checker<'a> {
                             computed: None,
                         });
                         fields.push(Field {
-                            name: f.name.name.clone(),
-                            ty,
                             optional: f.optional.is_some(),
                             default,
+                            ..Field::new(f.name.name.clone(), ty)
                         });
                     }
                 }
@@ -430,8 +446,7 @@ impl<'a> Checker<'a> {
                         self.parameter_fields(false)
                     } else {
                         self.records.get(&name).map(|declared| {
-                            let origins = self.record_origins.get(&name);
-                            let origins = origins.cloned().unwrap_or_default();
+                            let origins = self.field_origins(&name);
                             // `Args` and `Params` of another module have no
                             // defaults (language.md, section 6.5).
                             let origins = origins.into_iter().map(|origin| Origin {
@@ -493,10 +508,8 @@ impl<'a> Checker<'a> {
             };
             let default = source.default.is_some() || source.inherited.is_some();
             let field = Field {
-                name,
-                ty,
                 optional: args && default,
-                default: None,
+                ..Field::new(name, ty)
             };
             let origin = Origin {
                 file: source.file,

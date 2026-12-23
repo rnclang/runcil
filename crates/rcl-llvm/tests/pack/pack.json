@@ -2,8 +2,8 @@
   "abi": 1,
   "datalayout": "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32",
   "files": {
-    "abi.json": "6eecc8738a50f87ffb32521e20411dc2f6f5f7e02c7574f526b04a2ab25cb3a9",
-    "abi.ll": "22d1190474b17dc22340e0b3fe52bdc179776fe8dfa9855d27e958a36bc1c0be",
+    "abi.json": "d29b91764c94770ecb0e74df9170ea028eafb058555b90245ed941badebf036b",
+    "abi.ll": "8112be048ac03b0f3332c96992879f6377fa48286fa35f000439c6d2e6d7a1bb",
     "libSystem.tbd": "f053f358e5455a5c60949f30453e42b274cedea6bf7ad5c9b1ebca7d51c8f4b4",
     "libcompiler_builtins.a": "ef80168cdf3e421eaee8588da926a441bcba36758c8d7c1257e91a14d800730e",
     "licenses/LICENSE": "469cff1137e29d019f3057647c5a51c4df2ec5e2cef3571bc9340582f067d025",
@@ -255,8 +255,8 @@
     "licenses/rust/licenses/OFL-1.1.txt": "8eea8287e5876b539670cadb82e99f9a7afddec6f6730811be1daf25d2e9bcfd",
     "licenses/rust/licenses/Unicode-3.0.txt": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
     "rt-native.a": "f1d912338dee3047ae7344c0cb54c5466a797e56b43236926483fdab72c58c4c",
-    "rt.a": "f98c941d4a02a4bf6e2d1bc5769bcfbc98749c54d1eb542aa613684fe28716d8",
-    "rt.bc": "ef4e6bbe4c32c9e23c75cbd729717e18a7c1c549a7aebadceb00775c2c562e24"
+    "rt.a": "c80165e9f09d5904dff1b463879bbcab0c38e405987aee23a3fd1030f3107a14",
+    "rt.bc": "a9d4b22c321620c33cc628f51c505b1b813497db9b8a43bb49ffa9e24c6e72d6"
   },
   "link": {
     "flavor": "darwin",
@@ -304,11 +304,11 @@
   "llvm": "23.1.5",
   "rust": "1.100.1",
   "spec": {
-    "commit": "bbf919de927296e6a6c41a91e3ecc59e04a7cb61",
+    "commit": "b0434876f663ee5b4964487405eb84ab6fb04977",
     "contracts": {
-      "spec/contracts/README.md": "a1afef00b99b339fc8732abadabde0e69905ff5dd405345c39ff5e971eafa2b5",
-      "spec/contracts/core.yaml": "795d636d48a0ee06848fa4d8926c3277f78e9ec2976654b82b9af47650493288",
-      "spec/contracts/functions.yaml": "5c3b1aec70ab53fa408154aa8da6887707d59fd8ae8115e072f1f84e6a96e9aa",
+      "spec/contracts/README.md": "2c2e80ad0b0a42b368b121d0da47e5d0a33b16cbf4c1203133f7565a520f7ae5",
+      "spec/contracts/core.yaml": "ee9ec4f3c4b363f2f9afb19156817b22904401fc94ce06ab64d1596a2624feec",
+      "spec/contracts/functions.yaml": "15801cba34e7b6bed8dba5254174d0b735778f7eb15623329d2f0cee57845beb",
       "spec/contracts/net.yaml": "29076582fc6c7dd679bf83f98b24252203e867a0ebcf615c894571ef4bb34130",
       "spec/contracts/schema.json": "de5d154da19cb363aae3381421048b40b2303837d7bd367aad6d728a4f8ba398",
       "spec/contracts/ssh.yaml": "e12632f6c7638fb2f4195da471dfc63efa32568b69ba1cb4413cde99bbcf55cf"

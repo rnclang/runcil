@@ -59,12 +59,7 @@ impl Checker<'_> {
                 } else {
                     Type::Bytes
                 };
-                let field = Field {
-                    name: name.clone(),
-                    ty,
-                    optional: false,
-                    default: None,
-                };
+                let field = Field::new(name.clone(), ty);
                 result.by_name.insert(name.clone(), result.fields.len());
                 result.fields.push((field, resource.path.clone()));
             }

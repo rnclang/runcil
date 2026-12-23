@@ -97,6 +97,7 @@ fn generator<'a>(
         parameter_slots: BTreeMap::new(),
         types: BTreeMap::new(),
         type_count: 0,
+        limits: BTreeSet::new(),
         key_arrays: 0,
         block_arrays: 0,
         templates: plan.templates.iter().map(|t| (&t.id, t)).collect(),
@@ -194,6 +195,8 @@ struct Gen<'a> {
     types: BTreeMap<Type, String>,
     /// The number of these globals in the module.
     type_count: usize,
+    /// The limits of fields that have a constant already.
+    limits: BTreeSet<i64>,
     /// The number of arrays of positions of keys of maps.
     key_arrays: usize,
     /// Number of emitted arrays of block fragment rows.
@@ -563,6 +566,11 @@ impl<'a> Gen<'a> {
                         row.push(("default_value", Word::Ptr(self.strings.get(&text))));
                         row.push(("default_len", Word::Int(len(&text))));
                     }
+                    for (name, value) in [("minimum", field.minimum), ("maximum", field.maximum)] {
+                        if let Some(value) = value {
+                            row.push((name, self.limit(value)));
+                        }
+                    }
                     rows.push(row);
                 }
                 members = self
@@ -592,6 +600,18 @@ impl<'a> Gen<'a> {
         );
         self.types.insert(ty.clone(), name);
         Ok(())
+    }
+
+    /// The address of a constant that holds a limit. Equal limits share it.
+    fn limit(&mut self, value: i64) -> Word {
+        let name = format!("limit.{value}");
+        if self.limits.insert(value) {
+            let _ = writeln!(
+                self.tables,
+                "@{name} = private unnamed_addr constant i64 {value}"
+            );
+        }
+        Word::Ptr(name)
     }
 
     /// `main`, which calls `rcl_abi_1` and `run` with `args`.

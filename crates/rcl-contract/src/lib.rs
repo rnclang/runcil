@@ -80,6 +80,12 @@ pub struct Field {
     /// The value of a field that a record does not give, of the type of the
     /// field.
     pub default: Option<Value>,
+    /// The smallest value of an integer or duration field where data is
+    /// decoded or bound.
+    pub minimum: Option<Limit>,
+    /// The largest value of an integer or duration field where data is
+    /// decoded or bound.
+    pub maximum: Option<Limit>,
     /// Whether a field of a result is sensitive (`sensitive`).
     pub sensitive: Option<Sensitive>,
 }
@@ -172,7 +178,7 @@ pub enum Literal {
     Script,
 }
 
-/// A limit from a contract, in the unit of its argument.
+/// A limit from a contract, in the unit of its argument or field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Limit {
     /// An integer bound.
@@ -794,30 +800,7 @@ fn argument(name: &str, arg: &str, decl: &Node) -> Result<Argument, Error> {
     ];
     keys(decl, arg, &allowed)?;
     let at = |key: &str| format!("{name}.{arg}.{key}");
-    let int = |key: &str| -> Result<Option<i64>, Error> {
-        decl.get(key)
-            .map(|n| {
-                n.as_str()
-                    .and_then(|s| s.parse().ok())
-                    .ok_or_else(|| Error(format!("{} is not an integer", at(key))))
-            })
-            .transpose()
-    };
     let ty = text_of(decl, "type")?;
-    let limit = |key: &str| -> Result<Option<Limit>, Error> {
-        if ty != "duration" {
-            return Ok(int(key)?.map(Limit::Int));
-        }
-        let Some(node) = decl.get(key) else {
-            return Ok(None);
-        };
-        keys(node, &at(key), &["$duration"])?;
-        let value = text_of(node, "$duration")?;
-        if !duration(value, false) {
-            return Err(Error(format!("{} is not a duration", at(key))));
-        }
-        Ok(Some(Limit::Duration(value.to_owned())))
-    };
     let literal = match decl
         .get("literal")
         .map(|_| text_of(decl, "literal"))
@@ -864,9 +847,9 @@ fn argument(name: &str, arg: &str, decl: &Node) -> Result<Argument, Error> {
         single,
         required: flag(decl, "required")?,
         one_of: names(decl.get("enum"))?,
-        minimum: limit("minimum")?,
-        maximum: limit("maximum")?,
-        min_items: int("minItems")?
+        minimum: limit(decl, "minimum", ty, &at("minimum"))?,
+        maximum: limit(decl, "maximum", ty, &at("maximum"))?,
+        min_items: int(decl, "minItems", &at("minItems"))?
             .map(|n| u64::try_from(n).map_err(|_| Error(at("minItems"))))
             .transpose()?,
         literal,
@@ -875,6 +858,33 @@ fn argument(name: &str, arg: &str, decl: &Node) -> Result<Argument, Error> {
         std: flag(decl, "std")?,
         default: Value::default(decl, ty, &format!("{name}.{arg}"))?,
     })
+}
+
+/// The integer of an optional key. `at` names it in an error.
+fn int(decl: &Node, key: &str, at: &str) -> Result<Option<i64>, Error> {
+    decl.get(key)
+        .map(|n| {
+            n.as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| Error(format!("{at} is not an integer")))
+        })
+        .transpose()
+}
+
+/// `minimum` or `maximum` of an argument or a field of the type `ty`.
+fn limit(decl: &Node, key: &str, ty: &str, at: &str) -> Result<Option<Limit>, Error> {
+    if ty != "duration" {
+        return Ok(int(decl, key, at)?.map(Limit::Int));
+    }
+    let Some(node) = decl.get(key) else {
+        return Ok(None);
+    };
+    keys(node, at, &["$duration"])?;
+    let value = text_of(node, "$duration")?;
+    if !duration(value, false) {
+        return Err(Error(format!("{at} is not a duration")));
+    }
+    Ok(Some(Limit::Duration(value.to_owned())))
 }
 
 /// A field of a record type or of a result. Only a field of a result can be
@@ -910,6 +920,8 @@ fn field_of(name: &str, decl: &Node, args: Option<&[Argument]>) -> Result<Field,
         ty: ty.to_owned(),
         optional: flag(decl, "optional")?,
         default: Value::default(decl, ty, name)?,
+        minimum: limit(decl, "minimum", ty, &format!("{name}.minimum"))?,
+        maximum: limit(decl, "maximum", ty, &format!("{name}.maximum"))?,
         sensitive,
     })
 }

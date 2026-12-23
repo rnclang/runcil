@@ -87,9 +87,8 @@ prints a report:
 
 ```console
 $ runcil run --dry-run motd.rcl --name web01
-planned Write the greeting
+planned  Write the greeting
 The greeting has changed
-Success: 1 ok, 0 changed, 0 skipped, 0 failed, 1 planned, 0 unknown in 0.0s
 planned motd.rcl:26:1 file on local: Write the greeting (changed: true)
   --- /dev/null
   +++ motd.txt
@@ -97,6 +96,7 @@ planned motd.rcl:26:1 file on local: Write the greeting (changed: true)
   +Welcome to web01.
   +Runcil manages this machine.
 Dry run: 1 operation planned, 0 steps unknown
+Success: 1 ok, 0 changed, 0 skipped, 0 failed, 1 planned, 0 unknown in 0.0s
 ```
 
 ### Run
@@ -106,12 +106,12 @@ handler stays quiet:
 
 ```console
 $ runcil run motd.rcl --name web01
-changed Write the greeting
+changed  Write the greeting
 The greeting has changed
 Success: 1 ok, 1 changed, 0 skipped, 0 failed in 0.0s
 
 $ runcil run motd.rcl --name web01
-ok      Write the greeting
+ok       Write the greeting
 Success: 1 ok, 0 changed, 0 skipped, 0 failed in 0.0s
 ```
 
@@ -142,7 +142,7 @@ file "app.conf":
 
 ```console
 $ runcil run app.rcl --release 1.4 --tags config
-changed Write the configuration
+changed  Write the configuration
 Success: 0 ok, 1 changed, 0 skipped, 0 failed in 0.0s
 ```
 

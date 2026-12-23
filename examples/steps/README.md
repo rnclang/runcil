@@ -7,8 +7,8 @@ after the steps of the scenario.
 
 ```sh
 runcil run main.rcl
-# changed Greet everyone
-# changed Greet everyone
+# changed  Greet everyone
+# changed  Greet everyone
 # Greeted 2 people
 # Success: 1 ok, 6 changed, 0 skipped, 0 failed in 0.0s
 # ["Hello, Ada","Hello, Grace"]

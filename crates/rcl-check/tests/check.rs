@@ -2534,6 +2534,78 @@ fn the_fields_of_a_contract_type_have_its_defaults() {
     assert_eq!(defaults, want);
 }
 
+/// A field keeps its limits in `partial[T]` and where a type embeds it. A
+/// field of a declared type has none.
+#[test]
+fn the_fields_of_a_contract_type_have_its_limits() {
+    let source = "type Port:\n    port: int\ntype Server:\n    embed Host\n    role: string\nparam raw: string\noutputs:\n    whole: json.decode[Host](raw)\n    part: json.decode[partial[Host]](raw)\n    server: json.decode[Server](raw)\n    own: json.decode[Port](raw)\n";
+    let plan = check_all(source).unwrap();
+    round_trip("limits of a contract type", &plan);
+    let limits = |record: &str| -> Vec<_> {
+        let record = plan.record(record).unwrap_or_else(|| panic!("no {record}"));
+        let limited = record
+            .fields
+            .iter()
+            .filter(|f| f.minimum.or(f.maximum).is_some());
+        limited
+            .map(|f| (f.name.as_str(), f.minimum, f.maximum))
+            .collect()
+    };
+    let port = [("port", Some(1), Some(65535))];
+    assert_eq!(limits("core/Host"), port);
+    assert_eq!(limits("partial[core/Host]"), port);
+    assert_eq!(limits("Server"), port);
+    assert_eq!(limits("Port"), []);
+}
+
+/// The types of the prelude are declared in no file.
+#[test]
+fn a_contract_type_can_be_embedded_and_made_partial() {
+    let server = "type Server:\n    embed Host\n    role: string\nparam raw: string\n";
+    let plan = check_all(&format!("{server}output: json.decode[Server](raw)\n")).unwrap();
+    let fields = |record: &str| -> Vec<_> {
+        let fields = plan.record(record).unwrap().fields.iter();
+        fields
+            .map(|f| (f.name.clone(), f.optional, f.default.clone()))
+            .collect()
+    };
+    let mut want = fields("core/Host");
+    want.push(("role".into(), false, None));
+    assert_eq!(fields("Server"), want);
+
+    let source = "params:\n    ## Not the documentation of a field.\n    embed Inventory\noutput: [h.name for h in hosts]\n";
+    let plan = check_all(source).unwrap();
+    let [hosts] = &plan.scenario.params[..] else {
+        panic!("{:?}", plan.scenario.params)
+    };
+    assert_eq!(plan.variables[hosts.var as usize].name, "hosts");
+    assert_eq!(hosts.default, None);
+
+    let part = "param raw: string\noutput: json.decode[partial[Host]](raw)";
+    assert!(
+        check_all(&format!("{part}.port ?? 0\n"))
+            .unwrap()
+            .scenario
+            .output
+            .is_some()
+    );
+    for (source, code) in [
+        (
+            format!("{server}output: json.decode[Server](raw).none\n"),
+            "RCL2002",
+        ),
+        (format!("{part}.none\n"), "RCL2002"),
+        (format!("{part}.port\n"), "RCL2303"),
+        (
+            "type Server:\n    embed Host\n    port: int\n".into(),
+            "RCL2006",
+        ),
+    ] {
+        let diags = check_all(&source).unwrap_err();
+        assert_eq!(diags[0].code.to_string(), code, "{source}: {diags:?}");
+    }
+}
+
 #[test]
 fn collect_item_fields_keep_their_types_and_source_order() {
     let source = r#"param xs: map[int]

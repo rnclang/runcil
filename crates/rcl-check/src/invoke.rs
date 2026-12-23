@@ -104,6 +104,14 @@ fn constant(value: &rcl_contract::Value) -> Constant {
     }
 }
 
+/// A limit of a field in the form of the plan.
+fn limit(limit: &Limit) -> i64 {
+    match limit {
+        Limit::Int(n) => *n,
+        Limit::Duration(text) => consts::parse_duration(text).expect("a duration of a contract"),
+    }
+}
+
 /// Section 3.6 of operations.md. An unrelated operation can use these
 /// names for arguments with different meanings.
 fn path_condition(op: &Contracted, name: &str) -> bool {
@@ -1607,6 +1615,8 @@ impl<'a> Checker<'a> {
                             ty: self.contract_type(&f.ty).unwrap_or(Type::String),
                             optional: f.optional,
                             default: f.default.as_ref().map(constant),
+                            minimum: f.minimum.as_ref().map(limit),
+                            maximum: f.maximum.as_ref().map(limit),
                         })
                         .collect();
                     if let Some(entry) = self.records.get_mut(&full) {
@@ -1619,26 +1629,17 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn required_field(name: &str, ty: Type) -> Field {
-        Field {
-            name: name.to_owned(),
-            ty,
-            optional: false,
-            default: None,
-        }
-    }
-
     fn common_fields(&mut self) -> Option<Vec<Field>> {
         Some(vec![
-            Self::required_field("status", Type::String),
-            Self::required_field("outcome", Type::String),
-            Self::required_field("succeeded", Type::Bool),
-            Self::required_field("failed", Type::Bool),
-            Self::required_field("skipped", Type::Bool),
-            Self::required_field("changed", Type::nullable(Type::Bool)),
-            Self::required_field("attempts", Type::Int),
-            Self::required_field("duration", Type::Duration),
-            Self::required_field("error", self.contract_type("Error?")?),
+            Field::new("status", Type::String),
+            Field::new("outcome", Type::String),
+            Field::new("succeeded", Type::Bool),
+            Field::new("failed", Type::Bool),
+            Field::new("skipped", Type::Bool),
+            Field::new("changed", Type::nullable(Type::Bool)),
+            Field::new("attempts", Type::Int),
+            Field::new("duration", Type::Duration),
+            Field::new("error", self.contract_type("Error?")?),
         ])
     }
 
@@ -1656,12 +1657,9 @@ impl<'a> Checker<'a> {
         if !self.records.contains_key(&name) {
             let mut fields = self.common_fields()?;
             if let Some(ty) = output {
-                fields.push(Self::required_field("items", Type::list(ty.clone())));
+                fields.push(Field::new("items", Type::list(ty.clone())));
             }
-            fields.push(Self::required_field(
-                "iterations",
-                Type::list(iteration.clone()),
-            ));
+            fields.push(Field::new("iterations", Type::list(iteration.clone())));
             self.records.insert(
                 name.clone(),
                 RecordType {
@@ -1685,10 +1683,8 @@ impl<'a> Checker<'a> {
             let mut fields = self.common_fields()?;
             if let Some(ty) = output {
                 fields.push(Field {
-                    name: "output".to_owned(),
-                    ty: ty.clone(),
                     optional: true,
-                    default: None,
+                    ..Field::new("output", ty.clone())
                 });
             }
             self.records.insert(
@@ -1717,18 +1713,14 @@ impl<'a> Checker<'a> {
             let mut fields = self.common_fields()?;
             if let Some(ty) = output {
                 fields.push(Field {
-                    name: "output".to_owned(),
-                    ty: ty.clone(),
                     optional: true,
-                    default: None,
+                    ..Field::new("output", ty.clone())
                 });
             }
             for f in &op.result {
                 fields.push(Field {
-                    name: f.name.clone(),
-                    ty: self.contract_type(&f.ty)?,
                     optional: f.optional,
-                    default: None,
+                    ..Field::new(f.name.clone(), self.contract_type(&f.ty)?)
                 });
             }
             self.records.insert(

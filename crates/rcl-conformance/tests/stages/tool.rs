@@ -337,8 +337,9 @@ fn compare_doc(case: &DocCase, output: &std::process::Output) -> Option<String> 
     (actual != want).then(|| format!("expected {want}, got {actual}"))
 }
 
-/// The standard output names the runs of the case in their order, and no
-/// other run of its files. Everything else is the choice of the tool.
+/// The standard output names the runs of the case in their order, no other
+/// run of its files, and the texts of `shows`. Everything else is the choice
+/// of the tool.
 fn compare_history(case: &HistoryCase, output: &std::process::Output) -> Option<String> {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let want = if case.runs.is_some() { 0 } else { 2 };
@@ -367,7 +368,13 @@ fn compare_history(case: &HistoryCase, output: &std::process::Output) -> Option<
     shown.sort_unstable();
     shown.dedup();
     let shown: Vec<_> = shown.into_iter().map(|(_, id)| id).collect();
-    (shown != *runs).then(|| format!("expected the runs {runs:?}, got {shown:?} in {stdout:?}"))
+    if shown != *runs {
+        return Some(format!(
+            "expected the runs {runs:?}, got {shown:?} in {stdout:?}"
+        ));
+    }
+    let hidden = case.shows.iter().find(|text| !stdout.contains(*text))?;
+    Some(format!("expected {hidden:?} in {stdout:?}"))
 }
 
 fn compare_project(case: &TestCase, output: &std::process::Output) -> Option<String> {
@@ -651,10 +658,12 @@ fn history_shows_the_runs_of_a_case_and_no_other_file() {
         ],
         argv: vec![],
         runs: Some(vec!["run-mon".into()]),
+        shows: vec!["patch".into(), "reboot".into()],
     };
     for (stdout, matches) in [
-        ("run-mon success\n", true),
-        ("run-mon success\nrun-tue unknown\n", false),
+        ("run-mon success patch reboot\n", true),
+        ("run-mon success patch\n", false),
+        ("run-mon success patch reboot\nrun-tue unknown\n", false),
         ("", false),
     ] {
         let output = Output {

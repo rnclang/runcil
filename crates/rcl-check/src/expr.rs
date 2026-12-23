@@ -1771,10 +1771,8 @@ impl Checker<'_> {
             });
             if let Some(value) = self.optional(&field.value, place, None) {
                 fields.push(Field {
-                    name,
-                    ty: value.ty.clone(),
                     optional: self.presence(&value) == rcl_plan::Presence::Optional,
-                    default: None,
+                    ..Field::new(name, value.ty.clone())
                 });
                 values.push(value);
             }
@@ -2183,16 +2181,13 @@ impl Checker<'_> {
     /// in its name.
     fn run_record(&mut self) -> (String, u32) {
         let name = "core/run".to_owned();
-        let field = |name: &str, ty| Field {
-            name: name.to_owned(),
-            ty,
-            optional: false,
-            default: None,
-        };
         // In the order of the record that the runtime gives.
         let layout = RecordType {
             name: name.clone(),
-            fields: vec![field("started", Type::Datetime), field("id", Type::String)],
+            fields: vec![
+                Field::new("started", Type::Datetime),
+                Field::new("id", Type::String),
+            ],
         };
         self.records.entry(name.clone()).or_insert(layout);
         let id = self.run_var.unwrap_or_else(|| {
@@ -2213,11 +2208,12 @@ impl Checker<'_> {
             .params
             .iter()
             .zip(&self.defaults)
-            .map(|(&p, &default)| rcl_plan::Field {
-                name: self.vars[p as usize].name.clone(),
-                ty: self.vars[p as usize].ty.clone(),
-                optional: name == "args" && default,
-                default: None,
+            .map(|(&p, &default)| {
+                let variable = &self.vars[p as usize];
+                Field {
+                    optional: name == "args" && default,
+                    ..Field::new(variable.name.clone(), variable.ty.clone())
+                }
             })
             .collect();
         self.records.insert(

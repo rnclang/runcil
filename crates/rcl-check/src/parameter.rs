@@ -241,7 +241,7 @@ impl<'a> Checker<'a> {
                     );
                     continue;
                 }
-                let origins = self.record_origins.get(&name).cloned().unwrap_or_default();
+                let origins = self.field_origins(&name);
                 for (field, origin) in record.fields.iter().zip(origins) {
                     sources.push(Source {
                         name: ast::Ident {
