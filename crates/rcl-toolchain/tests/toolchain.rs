@@ -344,7 +344,7 @@ fn an_archive_with_one_changed_byte_is_refused() {
         };
         assert!(err.0.contains(message), "{how}: {err}");
         assert!(err.0.contains("not installed"), "{how}: {err}");
-        let parts = toolchain.present().expect("present");
+        let parts = toolchain.verify().expect("verify");
         assert_eq!(parts, Vec::new(), "{how}");
     }
 }
@@ -607,23 +607,32 @@ fn verify_finds_a_changed_or_missing_file() {
         } else {
             fs::remove_file(&file).expect("remove");
         }
-        let parts = toolchain.present().expect("present");
+        let parts = toolchain.verify().expect("verify");
         assert_eq!(parts.len(), 1);
-        let problems = parts[0].verify();
+        let problems = &parts[0].problems;
         assert_eq!(problems.len(), 1, "{change}: {problems:?}");
         assert!(problems[0].contains(message), "{change}: {problems:?}");
     }
 }
 
-/// Damages the part in `dir`: a file of another content, no file, or a
-/// manifest that is no JSON.
+/// Damages the part in `dir`: a file of another content, no file, a manifest
+/// that is no JSON, or a program that nobody can execute.
 fn damage(dir: &Path, how: &str) {
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).expect("chmod");
-    let file = dir.join(if how == "manifest" {
-        "pack.json"
-    } else {
-        "rt.bc"
+    let chmod = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    chmod(dir, 0o755);
+    let kit = dir.join("kit.json").exists();
+    let file = dir.join(match (how, kit) {
+        ("manifest", false) => "pack.json",
+        ("manifest", true) => "kit.json",
+        (_, false) => "rt.bc",
+        (_, true) => "bin/rust-lld",
     });
+    chmod(file.parent().expect("a directory"), 0o755);
+    if how == "mode" {
+        return chmod(&file, 0o644);
+    }
     fs::remove_file(&file).expect("remove");
     if how != "remove" {
         fs::write(&file, "damaged").expect("write");
@@ -648,11 +657,15 @@ fn fetch_and_install_replace_a_damaged_part() {
             } else {
                 toolchain.install(&pack).expect("install");
             }
-            let parts = toolchain.present().expect("present");
-            for part in &parts {
-                assert_eq!(part.verify(), Vec::<String>::new(), "{with} after {how}");
-            }
-            assert!(parts.contains(&part), "{with} after {how}");
+            let parts = toolchain.verify().expect("verify");
+            assert!(
+                parts.iter().all(|p| p.problems.is_empty()),
+                "{with} after {how}: {parts:?}"
+            );
+            assert!(
+                parts.iter().any(|p| p.dir == part.dir),
+                "{with} after {how}"
+            );
             let mode = fs::metadata(&part.dir).expect("metadata").permissions();
             assert_eq!(mode.mode() & 0o777, 0o555, "{with} after {how}");
             let tmp = fs::read_dir(cache.0.join("toolchain/tmp")).expect("tmp");
@@ -673,6 +686,143 @@ fn fetch_and_install_replace_a_damaged_part() {
     let err = toolchain.pack(host()).expect_err("a damaged manifest");
     let repair = format!("`runcil toolchain fetch --target {}`", host().name());
     assert!(err.0.contains(&repair), "{err}");
+}
+
+/// The kit of another machine is in `archives` too.
+fn write_other_kit(archives: &Path) -> Target {
+    let other = Target::all()
+        .find(|t| t.kit_host() != host().kit_host())
+        .expect("another machine");
+    let lld: &[u8] = b"#!/bin/sh\n";
+    let kit = manifest(
+        Kind::Kit,
+        other.kit_host(),
+        "23.1.5",
+        &[("bin/rust-lld", lld)],
+    );
+    let bytes = archive(&[("kit.json", &kit, 0o644), ("bin/rust-lld", lld, 0o755)]);
+    fs::write(archives.join(other.kit_archive()), bytes).expect("write a kit");
+    other
+}
+
+/// `verify` judges each part on its own, and the way out that it names for a
+/// damaged one leaves no damaged part (#507, #508).
+#[test]
+fn the_repair_that_verify_names_repairs() {
+    let archives = Temp::new("way-out-archives");
+    write_archives(&archives.0);
+    let other = write_other_kit(&archives.0);
+    let linux = Target::parse("linux/arm64").expect("a target");
+    let lock = Toolchain::lock_from_dir(&archives.0).expect("a lock");
+    let digest = |name: &str| lock.by_name(name).expect("an archive").digest.clone();
+    let host_kit = digest(&host().kit_archive());
+    let other_kit = digest(&other.kit_archive());
+    let host_pack = digest(&host().pack_archive());
+    let linux_pack = digest(&linux.pack_archive());
+
+    let clean = "This runcil does not use the part; `runcil toolchain clean` removes it";
+    let fetch = "`runcil toolchain fetch` replaces a damaged part";
+    let fetch_host = format!(
+        "`runcil toolchain fetch --target {}` replaces a damaged part",
+        host()
+    );
+    let fetch_linux = "`runcil toolchain fetch --target linux/arm64` replaces a damaged part";
+    let unpack = "Unpack the full archive of this runcil again to replace the part";
+    let build = "Build the part of RUNCIL_TOOLCHAIN again";
+    // Each row: whether the full archive is next to the binary, the place of
+    // the damaged part, its digest, and the way out.
+    let rows: [(bool, &str, &str, &str); 9] = [
+        (false, "cache", &host_kit, fetch),
+        (false, "cache", &host_pack, &fetch_host),
+        (false, "cache", &linux_pack, fetch_linux),
+        (false, "cache", &other_kit, clean),
+        (true, "cache", &host_kit, clean),
+        (true, "cache", &host_pack, clean),
+        (true, "full", &host_kit, unpack),
+        (true, "full", &host_pack, unpack),
+        (false, "development", &host_kit, build),
+    ];
+    for (full, place, digest, way_out) in rows {
+        let temp = Temp::new("way-out");
+        let at = |place: &str| toolchain(lock.clone(), &temp.0.join(place));
+        // The kit of another machine was copied by hand.
+        let fill = |to: &Toolchain| {
+            to.fetch(&[host(), linux]).expect("fetch");
+            to.install(&archives.0.join(other.kit_archive()))
+                .expect("install");
+        };
+        let mut toolchain = at("cache");
+        fill(&toolchain);
+        if full {
+            fill(&at("full"));
+            toolchain.release = Some(temp.0.join("full/toolchain"));
+        }
+        if place == "development" {
+            fill(&at("development"));
+            toolchain.development = vec![temp.0.join("development/toolchain")];
+        }
+        let dir = temp.0.join(place).join("toolchain").join(digest);
+        for how in ["change", "remove", "manifest", "mode"] {
+            if how == "mode" && !dir.join("kit.json").exists() {
+                continue;
+            }
+            let row = format!("{how} {place} {way_out} {full}");
+            let before = toolchain.verify().expect("verify");
+            assert!(
+                before.iter().all(|p| p.problems.is_empty()),
+                "{row}: {before:?}"
+            );
+            damage(&dir, how);
+            let after = toolchain.verify().expect("verify");
+            let failed: Vec<_> = after.iter().filter(|p| !p.problems.is_empty()).collect();
+            assert_eq!(failed.len(), 1, "{row}: {failed:?}");
+            assert_eq!(failed[0].dir, dir, "{row}");
+            assert_eq!(failed[0].repair.as_deref(), Some(way_out), "{row}");
+            assert_eq!(after.len(), before.len(), "{row}");
+            // A manifest says what a part is, unless the lock knows it.
+            if how != "manifest" || place != "development" {
+                let label = &before
+                    .iter()
+                    .find(|p| p.dir == dir)
+                    .expect("the part")
+                    .label;
+                assert_eq!(&failed[0].label, label, "{row}");
+            }
+
+            // What the sentence says.
+            match way_out.split('`').nth(1) {
+                Some("runcil toolchain clean") => {
+                    assert_eq!(toolchain.clean(false).expect("clean"), [&*dir], "{row}");
+                }
+                Some(command) => {
+                    let target = command.strip_prefix("runcil toolchain fetch");
+                    let target = target.expect("a fetch").strip_prefix(" --target ");
+                    let target = target.map_or(Ok(host()), Target::parse).expect("a target");
+                    toolchain.fetch(&[target]).expect("fetch");
+                }
+                None => {
+                    rcl_toolchain::remove(&dir).expect("remove");
+                    fill(&at(place));
+                }
+            }
+            let parts = toolchain.verify().expect("verify");
+            assert!(
+                parts.iter().all(|p| p.problems.is_empty()),
+                "{row}: {parts:?}"
+            );
+            let kit = toolchain.kit().expect("a kit");
+            let lld = std::process::Command::new(kit.program("lld").expect("lld"));
+            assert!({ lld }.status().expect("start lld").success(), "{row}");
+            // The next row starts with every part.
+            fill(&at("cache"));
+        }
+        // An intact part that this machine does not need stays: it can be
+        // for another runcil with the same cache, or for another machine.
+        assert_eq!(
+            toolchain.clean(false).expect("clean"),
+            Vec::<PathBuf>::new()
+        );
+    }
 }
 
 #[test]

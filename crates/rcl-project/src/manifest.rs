@@ -16,6 +16,10 @@ use crate::yaml::{self, At, Key, Node, Plain, Value};
 /// The name of the manifest in the root of a project.
 pub const MANIFEST: &str = "runcil.yaml";
 
+/// The name of the lock file next to it, which names the packages as they
+/// were fetched (project.md, section 1).
+pub const LOCK: &str = "runcil.lock";
+
 /// The language version that this crate implements.
 const LANGUAGE: i64 = 1;
 

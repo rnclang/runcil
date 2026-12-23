@@ -85,6 +85,9 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
     for file in &input.files {
         check_output(&input.root.join(file), &output)?;
     }
+    for name in [rcl_project::MANIFEST, rcl_project::LOCK] {
+        check_reserved(&input.root, name, &output)?;
+    }
     let plan = input.checked.plan;
     if options.emit == Emit::Plan {
         write(&output, plan.to_json().as_bytes(), false)?;
@@ -332,6 +335,30 @@ fn check_output(input: &Path, output: &Path) -> Result<(), Failure> {
     if !dest.is_file() {
         return Err(Failure::Input(format!(
             "{}: the output is not a regular file",
+            output.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The file `name` in the root of a project is an input of every build. If it
+/// is not there, an output in its place would be one for the next build.
+fn check_reserved(root: &Path, name: &str, output: &Path) -> Result<(), Failure> {
+    let file = root.join(name);
+    if file.exists() {
+        return check_output(&file, output);
+    }
+    let dir = match output.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let same = |a: &Path, b: &Path| {
+        a.canonicalize()
+            .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+    };
+    if output.file_name().is_some_and(|n| n == name) && same(dir, root) {
+        return Err(Failure::Input(format!(
+            "{}: {name} is a file of the project, choose another path with -o",
             output.display()
         )));
     }

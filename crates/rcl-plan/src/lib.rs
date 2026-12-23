@@ -1682,6 +1682,17 @@ impl Plan {
         Ok(plan)
     }
 
+    /// The path of the scenario that the user runs. For a run over an
+    /// inventory it is the scenario inside the wrapper, because the wrapper
+    /// is no file of the project.
+    pub fn entry(&self) -> Option<&str> {
+        let module = |hosts: &Hosts| self.modules.get(hosts.module as usize);
+        match self.hosts.as_ref().and_then(module) {
+            Some(module) => Some(&module.scenario.file),
+            None => self.files.first().map(|file| &**file),
+        }
+    }
+
     /// The variable with the identifier `id`.
     ///
     /// # Panics

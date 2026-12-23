@@ -2,7 +2,7 @@
 
 use rcl_contract::{Profiles, Target};
 use rcl_plan::{Hosts, Origin, Plan, Step};
-use rcl_project::{Limits, Login, Project, Wrapper};
+use rcl_project::{Limits, Login, Project, WRAPPER, Wrapper};
 
 /// A scenario that uses names of the wrapper.
 const ENTRY: &str = r#"
@@ -78,6 +78,7 @@ fn the_wrapper_passes_the_check_with_every_option() {
 fn the_wrapper_says_where_its_values_come_from() {
     let all = login(0b1111_1111);
     let (plan, _) = wrapped(ENTRY, &all);
+    assert_eq!((&*plan.files[0], plan.entry()), (WRAPPER, Some("main.rcl")));
     let Hosts {
         module,
         command_line,

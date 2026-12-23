@@ -336,6 +336,7 @@ dependencies = [
 name = "rcl-toolchain"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "rustls",
  "ruzstd",
  "serde",

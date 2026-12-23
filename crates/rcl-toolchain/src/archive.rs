@@ -1,8 +1,10 @@
 //! Archives on the disk and on the network: their digest, the download, the
 //! unpacking into a read-only directory, and its publication by a rename.
 
+use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -428,6 +430,17 @@ pub fn take_away(place: &Path, to: &Path) -> Result<(), Error> {
         // Another process took it away first.
         Err(_) if !place.is_dir() => Ok(()),
         moved => moved,
+    }
+}
+
+/// Whether this user can execute the file `path`: the modes, the owner and
+/// the options of the file system decide.
+pub fn executable(path: &Path) -> io::Result<()> {
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: access(2) reads `name`, which ends with a zero byte.
+    match unsafe { libc::access(name.as_ptr(), libc::X_OK) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
 }
 

@@ -30,7 +30,8 @@ runcil build [-o file] [--target os/arch] [--emit kind] [--link mode] [--offline
 Pass an option value as the next argument. Long options also accept
 `=`, as in `--target=linux/amd64`. Use `-o program` for the output.
 
-The output must be a different file from the source. For a source with
+The output must be a different file from the inputs: the source, its
+imports and resources, `runcil.yaml` and `runcil.lock`. For a source with
 no extension in the working directory, choose a name with `-o`. The
 command writes a new file beside the output and renames it into place,
 so an error, such as a full disk, leaves the old output as it was. The new
@@ -122,7 +123,7 @@ runcil toolchain fetch [--target os/arch | --all] [--offline]
                                               Download the kit and the packs ahead of time
 runcil toolchain install <file>...            Install archives that were copied by hand
 runcil toolchain verify                       Check the files of every part against its manifest
-runcil toolchain clean [--all]                Remove the parts of an older runcil from the cache, or every part
+runcil toolchain clean [--all]                Remove the parts of the cache that nobody needs, or every part
 runcil licenses [--target os/arch]            Print the notices of the runtime in a program for a target
 runcil licenses --self                        Print the notices of runcil itself, in a release
 ```
@@ -130,10 +131,17 @@ runcil licenses --self                        Print the notices of runcil itself
 On a machine without network, `runcil toolchain fetch --offline` names the
 files to copy, and `runcil toolchain install` checks and unpacks them.
 
-If `verify` finds a damaged part in the cache, `runcil toolchain fetch` or
-`install` replaces it. For another target than your own machine, name it with
-`--target`. A damaged part of a full archive needs the archive again: unpack
-it anew.
+`verify` compares every file with its digest and looks whether you can execute
+the programs of a kit. A copy of the cache through a zip archive, for example,
+loses that right. For each damaged part it names the way out:
+
+- `runcil toolchain fetch`, with `--target` for a pack, replaces a part of the
+  cache that builds on this machine take. `runcil toolchain install` does the
+  same without a network.
+- `runcil toolchain clean` removes a part of the cache that they do not take:
+  one of an older `runcil`, a kit for another machine, or a second copy of a
+  part next to the binary. Of the last two it removes only damaged ones.
+- A damaged part of a full archive needs the archive again. Unpack it anew.
 
 | Variable | Meaning |
 |---|---|
