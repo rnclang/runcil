@@ -19,7 +19,7 @@ const ELEMENT: u64 = 32;
 pub(crate) const LITERAL: u64 = 64 << 10;
 
 /// What is left for the values that a check still computes.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Budget(Cell<u64>);
 
 impl Default for Budget {

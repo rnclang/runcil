@@ -6,7 +6,7 @@ use rcl_diag::{Code, Diagnostic, Span};
 use rcl_plan::{Field, RecordType, Type};
 use rcl_syntax::ast::{self, Decl, Member, ParamEntry};
 
-use crate::{Checker, Place, order::order};
+use crate::{Checker, Place, module::Origin, order::order};
 
 impl<'a> Checker<'a> {
     /// Register all type names before ordering their field dependencies.
@@ -424,24 +424,26 @@ impl<'a> Checker<'a> {
                     ) else {
                         continue;
                     };
-                    let Some(declared) = self.records.get(&name) else {
-                        // Args and Params of the module have no fields yet.
-                        if [
-                            self.predeclared_name("args"),
-                            self.predeclared_name("params"),
-                        ]
-                        .contains(&name)
-                        {
-                            self.error(
-                                Code::NotSupported,
-                                embed.ty.span,
-                                "a record type cannot embed the parameters of its module yet",
-                            );
-                        }
-                        continue;
+                    let embedded = if name == self.predeclared_name("args") {
+                        self.parameter_fields(true)
+                    } else if name == self.predeclared_name("params") {
+                        self.parameter_fields(false)
+                    } else {
+                        self.records.get(&name).map(|declared| {
+                            let origins = self.record_origins.get(&name);
+                            let origins = origins.cloned().unwrap_or_default();
+                            // `Args` and `Params` of another module have no
+                            // defaults (language.md, section 6.5).
+                            let origins = origins.into_iter().map(|origin| Origin {
+                                default: origin.default.filter(|_| origin.computed.is_none()),
+                                computed: None,
+                                ..origin
+                            });
+                            declared.fields.clone().into_iter().zip(origins).collect()
+                        })
                     };
-                    let origins = self.record_origins.get(&name).cloned().unwrap_or_default();
-                    for (field, origin) in declared.fields.clone().into_iter().zip(origins) {
+                    let Some(embedded) = embedded else { continue };
+                    for (field, origin) in embedded {
                         if self.unique_field(&mut seen, &field.name, embed.ty.span) {
                             sources.push(origin);
                             fields.push(field);
@@ -457,6 +459,54 @@ impl<'a> Checker<'a> {
         self.record_origins.insert(name.clone(), sources);
         self.records
             .insert(name.clone(), RecordType { name, fields });
+    }
+
+    /// The fields of `Args` or `Params` of this module for a record type that
+    /// embeds it: the parameters with their types and without defaults.
+    /// `None` without the type of a parameter, whose error is reported.
+    fn parameter_fields(&mut self, args: bool) -> Option<Vec<(Field, Origin<'a>)>> {
+        let file: &'a ast::File = &self.parsed.file;
+        // An error of a declaration is reported there.
+        let sources = self.probe(|checker| checker.parameter_sources(file));
+        let mut fields = Vec::new();
+        let mut names = HashSet::new();
+        for source in sources {
+            let name = source.name.name.clone();
+            if !names.insert(name.clone()) {
+                continue;
+            }
+            let known = self.param_types.as_ref();
+            let ty = source
+                .ty
+                .or_else(|| known.and_then(|types| types.get(&name).cloned()));
+            let Some(ty) = ty else {
+                let at = self.module_source.position(source.name.span.start);
+                self.diags
+                    .push(self.failed_types.clone().unwrap_or_else(|| {
+                        Diagnostic::new(
+                            Code::CannotInferType,
+                            at,
+                            format!("the record type needs the type of {name}: write the type"),
+                        )
+                    }));
+                return None;
+            };
+            let default = source.default.is_some() || source.inherited.is_some();
+            let field = Field {
+                name,
+                ty,
+                optional: args && default,
+                default: None,
+            };
+            let origin = Origin {
+                file: source.file,
+                doc_at: source.doc_at,
+                default: None,
+                computed: None,
+            };
+            fields.push((field, origin));
+        }
+        Some(fields)
     }
 
     fn unique_field(&mut self, seen: &mut HashSet<String>, name: &str, span: Span) -> bool {

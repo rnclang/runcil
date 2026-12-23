@@ -68,6 +68,7 @@ impl<'a> Checker<'a> {
         checker.catalog = Rc::clone(&self.catalog);
         checker.isolated = true;
         checker.module = self.module;
+        checker.param_types.clone_from(&self.param_types);
         checker.budget = Rc::clone(&self.budget);
         // An error in a declaration, such as the type of a parameter,
         // explains a name without a type.
@@ -134,6 +135,20 @@ impl<'a> Checker<'a> {
     ) {
         let file = &parsed.file;
         self.module = module;
+        if !self.first_pass && crate::parameter::needs_types(file) {
+            // A record type embeds the parameters of the file, and the type
+            // of one of them comes from its default. The first pass finds
+            // it. What it computes is not kept, so it has its own budget.
+            let mut first = self.clone();
+            first.first_pass = true;
+            first.budget = Rc::new((*self.budget).clone());
+            let (.., sources) =
+                first.declarations(parsed, imports.clone(), module, resources, external);
+            let before = first.diags.len();
+            first.scenario(file, &sources);
+            self.param_types = Some(Rc::new(first.parameter_types()));
+            self.failed_types = first.diags.into_iter().nth(before);
+        }
         let records = self.record_headers(file, module);
         let mut catalog = Catalog {
             module,

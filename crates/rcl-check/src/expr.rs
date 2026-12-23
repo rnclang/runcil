@@ -2188,7 +2188,7 @@ impl Checker<'_> {
             "params" if self.record_names.contains_key(name) => "Params",
             _ => name,
         };
-        match self.catalog.module {
+        match self.module {
             0 => base.to_owned(),
             module => format!("module.{module}.{base}"),
         }

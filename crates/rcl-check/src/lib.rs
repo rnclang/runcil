@@ -258,6 +258,16 @@ struct Checker<'a> {
     params_declared: bool,
     /// Whether a type named `Args` or `Params` before that.
     generated_later: bool,
+    /// The inferred types of the parameters of the module of
+    /// [`Checker::parsed`], for a record type that embeds `Args` or
+    /// `Params`. A first pass finds them.
+    param_types: Option<Rc<HashMap<String, Type>>>,
+    /// The first error of the first pass. It explains a parameter without a
+    /// type.
+    failed_types: Option<Diagnostic>,
+    /// Whether this check only finds the types of the parameters. A record
+    /// type that embeds an inferred one has no layout in it.
+    first_pass: bool,
     /// The parameters and embeds, by the start of their names or types,
     /// whose types contain themselves through `Args` or `Params`.
     cyclic_params: HashSet<u32>,
@@ -379,6 +389,9 @@ impl<'a> Checker<'a> {
             silenced: false,
             params_declared: false,
             generated_later: false,
+            param_types: None,
+            failed_types: None,
+            first_pass: false,
             cyclic_params: HashSet::new(),
             generics: HashMap::new(),
             failed_instances: HashMap::new(),
