@@ -67,7 +67,7 @@ pub const PROGRAM: &str = "program";
 /// `pack`, in the directory `work`: writes `scenario.ll`, runs `llvm-as`
 /// into `scenario.bc` and, unless `stop` is [`Stop::Bitcode`], runs `lld`
 /// with the arguments of `pack.json` for `mode` into `program`, without
-/// debug sections. Returns the path of the last file.
+/// debug sections and local symbols. Returns the path of the last file.
 ///
 /// The tools run in `work` with relative names and an empty environment,
 /// so the result depends on no path and no variable of the machine.
@@ -98,9 +98,12 @@ pub fn build(
     Ok(work.join(PROGRAM))
 }
 
-/// The arguments of `lld` after the flavor: the option that leaves out
-/// debug sections, then the arguments of `pack.json` for `mode` with
-/// `{pack}`, `{input}` and `{output}` replaced.
+/// The arguments of `lld` after the flavor: the options that leave out
+/// debug sections and local symbols, then the arguments of `pack.json` for
+/// `mode` with `{pack}`, `{input}` and `{output}` replaced.
+///
+/// The size limits of design/runtime.md, section 10, are for such
+/// programs. A panic backtrace of one has no function names.
 ///
 /// # Errors
 ///
@@ -113,9 +116,9 @@ pub fn link_args(pack: &Pack, mode: LinkMode) -> Result<Vec<String>, Error> {
             pack.name
         ))
     })?;
-    let strip = match pack.link.flavor.as_str() {
-        "gnu" => "--strip-debug",
-        "darwin" => "-S",
+    let strip: &[&str] = match pack.link.flavor.as_str() {
+        "gnu" => &["--strip-all"],
+        "darwin" => &["-S", "-x"],
         other => {
             return Err(Error(format!(
                 "the pack {} links with the lld flavor {other:?}, which this runcil does not know",
@@ -128,7 +131,7 @@ pub fn link_args(pack: &Pack, mode: LinkMode) -> Result<Vec<String>, Error> {
         LinkMode::Merged => &pack.link.merged,
         LinkMode::Objects => &pack.link.objects,
     };
-    let mut args = vec![strip.to_owned()];
+    let mut args: Vec<String> = strip.iter().map(|a| (*a).to_owned()).collect();
     args.extend(template.iter().map(|a| {
         // The directory itself can contain the text of a placeholder.
         a.replace("{input}", BITCODE)

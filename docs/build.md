@@ -72,7 +72,8 @@ and without a cross toolchain.
 3. `llvm-as` of the kit turns the text into bitcode.
 4. `lld` of the kit links the bitcode with the runtime of the pack, with the
    arguments that `pack.json` gives for the link mode, and leaves out debug
-   sections.
+   sections and local symbols. A panic backtrace of the program therefore
+   shows no function names.
 5. The program goes into the build cache and is copied to the place of
    `-o`.
 
