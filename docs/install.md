@@ -141,8 +141,8 @@ runcil build -o hello hello.rcl
 `version` prints the version of `runcil` and of the language, the commit of
 the specification, the tag of the runtime and the Rust release of the kit.
 Both runs print `"Hello, world!"` as JSON on standard output. Progress goes
-to standard error. The [template example](../README.md#render-a-text-template)
-also exercises `runcil test`.
+to standard error. The [example of the README](../README.md#a-first-scenario)
+also has a test for `runcil test`.
 
 `runcil build --target linux/amd64` builds a program for another system from
 yours. The program needs no Runcil installation. A scenario that calls an
