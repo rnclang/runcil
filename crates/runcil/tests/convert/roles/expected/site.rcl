@@ -1,0 +1,40 @@
+## Set up the shop
+##
+## Converted from site.yml:1. Ansible ran the play on the hosts web.
+
+import "./roles/common/common.rcl" as common
+import "./roles/nginx/nginx.rcl" as nginx
+import "./roles/app/app.rcl" as app
+
+params:
+    embed common.Params
+
+param with_nginx: bool
+param app_version: string
+
+values:
+    app_user: "shop"
+    app_root: "/srv/shop"
+
+sudo.common:
+    forward args
+
+@tags(nginx, web)
+sudo.nginx:
+    when: with_nginx
+    forward args
+    nginx_sites: [
+        {name: "shop.example.com", root: "/srv/shop/public"},
+        {name: "blog.example.com", root: "/srv/blog", cache: "10m"},
+    ]
+    host: host
+
+@tags(app)
+sudo.app:
+    forward args
+    app_user: app_user
+    app_root: app_root
+
+sudo.http.get "http://localhost:3000/healthz":
+    title: "Ask the application"
+    expect: 200

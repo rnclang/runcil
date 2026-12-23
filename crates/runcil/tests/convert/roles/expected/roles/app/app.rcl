@@ -1,0 +1,52 @@
+## The role app
+##
+## Converted from the role roles/app.
+
+import "std/systemd" as systemd
+
+param app_user: string = "app"
+param app_root: string = "/srv/app"
+param app_port: int = 3000
+param app_debug: bool = false
+param app_version: string
+
+template app_service:
+    param app_user: string
+    param app_root: string
+    param app_port: int
+    param app_debug: bool
+
+    source: "./templates/app.service.rclt"
+
+handler restart_the_application:
+    systemd.reload:
+        title: "restart the application"
+
+    service.restart "app":
+        title: "restart the application"
+
+user app_user:
+    title: "Create the user"
+    shell: "/bin/bash"
+    home: app_root
+
+# Look for a release
+
+fs.stat "$app_root/app-$app_version.tar.gz" as release_file:
+    title: "Look at the file of the release"
+
+net.download "https://releases.example.com/app-$app_version.tar.gz":
+    title: "Fetch the release"
+    when: release_file.output == null
+    to: "$app_root/app-$app_version.tar.gz"
+
+file "/etc/systemd/system/app.service":
+    title: "Write the unit"
+    content: render(
+        app_service,
+        app_user: app_user,
+        app_root: app_root,
+        app_port: app_port,
+        app_debug: app_debug,
+    )
+    notify: restart_the_application

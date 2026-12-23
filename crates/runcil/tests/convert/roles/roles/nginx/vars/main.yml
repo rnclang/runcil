@@ -1,0 +1,2 @@
+nginx_package: nginx
+nginx_modules: [http_v2, gzip]

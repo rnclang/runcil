@@ -1,0 +1,42 @@
+## The role web
+##
+## Converted from the role roles/web.
+
+type HttpSite:
+    name: string
+    root: string
+    cache?: string
+
+## How many workers a host has.
+param http_workers: int = 2
+param http_port: int = 80
+param http_user: string = "www-data"
+## The sites of the host.
+param http_sites: list[HttpSite] = []
+
+template httpd_conf:
+    param http_port: int
+    param http_workers: int
+    param http_sites: list[HttpSite]
+
+    section http_sites_lines:
+        each: site in http_sites
+        text: "site $(site.name) $(site.root)$(" cache $(site.cache)" if site.cache is present else "")"
+
+    source: "./templates/httpd.conf.rclt"
+
+file "/etc/httpd.conf":
+    title: "Write the configuration"
+    content: render(
+        httpd_conf,
+        http_port: http_port,
+        http_workers: http_workers,
+        http_sites: http_sites,
+    )
+    owner: http_user
+    mode: 0o640
+
+directory item.root:
+    title: "Create the roots"
+    each: item in http_sites
+    mode: 0o755

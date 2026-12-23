@@ -1,9 +1,10 @@
 //! Golden tests of `runcil convert`. Each directory below `tests/convert/`
 //! holds playbooks (`*.yml`), the files they copy, and `expected/`: the
 //! files that the command writes, `report.txt` with its standard error and
-//! `status` with its exit status. The test converts the playbooks into a
-//! temporary directory, compares the result with `expected/`, and checks
-//! every scenario with `runcil fmt --check` and `runcil check --os linux`.
+//! `status` with its exit status. In a case without playbooks, each other
+//! directory is a role. The test converts the input into a temporary
+//! directory, compares the result with `expected/`, and checks every
+//! scenario with `runcil fmt --check` and `runcil check --os linux`.
 //!
 //! `RUNCIL_UPDATE_GOLDEN=1` writes the result into `expected/` instead.
 //!
@@ -98,8 +99,16 @@ fn golden_cases() {
             .expect("a case")
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.ends_with(".yml") || n.ends_with(".yaml"))
+            .filter(|n| [".yml", ".yaml", ".ini"].iter().any(|e| n.ends_with(e)) || n == "hosts")
             .collect();
+        if inputs.is_empty() {
+            inputs = fs::read_dir(&case)
+                .expect("a case")
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n != "expected")
+                .collect();
+        }
         inputs.sort();
         let mut args = vec!["convert".to_owned()];
         args.extend(inputs);
@@ -115,7 +124,9 @@ fn golden_cases() {
             .collect();
         got.insert("report.txt".into(), report.into_bytes());
         got.insert("status".into(), format!("{status}\n").into_bytes());
-        let mut check = vec!["check", "--os", "linux"];
+        // A module of a role imports those of other roles, above its own
+        // directory.
+        let mut check = vec!["check", "--os", "linux", "--project-root", "."];
         check.extend(scenarios.iter().map(String::as_str));
         let (checked, diagnostics) = if scenarios.is_empty() {
             (0, String::new())
@@ -675,8 +686,11 @@ const ROWS: &[Row] = &[
             ("b/files/conf", "two\n"),
         ],
         paths: &["a/site.yml", "b/db.yml"],
-        status: 2,
-        has: &["two inputs copy different files as files/conf"],
+        status: 1,
+        has: &[
+            "resources.conf",
+            "b/db.yml:3: not converted: two different files have the name files/conf",
+        ],
         lacks: &[],
     },
     Row {
@@ -1180,6 +1194,883 @@ const ROWS: &[Row] = &[
         has: &["owner: \"root\"", "message \"2\""],
         lacks: &["parameter", "not converted"],
     },
+    // Roles: what a play gives to them.
+    Row {
+        name: "a role whose parameters nothing sets",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            (
+                "roles/web/defaults/main.yml",
+                "# The port of the server.\nport: 80\n",
+            ),
+            ("roles/web/tasks/main.yml", "- command: serve {{ port }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "import \"./roles/web/web.rcl\" as web",
+            "embed web.Params",
+            "forward args",
+            "## The port of the server.\nparam port: int = 80",
+        ],
+        lacks: &["became the parameter"],
+    },
+    Row {
+        name: "variables of the play and of the entry go to the role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars:\n    port: 8080\n  roles:\n    - {role: web, root: /srv}\n",
+            ),
+            (
+                "roles/web/defaults/main.yml",
+                "port: 80\nroot: /var\nuser: www\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: serve {{ port }} {{ root }} {{ user }}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "port: port",
+            "root: \"/srv\"",
+            "note: these defaults of the role web are not parameters here: user",
+        ],
+        lacks: &["user: user", "embed"],
+    },
+    Row {
+        name: "a number for a text of the role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles:\n    - {role: web, bind: 8080}\n",
+            ),
+            ("roles/web/defaults/main.yml", "bind: \"80\"\n"),
+            ("roles/web/tasks/main.yml", "- command: serve {{ bind }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["bind: \"8080\""],
+        lacks: &[],
+    },
+    Row {
+        name: "a list for a number of the role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles:\n    - {role: web, bind: [80]}\n",
+            ),
+            ("roles/web/defaults/main.yml", "bind: 80\n"),
+            ("roles/web/tasks/main.yml", "- command: serve {{ bind }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:3: not converted: the module web takes bind with another type"],
+        lacks: &[],
+    },
+    Row {
+        name: "a role that is not there, and one with a computed name",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  roles:\n    - web\n    - \"{{ kind }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: the role web is not in roles/ next to the playbook",
+            "a.yml:4: not converted: the role {{ kind }}",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a role twice",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles:\n    - web\n    - web\n    - {role: web, bind: 81}\n",
+            ),
+            ("roles/web/defaults/main.yml", "bind: 80\n"),
+            ("roles/web/tasks/main.yml", "- command: serve {{ bind }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:4: note: the role web stands here again with the same variables",
+            "bind: 81",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a role that several roles depend on",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [base, web]\n"),
+            ("roles/base/tasks/main.yml", "- command: base\n"),
+            ("roles/web/meta/main.yml", "dependencies: [base]\n"),
+            ("roles/web/tasks/main.yml", "- command: serve\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "note: the role web runs base again: Ansible runs a role once",
+            "import \"../base/base.rcl\" as base",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a role that depends on itself",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            ("roles/web/meta/main.yml", "dependencies: [web]\n"),
+            ("roles/web/tasks/main.yml", "- command: serve\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["roles/web/meta/main.yml:1: not converted: the role web depends on itself"],
+        lacks: &[],
+    },
+    // Keywords and names that a module cannot take over.
+    Row {
+        name: "keywords of a role that its module does not see",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles:\n    - {role: web, ignore_errors: true}\n    - {role: web, environment: {A: b}}\n    - {role: web, serial: 1}\n",
+            ),
+            ("roles/web/tasks/main.yml", "- command: serve\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: ignore_errors on a role",
+            "a.yml:4: not converted: the environment does not reach the steps",
+            "a.yml:5: not converted: serial is not converted",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "become: false in a role of a play with become",
+        files: &[
+            ("a.yml", "- hosts: all\n  become: true\n  roles: [web]\n"),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: serve\n  become: false\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:3: not converted: a task of web has become: false"],
+        lacks: &[],
+    },
+    Row {
+        name: "a role gets the session of its play",
+        files: &[
+            ("a.yml", "- hosts: all\n  become: true\n  roles: [web]\n"),
+            ("roles/web/tasks/main.yml", "- command: serve\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["sudo.web\n"],
+        lacks: &["sudo.exec"],
+    },
+    Row {
+        name: "a variable that the role sets in its vars",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {bind: 1}\n  roles:\n    - web\n    - {role: web, bind: 81}\n  tasks:\n    - command: ask {{ bind }}\n",
+            ),
+            ("roles/web/vars/main.yml", "bind: 80\n"),
+            ("roles/web/tasks/main.yml", "- command: serve {{ bind }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: bind is given to web and also set by a task or by the vars of a role",
+            "a.yml:7: not converted: bind is set",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "the default of a role in a task of the play",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  pre_tasks:\n    - command: ask {{ port | default(1) }}\n  roles: [web]\n",
+            ),
+            ("roles/web/defaults/main.yml", "port: 80\n"),
+            ("roles/web/tasks/main.yml", "- command: serve {{ port }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: port is a default of the role web, which Ansible gives to the whole play",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "two roles with different defaults of one name",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [web, db]\n  tasks:\n    - command: ask {{ port }}\n",
+            ),
+            ("roles/web/defaults/main.yml", "port: 80\n"),
+            ("roles/web/tasks/main.yml", "- command: serve {{ port }}\n"),
+            ("roles/db/defaults/main.yml", "port: 5432\n"),
+            ("roles/db/tasks/main.yml", "- command: base {{ port }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:4: not converted: the roles web and db have different defaults for port"],
+        lacks: &["port: port"],
+    },
+    Row {
+        name: "a role reads a result of the play and sets a name for it",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  pre_tasks:\n    - command: id\n      register: who\n  roles: [web]\n  tasks:\n    - command: ask {{ found }}\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: serve {{ who.stdout }}\n- set_fact:\n    found: abc\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "roles/web/tasks/main.yml:1: not converted: who is the result of a step",
+            "a.yml:7: not converted: found is set inside the module web",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a role with the name of an operation",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [user]\n  tasks:\n    - user: {name: a}\n",
+            ),
+            ("roles/user/tasks/main.yml", "- command: serve\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["import \"./roles/user/user.rcl\" as user_role"],
+        lacks: &[],
+    },
+    // Defaults.
+    Row {
+        name: "defaults that read other variables",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            (
+                "roles/web/defaults/main.yml",
+                "root: /srv\nlogs: \"{{ root }}/logs\"\nname: \"{{ __name }}\"\nunused: 1\n",
+            ),
+            ("roles/web/vars/main.yml", "__name: web\n"),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: serve {{ logs }} {{ name }}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "param logs: string = \"$root/logs\"",
+            "roles/web/defaults/main.yml:3: not converted: the value of name is not converted (__name is a value of roles/web/vars/main.yml",
+            "roles/web/defaults/main.yml:4: note: no file of the role reads the default unused",
+        ],
+        lacks: &["param unused"],
+    },
+    Row {
+        name: "a task sets a variable that a default reads",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            (
+                "roles/web/defaults/main.yml",
+                "root: /srv\nlogs: \"{{ root }}/logs\"\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- set_fact:\n    root: /data\n- command: serve {{ logs }}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "roles/web/tasks/main.yml:3: not converted: the default of logs reads a variable that a task sets again",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a secret of a role",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            (
+                "roles/web/defaults/main.yml",
+                "key: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  3132\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- copy: {dest: /etc/key, content: \"{{ key }}\"}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "roles/web/defaults/main.yml:1: not converted: the value of key is under !vault",
+            "using:\n        key: key",
+        ],
+        lacks: &["$ANSIBLE_VAULT"],
+    },
+    // Handlers.
+    Row {
+        name: "a role and a play with different handlers of one name",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [web]\n  handlers:\n    - name: again\n      command: a\n",
+            ),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: again\n  command: b\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: serve\n  notify: again\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:2: not converted: the handler \"again\" of the role web has another meaning"],
+        lacks: &[],
+    },
+    // Files of tasks.
+    Row {
+        name: "files of tasks become modules",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {port: 80}\n  tasks:\n    - name: Set up\n      include_tasks: tasks/setup.yml\n      when: with_setup\n    - import_tasks: tasks/empty.yml\n",
+            ),
+            (
+                "tasks/setup.yml",
+                "- command: serve {{ port }} {{ name }}\n",
+            ),
+            ("tasks/empty.yml", "# nothing\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "import \"./setup.rcl\" as setup",
+            "title: \"Set up\"",
+            "forward params",
+            "port: port",
+        ],
+        lacks: &["empty"],
+    },
+    Row {
+        name: "a file whose results other tasks read stands in the scenario",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - import_tasks: look.yml\n    - command: serve\n      when: found.stat.exists\n",
+            ),
+            ("look.yml", "- include_tasks: deeper.yml\n"),
+            ("deeper.yml", "- stat: {path: /srv}\n  register: found\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["fs.stat \"/srv\" as found", "when: found.output != null"],
+        lacks: &["import \""],
+    },
+    Row {
+        name: "a loop over a file with a name of its own",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_tasks: site.yml\n      loop: [a, b]\n      loop_control: {loop_var: site, label: \"{{ site }}\"}\n",
+            ),
+            ("site.yml", "- command: serve {{ site }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["each: site in [\"a\", \"b\"]", "param site: string"],
+        lacks: &[],
+    },
+    Row {
+        name: "a loop over a file that needs the scenario",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_tasks: site.yml\n      loop: [a, b]\n  handlers:\n    - name: again\n      command: again\n",
+            ),
+            ("site.yml", "- command: serve {{ item }}\n  notify: again\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: a loop over site.yml is not converted: a task notifies a handler",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "includes that are reported",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_tasks: \"{{ os }}.yml\"\n    - include_tasks: missing.yml\n    - include_tasks: self.yml\n      register: r\n    - include_tasks: self.yml\n      become: true\n    - include_tasks: {file: self.yml, apply: {become: true}}\n    - import_tasks: self.yml\n      loop: [1]\n    - include_role: {name: web, tasks_from: other}\n    - include_tasks: self.yml\n",
+            ),
+            ("self.yml", "- include_tasks: self.yml\n"),
+            ("roles/web/tasks/main.yml", "- command: serve\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: include_tasks with a computed name",
+            "a.yml:4: not converted: the file missing.yml is not next to a.yml",
+            "a.yml:5: not converted: register on include_tasks",
+            "a.yml:7: not converted: become on include_tasks",
+            "a.yml:9: not converted: apply is converted only with the tags that the include_tasks has itself",
+            "a.yml:10: not converted: Ansible does not accept a loop on import_tasks",
+            "a.yml:12: not converted: tasks_from is not converted",
+            "self.yml:1: not converted: the file self.yml includes itself",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a file and its include set the same variable",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_tasks: b.yml\n      vars: {port: 1}\n",
+            ),
+            (
+                "b.yml",
+                "- set_fact: {port: 2}\n- command: serve {{ port }}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:3: not converted: port is given to b and also set by a task"],
+        lacks: &[],
+    },
+    Row {
+        name: "the loops over an empty list say what it holds",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            (
+                "roles/web/defaults/main.yml",
+                "# The sites.\nweb_sites: []\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- include_tasks: site.yml\n  loop: \"{{ web_sites }}\"\n  loop_control: {loop_var: site}\n",
+            ),
+            (
+                "roles/web/tasks/site.yml",
+                "- file:\n    path: \"/srv/{{ site.name }}\"\n    state: directory\n    owner: \"{{ site.owner | default(omit) }}\"\n  when: site.state | default('on') == 'on'\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "param web_sites: list[WebSite] = []",
+            "name: string",
+            "state?: string",
+            "when: (site.state ?? \"on\") == \"on\"",
+        ],
+        lacks: &[],
+    },
+    // Tags of roles, of imports and of includes.
+    Row {
+        name: "the tags of a role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles:\n    - role: web\n      tags: [web, site]\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: install\n- command: configure\n  when: ansible_os_family == \"Debian\"\n  tags: config\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "@tags(web, site)\nweb\n",
+            "\nexec \"install\"",
+            "@tags(config)\nexec \"configure\"",
+            "@tags(always)\nfacts as system",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a role with never under other tags",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles:\n    - role: web\n      tags: web\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: serve\n- command: wipe\n  tags: [never, wipe]\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: a task of web has the tag never, and web selects it too in Ansible",
+            "@tags(web)\nweb\n",
+            "@tags(never, wipe)\nexec \"wipe\"",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a role under never with a tag of its own",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles:\n    - role: web\n      tags: [never, wipe]\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: serve\n- command: wipe\n  tags: disk\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: a tag of a task in web does not open the module",
+            "@tags(never, wipe)\nweb\n",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "the facts of a role with tags under one without",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [web]\n  tasks:\n    - command: /bin/true\n      when: ansible_os_family == \"Debian\"\n",
+            ),
+            ("roles/web/tasks/main.yml", "- command: serve\n  tags: x\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["@tags(always)\nfacts as system", "@tags(x)\nexec \"serve\""],
+        lacks: &[],
+    },
+    Row {
+        name: "a role that is not converted keeps its tags",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  roles:\n    - role: gone\n      tags: [never, wipe]\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["@tags(never, wipe)\nfail \"Not converted: the role gone"],
+        lacks: &[],
+    },
+    Row {
+        name: "the tags of an import of tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - import_tasks: more.yml\n      tags: more\n",
+            ),
+            ("more.yml", "- command: one\n- command: two\n  tags: two\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "@tags(more)\nmore\n",
+            "\nexec \"one\"",
+            "@tags(two)\nexec \"two\"",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "an import of tasks with never stands in the scenario",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - import_tasks: more.yml\n      tags: [never, more]\n",
+            ),
+            ("more.yml", "- command: one\n- command: two\n  tags: two\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "@tags(never, more)\nexec \"one\"",
+            "@tags(two, never, more)\nexec \"two\"",
+        ],
+        lacks: &["import \"./more.rcl\""],
+    },
+    Row {
+        name: "an import with tags of a task with never",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - import_tasks: more.yml\n      tags: more\n",
+            ),
+            (
+                "more.yml",
+                "- command: one\n- command: two\n  tags: [never, two]\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "@tags(more)\nexec \"one\"",
+            "@tags(never, two, more)\nexec \"two\"",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "the tags of an include of tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_tasks: more.yml\n      tags: more\n",
+            ),
+            ("more.yml", "- command: one\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: Ansible gives these tags to the include and not to its tasks",
+            "@tags(more)\nmore\n",
+        ],
+        lacks: &["fail"],
+    },
+    Row {
+        name: "an include that applies its tags",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_tasks:\n        file: more.yml\n        apply:\n          tags: [b, a]\n      tags: [a, b]\n",
+            ),
+            ("more.yml", "- command: one\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["@tags(a, b)\nmore\n"],
+        lacks: &[],
+    },
+    Row {
+        name: "an include that applies other tags",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_tasks:\n        file: more.yml\n        apply:\n          tags: b\n      tags: a\n",
+            ),
+            ("more.yml", "- command: one\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:7: not converted: Ansible gives these tags",
+            "@tags(a)\nfail \"Not converted: apply is converted only with the tags",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a task with never in a file that rescue imports",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - block:\n        - command: /bin/true\n      rescue:\n        - import_tasks: more.yml\n",
+            ),
+            (
+                "more.yml",
+                "- command: one\n- command: two\n  tags: [never, two]\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "more.yml:2: not converted: a task with the tag never inside rescue or always",
+            "        exec \"one\"",
+        ],
+        lacks: &["exec \"two\"\n"],
+    },
+    Row {
+        name: "a role with never in rescue",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - block:\n        - command: /bin/true\n      rescue:\n        - import_role: {name: web}\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: serve\n- command: wipe\n  tags: [never, wipe]\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:6: not converted: a task of web has the tag never, and every step of a module runs",
+        ],
+        lacks: &["        web\n"],
+    },
+    // Inventories.
+    Row {
+        name: "the order of the groups of Ansible",
+        files: &[
+            (
+                "hosts",
+                "[zoo]\nweb1\n[app:children]\nzoo\n[zoo:vars]\nlevel=1\nsize='a'\n[app:vars]\nlevel=2\n[bee]\nweb1\n[bee:vars]\nlevel=3\nrank=1\nansible_group_priority=5\n[tail]\nweb1\n[tail:vars]\nlevel=4\nrank=2\n",
+            ),
+            ("group_vars/app", "size: b\n"),
+            ("group_vars/tail", "ansible_group_priority: 9\n"),
+        ],
+        paths: &["hosts"],
+        status: 0,
+        has: &["web1: {groups: [app, bee, tail, zoo], vars: {rank: 1, size: b}}"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "hosts without a group",
+        files: &[
+            ("hosts.ini", "one:2200 user=x\ntwo\n[web]\nthree\n"),
+            ("group_vars/ungrouped.yml", "alone: true\n"),
+            ("group_vars/db.yml", "x: 1\n"),
+        ],
+        paths: &["hosts.ini"],
+        status: 0,
+        has: &[
+            "one: {port: 2200, vars: {alone: true, user: x}}",
+            "two: {vars: {alone: true}}",
+            "three: {groups: [web]}",
+            "group_vars/db.yml:1: note: the file is left out: no group of hosts.ini has the name db",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "values of an inventory that are no data",
+        files: &[(
+            "hosts.ini",
+            "[web]\na ansible_host={{ip}} ports=80,443\nb ansible_port=ssh ansible_password=x my-var=1 mode='0644' ok=1\n",
+        )],
+        paths: &["hosts.ini"],
+        status: 1,
+        has: &[
+            "hosts.ini:2: not converted: the value of ansible_host is not converted",
+            "hosts.ini:2: not converted: the value of ports is not converted: Python reads 80,443 as a tuple; write it in YAML",
+            "hosts.ini:3: not converted: the value of ansible_port is not converted: it is no number of a port",
+            "hosts.ini:3: not converted: ansible_password is not converted",
+            "hosts.ini:3: not converted: the value of my-var is not converted",
+            "b: {groups: [web], vars: {mode: \"0644\", ok: 1}}",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "an inventory of YAML without an ending",
+        files: &[(
+            "hosts",
+            "web:\n  hosts:\n    a:\n      ansible_user: 1000\n      ansible_port: \"2222\"\n    \"10.0.0.7\":\n",
+        )],
+        paths: &["hosts"],
+        status: 0,
+        has: &[
+            "a: {port: 2222, user: \"1000\", groups: [web]}",
+            "\"10.0.0.7\": {groups: [web]}",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a program that writes an inventory",
+        files: &[("hosts", "#!/bin/sh\necho {}\n")],
+        paths: &["hosts"],
+        status: 2,
+        has: &["hosts: a program that writes an inventory is not run"],
+        lacks: &[],
+    },
+    Row {
+        name: "an inventory gives the types and the defaults of a role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {more: 2}\n  roles: [web]\n  tasks:\n    - command: a {{ item.name }}\n      loop: \"{{ users }}\"\n",
+            ),
+            (
+                "roles/web/defaults/main.yml",
+                "port: 80\nurl: http://{{ port }}\nmore: 1\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: b {{ port }} {{ url }} {{ more }} {{ level }}\n",
+            ),
+            (
+                "hosts.yml",
+                "all:\n  vars:\n    port: 8080\n    url: http://a\n    level: 3\n    users: [{name: a, uid: 1}, {name: b, tags: [x]}]\n  hosts:\n    a:\n",
+            ),
+        ],
+        paths: &["a.yml", "hosts.yml"],
+        status: 1,
+        has: &[
+            "param port: int = 80",
+            "param level: int",
+            "tags?: list[string]",
+            "uid?: int",
+            "not converted: the inventory sets url, and its default in the role web reads other variables",
+        ],
+        lacks: &["port: 80, level"],
+    },
+    // Playbooks of playbooks, and a role as the input.
+    Row {
+        name: "a playbook imports others",
+        files: &[
+            (
+                "site.yml",
+                "- import_playbook: db/site.yml\n- import_playbook: missing.yml\n- import_playbook: web.yml\n  when: with_web\n- hosts: all\n  tasks:\n    - command: main\n",
+            ),
+            (
+                "db/site.yml",
+                "- hosts: db\n  tasks:\n    - command: base\n",
+            ),
+            ("web.yml", "- hosts: web\n  tasks:\n    - command: serve\n"),
+        ],
+        paths: &["site.yml"],
+        status: 1,
+        has: &[
+            "exec \"base\"",
+            "exec \"main\"",
+            "site.yml:1: note: the playbook db/site.yml became scenarios of its own",
+            "site.yml:2: not converted: the playbook missing.yml is not next to this one",
+            "site.yml:3: not converted: when on import_playbook is not converted",
+        ],
+        lacks: &["exec \"serve\""],
+    },
+    Row {
+        name: "a role as the input",
+        files: &[
+            (
+                "web/meta/main.yml",
+                "galaxy_info: {description: Serves files.}\n",
+            ),
+            ("web/defaults/main.yml", "port: 80\n"),
+            ("web/tasks/main.yml", "- command: serve {{ port }}\n"),
+        ],
+        paths: &["web"],
+        status: 0,
+        has: &[
+            "## Serves files.",
+            "Converted from the role web.",
+            "param port: int = 80",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a directory that is no role",
+        files: &[("web/readme", "text\n")],
+        paths: &["web"],
+        status: 2,
+        has: &["web: the directory holds no role"],
+        lacks: &[],
+    },
 ];
 
 #[test]
@@ -1200,7 +2091,7 @@ fn small_playbooks() {
         let (status, report) = runcil(&dir, &args);
         let mut all: String = tree(&dir.join("out"))
             .into_iter()
-            .filter(|(p, _)| p.ends_with(".rcl"))
+            .filter(|(p, _)| p.ends_with(".rcl") || p.ends_with(".yaml"))
             .map(|(_, b)| String::from_utf8(b).expect("UTF-8"))
             .collect();
         all.push_str(&report);
@@ -1221,7 +2112,10 @@ fn small_playbooks() {
                 .map(|w| format!("has {w:?}")),
         );
         if status != 2 {
-            let (status, text) = runcil(&dir.join("out"), &["check", "--os", "linux", "."]);
+            let (status, text) = runcil(
+                &dir.join("out"),
+                &["check", "--os", "linux", "--project-root", ".", "."],
+            );
             if status != 0 {
                 wrong.push(format!("check {status}: {text}"));
             }

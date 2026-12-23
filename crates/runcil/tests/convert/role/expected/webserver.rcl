@@ -1,0 +1,67 @@
+## Apache with the sites of one machine.
+##
+## Converted from the role webserver.
+
+import "./setup_Debian.rcl" as setup_Debian
+
+secret apache_password: string
+param apache_listen_port: int = 80
+param apache_domain: string
+param apache_admin: string = "webmaster@$apache_domain"
+## Set it to false to keep the default site.
+param apache_remove_default: bool = true
+param apache_package: string
+
+handler restart_apache:
+    service.restart "apache2":
+        title: "restart apache"
+
+facts as system
+
+values:
+    apache_package_2: "apache2"
+    apache_etc: "/etc/apache2"
+
+# - role: firewall
+#   firewall_ports: [80, 443]
+fail "Not converted: the role firewall is not next to this role: put it there and convert again (webserver/meta/main.yml:5)"
+
+# - name: Read the variables of the system
+#   include_vars: "{{ ansible_os_family }}.yml"
+fail "Not converted: include_vars is not converted: write the variables into vars or give them as parameters (webserver/tasks/main.yml:2)"
+
+# - name: Install for the system
+#   include_tasks: "setup-{{ ansible_os_family }}.yml"
+fail "Not converted: include_tasks with a computed name is not converted: name each case in a task of its own (webserver/tasks/main.yml:5)"
+
+setup_Debian:
+    title: "Install for Debian"
+    when: system.os.family == "debian"
+    forward params
+
+file.line "$apache_etc/ports.conf":
+    title: "Listen on the port"
+    line: "Listen $apache_listen_port"
+    pattern: "^Listen "
+    notify: restart_apache
+
+file "$apache_etc/sites-enabled/000-default.conf":
+    title: "Remove the default site"
+    when: apache_remove_default
+    state: "absent"
+    notify: restart_apache
+
+file "$apache_etc/conf-available/admin.conf":
+    title: "Name the administrator"
+    content: "ServerAdmin $apache_admin\n"
+    notify: restart_apache
+
+file "$apache_etc/password":
+    title: "Write the password"
+    content: apache_password
+    mode: 0o600
+
+exec "apache2 -v":
+    title: "Read the version as the login user"
+    policy:
+        changedWhen: false

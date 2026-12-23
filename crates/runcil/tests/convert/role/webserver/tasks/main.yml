@@ -1,0 +1,42 @@
+---
+- name: Read the variables of the system
+  include_vars: "{{ ansible_os_family }}.yml"
+
+- name: Install for the system
+  include_tasks: "setup-{{ ansible_os_family }}.yml"
+
+- name: Install for Debian
+  include_tasks: setup-Debian.yml
+  when: ansible_os_family == 'Debian'
+
+- name: Listen on the port
+  lineinfile:
+    path: "{{ apache_etc }}/ports.conf"
+    regexp: "^Listen "
+    line: "Listen {{ apache_listen_port }}"
+  notify: restart apache
+
+- name: Remove the default site
+  file:
+    path: "{{ apache_etc }}/sites-enabled/000-default.conf"
+    state: absent
+  when: apache_remove_default
+  notify: restart apache
+
+- name: Name the administrator
+  copy:
+    dest: "{{ apache_etc }}/conf-available/admin.conf"
+    content: |
+      ServerAdmin {{ apache_admin }}
+  notify: restart apache
+
+- name: Write the password
+  copy:
+    dest: "{{ apache_etc }}/password"
+    content: "{{ apache_password }}"
+    mode: "0600"
+
+- name: Read the version as the login user
+  command: apache2 -v
+  become: false
+  changed_when: false

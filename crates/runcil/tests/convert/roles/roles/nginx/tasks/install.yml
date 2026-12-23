@@ -1,0 +1,10 @@
+- name: Install nginx
+  package:
+    name: "{{ nginx_package }}"
+    state: present
+
+- name: Create the directory of the logs
+  file:
+    path: "{{ nginx_log_dir }}"
+    state: directory
+    owner: "{{ nginx_user }}"

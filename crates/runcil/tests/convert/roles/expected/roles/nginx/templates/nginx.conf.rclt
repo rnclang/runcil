@@ -1,0 +1,7 @@
+user $nginx_user;
+worker_processes $nginx_workers;
+$[nginx_modules_lines]
+http {
+    access_log $nginx_access_log;
+    include $nginx_conf_dir/conf.d/*.conf;
+}
