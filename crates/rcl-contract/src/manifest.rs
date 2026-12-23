@@ -129,6 +129,15 @@ pub fn std_file(path: &str) -> Option<&'static str> {
         .map(|(_, text)| *text)
 }
 
+/// The modules of `std/` of the pinned specification: the path of each
+/// below `std/`, such as `apt/key.rcl`, and its text.
+pub fn std_modules() -> impl Iterator<Item = (&'static str, &'static str)> {
+    crate::files::STD
+        .iter()
+        .filter(|(file, _)| file.ends_with(".rcl"))
+        .copied()
+}
+
 /// The prelude and the standard packages of the pinned specification: the
 /// name of the directory below `std/` and the manifest of each.
 ///

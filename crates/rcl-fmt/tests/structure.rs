@@ -55,10 +55,33 @@ fn comments(parsed: &rcl_syntax::Parsed) -> Vec<&str> {
         .collect()
 }
 
+/// The source with a directive before each element of its list blocks, or
+/// `None` if it has no such element or does not parse then.
+fn directed(source: &str) -> Option<String> {
+    let mut text = String::new();
+    for line in source.split_inclusive('\n') {
+        let code = line.trim_start_matches(' ');
+        if code.starts_with("- ") || code == "-\n" {
+            let pad = &line[..line.len() - code.len()];
+            text.push_str(&format!("{pad}@nolint(unused): \"why\"\n"));
+        }
+        text.push_str(line);
+    }
+    let valid = parse("main.rcl", text.as_bytes()).diagnostics.is_empty();
+    (valid && text != source).then_some(text)
+}
+
 #[test]
 fn a_comment_after_any_token_keeps_the_structure() {
     let mut count = 0;
-    for (name, source) in accepted() {
+    let mut sources = accepted();
+    let directed: Vec<_> = sources
+        .iter()
+        .filter_map(|(name, source)| Some((format!("{name}, directed"), directed(source)?)))
+        .collect();
+    assert!(directed.len() >= 10, "only {} directed", directed.len());
+    sources.extend(directed);
+    for (name, source) in sources {
         let case = parse("main.rcl", source.as_bytes());
         let mut ends = case
             .tokens

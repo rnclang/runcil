@@ -206,6 +206,19 @@ impl<'a> Tree<'a> {
             .is_some_and(|id| self.modules.contains(id.name.as_str()))
     }
 
+    /// The path in the import of the local module that an invocation
+    /// invokes, such as `./key.rcl`.
+    pub(crate) fn imported(&self, invoke: &Invoke) -> Option<String> {
+        if !self.module(invoke) {
+            return None;
+        }
+        let alias = self.head(invoke).first()?.name.as_str();
+        self.file.declarations.iter().find_map(|decl| match decl {
+            Decl::Import(import) if import.alias.name == alias => import.path.literal(),
+            _ => None,
+        })
+    }
+
     /// The operation of the contracts that an invocation names, as the
     /// check resolves it: `exec.read` is `exec` (short form S12). `None`
     /// for a module.
@@ -228,13 +241,23 @@ impl<'a> Tree<'a> {
         if let Some(op) = self.contracted(invoke) {
             return op.primary.as_deref();
         }
+        self.standard(invoke)?.primary.as_deref()
+    }
+
+    /// The operation of the prelude or of a standard package that an
+    /// invocation names, if it is a module (section 13.16).
+    pub(crate) fn standard(&self, invoke: &Invoke) -> Option<&'static Standard> {
+        if self.module(invoke) || self.contracted(invoke).is_some() {
+            return None;
+        }
+        let head = self.head(invoke);
         let name = match head {
             [alias, rest @ ..] if let Some(package) = self.packages.get(alias.name.as_str()) => {
                 format!("{package}/{}", self.name(rest))
             }
             _ => format!("prelude/{}", self.name(head)),
         };
-        STD.get(&name).map(String::as_str)
+        STD.get(&name)
     }
 
     /// The value that the `defaults` of `scope` give an invocation for the
@@ -267,20 +290,29 @@ impl<'a> Tree<'a> {
     }
 }
 
-/// The primary parameters of the operations of `std/` that are modules, by
-/// their packages and names, such as `apt/repository`.
-static STD: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-    let mut primaries = HashMap::new();
+/// An operation of `std/` that is a module.
+pub(crate) struct Standard {
+    /// The module, by its path below `std/`, such as `apt/repository.rcl`.
+    pub(crate) file: String,
+    /// The name of the primary parameter.
+    primary: Option<String>,
+}
+
+/// The operations of `std/` that are modules, by their packages and names,
+/// such as `apt/repository`.
+static STD: LazyLock<HashMap<String, Standard>> = LazyLock::new(|| {
+    let mut operations = HashMap::new();
     for (package, manifest) in manifest::std() {
         for op in &manifest.operations {
-            let text = manifest::std_file(&format!("{package}/{}", op.module)).unwrap_or_default();
+            let file = format!("{package}/{}", op.module);
+            let text = manifest::std_file(&file).unwrap_or_default();
             let parsed = rcl_syntax::parse(&op.module, text.as_bytes());
-            if let Some(param) = parsed.file.params().find(|p| p.primary.is_some()) {
-                primaries.insert(format!("{package}/{}", op.name), param.name.name.clone());
-            }
+            let primary = parsed.file.params().find(|p| p.primary.is_some());
+            let primary = primary.map(|param| param.name.name.clone());
+            operations.insert(format!("{package}/{}", op.name), Standard { file, primary });
         }
     }
-    primaries
+    operations
 });
 
 fn walk_items<'a>(
@@ -624,7 +656,9 @@ pub(crate) fn camel_case(tree: &Tree<'_>, out: &mut Vec<Finding>) {
                     }
                 }
             }
-            Decl::Record(record) => check(&record.name, Case::Upper, None),
+            Decl::Record(record) => {
+                check(&record.name, Case::Upper, Some(record.header.start));
+            }
             Decl::Template(template) => {
                 check(&template.name, Case::Lower, None);
                 for part in &template.parts {

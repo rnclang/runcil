@@ -4,16 +4,17 @@
 //! contracts that name the operations.
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
-use rcl_contract::{Argument, Change, Literal, Operation, Sink};
+use rcl_contract::{Argument, Change, Contract, Literal, Operation, Sink, manifest};
 use rcl_diag::{Code, Span};
 use rcl_syntax::ast::{
     ArgValue, BinOp, Call, Decl, Defaults, Expr, Fields, GroupPart, Invoke, Item, Key, Property,
 };
 
-use crate::Finding;
 use crate::tree::{Node, Tree, properties, value};
 use crate::visit::{Part, Place, each, roots, uses};
+use crate::{Finding, Unit};
 
 /// The fields that every result has (operations.md, section 1.1).
 const COMMON_FIELDS: &[&str] = &[
@@ -54,11 +55,70 @@ fn changing<'a>(tree: &Tree<'a>, invoke: &Invoke, scope: &[&Defaults]) -> Option
     (op.changed != Change::Never && !read_only).then_some(op)
 }
 
+/// The modules of `std/` with a step that can change a machine, at any
+/// depth, by their paths below `std/`.
+static CHANGING: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    let contracts = rcl_contract::spec();
+    let mut changing = HashSet::new();
+    // A module can invoke another one, so the set grows until a pass finds
+    // nothing new.
+    loop {
+        let found: Vec<&str> = manifest::std_modules()
+            .filter(|(file, text)| {
+                !changing.contains(file) && module_changes(file, text, &contracts, &changing)
+            })
+            .map(|(file, _)| file)
+            .collect();
+        if found.is_empty() {
+            return changing;
+        }
+        changing.extend(found);
+    }
+});
+
+/// Whether a step of the module `text` of `std/` can change a machine.
+/// `changing` holds the other modules that are known to.
+fn module_changes(
+    file: &str,
+    text: &str,
+    contracts: &[Contract],
+    changing: &HashSet<&'static str>,
+) -> bool {
+    let parsed = rcl_syntax::parse(file, text.as_bytes());
+    let tree = Tree::new(&Unit::new(&parsed, contracts));
+    let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let mut found = false;
+    tree.walk(&mut |node, scope| {
+        let Node::Invoke(invoke) = node else { return };
+        found |= self::changing(&tree, invoke, scope).is_some()
+            || tree
+                .standard(invoke)
+                .is_some_and(|op| changing.contains(op.file.as_str()))
+            || tree.imported(invoke).is_some_and(|path| {
+                let path = path.trim_start_matches("./");
+                changing.contains(format!("{folder}/{path}").as_str())
+            });
+    });
+    found
+}
+
+/// The name of the operation of an invocation if it can change a machine,
+/// also of one that is a module (language.md, section 13.16).
+fn changing_name(tree: &Tree<'_>, invoke: &Invoke, scope: &[&Defaults]) -> Option<String> {
+    if let Some(op) = changing(tree, invoke, scope) {
+        return Some(op.name.clone());
+    }
+    let op = tree.standard(invoke)?;
+    CHANGING
+        .contains(op.file.as_str())
+        .then(|| tree.operation(invoke))
+}
+
 /// `RCL7001`: an invocation that can change a machine has no title.
 pub(crate) fn missing_title(tree: &Tree<'_>, out: &mut Vec<Finding>) {
     tree.walk(&mut |node, scope| {
         let Node::Invoke(invoke) = node else { return };
-        let Some(op) = changing(tree, invoke, scope) else {
+        let Some(name) = changing_name(tree, invoke, scope) else {
             return;
         };
         if properties(invoke).any(|p| matches!(p, Property::Title { .. })) {
@@ -68,10 +128,7 @@ pub(crate) fn missing_title(tree: &Tree<'_>, out: &mut Vec<Finding>) {
         out.push(tree.finding(
             Code::MissingTitle,
             start,
-            format!(
-                "{} can change a machine, and the step has no title",
-                op.name
-            ),
+            format!("{name} can change a machine, and the step has no title"),
             Some(start),
             None,
         ));
@@ -526,7 +583,9 @@ pub(crate) fn short_form(tree: &Tree<'_>, out: &mut Vec<Finding>) {
                     .iter()
                     .take_while(|item| {
                         matches!(item, Item::Invoke(invoke)
-                            if tree.operation(invoke) == name && tree.contracted(invoke).is_some())
+                            if tree.operation(invoke) == name
+                                && (tree.contracted(invoke).is_some()
+                                    || tree.standard(invoke).is_some()))
                     })
                     .count();
             if end - start >= 3 {
