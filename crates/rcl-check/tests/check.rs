@@ -4063,6 +4063,32 @@ fn forward_gives_no_script() {
     check_all(&format!("{source}sh \"make\":\n    forward params\n")).unwrap();
 }
 
+/// A path is not empty and has no U+0000 (operations.md, section 2). The
+/// operation tests a computed value.
+#[test]
+fn a_constant_path_is_not_empty() {
+    for (step, column) in [
+        ("fs.read \"\"", 9),
+        ("fs.stat \"\"", 9),
+        ("directory \"\"", 11),
+        ("file \"\", content: \"x\"", 6),
+        ("file \"/a\", backup: \"\", content: \"x\"", 20),
+        ("link \"/a\", to: \"\"", 16),
+        ("exec \"make\", workdir: \"\"", 23),
+        ("sh \"make\", workdir: \"\"", 21),
+        ("probe \"make\", creates: \"\"", 24),
+        ("random.string 8, path: \"\"", 24),
+        ("fs.read \"a\\u0000b\"", 9),
+    ] {
+        let errors = check_all(&format!("{step}\n")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{step}: {errors:?}");
+        let d = &errors[0];
+        assert_eq!(d.code.to_string(), "RCL4005", "{step}");
+        assert_eq!(d.position.column, column, "{step}");
+    }
+    check_all("param p: string\nfs.read p\n").unwrap();
+}
+
 /// Only a module of `std/` has the argument `code` of `fail` (operations.md,
 /// section 5), so nothing in a project gives it a value.
 #[test]

@@ -120,6 +120,16 @@ fn path_condition(op: &Contracted, name: &str) -> bool {
         && matches!(name, "creates" | "removes")
 }
 
+/// A path, which is never empty (operations.md, section 2). An operation of
+/// another contract can use these names for arguments with other meanings.
+fn is_path(op: &Contracted, name: &str) -> bool {
+    op.contract == "core"
+        && matches!(
+            name,
+            "path" | "backup" | "to" | "workdir" | "creates" | "removes"
+        )
+}
+
 /// The argument `code` of `fail`, which a module of `std/` has (operations.md,
 /// section 5).
 fn fail_code(op: &Contracted, arg: &Argument) -> bool {
@@ -1236,7 +1246,7 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some(constant) = self.constant(&mut value) {
-            if path_condition(op, &arg.name)
+            if is_path(op, &arg.name)
                 && constant
                     .as_str()
                     .is_some_and(|s| s.is_empty() || s.contains('\0'))

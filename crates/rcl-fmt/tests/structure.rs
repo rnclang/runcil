@@ -21,7 +21,9 @@ fn accepted() -> Vec<(String, String)> {
         let file = format!("syntax/{}", path.file_name().unwrap().to_str().unwrap());
         for case in rcl_conformance::syntax_cases(&path).unwrap() {
             let known = format!("{file}\t{}", case.name);
-            if case.error.is_none() && FAILURES.lines().all(|line| line != known) {
+            // The issue of a known failure stands after its name.
+            let mut failures = FAILURES.lines().filter_map(|line| line.rsplit_once('\t'));
+            if case.error.is_none() && failures.all(|(case, _)| case != known) {
                 sources.push((case.name, case.source));
             }
         }

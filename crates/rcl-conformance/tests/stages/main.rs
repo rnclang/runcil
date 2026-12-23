@@ -51,7 +51,7 @@ impl Results {
             let mut fields = line.split('\t');
             let file = fields.next().expect("a stage and file");
             let name = fields.next().expect("a path and name separated by a tab");
-            let issue = fields.next();
+            let issue = fields.next().unwrap_or_default();
             assert!(fields.next().is_none(), "too many fields in {line:?}");
             let (part, path) = file.split_once('/').expect("a stage and file");
             assert!(
@@ -74,18 +74,11 @@ impl Results {
                 path.ends_with(".yaml") && path != "slice1.yaml" && !name.is_empty(),
                 "invalid expected failure {line:?}"
             );
-            let has_issue = issue.is_some_and(|issue| {
+            assert!(
                 issue.split_once('#').is_some_and(|(repo, number)| {
                     repo.starts_with("rnclang/") && number.parse::<u32>().is_ok()
-                })
-            });
-            assert!(
-                has_issue || (issue.is_none() && part != "run"),
-                "a line of the stage run ends with its issue: {line:?}"
-            );
-            assert!(
-                issue.is_none() || part == "run",
-                "only a line of the stage run has an issue: {line:?}"
+                }),
+                "a line ends with the issue that makes the case pass: {line:?}"
             );
             if part == stage {
                 assert!(
@@ -651,7 +644,7 @@ fn convert_cases_of_the_specification() {
 fn a_new_failure_an_unexpected_pass_and_a_removed_case_all_fail_the_suite() {
     let mut results = Results::new(
         "syntax",
-        "syntax/file.yaml\told\nsyntax/file.yaml\tremoved\n",
+        "syntax/file.yaml\told\trnclang/runcil#1\nsyntax/file.yaml\tremoved\trnclang/runcil#1\n",
     );
     results.observe("syntax/file.yaml", "old", Outcome::Passed);
     results.observe(

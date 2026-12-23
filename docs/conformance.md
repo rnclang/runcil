@@ -72,10 +72,10 @@ leaves the inputs unchanged and needs no toolchain.
 A missing command counts as a failure even when a case expects status 2.
 
 [Known failures](../conformance/expected-failures.txt) identify individual
-cases by file and name. A case of the `run` stage also names the issue that
-makes it pass. New failures, unexpected passes and removed cases
-fail the suite. Remove a line when its case passes. No case of
-`slice1.yaml` can be listed.
+cases by file and name, and the issue that makes each of them pass. New
+failures, unexpected passes, removed cases and a line without an issue fail
+the suite. Remove a line when its case passes. No case of `slice1.yaml` can be
+listed.
 
 The grammar corpus of the specification, `conformance/grammar/corpus.json`,
 holds short inputs derived from the grammar with the results of the
