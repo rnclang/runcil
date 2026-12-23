@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Build Runcil from pinned sources and install it for the current user.
+# Build Runcil from its sources and install it for the current user.
 set -euo pipefail
 
-compiler_rev=2df34e806c0de44391266d25b126df91bfba0080
+revision=
 prefix="$HOME/.local/opt/runcil"
 linux_amd64=no
 
 usage() {
     cat <<'HELP'
-Usage: bash install-runcil.sh [--linux-amd64] [--prefix DIR]
+Usage: bash install-runcil.sh [--rev REV] [--linux-amd64] [--prefix DIR]
 
 Install the compiler, the host kit and the native runtime pack.
+  --rev REV      Build this tag, branch or full commit id. The default is
+                 the newest release, and master before the first one.
   --linux-amd64  Also install the runtime pack for 64-bit x86 Linux.
   --prefix DIR   Use a new absolute path (default $HOME/.local/opt/runcil).
   -h, --help     Show this help.
@@ -22,6 +24,11 @@ fail() { printf 'install-runcil: %s\n' "$*" >&2; exit 1; }
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --linux-amd64) linux_amd64=yes ;;
+        --rev)
+            [ -n "${2:-}" ] || fail "--rev needs a tag, a branch or a commit"
+            revision=$2
+            shift
+            ;;
         --prefix)
             [ "$#" -ge 2 ] || fail "--prefix needs a directory"
             prefix=$2
@@ -74,13 +81,29 @@ trap 'exit 1' HUP INT TERM
 checkout() {
     local repo=$1 rev=$2
     git init --quiet "$work/$repo"
-    git -C "$work/$repo" fetch --quiet --depth=1 --no-tags "https://github.com/rnclang/$repo.git" "$rev"
+    git -C "$work/$repo" fetch --quiet --depth=1 --no-tags "https://github.com/rnclang/$repo.git" "$rev" ||
+        fail "Cannot fetch the revision $rev of $repo"
     git -C "$work/$repo" checkout --quiet --detach FETCH_HEAD
-    [ "$(git -C "$work/$repo" rev-parse HEAD)" = "$rev" ] || fail "Unexpected revision of $repo"
+    commit=$(git -C "$work/$repo" rev-parse HEAD)
+    [[ ! $rev =~ ^[0-9a-f]{40}$ ]] || [ "$commit" = "$rev" ] || fail "Unexpected revision of $repo"
 }
 
-printf 'Fetching Runcil %s and its runtime.\n' "$compiler_rev"
-checkout runcil "$compiler_rev"
+# The tag v<version> with the highest version. A tag of the kits or of a
+# version that is not final does not count.
+newest_release() {
+    git ls-remote --tags --refs https://github.com/rnclang/runcil.git |
+        sed -n 's|^.*[[:space:]]refs/tags/\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' |
+        sort -t . -k 1.2,1n -k 2,2n -k 3,3n | tail -n 1
+}
+
+if [ -z "$revision" ]; then
+    revision=$(newest_release)
+    revision=${revision:-master}
+fi
+printf 'Fetching Runcil %s and its runtime.\n' "$revision"
+checkout runcil "$revision"
+built="$revision ($commit)"
+printf 'Building Runcil %s.\n' "$built"
 cd "$work/runcil"
 # The compiler pins both runtime crates and the pack to one revision.
 runtime_rev=$(sed -n 's/^rcl-spec = .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)
@@ -95,6 +118,16 @@ case "$host" in
     *) fail "No Runcil kit for $host" ;;
 esac
 linux=x86_64-unknown-linux-musl
+# ring in the runtime compiles C. With these flags it needs no headers of
+# musl for a Linux pack. clang builds for every target, gcc for its own only.
+if command -v clang >/dev/null; then
+    bare="clang -ffreestanding -nostdlibinc -U__musl__ -DRING_CORE_NOSTDLIBINC=1"
+elif [ "$linux_amd64" = yes ] && [ "$native" != "$linux" ]; then
+    fail "Install clang. The gcc of this machine cannot build for x86-64."
+else
+    bare="cc -ffreestanding -DRING_CORE_NOSTDLIBINC=1"
+fi
+export CC_x86_64_unknown_linux_musl=$bare CC_aarch64_unknown_linux_musl=$bare
 # The archive helper uses Cargo's dev profile for the CLI. Keep the
 # installation small. Runtime packs use their own optimized profile.
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_INCREMENTAL=0
@@ -140,5 +173,5 @@ if ! mv "$work/full/bin" "$prefix/"; then
     rmdir "$prefix"
     exit 1
 fi
-printf 'Installed Runcil in %s\n' "$prefix"
+printf 'Installed Runcil %s in %s\n' "$built" "$prefix"
 printf 'export PATH=%q:%s\n' "$prefix/bin" "\$PATH"

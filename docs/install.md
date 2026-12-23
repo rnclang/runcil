@@ -150,7 +150,8 @@ directory with the parts that the bare binary downloaded.
 ## Install from source
 
 The [installer](../install-runcil.sh) builds the compiler, the kit and the
-pack for your own machine from pinned sources.
+pack for your own machine. It takes the newest release, or `master` before
+the first release. `--rev` names another tag, branch or full commit id.
 
 ### What you need
 
@@ -164,7 +165,8 @@ your user and leaves your shell startup files alone.
 - **Linux** — Install Git, a C toolchain, curl, CA certificates, tar with
   gzip and xz support, and zstd. On Debian or Ubuntu the packages are
   `git build-essential curl ca-certificates tar gzip xz-utils zstd`.
-  Install [rustup](https://rustup.rs/) for your user.
+  Install [rustup](https://rustup.rs/) for your user. On ARM64,
+  `--linux-amd64` also needs `clang`.
 
 The script uses rustup to install the pinned Rust toolchain, components
 and targets. They stay in your rustup installation for future builds.
@@ -186,8 +188,8 @@ build for Linux x86-64 from a Mac or Linux ARM64, use
 `bash install-runcil.sh --linux-amd64` in place of the second command.
 Linux x86-64 hosts already have that pack.
 
-The installer fetches the exact compiler commit named in the script and
-the runtime commit pinned by that compiler. It uses the project's
+The installer prints the commit of the compiler that it builds, and takes
+the runtime commit that this compiler pins. It uses the project's
 [archive builder](../tests/prepare-archive.sh) to record the local
 archive digests and install the verified parts. It runs a greeting
 offline before creating the destination. A failed build leaves the
@@ -200,7 +202,7 @@ symlink. Install a new revision side by side and try its printed
 `export PATH` command in the current shell.
 
 ```sh
-bash install-runcil.sh --prefix "$HOME/.local/opt/runcil-next" --linux-amd64
+bash install-runcil.sh --rev master --prefix "$HOME/.local/opt/runcil-next"
 export PATH="$HOME/.local/opt/runcil-next/bin:$PATH"
 runcil toolchain verify
 ```

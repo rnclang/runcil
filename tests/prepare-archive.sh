@@ -10,8 +10,13 @@ mkdir "$dest"
 dest=$(cd "$dest" && pwd)
 mkdir -p "$dest/bin" "$dest/lib" "$dest/archives"
 # A pack of a variant, such as pack-linux-amd64-test, is for the
-# conformance harness and never part of a release.
-cp "$kit" "$packs"/pack-*-{amd64,arm64}.tar.zst "$dest/archives/"
+# conformance harness and never part of a release. A local build can have
+# the pack of its own machine only.
+shopt -s nullglob
+archives=("$packs"/pack-*-{amd64,arm64}.tar.zst)
+shopt -u nullglob
+[ "${#archives[@]}" -gt 0 ] || { echo "$packs has no pack" >&2; exit 1; }
+cp "$kit" "${archives[@]}" "$dest/archives/"
 
 # Compile the local digests into the binary. Restore the checkout even
 # when the build fails. A release must work without RUNCIL_TOOLCHAIN.
