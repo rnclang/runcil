@@ -845,9 +845,9 @@ pub struct Operation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<Policy>,
     /// The arguments that the invocation binds, in the order of the
-    /// source; the primary argument is the first. An argument that is not
-    /// bound has the default of its contract, which the plan does not
-    /// repeat.
+    /// source; the primary argument is the first. The arguments that it
+    /// leaves to the defaults of the contract follow, at the position of
+    /// the operation. An argument that is not here has no value.
     pub args: Vec<Arg>,
     /// The secrets of a module invocation that `using` binds, each by the
     /// name of a secret of the module, in the order of the source. Each

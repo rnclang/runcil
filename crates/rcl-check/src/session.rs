@@ -430,7 +430,7 @@ impl<'a> Checker<'a> {
                 let profile = match given.get(setting.as_str()) {
                     Some(field) => self.named_profile(&field.value, item)?,
                     None => {
-                        let default = ty.arg(setting).and_then(|a| a.default.as_deref());
+                        let default = ty.arg(setting).and_then(|a| a.default.as_ref()?.as_str());
                         default.and_then(|d| profiles.named(d))?
                     }
                 };
@@ -586,7 +586,7 @@ impl<'a> Checker<'a> {
             SessionProfile::Build => (&profiles.program, &profiles.program),
             SessionProfile::Session(_) => (self.target().profile, self.target().profile),
             SessionProfile::Argument(setting) => {
-                let default = ty.arg(setting).and_then(|a| a.default.as_deref());
+                let default = ty.arg(setting).and_then(|a| a.default.as_ref()?.as_str());
                 (&profiles.program, default.and_then(|d| profiles.named(d))?)
             }
         };

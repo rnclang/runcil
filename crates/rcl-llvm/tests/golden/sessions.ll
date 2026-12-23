@@ -176,21 +176,23 @@ declare i32 @rcl_v_truth(ptr)
 @s.13 = private unnamed_addr constant [9 x i8] c"systemctl"
 @s.14 = private unnamed_addr constant [7 x i8] c"restart"
 @s.15 = private unnamed_addr constant [3 x i8] c"app"
-@s.16 = private unnamed_addr constant [10 x i8] c"As the app"
-@s.17 = private unnamed_addr constant [2 x i8] c"id"
-@s.18 = private unnamed_addr constant [3 x i8] c"-un"
-@s.19 = private unnamed_addr constant [7 x i8] c"archive"
-@s.20 = private unnamed_addr constant [11 x i8] c"archive.rcl"
-@s.21 = private unnamed_addr constant [4 x i8] c"path"
-@s.22 = private unnamed_addr constant [12 x i8] c"/var/lib/app"
-@s.23 = private unnamed_addr constant [8 x i8] c"/etc/app"
-@s.24 = private unnamed_addr constant [6 x i8] c"backup"
-@s.25 = private unnamed_addr constant [3 x i8] c"tar"
-@s.26 = private unnamed_addr constant [4 x i8] c"-czf"
-@s.27 = private unnamed_addr constant [15 x i8] c"/tmp/app.tar.gz"
-@s.28 = private unnamed_addr constant [2 x i8] c"ls"
-@s.29 = private unnamed_addr constant [11 x i8] c"/srv/backup"
-@s.30 = private unnamed_addr constant [8 x i8] c"main.rcl"
+@s.16 = private unnamed_addr constant [7 x i8] c"okCodes"
+@s.17 = private unnamed_addr constant [8 x i8] c"readOnly"
+@s.18 = private unnamed_addr constant [10 x i8] c"As the app"
+@s.19 = private unnamed_addr constant [2 x i8] c"id"
+@s.20 = private unnamed_addr constant [3 x i8] c"-un"
+@s.21 = private unnamed_addr constant [7 x i8] c"archive"
+@s.22 = private unnamed_addr constant [11 x i8] c"archive.rcl"
+@s.23 = private unnamed_addr constant [4 x i8] c"path"
+@s.24 = private unnamed_addr constant [12 x i8] c"/var/lib/app"
+@s.25 = private unnamed_addr constant [8 x i8] c"/etc/app"
+@s.26 = private unnamed_addr constant [6 x i8] c"backup"
+@s.27 = private unnamed_addr constant [3 x i8] c"tar"
+@s.28 = private unnamed_addr constant [4 x i8] c"-czf"
+@s.29 = private unnamed_addr constant [15 x i8] c"/tmp/app.tar.gz"
+@s.30 = private unnamed_addr constant [2 x i8] c"ls"
+@s.31 = private unnamed_addr constant [11 x i8] c"/srv/backup"
+@s.32 = private unnamed_addr constant [8 x i8] c"main.rcl"
 
 @type.0 = private unnamed_addr constant { i64, ptr, ptr, ptr } { i64 7, ptr null, ptr null, ptr null }
 @params = private unnamed_addr constant [2 x { ptr, i64, ptr, i64, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 }] [
@@ -207,8 +209,10 @@ declare i32 @rcl_v_truth(ptr)
   { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.9, i64 4, i64 1, ptr @e.1, i64 0, i64 0, i64 0 },
   { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.11, i64 8, i64 2, ptr @e.2, i64 2, i64 0, i64 0 }
 ]
-@args.5 = private unnamed_addr constant [1 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
-  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.12, i64 3, i64 6, ptr @e.3, i64 0, i64 0, i64 0 }
+@args.5 = private unnamed_addr constant [3 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.12, i64 3, i64 6, ptr @e.3, i64 0, i64 0, i64 0 },
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.16, i64 7, i64 5, ptr @e.4, i64 0, i64 0, i64 0 },
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.17, i64 8, i64 5, ptr @e.5, i64 0, i64 0, i64 0 }
 ]
 @props.6 = private unnamed_addr constant [1 x { i64, i64, i64, i64, i64, ptr }] [
   { i64, i64, i64, i64, i64, ptr } { i64 20, i64 5, i64 0, i64 0, i64 0, ptr getelementptr inbounds ([9 x i64], ptr @ses.1, i64 1) }
@@ -217,32 +221,34 @@ declare i32 @rcl_v_truth(ptr)
   { i64, ptr, i64, ptr, ptr, i64, i64, i64, i64 } { i64 0, ptr @s.15, i64 3, ptr @rcl_session_sudo, ptr getelementptr inbounds ([9 x i64], ptr @ses.1, i64 1), i64 0, i64 0, i64 0, i64 0 }
 ]
 @args.10 = private unnamed_addr constant [1 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
-  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.9, i64 4, i64 10, ptr @e.6, i64 0, i64 0, i64 0 }
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.9, i64 4, i64 10, ptr @e.8, i64 0, i64 0, i64 0 }
 ]
-@args.11 = private unnamed_addr constant [1 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
-  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.12, i64 3, i64 13, ptr @e.7, i64 0, i64 0, i64 0 }
+@args.11 = private unnamed_addr constant [3 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.12, i64 3, i64 13, ptr @e.9, i64 0, i64 0, i64 0 },
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.16, i64 7, i64 12, ptr @e.10, i64 0, i64 0, i64 0 },
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.17, i64 8, i64 12, ptr @e.11, i64 0, i64 0, i64 0 }
 ]
 @steps.13 = private unnamed_addr constant [3 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 }] [
-  { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { i64 0, ptr null, i64 9, i64 0, ptr null, i64 0, ptr null, i64 0, ptr @e.5, i64 0, i64 0, i64 0, i64 0 },
+  { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { i64 0, ptr null, i64 9, i64 0, ptr null, i64 0, ptr null, i64 0, ptr @e.7, i64 0, i64 0, i64 0, i64 0 },
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { i64 4, ptr null, i64 11, i64 0, ptr @args.10, i64 1, ptr null, i64 0, ptr null, i64 0, i64 0, i64 0, i64 0 },
-  { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 12, i64 0, ptr @args.11, i64 1, ptr null, i64 0, ptr null, i64 0, i64 0, i64 0, i64 0 }
+  { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 12, i64 0, ptr @args.11, i64 3, ptr null, i64 0, ptr null, i64 0, i64 0, i64 0, i64 0 }
 ]
 @seq.7 = private constant { i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64 } { i64 1, ptr @steps.13, i64 3, ptr null, i64 0, ptr null, i64 0, ptr @ses.8, i64 1 }
 @props.14 = private unnamed_addr constant [3 x { i64, i64, ptr, ptr, i64, ptr }] [
-  { i64, i64, ptr, ptr, i64, ptr } { i64 1, i64 8, ptr @e.4, ptr null, i64 0, ptr null },
+  { i64, i64, ptr, ptr, i64, ptr } { i64 1, i64 8, ptr @e.6, ptr null, i64 0, ptr null },
   { i64, i64, ptr, ptr, i64, ptr } { i64 19, i64 15, ptr null, ptr null, i64 0, ptr @ses.8 },
   { i64, i64, ptr, ptr, i64, ptr } { i64 9, i64 14, ptr null, ptr @seq.7, i64 0, ptr null }
 ]
-@module.16 = private constant { ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64 } { ptr @s.19, i64 7, ptr @s.20, i64 11, ptr @params.m0, i64 1, ptr @seq.15, i64 0, i64 0, i64 0 }
+@module.16 = private constant { ptr, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64 } { ptr @s.21, i64 7, ptr @s.22, i64 11, ptr @params.m0, i64 1, ptr @seq.15, i64 0, i64 0, i64 0 }
 @args.17 = private unnamed_addr constant [1 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
-  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.21, i64 4, i64 17, ptr @e.8, i64 0, i64 0, i64 0 }
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.23, i64 4, i64 17, ptr @e.12, i64 0, i64 0, i64 0 }
 ]
 @props.18 = private unnamed_addr constant [2 x { i64, i64, i64, i64, i64, ptr }] [
   { i64, i64, i64, i64, i64, ptr } { i64 20, i64 16, i64 0, i64 0, i64 0, ptr getelementptr inbounds ([9 x i64], ptr @ses.1, i64 2) },
   { i64, i64, i64, i64, i64, ptr } { i64 21, i64 18, i64 0, i64 0, i64 0, ptr @ses.1 }
 ]
 @args.19 = private unnamed_addr constant [1 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
-  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.21, i64 4, i64 20, ptr @e.9, i64 0, i64 0, i64 0 }
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.23, i64 4, i64 20, ptr @e.13, i64 0, i64 0, i64 0 }
 ]
 @props.20 = private unnamed_addr constant [1 x { i64, i64, i64, i64, i64, ptr }] [
   { i64, i64, i64, i64, i64, ptr } { i64 21, i64 21, i64 0, i64 0, i64 0, ptr null }
@@ -250,58 +256,62 @@ declare i32 @rcl_v_truth(ptr)
 @steps.21 = private unnamed_addr constant [6 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, ptr, i64, i64, i64 }] [
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, ptr, i64, i64, i64 } { i64 4, ptr null, i64 3, i64 0, ptr @args.3, i64 3, ptr null, i64 0, i64 0, ptr null, i64 0, i64 0, i64 0 },
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, ptr, i64, i64, i64 } { i64 4, ptr null, i64 4, i64 1, ptr null, i64 0, ptr null, i64 0, i64 0, ptr null, i64 0, i64 0, i64 0 },
-  { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, ptr, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 5, i64 0, ptr @args.5, i64 1, ptr @props.6, i64 1, i64 0, ptr null, i64 0, i64 0, i64 0 },
+  { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, ptr, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 5, i64 0, ptr @args.5, i64 3, ptr @props.6, i64 1, i64 0, ptr null, i64 0, i64 0, i64 0 },
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, ptr, i64, i64, i64 } { i64 2, ptr null, i64 7, i64 0, ptr null, i64 0, ptr @props.14, i64 3, i64 0, ptr null, i64 0, i64 0, i64 0 },
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, ptr, i64, i64, i64 } { i64 1, ptr null, i64 16, i64 0, ptr @args.17, i64 1, ptr @props.18, i64 2, i64 0, ptr @module.16, i64 0, i64 0, i64 0 },
   { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, ptr, i64, i64, i64 } { i64 1, ptr null, i64 19, i64 0, ptr @args.19, i64 1, ptr @props.20, i64 1, i64 0, ptr @module.16, i64 0, i64 0, i64 0 }
 ]
 @params.m0 = private unnamed_addr constant [1 x { ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 }] [
-  { ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.21, i64 4, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
+  { ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 } { ptr @s.23, i64 4, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
 ]
 @ses.22 = private constant [1 x { i64, ptr, i64, i64, i64, i64, i64, i64, i64 }] [
-  { i64, ptr, i64, i64, i64, i64, i64, i64, i64 } { i64 1, ptr @s.24, i64 6, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
+  { i64, ptr, i64, i64, i64, i64, i64, i64, i64 } { i64 1, ptr @s.26, i64 6, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
 ]
-@args.24 = private unnamed_addr constant [1 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
-  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.12, i64 3, i64 23, ptr @e.10, i64 0, i64 0, i64 0 }
+@args.24 = private unnamed_addr constant [3 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.12, i64 3, i64 23, ptr @e.14, i64 0, i64 0, i64 0 },
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.16, i64 7, i64 22, ptr @e.15, i64 0, i64 0, i64 0 },
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.17, i64 8, i64 22, ptr @e.16, i64 0, i64 0, i64 0 }
 ]
-@args.26 = private unnamed_addr constant [1 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
-  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.12, i64 3, i64 25, ptr @e.11, i64 0, i64 0, i64 0 }
+@args.26 = private unnamed_addr constant [3 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.12, i64 3, i64 25, ptr @e.17, i64 0, i64 0, i64 0 },
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.16, i64 7, i64 24, ptr @e.18, i64 0, i64 0, i64 0 },
+  { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.17, i64 8, i64 24, ptr @e.19, i64 0, i64 0, i64 0 }
 ]
 @props.27 = private unnamed_addr constant [1 x { i64, i64, i64, i64, i64, ptr }] [
   { i64, i64, i64, i64, i64, ptr } { i64 20, i64 24, i64 0, i64 0, i64 0, ptr @ses.22 }
 ]
 @steps.28 = private unnamed_addr constant [2 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64 }] [
-  { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 22, i64 0, ptr @args.24, i64 1, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 },
-  { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 24, i64 0, ptr @args.26, i64 1, ptr @props.27, i64 1, i64 0, i64 0, i64 0, i64 0, i64 0 }
+  { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 22, i64 0, ptr @args.24, i64 3, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 },
+  { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 24, i64 0, ptr @args.26, i64 3, ptr @props.27, i64 1, i64 0, i64 0, i64 0, i64 0, i64 0 }
 ]
 @seq.15 = private constant { i64, ptr, i64, ptr, i64, ptr, i64, ptr, i64 } { i64 1, ptr @steps.28, i64 2, ptr null, i64 0, ptr null, i64 0, ptr @ses.22, i64 1 }
 @positions = private unnamed_addr constant [26 x { ptr, i64, i64, i64 }] [
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 8, i64 15 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 9, i64 15 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 10, i64 19 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 7, i64 5 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 11, i64 5 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 13, i64 1 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 13, i64 11 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 15, i64 1 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 15, i64 7 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 17, i64 9 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 20, i64 36 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 20, i64 9 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 25, i64 9 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 25, i64 14 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 24, i64 5 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 22, i64 9 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 27, i64 1 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 27, i64 14 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 29, i64 17 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 31, i64 1 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 31, i64 9 },
-  { ptr, i64, i64, i64 } { ptr @s.30, i64 8, i64 33, i64 17 },
-  { ptr, i64, i64, i64 } { ptr @s.20, i64 11, i64 5, i64 1 },
-  { ptr, i64, i64, i64 } { ptr @s.20, i64 11, i64 5, i64 6 },
-  { ptr, i64, i64, i64 } { ptr @s.20, i64 11, i64 6, i64 1 },
-  { ptr, i64, i64, i64 } { ptr @s.20, i64 11, i64 6, i64 13 }
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 8, i64 15 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 9, i64 15 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 10, i64 19 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 7, i64 5 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 11, i64 5 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 13, i64 1 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 13, i64 11 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 15, i64 1 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 15, i64 7 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 17, i64 9 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 20, i64 36 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 20, i64 9 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 25, i64 9 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 25, i64 14 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 24, i64 5 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 22, i64 9 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 27, i64 1 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 27, i64 14 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 29, i64 17 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 31, i64 1 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 31, i64 9 },
+  { ptr, i64, i64, i64 } { ptr @s.32, i64 8, i64 33, i64 17 },
+  { ptr, i64, i64, i64 } { ptr @s.22, i64 11, i64 5, i64 1 },
+  { ptr, i64, i64, i64 } { ptr @s.22, i64 11, i64 5, i64 6 },
+  { ptr, i64, i64, i64 } { ptr @s.22, i64 11, i64 6, i64 1 },
+  { ptr, i64, i64, i64 } { ptr @s.22, i64 11, i64 6, i64 13 }
 ]
 @program = private unnamed_addr constant { ptr, i64, ptr, i64, i64, ptr, i64, ptr, ptr, i64, ptr, i64, i64, i64, i64, i64 } { ptr @positions, i64 26, ptr @params, i64 2, i64 2, ptr @steps.21, i64 6, ptr null, ptr null, i64 0, ptr @ses.1, i64 3, i64 0, i64 0, i64 0, i64 0 }
 
@@ -369,14 +379,42 @@ define internal i32 @e.4(ptr %ctx, ptr %frame, ptr %out) {
 entry:
   %status = alloca i32, align 4
   store i32 0, ptr %status, align 4
-  call void @rcl_v_str(ptr @s.16, i64 10, ptr %out)
+  %t = alloca [1 x [2 x i64]], align 8
+  store [1 x [2 x i64]] zeroinitializer, ptr %t, align 8
+  %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  call void @rcl_v_int(i64 0, ptr %p.1)
+  call void @rcl_list_new(ptr %p.1, i64 1, ptr %out)
+  br label %exit
+exit:
+  %d.0 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  call void @rcl_v_drop(ptr %d.0)
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.5(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  call void @rcl_v_bool(i32 0, ptr %out)
   br label %exit
 exit:
   %r = load i32, ptr %status, align 4
   ret i32 %r
 }
 
-define internal i32 @e.5(ptr %ctx, ptr %frame, ptr %out) {
+define internal i32 @e.6(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  call void @rcl_v_str(ptr @s.18, i64 10, ptr %out)
+  br label %exit
+exit:
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.7(ptr %ctx, ptr %frame, ptr %out) {
 entry:
   %status = alloca i32, align 4
   store i32 0, ptr %status, align 4
@@ -387,7 +425,7 @@ exit:
   ret i32 %r
 }
 
-define internal i32 @e.6(ptr %ctx, ptr %frame, ptr %out) {
+define internal i32 @e.8(ptr %ctx, ptr %frame, ptr %out) {
 entry:
   %status = alloca i32, align 4
   store i32 0, ptr %status, align 4
@@ -399,7 +437,7 @@ exit:
   ret i32 %r
 }
 
-define internal i32 @e.7(ptr %ctx, ptr %frame, ptr %out) {
+define internal i32 @e.9(ptr %ctx, ptr %frame, ptr %out) {
 entry:
   %status = alloca i32, align 4
   store i32 0, ptr %status, align 4
@@ -407,8 +445,8 @@ entry:
   store [2 x [2 x i64]] zeroinitializer, ptr %t, align 8
   %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
   %p.2 = getelementptr inbounds [2 x i64], ptr %t, i64 1
-  call void @rcl_v_str(ptr @s.17, i64 2, ptr %p.1)
-  call void @rcl_v_str(ptr @s.18, i64 3, ptr %p.2)
+  call void @rcl_v_str(ptr @s.19, i64 2, ptr %p.1)
+  call void @rcl_v_str(ptr @s.20, i64 3, ptr %p.2)
   call void @rcl_list_new(ptr %p.1, i64 2, ptr %out)
   br label %exit
 exit:
@@ -420,29 +458,57 @@ exit:
   ret i32 %r
 }
 
-define internal i32 @e.8(ptr %ctx, ptr %frame, ptr %out) {
-entry:
-  %status = alloca i32, align 4
-  store i32 0, ptr %status, align 4
-  call void @rcl_v_str(ptr @s.22, i64 12, ptr %out)
-  br label %exit
-exit:
-  %r = load i32, ptr %status, align 4
-  ret i32 %r
-}
-
-define internal i32 @e.9(ptr %ctx, ptr %frame, ptr %out) {
-entry:
-  %status = alloca i32, align 4
-  store i32 0, ptr %status, align 4
-  call void @rcl_v_str(ptr @s.23, i64 8, ptr %out)
-  br label %exit
-exit:
-  %r = load i32, ptr %status, align 4
-  ret i32 %r
-}
-
 define internal i32 @e.10(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  %t = alloca [1 x [2 x i64]], align 8
+  store [1 x [2 x i64]] zeroinitializer, ptr %t, align 8
+  %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  call void @rcl_v_int(i64 0, ptr %p.1)
+  call void @rcl_list_new(ptr %p.1, i64 1, ptr %out)
+  br label %exit
+exit:
+  %d.0 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  call void @rcl_v_drop(ptr %d.0)
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.11(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  call void @rcl_v_bool(i32 0, ptr %out)
+  br label %exit
+exit:
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.12(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  call void @rcl_v_str(ptr @s.24, i64 12, ptr %out)
+  br label %exit
+exit:
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.13(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  call void @rcl_v_str(ptr @s.25, i64 8, ptr %out)
+  br label %exit
+exit:
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.14(ptr %ctx, ptr %frame, ptr %out) {
 entry:
   %status = alloca i32, align 4
   store i32 0, ptr %status, align 4
@@ -452,9 +518,9 @@ entry:
   %p.2 = getelementptr inbounds [2 x i64], ptr %t, i64 1
   %p.3 = getelementptr inbounds [2 x i64], ptr %t, i64 2
   %p.4 = getelementptr inbounds [2 x i64], ptr %t, i64 3
-  call void @rcl_v_str(ptr @s.25, i64 3, ptr %p.1)
-  call void @rcl_v_str(ptr @s.26, i64 4, ptr %p.2)
-  call void @rcl_v_str(ptr @s.27, i64 15, ptr %p.3)
+  call void @rcl_v_str(ptr @s.27, i64 3, ptr %p.1)
+  call void @rcl_v_str(ptr @s.28, i64 4, ptr %p.2)
+  call void @rcl_v_str(ptr @s.29, i64 15, ptr %p.3)
   %v.5 = call ptr @rcl_frame_get(ptr %frame, i64 1, i64 0)
   call void @rcl_v_copy(ptr %v.5, ptr %p.4)
   call void @rcl_list_new(ptr %p.1, i64 4, ptr %out)
@@ -472,7 +538,35 @@ exit:
   ret i32 %r
 }
 
-define internal i32 @e.11(ptr %ctx, ptr %frame, ptr %out) {
+define internal i32 @e.15(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  %t = alloca [1 x [2 x i64]], align 8
+  store [1 x [2 x i64]] zeroinitializer, ptr %t, align 8
+  %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  call void @rcl_v_int(i64 0, ptr %p.1)
+  call void @rcl_list_new(ptr %p.1, i64 1, ptr %out)
+  br label %exit
+exit:
+  %d.0 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  call void @rcl_v_drop(ptr %d.0)
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.16(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  call void @rcl_v_bool(i32 0, ptr %out)
+  br label %exit
+exit:
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.17(ptr %ctx, ptr %frame, ptr %out) {
 entry:
   %status = alloca i32, align 4
   store i32 0, ptr %status, align 4
@@ -480,8 +574,8 @@ entry:
   store [2 x [2 x i64]] zeroinitializer, ptr %t, align 8
   %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
   %p.2 = getelementptr inbounds [2 x i64], ptr %t, i64 1
-  call void @rcl_v_str(ptr @s.28, i64 2, ptr %p.1)
-  call void @rcl_v_str(ptr @s.29, i64 11, ptr %p.2)
+  call void @rcl_v_str(ptr @s.30, i64 2, ptr %p.1)
+  call void @rcl_v_str(ptr @s.31, i64 11, ptr %p.2)
   call void @rcl_list_new(ptr %p.1, i64 2, ptr %out)
   br label %exit
 exit:
@@ -489,6 +583,34 @@ exit:
   call void @rcl_v_drop(ptr %d.0)
   %d.1 = getelementptr inbounds [2 x i64], ptr %t, i64 1
   call void @rcl_v_drop(ptr %d.1)
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.18(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  %t = alloca [1 x [2 x i64]], align 8
+  store [1 x [2 x i64]] zeroinitializer, ptr %t, align 8
+  %p.1 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  call void @rcl_v_int(i64 0, ptr %p.1)
+  call void @rcl_list_new(ptr %p.1, i64 1, ptr %out)
+  br label %exit
+exit:
+  %d.0 = getelementptr inbounds [2 x i64], ptr %t, i64 0
+  call void @rcl_v_drop(ptr %d.0)
+  %r = load i32, ptr %status, align 4
+  ret i32 %r
+}
+
+define internal i32 @e.19(ptr %ctx, ptr %frame, ptr %out) {
+entry:
+  %status = alloca i32, align 4
+  store i32 0, ptr %status, align 4
+  call void @rcl_v_bool(i32 0, ptr %out)
+  br label %exit
+exit:
   %r = load i32, ptr %status, align 4
   ret i32 %r
 }

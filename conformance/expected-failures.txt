@@ -34,9 +34,6 @@ run/execution.yaml	map in ascending order of its keys	rnclang/rnclang#288
 run/execution.yaml	unknown try before a try that changes nothing	rnclang/runtime#168
 run/fail-code.yaml	an operation of std fails with the code of fail	rnclang/runtime#219
 run/fail-code.yaml	the error of fail with a code has the name of the code	rnclang/runtime#219
-run/files.yaml	directory creates a directory	rnclang/runcil#369
-run/files.yaml	file sets the owner, the group and the mode of a file without content	rnclang/runcil#369
-run/files.yaml	fs.bytes returns the bytes of a file below the default limit	rnclang/runcil#369
 run/inventory.yaml	a failure on a host starts no further host	rnclang/runcil#39
 run/inventory.yaml	a limit with a group and an exclusion	rnclang/runcil#39
 run/inventory.yaml	a parameter from the values of a host and of its group	rnclang/runcil#39
@@ -74,7 +71,6 @@ run/std-systemd-openssh.yaml	systemd.unit removes a unit file and reloads system
 run/std-systemd-openssh.yaml	systemd.unit with a name without a type of unit fails before it writes	rnclang/rnclang#316
 run/std-systemd-openssh.yaml	systemd.unit with an equal unit file does not reload systemd	rnclang/rnclang#316
 run/std-systemd-openssh.yaml	systemd.unit writes a new unit file and reloads systemd	rnclang/rnclang#316
-run/streams.yaml	fs.bytes of a file of another machine	rnclang/runcil#369
 run/titles.yaml	a title that cannot be evaluated fails the step before it starts	rnclang/rnclang#288
 tool/inventory.yaml	a group with an exclusion
 tool/inventory.yaml	a host without keys and without defaults
