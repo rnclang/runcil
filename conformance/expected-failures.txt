@@ -1,15 +1,13 @@
-# One known failure per line. Separate the stage/file.yaml and the exact case name with a tab.
-# A line of the stage run has a third field: the issue that makes the case pass.
+# One known failure per line: the stage/file.yaml, the exact case name and the issue that makes the case pass, with a tab between them.
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
-check/files.yaml	empty path of fs.read
-check/packages.yaml	a locked version that the range does not accept
-check/packages.yaml	a module of a package that leaves the directory of the package
-check/packages.yaml	a package from a directory of the project
-check/packages.yaml	a package from git with the digest of the lock file
-check/packages.yaml	a package in a project without runcil.yaml
-check/packages.yaml	a package that runcil.yaml does not name
-check/packages.yaml	a package that the package that imports it does not name
-check/packages.yaml	a package that was not fetched
-check/packages.yaml	a package whose files do not have the digest of the lock file
-check/packages.yaml	code that is not Runcil in a package that allow.native does not name
-check/packages.yaml	code that is not Runcil in a package that allow.native names
+check/packages.yaml	a locked version that the range does not accept	rnclang/runcil#43
+check/packages.yaml	a module of a package that leaves the directory of the package	rnclang/runcil#43
+check/packages.yaml	a package from a directory of the project	rnclang/runcil#43
+check/packages.yaml	a package from git with the digest of the lock file	rnclang/runcil#43
+check/packages.yaml	a package in a project without runcil.yaml	rnclang/runcil#43
+check/packages.yaml	a package that runcil.yaml does not name	rnclang/runcil#43
+check/packages.yaml	a package that the package that imports it does not name	rnclang/runcil#43
+check/packages.yaml	a package that was not fetched	rnclang/runcil#43
+check/packages.yaml	a package whose files do not have the digest of the lock file	rnclang/runcil#43
+check/packages.yaml	code that is not Runcil in a package that allow.native does not name	rnclang/runcil#80
+check/packages.yaml	code that is not Runcil in a package that allow.native names	rnclang/runcil#43
