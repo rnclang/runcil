@@ -147,7 +147,7 @@ pub fn doc(args: &[&str]) -> Result<u8, Failure> {
     };
     match options.output {
         None | Some("-") => {
-            print::print(&text).map_err(|e| Failure::Input(e.to_string()))?;
+            print::print(&text)?;
         }
         Some(path) => output::create(Path::new(path), text.as_bytes())
             .map_err(|e| Failure::Input(format!("{path}: {e}")))?,

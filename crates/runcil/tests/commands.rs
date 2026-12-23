@@ -363,17 +363,17 @@ fn an_error_of_the_disk_leaves_every_file_as_it_was() {
     fs::write(temp.0.join("files/big"), "text\n".repeat(1000)).expect("a file");
     let before = tree(&temp.0);
 
-    // Each row: the arguments, the status, and the path of the message.
-    let rows: [(&[&str], i32, &str); 5] = [
-        (&["fmt", "site.rcl"], 1, "site.rcl"),
-        (&["doc", "-o", "hosts.md", "hosts.rcl"], 2, "hosts.md"),
-        (&["build", "--emit=plan", "site.rcl"], 1, "site.plan.json"),
-        (&["build", "--emit=plan", "-o", "new", "site.rcl"], 1, "new"),
-        (&["convert", "book.yml", "-o", "a/b"], 2, "a/b/files/big"),
+    // Each row: the arguments, and the path of the message.
+    let rows: [(&[&str], &str); 5] = [
+        (&["fmt", "site.rcl"], "site.rcl"),
+        (&["doc", "-o", "hosts.md", "hosts.rcl"], "hosts.md"),
+        (&["build", "--emit=plan", "site.rcl"], "site.plan.json"),
+        (&["build", "--emit=plan", "-o", "new", "site.rcl"], "new"),
+        (&["convert", "book.yml", "-o", "a/b"], "a/b/files/big"),
     ];
-    for (args, status, path) in rows {
-        let (got, err) = runcil_with_little_space(&temp.0, args);
-        assert_eq!(got, status, "{args:?}: {err}");
+    for (args, path) in rows {
+        let (status, err) = runcil_with_little_space(&temp.0, args);
+        assert_eq!(status, 2, "{args:?}: {err}");
         let start = format!("runcil: {path}: File too large");
         assert!(err.starts_with(&start), "{args:?}: {err}");
         assert!(tree(&temp.0) == before, "{args:?} changed a file");
@@ -425,7 +425,7 @@ fn fmt_keeps_what_belongs_to_a_file() {
     chmod("full", 0o555);
     if fs::write(path("full/new"), "").is_err() {
         let (status, _, err) = runcil(&temp.0, &["fmt", "full"], "");
-        assert_eq!(status, 1);
+        assert_eq!(status, 2);
         assert_eq!(
             err,
             "runcil: full/ugly.rcl: cannot make a new file next to it: \
@@ -441,7 +441,7 @@ fn fmt_keeps_what_belongs_to_a_file() {
     let may_write = fs::OpenOptions::new().write(true).open(path("locked.rcl"));
     let (status, _, err) = runcil(&temp.0, &["fmt", "locked.rcl"], "");
     if may_write.is_err() {
-        assert_eq!(status, 1);
+        assert_eq!(status, 2);
         assert!(err.starts_with("runcil: locked.rcl: Permission"), "{err}");
         assert_eq!(read("locked.rcl"), ugly);
     }
@@ -469,7 +469,7 @@ fn build_replaces_the_file_of_its_output() {
 
     symlink("absent", path("dangling")).expect("link");
     let (status, err) = build("dangling");
-    assert_eq!(status, 1);
+    assert_eq!(status, 2);
     assert_eq!(err, "runcil: dangling: the link points to no file\n");
     assert!(path("dangling").is_symlink() && !path("absent").exists());
 }
@@ -1568,6 +1568,36 @@ fn a_reader_that_ended_changes_no_status_and_stops_no_work() {
     for name in ["dir/ugly.rcl", "dir/zebra.rcl"] {
         let text = fs::read_to_string(temp.0.join(name)).expect("read");
         assert_eq!(text, "message \"hi\"\n", "{name}");
+    }
+}
+
+/// A result that is not written counts as an error of the command line, also
+/// if it is a text on standard output (tool.md, section "Exit status").
+/// `/dev/full` of Linux acts as a file on a full disk.
+#[test]
+fn a_text_that_cannot_be_written_ends_with_2() {
+    let temp = Temp::new("full-output");
+    for args in [
+        &["--help"][..],
+        &["version"],
+        &["cache", "dir"],
+        &["doc", "good.rcl"],
+        &["fmt", "--diff", "dir"],
+        &["fmt", "--check", "dir"],
+    ] {
+        let Ok(full) = fs::OpenOptions::new().write(true).open("/dev/full") else {
+            return;
+        };
+        let got = Command::new(env!("CARGO_BIN_EXE_runcil"))
+            .args(args)
+            .current_dir(&temp.0)
+            .env("RUNCIL_CACHE", temp.0.join("cache"))
+            .stdout(full)
+            .output()
+            .expect("start runcil");
+        let err = String::from_utf8_lossy(&got.stderr);
+        assert_eq!(got.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains("runcil: standard output: "), "{args:?}: {err}");
     }
 }
 

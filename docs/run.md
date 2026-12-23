@@ -141,6 +141,12 @@ you are the user who called `sudo`.
 the scenario does not declare, and for `--help`, `--version` and
 `--list-tags`.
 
+A command can ask you to touch a key or to unlock a password store. So `run`
+first starts the program once to check its command line. If an option is
+unknown, an argument is missing or a tag does not exist, `run` reports it and
+starts no command. It leaves this check out if the argument file or the
+inventory is standard input or a pipe, which can be read only once.
+
 ## Supplied arguments and parameter values
 
 Use `args` for the values the caller supplied and `params` for the values

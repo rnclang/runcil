@@ -42,11 +42,15 @@ impl Sources {
     /// Runs the commands of the manifest and gives the options for the
     /// secrets of `plan`. `args` is the command line of the program. The
     /// errors are reported together, in the order of the declarations.
+    ///
+    /// A command can ask for a touch of a key. So `check` looks at the
+    /// command line before the first one starts (secrets.md, section 8).
     pub fn obtain(
         plan: &Plan,
         manifest: &Manifest,
         root: &Path,
         args: &[&str],
+        check: &dyn Fn() -> Result<(), Failure>,
     ) -> Result<Sources, Failure> {
         let mut sources = Sources::default();
         let (scenario, variables) = entry(plan);
@@ -54,6 +58,7 @@ impl Sources {
         if line.prints {
             return Ok(sources);
         }
+        let mut check = (!line.once).then_some(check);
         let mut failed = HashMap::new();
         let secrets = scenario.secrets.iter();
         let names: Vec<&str> = secrets
@@ -68,15 +73,20 @@ impl Sources {
                 Some(SecretSource::File(path)) => {
                     sources.add("--secret-file", name, root.join(path));
                 }
-                Some(SecretSource::Command(words)) => match output(words, root) {
-                    Ok(pipe) => {
-                        sources.add("--secret-fd", name, pipe.as_raw_fd().to_string());
-                        sources.pipes.push(pipe);
+                Some(SecretSource::Command(words)) => {
+                    if let Some(check) = check.take() {
+                        check()?;
                     }
-                    Err(error) => {
-                        failed.insert(name, error);
+                    match output(words, root) {
+                        Ok(pipe) => {
+                            sources.add("--secret-fd", name, pipe.as_raw_fd().to_string());
+                            sources.pipes.push(pipe);
+                        }
+                        Err(error) => {
+                            failed.insert(name, error);
+                        }
                     }
-                },
+                }
                 None => {}
             }
         }
@@ -155,6 +165,18 @@ fn unreadable(path: &Path) -> Option<String> {
     Some(format!("the file {path} cannot be read: {error}"))
 }
 
+/// Whether a file of arguments or an inventory gives its text only once, as
+/// standard input and a pipe do. On macOS every opening of `/dev/fd/N` goes on
+/// where the last one stopped, also for a regular file. On Linux it starts
+/// again, and the real path is that of the file.
+fn read_once(path: &str) -> bool {
+    path == "-"
+        || std::fs::metadata(path).is_ok_and(|meta| {
+            let real = std::fs::canonicalize(path);
+            !(meta.is_file() || meta.is_dir()) || real.map_or(true, |real| real.starts_with("/dev"))
+        })
+}
+
 /// The error of a secret that neither an option nor the manifest names.
 fn without_source(name: &str) -> Option<String> {
     let variable = format!("{VARIABLE}{name}");
@@ -225,13 +247,17 @@ fn held(value: &[u8]) -> io::Result<PipeReader> {
     Ok(reader)
 }
 
-/// What the command line of a program says about its secrets.
+/// What the command line of a program says about its secrets, and about the
+/// time to obtain them.
 struct CommandLine<'a> {
     /// The option and the source of each secret, by its name.
     secrets: HashMap<&'a str, (&'a str, &'a str)>,
     /// Whether the program prints its help, its version or its tags, and
     /// runs nothing.
     prints: bool,
+    /// Whether the arguments or the hosts come from something that can be
+    /// read only once. Then the program cannot check them before its run.
+    once: bool,
 }
 
 impl<'a> CommandLine<'a> {
@@ -241,6 +267,7 @@ impl<'a> CommandLine<'a> {
         let mut line = CommandLine {
             secrets: HashMap::new(),
             prints: false,
+            once: false,
         };
         let flags: HashMap<String, bool> = scenario
             .params
@@ -290,6 +317,7 @@ impl<'a> CommandLine<'a> {
                         line.secrets.entry(secret).or_insert((name, source));
                     }
                 }
+                "args-file" | "inventory" => line.once |= value.is_some_and(read_once),
                 _ => {}
             }
         }
