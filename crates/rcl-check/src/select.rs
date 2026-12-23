@@ -13,8 +13,8 @@ use rcl_contract::Target;
 use rcl_diag::{Code, Diagnostic, Source, Span};
 use rcl_syntax::Parsed;
 use rcl_syntax::ast::{
-    BinOp, Decl, Directive, DirectiveKind, Expr, File, GroupPart, Item, ParamEntry, Property,
-    Suite, Values,
+    BinOp, Decl, Directive, DirectiveKind, Expr, File, GroupPart, Item, ParamEntry, Prefix,
+    Property, Suite, Values,
 };
 
 /// What selection found in a file.
@@ -113,12 +113,18 @@ fn collect_items<'f>(items: &'f [Item], out: &mut Vec<&'f Directive>) {
             Item::Values(values) => collect_values(values, out),
             Item::Invoke(invoke) => {
                 out.extend(&invoke.directives);
+                for prefix in &invoke.prefixes {
+                    collect_property(&prefix.property, out);
+                }
                 for property in &invoke.props {
                     collect_property(property, out);
                 }
             }
             Item::Group(group) => {
                 out.extend(&group.directives);
+                for prefix in &group.prefixes {
+                    collect_property(&prefix.property, out);
+                }
                 for part in &group.parts {
                     match part {
                         GroupPart::Property(property) => collect_property(property, out),
@@ -473,6 +479,9 @@ impl Pruner<'_> {
                 if !self.keep(&invoke.directives) {
                     return false;
                 }
+                for prefix in &mut invoke.prefixes {
+                    self.prefix(prefix);
+                }
                 for property in &mut invoke.props {
                     self.property(property);
                 }
@@ -481,6 +490,9 @@ impl Pruner<'_> {
             Item::Group(group) => {
                 if !self.keep(&group.directives) {
                     return false;
+                }
+                for prefix in &mut group.prefixes {
+                    self.prefix(prefix);
                 }
                 group.parts.retain_mut(|part| match part {
                     GroupPart::Property(property) => {
@@ -530,9 +542,23 @@ impl Pruner<'_> {
     }
 
     fn property(&mut self, property: &mut Property) {
+        if let Property::Hook { body, .. } = property {
+            let line = body.header;
+            self.hook(property, line);
+        }
+    }
+
+    /// A property before its owner. The line of a hook opens at the `@`.
+    fn prefix(&mut self, prefix: &mut Prefix) {
+        self.hook(&mut prefix.property, prefix.at);
+    }
+
+    fn hook(&mut self, property: &mut Property, line: Span) {
         if let Property::Hook { kind, body } = property {
-            let what = format!("the block {}", kind.text());
-            self.suite(body, &what);
+            self.items(&mut body.items);
+            if body.items.is_empty() {
+                self.empty(line, &format!("the block {}", kind.text()));
+            }
         }
     }
 
