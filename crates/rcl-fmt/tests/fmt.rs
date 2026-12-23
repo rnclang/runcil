@@ -258,6 +258,11 @@ fn directives_and_prefixes_stay_with_their_owner() {
             "@[stdin]: |\n    first\n@[cmd]: [\n    \"a\",\n    \"b\",\n]\nexec as copy\nexec \"next\"\n",
             "@[stdin]: |\n    first\n@[cmd]: [\n    \"a\",\n    \"b\",\n]\nexec as copy\nexec \"next\"\n",
         ),
+        // The key as is an argument, which the check refuses.
+        (
+            "@[ as ]:job\nexec \"make\"\n",
+            "@[as]: job\nexec \"make\"\n",
+        ),
     ] {
         let once = format_ok(source);
         assert_eq!(once, want, "{source}");

@@ -344,7 +344,8 @@ impl Parser<'_> {
             {
                 Err(self.unexpected(token, "the key of a property"))
             }
-            "as" => Err(self.unexpected(token, "the key of a property")),
+            // An ArgKey, also `as`: the check refuses that argument as it
+            // does in a block (rnclang/rnclang#245).
             _ => {
                 self.bump();
                 self.prefix_value(open, token)

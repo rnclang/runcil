@@ -253,6 +253,14 @@ fn prefix_properties_come_first_in_the_properties_of_their_owner() {
             &["@[ policy . timeout ]", "@[on   failure]"],
             &["policy{timeout}", "on failure"],
         ),
+        // The key is an ArgKey: as is an argument, which the check refuses
+        // (rnclang/rnclang#245).
+        ("@[as]: build\nexec \"make\"", &["@[as]"], &["as"]),
+        (
+            "@[as.name]: build\nexec \"make\"",
+            &["@[as.name]"],
+            &["as{name}"],
+        ),
     ];
     for (source, keys, props) in rows {
         let parsed = parse("main.rcl", format!("{source}\n").as_bytes());
@@ -351,6 +359,10 @@ fn errors_of_directives_and_prefixes_stand_at_the_first_token_that_does_not_fit(
         ("@[when]: ready exec\nexec \"make\"\n", "RCL1101", 1, 16),
         // Keys and arguments.
         ("@[sensitive]: true\nexec \"make\"\n", "RCL1101", 1, 3),
+        ("@[\"workdir\"]: \"/\"\nexec \"make\"\n", "RCL1101", 1, 3),
+        ("@[env.\"PATH\"]: \"/\"\nexec \"make\"\n", "RCL1101", 1, 7),
+        ("@[when.ready]: true\nexec \"make\"\n", "RCL1101", 1, 7),
+        ("@[$key]: \"/\"\nexec \"make\"\n", "RCL1007", 1, 3),
         ("@[policy]: 30s\nexec \"make\"\n", "RCL1101", 1, 12),
         ("@nolint(a, b c): \"x\"\nexec \"make\"\n", "RCL1101", 1, 14),
         ("@nolint(a -b): \"x\"\nexec \"make\"\n", "RCL1101", 1, 11),
