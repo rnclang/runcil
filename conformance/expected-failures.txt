@@ -13,16 +13,12 @@ check/packages.yaml	a package that was not fetched
 check/packages.yaml	a package whose files do not have the digest of the lock file
 check/packages.yaml	code that is not Runcil in a package that allow.native does not name
 check/packages.yaml	code that is not Runcil in a package that allow.native names
-check/secrets.yaml	a field that run does not have
-check/secrets.yaml	a parameter named run
-check/secrets.yaml	the record run
 history/command-line.yaml	newest record where the directory without --history does not exist
 lint/rules.yaml	a list with one element for a parameter with the marker single
 lint/rules.yaml	a secret on standard input
 lint/rules.yaml	an exposed secret in a command line
 lint/rules.yaml	an operation of local in a group with on
 lint/rules.yaml	an operation of local outside a group with on
-lint/rules.yaml	tries with a delay of the step and of defaults
 run/dry-run-operations.yaml	probe and exec.read are performed and sh is left out	rnclang/rnclang#317
 run/dry-run.yaml	handler that would run and handler that may run	rnclang/runtime#207
 run/dry-run.yaml	process is left out and a guard that reads its result is unknown	rnclang/runtime#207

@@ -925,6 +925,28 @@ fn a_module_is_checked_with_the_profile_of_each_invocation() {
     assert_eq!(places(&errors), [("a.rcl".to_owned(), 1, 1)], "{errors:?}");
 }
 
+/// An alias is a name of the value name space, so it takes no predeclared one
+/// (language.md, section 28.8). The record `run` is the same in a module.
+#[test]
+fn a_module_reads_the_record_run_and_no_alias_takes_its_name() {
+    let module = ("run.rcl", "message run.id\n");
+    let plan = check(
+        "import \"./run.rcl\" as job\n\njob\nmessage run.id\n",
+        &[module],
+    );
+    plan.unwrap().plan.validate().unwrap();
+    for alias in ["args", "params", "resources", "result", "run"] {
+        let source = format!("import \"./run.rcl\" as {alias}\n");
+        let errors = check(&source, &[module]).unwrap_err();
+        assert_eq!(errors.len(), 1, "{alias}: {errors:?}");
+        assert_eq!(errors[0].code, Code::DuplicateDeclaration);
+        assert_eq!(
+            (errors[0].position.line, errors[0].position.column),
+            (1, 23)
+        );
+    }
+}
+
 #[test]
 fn a_module_invocation_names_the_scenario_of_the_module_in_the_plan() {
     let entry = r#"import "./a.rcl"

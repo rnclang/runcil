@@ -15,7 +15,7 @@ use rcl_plan::{
 };
 use rcl_syntax::ast::{self, GroupPart, Hook, Item, Property};
 
-use crate::invoke::ArgumentDefaults;
+use crate::invoke::Defaults;
 use crate::profile::Machine;
 use crate::secret::{Shape, Written};
 use crate::{Binding, Checker, Decl, Place};
@@ -162,6 +162,14 @@ fn has_when(props: &[Property]) -> bool {
     props.iter().any(|p| matches!(p, Property::When { .. }))
 }
 
+/// A policy after its check.
+#[derive(Debug, Clone)]
+pub(crate) struct CheckedPolicy {
+    pub policy: Policy,
+    /// Whether the policy can let the step fail without ending the run.
+    tolerates: bool,
+}
+
 impl<'a> Checker<'a> {
     /// Whether `decl` is visible in `place` of the innermost open sequence
     /// (execution.md, section 1): a name is visible in the later items of
@@ -257,7 +265,7 @@ impl<'a> Checker<'a> {
         parts: &[Part<'_>],
         vars: &[Vec<Option<VarId>>],
         range: Range<usize>,
-        defaults: &ArgumentDefaults,
+        defaults: &Defaults,
     ) -> Vec<Step> {
         let mut steps = Vec::new();
         for i in range {
@@ -331,7 +339,7 @@ impl<'a> Checker<'a> {
         parts: &[Part<'_>],
         at: usize,
         target: Option<Machine<'a>>,
-        defaults: &ArgumentDefaults,
+        defaults: &Defaults,
         after: impl FnOnce(&mut Self) -> T,
     ) -> (Sequence, T) {
         let vars = self.open(parts, at, false, target);
@@ -432,81 +440,92 @@ impl<'a> Checker<'a> {
         let mut policies = Vec::new();
         let mut failed = false;
         for field in &fields.fields {
-            let Some(name) = self.name_key(&field.key) else {
-                failed = true;
-                continue;
-            };
-            let ty = match name.as_str() {
-                "timeout" | "delay" => Type::Duration,
-                "attempts" => Type::Int,
-                "allowFail" | "changedWhen" | "failedWhen" => Type::Bool,
-                _ => {
-                    self.error(
-                        Code::UnknownArgument,
-                        field.key.span(),
-                        format!("{name} is no policy"),
-                    );
-                    failed = true;
-                    continue;
-                }
-            };
-            if group && !matches!(name.as_str(), "timeout" | "allowFail") {
+            match self.policy(field, group, place, Some(tried)) {
+                Some(checked) => policies.push(self.apply(checked, alias)),
+                None => failed = true,
+            }
+        }
+        (!failed).then_some(policies)
+    }
+
+    /// One policy. `tried` gives `changedWhen` and `failedWhen` the name
+    /// `result`; a default has none.
+    pub(crate) fn policy(
+        &mut self,
+        field: &ast::Field,
+        group: bool,
+        place: Place,
+        tried: Option<&mut TryBinding>,
+    ) -> Option<CheckedPolicy> {
+        let name = self.name_key(&field.key)?;
+        let ty = match name.as_str() {
+            "timeout" | "delay" => Type::Duration,
+            "attempts" => Type::Int,
+            "allowFail" | "changedWhen" | "failedWhen" => Type::Bool,
+            _ => {
                 self.error(
-                    Code::CapabilityNotSupported,
+                    Code::UnknownArgument,
                     field.key.span(),
-                    format!("a group or a module invocation cannot have the policy {name}"),
+                    format!("{name} is no policy"),
                 );
-                failed = true;
-                continue;
+                return None;
             }
-            let value = if matches!(name.as_str(), "changedWhen" | "failedWhen") {
-                self.with_try(tried, |checker| {
-                    checker.value(&field.value, place, Some(&ty))
-                })
-            } else {
-                self.value(&field.value, place, Some(&ty))
-            };
-            let Some(mut value) = value else {
-                failed = true;
-                continue;
-            };
-            // A policy is a public sink. A condition is no sink: it decides
-            // what runs (secrets.md, section 4).
-            if !matches!(name.as_str(), "changedWhen" | "failedWhen")
-                && !self.sink(Sink::Reject, Written::Expr(&field.value), &mut value)
-            {
-                failed = true;
-                continue;
-            }
-            let constant = self.constant(&mut value);
-            let outside = match (name.as_str(), &constant) {
-                ("timeout", Some(v)) => v.as_duration().is_some_and(|n| n <= 0),
-                ("delay", Some(v)) => v.as_duration().is_some_and(|n| n < 0),
-                ("attempts", Some(v)) => v.as_int().is_some_and(|n| n < 1),
-                _ => false,
-            };
-            if outside {
-                self.error(
-                    Code::InvalidArgument,
-                    field.value.span(),
-                    format!("the value is outside the limits of the policy {name}"),
-                );
-                failed = true;
-                continue;
-            }
-            if name == "allowFail"
-                && constant.as_ref().and_then(Value::as_bool) != Some(false)
-                && let Some(alias) = alias
-            {
-                self.guard_result(alias);
-            }
-            policies.push(Policy {
+        };
+        if group && !matches!(name.as_str(), "timeout" | "allowFail") {
+            self.error(
+                Code::CapabilityNotSupported,
+                field.key.span(),
+                format!("a group or a module invocation cannot have the policy {name}"),
+            );
+            return None;
+        }
+        let condition = matches!(name.as_str(), "changedWhen" | "failedWhen");
+        let mut value = match tried.filter(|_| condition) {
+            Some(tried) => self.with_try(tried, |checker| {
+                checker.value(&field.value, place, Some(&ty))
+            }),
+            None => self.value(&field.value, place, Some(&ty)),
+        }?;
+        // A policy is a public sink. A condition is no sink: it decides
+        // what runs (secrets.md, section 4).
+        if !condition && !self.sink(Sink::Reject, Written::Expr(&field.value), &mut value) {
+            return None;
+        }
+        let constant = self.constant(&mut value);
+        let outside = match (name.as_str(), &constant) {
+            ("timeout", Some(v)) => v.as_duration().is_some_and(|n| n <= 0),
+            ("delay", Some(v)) => v.as_duration().is_some_and(|n| n < 0),
+            ("attempts", Some(v)) => v.as_int().is_some_and(|n| n < 1),
+            _ => false,
+        };
+        if outside {
+            self.error(
+                Code::InvalidArgument,
+                field.value.span(),
+                format!("the value is outside the limits of the policy {name}"),
+            );
+            return None;
+        }
+        Some(CheckedPolicy {
+            tolerates: name == "allowFail"
+                && constant.as_ref().and_then(Value::as_bool) != Some(false),
+            policy: Policy {
                 name,
                 at: self.pos(field.value.span()),
                 value,
-            });
+            },
+        })
+    }
+
+    /// The policy of a step with the name `alias`. After a step that may fail
+    /// without ending the run, the fields of the result can be missing.
+    pub(crate) fn apply(&mut self, checked: CheckedPolicy, alias: Option<VarId>) -> Policy {
+        if checked.tolerates
+            && let Some(alias) = alias
+        {
+            self.guard_result(alias);
         }
-        (!failed).then_some(policies)
+        checked.policy
     }
 
     /// The handlers after `notify` (language.md, section 27.1).
@@ -583,7 +602,7 @@ impl<'a> Checker<'a> {
     pub(crate) fn handlers(
         &mut self,
         decls: &[&ast::Handler],
-        defaults: &ArgumentDefaults,
+        defaults: &Defaults,
     ) -> Vec<Handler> {
         let scope = self.handler_scopes.last().cloned().unwrap_or_default();
         let mut handlers = Vec::new();
@@ -655,7 +674,7 @@ impl<'a> Checker<'a> {
         result: &Type,
         shape: &crate::secret::Shape,
         head: Span,
-        defaults: &ArgumentDefaults,
+        defaults: &Defaults,
     ) -> Option<Option<Hooks>> {
         if hooks.is_empty() {
             return Some(None);
@@ -704,7 +723,7 @@ impl<'a> Checker<'a> {
         group: &ast::Group,
         item: usize,
         alias: Option<VarId>,
-        defaults: &ArgumentDefaults,
+        defaults: &Defaults,
     ) -> Option<Group> {
         let props = group.properties();
         let place = Place::Item(item);
@@ -727,7 +746,7 @@ impl<'a> Checker<'a> {
         props: &[Property],
         item: usize,
         alias: Option<VarId>,
-        defaults: &ArgumentDefaults,
+        defaults: &Defaults,
         mut each: Option<rcl_plan::Each>,
         limits: Option<Limits>,
     ) -> Option<Group> {
@@ -826,15 +845,9 @@ impl<'a> Checker<'a> {
                 parts.extend(self::parts(&suite.items));
             }
         }
-        let mut scoped = self.scope_defaults(blocks.into_iter(), place);
-        for (operation, entries) in defaults {
-            let own = scoped.entry(operation.clone()).or_default();
-            for entry in entries {
-                if !own.iter().any(|arg| arg.name == entry.name) {
-                    own.push(entry.clone());
-                }
-            }
-        }
+        let scoped = self
+            .scope_defaults(blocks.into_iter(), place)
+            .within(defaults);
         let parallel = each.is_none() && limits.as_ref().is_some_and(|l| l.parallel);
         self.open_handlers(&handler_decls);
         let vars = self.open(&parts, item, parallel, None);
@@ -942,7 +955,7 @@ impl<'a> Checker<'a> {
         step: &ast::MatchStep,
         item: usize,
         alias: Option<VarId>,
-        defaults: &ArgumentDefaults,
+        defaults: &Defaults,
     ) -> Option<MatchStep> {
         let place = Place::Item(item);
         let span = step.subject.span();

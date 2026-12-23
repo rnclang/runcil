@@ -163,7 +163,9 @@ pub fn check_project_with(
                     "the import is part of a cycle",
                 ));
             }
-            if crate::session::RESERVED.contains(&import.alias.name.as_str())
+            let alias = import.alias.name.as_str();
+            if crate::session::RESERVED.contains(&alias)
+                || crate::PREDECLARED.contains(&alias)
                 || names.insert(import.alias.name.clone(), target).is_some()
             {
                 diags.push(module.problem(

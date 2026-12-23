@@ -4471,6 +4471,122 @@ fn an_argument_that_is_not_bound_has_the_default_of_its_contract() {
     assert_eq!((op.args[1].at.line, op.args[1].at.column), (2, 1));
 }
 
+/// Every policy of `defaults` is an entry of its own: that of the step wins,
+/// then the inner scope, and in one scope `defaults for` (language.md,
+/// section 39.5).
+#[test]
+fn defaults_give_policies_entry_by_entry() {
+    let group = |head: &str, steps: &str| format!("group \"g\":\n{head}    steps:\n{steps}");
+    // Each row: the source with defaults, and the same steps without them.
+    let rows = [
+        (
+            "defaults: policy.timeout: 30m\n\nexec [\"a\"]\nmessage \"b\"\n".to_owned(),
+            "exec [\"a\"], policy.timeout: 30m\nmessage \"b\", policy.timeout: 30m\n".to_owned(),
+        ),
+        (
+            "defaults:\n    policy:\n        attempts: 2\n        delay: 1s\n\ndefaults for exec:\n    policy.attempts: 3\n\nexec [\"a\"], policy.delay: 5s\nmessage \"b\"\n".to_owned(),
+            "exec [\"a\"]:\n    policy:\n        delay: 5s\n        attempts: 3\nmessage \"b\":\n    policy:\n        attempts: 2\n        delay: 1s\n".to_owned(),
+        ),
+        // The inner scope wins, also without `for`.
+        (
+            format!(
+                "defaults for exec:\n    policy.attempts: 3\n    policy.delay: 1s\n\n{}exec [\"b\"]\n",
+                group("    defaults: policy.attempts: 5\n", "        exec [\"a\"]\n")
+            ),
+            format!(
+                "{}exec [\"b\"]:\n    policy:\n        attempts: 3\n        delay: 1s\n",
+                group("", "        exec [\"a\"]:\n            policy:\n                delay: 1s\n                attempts: 5\n")
+            ),
+        ),
+        // They reach the steps of hooks and cases, and no group.
+        (
+            format!(
+                "defaults: policy.timeout: 1m\n\nmatch 1:\n    1:\n        {}",
+                "exec [\"a\"]:\n            on failure:\n                message \"b\"\n"
+            ),
+            "match 1:\n    1:\n        exec [\"a\"]:\n            policy.timeout: 1m\n            on failure:\n                message \"b\", policy.timeout: 1m\n".to_owned(),
+        ),
+        (
+            format!("defaults: policy.timeout: 1m\n\n{}", group("", "        message \"a\"\n")),
+            group("", "        message \"a\", policy.timeout: 1m\n"),
+        ),
+        // The policy counts for the result of the step.
+        (
+            "defaults: policy.allowFail: true\n\nexec [\"a\"] as a\nmessage a.stdout ?? \"none\"\n".to_owned(),
+            "exec [\"a\"] as a, policy.allowFail: true\nmessage a.stdout ?? \"none\", policy.allowFail: true\n".to_owned(),
+        ),
+    ];
+    for (short, full) in rows {
+        let plan = check_all(&short).unwrap_or_else(|d| panic!("{short}: {d:?}"));
+        round_trip(&short, &plan);
+        let full = check_all(&full).unwrap_or_else(|d| panic!("{full}: {d:?}"));
+        assert_eq!(
+            without_positions(&plan),
+            without_positions(&full),
+            "{short}"
+        );
+    }
+    // Each row: the source, and the code and the place of its only error.
+    for (source, code, at) in [
+        ("defaults: policy.nope: 1\n", "RCL2202", (1, 18)),
+        ("defaults: policy.attempts: 0\n", "RCL4005", (1, 28)),
+        ("defaults: policy.timeout: 1\n", "RCL2301", (1, 27)),
+        (
+            "defaults: policy.timeout: 1m\n\ndefaults: policy.timeout: 1m\n",
+            "RCL2204",
+            (3, 18),
+        ),
+        (
+            "defaults for exec: policy.failedWhen: result.failed\n",
+            "RCL2009",
+            (1, 39),
+        ),
+        (
+            "defaults: policy.allowFail: true\n\nexec [\"a\"] as a\nmessage a.stdout\n",
+            "RCL2303",
+            (4, 9),
+        ),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(errors[0].code.to_string(), code, "{source}");
+        assert_eq!(
+            (errors[0].position.line, errors[0].position.column),
+            at,
+            "{source}"
+        );
+    }
+}
+
+/// The record `run` is predeclared (language.md, sections 6.4 and 28.8).
+#[test]
+fn the_record_run_belongs_to_every_scenario() {
+    let source = "defaults for exec:\n    env: \"RUN\": run.id\n\nexec [\"a\"]\n\noutput: {id: run[\"id\"], at: run.started + 1h, all: run}\n";
+    let plan = check_all(source).unwrap();
+    round_trip("the record run", &plan);
+    assert_eq!(plan.variables.iter().filter(|v| v.name == "run").count(), 1);
+    for (source, code, at) in [
+        ("param run: string\n", "RCL2006", (1, 7)),
+        ("secret run: string\n", "RCL2006", (1, 8)),
+        ("values:\n    run: 1\n", "RCL2006", (2, 5)),
+        ("exec [\"a\"] as run\n", "RCL2006", (1, 15)),
+        ("output: [run for run in [1]]\n", "RCL2007", (1, 18)),
+        ("message run.name\n", "RCL2002", (1, 13)),
+        ("param a: string = run.id\n", "RCL2009", (1, 19)),
+        ("template t:\n    text: run.id\n", "RCL2009", (2, 11)),
+        ("type T:\n    a: string = run.id\n", "RCL2208", (2, 17)),
+    ] {
+        let errors = check_all(source).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(errors[0].code.to_string(), code, "{source}");
+        assert_eq!(
+            (errors[0].position.line, errors[0].position.column),
+            at,
+            "{source}"
+        );
+    }
+}
+
 #[test]
 fn defaults_match_explicit_arguments_and_replace_the_whole_map() {
     let short = r#"param dir: string
@@ -4508,7 +4624,6 @@ exec "make":
             "defaults for exec: readOnly: true, readOnly: false\n",
             "RCL2204",
         ),
-        ("defaults: policy.timeout: 30m\n", "RCL2104"),
     ] {
         let errors = check_all(source).unwrap_err();
         assert_eq!(errors[0].code.to_string(), code, "{source}");

@@ -1795,6 +1795,19 @@ impl Checker<'_> {
                 let (record, id) = self.record_var(&id.name);
                 var(Type::Record(record), id)
             }
+            "run" if place == Place::Default => {
+                // The parameters are bound before the run starts.
+                self.error(
+                    Code::NotVisible,
+                    id.span,
+                    "a default reads parameters, args and static resources, and not run",
+                );
+                None
+            }
+            "run" => {
+                let (record, id) = self.run_record();
+                var(Type::Record(record), id)
+            }
             name => {
                 // A template has a name space of its own without sessions. A
                 // value with the name of one of the prelude has its error at
@@ -1897,6 +1910,32 @@ impl Checker<'_> {
             self.params_var = Some(id);
         }
         (layout, id)
+    }
+
+    /// The variable of the predeclared record `run` and the name of its
+    /// record type (language.md, section 6.4). No type of a file has a `/`
+    /// in its name.
+    fn run_record(&mut self) -> (String, u32) {
+        let name = "core/run".to_owned();
+        let field = |name: &str, ty| Field {
+            name: name.to_owned(),
+            ty,
+            optional: false,
+            default: None,
+        };
+        // In the order of the record that the runtime gives.
+        let layout = RecordType {
+            name: name.clone(),
+            fields: vec![field("started", Type::Datetime), field("id", Type::String)],
+        };
+        self.records.entry(name.clone()).or_insert(layout);
+        let id = self.run_var.unwrap_or_else(|| {
+            let at = rcl_plan::Pos::new(self.file.clone(), 1, 1);
+            let ty = Type::Record(name.clone());
+            self.new_var("run", VarKind::Run, Some(ty), at)
+        });
+        self.run_var = Some(id);
+        (name, id)
     }
 
     /// The record type of `args` or `params`: the types `Args` and
