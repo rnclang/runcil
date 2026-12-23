@@ -67,6 +67,8 @@ pub fn format(name: &str, bytes: &[u8]) -> Result<String, Vec<Diagnostic>> {
         text: parsed.source.text(),
         source: &parsed.source,
         comments: &parsed.comments,
+        blocks: &comment_blocks(&parsed),
+        indents: std::collections::BTreeMap::new(),
         tokens: &parsed.tokens,
         literal_ends: &literal_ends,
         kept_ends: &kept_ends,
@@ -81,6 +83,45 @@ pub fn format(name: &str, bytes: &[u8]) -> Result<String, Vec<Diagnostic>> {
     };
     printer.file(&parsed.file);
     Ok(separate_documentation(name, printer.out))
+}
+
+/// The column in the source of the block of each comment on a line of its
+/// own (format.md, section 5): the innermost block that is open before the
+/// next line of code and does not start to the right of the comment. The
+/// comment does not leave the block of that line. `None` for a comment
+/// inside a logical line.
+fn comment_blocks(parsed: &rcl_syntax::Parsed) -> Vec<Option<u32>> {
+    let column = |span: Span| parsed.source.position(span.start).column;
+    let mut open = vec![1];
+    let mut between = true;
+    let mut tokens = parsed.tokens.iter().peekable();
+    let blocks = parsed.comments.iter().map(|c| {
+        while let Some(token) = tokens.next_if(|t| t.span.start < c.span.start) {
+            match token.kind {
+                Kind::Indent => open.push(column(token.span)),
+                Kind::Dedent => {
+                    open.pop();
+                }
+                _ => {}
+            }
+            between = matches!(token.kind, Kind::Newline | Kind::Indent | Kind::Dedent);
+        }
+        if !c.own_line || !between {
+            return None;
+        }
+        if let Some(first) = tokens.peek().filter(|t| t.kind == Kind::Indent) {
+            return Some(column(first.span));
+        }
+        let closed = tokens.clone().take_while(|t| t.kind == Kind::Dedent);
+        let (kept, closed) = open.split_at(open.len() - closed.count());
+        let at = column(c.span);
+        closed
+            .iter()
+            .rfind(|block| **block <= at)
+            .or(kept.last())
+            .copied()
+    });
+    blocks.collect()
 }
 
 /// Puts an empty line between a whole `##` line and the code or the `##`
@@ -120,6 +161,11 @@ struct Printer<'a> {
     text: &'a str,
     source: &'a rcl_diag::Source,
     comments: &'a [Comment],
+    /// The column in the source of the block of each comment.
+    blocks: &'a [Option<u32>],
+    /// The indentation in the canonical text of the open blocks, by their
+    /// columns in the source.
+    indents: std::collections::BTreeMap<u32, usize>,
     tokens: &'a [rcl_syntax::Token],
     /// In source order, the ends of lines whose trailing spaces are data.
     literal_ends: &'a [u32],
@@ -299,11 +345,15 @@ impl<'a> Printer<'a> {
         self.out.push_str(line);
     }
 
-    /// Prints the comment `c` on its own line.
+    /// Prints the next comment `c` on its own line, at the indentation of
+    /// its block. A comment inside a logical line gets `indent`.
     fn comment_line(&mut self, indent: usize, c: &Comment) {
         self.blank_before(c.span.start);
         let mut separate = false;
-        let mut indent = indent;
+        let block = self.blocks[self.next];
+        let mut indent = block
+            .and_then(|column| self.indents.get(&column).copied())
+            .unwrap_or(indent);
         if c.doc && c.own_line {
             if c.token == 0 {
                 // A blank line in the preamble would make a detached
@@ -333,6 +383,24 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// Prints the comments before the source at `start`, which the canonical
+    /// text has at `indent`. If a line starts there, it closes the blocks to
+    /// the right of it.
+    fn comments_above(&mut self, start: u32, indent: usize) {
+        let at = self.tokens.partition_point(|t| t.span.start < start);
+        let starts = at == 0
+            || matches!(self.tokens[at].kind, Kind::Indent | Kind::Dedent)
+            || self.tokens[at - 1].kind == Kind::Newline;
+        if !starts {
+            self.comments_before(start, indent);
+            return;
+        }
+        let column = self.column(start);
+        self.indents.insert(column, indent);
+        self.comments_before(start, indent);
+        self.indents.split_off(&(column + 1));
+    }
+
     /// Prints `line` for the source `start..end`. The comments before it
     /// come first. A comment at the end of its last line follows it.
     fn unit(&mut self, indent: usize, start: u32, end: u32, line: &str) {
@@ -343,7 +411,7 @@ impl<'a> Printer<'a> {
     /// stands inside that source, the source is printed as it stands,
     /// followed by `suffix`.
     fn unit_with(&mut self, indent: usize, start: u32, end: u32, line: &str, suffix: &str) {
-        self.comments_before(start, indent);
+        self.comments_above(start, indent);
         self.blank_before(start);
         let after = self.next + self.comments[self.next..].partition_point(|c| c.span.start < end);
         if self.comments[self.next..after]
@@ -446,15 +514,23 @@ impl<'a> Printer<'a> {
         })
     }
 
-    /// Prints the comment lines that close a block whose head is at
-    /// `head_col`: those that are indented further.
+    /// Prints the comment lines at the end of a block whose head is at
+    /// `head_col`, up to the last one that belongs to it. Those before that
+    /// one can belong to a block around it.
     fn block_end(&mut self, head_col: u32, indent: usize) {
-        while let Some(c) = self.comments.get(self.next) {
-            let prev = self.prev_end.unwrap_or(0);
+        let mut prev = self.prev_end.unwrap_or(0);
+        let mut last = self.next;
+        for (i, c) in self.comments.iter().enumerate().skip(self.next) {
             let gap = &self.text[prev as usize..c.span.start as usize];
-            if !c.own_line || !gap.trim().is_empty() || self.column(c.span.start) <= head_col {
+            if !c.own_line || !gap.trim().is_empty() {
                 break;
             }
+            if self.blocks[i].is_some_and(|column| column > head_col) {
+                last = i + 1;
+            }
+            prev = c.span.end;
+        }
+        for c in &self.comments[self.next..last] {
             self.comment_line(indent, c);
         }
     }
@@ -1153,6 +1229,12 @@ impl<'a> Printer<'a> {
         };
     }
 
+    /// Whether a comment stands between `start` and `end` in the source.
+    fn commented(&self, start: u32, end: u32) -> bool {
+        let next = self.comments.partition_point(|c| c.span.start < start);
+        self.comments.get(next).is_some_and(|c| c.span.start < end)
+    }
+
     /// The elements of a list below a line at `indent`.
     fn elements(&mut self, block: &Elements, indent: usize) {
         let indent = indent + INDENT;
@@ -1163,11 +1245,14 @@ impl<'a> Printer<'a> {
             let dash = self.opener(first_token(value));
             match value {
                 // A bare name after the dash is a scalar. Keep an initial
-                // shorthand entry on the next line.
+                // shorthand entry on the next line. The same goes for the
+                // first field below a comment: that comment has no place
+                // between a directive and the dash.
                 Expr::Fields(fields)
-                    if fields.fields.len() == 1 || !fields.fields[0].shorthand() =>
+                    if !self.commented(dash.end, start)
+                        && (fields.fields.len() == 1 || !fields.fields[0].shorthand()) =>
                 {
-                    self.comments_before(start, indent);
+                    self.comments_above(dash.start, indent);
                     self.blank_before(dash.start);
                     self.prev_end = Some(start);
                     self.dash = true;

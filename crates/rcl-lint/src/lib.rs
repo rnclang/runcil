@@ -124,7 +124,7 @@ pub struct Finding {
     pub message: String,
     /// The first token of the owner of directives that the advice is
     /// about, after its directives and prefix properties. `None` for
-    /// advice about a construct that takes no directive, such as a type.
+    /// advice about a construct that takes no directive, such as a handler.
     pub owner: Option<u32>,
     /// The canonical path of the property that the advice is about, or
     /// `None` for the owner as a whole.
