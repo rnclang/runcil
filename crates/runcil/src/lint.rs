@@ -62,18 +62,22 @@ pub fn lint(args: &[&str]) -> Result<u8, Failure> {
         let levels = &project.manifest().lint;
         let level = |name: &str| levels.get(name).copied().unwrap_or_default();
         let result = project.check_with(&contracts, &profiles, &registry);
-        let checked = result.is_ok();
-        if let Err(diags) = result {
-            source::report_project(&project, &file, diags);
-            code = code.max(status::INVALID);
-        }
+        let checked = match result {
+            Ok(checked) => Some(checked),
+            Err(diags) => {
+                source::report_project(&project, &file, diags);
+                code = code.max(status::INVALID);
+                None
+            }
+        };
         let parsed = project.entry_syntax();
         if !parsed.diagnostics.is_empty() || project.excluded() {
             continue;
         }
         // A rule that needs the check reports nothing when the check fails.
-        let runs = |name: &str| rcl_lint::runs(name, level(name), checked);
-        let advice = rcl_lint::lint(parsed, &contracts, &registry, &runs, Vec::new());
+        let runs = |name: &str| rcl_lint::runs(name, level(name), checked.is_some());
+        let unit = project.unit(&contracts, checked.as_ref());
+        let advice = rcl_lint::lint(&unit, &registry, &runs, Vec::new());
         let display: std::sync::Arc<str> = file.to_string_lossy().into();
         let text = Source::new(display.clone(), parsed.source.text());
         for finding in advice {

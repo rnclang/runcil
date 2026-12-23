@@ -342,7 +342,8 @@ fn lint(case: &LintCase, standard: &[Contract]) -> Option<String> {
             }
             _ => rcl_lint::runs(name, level(name), checked),
         };
-        let owners = rcl_lint::owners(parsed, &contracts);
+        let unit = project.unit(&contracts, result.as_ref().ok());
+        let owners = rcl_lint::owners(&unit);
         let findings: Vec<Finding> = case
             .rules
             .iter()
@@ -365,7 +366,7 @@ fn lint(case: &LintCase, standard: &[Contract]) -> Option<String> {
                 })
             })
             .collect();
-        got = rcl_lint::lint(parsed, &contracts, &registry, &runs, findings)
+        got = rcl_lint::lint(&unit, &registry, &runs, findings)
             .into_iter()
             .map(|f| (f.rule, f.at.line, f.at.column))
             .collect();

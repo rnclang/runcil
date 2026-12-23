@@ -59,8 +59,6 @@ check/property-braces.yaml	policies between braces
 check/property-braces.yaml	policy and args between braces in defaults
 check/property-braces.yaml	the primary argument and the braces of args
 check/property-braces.yaml	the result in a policy between braces that is evaluated before the operation
-check/secrets.yaml	a secret as a key of a map in a template of another file
-check/secrets.yaml	a secret as a value and as a key of a map in a template
 convert/reports.yaml	a tag that an expression gives is reported at its key
 evaluate/comparisons.yaml	a comparison that needs the type any
 evaluate/comparisons.yaml	a list of floats and integer literals
@@ -68,15 +66,9 @@ evaluate/comparisons.yaml	a map and braces
 evaluate/comparisons.yaml	a map and braces with a computed key
 evaluate/comparisons.yaml	a record and braces with the defaults of its type
 evaluate/comparisons.yaml	lists of records, of maps and of values that can be null
-history/command-line.yaml	newest record where the directory without --history does not exist
 lint/rules.yaml	a lint directive before a required session that hides a name of the prelude
 lint/rules.yaml	a lint directive before a type and a session that matches no advice
 lint/rules.yaml	a lint directive before a type or a session that hides a name of the prelude
-lint/rules.yaml	a list with one element for a parameter with the marker single
-lint/rules.yaml	a secret on standard input
-lint/rules.yaml	an exposed secret in a command line
-lint/rules.yaml	an operation of local in a group with on
-lint/rules.yaml	an operation of local outside a group with on
 run/package-upgrade.yaml	a dry run names the packages of the plan	rnclang/runtime#207
 run/package-upgrade.yaml	a dry run without a plan knows nothing	rnclang/runtime#207
 run/property-braces.yaml	a guard that compares a map with braces	rnclang/runcil#475

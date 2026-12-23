@@ -3,13 +3,13 @@
 //! 40.6).
 
 use rcl_diag::Position;
-use rcl_lint::{Finding, Kind, Registry, locate, owners, suppress, validate};
+use rcl_lint::{Finding, Kind, Registry, Unit, locate, owners, suppress, validate};
 
 /// The canonical paths of the properties of the owners of `source`.
 fn paths(source: &str) -> Vec<(Kind, Vec<String>)> {
     let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-    owners(&parsed, &rcl_contract::spec())
+    owners(&Unit::new(&parsed, &rcl_contract::spec()))
         .into_iter()
         .map(|o| (o.kind, o.properties.into_iter().map(|(p, _)| p).collect()))
         .collect()
@@ -66,7 +66,7 @@ fn short_forms_give_the_paths_of_their_expanded_forms() {
 fn advice(source: &str, rules: &[&str], findings: &[(&str, u32, u32)]) -> Vec<(String, u32, u32)> {
     let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
     let registry = Registry::with(rules.iter().map(|r| (*r).to_owned()));
-    let owners = owners(&parsed, &rcl_contract::spec());
+    let owners = owners(&Unit::new(&parsed, &rcl_contract::spec()));
     let (errors, failed) = validate(&owners, &registry, &parsed.source);
     assert!(errors.is_empty(), "{errors:?}");
     let findings: Vec<_> = findings
@@ -128,7 +128,7 @@ fn a_directive_names_registered_rules_and_given_properties() {
     let source = "@nolint(missing-title, unused-nolint, RCL7016)[env.HOME]: \"Reason\"\n\
                   @[env.PATH]: \"/bin\"\nexec \"make\"\n";
     let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
-    let owners = owners(&parsed, &rcl_contract::spec());
+    let owners = owners(&Unit::new(&parsed, &rcl_contract::spec()));
     let (errors, failed) = validate(&owners, &Registry::standard(), &parsed.source);
     let at: Vec<_> = errors
         .iter()
@@ -212,7 +212,7 @@ fn an_element_and_an_output_take_no_selector() {
     ] {
         let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        let owners = owners(&parsed, &rcl_contract::spec());
+        let owners = owners(&Unit::new(&parsed, &rcl_contract::spec()));
         let (errors, _) = validate(&owners, &Registry::standard(), &parsed.source);
         let selectors = source.matches("@nolint").count();
         assert_eq!(errors.len(), selectors, "{errors:?}");
@@ -258,8 +258,7 @@ fn a_rule_about_an_operation_means_the_operation_and_not_a_name_that_hides_it() 
         let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
         assert!(parsed.diagnostics.is_empty(), "{source}");
         let found: Vec<_> = rcl_lint::lint(
-            &parsed,
-            &rcl_contract::spec(),
+            &Unit::new(&parsed, &rcl_contract::spec()),
             &Registry::standard(),
             &|name| matches!(name, "shell-in-exec" | "suspicious-read-only"),
             Vec::new(),
@@ -277,8 +276,7 @@ fn an_alias_behind_a_session_is_used() {
         "import \"./a.rcl\"\nimport \"./b.rcl\"\nimport \"./read.rcl\"\n\nsudo.a\nfs.read \"x\"\n";
     let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
     let found: Vec<_> = rcl_lint::lint(
-        &parsed,
-        &rcl_contract::spec(),
+        &Unit::new(&parsed, &rcl_contract::spec()),
         &Registry::standard(),
         &|name| name == "unused",
         Vec::new(),

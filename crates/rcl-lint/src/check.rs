@@ -5,10 +5,10 @@
 
 use std::collections::HashSet;
 
-use rcl_contract::{Change, Operation};
-use rcl_diag::Code;
+use rcl_contract::{Argument, Change, Literal, Operation, Sink};
+use rcl_diag::{Code, Span};
 use rcl_syntax::ast::{
-    ArgValue, BinOp, Decl, Defaults, Expr, Fields, GroupPart, Invoke, Item, Key, Property,
+    ArgValue, BinOp, Call, Decl, Defaults, Expr, Fields, GroupPart, Invoke, Item, Key, Property,
 };
 
 use crate::Finding;
@@ -244,6 +244,84 @@ fn results<'a>(tree: &Tree<'a>) -> Vec<(&'a str, &'a Invoke, &'a Operation)> {
     results
 }
 
+/// `RCL7007`: a call of `expose` puts a value that is not public into an
+/// exposing sink.
+pub(crate) fn exposed_secret(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    let Some(notes) = tree.notes else { return };
+    tree.walk(&mut |node, _| {
+        let Node::Invoke(invoke) = node else { return };
+        let Some(op) = tree.contracted(invoke) else {
+            return;
+        };
+        for (path, expr) in arguments(invoke, op.primary.as_deref()) {
+            // The insertions of a script are exposing sinks, and its text is
+            // a public one.
+            let exposing = |arg: &Argument| {
+                arg.sensitive == Sink::Expose || arg.literal == Some(Literal::Script)
+            };
+            if !op.arg(bare(&path)).is_some_and(exposing) {
+                continue;
+            }
+            each(expr, &mut |part| {
+                let calls: Vec<&Call> = match part {
+                    Part::Expr(Expr::Call(call)) => vec![call],
+                    Part::Expr(Expr::Pipeline { stages, .. }) => {
+                        stages.iter().map(|stage| &stage.call).collect()
+                    }
+                    _ => return,
+                };
+                for call in calls {
+                    let at = call.path[0].span.start;
+                    if notes.exposed.contains(&at) {
+                        out.push(tree.finding(
+                            Code::ExposedSecret,
+                            at,
+                            format!(
+                                "expose puts a secret into {} of {}, where other users of the \
+                                 machine can read it: stdin, env or a file keep it private",
+                                bare(&path),
+                                op.name
+                            ),
+                            Some(invoke.head[0].span.start),
+                            Some(&path),
+                        ));
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// `RCL7012`: a step of a group with `on`, at any depth, works on `local`.
+pub(crate) fn local_in_group(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    // The walk visits a group before its steps.
+    let mut steps: Vec<Span> = Vec::new();
+    tree.walk(&mut |node, _| match node {
+        Node::Group(group) if group.parts.iter().any(|p| matches!(p, GroupPart::On(_))) => {
+            steps.extend(group.parts.iter().filter_map(|part| match part {
+                GroupPart::Steps(suite) => Some(suite.span),
+                _ => None,
+            }));
+        }
+        Node::Invoke(invoke) => {
+            let head = &invoke.head[0];
+            let at = head.span.start;
+            if head.name == "local" && steps.iter().any(|s| (s.start..s.end).contains(&at)) {
+                out.push(tree.finding(
+                    Code::LocalInTargetGroup,
+                    at,
+                    "the group works on the session that on names, and this step on the machine \
+                     of the program"
+                        .into(),
+                    Some(at),
+                    None,
+                ));
+            }
+        }
+        _ => {}
+    });
+}
+
 /// `RCL7008`: a comparison reads `stdout` of a process.
 pub(crate) fn untrimmed_stdout(tree: &Tree<'_>, out: &mut Vec<Finding>) {
     let processes: HashSet<&str> = results(tree)
@@ -339,13 +417,13 @@ pub(crate) fn constant(expr: &Expr) -> bool {
     constant
 }
 
-/// The arguments that an invocation binds, by their names in the contract:
-/// the primary argument if `primary` is true, the properties that are
-/// arguments, and the entries of `args`.
-fn arguments<'a>(invoke: &'a Invoke, op: &Operation, primary: bool) -> Vec<(String, &'a Expr)> {
+/// The arguments that an invocation binds, by their names: the primary
+/// argument if `primary` gives its name, the properties that are arguments,
+/// and the entries of `args`.
+fn arguments<'a>(invoke: &'a Invoke, primary: Option<&str>) -> Vec<(String, &'a Expr)> {
     let mut args = Vec::new();
-    if let (Some(value), Some(name), true) = (&invoke.primary, &op.primary, primary) {
-        args.push((name.clone(), value));
+    if let (Some(value), Some(name)) = (&invoke.primary, primary) {
+        args.push((name.to_owned(), value));
     }
     let block = |fields: &'a Fields, args: &mut Vec<(String, &'a Expr)>| {
         for field in &fields.fields {
@@ -449,13 +527,11 @@ pub(crate) fn short_form(tree: &Tree<'_>, out: &mut Vec<Finding>) {
                             if tree.operation(invoke) == name && tree.contracted(invoke).is_some())
                     })
                     .count();
-            if end - start >= 3
-                && let Some(op) = tree.contracted(first)
-            {
+            if end - start >= 3 {
                 let run: Vec<Vec<(String, &Expr)>> = items[start..end]
                     .iter()
                     .filter_map(|item| match item {
-                        Item::Invoke(invoke) => Some(arguments(invoke, op, false)),
+                        Item::Invoke(invoke) => Some(arguments(invoke, None)),
                         _ => None,
                     })
                     .collect();
@@ -489,13 +565,9 @@ pub(crate) fn short_form(tree: &Tree<'_>, out: &mut Vec<Finding>) {
     // S7: a list of one element where one item is enough.
     tree.walk(&mut |node, _| {
         let Node::Invoke(invoke) = node else { return };
-        let Some(op) = tree.contracted(invoke) else {
-            return;
-        };
-        for (path, expr) in arguments(invoke, op, true) {
-            if let Expr::List { items, span } = expr
-                && items.len() == 1
-                && op.arg(bare(&path)).is_some_and(|arg| arg.single)
+        for (path, expr) in arguments(invoke, tree.primary(invoke)) {
+            if let Expr::List { span, .. } = expr
+                && tree.notes.is_some_and(|n| n.single.contains(&span.start))
             {
                 out.push(tree.finding(
                     Code::ShortFormAvailable,
@@ -603,7 +675,7 @@ pub(crate) fn deprecated(tree: &Tree<'_>, out: &mut Vec<Finding>) {
                 None,
             ));
         }
-        for (path, expr) in arguments(invoke, op, true) {
+        for (path, expr) in arguments(invoke, op.primary.as_deref()) {
             if op.arg(bare(&path)).is_some_and(|arg| arg.deprecated) {
                 out.push(tree.finding(
                     Code::Deprecated,

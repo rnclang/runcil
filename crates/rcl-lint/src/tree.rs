@@ -1,8 +1,11 @@
 //! The rules that need the syntax alone (language.md, section 40.7): they
 //! read the tree of a selected file.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
+use rcl_check::Notes;
+use rcl_contract::manifest;
 use rcl_contract::{Contract, Operation};
 use rcl_diag::{Code, Source, Span};
 use rcl_syntax::ast::{
@@ -10,9 +13,9 @@ use rcl_syntax::ast::{
     Invoke, Item, Key, MatchStep, ParamEntry, Property, TemplatePart,
 };
 
-use crate::Finding;
 use crate::visit::{Part, each, roots};
 use crate::words::{self, Word};
+use crate::{Finding, Unit};
 
 /// A selected file, as the rules of the syntax read it.
 pub(crate) struct Tree<'a> {
@@ -21,9 +24,15 @@ pub(crate) struct Tree<'a> {
     /// The contracts that name the operations. Only the rules that need
     /// the check read them.
     pub contracts: &'a [Contract],
+    /// What the check found out, if it passed.
+    pub notes: Option<&'a Notes>,
     /// The aliases of the imports of local modules. `defaults` does not
     /// reach their invocations.
     modules: HashSet<&'a str>,
+    /// The primary parameters of these modules, by their aliases.
+    primaries: HashMap<&'a str, &'a str>,
+    /// The standard packages that the file imports, by their aliases.
+    packages: HashMap<&'a str, String>,
     /// The aliases of the imports of the prelude (section 28.8).
     prelude: HashSet<&'a str>,
     /// The sessions that a head can start with, each with the group that
@@ -42,8 +51,10 @@ pub(crate) enum Node<'a> {
 }
 
 impl<'a> Tree<'a> {
-    pub(crate) fn new(file: &'a File, source: &'a Source, contracts: &'a [Contract]) -> Self {
+    pub(crate) fn new(unit: &Unit<'a>) -> Self {
+        let file = &unit.parsed.file;
         let mut modules = HashSet::new();
+        let mut packages = HashMap::new();
         let mut prelude = HashSet::new();
         let mut sessions = vec![("local", None), ("target", None)];
         for decl in &file.declarations {
@@ -52,8 +63,12 @@ impl<'a> Tree<'a> {
                     let path = import.path.literal();
                     if path.as_deref() == Some("std/prelude") {
                         prelude.insert(import.alias.name.as_str());
-                    } else if path.is_some_and(|p| p.starts_with('.')) {
+                    } else if path.as_ref().is_some_and(|p| p.starts_with('.')) {
                         modules.insert(import.alias.name.as_str());
+                    } else if let Some(name) =
+                        path.and_then(|p| p.strip_prefix("std/").map(str::to_owned))
+                    {
+                        packages.insert(import.alias.name.as_str(), name);
                     }
                 }
                 Decl::Session(session) => sessions.push((session.name.name.as_str(), None)),
@@ -70,9 +85,12 @@ impl<'a> Tree<'a> {
         }
         let mut tree = Self {
             file,
-            source,
-            contracts,
+            source: &unit.parsed.source,
+            contracts: unit.contracts,
+            notes: unit.notes,
             modules,
+            primaries: unit.primaries.clone(),
+            packages,
             prelude,
             sessions,
         };
@@ -200,6 +218,25 @@ impl<'a> Tree<'a> {
         find(&name).or_else(|| (name == "exec.read").then(|| find("exec")).flatten())
     }
 
+    /// The name of the parameter that the primary argument of an invocation
+    /// binds.
+    pub(crate) fn primary(&self, invoke: &Invoke) -> Option<&str> {
+        let head = self.head(invoke);
+        if self.module(invoke) {
+            return self.primaries.get(head.first()?.name.as_str()).copied();
+        }
+        if let Some(op) = self.contracted(invoke) {
+            return op.primary.as_deref();
+        }
+        let name = match head {
+            [alias, rest @ ..] if let Some(package) = self.packages.get(alias.name.as_str()) => {
+                format!("{package}/{}", self.name(rest))
+            }
+            _ => format!("prelude/{}", self.name(head)),
+        };
+        STD.get(&name).map(String::as_str)
+    }
+
     /// The value that the `defaults` of `scope` give an invocation for the
     /// canonical path `path`, the inner one first. `defaults` reaches no
     /// invocation of a local module.
@@ -229,6 +266,22 @@ impl<'a> Tree<'a> {
         })
     }
 }
+
+/// The primary parameters of the operations of `std/` that are modules, by
+/// their packages and names, such as `apt/repository`.
+static STD: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+    let mut primaries = HashMap::new();
+    for (package, manifest) in manifest::std() {
+        for op in &manifest.operations {
+            let text = manifest::std_file(&format!("{package}/{}", op.module)).unwrap_or_default();
+            let parsed = rcl_syntax::parse(&op.module, text.as_bytes());
+            if let Some(param) = parsed.file.params().find(|p| p.primary.is_some()) {
+                primaries.insert(format!("{package}/{}", op.name), param.name.name.clone());
+            }
+        }
+    }
+    primaries
+});
 
 fn walk_items<'a>(
     items: &'a [Item],

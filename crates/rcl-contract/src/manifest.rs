@@ -129,6 +129,20 @@ pub fn std_file(path: &str) -> Option<&'static str> {
         .map(|(_, text)| *text)
 }
 
+/// The prelude and the standard packages of the pinned specification: the
+/// name of the directory below `std/` and the manifest of each.
+///
+/// # Panics
+///
+/// As for [`prelude`].
+pub fn std() -> impl Iterator<Item = (&'static str, Manifest)> {
+    crate::files::STD.iter().filter_map(|(file, text)| {
+        let name = file.strip_suffix("/package.yaml")?;
+        let manifest = Manifest::parse(text).unwrap_or_else(|e| panic!("std/{file}: {e}"));
+        Some((name, manifest))
+    })
+}
+
 /// Whether `name` is a standard package that a scenario can import: a
 /// directory of `std/` with a manifest, other than the prelude.
 pub fn is_std_package(name: &str) -> bool {

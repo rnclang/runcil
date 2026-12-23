@@ -268,6 +268,7 @@ dependencies = [
 name = "rcl-lint"
 version = "0.0.0"
 dependencies = [
+ "rcl-check",
  "rcl-contract",
  "rcl-diag",
  "rcl-syntax",

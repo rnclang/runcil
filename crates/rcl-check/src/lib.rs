@@ -44,7 +44,7 @@ pub use project::{Module, Package, check_project, check_project_with, is_package
 pub use select::{Selection, select};
 pub use tags::tags_of;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -85,6 +85,20 @@ pub struct Checked {
     /// Parameters whose source defaults are public single-line literals.
     /// Publishing these still requires the author's opt-in.
     pub literal_defaults: HashSet<VarId>,
+    /// What the lint rules cannot read in the tree of this file.
+    pub notes: Notes,
+}
+
+/// What the check found out about a file for the lint rules. Each place is
+/// the offset of its first byte in the file.
+#[derive(Debug, Clone, Default)]
+pub struct Notes {
+    /// The names of the calls of `expose` that got a value that is not
+    /// public.
+    pub exposed: BTreeSet<u32>,
+    /// The lists in brackets whose only element means the same without the
+    /// brackets (language.md, section 39.6).
+    pub single: BTreeSet<u32>,
 }
 
 /// Check the scenario and its template tests without evaluating a test.
@@ -360,6 +374,7 @@ struct Checker<'a> {
     /// is, for a key of a map (secrets.md, section 5). The string takes it,
     /// so its parts do not see it.
     insertions: Option<rcl_contract::Sink>,
+    notes: Notes,
 }
 
 /// The names that every scenario predeclares (language.md, section 28.8).
@@ -438,6 +453,7 @@ impl<'a> Checker<'a> {
             secrets: Vec::new(),
             shapes: HashMap::new(),
             insertions: None,
+            notes: Notes::default(),
         }
     }
 
@@ -899,6 +915,7 @@ impl<'a> Checker<'a> {
         sources: &[parameter::Source],
     ) -> Checked {
         let template_refs = std::mem::take(&mut self.template_refs);
+        let notes = std::mem::take(&mut self.notes);
         let literal_defaults = self
             .params
             .iter()
@@ -915,6 +932,7 @@ impl<'a> Checker<'a> {
             tests,
             template_refs,
             literal_defaults,
+            notes,
         }
     }
 
