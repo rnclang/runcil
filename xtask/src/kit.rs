@@ -9,7 +9,7 @@
 //! `../lib`.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,10 +26,6 @@ const HOSTS: [&str; 4] = [
 
 /// The address of the Rust distribution.
 const DIST: &str = "https://static.rust-lang.org/dist";
-
-/// The level of zstd for the archive. A fixed level gives the same bytes
-/// for the same files.
-const ZSTD_LEVEL: &str = "-19";
 
 /// Builds `target/kits/<host>/` and `target/kits/kit-<host>.tar.zst`.
 pub fn kit(host: &str) -> Result<()> {
@@ -206,7 +202,8 @@ pub fn kit(host: &str) -> Result<()> {
     fs::write(out.join("kit.json"), text).map_err(|e| format!("{}: {e}", out.display()))?;
     remove(&work)?;
 
-    let archive = archive(host, &out, &kits)?;
+    let archive = kits.join(format!("kit-{host}.tar.zst"));
+    crate::archive::write(&archive, &crate::archive::tree(&out, "")?)?;
     let mut total = 0;
     for (_, path) in &files {
         let size = fs::metadata(out.join(path)).map_or(0, |m| m.len());
@@ -275,56 +272,4 @@ fn component(channel: &str, package: &str, host: &str) -> Result<(String, String
             "{header} of the channel manifest has no xz_url or xz_hash"
         )),
     }
-}
-
-/// Writes `kit-<host>.tar.zst` of the directory `dir` into `kits`: the
-/// files in the order of their paths, without times and owners, each with
-/// the mode 0755 or 0644, compressed at a fixed level.
-fn archive(host: &str, dir: &Path, kits: &Path) -> Result<PathBuf> {
-    let tar_path = kits.join(format!("kit-{host}.tar"));
-    let out = kits.join(format!("kit-{host}.tar.zst"));
-    let mut paths = Vec::new();
-    walk(dir, dir, &mut paths)?;
-    paths.sort();
-    let file = File::create(&tar_path).map_err(|e| format!("{}: {e}", tar_path.display()))?;
-    let mut tar = tar::Builder::new(file);
-    for path in &paths {
-        let source = dir.join(path);
-        let meta = fs::metadata(&source).map_err(|e| format!("{}: {e}", source.display()))?;
-        let mut header = tar::Header::new_gnu();
-        header.set_entry_type(tar::EntryType::Regular);
-        header.set_size(meta.len());
-        header.set_mode(meta.permissions().mode() & 0o777);
-        header.set_mtime(0);
-        header.set_uid(0);
-        header.set_gid(0);
-        let reader = File::open(&source).map_err(|e| format!("{}: {e}", source.display()))?;
-        tar.append_data(&mut header, path, reader)
-            .map_err(|e| format!("{}: {e}", tar_path.display()))?;
-    }
-    tar.into_inner()
-        .and_then(|f| f.sync_all())
-        .map_err(|e| format!("{}: {e}", tar_path.display()))?;
-    crate::run(
-        Command::new("zstd")
-            .args(["-q", ZSTD_LEVEL, "-f", "--rm"])
-            .arg(&tar_path)
-            .arg("-o")
-            .arg(&out),
-    )?;
-    Ok(out)
-}
-
-/// The paths of the files below `dir`, relative to `base`.
-fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
-    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        if path.is_dir() {
-            walk(base, &path, out)?;
-        } else {
-            let relative = path.strip_prefix(base).map_err(|e| e.to_string())?;
-            out.push(relative.to_string_lossy().into_owned());
-        }
-    }
-    Ok(())
 }

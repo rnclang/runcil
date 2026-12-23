@@ -60,6 +60,10 @@ several changes are in progress. Do not touch changes that are not yours.
   parts. It needs `tar` with xz and `zstd`.
 - The workflow `Kits` builds the kits of all hosts. A tag
   `kit-<rust version>` publishes them, once for each Rust release.
+- `cargo xtask release --target <os/arch>` builds the files of a release for
+  one system from the parts of `toolchain.lock`. The workflow `Release` does
+  it for all four, and a tag `v*` publishes them. To rehearse it on a pull
+  request, give the pull request the label `release`.
 
 ## Rust code
 

@@ -1,10 +1,158 @@
-# Install Runcil from source
+# Install Runcil
 
-The [installer](../install-runcil.sh) builds the compiler, the LLVM tools
-for your computer (the kit), and the runtime for the programs you build
-(the pack). Use it while release archives are in preparation.
+A [release](https://github.com/rnclang/runcil/releases) has two forms of
+`runcil` for each system:
 
-## What you need
+| Form | File | For |
+|---|---|---|
+| Full archive | `runcil-<version>-<system>.tar.zst` | Everyone who runs, tests or builds scenarios. It holds `runcil`, the LLVM tools for your computer (the kit) and the runtime for all four targets (the packs), so nothing needs the network later |
+| Bare binary | `runcil-<version>-<system>` | `check`, `fmt` and `lint`, in an editor, a commit hook or a CI job. One file, no unpacking |
+
+Take the full archive if you are not sure. `runcil run` builds a program, so
+it needs the kit and the pack of your computer, as `test` and `build` do.
+The bare binary downloads both on its first `run`, `test` or `build`, checks
+them against the digests that it was built with, and keeps them in its
+[cache](build.md#the-toolchain).
+
+Until the first release is there, and for a system or a revision that has
+none, [install from source](#install-from-source).
+
+| System | Name in the files | Needs |
+|---|---|---|
+| Linux on x86-64 | `linux-amd64` | glibc for `run`, `test` and `build` |
+| Linux on ARM64 | `linux-arm64` | glibc for `run`, `test` and `build` |
+| macOS on Apple silicon | `darwin-arm64` | macOS 11 or later |
+| macOS on Intel | `darwin-amd64` | macOS 11 or later |
+
+The Linux binary is static. On Alpine and other systems without glibc it
+checks, formats and lints, but the kit does not run there. Programs that
+`runcil build` makes run on any Linux.
+
+## Download and verify
+
+Set the version and your system, then download the archive and the digests.
+
+```sh
+version=0.1.0
+system=linux-amd64
+url=https://github.com/rnclang/runcil/releases/download/v$version
+curl -fLO "$url/runcil-$version-$system.tar.zst"
+curl -fLO "$url/SHA256SUMS"
+```
+
+Compare the digest. It must print `OK` for the archive.
+
+```sh
+sha256sum --ignore-missing --check SHA256SUMS         # Linux
+shasum -a 256 --ignore-missing --check SHA256SUMS     # macOS
+```
+
+The digests show that the download is complete. To see that the files come
+from the release workflow of this repository, check the provenance
+attestation with the [GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify "runcil-$version-$system.tar.zst" --repo rnclang/runcil
+```
+
+or the signature of `SHA256SUMS` with
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
+
+```sh
+curl -fLO "$url/SHA256SUMS.sigstore.json"
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/rnclang/runcil/.github/workflows/release.yml@refs/tags/v$version" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS
+```
+
+Either check is enough. There is no key to download: the signature has the
+identity of the workflow and of the tag.
+
+## Install the full archive
+
+Unpacking needs `zstd`. The archive holds one directory; keep `bin/` and
+`lib/` in it together, because `runcil` finds its kit and its packs by that
+layout.
+
+```sh
+mkdir -p ~/.local/opt
+zstd -dc "runcil-$version-$system.tar.zst" | tar -xf - -C ~/.local/opt
+export PATH="$HOME/.local/opt/runcil-$version-$system/bin:$PATH"
+```
+
+Add the `export` line to your shell startup file for later shells. A link to
+`bin/runcil` from a directory of your `PATH` works too.
+
+## Install the bare binary
+
+Download and verify `runcil-$version-$system` in the same way, then make it
+executable:
+
+```sh
+mkdir -p ~/.local/bin
+install -m 755 "runcil-$version-$system" ~/.local/bin/runcil
+```
+
+`check`, `fmt` and `lint` never use the network. `runcil toolchain fetch`
+downloads the kit and the pack before the first run needs them, and
+`runcil toolchain fetch --all` the packs of all targets. On a machine
+without a network, `runcil toolchain fetch --offline` names the files to copy
+and `runcil toolchain install` checks and unpacks them.
+
+## On macOS
+
+The binaries are not notarized by Apple. A binary that `curl` downloaded, or
+that the commands above unpacked, starts. macOS refuses to start a bare
+binary that a browser downloaded. Verify it, then remove the mark of the
+browser:
+
+```sh
+xattr -d com.apple.quarantine "runcil-$version-$system"
+```
+
+## Verify the installation
+
+Run these commands in a new directory. With the full archive you can
+disconnect from the network first.
+
+```sh
+runcil version
+runcil toolchain list
+runcil toolchain verify
+printf 'output: "Hello, world!"\n' >hello.rcl
+runcil fmt --check hello.rcl
+runcil check hello.rcl
+runcil run hello.rcl
+runcil build -o hello hello.rcl
+./hello
+```
+
+`version` prints the version of `runcil` and of the language, the commit of
+the specification, the tag of the runtime and the Rust release of the kit.
+Both runs print `"Hello, world!"` as JSON on standard output. Progress goes
+to standard error. The [template example](../README.md#render-a-text-template)
+also exercises `runcil test`.
+
+`runcil build --target linux/amd64` builds a program for another system from
+yours. The program needs no Runcil installation. A scenario that calls an
+external command needs that command on the target. `runcil licenses --target
+linux/amd64` prints the notices of the runtime that such a program holds, for
+a product that ships it.
+
+## Update or remove
+
+Unpack a new version next to the old one and change the `PATH`. To remove a
+version, delete its directory. The [build cache](build.md#the-toolchain) is
+separate: `runcil cache clean` empties it, and `runcil cache dir` prints the
+directory with the parts that the bare binary downloaded.
+
+## Install from source
+
+The [installer](../install-runcil.sh) builds the compiler, the kit and the
+pack for your own machine from pinned sources.
+
+### What you need
 
 Use Bash on macOS or a Linux distribution with glibc, on x86-64 or ARM64.
 You need a network connection during installation. The script runs as
@@ -22,7 +170,7 @@ The script uses rustup to install the pinned Rust toolchain, components
 and targets. They stay in your rustup installation for future builds.
 If you set `RUNCIL_TOOLCHAIN` for development, unset it in this shell first.
 
-## Install
+### Run the installer
 
 Download the script and inspect it before running it. If you have a
 checkout of this repository, use the script at its root instead.
@@ -45,38 +193,7 @@ archive digests and install the verified parts. It runs a greeting
 offline before creating the destination. A failed build leaves the
 destination free for a retry.
 
-## Verify the installation
-
-Run these commands in a new directory. You can disconnect from the
-network after installation.
-
-```sh
-runcil version
-runcil toolchain list
-runcil toolchain verify
-printf 'output: "Hello, world!"\n' >hello.rcl
-runcil fmt --check hello.rcl
-runcil check hello.rcl
-runcil run --offline hello.rcl
-runcil build --offline -o hello hello.rcl
-./hello
-```
-
-Both runs print `"Hello, world!"` as JSON on standard output. Progress
-goes to standard error. The [template example](../README.md#render-a-text-template)
-also exercises `runcil test`.
-
-With the Linux x86-64 pack installed, you can build on your current
-machine and run the resulting file on Linux x86-64.
-
-```sh
-runcil build --offline --target linux/amd64 -o hello-linux hello.rcl
-```
-
-The generated program needs no Runcil installation. A scenario that
-calls an external command needs that command on the target.
-
-## Update or remove
+### Install another revision from source
 
 The installer refuses any existing destination, including a dangling
 symlink. Install a new revision side by side and try its printed
@@ -88,11 +205,8 @@ export PATH="$HOME/.local/opt/runcil-next/bin:$PATH"
 runcil toolchain verify
 ```
 
-For future shells, add the chosen `export` line to your shell startup
-file. To uninstall, remove that line and delete just the installation
-directory you chose. Its verified files are read-only. If needed, make
-that directory writable by its owner first. The [build cache](build.md#the-toolchain)
-is separate.
+The verified files of such an installation are read-only. To remove it, make
+its directory writable first (`chmod -R u+w`) and delete just that directory.
 
 ## Troubleshooting
 
@@ -104,5 +218,4 @@ is separate.
 - If you only need `fmt` and `check`, a checkout with the pinned Rust
   toolchain and `cargo build --locked --release -p runcil` gives you
   `target/release/runcil`. Commands that link programs (`run`, `test`
-  and `build`) also need a kit and a pack. The repository's default
-  `toolchain.lock` has no published archives yet.
+  and `build`) also need a kit and a pack.
