@@ -1,0 +1,29 @@
+## Writes the greeting that a machine shows at the login.
+
+## The name of the machine.
+param name: string
+
+## The file that holds the greeting.
+param path: string = "motd.txt"
+
+template greeting:
+    param name: string
+
+    text: f|
+        Welcome to $name.
+        Runcil manages this machine.
+
+test "names the machine":
+    template: greeting
+    input: name: "web01"
+    expect: f|
+        Welcome to web01.
+        Runcil manages this machine.
+
+handler announce:
+    message "The greeting has changed"
+
+file path:
+    title: "Write the greeting"
+    content: render(greeting, name)
+    notify: announce
