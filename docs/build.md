@@ -106,10 +106,11 @@ modes.
 
 A build needs two parts besides `runcil`: the kit of the machine that builds,
 with `llvm-as` and `lld`, and the pack of the target, with the runtime.
-The [source installer](install.md) builds and verifies both parts. Keep
-`bin/` and `lib/` together. The repository's `toolchain.lock` has no
-published archives yet. Once the lock names a download URL and SHA-256
-digest for a part, `runcil` can fetch it on first use and check its digest.
+The [full archive](install.md) of a release holds the kit of its system and
+the packs of all targets. Keep its `bin/` and `lib/` together. The bare
+binary of a release fetches a missing part on first use and accepts it only
+with the SHA-256 digest of its `toolchain.lock`. A `runcil` from a checkout
+fetches parts once `toolchain.lock` of the checkout names published archives.
 
 ```text
 runcil toolchain list                         The parts that are present, and the missing ones
@@ -117,6 +118,7 @@ runcil toolchain fetch [--target os/arch | --all] [--offline]
                                               Download the kit and the packs ahead of time
 runcil toolchain install <file>...            Install archives that were copied by hand
 runcil toolchain verify                       Check the files of every part against its manifest
+runcil licenses [--target os/arch]            Print the notices of the runtime in a program for a target
 ```
 
 On a machine without network, `runcil toolchain fetch --offline` names the

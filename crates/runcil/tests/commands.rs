@@ -103,8 +103,15 @@ const DIFF: &str = "--- dir/ugly.rcl (as it is)
 #[test]
 fn commands_give_their_output_and_status() {
     let temp = Temp::new("table");
+    // The last two lines come from toolchain.lock, once it names released
+    // parts.
+    let lock = rcl_toolchain::Lock::parse(rcl_toolchain::LOCK).expect("the lock of this runcil");
+    let released: String = [("runtime", lock.runtime), ("rust", lock.rust)]
+        .into_iter()
+        .filter_map(|(key, value)| Some(format!("{key} {}\n", value?)))
+        .collect();
     let version = format!(
-        "runcil {}\nlanguage 1\nspecification {}\n",
+        "runcil {}\nlanguage 1\nspecification {}\n{released}",
         env!("CARGO_PKG_VERSION"),
         rcl_llvm::SPEC_COMMIT
     );
@@ -165,6 +172,20 @@ fn commands_give_their_output_and_status() {
         ),
         (&["version"], "", 0, &version, ""),
         (&["--version"], "", 0, &version, ""),
+        (
+            &["licenses", "--target", "plan9/mips"],
+            "",
+            2,
+            "",
+            "runcil: unknown target \"plan9/mips\"; the targets are linux/amd64, linux/arm64, darwin/arm64, darwin/amd64\n...",
+        ),
+        (
+            &["licenses", "musl"],
+            "",
+            2,
+            "",
+            "runcil: licenses takes --target os/arch, not [\"musl\"]\n...",
+        ),
         (&["run", "--offline", "good.rcl"], "", 1, "", &no_toolchain),
         (&["run", "quote.rcl"], "", 3, "", QUOTE),
         (&["build", "quote.rcl"], "", 3, "", QUOTE),
@@ -224,6 +245,7 @@ fn help_goes_to_standard_output() {
         &["test", "--help"],
         &["doc", "--help"],
         &["history", "--help"],
+        &["licenses", "--help"],
         &["toolchain", "--help"],
     ] {
         let (status, stdout, stderr) = runcil(&temp.0, args, "");

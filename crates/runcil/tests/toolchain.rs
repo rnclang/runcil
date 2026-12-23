@@ -221,3 +221,54 @@ fn install_refuses_an_archive_that_the_lock_does_not_name() {
             .is_ok_and(|mut d| { d.any(|e| e.is_ok_and(|e| e.file_name() != "tmp")) })
     );
 }
+
+#[test]
+fn licenses_prints_the_license_files_of_the_pack() {
+    let temp = Temp::new("licenses");
+    let packs = temp.0.join("packs");
+    let (target, rust, _) = host();
+    // The names of the files in pack.json, the status, standard output and
+    // the end of standard error.
+    let rows: [(&[&str], i32, &str, &str); 2] = [
+        (
+            &["licenses/crates/ring/LICENSE", "licenses/LICENSE", "rt.bc"],
+            0,
+            "==> LICENSE <==\n\ntext of licenses/LICENSE\n\n\
+             ==> crates/ring/LICENSE <==\n\ntext of licenses/crates/ring/LICENSE\n\n",
+            " is not verified\n",
+        ),
+        (&["rt.bc"], 1, "", " has no license files\n"),
+    ];
+    for (files, status, stdout, stderr) in rows {
+        let pack = packs.join("pack-of-host");
+        let mut entries = Vec::new();
+        for file in files {
+            let path = pack.join(file);
+            fs::create_dir_all(path.parent().expect("a directory")).expect("mkdir");
+            fs::write(&path, format!("text of {file}")).expect("write");
+            entries.push(format!(r#""{file}": """#));
+        }
+        fs::write(
+            pack.join("pack.json"),
+            format!(
+                r#"{{"target": "{rust}", "llvm": "23.1.5", "files": {{{}}}}}"#,
+                entries.join(", ")
+            ),
+        )
+        .expect("write");
+        let dir = packs.display().to_string();
+        let vars = [("RUNCIL_TOOLCHAIN", dir.as_str())];
+        let option = format!("--target={target}");
+        for args in [
+            &["licenses"][..],
+            &["licenses", "--target", target],
+            &["licenses", &option],
+        ] {
+            let out = runcil(args, &temp.0.join("cache"), &vars);
+            let err = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(status), "{args:?}: {err}");
+            assert_eq!(text(&out.stdout), stdout, "{args:?}");
+            assert!(err.ends_with(stderr), "{args:?}: {err}");
+        }
+    }
+}

@@ -10,10 +10,12 @@ guards and an output.
 
 ## Install
 
-[Install from source](docs/install.md) on macOS or Linux. The
+[Install Runcil](docs/install.md) on macOS or Linux from the full archive of
+a [release](https://github.com/rnclang/runcil/releases). It holds everything
+that runs and builds need. Until the first release is there, the
 [installer](install-runcil.sh) builds the compiler, host kit and native
-runtime pack for your user. Use `--linux-amd64` to add a Linux x86-64
-cross build. Release archives are still in preparation.
+runtime pack from source for your user. Use `--linux-amd64` to add a Linux
+x86-64 cross build.
 
 ## Run a scenario
 

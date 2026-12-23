@@ -1,0 +1,339 @@
+name: Release
+
+# Builds the files of a release of runcil for four systems, checks each on
+# its system, and writes SHA256SUMS (docs/install.md). A tag v* also signs
+# and publishes them. A manual start, or the label `release` on a pull
+# request, does the same work and publishes nothing.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    types: [labeled, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Nothing here uses a cache: what a tag publishes is built from the pinned
+# sources only, and a rehearsal does the same.
+jobs:
+  plan:
+    name: Find the packs and kits
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.parts.outputs.build }}
+      runtime: ${{ steps.parts.outputs.runtime }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # A release takes the parts that toolchain.lock names. Before the lock
+      # names any, a rehearsal builds them from the pinned revision of the
+      # runtime, of which ci.yml holds the only copy. A tag never does.
+      - name: Read toolchain.lock and the revision of the runtime
+        id: parts
+        run: |
+          build=false
+          if [ "$GITHUB_REF_TYPE" != tag ] && ! grep -q '^pack ' toolchain.lock; then build=true; fi
+          runtime=$(sed -n 's/^ *RUNTIME_REVISION: *//p' .github/workflows/ci.yml)
+          [[ "$runtime" =~ ^[0-9a-f]{40}$ ]]
+          { echo "build=$build"; echo "runtime=$runtime"; } | tee -a "$GITHUB_OUTPUT"
+
+  parts:
+    name: Parts of a rehearsal (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            packs: x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+            kits: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin
+          # The compiler of Xcode builds for both processors.
+          - os: macos-15-intel
+            packs: x86_64-apple-darwin aarch64-apple-darwin
+            kits: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PACKS: ${{ matrix.packs }}
+      KITS: ${{ matrix.kits }}
+      # The C compiler for ring in the runtime, as in ci.yml.
+      CC_x86_64_unknown_linux_musl: clang -ffreestanding -nostdlibinc -DRING_CORE_NOSTDLIBINC=1
+      CC_aarch64_unknown_linux_musl: clang
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Checkout the runtime
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rnclang/runtime
+          ref: ${{ needs.plan.outputs.runtime }}
+          path: runtime
+
+      - name: Install the pinned toolchains
+        run: |
+          rustup toolchain install
+          cd runtime && rustup toolchain install
+
+      - name: Install zstd if the runner lacks it
+        run: |
+          if ! command -v zstd; then
+            if command -v brew; then brew install zstd; else sudo apt-get install -y zstd; fi
+          fi
+
+      - name: Build the packs and the kits
+        run: |
+          mkdir -p parts runtime/target/packs target/kits
+          for target in $PACKS; do
+            (cd runtime && cargo xtask pack --target "$target")
+          done
+          for host in $KITS; do
+            cargo xtask kit --host "$host"
+          done
+          find runtime/target/packs target/kits -maxdepth 1 -name '*.tar.zst' -exec cp {} parts/ \;
+          ls -l parts
+
+      - name: Upload the archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: parts-${{ matrix.os }}
+          path: parts/*.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  build:
+    name: Release files (${{ matrix.target }})
+    needs: [plan, parts]
+    # Without a rehearsal of the parts, that job is skipped.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.parts.result != 'failure' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux/amd64
+            rust: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: linux/arm64
+            rust: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - target: darwin/arm64
+            rust: aarch64-apple-darwin
+            os: macos-15
+          - target: darwin/amd64
+            rust: x86_64-apple-darwin
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      TARGET: ${{ matrix.target }}
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned toolchain
+        env:
+          RUST_TARGET: ${{ matrix.rust }}
+        run: |
+          rustup toolchain install
+          rustup target add "$RUST_TARGET"
+
+      # ring compiles C for the target. cc finds musl-gcc by itself for
+      # x86_64 only.
+      - name: Install zstd and a C compiler for musl
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y zstd musl-tools
+            echo "CC_aarch64_unknown_linux_musl=musl-gcc" >> "$GITHUB_ENV"
+          elif ! command -v zstd; then
+            brew install zstd
+          fi
+
+      - name: Download the parts of the rehearsal
+        if: needs.plan.outputs.build == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: parts-*
+          path: parts
+          merge-multiple: true
+
+      - name: Lock the parts of the rehearsal
+        if: needs.plan.outputs.build == 'true'
+        run: cargo xtask lock --from parts
+
+      - name: Build the bare binary and the full archive
+        run: |
+          cargo xtask release --target "$TARGET" ${TAG:+--tag "$TAG"}
+          name=$(cd target/release-files && find . -type f ! -name '*.tar.zst' | sed 's|^\./||')
+          mkdir "$RUNNER_TEMP/installed"
+          zstd -dc "target/release-files/$name.tar.zst" | tar -xf - -C "$RUNNER_TEMP/installed"
+          {
+            echo "FULL=$RUNNER_TEMP/installed/$name"
+            echo "BARE=$PWD/target/release-files/$name"
+          } >> "$GITHUB_ENV"
+
+      # A container of Debian without a network has neither Rust nor the
+      # libraries of the runner. Alpine has no glibc, so it shows that the
+      # binary is static.
+      - name: Check both forms without Rust and without a network (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm --network none -v "$FULL:/full:ro" -v "$BARE:/runcil:ro" \
+            -v "$PWD/tests:/tests:ro" debian:stable-slim sh /tests/check-release.sh /full /runcil
+          docker run --rm --network none -v "$BARE:/runcil:ro" -v "$PWD/examples:/examples:ro" \
+            alpine sh -euc '/runcil version; /runcil fmt --check /examples/hello.rcl; /runcil check /examples/hello.rcl'
+
+      - name: Check both forms without Rust and without a network (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sandbox-exec -p '(version 1)(allow default)(deny network*)' \
+            env -i PATH=/usr/bin:/bin TMPDIR="$RUNNER_TEMP" sh tests/check-release.sh "$FULL" "$BARE"
+
+      - name: The first run of the bare binary fetches the kit and the pack
+        env:
+          RUNCIL_CACHE: ${{ runner.temp }}/bare-cache
+          RUNCIL_HISTORY: "off"
+        run: |
+          "$BARE" toolchain list | tee before.txt
+          test "$(grep -c ' missing ' before.txt)" = "$(wc -l < before.txt | tr -d ' ')"
+          test "$("$BARE" run examples/hello.rcl --name World)" = '"success"'
+          "$BARE" toolchain list | tee after.txt
+          test "$(grep -c ' cache ' after.txt)" = 2
+          "$BARE" toolchain verify
+
+      # The check that ci.yml runs on a debug build, here on the release. It
+      # needs a way to run the program of the other processor.
+      - name: Check, run and cross-compile offline with the full archive
+        if: matrix.target == 'linux/amd64' || matrix.target == 'darwin/arm64'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get install -y qemu-user
+          elif ! arch -x86_64 /usr/bin/true 2> /dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          bash tests/check-archive.sh "$FULL"
+
+      - name: Upload the files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.os }}
+          path: target/release-files/runcil-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  digests:
+    name: Digests and a rehearsal of the signature
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download the files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: files
+          merge-multiple: true
+
+      - name: Write the file of digests
+        working-directory: files
+        run: |
+          sha256sum runcil-* | tee SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 8
+          { echo '```text'; ls -l; cat SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # The signature of a release has the identity of this workflow at the
+      # tag and leaves an entry in the public log of Sigstore. This one uses
+      # a key that nobody keeps, and no service.
+      - name: Sign the digests with a throwaway key and verify them
+        env:
+          COSIGN_PASSWORD: ""
+        run: |
+          cd "$(mktemp -d)"
+          cp "$GITHUB_WORKSPACE/files/SHA256SUMS" .
+          cosign signing-config create --out no-services.json
+          cosign generate-key-pair
+          cosign sign-blob --yes --key cosign.key --signing-config no-services.json \
+            --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --key cosign.pub --rekor-threshold 0 --timestamp-threshold 0 \
+            --bundle SHA256SUMS.sigstore.json SHA256SUMS
+
+      - name: Upload the file of digests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests
+          path: files/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Sign and publish the release
+    if: ${{ !cancelled() && needs.digests.result == 'success' && github.event_name == 'push' && github.ref_type == 'tag' }}
+    needs: digests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Download the files and the digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{release-*,digests}"
+          path: files
+          merge-multiple: true
+
+      - name: Compare the files with the digests
+        working-directory: files
+        run: sha256sum --check --strict SHA256SUMS
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Sigstore gives a certificate for ten minutes to the identity of this
+      # workflow at this tag, so there is no key to keep.
+      - name: Sign the file of digests
+        working-directory: files
+        run: |
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            SHA256SUMS
+
+      - name: Attest where the files were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: files/SHA256SUMS
+
+      # The command uploads every file before the release becomes visible,
+      # and fails if the tag has a release.
+      - name: Create the release
+        working-directory: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" --verify-tag --title "runcil ${TAG#v}" \
+            --notes "How to install and verify: https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/install.md" \
+            runcil-* SHA256SUMS SHA256SUMS.sigstore.json

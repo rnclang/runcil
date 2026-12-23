@@ -2,10 +2,12 @@
 //!
 //! Run them with `cargo xtask <task>`.
 
+mod archive;
 #[cfg(test)]
 mod fixture;
 mod kit;
 mod lock;
+mod release;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -36,6 +38,14 @@ Tasks:
                        against SHA256SUMS of its release, and refuses parts
                        with different versions of LLVM and packs that were
                        built from other contract files than spec.lock pins
+  release --target <os/arch> [--tag <tag>]
+                       Build runcil as a release for a system and write its
+                       bare binary and its full archive, with the kit of the
+                       system and the packs of all targets, into
+                       target/release-files/. The parts come from the
+                       archives of toolchain.lock. It refuses the variable
+                       RUNCIL_SPEC_DIR, parts that lock would refuse, and a
+                       tag of another version. It needs zstd
   help                 Print this text
 ";
 
@@ -48,6 +58,7 @@ fn main() -> ExitCode {
         }
         Some("spec") => spec(&args[1..]),
         Some("lock") => lock(&args[1..]),
+        Some("release") => release(&args[1..]),
         Some("kit") => match args.get(1..).unwrap_or_default() {
             [flag, host] if flag == "--host" => kit::kit(host),
             other => Err(format!("unknown arguments of kit: {other:?}\n\n{USAGE}")),
@@ -92,6 +103,16 @@ fn lock(args: &[String]) -> Result<()> {
             lock::from_releases(&root(), lock::PACKS, runtime, lock::KITS, kits)
         }
         _ => Err(format!("unknown arguments of lock: {args:?}\n\n{USAGE}")),
+    }
+}
+
+/// The arguments of `release`.
+fn release(args: &[String]) -> Result<()> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["--target", target] => release::release(&root(), target, None),
+        ["--target", target, "--tag", tag] => release::release(&root(), target, Some(tag)),
+        _ => Err(format!("unknown arguments of release: {args:?}\n\n{USAGE}")),
     }
 }
 
