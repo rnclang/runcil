@@ -32,7 +32,7 @@ sh 'echo $BASH_VERSION':
     env:
         "LANG": "C.UTF-8"
 
-exec ["git", "-C", "/srv/web", "pull", "--ff-only"]:
+exec "git -C /srv/web pull --ff-only":
     title: "Call git with arguments"
     env:
         "LANG": "C.UTF-8"
@@ -44,12 +44,12 @@ exec "/usr/local/bin/import":
     env:
         "LANG": "C.UTF-8"
 
-exec ["/usr/bin/logger", "-t", "deploy", "build finished"]:
+exec "/usr/bin/logger -t deploy 'build finished'":
     title: "Quoted words"
     env:
         "LANG": "C.UTF-8"
 
-# - command: /bin/true
-#   tags: [never]
-fail "Not converted: the tag never is not converted: Ansible runs the task only when a run selects one of its tags (scripts.yml:48)":
-    when: false
+@tags(never)
+exec "/bin/true":
+    env:
+        "LANG": "C.UTF-8"

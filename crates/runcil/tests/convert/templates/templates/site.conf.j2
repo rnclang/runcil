@@ -1,0 +1,29 @@
+# {{ ansible_managed }}
+upstream app {
+    least_conn;
+{% for backend in backends %}
+    server {{ backend.address }}:{{ http_port }}{% if backend.weight is defined %} weight={{ backend.weight }}{% endif %};
+{% endfor %}
+}
+
+server {
+    listen {{ 443 if tls else 80 }}{% if tls %} ssl{% endif %};
+    server_name {{ server_name }};
+
+    {% if tls %}
+    ssl_certificate /etc/ssl/{{ server_name }}.pem;
+    ssl_certificate_key /etc/ssl/{{ server_name }}.key;
+    {% else %}
+    # Plain HTTP
+    {% endif %}
+{% if access_log %}
+    access_log /var/log/nginx/{{ server_name }}.log;
+{% else %}
+    access_log off;
+{% endif %}
+
+    location / {
+        proxy_pass http://app;
+        proxy_set_header Host $host;
+    }
+}

@@ -1,0 +1,8 @@
+{% for server in time_servers %}
+server {{ server }} iburst
+{% endfor %}
+{% if chrony_allow is defined %}
+allow {{ chrony_allow }}
+{% endif %}
+driftfile /var/lib/chrony/drift
+makestep 1.0 3

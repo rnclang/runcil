@@ -1,0 +1,81 @@
+# Installs an application from files: facts of set_fact, results of commands,
+# lines and blocks in files, a rescue, and the ways in which YAML and Python
+# write values.
+- name: Install the application
+  hosts: app
+  vars:
+    app_root: /srv/app
+    release: "2.4"
+    debug: no
+    settings_mode: 0640
+    timeout: 1:30
+    users:
+      - {name: alice, shell: /bin/bash}
+      - {name: bob, shell: /bin/sh, admin: true}
+  tasks:
+    - name: Create the directory
+      file:
+        path: "{{ app_root }}/config"
+        state: directory
+
+    - name: Write the settings
+      copy:
+        dest: "{{ app_root }}/config/settings.ini"
+        content: |
+          [app]
+          release={{ release }}
+          debug={{ debug }}
+          timeout={{ timeout }}
+          price=5 $
+        mode: "{{ settings_mode }}"
+
+    - name: Count the settings
+      shell: grep -c = {{ app_root }}/config/settings.ini
+      register: count
+      changed_when: false
+
+    - name: Remember the numbers
+      set_fact:
+        settings: "{{ count.stdout | int }}"
+        major: "{{ release | split('.') | first }}"
+
+    - name: Set the major version
+      lineinfile:
+        path: "{{ app_root }}/config/settings.ini"
+        regexp: "^release="
+        line: "release={{ major }}"
+
+    - name: Add the limits
+      blockinfile:
+        path: "{{ app_root }}/config/settings.ini"
+        marker: "# {mark} limits"
+        block: |
+          settings={{ settings + 1 }}
+          half={{ settings / 8 }}
+
+    - name: Write the users
+      copy:
+        dest: "{{ app_root }}/config/{{ item.name }}.user"
+        content: "{{ item.name | upper }}:{{ item.shell | basename }}:{{ 'admin' if item.admin | default(false) else 'user' }}"
+      loop: "{{ users }}"
+
+    - name: Look for the lock
+      stat:
+        path: "{{ app_root }}/lock"
+      register: lock
+
+    - name: Migrate
+      block:
+        - name: Run the migration
+          command: /bin/false
+      rescue:
+        - name: Note the failure
+          shell: |
+            false
+            echo "undone" > {{ app_root }}/migration
+      always:
+        - name: Write the lock
+          copy:
+            dest: "{{ app_root }}/lock"
+            content: "locked\n"
+          when: not lock.stat.exists

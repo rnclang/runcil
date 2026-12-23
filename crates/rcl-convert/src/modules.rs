@@ -3,9 +3,12 @@
 //! lists the same mapping for people.
 
 use crate::args::{Arg, Args, Form, plain_words, shell_words};
+use crate::expr::checked_pattern;
+use crate::jinja;
 use crate::play::{Play, Reason};
 use crate::source::{self, Prop, Step, Value};
-use crate::value::{self, Part, Scalar};
+use crate::typed::{Part, Ty, Typed, inserted, shown};
+use crate::value::Scalar;
 
 /// A step that a module call gives.
 pub struct Op {
@@ -139,8 +142,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
     let ops = match module {
         "apt" | "dnf" | "yum" | "package" => package(p, module, args, line)?,
         "service" | "systemd" => service(p, module, args, line)?,
-        "copy" => copy(p, args, line)?,
-        "template" => return Err("the module template is not converted yet".into()),
+        "copy" | "template" => copy(p, module, args, line)?,
         "file" => file(p, args, line)?,
         "lineinfile" => lineinfile(p, args, line)?,
         "blockinfile" => blockinfile(p, args, line)?,
@@ -170,7 +172,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         "debug" => debug(p, args, line)?,
         "fail" => {
             let msg = match args.get(&["msg"]) {
-                Some(m) => p.string(&m, line)?,
+                Some(m) => public(p.text_of(&m, line)?, "a message")?,
                 None => source::string("Failed as requested from task"),
             };
             vec![Op::plain(Step::new("fail", Some(msg)))]
@@ -280,7 +282,7 @@ fn optional_string(
     line: usize,
 ) -> Result<(), Reason> {
     if let Some(a) = args.get(names) {
-        let v = p.string(&a, line)?;
+        let v = p.optional(&a, &Ty::Str, line, Play::string)?;
         step.prop(key, v);
     }
     Ok(())
@@ -295,10 +297,51 @@ fn optional_bool(
     line: usize,
 ) -> Result<(), Reason> {
     if let Some(a) = args.get(names) {
-        let v = p.boolean(&a, line)?;
+        let v = p.optional(&a, &Ty::Bool, line, Play::boolean)?;
         step.prop(key, v);
     }
     Ok(())
+}
+
+/// The `state` of an operation whose words are those of the module. A state
+/// that a variable decides is passed on.
+fn state(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    default: &str,
+    words: &[(&str, &str)],
+    step: &mut Step,
+    line: usize,
+) -> Result<(), Reason> {
+    let Some(a) = args.get(&["state"]) else {
+        return Ok(());
+    };
+    let Some(text) = a.literal_text() else {
+        let v = p.string(&a, line)?;
+        step.prop("state", v);
+        return Ok(());
+    };
+    match words.iter().find(|(ansible, _)| *ansible == text) {
+        Some((_, own)) if *own == default => Ok(()),
+        Some((_, own)) => {
+            step.prop("state", source::string(own));
+            Ok(())
+        }
+        None => Err(format!(
+            "the state {text} of {} is not converted",
+            args.module
+        )),
+    }
+}
+
+/// The source of a text that a run shows.
+fn public(t: Typed, place: &str) -> Result<String, Reason> {
+    if t.secret {
+        return Err(format!(
+            "a secret in {place} is not converted: other people can read it there"
+        ));
+    }
+    Ok(t.code)
 }
 
 /// `owner`, `group` and `mode` of the file modules.
@@ -308,16 +351,10 @@ fn attributes(
     step: &mut Step,
     line: usize,
 ) -> Result<(), Reason> {
-    if let Some(a) = args.get(&["owner"]) {
-        let v = p.string(&a, line)?;
-        step.prop("owner", v);
-    }
-    if let Some(a) = args.get(&["group"]) {
-        let v = p.string(&a, line)?;
-        step.prop("group", v);
-    }
+    optional_string(p, args, &["owner"], "owner", step, line)?;
+    optional_string(p, args, &["group"], "group", step, line)?;
     if let Some(a) = args.get(&["mode"]) {
-        let v = p.mode(&a, line)?;
+        let v = p.optional(&a, &Ty::Int, line, Play::mode)?;
         step.prop("mode", v);
     }
     Ok(())
@@ -434,20 +471,41 @@ fn package(
             }
             _ => source::string(s),
         },
+        Arg::Scalar {
+            value: Scalar::Template(_),
+            ..
+        } => match p.arg(&names, Some(&Ty::strings()), line)? {
+            t if t.ty == Ty::Str => match (module, versioned(&t)?) {
+                ("apt", Some((name, v))) => {
+                    version = Some(v);
+                    source::string(&name)
+                }
+                (_, Some(_)) => {
+                    return Err(
+                        "a version of the package that a variable gives is not converted".into(),
+                    );
+                }
+                (_, None) => t.present()?.code,
+            },
+            _ => p.list(&names, line, true)?,
+        },
         other => p.list(other, line, true)?,
     };
     let mut step = Step::new("package", Some(primary));
-    if let Some(a) = args.get(&["state"]) {
-        let state = a
-            .literal_text()
-            .ok_or("a state that is not literal is not converted")?;
-        match state {
-            "present" | "installed" => {}
-            "latest" => step.prop("state", source::string("latest")),
-            "absent" | "removed" => step.prop("state", source::string("absent")),
-            s => return Err(format!("the state {s} of {module} is not converted")),
-        }
-    }
+    state(
+        p,
+        args,
+        "present",
+        &[
+            ("present", "present"),
+            ("installed", "present"),
+            ("latest", "latest"),
+            ("absent", "absent"),
+            ("removed", "absent"),
+        ],
+        &mut step,
+        line,
+    )?;
     if let Some(v) = version {
         step.prop("version", v);
     }
@@ -457,6 +515,23 @@ fn package(
         step.prop("refresh", refresh);
     }
     Ok(vec![Op::host(step)])
+}
+
+/// The name and the version of `name=version`, where a variable gives the
+/// version.
+fn versioned(t: &Typed) -> Result<Option<(String, String)>, Reason> {
+    let Some([Part::Text(first), rest @ ..]) = t.parts.as_deref() else {
+        return Ok(None);
+    };
+    let Some((name, start)) = first.split_once('=') else {
+        return Ok(None);
+    };
+    if name.is_empty() || start.starts_with('=') {
+        return Err(format!("the package {first} is not converted"));
+    }
+    let mut parts = vec![Part::Text(start.to_owned())];
+    parts.extend(rest.iter().cloned());
+    Ok(Some((name.to_owned(), Typed::joined(parts).code)))
 }
 
 /// An error for a name that `package` would look up as it is, and that is
@@ -534,12 +609,16 @@ fn service(
         return Ok(ops);
     };
     let name = p.string(&name, line)?;
+    let mut computed = None;
     let state = match args.get(&["state"]) {
-        Some(a) => Some(
-            a.literal_text()
-                .ok_or("a state that is not literal is not converted")?
-                .to_owned(),
-        ),
+        Some(a) => match a.literal_text() {
+            Some(text) => Some(text.to_owned()),
+            // service knows started and stopped, and fails for another word.
+            None => {
+                computed = Some(p.string(&a, line)?);
+                None
+            }
+        },
         None => None,
     };
     let enabled = match args.get(&["enabled"]) {
@@ -547,6 +626,9 @@ fn service(
         None => None,
     };
     let mut first = Step::new("service", Some(name.clone()));
+    if let Some(state) = computed {
+        first.prop("state", state);
+    }
     let mut after = None;
     match state.as_deref() {
         None => {}
@@ -584,18 +666,30 @@ fn service(
     Ok(ops)
 }
 
-fn copy(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
-    let dest = args.get(&["dest"]).ok_or("copy needs dest")?;
+/// `copy` and `template`: a file with a content.
+fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let dest = args
+        .get(&["dest", "path"])
+        .ok_or_else(|| format!("{module} needs dest"))?;
     let dest_text = dest.literal_text().map(str::to_owned);
     let dest = p.path(&dest, line)?;
     if dest_text.as_deref().is_some_and(|d| d.ends_with('/')) {
-        return Err("copy into a directory is not converted: give the path of the file".into());
+        return Err(format!(
+            "{module} into a directory is not converted: give the path of the file"
+        ));
     }
     if opt_bool(p, args, &["remote_src"], line)? == Some(true) {
         return Err("remote_src is not converted".into());
     }
     if opt_bool(p, args, &["force"], line)? == Some(false) {
         return Err("force: no is not converted: file always writes the content".into());
+    }
+    // Ansible removes the line break after a tag and keeps the spaces before
+    // it, unless these options say otherwise.
+    for (key, usual) in [("trim_blocks", true), ("lstrip_blocks", false)] {
+        if module == "template" && opt_bool(p, args, &[key], line)?.is_some_and(|v| v != usual) {
+            return Err(format!("{key}: {} is not converted", !usual));
+        }
     }
     let mut step = Step::new("file", Some(dest));
     match (args.get(&["content"]), args.get(&["src"])) {
@@ -611,10 +705,14 @@ fn copy(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
             let src = s
                 .literal_text()
                 .ok_or("a src that is not literal is not converted")?;
-            let r = p.resource(src)?;
-            step.prop("content", r);
+            let content = if module == "template" {
+                p.rendered(src, line)?
+            } else {
+                p.resource(src)?
+            };
+            step.prop("content", content);
         }
-        (None, None) => return Err("copy needs content or src".into()),
+        (None, None) => return Err(format!("{module} needs src")),
     }
     attributes(p, args, &mut step, line)?;
     validate(args, &mut step)?;
@@ -703,7 +801,12 @@ fn lineinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>,
     let text = args.get(&["line", "value"]);
     let pattern = match (args.get(&["regexp", "regex"]), args.get(&["search_string"])) {
         (Some(_), Some(_)) => return Err("regexp with search_string is not converted".into()),
-        (Some(r), None) => Some(p.string(&r, line)?),
+        (Some(r), None) => {
+            if let Some(text) = r.literal_text() {
+                checked_pattern(text)?;
+            }
+            Some(p.string(&r, line)?)
+        }
         (None, Some(s)) => {
             let s = s
                 .literal_text()
@@ -817,15 +920,6 @@ fn blockinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>
     Ok(vec![Op::host(step)])
 }
 
-/// Characters that make a command line of Runcil need quotes, or that a
-/// shell would read.
-fn plain_command(text: &str) -> bool {
-    !text.is_empty()
-        && !text.contains([
-            '|', '&', ';', '<', '>', '(', ')', '$', '`', '\\', '"', '\'', '\n', '\t', '#',
-        ])
-}
-
 fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Result<Vec<Op>, Reason> {
     let module = if shell { "shell" } else { "command" };
     let text = match (args.free.clone(), args.get(&["cmd"])) {
@@ -862,39 +956,42 @@ fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Resul
         };
         let mut words = Vec::new();
         for item in items {
-            let parts = match item.scalar() {
-                Some(Scalar::Template(t)) => value::parts(t).ok_or_else(|| Play::expression(t))?,
-                _ => vec![Part::Text(
-                    item.literal_text()
-                        .ok_or("a word of argv is not a text")?
-                        .to_owned(),
-                )],
+            let t = p.text_of(item, line)?;
+            let secret = t.secret;
+            let parts = match t.parts {
+                Some(parts) => parts,
+                None => t.into_parts()?,
             };
-            words.push(p.word(&parts, line)?);
+            if secret {
+                return Err(SECRET_WORD.into());
+            }
+            words.push(parts);
         }
-        Step::new("exec", Some(format!("[{}]", words.join(", "))))
+        exec(p.command(&words)?)
     } else {
         let text = text.ok_or_else(|| format!("{module} has no command"))?;
-        let raw = match &text {
-            Arg::Scalar {
-                value: Scalar::Template(t),
-                ..
-            } if shell => return Err(Play::expression(t)),
-            Arg::Scalar {
-                value: Scalar::Template(t),
-                ..
-            } => t.clone(),
-            a => a
-                .literal_text()
-                .ok_or_else(|| format!("the command of {module} is not a text"))?
-                .to_owned(),
-        };
         if !shell && executable.is_some() {
             return Err("executable of command is not converted".into());
         }
-        if matches!(text.scalar(), Some(Scalar::Template(_))) {
-            Step::new("exec", Some(command_words(p, &raw, line)?))
-        } else if shell {
+        let parts = match text.scalar() {
+            Some(Scalar::Template(t)) if shell => p.line_parts(t, shell_reads, line)?,
+            Some(Scalar::Template(t)) => p.line_parts(t, splits, line)?,
+            _ => vec![Part::Text(
+                text.literal_text()
+                    .ok_or_else(|| format!("the command of {module} is not a text"))?
+                    .to_owned(),
+            )],
+        };
+        if p.st.sensitive {
+            return Err(SECRET_WORD.into());
+        }
+        if !shell {
+            let words = shell_words(&parts).ok_or("the command has an open quote")?;
+            if words.is_empty() {
+                return Err("the command is empty".into());
+            }
+            exec(p.command(&words)?)
+        } else {
             let exe = match &executable {
                 Some(e) => Some(p.string(e, line)?),
                 None => None,
@@ -902,34 +999,22 @@ fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Resul
             if creates.is_some() || removes.is_some() {
                 // sh has neither creates nor removes, exec has both.
                 let program = exe.unwrap_or_else(|| source::string("/bin/sh"));
-                Step::new(
-                    "exec",
-                    Some(format!("[{program}, \"-c\", {}]", source::string(&raw))),
-                )
+                let script = Typed::joined(parts).code;
+                Step::new("exec", Some(format!("[{program}, \"-c\", {script}]")))
             } else {
-                let mut step = Step::new("sh", Some(script(&raw)));
+                let mut step = Step::new("sh", None);
+                match script(&parts)? {
+                    Value::Expr(e) => step.primary = Some(e),
+                    value => step.props.push(Prop {
+                        key: "script".into(),
+                        value,
+                    }),
+                }
                 if let Some(e) = exe {
                     step.prop("shell", e);
                 }
                 step
             }
-        } else {
-            // The text is no template, also where it holds {{ under !unsafe.
-            let words =
-                shell_words(&[Part::Text(raw.clone())]).ok_or("the command has an open quote")?;
-            if words.is_empty() {
-                return Err("the command is empty".into());
-            }
-            let mut parts = Vec::new();
-            for word in &words {
-                parts.push(p.word(word, line)?);
-            }
-            let primary = if plain_command(&raw) {
-                source::string(raw.trim())
-            } else {
-                format!("[{}]", parts.join(", "))
-            };
-            Step::new("exec", Some(primary))
         }
     };
     if let Some(dir) = args.get(&["chdir"]) {
@@ -955,43 +1040,34 @@ fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Resul
             value: source::text_value(&value),
         });
     }
-    let mut op = Op::command(step);
-    if op.step.head == "sh"
-        && op
-            .step
-            .primary
-            .as_deref()
-            .is_some_and(|s| s.starts_with('|'))
-    {
-        // A script of several lines is a block literal, which stands only in
-        // the block of the step.
-        let script = op.step.primary.take().unwrap_or_default();
-        op.step.props.insert(
-            0,
-            Prop {
-                key: "script".into(),
-                value: Value::Text(script[1..].to_owned()),
-            },
-        );
-    }
-    Ok(vec![op])
+    Ok(vec![Op::command(step)])
 }
 
-/// The list of words of a command line with `{{ name }}` insertions. A
-/// word that is one insertion becomes the value, a word with an insertion
-/// a string with insertions.
-fn command_words(p: &mut Play<'_>, template: &str, line: usize) -> Result<String, Reason> {
-    let parts = value::parts(template).ok_or_else(|| Play::expression(template))?;
-    let parts = p.command_parts(&parts)?;
-    let words = shell_words(&parts).ok_or("the command has an open quote")?;
-    if words.is_empty() {
-        return Err("the command is empty".into());
+const SECRET_WORD: &str = "a secret in a command is not converted: other users of the machine can read it; give it through environment or stdin";
+
+/// `exec` with its command on the line, or below it where it is long.
+fn exec(command: Value) -> Step {
+    match command {
+        Value::Expr(e) => Step::new("exec", Some(e)),
+        value => {
+            let mut step = Step::new("exec", None);
+            step.props.push(Prop {
+                key: "cmd".into(),
+                value,
+            });
+            step
+        }
     }
-    let mut out = Vec::new();
-    for word in &words {
-        out.push(p.word(word, line)?);
-    }
-    Ok(format!("[{}]", out.join(", ")))
+}
+
+/// The characters that split a command line, and quote its words.
+fn splits(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\'' | '"' | '\\')
+}
+
+/// The characters that can mean something to a shell.
+fn shell_reads(c: char) -> bool {
+    !c.is_ascii_alphanumeric() && !"_./:=@%+,-".contains(c)
 }
 
 /// Whether `script` has more than one command: a `;` or a line break outside
@@ -1030,42 +1106,104 @@ fn stops_at_failure(script: &str) -> bool {
             || words.any(|w| w == "errexit") && first.contains("-o"))
 }
 
-/// The script of `sh`: a string literal, or `|` and the text for a block.
-fn script(raw: &str) -> String {
-    let mut text = raw.trim_start_matches('\n').to_owned();
-    // sh runs a script with -e, and the shell of Ansible without it.
-    if several_commands(&text) && !stops_at_failure(&text) {
-        text.insert_str(0, "set +e\n");
+/// Places of a script where a shell reads the text of a value as an
+/// expression or as a name, and documents, whose insertions `sh` refuses.
+const EVALUATED: [&str; 14] = [
+    "<<",
+    "$((",
+    "((",
+    "$[",
+    "[[",
+    "let ",
+    "declare ",
+    "typeset ",
+    "local ",
+    "read ",
+    "unset ",
+    "printf -v",
+    "eval ",
+    "`",
+];
+
+/// The script of `sh`: a string literal, or a block for several lines.
+fn script(parts: &[Part]) -> Result<Value, Reason> {
+    let mut parts = parts.to_vec();
+    if let Some(Part::Text(t)) = parts.first_mut() {
+        *t = t.trim_start_matches('\n').to_owned();
     }
-    let text = text.as_str();
-    if source::fits_block(text) {
-        format!("|{text}")
-    } else {
-        let one = text.trim_end_matches('\n');
-        if one.contains('\n') || one.contains('\'') || one.chars().any(char::is_control) {
-            source::string(one)
-        } else {
-            format!("'{one}'")
+    // sh runs a script with -e, and the shell of Ansible without it.
+    let text = shown(&parts);
+    if several_commands(&text) && !stops_at_failure(&text) {
+        parts.insert(0, Part::Text("set +e\n".into()));
+        if let [Part::Text(first), Part::Text(second), ..] = parts.as_mut_slice() {
+            first.push_str(second);
+            parts.remove(1);
         }
     }
+    if let [Part::Text(t)] = parts.as_slice() {
+        if source::fits_block(t) {
+            return Ok(Value::Text(t.clone()));
+        }
+        let one = t.trim_end_matches('\n');
+        if one.contains('\n') || one.chars().any(char::is_control) {
+            return Ok(Value::Expr(source::string(one)));
+        }
+        return Ok(match (one.contains('\''), one.contains(['"', '$', '\\'])) {
+            (false, _) => Value::Expr(format!("'{one}'")),
+            (true, false) => Value::Expr(source::string(one)),
+            (true, true) => Value::Text(one.to_owned()),
+        });
+    }
+    for (i, part) in parts.iter().enumerate() {
+        if matches!(part, Part::Words(_)) {
+            return Err("a list that is joined with spaces is not converted in a script: write a loop over the step".into());
+        }
+        let after = matches!(part, Part::Code(_)) && i > 0;
+        if after && matches!(&parts[i - 1], Part::Text(t) if t.ends_with('\\')) {
+            return Err("a value after a backslash in a script is not converted".into());
+        }
+    }
+    let texts = parts.iter().any(|p| matches!(p, Part::Code(c) if c.string));
+    if let Some(word) = EVALUATED.iter().find(|w| text.contains(**w))
+        && (texts || *word == "<<")
+    {
+        return Err(format!(
+            "a value in a script with {} is not converted: a shell can read it as code; give it through environment",
+            word.trim()
+        ));
+    }
+    let block = inserted(&parts, |t| t.replace('$', "$$"));
+    let one = block.trim_end_matches('\n');
+    if one.contains('\n') {
+        if !source::fits_block(&block) {
+            return Err(
+                "a script with values and with spaces at the end of a line is not converted".into(),
+            );
+        }
+        return Ok(Value::Insert(block));
+    }
+    if one.contains(['"', '\\']) {
+        return Ok(Value::Insert(one.to_owned()));
+    }
+    Ok(Value::Expr(format!("\"{one}\"")))
 }
 
 fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let name = required(p, args, &["name", "user"], line)?;
     let mut step = Step::new("user", Some(name));
     if let Some(a) = args.get(&["uid"]) {
-        let v = p.int(&a, line)?;
+        let v = p.optional(&a, &Ty::Int, line, Play::int)?;
         step.prop("uid", v);
     }
     optional_string(p, args, &["group"], "group", &mut step, line)?;
     if let Some(g) = args.get(&["groups"]) {
-        let v = p.list(&g, line, true)?;
+        let v = p.optional(&g, &Ty::strings(), line, |p, a, line| p.list(a, line, true))?;
         step.prop("groups", v);
     }
     optional_bool(p, args, &["append"], "append", &mut step, line)?;
     optional_string(p, args, &["shell"], "shell", &mut step, line)?;
     if let Some(a) = args.get(&["home"]) {
-        let v = p.path(&a, line)?;
+        let v = p.optional(&a, &Ty::Str, line, Play::path)?;
         step.prop("home", v);
     }
     let system = match args.get(&["system"]) {
@@ -1075,13 +1213,8 @@ fn user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
     if system != "false" {
         step.prop("system", system.as_str());
     }
-    if let Some(a) = args.get(&["state"]) {
-        match a.literal_text() {
-            Some("present") => {}
-            Some("absent") => step.prop("state", source::string("absent")),
-            _ => return Err("the state of user is not converted".into()),
-        }
-    }
+    let words = [("present", "present"), ("absent", "absent")];
+    state(p, args, "present", &words, &mut step, line)?;
     // user makes the home directory of every account but a system account.
     let home = opt_bool(p, args, &["create_home", "createhome"], line)?;
     if home == Some(false) && system != "true" {
@@ -1101,17 +1234,12 @@ fn group(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
     let name = required(p, args, &["name"], line)?;
     let mut step = Step::new("user.group", Some(name));
     if let Some(a) = args.get(&["gid"]) {
-        let v = p.int(&a, line)?;
+        let v = p.optional(&a, &Ty::Int, line, Play::int)?;
         step.prop("gid", v);
     }
     optional_bool(p, args, &["system"], "system", &mut step, line)?;
-    if let Some(a) = args.get(&["state"]) {
-        match a.literal_text() {
-            Some("present") => {}
-            Some("absent") => step.prop("state", source::string("absent")),
-            _ => return Err("the state of group is not converted".into()),
-        }
-    }
+    let words = [("present", "present"), ("absent", "absent")];
+    state(p, args, "present", &words, &mut step, line)?;
     Ok(vec![Op::host(step)])
 }
 
@@ -1157,20 +1285,72 @@ fn debug(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
     }
     let text = match (args.get(&["msg"]), args.get(&["var"])) {
         (Some(_), Some(_)) => return Err("debug with msg and var is not converted".into()),
-        (Some(m), None) => p.string(&m, line)?,
+        (Some(Arg::List(items)), None) => {
+            let mut parts = Vec::new();
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    parts.push(Part::Text("\n".into()));
+                }
+                let t = p.text_of(item, line)?;
+                public(t.clone(), "a message")?;
+                parts.extend(t.into_parts()?);
+            }
+            Typed::joined(parts).code
+        }
+        (Some(m), None) => {
+            let t = match m.scalar() {
+                Some(Scalar::Template(_)) => p.arg(&m, Some(&Ty::Str), line)?,
+                _ => p.text_of(&m, line)?,
+            };
+            public(printed(t)?, "a message")?
+        }
         (None, Some(v)) => {
             let name = v
                 .literal_text()
                 .ok_or("a var that is not literal is not converted")?
                 .to_owned();
-            if !crate::value::is_name(&name) {
-                return Err(format!("debug of {name} is not converted yet"));
-            }
-            format!("\"{name}: {}\"", p.insertion(&name, line)?)
+            let e = jinja::parse(&name)
+                .map_err(|e| format!("the expression {name:?} is not converted: {e}"))?;
+            let t = p.expr(&e, None, line)?;
+            public(t.clone(), "a message")?;
+            let mut parts = vec![Part::Text(format!("{name}: "))];
+            parts.extend(printed(t)?.into_parts()?);
+            Typed::joined(parts).code
         }
         (None, None) => source::string("Hello world!"),
     };
     Ok(vec![Op::plain(Step::new("message", Some(text)))])
+}
+
+/// The text of a value in a message: the output of a command, and JSON for a
+/// list or a mapping.
+fn printed(t: Typed) -> Result<Typed, Reason> {
+    let secret = t.secret;
+    let t = match &t.ty {
+        Ty::Result(crate::typed::Kind::Process) => {
+            let done = t.absent == crate::typed::Absent::Never;
+            let code = format!("{}.text{}", t.code, if done { "" } else { " ?? \"\"" });
+            let level = if done {
+                crate::typed::level::ATOM
+            } else {
+                crate::typed::level::ELSE
+            };
+            Typed::new(code, Ty::Str, level)
+        }
+        Ty::List(_) | Ty::Record(_) => {
+            let t = t.present()?;
+            Typed::new(
+                format!("json({})", t.code),
+                Ty::Str,
+                crate::typed::level::ATOM,
+            )
+        }
+        _ => t,
+    };
+    Ok(Typed {
+        secret,
+        ..Typed::joined(t.into_parts()?)
+    })
 }
 
 fn pause(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {

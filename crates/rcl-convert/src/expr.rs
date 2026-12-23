@@ -1,0 +1,1804 @@
+//! The translation of the expressions of Jinja2 into those of Runcil
+//! (design/ansible.md, section 3, of rnclang/rnclang). docs/convert.md lists
+//! what is translated and how; every other expression has a reason.
+
+use rcl_value::func::regex::{Pattern, PatternError};
+
+use crate::args::Arg;
+use crate::jinja::{self, Args, Expr, Op, Piece};
+use crate::play::{Found, Play, Reason};
+use crate::source;
+use crate::typed::{Absent, Field, Kind, Part, Ty, Typed, level};
+use crate::value::{Scalar, is_name};
+
+/// The names of distributions in Ansible, and their `ID` in os-release.
+const DISTRIBUTIONS: [(&str, &str); 14] = [
+    ("Debian", "debian"),
+    ("Ubuntu", "ubuntu"),
+    ("RedHat", "rhel"),
+    ("CentOS", "centos"),
+    ("Fedora", "fedora"),
+    ("Rocky", "rocky"),
+    ("AlmaLinux", "almalinux"),
+    ("OracleLinux", "ol"),
+    ("Amazon", "amzn"),
+    ("Alpine", "alpine"),
+    ("SLES", "sles"),
+    ("openSUSE Leap", "opensuse-leap"),
+    ("Archlinux", "arch"),
+    ("Raspbian", "raspbian"),
+];
+
+/// The families of systems in Ansible, and those of `facts`.
+const FAMILIES: [(&str, &str); 4] = [
+    ("Debian", "debian"),
+    ("RedHat", "redhat"),
+    ("Suse", "suse"),
+    ("Alpine", "alpine"),
+];
+
+/// The reason for something of Jinja2 or Python that is not in the list.
+fn unknown(what: impl std::fmt::Display) -> Reason {
+    format!("{what} is not converted")
+}
+
+/// The value of a literal expression in the text of the input.
+fn literal(e: &Expr) -> bool {
+    match e {
+        Expr::Str(_) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) => true,
+        Expr::List(items) => items.iter().all(literal),
+        _ => false,
+    }
+}
+
+impl Play<'_> {
+    /// Translates an expression. `want` is the type that its place needs, if
+    /// one is known: a variable that nothing defines gets it.
+    pub(crate) fn expr(
+        &mut self,
+        e: &Expr,
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        if let Some(passed) = self.passed(e, want, line) {
+            return passed;
+        }
+        match e {
+            Expr::Str(s) => Ok(Typed::text(s)),
+            Expr::Int(n) => Ok(Typed::new(n.to_string(), Ty::Int, level::ATOM)),
+            Expr::Float(f) => Ok(Typed::new(format!("{f:?}"), Ty::Float, level::ATOM)),
+            Expr::Bool(b) => Ok(Typed::bool(*b)),
+            Expr::None => Err("none is converted only in a comparison".into()),
+            Expr::Name(n) => self.named(n, want, line),
+            Expr::List(items) => {
+                let element = match want {
+                    Some(Ty::List(t)) => Some(t.as_ref()),
+                    _ => None,
+                };
+                let mut parts = Vec::new();
+                for item in items {
+                    parts.push(self.expr(item, element, line)?);
+                }
+                self.list_of(parts, "item")
+            }
+            Expr::Dict(entries) => {
+                let mut fields = Vec::new();
+                for (k, v) in entries {
+                    let Expr::Str(k) = k else {
+                        return Err("a mapping with a computed key is not converted".into());
+                    };
+                    fields.push((k.clone(), self.expr(v, None, line)?));
+                }
+                record_of(fields)
+            }
+            Expr::Attr(base, name) => self.attr(base, name, line),
+            Expr::Index(base, index) => self.index(base, index, line),
+            Expr::Neg(a) => {
+                let a = self.expr(a, want, line)?.present()?;
+                match a.ty {
+                    Ty::Int | Ty::Float => {
+                        let code = format!("-{}", a.at(level::ATOM));
+                        Ok(Typed::new(code, a.ty, level::PRODUCT))
+                    }
+                    _ => Err("a minus before a value that is no number is not converted".into()),
+                }
+            }
+            Expr::Not(a) => Ok(self.truth(a, line)?.negated()),
+            Expr::And(a, b) => self.and(a, b, line),
+            Expr::Or(a, b) => self.or(a, b, line),
+            Expr::If(a, test, b) => {
+                let Some(b) = b else {
+                    return Err("an if without else is not converted: write the other value".into());
+                };
+                let test = self.truth(test, line)?;
+                let then = self
+                    .under(&test.yes, |p| p.expr(a, want, line))?
+                    .present()?;
+                let other = self.under(&test.no, |p| p.expr(b, want, line))?.present()?;
+                if let Some(constant) = test.constant() {
+                    return Ok(if constant { then } else { other });
+                }
+                let ty = then
+                    .ty
+                    .common(&other.ty)
+                    .ok_or("the two values of an if have different types")?;
+                let code = format!(
+                    "{} if {} else {}",
+                    then.at(level::ELSE),
+                    test.at(level::ELSE),
+                    other.at(level::IF)
+                );
+                Ok(Typed {
+                    secret: then.secret || other.secret,
+                    ..Typed::new(code, ty, level::IF)
+                })
+            }
+            Expr::Op(op, a, b) => self.operator(*op, a, b, want, line),
+            Expr::Filter(a, name, args) => self.filter(a, name, args, want, line),
+            Expr::Test(a, name, args) => self.is(a, name, args, line),
+            Expr::Call(f, args) => Err(match f.as_ref() {
+                Expr::Name(n) if matches!(n.as_str(), "lookup" | "query" | "q") => {
+                    let plugin = match args.list.first() {
+                        Some(Expr::Str(s)) => format!(" {s}"),
+                        _ => String::new(),
+                    };
+                    format!(
+                        "the lookup{plugin} is not converted: give the value as a parameter or a resource"
+                    )
+                }
+                Expr::Name(n) => unknown(format!("the function {n} of Jinja2")),
+                Expr::Attr(_, n) => {
+                    format!("the method {n} of Python is not converted: use a function of Runcil")
+                }
+                _ => unknown("a call"),
+            }),
+        }
+    }
+
+    /// Runs `f` where every reference of `known` has a value.
+    pub(crate) fn under<T>(&mut self, known: &[String], f: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.st.known.len();
+        self.st.known.extend_from_slice(known);
+        let out = f(self);
+        self.st.known.truncate(before);
+        out
+    }
+
+    fn is_known(&self, code: &str) -> bool {
+        self.st.known.iter().any(|k| k == code)
+    }
+
+    fn and(&mut self, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
+        let a = self.truth(a, line)?;
+        let b = self.under(&a.yes, |p| p.truth(b, line))?;
+        Ok(both(a, b))
+    }
+
+    fn or(&mut self, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
+        let a = self.truth(a, line)?;
+        let b = self.under(&a.no, |p| p.truth(b, line))?;
+        // a or b is not (not a and not b).
+        let code = match (a.constant(), b.constant()) {
+            (Some(true), _) | (_, Some(true)) => return Ok(Typed::bool(true)),
+            (Some(false), _) => return Ok(b),
+            (_, Some(false)) => return Ok(a),
+            _ => format!("{} or {}", a.at(level::OR), b.at(level::AND)),
+        };
+        let mut no = a.no;
+        no.extend(b.no);
+        Ok(Typed {
+            no,
+            secret: a.secret || b.secret,
+            ..Typed::new(code, Ty::Bool, level::OR)
+        })
+    }
+
+    /// The condition that is true where Jinja2 counts the value as true.
+    pub(crate) fn truth(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
+        let t = self.expr(e, Some(&Ty::Bool), line)?;
+        self.truth_of(t)
+    }
+
+    fn truth_of(&mut self, t: Typed) -> Result<Typed, Reason> {
+        if t.ty == Ty::Bool {
+            return t.present();
+        }
+        if let Some(text) = &t.known {
+            // Every text that is not empty is true for Jinja2, also "no".
+            if matches!(
+                text.to_ascii_lowercase().as_str(),
+                "yes" | "no" | "true" | "false" | "on" | "off" | "y" | "n" | "0" | "1"
+            ) {
+                return Err(format!(
+                    "a condition on the text {text:?} is not converted: every text but the empty one is true for Jinja2"
+                ));
+            }
+        }
+        let ty = t.ty.clone();
+        let t = t.present()?;
+        let one = |code: String, op: &str, not: &str, other: &str| {
+            Typed::test(
+                format!("{code} {op} {other}"),
+                level::TEST,
+                format!("{code} {not} {other}"),
+                level::TEST,
+            )
+        };
+        let out = match ty {
+            Ty::Str => one(t.at(level::SUM), "!=", "==", "\"\""),
+            Ty::Int => one(t.at(level::SUM), "!=", "==", "0"),
+            Ty::List(_) => one(format!("len({})", t.code), ">", "==", "0"),
+            Ty::Any => {
+                return Err("a condition on a value of a decoded document is not converted: compare it with a value".into());
+            }
+            _ => return Err("a condition on a value that is no Boolean is not converted".into()),
+        };
+        Ok(Typed {
+            secret: t.secret,
+            ..out
+        })
+    }
+
+    /// The value of a name.
+    pub(crate) fn named(
+        &mut self,
+        name: &str,
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        if let Some(found) = self.var(name)? {
+            return match found {
+                Found::Value(v) => {
+                    // Each value stands in the one before: a cycle of
+                    // variables ends here, before the stack does.
+                    if self.st.depth >= 40 {
+                        return Err(crate::play::CYCLE.into());
+                    }
+                    self.st.depth += 1;
+                    let out = self.arg(&v, want, line);
+                    self.st.depth -= 1;
+                    out
+                }
+                Found::Bound(b) => Ok(self.bound(&b)),
+                Found::Hidden(at) => Err(format!(
+                    "{name} is set inside the block at line {at}, and a group keeps its names"
+                )),
+            };
+        }
+        if let Some(fact) = name.strip_prefix("ansible_") {
+            return self.fact(fact);
+        }
+        match name {
+            "inventory_hostname" => Ok(Typed::new(
+                format!("{}.name", self.host(line)),
+                Ty::Str,
+                level::ATOM,
+            )),
+            "inventory_hostname_short" => Ok(Typed::new(
+                format!("split({}.name, \".\")[0]", self.host(line)),
+                Ty::Str,
+                level::ATOM,
+            )),
+            "group_names" => Ok(Typed::new(
+                format!("{}.groups", self.host(line)),
+                Ty::strings(),
+                level::ATOM,
+            )),
+            "hostvars" | "groups" | "play_hosts" => Err(format!(
+                "{name} is not converted: a scenario that reads other hosts has a parameter of the type Inventory"
+            )),
+            "omit" => Err("omit is converted only as default(omit)".into()),
+            "loop" => Err("the variable loop of Jinja2 is not converted".into()),
+            n if crate::play::magic(n) => {
+                Err(format!("the variable {name} of Ansible is not converted"))
+            }
+            _ => {
+                let use_ = self.uses.get(name).cloned().unwrap_or_default();
+                let ty = use_.ty.as_ref().or(want).unwrap_or(&Ty::Str).clone();
+                let default = match use_.defaults.as_slice() {
+                    [one] if literal(one) && !use_.tested => {
+                        Some(self.expr(one, Some(&ty), line)?)
+                    }
+                    _ => None,
+                };
+                let nullable = use_.tested || (default.is_none() && !use_.defaults.is_empty());
+                let ty = match &default {
+                    Some(d) if d.ty == Ty::Empty => Ty::strings(),
+                    Some(d) => d.ty.clone(),
+                    None => ty,
+                };
+                let b = self.parameter(name, ty, default.map(|d| d.code), nullable, line)?;
+                Ok(self.bound(&b))
+            }
+        }
+    }
+
+    /// The parameter that gives the host of a run over an inventory.
+    fn host(&mut self, line: usize) -> String {
+        if let Some(ident) = &self.st.host {
+            return ident.clone();
+        }
+        let ident = self.free_ident("host");
+        self.st.file.params.push(source::Param {
+            doc: vec!["The host of the inventory, in a run over an inventory.".into()],
+            name: ident.clone(),
+            ty: "Host".into(),
+            default: None,
+            secret: false,
+        });
+        self.note(
+            line,
+            format!(
+                "the play reads its host: a run with --inventory gives it to the parameter {ident}"
+            ),
+        );
+        self.st.host = Some(ident.clone());
+        ident
+    }
+
+    /// A fact, without `ansible_` before its name.
+    fn fact(&mut self, name: &str) -> Result<Typed, Reason> {
+        match name {
+            "host" => {
+                let host = self.host(0);
+                let code = format!("{host}.address ?? {host}.name");
+                return Ok(Typed::new(code, Ty::Str, level::ELSE));
+            }
+            "env" | "user_id" | "user_dir" => {
+                return Err(format!(
+                    "ansible_{name} is not converted: read the user of the session with facts.user"
+                ));
+            }
+            _ => {}
+        }
+        let (code, ty, level) = match name {
+            "distribution" => (".os.id", Ty::Distribution, level::ATOM),
+            "os_family" => (".os.family", Ty::Family, level::ATOM),
+            "distribution_major_version" => (".os.major ?? 0", Ty::Major, level::ELSE),
+            "distribution_version" => (".os.version", Ty::Str, level::ATOM),
+            "distribution_release" => (".os.codename ?? \"\"", Ty::Str, level::ELSE),
+            "nodename" => (".hostname", Ty::Str, level::ATOM),
+            "architecture" | "machine" => (".machine", Ty::Str, level::ATOM),
+            "system" => (".kernel", Ty::Str, level::ATOM),
+            "hostname" => {
+                let facts = self.facts();
+                let code = format!("split({facts}.hostname, \".\")[0]");
+                return Ok(Typed::new(code, Ty::Str, level::ATOM));
+            }
+            _ => {
+                return Err(format!(
+                    "the fact ansible_{name} is not converted: read it with a step, such as exec.read"
+                ));
+            }
+        };
+        Ok(Typed::new(format!("{}{code}", self.facts()), ty, level))
+    }
+
+    /// The name of the step `facts`, which stands before every other step.
+    fn facts(&mut self) -> String {
+        if let Some(ident) = &self.st.facts {
+            return ident.clone();
+        }
+        let ident = self.free_ident("system");
+        self.st.facts = Some(ident.clone());
+        ident
+    }
+
+    /// The value of an argument.
+    pub(crate) fn arg(&mut self, a: &Arg, want: Option<&Ty>, line: usize) -> Result<Typed, Reason> {
+        match a {
+            Arg::Scalar { value, raw, .. } => match value {
+                Scalar::Str(s) => Ok(Typed::text(s)),
+                Scalar::Int(n) => Ok(Typed::new(n.to_string(), Ty::Int, level::ATOM)),
+                Scalar::Bool(b) => Ok(Typed::bool(*b)),
+                Scalar::Float(f) if *f == 0.0 || (1e-4..1e16).contains(&f.abs()) => {
+                    Ok(Typed::new(format!("{f:?}"), Ty::Float, level::ATOM))
+                }
+                Scalar::Float(_) => Err(format!(
+                    "the number {raw} is not converted: Ansible and Runcil write it differently"
+                )),
+                Scalar::Null => Err("a value is empty".into()),
+                Scalar::Vault => Err("a value under !vault is not converted".into()),
+                Scalar::Other(reason) => Err(reason.clone()),
+                Scalar::Template(t) => self.template(t, want, line),
+            },
+            Arg::List(items) => {
+                let element = match want {
+                    Some(Ty::List(t)) => Some(t.as_ref()),
+                    _ => None,
+                };
+                let mut parts = Vec::new();
+                for item in items {
+                    parts.push(self.arg(item, element, line)?);
+                }
+                self.list_of(parts, "item")
+            }
+            Arg::Map(entries) => {
+                let mut fields = Vec::new();
+                for (k, v) in entries {
+                    fields.push((k.clone(), self.arg(v, None, line)?));
+                }
+                record_of(fields)
+            }
+        }
+    }
+
+    /// The value of a string with parts of Jinja2. A string that is one
+    /// expression has the type of the expression.
+    pub(crate) fn template(
+        &mut self,
+        text: &str,
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        let pieces = jinja::pieces(text).map_err(|e| unread(text, &e))?;
+        if let [Piece::Insert(e)] = pieces.as_slice() {
+            return self.expr(e, want, line).map_err(|r| self.about(text, r));
+        }
+        let around = std::mem::take(&mut self.st.sensitive);
+        let parts = self
+            .text_parts(&pieces, line)
+            .map_err(|r| self.about(text, r))?;
+        let secret = std::mem::replace(&mut self.st.sensitive, around);
+        self.st.sensitive |= secret;
+        Ok(Typed {
+            secret,
+            ..Typed::joined(parts)
+        })
+    }
+
+    /// The parts of a text from its pieces.
+    fn text_parts(&mut self, pieces: &[Piece], line: usize) -> Result<Vec<Part>, Reason> {
+        let mut out = Vec::new();
+        for piece in pieces {
+            match piece {
+                Piece::Text(t) => out.push(Part::Text(t.clone())),
+                Piece::Insert(e) => {
+                    let value = self.expr(e, Some(&Ty::Str), line)?;
+                    if value.secret {
+                        self.st.sensitive = true;
+                    }
+                    out.extend(value.into_parts()?);
+                }
+                Piece::Tag(tag, _) => {
+                    let word = tag.split_whitespace().next().unwrap_or_default();
+                    return Err(format!(
+                        "{{% {word} %}} in a string is not converted: write the value with if and else, or a template"
+                    ));
+                }
+            }
+        }
+        // Ansible ends the result with the line breaks of the template, but
+        // it adds only those that the last value does not bring.
+        if let [.., Piece::Insert(_), Piece::Text(end)] = pieces
+            && end.bytes().all(|b| b == b'\n')
+            && let [before @ .., Part::Text(_)] = out.as_slice()
+        {
+            let value = crate::typed::shown(before);
+            let brought = value.len() - value.trim_end_matches('\n').len();
+            let missing = end.len().saturating_sub(brought);
+            out.pop();
+            out.push(Part::Text("\n".repeat(missing)));
+        }
+        Ok(out)
+    }
+
+    /// The reason with the text that it is about, unless it waits for a
+    /// variable.
+    fn about(&self, text: &str, reason: Reason) -> Reason {
+        if reason == crate::play::WAIT || reason.contains("{{") {
+            return reason;
+        }
+        let first = text.lines().next().unwrap_or_default().trim();
+        let shown: String = first.chars().take(60).collect();
+        let more = if shown.len() < text.trim().len() {
+            "..."
+        } else {
+            ""
+        };
+        format!("{reason}, in {shown}{more}")
+    }
+
+    /// The parts of a command line or of a script, before it is split. A
+    /// known text that a shell would split or read stands in place, as in
+    /// Ansible, and the elements of a list that is joined with spaces are
+    /// words of their own.
+    pub(crate) fn line_parts(
+        &mut self,
+        text: &str,
+        active: fn(char) -> bool,
+        line: usize,
+    ) -> Result<Vec<Part>, Reason> {
+        let pieces = jinja::pieces(text).map_err(|e| unread(text, &e))?;
+        let mut out = Vec::new();
+        for piece in &pieces {
+            if let Piece::Insert(Expr::Filter(list, name, args)) = piece
+                && name == "join"
+                && args.list == [Expr::Str(" ".into())]
+                && let Ok(t) = self.expr(list, Some(&Ty::strings()), line)
+                && t.ty == Ty::strings()
+                && t.absent == Absent::Never
+            {
+                out.push(Part::Words(t.code));
+                continue;
+            }
+            let parts = self
+                .text_parts(std::slice::from_ref(piece), line)
+                .map_err(|r| self.about(text, r))?;
+            for part in parts {
+                match part {
+                    Part::Code(c) if c.known.as_ref().is_some_and(|k| k.contains(active)) => {
+                        out.push(Part::Text(c.known.unwrap_or_default()));
+                    }
+                    Part::Code(c) => match self.st.parts.get(&c.code) {
+                        Some(inner)
+                            if inner
+                                .iter()
+                                .any(|p| matches!(p, Part::Text(t) if t.contains(active))) =>
+                        {
+                            out.extend(inner.iter().cloned());
+                        }
+                        _ => out.push(Part::Code(c)),
+                    },
+                    part => out.push(part),
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// A list of values that have a common type. `hint` names the type of
+    /// records whose fields differ.
+    pub(crate) fn list_of(&mut self, items: Vec<Typed>, hint: &str) -> Result<Typed, Reason> {
+        let mut values = Vec::new();
+        for item in items {
+            values.push(item.present()?);
+        }
+        let Some(first) = values.first() else {
+            return Ok(Typed::new("[]", Ty::Empty, level::ATOM));
+        };
+        let mut ty = first.ty.clone();
+        for v in &values[1..] {
+            ty = ty
+                .common(&v.ty)
+                .ok_or("the elements of a list have different types")?;
+        }
+        let mut codes: Vec<String> = values.iter().map(|v| v.code.clone()).collect();
+        if let Ty::Record(fields) = &ty
+            && (ty.open() || fields.iter().any(|f| f.optional))
+        {
+            // Records with other fields have a common type only by name.
+            if codes.iter().any(|c| !c.starts_with('{')) {
+                return Err("the mappings of a list have different keys".into());
+            }
+            let name = self.declare_type(hint, fields)?;
+            codes = codes.iter().map(|c| format!("{name} {c}")).collect();
+        }
+        if ty == Ty::Empty {
+            return Err("a list of empty lists is not converted".into());
+        }
+        let ty = ty.closed();
+        let secret = values.iter().any(|v| v.secret);
+        let long = codes.iter().map(|c| c.len() + 2).sum::<usize>() > 90;
+        let several = codes.len() > 1 && matches!(ty, Ty::Record(_));
+        let code = if long || several {
+            format!("[\n{},\n]", codes.join(",\n"))
+        } else {
+            format!("[{}]", codes.join(", "))
+        };
+        Ok(Typed {
+            secret,
+            ..Typed::new(code, Ty::List(Box::new(ty)), level::ATOM)
+        })
+    }
+
+    /// A mapping with an empty list gets a declared type, because nothing
+    /// else says what the elements of the list are.
+    pub(crate) fn closed(&mut self, t: Typed, hint: &str) -> Result<Typed, Reason> {
+        match &t.ty {
+            Ty::Record(fields) if t.ty.open() && t.code.starts_with('{') => {
+                let name = self.declare_type(hint, fields)?;
+                Ok(Typed {
+                    code: format!("{name} {}", t.code),
+                    ty: t.ty.closed(),
+                    ..t
+                })
+            }
+            _ => Ok(t),
+        }
+    }
+
+    /// Declares a record type and gives its name.
+    fn declare_type(&mut self, hint: &str, fields: &[Field]) -> Result<String, Reason> {
+        let mut entries = Vec::new();
+        for f in fields {
+            entries.push((f.name.clone(), self.type_text(&f.ty, &f.name)?, f.optional));
+        }
+        let singular = hint.strip_suffix('s').unwrap_or(hint);
+        let base: String = singular
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                let (head, tail) = w.split_at(1);
+                head.to_ascii_uppercase() + tail
+            })
+            .collect();
+        let base = match base.chars().next() {
+            Some(c) if c.is_ascii_alphabetic() => base,
+            _ => "Item".to_owned(),
+        };
+        // The names of the prelude stay free, and one declaration serves
+        // every list with the same fields.
+        let mut name = base.clone();
+        let mut n = 1;
+        loop {
+            match self.st.file.types.iter().find(|(t, _)| *t == name) {
+                Some((_, same)) if *same == entries => return Ok(name),
+                None if !matches!(
+                    name.as_str(),
+                    "Host" | "Inventory" | "HostFacts" | "OsRelease"
+                ) =>
+                {
+                    break;
+                }
+                _ => {
+                    n += 1;
+                    name = format!("{base}{n}");
+                }
+            }
+        }
+        self.st.file.types.push((name.clone(), entries));
+        Ok(name)
+    }
+
+    /// The source of a type.
+    pub(crate) fn type_text(&mut self, ty: &Ty, hint: &str) -> Result<String, Reason> {
+        Ok(match ty {
+            Ty::Str => "string".into(),
+            Ty::Int => "int".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Float => "float".into(),
+            Ty::Any => "any".into(),
+            Ty::Empty => "list[string]".into(),
+            Ty::List(t) => format!("list[{}]", self.type_text(t, hint)?),
+            Ty::Record(fields) => self.declare_type(hint, fields)?,
+            _ => return Err("a value of this type is not converted".into()),
+        })
+    }
+
+    fn attr(&mut self, base: &Expr, name: &str, line: usize) -> Result<Typed, Reason> {
+        if let Expr::Name(n) = base {
+            match n.as_str() {
+                "ansible_facts" => return self.fact(name.strip_prefix("ansible_").unwrap_or(name)),
+                "hostvars" | "groups" => return self.named(n, None, line),
+                _ => {}
+            }
+        }
+        if let Expr::Attr(facts, fact) = base
+            && matches!(facts.as_ref(), Expr::Name(n) if n == "ansible_facts")
+        {
+            return Err(format!(
+                "the fact ansible_facts.{fact}.{name} is not converted: read it with a step, such as exec.read"
+            ));
+        }
+        let b = self.expr(base, None, line)?;
+        match b.ty.clone() {
+            Ty::Record(fields) => {
+                let b = b.present()?;
+                let field = fields
+                    .iter()
+                    .find(|f| f.name == name)
+                    .ok_or_else(|| format!("the mapping has no key {name}"))?;
+                let code = if is_name(name) {
+                    format!("{}.{name}", b.at(level::ATOM))
+                } else {
+                    format!("{}[{}]", b.at(level::ATOM), source::string(name))
+                };
+                let absent = if field.optional && !self.is_known(&code) {
+                    Absent::Undefined(format!("the key {name}"))
+                } else {
+                    Absent::Never
+                };
+                Ok(Typed {
+                    absent,
+                    secret: b.secret,
+                    ..Typed::new(code, field.ty.clone(), level::ATOM)
+                })
+            }
+            Ty::Any => {
+                let code = if is_name(name) {
+                    format!("{}.{name}", b.at(level::ATOM))
+                } else {
+                    format!("{}[{}]", b.at(level::ATOM), source::string(name))
+                };
+                Ok(Typed {
+                    absent: Absent::Skipped("\"\""),
+                    ..Typed::new(code, Ty::Any, level::ATOM)
+                })
+            }
+            Ty::Result(kind) => self.result_field(&b, kind, name),
+            Ty::Stat => self.stat_field(&b, name),
+            _ => Err(format!(
+                "the field {name} of a value that has no fields is not converted"
+            )),
+        }
+    }
+
+    /// The value of a field of a result where the step can be skipped: `rc`
+    /// is the code of a step that `creates` or `removes` skips.
+    fn result_field(&mut self, r: &Typed, kind: Kind, name: &str) -> Result<Typed, Reason> {
+        let code = r.code.as_str();
+        let done = r.absent == Absent::Never || self.is_known(&format!("{code}.succeeded"));
+        let other = |absent: &'static str| {
+            if done {
+                Absent::Never
+            } else {
+                Absent::Skipped(absent)
+            }
+        };
+        let field = |field: &str, ty: Ty, absent: Absent| {
+            Ok(Typed {
+                absent,
+                ..Typed::new(format!("{code}.{field}"), ty, level::ATOM)
+            })
+        };
+        let state = |field: &str| Ok(Typed::new(format!("{code}.{field}"), Ty::Bool, level::ATOM));
+        match (kind, name) {
+            // A result cannot always tell whether it changed something.
+            (_, "changed") => Ok(Typed::test(
+                format!("{code}.changed == true"),
+                level::TEST,
+                format!("{code}.changed != true"),
+                level::TEST,
+            )),
+            (_, "failed") => state("failed"),
+            (_, "skipped") => state("skipped"),
+            (Kind::Process, "stdout") => field("text", Ty::Str, other("\"\"")),
+            (Kind::Process, "stderr") => {
+                let inner = field("stderr", Ty::Str, other("\"\""))?.present()?;
+                Ok(Typed::new(format!("trim({})", inner.code), Ty::Str, level::ATOM))
+            }
+            (Kind::Process, "stdout_lines" | "stderr_lines") => {
+                let from = if name == "stdout_lines" { "text" } else { "stderr" };
+                let inner = field(from, Ty::Str, other("\"\""))?.present()?;
+                Ok(Typed::new(format!("lines({})", inner.code), Ty::strings(), level::ATOM))
+            }
+            (Kind::Process, "rc") => {
+                let absent = match &r.absent {
+                    _ if done => Absent::Null("-1"),
+                    Absent::Skipped(rc) => Absent::Skipped(rc),
+                    _ => Absent::Skipped("-1"),
+                };
+                field("exitCode", Ty::Int, absent)
+            }
+            (Kind::Stat, "stat") => Ok(Typed {
+                absent: r.absent.clone(),
+                ..Typed::new(code, Ty::Stat, level::ATOM)
+            }),
+            (Kind::Read, "content") => field("output", Ty::Encoded, other("\"\"")),
+            (Kind::Http, "status") => field("statusCode", Ty::Int, other("-1")),
+            (Kind::Http, "content") => field("body", Ty::Str, other("\"\"")),
+            (Kind::Http, "json") => {
+                let body = field("body", Ty::Str, other("\"{}\""))?.present()?;
+                Ok(Typed::new(format!("json.decode({})", body.code), Ty::Any, level::ATOM))
+            }
+            (Kind::Loop, "results") => Err(
+                "the results of a loop are not converted: use an output in the step, and items of its result".into(),
+            ),
+            _ => Err(format!("the field {name} of the result is not converted")),
+        }
+    }
+
+    /// A field of `r.stat` of the module `stat`.
+    fn stat_field(&mut self, r: &Typed, name: &str) -> Result<Typed, Reason> {
+        let output = format!("{}.output", r.code);
+        let exists = if r.absent == Absent::Never {
+            Typed::test(
+                format!("{output} != null"),
+                level::TEST,
+                format!("{output} == null"),
+                level::TEST,
+            )
+        } else {
+            Typed::test(
+                format!("{output} has value"),
+                level::TEST,
+                format!("not {output} has value"),
+                level::NOT,
+            )
+        };
+        let exists = Typed {
+            yes: vec![output.clone()],
+            ..exists
+        };
+        let known = self.is_known(&output);
+        let kind = match name {
+            "exists" => return Ok(if known { Typed::bool(true) } else { exists }),
+            "isdir" => "directory",
+            "isreg" => "file",
+            "islnk" => "link",
+            "size" if known => {
+                return Ok(Typed::new(format!("{output}.size"), Ty::Int, level::ATOM));
+            }
+            "mode" if known => {
+                let code = format!("{output}.permissions");
+                return Ok(Typed::new(code, Ty::Mode, level::ATOM));
+            }
+            "size" | "mode" => {
+                return Err(format!(
+                    "stat.{name} is converted only after a test of stat.exists in the same condition"
+                ));
+            }
+            _ => return Err(format!("the field stat.{name} is not converted")),
+        };
+        let test = Typed::test(
+            format!("{output}.kind == \"{kind}\""),
+            level::TEST,
+            format!("{output}.kind != \"{kind}\""),
+            level::TEST,
+        );
+        Ok(if known { test } else { both(exists, test) })
+    }
+
+    fn index(&mut self, base: &Expr, index: &Expr, line: usize) -> Result<Typed, Reason> {
+        let b = self.expr(base, None, line)?;
+        match (b.ty.clone(), index) {
+            (Ty::List(t), Expr::Int(n)) => {
+                let b = b.present()?;
+                let code = if *n < 0 {
+                    if !is_name(&b.code) {
+                        return Err("an index from the end is converted only for a name".into());
+                    }
+                    format!("{0}[len({0}) - {1}]", b.code, -n)
+                } else {
+                    format!("{}[{n}]", b.at(level::ATOM))
+                };
+                Ok(Typed::new(code, *t, level::ATOM))
+            }
+            (Ty::Any, Expr::Int(n)) if *n >= 0 => Ok(Typed {
+                absent: Absent::Skipped("\"\""),
+                ..Typed::new(format!("{}[{n}]", b.at(level::ATOM)), Ty::Any, level::ATOM)
+            }),
+            _ => Err("a computed index is not converted".into()),
+        }
+    }
+
+    fn operator(
+        &mut self,
+        op: Op,
+        a: &Expr,
+        b: &Expr,
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        match op {
+            Op::Concat => {
+                let mut parts = Vec::new();
+                for e in [a, b] {
+                    let t = self.expr(e, Some(&Ty::Str), line)?;
+                    parts.extend(t.into_parts()?);
+                }
+                return Ok(Typed::joined(parts));
+            }
+            Op::FloorDiv | Op::Mod | Op::Pow => {
+                return Err(unknown(format!("the operator {}", op.text())));
+            }
+            Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
+                return self.compare(op, a, b, line);
+            }
+            Op::In => return self.contains(a, b, line),
+            Op::NotIn => return Ok(self.contains(a, b, line)?.negated()),
+            Op::Add | Op::Sub | Op::Mul | Op::Div => {}
+        }
+        let number = Some(want.filter(|w| matches!(w, Ty::Float)).unwrap_or(&Ty::Int));
+        // A literal says what the other operand is.
+        let hint = |e: &Expr| match e {
+            Expr::Str(_) => Some(Ty::Str),
+            Expr::Float(_) => Some(Ty::Float),
+            Expr::List(_) => Some(Ty::strings()),
+            _ => None,
+        };
+        let hint = hint(a).or(hint(b));
+        let place = hint.as_ref().or(number);
+        let a = self.expr(a, place, line)?.present()?;
+        let b = self.expr(b, place, line)?.present()?;
+        let (sign, level) = match op {
+            Op::Add => ("+", level::SUM),
+            Op::Sub => ("-", level::SUM),
+            Op::Mul => ("*", level::PRODUCT),
+            _ => ("/", level::PRODUCT),
+        };
+        let join =
+            |a: String, b: String, ty: Ty| Ok(Typed::new(format!("{a} {sign} {b}"), ty, level));
+        match (&a.ty, &b.ty) {
+            (Ty::Str, Ty::Str) if op == Op::Add => {
+                let mut parts = a.into_parts()?;
+                parts.extend(b.into_parts()?);
+                Ok(Typed::joined(parts))
+            }
+            (Ty::List(_) | Ty::Empty, Ty::List(_) | Ty::Empty) if op == Op::Add => {
+                let ty =
+                    a.ty.common(&b.ty)
+                        .ok_or("two lists with elements of different types are not joined")?;
+                Ok(Typed::new(
+                    format!("concat({}, {})", a.code, b.code),
+                    ty,
+                    level::ATOM,
+                ))
+            }
+            (Ty::Int, Ty::Int) if op != Op::Div => join(a.at(level), b.at(level + 1), Ty::Int),
+            // The division of Python gives a float.
+            (Ty::Int | Ty::Float, Ty::Int | Ty::Float) => {
+                let float = |t: &Typed, level: u8, literal: bool| match t.ty {
+                    Ty::Float => t.at(level),
+                    _ if literal && t.code.bytes().all(|b| b.is_ascii_digit()) => t.code.clone(),
+                    _ => format!("convert[float]({})", t.code),
+                };
+                join(
+                    float(&a, level, false),
+                    float(&b, level + 1, true),
+                    Ty::Float,
+                )
+            }
+            _ => Err(format!(
+                "{sign} is converted only between two numbers, two texts or two lists"
+            )),
+        }
+    }
+
+    fn compare(&mut self, op: Op, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
+        let (sign, opposite) = match op {
+            Op::Eq => ("==", "!="),
+            Op::Ne => ("!=", "=="),
+            Op::Lt => ("<", ">="),
+            Op::Le => ("<=", ">"),
+            Op::Gt => (">", "<="),
+            _ => (">=", "<"),
+        };
+        let equality = matches!(op, Op::Eq | Op::Ne);
+        for (value, other) in [(a, b), (b, a)] {
+            if *value == Expr::None {
+                if !equality {
+                    return Err("none is converted only with == and !=".into());
+                }
+                let test = self.is(other, "none", &Args::default(), line)?;
+                return Ok(if op == Op::Eq { test } else { test.negated() });
+            }
+        }
+        let hint = |e: &Expr| match e {
+            Expr::Str(_) => Some(Ty::Str),
+            Expr::Int(_) => Some(Ty::Int),
+            Expr::Float(_) => Some(Ty::Float),
+            Expr::Bool(_) => Some(Ty::Bool),
+            _ => None,
+        };
+        let (ha, hb) = (hint(a), hint(b));
+        let a = self.expr(a, hb.as_ref(), line)?;
+        let b = self.expr(b, ha.as_ref(), line)?;
+        if let Some((a, b)) = self
+            .translated(&a, &b)?
+            .or(self.translated(&b, &a)?.map(|(b, a)| (a, b)))
+        {
+            return Ok(Typed::test(
+                format!("{a} {sign} {b}"),
+                level::TEST,
+                format!("{a} {opposite} {b}"),
+                level::TEST,
+            ));
+        }
+        if equality {
+            // x == true is x.
+            for (value, other) in [(&a, &b), (&b, &a)] {
+                if let Some(constant) = other.constant()
+                    && value.ty == Ty::Bool
+                {
+                    let value = value.clone().present()?;
+                    return Ok(if constant == (op == Op::Eq) {
+                        value
+                    } else {
+                        value.negated()
+                    });
+                }
+            }
+        }
+        let raw = |t: &Typed| equality && matches!(t.absent, Absent::Null(_));
+        let a = if raw(&a) { a } else { a.present()? };
+        let b = if raw(&b) { b } else { b.present()? };
+        let fits = match (&a.ty, &b.ty) {
+            (Ty::Any, t) | (t, Ty::Any) => equality && t.is_scalar(),
+            (Ty::Int, Ty::Float) => a.code.bytes().all(|b| b.is_ascii_digit()),
+            (Ty::Float, Ty::Int) => b.code.bytes().all(|b| b.is_ascii_digit()),
+            (a, b) if a.common(b).is_some() => {
+                equality || matches!(a, Ty::Int | Ty::Float | Ty::Str)
+            }
+            _ => {
+                return Err("a comparison of two values with different types is not converted: Python never counts a text and a number as equal".into());
+            }
+        };
+        if !fits {
+            return Err(format!("{sign} between these values is not converted"));
+        }
+        let (x, y) = (a.at(level::SUM), b.at(level::SUM));
+        Ok(Typed {
+            secret: a.secret || b.secret,
+            ..Typed::test(
+                format!("{x} {sign} {y}"),
+                level::TEST,
+                format!("{x} {opposite} {y}"),
+                level::TEST,
+            )
+        })
+    }
+
+    /// The sides of a comparison of a fact with a literal of Ansible, in the
+    /// values of Runcil.
+    fn translated(&self, fact: &Typed, other: &Typed) -> Result<Option<(String, String)>, Reason> {
+        let names: &[(&str, &str)] = match fact.ty {
+            Ty::Distribution => &DISTRIBUTIONS,
+            Ty::Family => &FAMILIES,
+            Ty::Major => {
+                let Some(text) = &other.known else {
+                    return Err("the major version is compared only with a literal".into());
+                };
+                let n: i64 = text
+                    .parse()
+                    .map_err(|_| format!("the major version {text:?} is no number"))?;
+                return Ok(Some((fact.at(level::SUM), n.to_string())));
+            }
+            Ty::Mode => {
+                let mode = other
+                    .known
+                    .as_deref()
+                    .and_then(|t| i64::from_str_radix(t, 8).ok());
+                let Some(mode) = mode else {
+                    return Err("a mode is compared only with a literal such as \"0644\"".into());
+                };
+                return Ok(Some((fact.at(level::SUM), format!("0o{mode:o}"))));
+            }
+            _ => return Ok(None),
+        };
+        let Some(text) = &other.known else {
+            return Err(format!("{} is compared only with a literal", fact.code));
+        };
+        match names.iter().find(|(a, _)| a == text) {
+            Some((_, id)) => Ok(Some((fact.at(level::SUM), source::string(id)))),
+            None => Err(format!(
+                "{text} is no name that the converter knows: compare {} with its value on that system",
+                fact.code
+            )),
+        }
+    }
+
+    fn contains(&mut self, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
+        // inventory_hostname in groups['web'] asks for a group of the host.
+        if let (Expr::Name(n), Expr::Attr(groups, group)) = (a, b)
+            && n == "inventory_hostname"
+            && matches!(groups.as_ref(), Expr::Name(g) if g == "groups")
+        {
+            let code = format!("{} in {}.groups", source::string(group), self.host(line));
+            let not = code.replacen(" in ", " not in ", 1);
+            let test = Typed::test(code, level::TEST, not, level::TEST);
+            if self.st.render.is_some() {
+                return self.pass(&Expr::Name(format!("in_{group}")), test);
+            }
+            return Ok(test);
+        }
+        let member = |x: String, list: String| {
+            Typed::test(
+                format!("{x} in {list}"),
+                level::TEST,
+                format!("{x} not in {list}"),
+                level::TEST,
+            )
+        };
+        let left = self.expr(a, None, line)?;
+        if matches!(left.ty, Ty::Distribution | Ty::Family | Ty::Major) {
+            let Expr::List(items) = b else {
+                return Err(format!("{} is compared only with literals", left.code));
+            };
+            let mut codes = Vec::new();
+            let mut subject = left.at(level::SUM);
+            for item in items {
+                let item = self.expr(item, None, line)?;
+                if let Some((x, y)) = self.translated(&left, &item)? {
+                    subject = x;
+                    codes.push(y);
+                }
+            }
+            return Ok(member(subject, format!("[{}]", codes.join(", "))));
+        }
+        let left = left.present()?;
+        let place = match &left.ty {
+            Ty::Str => None,
+            t => Some(Ty::List(Box::new(t.clone()))),
+        };
+        let right = self.expr(b, place.as_ref(), line)?.present()?;
+        match (&left.ty, &right.ty) {
+            (Ty::Str, Ty::Str) => {
+                let code = format!("contains({}, {})", right.code, left.code);
+                Ok(Typed::new(code, Ty::Bool, level::ATOM))
+            }
+            (x, Ty::List(t)) if x.common(t).is_some() => {
+                Ok(member(left.at(level::SUM), right.at(level::SUM)))
+            }
+            _ => {
+                Err("in is converted only for a text in a text and for an element of a list".into())
+            }
+        }
+    }
+
+    fn is(&mut self, a: &Expr, name: &str, args: &Args, line: usize) -> Result<Typed, Reason> {
+        if !args.list.is_empty() || !args.named.is_empty() {
+            return Err(unknown(format!("the test {name}")));
+        }
+        match name {
+            "defined" => self.defined(a, line),
+            "undefined" => Ok(self.defined(a, line)?.negated()),
+            "none" => {
+                let t = self.expr(a, None, line)?;
+                match &t.absent {
+                    Absent::Undefined(_) => {
+                        let no = vec![t.code.clone()];
+                        let code = t.at(level::SUM);
+                        Ok(Typed {
+                            no,
+                            ..Typed::test(
+                                format!("{code} is null"),
+                                level::TEST,
+                                format!("{code} has value"),
+                                level::TEST,
+                            )
+                        })
+                    }
+                    _ => {
+                        Err("a test for none of a value that is never null is not converted".into())
+                    }
+                }
+            }
+            "changed" | "change" | "failed" | "failure" | "succeeded" | "success"
+            | "successful" | "skipped" | "skip" => {
+                let t = self.expr(a, None, line)?;
+                let Ty::Result(kind) = t.ty else {
+                    return Err(format!(
+                        "the test {name} of a value that is no result is not converted"
+                    ));
+                };
+                let field = match name {
+                    "changed" | "change" => "changed",
+                    "skipped" | "skip" => "skipped",
+                    _ => "failed",
+                };
+                if field == "skipped" && t.absent == Absent::Skipped("0") {
+                    return Err("skipped of a step with creates or removes is not converted: Ansible does not count it as skipped".into());
+                }
+                let test = self.result_field(&t, kind, field)?;
+                if !matches!(name, "succeeded" | "success" | "successful") {
+                    return Ok(test);
+                }
+                // A skipped task counts as succeeded in Ansible.
+                if matches!(t.absent, Absent::Never | Absent::Null(_)) {
+                    let code = format!("{}.succeeded", t.code);
+                    return Ok(Typed {
+                        yes: vec![code.clone()],
+                        ..Typed::test(code, level::ATOM, test.code, level::ATOM)
+                    });
+                }
+                Ok(test.negated())
+            }
+            n => Err(unknown(format!("the test {n}"))),
+        }
+    }
+
+    /// Whether a name or a field is defined.
+    fn defined(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
+        let t = match e {
+            Expr::Name(_) | Expr::Attr(..) => self.expr(e, None, line)?,
+            _ => return Err("defined is converted only for a name and a field".into()),
+        };
+        let code = t.at(level::SUM);
+        let (yes, no) = match &t.absent {
+            // A parameter that is not given is null, and so is the parameter
+            // of a template that gets a missing field.
+            Absent::Undefined(_) if matches!(e, Expr::Name(_)) || is_name(&t.code) => {
+                ("has value", "is null")
+            }
+            Absent::Undefined(_) | Absent::Skipped(_) => ("is present", "is missing"),
+            _ => return Ok(Typed::bool(true)),
+        };
+        Ok(Typed {
+            yes: vec![t.code.clone()],
+            ..Typed::test(
+                format!("{code} {yes}"),
+                level::TEST,
+                format!("{code} {no}"),
+                level::TEST,
+            )
+        })
+    }
+
+    fn filter(
+        &mut self,
+        e: &Expr,
+        name: &str,
+        args: &Args,
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        if matches!(name, "default" | "d") {
+            return self.default(e, args, want, line);
+        }
+        if !args.named.is_empty() {
+            return Err(unknown(format!("the filter {name} with named arguments")));
+        }
+        let count = args.list.len();
+        let text = Some(&Ty::Str);
+        let list = Some(Ty::strings());
+        let list = list.as_ref();
+        let call = |code: String, ty: Ty| Ok(Typed::new(code, ty, level::ATOM));
+        match (name, count) {
+            ("lower" | "upper" | "trim", 0) => {
+                let t = self.expr(e, text, line)?;
+                if t.ty == Ty::Family && name == "lower" {
+                    return Ok(Typed { ty: Ty::Str, ..t });
+                }
+                let t = self.string_of(t)?;
+                call(format!("{name}({})", t.code), Ty::Str)
+            }
+            ("replace", 2) => {
+                let t = self.expr(e, text, line)?;
+                let t = self.string_of(t)?;
+                let old = self.string_arg(&args.list[0], line)?;
+                let new = self.string_arg(&args.list[1], line)?;
+                call(
+                    format!("replace({}, {}, {})", t.code, old.code, new.code),
+                    Ty::Str,
+                )
+            }
+            ("join", 0 | 1) => {
+                let t = self.expr(e, list, line)?.present()?;
+                let separator = match args.list.first() {
+                    Some(s) => self.string_arg(s, line)?.code,
+                    None => "\"\"".to_owned(),
+                };
+                let items = match &t.ty {
+                    Ty::List(e) if **e == Ty::Str => t.code,
+                    Ty::List(e) if **e == Ty::Int => {
+                        let n = self.free_ident("n");
+                        self.st.used.remove(&n);
+                        format!("[\"${n}\" for {n} in {}]", t.at(level::ELSE))
+                    }
+                    _ => {
+                        return Err("join is converted only for a list of texts or integers".into());
+                    }
+                };
+                call(format!("join({items}, {separator})"), Ty::Str)
+            }
+            ("split", 1) => {
+                let t = self.string_arg(e, line)?;
+                let separator = self.string_arg(&args.list[0], line)?;
+                call(
+                    format!("split({}, {})", t.code, separator.code),
+                    Ty::strings(),
+                )
+            }
+            ("length" | "count", 0) => {
+                let t = self.expr(e, list, line)?.present()?;
+                match t.ty {
+                    Ty::Str | Ty::List(_) => call(format!("len({})", t.code), Ty::Int),
+                    Ty::Empty => call("0".into(), Ty::Int),
+                    _ => Err("length is converted only for a text and a list".into()),
+                }
+            }
+            ("first" | "last", 0) => {
+                let t = self.expr(e, list, line)?.present()?;
+                let Ty::List(element) = t.ty.clone() else {
+                    return Err(format!("{name} is converted only for a list"));
+                };
+                if name == "first" {
+                    return call(format!("{}[0]", t.at(level::ATOM)), *element);
+                }
+                if is_name(&t.code) {
+                    return call(format!("{0}[len({0}) - 1]", t.code), *element);
+                }
+                if *element != Ty::Str {
+                    return Err("last is converted only for a list of texts".into());
+                }
+                Ok(Typed::new(
+                    format!("last({}) ?? \"\"", t.code),
+                    Ty::Str,
+                    level::ELSE,
+                ))
+            }
+            ("int", 0) => {
+                // The division of Python, cut to an integer, is the one of
+                // Runcil.
+                if let Expr::Op(Op::Div, a, b) = e {
+                    let a = self.expr(a, Some(&Ty::Int), line)?.present()?;
+                    let b = self.expr(b, Some(&Ty::Int), line)?.present()?;
+                    if a.ty == Ty::Int && b.ty == Ty::Int {
+                        let code =
+                            format!("{} / {}", a.at(level::PRODUCT), b.at(level::PRODUCT + 1));
+                        return Ok(Typed::new(code, Ty::Int, level::PRODUCT));
+                    }
+                }
+                let t = self.expr(e, Some(&Ty::Int), line)?.present()?;
+                match t.ty {
+                    Ty::Int => Ok(t),
+                    Ty::Major => Ok(Typed { ty: Ty::Int, ..t }),
+                    Ty::Str => call(format!("parse[int]({})", t.code), Ty::Int),
+                    _ => Err("int is converted only for a text and an integer".into()),
+                }
+            }
+            ("string", 0) => {
+                let t = self.expr(e, text, line)?;
+                self.string_of(t)
+            }
+            ("bool", 0) => {
+                let t = self.expr(e, Some(&Ty::Bool), line)?.present()?;
+                match t.ty {
+                    Ty::Bool => Ok(t),
+                    Ty::Str => match t.known.as_deref().map(str::to_lowercase).as_deref() {
+                        Some(s) => Ok(Typed::bool(matches!(s, "yes" | "on" | "1" | "true"))),
+                        None => Ok(Typed::new(
+                            format!("lower({}) in [\"yes\", \"on\", \"1\", \"true\"]", t.code),
+                            Ty::Bool,
+                            level::TEST,
+                        )),
+                    },
+                    Ty::Int => {
+                        let code = t.at(level::SUM);
+                        Ok(Typed::test(
+                            format!("{code} == 1"),
+                            level::TEST,
+                            format!("{code} != 1"),
+                            level::TEST,
+                        ))
+                    }
+                    _ => Err("bool is converted only for a text and an integer".into()),
+                }
+            }
+            ("to_json" | "to_yaml", 0) => {
+                let t = self.expr(e, None, line)?.present()?;
+                if !data(&t.ty) {
+                    return Err(format!("{name} is converted only for data"));
+                }
+                let function = if name == "to_json" { "json" } else { "yaml" };
+                if t.ty == Ty::Empty {
+                    return Err(format!("{name} of an empty list is not converted"));
+                }
+                let t = self.closed(t, "value")?;
+                call(format!("{function}({})", t.code), Ty::Str)
+            }
+            ("from_json" | "from_yaml", 0) => {
+                let t = self.string_arg(e, line)?;
+                let function = if name == "from_json" { "json" } else { "yaml" };
+                call(format!("{function}.decode({})", t.code), Ty::Any)
+            }
+            ("b64encode", 0) => {
+                let t = self.string_arg(e, line)?;
+                call(
+                    format!("base64.encode(convert[bytes]({}))", t.code),
+                    Ty::Str,
+                )
+            }
+            ("b64decode", 0) => {
+                let t = self.expr(e, text, line)?;
+                if t.ty == Ty::Encoded {
+                    return Ok(Typed { ty: Ty::Str, ..t });
+                }
+                let t = self.string_of(t)?;
+                call(
+                    format!("convert[string](base64.decode({}))", t.code),
+                    Ty::Str,
+                )
+            }
+            ("basename", 0) => {
+                let t = self.string_arg(e, line)?;
+                call(
+                    format!("regex.replace({}, \"^.*/\", \"\")", t.code),
+                    Ty::Str,
+                )
+            }
+            ("dirname", 0) => {
+                let t = self.string_arg(e, line)?;
+                call(
+                    format!(
+                        "regex.replace({}, '^(?:(.*[^/])/+|(/+)|)[^/]*$', '$1$2')",
+                        t.code
+                    ),
+                    Ty::Str,
+                )
+            }
+            ("unique" | "sort", 0) => {
+                let t = self.expr(e, list, line)?.present()?;
+                match &t.ty {
+                    Ty::List(e) if matches!(**e, Ty::Str | Ty::Int) => {
+                        if name == "sort" && **e == Ty::Str {
+                            self.note(
+                                line,
+                                "sort puts capital letters before small ones, and Jinja2 ignores the case".into(),
+                            );
+                        }
+                        let ty = t.ty.clone();
+                        call(format!("{name}({})", t.code), ty)
+                    }
+                    _ => Err(format!(
+                        "{name} is converted only for a list of texts or integers"
+                    )),
+                }
+            }
+            ("regex_replace", 1 | 2) => {
+                let t = self.string_arg(e, line)?;
+                let (pattern, groups) = pattern(&args.list[0])?;
+                let new = match args.list.get(1) {
+                    Some(Expr::Str(s)) => source::string(&replacement(s, groups)?),
+                    Some(_) => {
+                        return Err(
+                            "a computed replacement of regex_replace is not converted".into()
+                        );
+                    }
+                    None => "\"\"".into(),
+                };
+                call(
+                    format!(
+                        "regex.replace({}, {}, {new})",
+                        t.code,
+                        source::string(&pattern)
+                    ),
+                    Ty::Str,
+                )
+            }
+            ("regex_search", 1) => {
+                let t = self.string_arg(e, line)?;
+                let (pattern, _) = pattern(&args.list[0])?;
+                let pattern = source::string(&pattern);
+                if want == Some(&Ty::Bool) {
+                    return call(format!("regex.matches({}, {pattern})", t.code), Ty::Bool);
+                }
+                call(
+                    format!("(regex.find({}, {pattern}) ?? [\"\"])[0]", t.code),
+                    Ty::Str,
+                )
+            }
+            _ if LISTED.contains(&name) => {
+                Err(unknown(format!("the filter {name} with these arguments")))
+            }
+            _ => Err(unknown(format!("the filter {name}"))),
+        }
+    }
+
+    /// The string that Ansible makes of a value.
+    fn string_of(&mut self, t: Typed) -> Result<Typed, Reason> {
+        let t = t.present()?;
+        if t.ty == Ty::Str {
+            return Ok(t);
+        }
+        Ok(Typed::joined(t.into_parts()?))
+    }
+
+    fn string_arg(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
+        let t = self.expr(e, Some(&Ty::Str), line)?;
+        self.string_of(t)
+    }
+
+    fn default(
+        &mut self,
+        e: &Expr,
+        args: &Args,
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        let mut also_false = false;
+        for (name, value) in args
+            .named
+            .iter()
+            .map(|(n, v)| (n.as_str(), v))
+            .chain(args.list.get(1).map(|v| ("boolean", v)))
+        {
+            match (name, value) {
+                ("boolean", Expr::Bool(b)) => also_false = *b,
+                _ => return Err("default with these arguments is not converted".into()),
+            }
+        }
+        let empty = Expr::Str(String::new());
+        let other = args.list.first().unwrap_or(&empty);
+        let omit = matches!(other, Expr::Name(n) if n == "omit");
+        if omit {
+            return self.omitted(e, want, line);
+        }
+        let d = self.expr(other, want, line)?.present()?;
+        let hint = if d.ty == Ty::Empty {
+            want.cloned().or(Some(Ty::strings()))
+        } else {
+            Some(d.ty.clone())
+        };
+        // The checker does not compare a value with one of another type, so
+        // an unknown variable takes the type of its default.
+        let t = self.expr(e, hint.as_ref(), line)?;
+        let out = match &t.absent {
+            Absent::Never | Absent::Omit => t,
+            _ => {
+                let ty =
+                    t.ty.common(&d.ty)
+                        .or((t.ty == Ty::Any).then_some(Ty::Any))
+                        .ok_or("a default with another type than the value is not converted")?;
+                Typed {
+                    secret: t.secret || d.secret,
+                    ..Typed::new(
+                        format!("{} ?? {}", t.at(level::OR), d.at(level::ELSE)),
+                        ty,
+                        level::ELSE,
+                    )
+                }
+            }
+        };
+        if !also_false {
+            return Ok(out);
+        }
+        if out.ty == Ty::Bool && d.ty == Ty::Bool {
+            return Ok(match d.constant() {
+                Some(true) => Typed::bool(true),
+                Some(false) => out,
+                None => Typed::new(
+                    format!("{} or {}", out.at(level::OR), d.at(level::AND)),
+                    Ty::Bool,
+                    level::OR,
+                ),
+            });
+        }
+        let ty = out.ty.clone();
+        let value = out.clone();
+        let test = self.truth_of(Typed {
+            known: None,
+            parts: None,
+            ..out
+        })?;
+        let ty = ty
+            .common(&d.ty)
+            .ok_or("a default with another type than the value is not converted")?;
+        Ok(Typed::new(
+            format!(
+                "{} if {} else {}",
+                value.at(level::ELSE),
+                test.at(level::ELSE),
+                d.at(level::IF)
+            ),
+            ty,
+            level::IF,
+        ))
+    }
+
+    /// `x | default(omit)`: the option is left out where `x` has no value.
+    fn omitted(&mut self, e: &Expr, want: Option<&Ty>, line: usize) -> Result<Typed, Reason> {
+        if let Expr::Name(name) = e
+            && self.var(name)?.is_none()
+            && !crate::play::magic(name)
+        {
+            let zero = match want.unwrap_or(&Ty::Str) {
+                Ty::Str => "\"\"",
+                Ty::Int => "0",
+                Ty::Bool => "false",
+                Ty::List(_) => "[]",
+                _ => return Err("default(omit) of this option is not converted".into()),
+            };
+            let ty = want.cloned().unwrap_or(Ty::Str);
+            let b = self.parameter(name, ty, Some(zero.into()), false, line)?;
+            if let Some(p) = self.st.file.params.iter_mut().find(|p| p.name == b.ident) {
+                p.doc = vec!["Used only where it is given.".into()];
+            }
+            self.st.omitted.insert(b.ident.clone());
+        }
+        let t = self.expr(e, want, line)?;
+        if self.st.omitted.contains(&t.code) {
+            return Ok(Typed {
+                code: format!("args.{}", t.code),
+                absent: Absent::Omit,
+                ..t
+            });
+        }
+        Ok(match t.absent {
+            Absent::Undefined(_) if matches!(e, Expr::Attr(..)) => Typed {
+                absent: Absent::Omit,
+                ..t
+            },
+            Absent::Never => t,
+            _ => return Err("default(omit) of this value is not converted".into()),
+        })
+    }
+
+    /// The condition of `when`, `failed_when`, `changed_when` or `until`.
+    pub(crate) fn condition(&mut self, a: &Arg, line: usize) -> Result<Typed, Reason> {
+        match a {
+            Arg::List(items) => {
+                let mut out = Typed::bool(true);
+                for item in items {
+                    let known = out.yes.clone();
+                    let next = self.under(&known, |p| p.condition(item, line))?;
+                    out = both(out, next);
+                }
+                Ok(out)
+            }
+            Arg::Scalar { value, raw, .. } => match value {
+                Scalar::Bool(b) => Ok(Typed::bool(*b)),
+                Scalar::Str(s) => {
+                    let e = jinja::parse(s).map_err(|e| unread(s, &e))?;
+                    self.truth(&e, line).map_err(|r| self.about(s, r))
+                }
+                Scalar::Template(t) => {
+                    let pieces = jinja::pieces(t).map_err(|e| unread(t, &e))?;
+                    match pieces.as_slice() {
+                        [Piece::Insert(e)] => self.truth(e, line).map_err(|r| self.about(t, r)),
+                        _ => Err(format!(
+                            "the condition {t:?} has marks of Jinja2 inside an expression: write the expression without them"
+                        )),
+                    }
+                }
+                _ => Err(format!("the condition {raw:?} is not converted")),
+            },
+            Arg::Map(_) => Err("a condition is a mapping".into()),
+        }
+    }
+}
+
+/// The filters of the list in docs/convert.md.
+const LISTED: [&str; 23] = [
+    "lower",
+    "upper",
+    "trim",
+    "replace",
+    "join",
+    "split",
+    "length",
+    "count",
+    "first",
+    "last",
+    "int",
+    "string",
+    "bool",
+    "to_json",
+    "from_json",
+    "to_yaml",
+    "from_yaml",
+    "b64encode",
+    "b64decode",
+    "unique",
+    "sort",
+    "regex_replace",
+    "regex_search",
+];
+
+/// `a and b`.
+pub(crate) fn both(a: Typed, b: Typed) -> Typed {
+    let code = match (a.constant(), b.constant()) {
+        (Some(false), _) | (_, Some(false)) => return Typed::bool(false),
+        (Some(true), _) => return b,
+        (_, Some(true)) => return a,
+        _ => format!("{} and {}", a.at(level::AND), b.at(level::NOT)),
+    };
+    let mut yes = a.yes;
+    yes.extend(b.yes);
+    Typed {
+        yes,
+        secret: a.secret || b.secret,
+        ..Typed::new(code, Ty::Bool, level::AND)
+    }
+}
+
+/// Whether a value of the type can be written as JSON.
+fn data(ty: &Ty) -> bool {
+    match ty {
+        Ty::Str | Ty::Int | Ty::Bool | Ty::Float | Ty::Any | Ty::Empty => true,
+        Ty::List(t) => data(t),
+        Ty::Record(fields) => fields.iter().all(|f| data(&f.ty)),
+        _ => false,
+    }
+}
+
+/// A record between braces.
+pub(crate) fn record_of(fields: Vec<(String, Typed)>) -> Result<Typed, Reason> {
+    if fields.is_empty() {
+        return Err("an empty mapping is not converted".into());
+    }
+    let mut codes = Vec::new();
+    let mut types = Vec::new();
+    let mut secret = false;
+    for (name, value) in fields {
+        let value = value.present()?;
+        let key = if is_name(&name) {
+            name.clone()
+        } else {
+            source::string(&name)
+        };
+        secret |= value.secret;
+        codes.push(format!("{key}: {}", value.code));
+        types.push(Field {
+            name,
+            ty: value.ty,
+            optional: false,
+        });
+    }
+    Ok(Typed {
+        secret,
+        ..Typed::new(
+            format!("{{{}}}", codes.join(", ")),
+            Ty::Record(types),
+            level::ATOM,
+        )
+    })
+}
+
+fn unread(text: &str, e: &jinja::Error) -> Reason {
+    format!("the expression {text:?} is not converted: {e}")
+}
+
+/// A pattern of Python as one of Runcil, and the number of its groups.
+fn pattern(e: &Expr) -> Result<(String, usize), Reason> {
+    let Expr::Str(s) = e else {
+        return Err("a computed regular expression is not converted".into());
+    };
+    checked_pattern(s)
+}
+
+/// The pattern, if it is one of Runcil, with the number of its groups.
+pub(crate) fn checked_pattern(s: &str) -> Result<(String, usize), Reason> {
+    let p = Pattern::new(s).map_err(|e| {
+        let (PatternError::Invalid(why) | PatternError::TooLarge(why)) = e;
+        format!(
+            "the regular expression {s:?} is not converted: Runcil has a subset of RE2, and {why}"
+        )
+    })?;
+    Ok((s.to_owned(), p.groups()))
+}
+
+/// The replacement of `re.sub` in the form of `regex.replace`.
+fn replacement(s: &str, groups: usize) -> Result<String, Reason> {
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '$' => out.push_str("$$"),
+            '\\' => {
+                let number = match chars.next() {
+                    Some('\\') => {
+                        out.push('\\');
+                        continue;
+                    }
+                    Some('n') => {
+                        out.push('\n');
+                        continue;
+                    }
+                    Some(d) if d.is_ascii_digit() && d != '0' => d.to_string(),
+                    Some('g') => {
+                        let rest: String = chars.by_ref().take_while(|c| *c != '>').collect();
+                        rest.trim_start_matches('<').to_owned()
+                    }
+                    _ => return Err(format!("the replacement {s:?} is not converted")),
+                };
+                match number.parse::<usize>() {
+                    Ok(n) if n <= groups => out.push_str(&format!("${{{n}}}")),
+                    _ => {
+                        return Err(format!(
+                            "the replacement {s:?} names a group that the pattern does not have"
+                        ));
+                    }
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    // The short form where nothing after it could belong to the number.
+    for n in 0..=groups.min(9) {
+        let long = format!("${{{n}}}");
+        let mut at = 0;
+        while let Some(i) = out[at..].find(&long).map(|i| i + at) {
+            let end = i + long.len();
+            if out[end..].starts_with(|c: char| c.is_ascii_digit()) {
+                at = end;
+            } else {
+                out.replace_range(i..end, &format!("${n}"));
+                at = i + 2;
+            }
+        }
+    }
+    Ok(out)
+}

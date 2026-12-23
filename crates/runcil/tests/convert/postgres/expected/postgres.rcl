@@ -18,28 +18,28 @@ values:
 sudo.package ["postgresql", "postgresql-contrib"]:
     title: "Install the server"
 
-sudo.file.line "/etc/postgresql/$(pg_version)/main/pg_hba.conf":
+sudo.file.line "/etc/postgresql/$pg_version/main/pg_hba.conf":
     title: "Allow the application network"
-    line: "host $(app_db) $(app_user) 10.0.0.0/8 scram-sha-256"
+    line: "host $app_db $app_user 10.0.0.0/8 scram-sha-256"
     notify: reload_postgresql
 
-sudo.file.line "/etc/postgresql/$(pg_version)/main/postgresql.conf":
+sudo.file.line "/etc/postgresql/$pg_version/main/postgresql.conf":
     title: "Listen on every address"
     line: "listen_addresses = '*'"
     pattern: "^#?listen_addresses"
     notify: reload_postgresql
 
-# Create the role and the database
+group "Create the role and the database":
+    steps:
+        become_postgres.exec "createuser --no-superuser $app_user" as role:
+            title: "Create the role"
+            policy:
+                failedWhen: false
+                changedWhen: false
 
-become_postgres.exec ["createuser", "--no-superuser", app_user] as role:
-    title: "Create the role"
-    policy:
-        failedWhen: false
-        changedWhen: false
-
-become_postgres.exec ["createdb", "-O", app_user, app_db]:
-    title: "Create the database"
-    creates: "/var/lib/postgresql/$(pg_version)/main/base/$(app_db)"
+        become_postgres.exec "createdb -O $app_user $app_db":
+            title: "Create the database"
+            creates: "/var/lib/postgresql/$pg_version/main/base/$app_db"
 
 sudo.service "postgresql":
     title: "Enable the service"

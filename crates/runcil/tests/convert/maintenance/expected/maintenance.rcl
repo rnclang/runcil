@@ -2,39 +2,37 @@
 ##
 ## Converted from maintenance.yml:1. Ansible ran the play on the hosts app.
 
-## Runs the tasks with the tag patch. --tag-patch=false skips them.
-param tag_patch: bool = true
-## Runs the tasks with the tag security. --tag-security=false skips them.
-param tag_security: bool = true
 param wrong_level: bool
 
 values:
     reboot_after_patch: false
     hosts_use_dnf: false
 
+@tags(patch)
 sudo.package.upgrade:
     title: "Upgrade the packages"
-    when: tag_patch
     refresh: true
 
+@tags(patch)
 sudo.package.upgrade:
     title: "Upgrade with removals"
-    when: tag_patch and reboot_after_patch
+    when: reboot_after_patch
     allowRemove: true
 
+@tags(patch)
 sudo.package.upgrade:
     title: "Upgrade the packages with dnf"
-    when: tag_patch and hosts_use_dnf
+    when: hosts_use_dnf
 
+@tags(patch, security)
 sudo.package "openssl":
     title: "Upgrade openssl"
-    when: tag_patch and tag_security
     state: "latest"
     refresh: true
 
+@tags(patch)
 sudo.fs.stat "/var/run/reboot-required" as reboot_flag:
     title: "Check if a reboot is needed"
-    when: tag_patch
 
 message "Patched by the maintenance play":
     title: "Show the time of the patch"
@@ -61,5 +59,5 @@ fail "The patch level is wrong":
     title: "Fail on a bad patch level"
     when: wrong_level
 
-message "patch_level: $(patch_level)":
+message "patch_level: $patch_level":
     title: "Debug a variable"

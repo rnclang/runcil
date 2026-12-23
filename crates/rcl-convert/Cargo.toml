@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 rcl-fmt.workspace = true
+rcl-value.workspace = true
 saphyr-parser = "0.4.1"
 
 [lints]

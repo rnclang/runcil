@@ -1,3 +1,2 @@
-maintenance.yml:1: note: the tags became the parameters tag_patch, tag_security: --tag-patch=false skips the tasks of a tag, and a task with two tags runs only if both are true; nothing corresponds to --tags of Ansible, which runs only the tasks of the tags that it names
 maintenance.yml:21: note: package.upgrade stops if the upgrade would remove a package, where dnf of Ansible replaces it: add allowRemove: true if the upgrade may remove packages
 maintenance.yml:65: note: the variable wrong_level became the parameter wrong_level

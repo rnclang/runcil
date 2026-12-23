@@ -1,0 +1,7 @@
+750 /srv/web/conf.d
+640 /srv/web/conf.d/blog.conf
+640 /srv/web/conf.d/shop.conf
+644 /srv/web/lines
+750 /srv/web/logs
+644 /srv/web/main.conf
+644 /srv/web/reloads

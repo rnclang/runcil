@@ -1,0 +1,3 @@
+tags.yml:18: note: the result version is named version_var
+tags.yml:35: note: the tag stage:prod is named stage_prod
+tags.yml:49: not converted: a tag inside rescue or always of a block is not converted: these steps run with their block

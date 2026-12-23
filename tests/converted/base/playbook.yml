@@ -1,0 +1,32 @@
+# The base of every host: facts, parameters with defaults, and texts that
+# are joined and searched.
+- name: Set up the base
+  hosts: all
+  tasks:
+    - name: Create the directory
+      file:
+        path: /srv/base
+        state: directory
+
+    - name: Write the greeting
+      template:
+        src: motd.j2
+        dest: /srv/base/motd
+
+    - name: Write the time servers
+      copy:
+        dest: /srv/base/ntp.conf
+        content: "{{ ['server'] | first }} {{ (time_servers | default('a.example.com,b.example.com')) | split(',') | join('\nserver ') }}\n"
+      when: ansible_os_family == "Debian" and ansible_distribution_major_version | int >= 12
+
+    - name: Write nothing on other systems
+      copy:
+        dest: /srv/base/yum.conf
+        content: "[main]\n"
+      when: ansible_facts['os_family'] in ["RedHat", "Suse"]
+
+    - name: Write the region
+      copy:
+        dest: /srv/base/region
+        content: "{{ region }} {{ region | regex_replace('^([a-z]+)-.*$', '\\1') }}\n"
+      when: region is defined

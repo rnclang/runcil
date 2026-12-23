@@ -275,6 +275,12 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           bash tests/sample-programs.sh target/debug/runcil installer | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Run converted playbooks in containers
+        if: runner.os == 'Linux'
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/run-converted.sh "$PWD/target/debug/runcil" linux/amd64
+
       # The checker evaluates constants with the same runtime functions as
       # the program, so both runs must give the same results.
       - name: Run the evaluate cases with folding off

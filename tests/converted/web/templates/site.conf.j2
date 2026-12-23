@@ -1,0 +1,17 @@
+# {{ ansible_managed }}
+upstream {{ item.name }} {
+{% for address in item.upstreams %}
+    server {{ address }}:{{ http_port }};
+{% endfor %}
+}
+
+server {
+    listen {{ 443 if tls else 80 }}{% if tls %} ssl{% endif %};
+    server_name {{ item.domains | join(' ') }};
+    {% if item.cache is defined %}
+    proxy_cache_valid {{ item.cache }};
+    {% else %}
+    proxy_cache off;
+    {% endif %}
+    proxy_set_header Host $host;
+}

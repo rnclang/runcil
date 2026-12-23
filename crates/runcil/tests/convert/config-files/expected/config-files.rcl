@@ -48,14 +48,12 @@ sudo.link "/var/log/app":
     title: "Link the log directory"
     to: "/srv/data/log"
 
-# - name: Wait for the socket
-#   stat:
-#     path: /run/app.sock
-#   register: sock
-#   until: sock.stat.exists
-#   retries: 10
-#   delay: 3
-fail "Not converted: the condition \"sock.stat.exists\" is not converted yet (config-files.yml:55)"
+sudo.fs.stat "/run/app.sock" as sock:
+    title: "Wait for the socket"
+    policy:
+        attempts: 11
+        delay: 3s
+        failedWhen: result.output == null
 
 # - name: Set a decimal mode
 #   file:

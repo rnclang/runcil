@@ -1,0 +1,4 @@
+$[time_servers_lines]
+$[chrony_allow_lines]
+driftfile /var/lib/chrony/drift
+makestep 1.0 3

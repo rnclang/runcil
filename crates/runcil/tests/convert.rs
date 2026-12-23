@@ -256,8 +256,19 @@ const ROWS: &[Row] = &[
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["when: true"],
+        has: &["exec \"/bin/true\"\n"],
         lacks: &[],
+    },
+    Row {
+        name: "vars without an entry",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    # nothing yet\n  tasks:\n    - block:\n        - command: /bin/true\n          vars:\n      vars: ~\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["exec \"/bin/true\"\n"],
+        lacks: &["not converted", "fail"],
     },
     Row {
         name: "item in when and environment",
@@ -388,7 +399,7 @@ const ROWS: &[Row] = &[
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["\"null\""],
+        has: &["exec \"/usr/bin/printf null $x\""],
         lacks: &["not converted"],
     },
     Row {
@@ -442,8 +453,212 @@ const ROWS: &[Row] = &[
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["v$(x)"],
+        has: &["message \"v$x\""],
         lacks: &["{{"],
+    },
+    Row {
+        name: "a play with tags",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tags: web, patch\n  tasks:\n    - command: /bin/true\n      tags: [patch, make]\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["\n@unit.tags(web, patch)\n", "@tags(make)\nexec"],
+        lacks: &["param", "when"],
+    },
+    Row {
+        name: "never in a block with a tag",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - name: Deploy\n      tags: deploy\n      block:\n        - command: /bin/install\n        - command: /bin/rollback\n          tags: [never, rollback]\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "@tags(deploy)\ngroup \"Deploy\":",
+            "        @tags(never, rollback, deploy)\n        exec \"/bin/rollback\"",
+            "        exec \"/bin/install\"",
+        ],
+        lacks: &["when"],
+    },
+    Row {
+        name: "a block with never",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - name: Debug\n      tags: [never, debug]\n      block:\n        - command: /bin/one\n        - command: /bin/two\n          tags: two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "\ngroup \"Debug\":",
+            "@tags(never, debug)\n        exec \"/bin/one\"",
+            "exec \"/bin/one\"\n\n        @tags(two, never, debug)\n        exec \"/bin/two\"",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "the facts of a play with tags",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/true\n      when: ansible_os_family == 'Debian'\n      tags: patch\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["@tags(always)\nfacts as system\n", "@tags(patch)\nexec"],
+        lacks: &[],
+    },
+    Row {
+        name: "a play with never",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tags: [never, wipe]\n  tasks:\n    - command: /bin/wipe\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["@unit.tags(never, wipe)", "\nexec \"/bin/wipe\""],
+        lacks: &["@tags(never"],
+    },
+    Row {
+        name: "a play with never and a task with a tag",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tags: [never, wipe]\n  tasks:\n    - command: /bin/wipe\n      tags: disk\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:2: not converted: a tag of a task below does not open the play",
+            "\n@unit.tags(never, wipe)\n",
+            "\n@tags(disk)\nexec",
+        ],
+        lacks: &["fail"],
+    },
+    Row {
+        name: "always and never together",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/true\n      tags: [always, never, x]\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: always and never together",
+            "@tags(always, x)\nexec",
+        ],
+        lacks: &["when"],
+    },
+    Row {
+        name: "tags in rescue and always",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - block:\n        - command: /bin/true\n          tags: main\n      rescue:\n        - command: /bin/undo\n          tags: undo\n        - command: /bin/never\n          tags: never\n      tags: all-of-it\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:8: not converted: a tag inside rescue or always",
+            "a.yml:9: not converted: a task with the tag never inside rescue",
+            "        @tags(main)\n",
+            "@tags(all-of-it)\ngroup",
+            "            when: false",
+        ],
+        lacks: &["@tags(undo"],
+    },
+    Row {
+        name: "a tag of an expression",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/true\n      tags: [\"{{ x }}\", real]\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: a tag that an expression gives",
+            "@tags(real)\nexec",
+        ],
+        lacks: &["param"],
+    },
+    Row {
+        name: "tags that are no symbols",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/true\n      tags: [\"stage:prod\", 2fa, db-migrate]\n    - command: /bin/false\n      tags: stage_prod\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "@tags(stage_prod, _2fa, db-migrate)",
+            "a.yml:4: note: the tag stage:prod is named stage_prod",
+            "a.yml:4: note: the tag 2fa is named _2fa",
+            "a.yml:6: not converted: the tags stage:prod and stage_prod both get the name stage_prod",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "the reserved tags",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/true\n      tags: [all, mine]\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: the tag all is not converted",
+            "@tags(mine)",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "the tags of an include",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - include_tasks: more.yml\n      tags: more\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: Ansible gives these tags to the include and not to its tasks",
+            "@tags(more)\nfail",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a result of a task with never",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /bin/one\n      register: r\n      tags: never\n    - set_fact:\n        copy_of: \"{{ r }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:6: not converted: r is set by a task with the tag never"],
+        lacks: &[],
+    },
+    Row {
+        name: "set_fact with a tag",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    old: a\n  tasks:\n    - set_fact:\n        next: b\n      tags: x\n    - set_fact:\n        old: c\n      tags: x\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "next: \"b\"",
+            "a.yml:5: note: values has no tags: every run has next",
+            "a.yml:8: not converted: set_fact with a tag sets old again",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a named block whose names are read after it",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - name: Read\n      block:\n        - command: /bin/one\n          register: r\n      tags: x\n    - command: /bin/two\n      when: r\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["# Read\n", "@tags(x)\nexec \"/bin/one\" as r"],
+        lacks: &["group"],
     },
     Row {
         name: "two inputs that copy different files under one name",
@@ -515,7 +730,7 @@ const ROWS: &[Row] = &[
         has: &[
             "message url\n",
             "message \"http://b/\"",
-            "message \"http://$(host_2)/\"",
+            "message \"http://$host_2/\"",
         ],
         lacks: &["not converted"],
     },
@@ -527,7 +742,7 @@ const ROWS: &[Row] = &[
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["message \"port $(port)\""],
+        has: &["message \"port $port\""],
         lacks: &["port 1"],
     },
     Row {
@@ -578,10 +793,10 @@ const ROWS: &[Row] = &[
             "- hosts: all\n  vars:\n    note: !unsafe \"say {{other}}\"\n    x: value\n    list: !unsafe [\"{{ a }}\"]\n  tasks:\n    - command: /bin/echo {{ note }} {{ x }}\n    - command: /bin/echo {{ word }}\n      vars:\n        word: !unsafe \"{{x}}\"\n    - debug:\n        msg: \"{{ list }}\"\n      loop: \"{{ list }}\"\n",
         )],
         paths: &["a.yml"],
-        status: 1,
+        status: 0,
         has: &[
-            "exec [\"/bin/echo\", \"say\", \"{{other}}\", x]",
-            "exec [\"/bin/echo\", \"{{x}}\"]",
+            "exec \"/bin/echo say {{other}} $x\"",
+            "exec \"/bin/echo {{x}}\"",
             "list: [\"{{ a }}\"]",
         ],
         lacks: &["other:"],
@@ -670,7 +885,7 @@ const ROWS: &[Row] = &[
         )],
         paths: &["a.yml"],
         status: 1,
-        has: &["a.yml:3: not converted: the condition reads enabled, which is the text \"no\""],
+        has: &["a.yml:3: not converted: a condition on the text \"no\" is not converted"],
         lacks: &[],
     },
     Row {
@@ -682,9 +897,9 @@ const ROWS: &[Row] = &[
         paths: &["a.yml"],
         status: 0,
         has: &[
-            "content: \"$(name)\\n\"",
+            "content: \"$name\\n\"",
             "content: motd\n",
-            "content: \" $(name)\"",
+            "content: \" $name\"",
         ],
         lacks: &["not converted"],
     },
@@ -738,7 +953,7 @@ const ROWS: &[Row] = &[
         )],
         paths: &["a.yml"],
         status: 0,
-        has: &["exec [\"run\", \"--host\", db, \"--port\", \"5432\", \"--\"]"],
+        has: &["exec \"run --host $db --port 5432 --\""],
         lacks: &["not converted"],
     },
     Row {
@@ -841,6 +1056,43 @@ const ROWS: &[Row] = &[
         lacks: &["not converted"],
     },
     Row {
+        name: "the comment of the last task before the handlers",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - shell: grep ok {{ item }}\n      with_fileglob: /etc/*.conf\n\n  handlers:\n    - name: reload\n      command: /bin/true\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["#   with_fileglob: /etc/*.conf\nfail "],
+        lacks: &["# handlers"],
+    },
+    Row {
+        name: "the comment of the last handler before the tasks",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  handlers:\n    - name: reload\n      shell: grep ok {{ item }}\n      with_fileglob: /etc/*.conf\n\n  tasks:\n    - command: /bin/true\n      notify: reload\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["with_fileglob: /etc/*.conf\n"],
+        lacks: &["# tasks", "#tasks"],
+    },
+    Row {
+        name: "an empty list of the play",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    extra_packages: []\n    ports: []\n  tasks:\n    - package:\n        name: \"{{ extra_packages }}\"\n        state: present\n    - debug:\n        msg: open\n      when: 80 in ports\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "param extra_packages: list[string] = []",
+            "param ports: list[int] = []",
+            "package extra_packages",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
         name: "a handler for the newest version",
         files: &[(
             "a.yml",
@@ -872,6 +1124,50 @@ const ROWS: &[Row] = &[
         status: 0,
         has: &["notify: restart_2"],
         lacks: &["not converted"],
+    },
+    Row {
+        name: "empty lists in mappings",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    app: {ports: [], hosts: [a]}\n    sites: [{name: a, more: []}, {name: b, more: [c]}]\n  tasks:\n    - command: a {{ app.hosts[0] }} {{ sites[0].name }}\n    - command: b {{ item.name }}\n      loop: [{name: a, more: []}]\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "app: App {ports: [], hosts: [\"a\"]}",
+            "ports: list[string]",
+            "{name: \"a\", more: []},",
+            "each: item in [Item {name: \"a\", more: []}]",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a template tests a field that an entry lacks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - template:\n        src: site.j2\n        dest: /etc/{{ item.name }}\n        mode: \"0644\"\n      loop:\n        - {name: a, cache: 10m}\n        - {name: b}\n",
+            ),
+            (
+                "templates/site.j2",
+                "{% if item.cache is defined %}\ncached\n{% endif %}\n{% if item.cache is not defined %}\nfresh\n{% endif %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["when: item_cache has value", "when: item_cache is null"],
+        lacks: &["is present", "is missing"],
+    },
+    Row {
+        name: "a comment before the next task",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - assert:\n        that: ok\n        # why\n\n    # The next one.\n    - command: b\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["#     that: ok\n#     # why\nfail"],
+        lacks: &["The next one"],
     },
     Row {
         name: "merge keys",
@@ -953,4 +1249,379 @@ fn a_link_that_points_nowhere_is_not_replaced() {
         assert!(!dir.join("nowhere").exists());
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The variables and the results that the expressions of the tables read.
+const PLAY: &str = r#"- hosts: all
+  vars:
+    name: web
+    port: 80
+    size: 5
+    ratio: 1.5
+    enabled: true
+    hosts: [b, a]
+    ports: [80, 443]
+    path: /srv/app/conf.d
+    app: {name: shop, port: 8080}
+  tasks:
+    - command: uname -r
+      register: r
+    - command: id app
+      register: maybe
+      when: enabled
+      ignore_errors: yes
+    - stat:
+        path: /etc/app
+      register: st
+    - uri:
+        url: http://localhost/
+      register: page
+    - slurp:
+        src: /etc/app
+      register: file
+"#;
+
+/// An expression of Jinja2 in a text, and the argument of `message` for it.
+const TEXTS: &[(&str, &str)] = &[
+    // Names, fields and literals.
+    ("name", "name"),
+    ("port", "\"$port\""),
+    ("enabled", "\"True\" if enabled else \"False\""),
+    ("app.name", "app.name"),
+    ("app['port']", "\"$(app.port)\""),
+    ("hosts[0]", "hosts[0]"),
+    ("hosts[-1]", "hosts[len(hosts) - 1]"),
+    ("'a'", "\"a\""),
+    // Operators.
+    ("port + 1", "\"$(port + 1)\""),
+    ("(port - size) * 2", "\"$((port - size) * 2)\""),
+    (
+        "port / size",
+        "\"$(convert[float](port) / convert[float](size))\"",
+    ),
+    ("(port / size) | int", "\"$(port / size)\""),
+    ("ratio * 2", "\"$(ratio * 2)\""),
+    ("name + '-' + app.name", "\"$name-$(app.name)\""),
+    ("name ~ port ~ 'x'", "\"$name$(port)x\""),
+    (
+        "(hosts + ['c']) | join(',')",
+        "join(concat(hosts, [\"c\"]), \",\")",
+    ),
+    (
+        "'on' if port == 443 else 'off'",
+        "\"on\" if port == 443 else \"off\"",
+    ),
+    // default.
+    ("region | default('eu')", "region"),
+    ("zone | default('a')", "zone ?? \"a\""),
+    ("zone | default(name)", "zone ?? name"),
+    ("name | default('x')", "name"),
+    (
+        "name | default('x', true)",
+        "name if name != \"\" else \"x\"",
+    ),
+    ("maybe.stdout | default('none')", "maybe.text ?? \"none\""),
+    // The other filters.
+    ("name | lower", "lower(name)"),
+    ("name | upper", "upper(name)"),
+    ("name | trim", "trim(name)"),
+    ("name | replace('w', 'v')", "replace(name, \"w\", \"v\")"),
+    ("hosts | join(', ')", "join(hosts, \", \")"),
+    ("ports | join(',')", "join([\"$n\" for n in ports], \",\")"),
+    (
+        "(path | split('/')) | join(' ')",
+        "join(split(path, \"/\"), \" \")",
+    ),
+    ("hosts | length", "\"$(len(hosts))\""),
+    ("hosts | first", "hosts[0]"),
+    ("hosts | last", "hosts[len(hosts) - 1]"),
+    (
+        "path | split('/') | last",
+        "last(split(path, \"/\")) ?? \"\"",
+    ),
+    ("r.stdout | int + 1", "\"$(parse[int](r.text) + 1)\""),
+    ("port | string", "\"$port\""),
+    ("app | to_json", "json(app)"),
+    ("hosts | to_yaml", "yaml(hosts)"),
+    ("name | b64encode", "base64.encode(convert[bytes](name))"),
+    (
+        "'d2Vi' | b64decode",
+        "convert[string](base64.decode(\"d2Vi\"))",
+    ),
+    ("file.content | b64decode", "file.output"),
+    ("path | basename", "regex.replace(path, \"^.*/\", \"\")"),
+    (
+        "path | dirname",
+        "regex.replace(path, '^(?:(.*[^/])/+|(/+)|)[^/]*$', '$1$2')",
+    ),
+    (
+        "hosts | unique | sort | join(',')",
+        "join(sort(unique(hosts)), \",\")",
+    ),
+    (
+        "path | regex_replace('^/([a-z]+)/', '\\\\1:')",
+        "regex.replace(path, \"^/([a-z]+)/\", '$1:')",
+    ),
+    (
+        "path | regex_search('[a-z]+')",
+        "(regex.find(path, \"[a-z]+\") ?? [\"\"])[0]",
+    ),
+    // Results.
+    ("r.stdout", "r.text"),
+    ("maybe.stdout", "maybe.text ?? \"\""),
+    ("r.stderr", "trim(r.stderr)"),
+    ("r.rc", "\"$(r.exitCode ?? -1)\""),
+    ("r.stdout_lines | length", "\"$(len(lines(r.text)))\""),
+    ("page.status", "\"$(page.statusCode)\""),
+    // Facts and the inventory.
+    ("ansible_hostname", "split(system.hostname, \".\")[0]"),
+    ("ansible_facts['architecture']", "system.machine"),
+    ("ansible_distribution_release", "system.os.codename ?? \"\""),
+    (
+        "ansible_distribution_major_version",
+        "\"$(system.os.major ?? 0)\"",
+    ),
+    ("inventory_hostname", "host.name"),
+];
+
+/// A condition of Jinja2 and the `when` for it. `true` leaves it out.
+const CONDITIONS: &[(&str, &str)] = &[
+    ("enabled", "enabled"),
+    ("not enabled", "not enabled"),
+    ("enabled == true", "enabled"),
+    ("enabled is defined", "true"),
+    ("port > 1024 and enabled", "port > 1024 and enabled"),
+    (
+        "not (port > 1024 or enabled)",
+        "not (port > 1024 or enabled)",
+    ),
+    ("port == 80 or port != 443", "port == 80 or port != 443"),
+    ("0 < port <= 1024", "0 < port and port <= 1024"),
+    ("ratio >= 1", "ratio >= 1"),
+    ("name in ['web', 'db']", "name in [\"web\", \"db\"]"),
+    ("name not in hosts", "name not in hosts"),
+    ("'conf' in path", "contains(path, \"conf\")"),
+    ("name", "name != \"\""),
+    ("r.stdout", "r.text != \"\""),
+    ("hosts", "len(hosts) > 0"),
+    ("hosts | length == 0", "len(hosts) == 0"),
+    ("override is defined", "override has value"),
+    ("override is not defined", "override is null"),
+    (
+        "override is undefined or override == 'x'",
+        "override is null or override == \"x\"",
+    ),
+    ("override is none", "override is null"),
+    ("override == none", "override is null"),
+    ("flag | bool", "flag"),
+    (
+        "r.stdout | bool",
+        "lower(r.text) in [\"yes\", \"on\", \"1\", \"true\"]",
+    ),
+    (
+        "path | regex_search('^/srv')",
+        "regex.matches(path, \"^/srv\")",
+    ),
+    ("r is changed", "r.changed == true"),
+    ("r is not changed", "r.changed != true"),
+    ("r is failed", "r.failed"),
+    ("r is succeeded", "r.succeeded"),
+    ("maybe is succeeded", "not maybe.failed"),
+    ("maybe is skipped", "maybe.skipped"),
+    ("maybe is not skipped", "not maybe.skipped"),
+    ("r.rc == 0", "r.exitCode == 0"),
+    ("r.rc > 1", "(r.exitCode ?? -1) > 1"),
+    ("maybe.rc != 0", "(maybe.exitCode ?? -1) != 0"),
+    ("maybe.stdout is defined", "maybe.text is present"),
+    ("r.stdout == '5'", "r.text == \"5\""),
+    ("'ok' in r.stdout", "contains(r.text, \"ok\")"),
+    ("'ok' in r.stdout_lines", "\"ok\" in lines(r.text)"),
+    ("st.stat.exists", "st.output != null"),
+    ("not st.stat.exists", "st.output == null"),
+    (
+        "st.stat.exists and st.stat.isdir",
+        "st.output != null and st.output.kind == \"directory\"",
+    ),
+    (
+        "st.stat.exists and st.stat.mode == '0644'",
+        "st.output != null and st.output.permissions == 0o644",
+    ),
+    ("page.status == 200", "page.statusCode == 200"),
+    (
+        "page.json.state == 'ok'",
+        "(json.decode(page.body).state ?? \"\") == \"ok\"",
+    ),
+    (
+        "ansible_os_family == 'Debian'",
+        "system.os.family == \"debian\"",
+    ),
+    (
+        "ansible_facts['distribution'] in ['RedHat', 'CentOS']",
+        "system.os.id in [\"rhel\", \"centos\"]",
+    ),
+    (
+        "ansible_distribution_major_version == '9'",
+        "(system.os.major ?? 0) == 9",
+    ),
+    (
+        "ansible_distribution_major_version | int >= 8",
+        "(system.os.major ?? 0) >= 8",
+    ),
+    ("'web' in group_names", "\"web\" in host.groups"),
+    (
+        "inventory_hostname in groups['db']",
+        "\"db\" in host.groups",
+    ),
+];
+
+/// An expression of each kind that is not converted, and a part of the reason.
+const REPORTED: &[(&str, &str)] = &[
+    (
+        "name | to_nice_json",
+        "the filter to_nice_json is not converted",
+    ),
+    (
+        "hosts | map('upper') | list",
+        "the filter list is not converted",
+    ),
+    ("name is match('w')", "the test match is not converted"),
+    ("lookup('env', 'HOME')", "the lookup env is not converted"),
+    (
+        "path.split('/')",
+        "the method split of Python is not converted",
+    ),
+    ("range(3)", "the function range of Jinja2 is not converted"),
+    ("port % 2", "the operator % is not converted"),
+    ("name ~ hosts", "a list in a text is not converted: join it"),
+    (
+        "port == '80'",
+        "a comparison of two values with different types",
+    ),
+    ("app.missing", "the mapping has no key missing"),
+    ("override", "override can be undefined there"),
+    ("'a' if enabled", "an if without else is not converted"),
+    (
+        "name | regex_replace('(?=w)', '')",
+        "the regular expression \"(?=w)\" is not converted",
+    ),
+    ("hosts[port]", "a computed index is not converted"),
+    (
+        "{% if enabled %}a{% endif %}",
+        "{% if %} in a string is not converted",
+    ),
+    (
+        "ansible_distribution",
+        "Ansible writes the name of a system differently",
+    ),
+    (
+        "ansible_memtotal_mb",
+        "the fact ansible_memtotal_mb is not converted",
+    ),
+    ("hostvars['db'].address", "hostvars is not converted"),
+    (
+        "r.results",
+        "the field results of the result is not converted",
+    ),
+    ("a +", "the expression ends early"),
+];
+
+/// Converts a playbook and gives the status, the scenario and the report.
+fn convert_text(name: &str, text: &str) -> (PathBuf, i32, String, String) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("convert-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(dir.join("a.yml"), text).expect("write");
+    let (status, report) = runcil(&dir, &["convert", "a.yml", "-o", "out"]);
+    let scenario = fs::read_to_string(dir.join("out/a.rcl")).unwrap_or_default();
+    (dir, status, scenario, report)
+}
+
+#[test]
+fn expressions_have_the_forms_of_the_documentation() {
+    let mut play = PLAY.to_owned();
+    for (from, _) in TEXTS {
+        play.push_str(&format!(
+            "    - debug:\n        msg: \"{{{{ {from} }}}}\"\n"
+        ));
+    }
+    for (i, (from, _)) in CONDITIONS.iter().enumerate() {
+        play.push_str(&format!(
+            "    - debug:\n        msg: condition {i}\n      when: {}\n",
+            yaml_string(from)
+        ));
+    }
+    let (dir, status, scenario, report) = convert_text("tables", &play);
+    let mut wrong = Vec::new();
+    if status != 0 {
+        wrong.push(format!("status {status}:\n{report}"));
+    }
+    let steps: Vec<&str> = scenario
+        .split("\n\n")
+        .filter(|s| s.starts_with("message "))
+        .collect();
+    let (texts, conditions) = steps.split_at(TEXTS.len().min(steps.len()));
+    for (i, (from, want)) in TEXTS.iter().enumerate() {
+        let got = texts.get(i).copied().unwrap_or("nothing");
+        if got.trim_end() != format!("message {want}") {
+            wrong.push(format!("{from}\n  want message {want}\n  got  {got}"));
+        }
+    }
+    for (i, (from, want)) in CONDITIONS.iter().enumerate() {
+        let want = match *want {
+            "true" => format!("message \"condition {i}\""),
+            want => format!("message \"condition {i}\":\n    when: {want}"),
+        };
+        let got = conditions.get(i).copied().unwrap_or("nothing");
+        if got.trim_end() != want {
+            wrong.push(format!("{from}\n  want {want}\n  got  {got}"));
+        }
+    }
+    let (status, text) = runcil(&dir.join("out"), &["check", "--os", "linux", "a.rcl"]);
+    if status != 0 {
+        wrong.push(format!("check {status}:\n{text}\n{scenario}"));
+    }
+    let _ = fs::remove_dir_all(&dir);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A string of YAML in double quotes.
+fn yaml_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[test]
+fn other_expressions_are_reported() {
+    let mut play = PLAY.to_owned();
+    let first = play.lines().count() + 1;
+    for (from, _) in REPORTED {
+        let text = if from.starts_with("{%") {
+            (*from).to_owned()
+        } else {
+            format!("{{{{ {from} }}}}")
+        };
+        play.push_str(&format!(
+            "    - debug:\n        msg: {}\n",
+            yaml_string(&text)
+        ));
+    }
+    play.push_str("    - debug:\n        msg: x\n      when: override is defined\n");
+    let (dir, status, scenario, report) = convert_text("reported", &play);
+    let mut wrong = Vec::new();
+    if status != 1 {
+        wrong.push(format!("status {status}"));
+    }
+    for (i, (from, want)) in REPORTED.iter().enumerate() {
+        let start = format!("a.yml:{}: not converted: ", first + 2 * i);
+        match report.lines().find(|l| l.starts_with(&start)) {
+            Some(line) if line.contains(want) => {}
+            other => wrong.push(format!("{from}\n  want {want}\n  got  {other:?}")),
+        }
+    }
+    let (status, text) = runcil(&dir.join("out"), &["check", "--os", "linux", "a.rcl"]);
+    if status != 0 {
+        wrong.push(format!("check {status}:\n{text}\n{scenario}"));
+    }
+    let _ = fs::remove_dir_all(&dir);
+    assert!(wrong.is_empty(), "{}\n{report}", wrong.join("\n"));
 }

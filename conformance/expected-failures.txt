@@ -13,6 +13,5 @@ check/packages.yaml	a package that was not fetched
 check/packages.yaml	a package whose files do not have the digest of the lock file
 check/packages.yaml	code that is not Runcil in a package that allow.native does not name
 check/packages.yaml	code that is not Runcil in a package that allow.native names
-convert/reports.yaml	a tag that an expression gives is reported at its key
 run/package-upgrade.yaml	a dry run names the packages of the plan	rnclang/runtime#207
 run/package-upgrade.yaml	a dry run without a plan knows nothing	rnclang/runtime#207

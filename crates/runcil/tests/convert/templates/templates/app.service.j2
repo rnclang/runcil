@@ -1,0 +1,14 @@
+[Unit]
+Description=The application of {{ app.user | upper }}
+After=network-online.target
+
+[Service]
+User={{ app.user }}
+{% for line in app.environment %}
+Environment={{ line }}
+{% endfor %}
+ExecStart=/srv/app/bin/server --workers {{ app.workers }}
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
