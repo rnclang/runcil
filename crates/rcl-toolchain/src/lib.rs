@@ -449,8 +449,13 @@ impl Toolchain {
     /// The kit of this machine. A kit of `RUNCIL_TOOLCHAIN` comes first; a
     /// kit of the lock that is missing is fetched.
     pub fn kit(&self) -> Result<Part, Error> {
-        let host = Target::host()?;
-        self.part(Kind::Kit, host.kit_host(), &host.kit_archive())
+        self.kit_of(Target::host()?)
+    }
+
+    /// The kit of a machine of `target`, found and fetched like
+    /// [`Toolchain::kit`]. A release holds the kits of other machines.
+    pub fn kit_of(&self, target: Target) -> Result<Part, Error> {
+        self.part(Kind::Kit, target.kit_host(), &target.kit_archive())
     }
 
     fn part(&self, kind: Kind, system: &str, name: &str) -> Result<Part, Error> {

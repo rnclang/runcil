@@ -1,0 +1,147 @@
+name: Kits
+
+# Builds the kit of every host from the Rust release of rust-toolchain.toml.
+# A tag kit-<rust version> attaches them to its release. Every other run does
+# the same work and publishes nothing, so each pull request rehearses it.
+on:
+  push:
+    branches: [master]
+    tags: ["kit-*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kits-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  kit:
+    name: Kit (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix:
+        host:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+    # A kit is taken from the Rust distribution and runs nothing, so one
+    # runner builds the kit of every host.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - name: Install zstd if the runner lacks it
+        run: command -v zstd || sudo apt-get install -y zstd
+
+      # What a tag publishes is built without a cache of another run.
+      - name: Cache
+        if: github.ref_type != 'tag'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build the kit twice and compare the archives
+        env:
+          HOST: ${{ matrix.host }}
+        run: |
+          cargo xtask kit --host "$HOST" | tee kit.txt
+          mv "target/kits/kit-$HOST.tar.zst" "$RUNNER_TEMP/first.tar.zst"
+          cargo xtask kit --host "$HOST" > /dev/null
+          cmp "$RUNNER_TEMP/first.tar.zst" "target/kits/kit-$HOST.tar.zst"
+          {
+            echo "### Kit for $HOST"
+            echo '```text'
+            sed "s|$PWD/||" kit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kit-${{ matrix.host }}
+          path: target/kits/kit-*.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  digests:
+    name: Digests of the kits
+    needs: kit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check that a tag names the pinned Rust release
+        run: |
+          tag="kit-$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          echo "The tag of these kits is $tag." | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "The tag of this run is $GITHUB_REF_NAME."
+            exit 1
+          fi
+
+      - name: Download the archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kit-*
+          path: kits
+          merge-multiple: true
+
+      - name: Write the file of digests
+        working-directory: kits
+        run: |
+          sha256sum kit-*.tar.zst | tee SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 4
+          { echo '```text'; cat SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the file of digests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests
+          path: kits/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Attach the kits to the release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: digests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the archives and the digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: kits
+          merge-multiple: true
+
+      # Lock files name these archives by their digests, so a release is
+      # never changed: the command fails if the tag has one. It uploads
+      # every file before the release becomes visible. The mark "latest" of
+      # the repository stays with the releases of runcil.
+      - name: Create the release
+        working-directory: kits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          gh release create "$TAG" --verify-tag --latest=false \
+            --title "Kits of Rust ${TAG#kit-}" \
+            --notes "The LLVM tools of Rust ${TAG#kit-} for runcil, one archive for each host." \
+            kit-*.tar.zst SHA256SUMS
