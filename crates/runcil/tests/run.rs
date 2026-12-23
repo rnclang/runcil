@@ -160,6 +160,7 @@ while IFS= read -r line; do printf '# %s\n' "$line"; done < scenario.bc >> progr
             .current_dir(&self.dir)
             .env("RUNCIL_TOOLCHAIN", self.toolchain())
             .env("RUNCIL_CACHE", self.dir.join("cache"))
+            .env("RUNCIL_HISTORY", "off")
             .env_remove("RUNCIL_LINK")
             .env_remove("RUNCIL_OFFLINE")
             .env_remove("RUNCIL_CACHE_SIZE")

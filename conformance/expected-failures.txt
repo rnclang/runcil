@@ -1,4 +1,5 @@
 # One known failure per line. Separate the stage/file.yaml and the exact case name with a tab.
+# A line of the stage run has a third field: the issue that makes the case pass.
 # Remove an entry in the same change that fixes the case. No slice1.yaml entry is allowed.
 check/fail-code.yaml	a code in a module of the project
 check/fail-code.yaml	a code in the entry scenario
@@ -55,12 +56,253 @@ lint/rules.yaml	an exposed secret in a command line
 lint/rules.yaml	an operation of local in a group with on
 lint/rules.yaml	an operation of local outside a group with on
 lint/rules.yaml	tries with a delay of the step and of defaults
+run/commands.yaml	another shell, input and directory of a script	rnclang/runcil#328
+run/commands.yaml	command of a script that is not found	rnclang/runcil#328
+run/commands.yaml	command substitution and parentheses in a script	rnclang/runcil#328
+run/commands.yaml	environment and variables of a script	rnclang/runcil#328
+run/commands.yaml	insertion of a script that cannot be evaluated	rnclang/runcil#328
+run/commands.yaml	marked secret in a script	rnclang/runcil#328
+run/commands.yaml	references in the quotes of a shell	rnclang/runcil#328
+run/commands.yaml	repeated script has one text	rnclang/runcil#328
+run/commands.yaml	script and its variables	rnclang/runcil#328
+run/commands.yaml	script of several lines	rnclang/runcil#328
+run/commands.yaml	script that ends with a code that is not accepted	rnclang/runcil#328
+run/commands.yaml	script that is a constant expression	rnclang/runcil#328
+run/commands.yaml	script through sudo over ssh	rnclang/runcil#38
+run/commands.yaml	script without insertions	rnclang/runcil#328
+run/commands.yaml	shell that is not found	rnclang/runcil#328
+run/commands.yaml	text of a value in a script	rnclang/runcil#328
+run/commands.yaml	value cannot change a script	rnclang/runcil#328
+run/dry-run-operations.yaml	directory and link compare with one call of fs.stat	rnclang/runcil#34
+run/dry-run-operations.yaml	file.line reports the diff of its file	rnclang/runcil#32
+run/dry-run-operations.yaml	probe and exec.read are performed and sh is left out	rnclang/runcil#328
+run/dry-run-operations.yaml	the answer of a prompt reaches the diff of a file	rnclang/runcil#34
+run/dry-run.yaml	change of the mode alone has no diff	rnclang/runcil#34
+run/dry-run.yaml	file compares and reports the two texts	rnclang/runcil#34
+run/dry-run.yaml	handler that would run and handler that may run	rnclang/runcil#34
+run/dry-run.yaml	operation that is left out does not open its session	rnclang/runcil#38
+run/dry-run.yaml	process is left out and a guard that reads its result is unknown	rnclang/runcil#34
+run/dry-run.yaml	read that fails after left-out work does not fail the dry run	rnclang/runcil#34
+run/dry-run.yaml	read that fails before any left-out work fails the dry run	rnclang/runcil#34
+run/dry-run.yaml	sensitive content has no diff	rnclang/runcil#34
+run/dry-run.yaml	state operations make their probes only	rnclang/runcil#32
+run/dry-run.yaml	step that was left out counts as a success	rnclang/runcil#34
+run/events.yaml	a record that cannot be written is a warning event	rnclang/runtime#183
+run/execution.yaml	map in ascending order of its keys	rnclang/rnclang#288
+run/execution.yaml	unknown try before a try that changes nothing	rnclang/runtime#168
+run/facts.yaml	facts of a Linux machine	rnclang/runcil#32
+run/facts.yaml	facts of a machine without os-release	rnclang/runcil#32
+run/facts.yaml	facts through a session	rnclang/runcil#32
+run/facts.yaml	facts.user describes the user of the session	rnclang/runcil#32
+run/facts.yaml	facts.user with a user ID that is no number	rnclang/runcil#32
+run/facts.yaml	facts.user without HOME	rnclang/runcil#32
+run/facts.yaml	os-release without ID, and a key on two lines	rnclang/runcil#32
+run/facts.yaml	quotes and escapes in os-release	rnclang/runcil#32
+run/facts.yaml	uname that fails	rnclang/runcil#32
+run/facts.yaml	uname without four fields	rnclang/runcil#32
+run/fail-code.yaml	an operation of std fails with the code of fail	rnclang/runcil#37
+run/fail-code.yaml	an operation of std whose fail is skipped succeeds	rnclang/runcil#37
+run/fail-code.yaml	the error of fail with a code has the name of the code	rnclang/runcil#37
+run/file-lines.yaml	a failed validation of file.block leaves the file as it was	rnclang/runcil#32
+run/file-lines.yaml	a failed validation of file.line leaves the file as it was	rnclang/runcil#32
+run/file-lines.yaml	a pattern that does not find the line fails before the file is read	rnclang/runcil#32
+run/file-lines.yaml	file.block adds a new block after the last line	rnclang/runcil#32
+run/file-lines.yaml	file.block removes its block	rnclang/runcil#32
+run/file-lines.yaml	file.block replaces the lines between its markers	rnclang/runcil#32
+run/file-lines.yaml	file.block with an equal block changes nothing	rnclang/runcil#32
+run/file-lines.yaml	file.block with create makes the file	rnclang/runcil#32
+run/file-lines.yaml	file.block with two begin markers fails and nothing is written	rnclang/runcil#32
+run/file-lines.yaml	file.line adds the line after a last line without a line feed	rnclang/runcil#32
+run/file-lines.yaml	file.line finds the line and changes nothing	rnclang/runcil#32
+run/file-lines.yaml	file.line on a file that does not exist, without create	rnclang/runcil#32
+run/file-lines.yaml	file.line removes every line that the pattern finds	rnclang/runcil#32
+run/file-lines.yaml	file.line replaces the one line that the pattern finds	rnclang/runcil#32
+run/file-lines.yaml	file.line with create makes the file with its owner, group and mode	rnclang/runcil#32
+run/file-lines.yaml	two lines that the pattern finds fail and nothing is written	rnclang/runcil#32
+run/file-lines.yaml	validate of file.block accepts the new file	rnclang/runcil#32
+run/file-lines.yaml	validate of file.line accepts the new file	rnclang/runcil#32
+run/files.yaml	a dry run of file with validate runs no command	rnclang/runcil#34
+run/files.yaml	directory creates a directory	rnclang/runcil#369
+run/files.yaml	file sets the owner, the group and the mode of a file without content	rnclang/runcil#369
+run/files.yaml	fs.bytes returns the bytes of a file below the default limit	rnclang/runcil#369
+run/inventory.yaml	a failure on a host starts no further host	rnclang/runcil#39
+run/inventory.yaml	a limit with a group and an exclusion	rnclang/runcil#39
+run/inventory.yaml	a parameter from the values of a host and of its group	rnclang/runcil#39
+run/inventory.yaml	a parameter of the type Host receives the host	rnclang/runcil#39
+run/inventory.yaml	a scenario that loops over the selected hosts	rnclang/runcil#38
+run/inventory.yaml	a value of vars that does not fit is found before the first step	rnclang/runcil#39
+run/inventory.yaml	an option wins over the values of a host	rnclang/runcil#39
+run/inventory.yaml	hosts from a program	rnclang/runcil#39
+run/inventory.yaml	one of three hosts cannot be reached and no host changes	rnclang/runcil#39
+run/inventory.yaml	with --become every host works through sudo	rnclang/runcil#39
+run/inventory.yaml	with --max-failures 2 the two other hosts run	rnclang/runcil#39
+run/markers.yaml	an operation of a package takes one item from defaults and from its line	rnclang/runcil#37
+run/modules.yaml	defaults of embedded parameters	rnclang/runcil#370
+run/modules.yaml	defaults of parameters that are embedded twice	rnclang/runcil#370
+run/network-tries.yaml	a machine that does not forward the connection fails the run	rnclang/runcil#38
+run/network-tries.yaml	a machine that does not forward the connection is not tried again	rnclang/runcil#38
+run/network.yaml	a body whose session cannot be opened did not start the request	rnclang/runcil#38
+run/network.yaml	a body whose source fails has an unknown outcome	rnclang/runcil#38
+run/network.yaml	a check after left-out work is tried once and does not fail the dry run	rnclang/runcil#34
+run/network.yaml	a check that fails before any left-out work fails the dry run	rnclang/runcil#34
+run/network.yaml	a dry run leaves out the requests and the uploads that can change something	rnclang/runcil#34
+run/network.yaml	a dry run of a download compares and fetches nothing	rnclang/runcil#34
+run/network.yaml	a dry run performs the requests that only read	rnclang/runcil#34
+run/network.yaml	a request runs on the machine of its session	rnclang/runcil#38
+run/network.yaml	a request that only reads is left out if an argument is unknown	rnclang/runcil#34
+run/network.yaml	check on the machine of a session	rnclang/runcil#38
+run/network.yaml	post sends a file of its machine as the body	rnclang/runtime#36
+run/network.yaml	put sends a file of another machine as the body	rnclang/runcil#38
+run/pending-handlers.yaml	handler of a failed run is pending	rnclang/rnclang#288
+run/prefix-properties.yaml	an output before the call reads its result	rnclang/runcil#370
+run/processes.yaml	a case pattern inside command substitution	rnclang/runcil#328
+run/processes.yaml	a hash in a parameter expansion is data	rnclang/runcil#328
+run/processes.yaml	a missing command in an if condition leaves the script running	rnclang/runcil#328
+run/processes.yaml	sh numbers substitutions and overrides matching environment entries	rnclang/runcil#328
+run/processes.yaml	the shell reports a missing command with an accepted final code	rnclang/runcil#328
+run/profiles.yaml	a Linux machine behind a session with os darwin	rnclang/runcil#38
+run/profiles.yaml	a dry run verifies the system of a session that it opens	rnclang/runcil#38
+run/profiles.yaml	a host of another system fails the check and no host changes	rnclang/runcil#39
+run/profiles.yaml	a host that the limit does not select is not verified	rnclang/runcil#39
+run/profiles.yaml	a machine of another system fails the operation that needs the session	rnclang/runcil#38
+run/profiles.yaml	a session that a dry run does not open is not verified	rnclang/runcil#38
+run/profiles.yaml	a tolerated mismatch leaves the session closed and the next operation opens it again	rnclang/runcil#38
+run/profiles.yaml	machines with the system of their profile	rnclang/runcil#38
+run/profiles.yaml	sudo has the profile of its session and reads no system	rnclang/runcil#38
+run/profiles.yaml	sudo is not opened through a machine of another system	rnclang/runcil#38
+run/profiles.yaml	with --os darwin a Linux host fails the check	rnclang/runcil#39
+run/profiles.yaml	with --os darwin the hosts are Macs	rnclang/runcil#39
+run/reboot.yaml	a session through the target is opened again after the reboot	rnclang/runcil#38
+run/reboot.yaml	reboot of the machine of the program	rnclang/runtime#62
+run/reboot.yaml	reboot through sudo of the machine that the sudo works through	rnclang/runcil#38
+run/reboot.yaml	reboot through sudo on the machine of the program	rnclang/runcil#38
+run/reboot.yaml	the machine comes back with a new boot id	rnclang/runcil#38
+run/reboot.yaml	the machine comes back with its old boot id	rnclang/runcil#38
+run/reboot.yaml	the machine does not come back	rnclang/runcil#38
+run/recovery.yaml	a failed backup of a stream leaves the file unchanged	rnclang/runtime#36
+run/recovery.yaml	dry run writes no backup	rnclang/runcil#34
+run/recovery.yaml	lost connection before the backup leaves the file unchanged	rnclang/runcil#38
+run/recovery.yaml	no backup and no change when a stream has the same content	rnclang/runtime#36
+run/secrets.yaml	a dry run asks the question	rnclang/runcil#34
+run/secrets.yaml	a dry run of random.string reads a file that exists	rnclang/runcil#34
+run/secrets.yaml	a dry run of random.string writes no file that does not exist	rnclang/runcil#34
+run/sessions.yaml	canceled run closes its sessions	rnclang/runcil#38
+run/sessions.yaml	connection lost while a process runs	rnclang/runcil#38
+run/sessions.yaml	lost connection and a process with readOnly	rnclang/runcil#38
+run/sessions.yaml	lost connection and an operation with reconciliation	rnclang/runcil#38
+run/sessions.yaml	machine that answers after the tries of the session	rnclang/runcil#38
+run/sessions.yaml	machine that cannot be reached, among several	rnclang/runcil#38
+run/sessions.yaml	rejected key is not tried again	rnclang/runcil#38
+run/sessions.yaml	session is opened at its first use and closed at the end	rnclang/runcil#38
+run/sessions.yaml	sudo through ssh	rnclang/runcil#38
+run/sessions.yaml	three tries of the session to open a connection	rnclang/runcil#38
+run/short-forms.yaml	an argument with a structural name takes its default through args	rnclang/runcil#37
+run/short-forms.yaml	dotted key and nested block	rnclang/rnclang#288
+run/short-forms.yaml	one name and a list with one name	rnclang/runcil#32
+run/skip.yaml	check that fails fails the operation before the process	rnclang/runtime#168
+run/skip.yaml	dry run makes the check and plans the process	rnclang/runcil#34
+run/skip.yaml	dry run makes the check and skips the process	rnclang/runcil#34
+run/state.yaml	a name that starts with a dash fails before the first call	rnclang/runcil#32
+run/state.yaml	a new user that is no system account gets a home directory	rnclang/runcil#32
+run/state.yaml	a version with two names fails before the first call	rnclang/runcil#32
+run/state.yaml	an upgrade that fails	rnclang/runcil#32
+run/state.yaml	append with a group that the user has changes nothing	rnclang/runcil#32
+run/state.yaml	group is created with its ID	rnclang/runcil#32
+run/state.yaml	group is removed	rnclang/runcil#32
+run/state.yaml	group that exists with another ID fails and changes nothing	rnclang/runcil#32
+run/state.yaml	group that exists with the ID changes nothing	rnclang/runcil#32
+run/state.yaml	group with a state that is not known	rnclang/runcil#32
+run/state.yaml	installation that fails leaves the change unknown	rnclang/runcil#32
+run/state.yaml	latest installs what is missing and upgrades what is installed	rnclang/runcil#32
+run/state.yaml	latest on installed packages upgrades them and cannot tell the change	rnclang/runcil#32
+run/state.yaml	old system of the Red Hat family uses yum	rnclang/runcil#32
+run/state.yaml	one group is a list of one group, and append adds it	rnclang/runcil#32
+run/state.yaml	package finds everything installed and refreshes nothing	rnclang/runcil#32
+run/state.yaml	package installs what is missing	rnclang/runcil#32
+run/state.yaml	package on a system without a known tool	rnclang/runcil#32
+run/state.yaml	package removes with the tool that the scenario names	rnclang/runcil#32
+run/state.yaml	package that is removed but left its configuration is not installed	rnclang/runcil#32
+run/state.yaml	package with a version installs that version	rnclang/runcil#32
+run/state.yaml	package with a version that is installed changes nothing	rnclang/runcil#32
+run/state.yaml	reload of a service that runs	rnclang/runcil#32
+run/state.yaml	reload starts a service that does not run	rnclang/runcil#32
+run/state.yaml	reload with a manager that is not known	rnclang/runcil#32
+run/state.yaml	restart acts without a probe	rnclang/runcil#32
+run/state.yaml	restart that fails	rnclang/runcil#32
+run/state.yaml	restart with the manager of the system	rnclang/runcil#32
+run/state.yaml	service is enabled and started	rnclang/runcil#32
+run/state.yaml	service on a system without a known manager	rnclang/runcil#32
+run/state.yaml	service on openrc is disabled and stopped	rnclang/runcil#32
+run/state.yaml	service that has the state already	rnclang/runcil#32
+run/state.yaml	service that the machine does not know	rnclang/runcil#32
+run/state.yaml	service with a name that starts with a dash	rnclang/runcil#32
+run/state.yaml	service without a state and without enabled	rnclang/runcil#32
+run/state.yaml	system changes nothing for a user that exists	rnclang/runcil#32
+run/state.yaml	two package steps read the system of the machine once	rnclang/runcil#32
+run/state.yaml	user is created with its properties	rnclang/runcil#32
+run/state.yaml	user is removed	rnclang/runcil#32
+run/state.yaml	user that differs is changed	rnclang/runcil#32
+run/state.yaml	user that does not exist is not removed	rnclang/runcil#32
+run/state.yaml	user that has every property changes nothing	rnclang/runcil#32
+run/state.yaml	user whose entry has another form	rnclang/runcil#32
+run/state.yaml	user with a colon in its name	rnclang/runcil#32
+run/state.yaml	user with a colon in its shell	rnclang/runcil#32
+run/state.yaml	user with white space in a group	rnclang/runcil#32
+run/state.yaml	useradd with a group that does not exist	rnclang/runcil#32
+run/state.yaml	without append the user leaves the other groups	rnclang/runcil#32
+run/std-repositories.yaml	apt.key with a name that is no file name fails before it writes	rnclang/runcil#37
+run/std-repositories.yaml	apt.key with an equal key changes nothing	rnclang/runcil#37
+run/std-repositories.yaml	apt.key writes a binary key to a file that ends in .gpg	rnclang/runcil#37
+run/std-repositories.yaml	apt.key writes a new armored key	rnclang/runcil#37
+run/std-repositories.yaml	apt.key writes an armored key that was read as bytes to a file that ends in .asc	rnclang/runcil#37
+run/std-repositories.yaml	apt.repository changes a source file of another suite	rnclang/runcil#37
+run/std-repositories.yaml	apt.repository takes its name from the host of the URL	rnclang/runcil#37
+run/std-repositories.yaml	apt.repository with equal files changes nothing	rnclang/runcil#37
+run/std-repositories.yaml	apt.repository with white space in a component fails before it writes	rnclang/runcil#37
+run/std-repositories.yaml	apt.repository without a name for a URL without a host fails before it writes	rnclang/runcil#37
+run/std-repositories.yaml	apt.repository writes a binary key to a file that ends in .gpg	rnclang/runcil#37
+run/std-repositories.yaml	apt.repository writes a new key and a new source file	rnclang/runcil#37
+run/std-repositories.yaml	yum.repository disables a repository	rnclang/runcil#37
+run/std-repositories.yaml	yum.repository with a line feed in a value fails before it writes	rnclang/runcil#37
+run/std-repositories.yaml	yum.repository with an equal file changes nothing	rnclang/runcil#37
+run/std-repositories.yaml	yum.repository without a key and its check	rnclang/runcil#37
+run/std-repositories.yaml	yum.repository writes a new file	rnclang/runcil#37
+run/std-systemd-openssh.yaml	openssh.authorizedKey adds a second key and keeps the first	rnclang/runcil#37
+run/std-systemd-openssh.yaml	openssh.authorizedKey adds the first key of a user who has no file	rnclang/runcil#37
+run/std-systemd-openssh.yaml	openssh.authorizedKey finds the key and changes nothing	rnclang/runcil#37
+run/std-systemd-openssh.yaml	openssh.authorizedKey for a user that does not exist	rnclang/runcil#37
+run/std-systemd-openssh.yaml	openssh.authorizedKey removes the key and keeps the other lines	rnclang/runcil#37
+run/std-systemd-openssh.yaml	openssh.authorizedKey replaces the line of the key with another comment	rnclang/runcil#37
+run/std-systemd-openssh.yaml	openssh.authorizedKey with a key that is no public key line fails before the first call	rnclang/runcil#37
+run/std-systemd-openssh.yaml	systemd.reload fails when systemctl fails	rnclang/runcil#37
+run/std-systemd-openssh.yaml	systemd.reload runs systemctl daemon-reload	rnclang/runcil#37
+run/std-systemd-openssh.yaml	systemd.unit fails when systemctl fails, after it wrote the file	rnclang/runcil#37
+run/std-systemd-openssh.yaml	systemd.unit removes a unit file and reloads systemd	rnclang/runcil#37
+run/std-systemd-openssh.yaml	systemd.unit with a name without a type of unit fails before it writes	rnclang/runcil#37
+run/std-systemd-openssh.yaml	systemd.unit with an equal unit file does not reload systemd	rnclang/runcil#37
+run/std-systemd-openssh.yaml	systemd.unit writes a new unit file and reloads systemd	rnclang/runcil#37
+run/streams.yaml	a retry reads the stream again	rnclang/runcil#38
+run/streams.yaml	cancellation during the read of a stream	rnclang/runcil#38
+run/streams.yaml	dry run performs fs.bytes	rnclang/runcil#34
+run/streams.yaml	dry run reads no stream	rnclang/runcil#38
+run/streams.yaml	fs.bytes of a file of another machine	rnclang/runcil#38
+run/streams.yaml	fs.bytes that fails after left-out work does not fail the dry run	rnclang/runcil#34
+run/streams.yaml	input of a process from another machine	rnclang/runcil#38
+run/streams.yaml	outcome of a process whose input failed	rnclang/runcil#38
+run/streams.yaml	session of the source that cannot be opened	rnclang/runcil#38
+run/streams.yaml	source that fails during the input of a process	rnclang/runcil#38
+run/streams.yaml	source that fails during the read of a file	rnclang/runcil#38
+run/streams.yaml	stream from another machine	rnclang/runcil#38
+run/streams.yaml	stream of a file on the same machine	rnclang/runtime#36
+run/streams.yaml	stream that is chosen with a string	rnclang/runtime#36
+run/targets.yaml	one module on local, through sudo and over ssh	rnclang/runcil#37
+run/targets.yaml	steps, hooks and handlers of a group work on its target	rnclang/runcil#38
+run/targets.yaml	sudo in a group works through the target of the group	rnclang/runcil#38
+run/targets.yaml	sudo is one session for a sequence of steps	rnclang/runcil#38
+run/targets.yaml	the target in the sessions of a group is the target around the group	rnclang/runcil#38
+run/titles.yaml	a title that cannot be evaluated fails the step before it starts	rnclang/rnclang#288
 syntax/sessions.yaml	a group with sessions and on
 syntax/sessions.yaml	on given twice
-tool/history.yaml	history with a directory after an equals sign
-tool/history.yaml	history with a directory as the next argument
-tool/history.yaml	no-history
-tool/history.yaml	no-history with a primary parameter
 tool/inventory.yaml	a group with an exclusion
 tool/inventory.yaml	a host without keys and without defaults
 tool/inventory.yaml	a key that the file does not define

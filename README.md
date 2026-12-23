@@ -881,8 +881,10 @@ command reads the directory where a run writes its record by default, or the
 one that `RUNCIL_HISTORY` names.
 
 A run without an end in its record has the status `running`: it still goes
-on, or its program was killed. The runtime that runcil uses does not write
-records yet, and its programs do not know `--history` and `--no-history`.
+on, or its program was killed. `runcil run app.rcl --history=records` writes
+the record into another directory, and `--no-history` or `RUNCIL_HISTORY=off`
+writes none. The record does not name the files of the program yet
+([#366](https://github.com/rnclang/runcil/issues/366)).
 
 ## Give a step a title
 
@@ -1338,7 +1340,7 @@ canonical formatting and diagnostics. The tool stage builds `runcil` and
 calls `runcil run --link objects` on each scenario with `output: args` to
 compare supplied arguments or the exit status. It needs a pack and kit
 for the host. To work on the parser without those tools, add
-`--skip tool_cases_of_the_specification --skip test_projects_of_the_specification --skip evaluate_cases_of_the_specification`
+`--skip tool_cases_of_the_specification --skip test_projects_of_the_specification --skip evaluate_cases_of_the_specification --skip run_cases_of_the_specification`
 after the `--` separator.
 
 The `evaluate` stage builds one program for each case file and starts it
@@ -1358,6 +1360,15 @@ selects the expressions, and a failed run prints it.
 RCL_SEED=1 cargo test -p rcl-conformance --test stages random_expressions -- --ignored --nocapture
 ```
 
+The `run` stage also builds one program for each case file and starts it once
+for each case. The machine of a case is not real: the harness answers each
+call of an operation, each wait and each question for a secret with the text
+of the case, over the pipes that `RUNCIL_WORLD` names. It compares the calls,
+the events, the output, the error and the exit status, and prints the time of
+the stage. The programs need the test pack of the runtime, which speaks this
+protocol. Build it next to the normal one with
+`cargo xtask pack --variant test`.
+
 The `test` stage runs `runcil test` in a fresh directory for each project.
 It checks the exit status, empty stdout, all reported failures and the
 first diagnostic for an invalid project.
@@ -1367,7 +1378,8 @@ leaves the inputs unchanged and needs no toolchain.
 A missing command counts as a failure even when a case expects status 2.
 
 [Known failures](conformance/expected-failures.txt) identify individual
-cases by file and name. New failures, unexpected passes and removed cases
+cases by file and name. A case of the `run` stage also names the issue that
+makes it pass. New failures, unexpected passes and removed cases
 fail the suite. Remove a line when its case passes. No case of
 `slice1.yaml` can be listed.
 

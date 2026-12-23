@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 9d323bb42250. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at e72b171770e3. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::io::Write;
@@ -123,13 +123,24 @@ fn assemble(llvm_as: &Path, name: &str, ir: &str) -> Result<(), String> {
 }
 
 /// Modules of the golden projects, by the name of the golden file.
-const MODULES: [(&str, &str, &str); 1] = [(
-    "module",
-    "retention.rcl",
-    "primary param dir: string\nparam keep: int = 3\n\nhandler report:\n    message \"Pruned $dir\"\n\nexec [\"prune\", dir, \"$keep\"] as pruned:\n    notify: report\n    output: result.text\n\noutput: pruned.output\n",
-)];
+const MODULES: [(&str, &str, &str); 2] = [
+    (
+        "module",
+        "retention.rcl",
+        "primary param dir: string\nparam keep: int = 3\n\nhandler report:\n    message \"Pruned $dir\"\n\nexec [\"prune\", dir, \"$keep\"] as pruned:\n    notify: report\n    output: result.text\n\noutput: pruned.output\n",
+    ),
+    (
+        "secrets",
+        "login.rcl",
+        "primary param user: string\nsecret password: string\n\nexec [\"login\", user]:\n    stdin: password\n",
+    ),
+];
 
-const GOLDEN: [(&str, &str); 19] = [
+const GOLDEN: [(&str, &str); 20] = [
+    (
+        "secrets",
+        "import \"./login.rcl\" as login\n\nparam host: string\nsecret token: string\nsecret key: bytes\n\nvalues:\n    header: \"Bearer $token\"\n\nexec [\"curl\", \"-H\", expose(header), host] as answer:\n    env:\n        TOKEN: token\n        HOST: host\n\nlogin \"web\":\n    using:\n        password: token\n\nfile \"/etc/app/key\":\n    content: key\n    sensitive: true\n",
+    ),
     (
         "group",
         "param fresh: bool\n\ngroup \"Install\" as install:\n    when: fresh\n\n    values:\n        dir: \"/opt/app\"\n\n    steps:\n        exec [\"mkdir\", \"-p\", dir] as made\n\n    output: made.changed\n\n    on failure:\n        message \"The installation failed: $(result.status)\"\n\noutput: install.status\n",
