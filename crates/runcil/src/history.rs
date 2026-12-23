@@ -37,12 +37,18 @@ enum Select<'a> {
 /// `runcil history [--history=dir] [--last | id]`.
 pub fn history(args: &[&str]) -> Result<u8, Failure> {
     let (dir, select) = options(args)?;
+    let named = dir.is_some();
     let dir = match dir {
         Some(dir) => PathBuf::from(dir),
         None => default_dir().map_err(Failure::Input)?,
     };
+    let files = match files(&dir) {
+        // The first run on a machine creates the default directory.
+        Err(e) if !named && e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        files => files.map_err(|e| Failure::Input(format!("{}: {e}", dir.display())))?,
+    };
     let mut records = Vec::new();
-    for (id, path) in files(&dir).map_err(|e| Failure::Input(format!("{}: {e}", dir.display())))? {
+    for (id, path) in files {
         if matches!(select, Select::Id(wanted) if wanted != id) {
             continue;
         }

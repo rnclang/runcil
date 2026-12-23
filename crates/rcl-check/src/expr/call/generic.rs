@@ -192,6 +192,9 @@ impl Checker<'_> {
                 return None;
             }
         }
+        if name == "expose" && self.mark(&mut inputs[0]) != Level::Public {
+            self.notes.exposed.insert(at.start);
+        }
         // Defaults follow the explicit arguments in evaluation order.
         if name == "json" && slots == [0] {
             inputs.push(Expr {

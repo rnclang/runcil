@@ -334,3 +334,25 @@ fn a_directory_without_a_record_is_no_error() {
         );
     }
 }
+
+/// The first run creates the default directory. A directory that the option
+/// names has to exist, and a record that the user asks for too.
+#[test]
+fn only_the_default_directory_can_be_missing() {
+    let temp = Temp::new("missing", &[]);
+    let env: Env = &[("RUNCIL_HISTORY", "records")];
+    for (args, status, stderr) in [
+        (&[][..], 0, "runcil: records holds no record\n"),
+        (&["--last"], 0, "runcil: records holds no record\n"),
+        (
+            &["run-mon"],
+            2,
+            "runcil: no record in records has the id \"run-mon\"\n",
+        ),
+        (&["--history=records"], 2, "runcil: records: "),
+    ] {
+        let (got, stdout, message) = history(&temp.0, args, env);
+        assert_eq!((got, stdout.as_str()), (status, ""), "{args:?}");
+        assert!(message.starts_with(stderr), "{args:?}: {message}");
+    }
+}

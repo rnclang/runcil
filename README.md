@@ -89,9 +89,8 @@ rules that need the syntax: `shell-in-exec`, `needless-shell`,
 `suspicious-read-only`. The
 rules that need the check are `missing-title`, `unused`,
 `ignored-failure`, `untrimmed-stdout`, `short-form`, `constant-guard`,
-`deprecated`, `unconditional-process`, `misleading-type-reference` and
-`hides-prelude-name`.
-`exposed-secret` and `local-in-group` are not part of this version.
+`exposed-secret`, `local-in-group`, `deprecated`, `unconditional-process`,
+`misleading-type-reference` and `hides-prelude-name`.
 
 `suspicious-read-only` compares a declaration of `readOnly` with the
 command: `exec.read`, `readOnly: true` of the step or of `defaults`, and

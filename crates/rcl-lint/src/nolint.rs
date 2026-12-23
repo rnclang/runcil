@@ -12,9 +12,7 @@
 
 use std::collections::HashSet;
 
-use rcl_contract::Contract;
 use rcl_diag::{Code, Diagnostic, Source, Span};
-use rcl_syntax::Parsed;
 use rcl_syntax::ast::{
     ArgValue, Decl, Directive, DirectiveKind, Expr, Fields, GroupPart, Invoke, Item, Key, Output,
     ParamEntry, Property, Session, TemplatePart, Values,
@@ -22,7 +20,7 @@ use rcl_syntax::ast::{
 
 use crate::tree::Tree;
 use crate::visit::{Part, each, elements, roots};
-use crate::{Finding, Registry, UNUSED};
+use crate::{Finding, Registry, UNUSED, Unit};
 
 /// What an owner is. Only an invocation and a group have properties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,9 +80,9 @@ impl Owner {
 /// The owners of a selected file, at any depth: a step of a group, of a
 /// hook, of a handler or of a case is an owner of its own. The elements of
 /// list blocks come last, and only those with a `@nolint`.
-pub fn owners(parsed: &Parsed, contracts: &[Contract]) -> Vec<Owner> {
-    let file = &parsed.file;
-    let tree = Tree::new(file, &parsed.source, contracts);
+pub fn owners(unit: &Unit<'_>) -> Vec<Owner> {
+    let file = &unit.parsed.file;
+    let tree = Tree::new(unit);
     let mut walk = Walk {
         tree: &tree,
         owners: Vec::new(),
@@ -233,13 +231,10 @@ impl Walk<'_, '_> {
         {
             owner.properties.push(("readOnly".into(), read.span.start));
         }
-        let operation = self.tree.contracted(invoke);
         // The primary argument has the name of the parameter that it binds.
-        if let (Some(primary), Some(param)) = (
-            &invoke.primary,
-            operation.and_then(|op| op.primary.as_ref()),
-        ) {
-            owner.properties.push((param.clone(), primary.span().start));
+        if let (Some(primary), Some(param)) = (&invoke.primary, self.tree.primary(invoke)) {
+            let start = primary.span().start;
+            owner.properties.push((param.to_owned(), start));
         }
         for property in &invoke.properties() {
             property_paths(property, &mut owner.properties);

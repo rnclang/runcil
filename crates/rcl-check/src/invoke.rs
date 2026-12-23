@@ -15,7 +15,7 @@ use rcl_syntax::ast::{self, ArgValue, Key, Property};
 use crate::expr::Peers;
 use crate::profile::{Machine, Need};
 use crate::script::is_script;
-use crate::secret::{Shape, Written};
+use crate::secret::{Shape, Written, unwrapped};
 use crate::session::HOST;
 use crate::step::CheckedPolicy;
 use crate::stream::Streams;
@@ -1154,6 +1154,14 @@ impl<'a> Checker<'a> {
             (ArgValue::Expr(expr), _) => self.value(expr, place, Some(&ty)),
         };
         let mut value = checked?;
+        if arg.single
+            && let ArgValue::Expr(ast::Expr::List { span, .. }) = source
+            && let ExprKind::List { items } = &unwrapped(&value).kind
+            && let [item] = items.as_slice()
+            && !self.assignable(&unwrapped(item).ty, &ty)
+        {
+            self.notes.single.insert(span.start);
+        }
         if nullable {
             value = self.fits(start, value, Some(&ty))?;
         }

@@ -19,16 +19,61 @@ mod type_reference;
 mod visit;
 mod words;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use rcl_check::Notes;
 use rcl_contract::Contract;
 use rcl_diag::{Code, Position};
+use rcl_syntax::Parsed;
 
 pub use nolint::{Kind, Owner, locate, owners, suppress, validate};
 pub use rules::{Level, Needs, RULES, Rule, rule, runs};
 
 /// The rule of unused entries, which no directive can name.
 pub const UNUSED: &str = "unused-nolint";
+
+/// A selected file, with what the rules and the directives read besides its
+/// tree.
+pub struct Unit<'a> {
+    parsed: &'a Parsed,
+    contracts: &'a [Contract],
+    /// The primary parameters of the modules that the file imports, by the
+    /// aliases of the imports.
+    primaries: HashMap<&'a str, &'a str>,
+    notes: Option<&'a Notes>,
+}
+
+impl<'a> Unit<'a> {
+    /// A file without imports that the check has not seen. `contracts` name
+    /// the operations.
+    pub fn new(parsed: &'a Parsed, contracts: &'a [Contract]) -> Self {
+        Self {
+            parsed,
+            contracts,
+            primaries: HashMap::new(),
+            notes: None,
+        }
+    }
+
+    /// Adds the files that the file imports, by the aliases of the imports.
+    #[must_use]
+    pub fn imports(mut self, files: impl IntoIterator<Item = (&'a str, &'a Parsed)>) -> Self {
+        self.primaries
+            .extend(files.into_iter().filter_map(|(alias, parsed)| {
+                let primary = parsed.file.params().find(|p| p.primary.is_some())?;
+                Some((alias, primary.name.name.as_str()))
+            }));
+        self
+    }
+
+    /// Adds what the check found out about the file. The rules that need it
+    /// report nothing without it.
+    #[must_use]
+    pub fn notes(mut self, notes: Option<&'a Notes>) -> Self {
+        self.notes = notes;
+        self
+    }
+}
 
 /// The names of the rules that a directive can name.
 #[derive(Debug, Clone)]
@@ -93,18 +138,18 @@ pub struct Finding {
 /// `runs` says whether a rule runs, by its name, also for [`UNUSED`] and
 /// for the rules of `more`. A directive names the rules of `registry`.
 pub fn lint(
-    parsed: &rcl_syntax::Parsed,
-    contracts: &[Contract],
+    unit: &Unit<'_>,
     registry: &Registry,
     runs: &dyn Fn(&str) -> bool,
     more: Vec<Finding>,
 ) -> Vec<Finding> {
-    let owners = owners(parsed, contracts);
-    let (_, failed) = validate(&owners, registry, &parsed.source);
+    let owners = owners(unit);
+    let source = &unit.parsed.source;
+    let (_, failed) = validate(&owners, registry, source);
     let mut findings = more;
-    let tree = tree::Tree::new(&parsed.file, &parsed.source, contracts);
+    let tree = tree::Tree::new(unit);
     for rule in RULES.iter().filter(|rule| runs(rule.name())) {
         rule.find(&tree, &mut findings);
     }
-    suppress(&owners, &failed, &findings, runs, &parsed.source)
+    suppress(&owners, &failed, &findings, runs, source)
 }

@@ -106,7 +106,7 @@ pub(crate) fn accepts(sink: Sink, level: Level) -> bool {
 }
 
 /// The value inside the nodes that only change the static type.
-fn unwrapped(mut expr: &Expr) -> &Expr {
+pub(crate) fn unwrapped(mut expr: &Expr) -> &Expr {
     while let ExprKind::Narrow { value, .. } | ExprKind::Widen { value } = &expr.kind {
         expr = value;
     }
@@ -452,18 +452,40 @@ impl<'a> Checker<'a> {
     /// is written in place is judged part by part (secrets.md, section 5).
     /// False after the error.
     pub(crate) fn sink(&mut self, sink: Sink, written: Written<'_>, value: &mut Expr) -> bool {
+        self.judge(sink, written, value, || {
+            match sink {
+                Sink::Reject => "a public place cannot take a sensitive value",
+                Sink::Expose | Sink::Accept => {
+                    "a sensitive value reaches a process argument only through expose"
+                }
+            }
+            .to_owned()
+        })
+    }
+
+    /// [`Checker::sink`] for a public sink that needs a message of its own.
+    pub(crate) fn public(
+        &mut self,
+        written: Written<'_>,
+        value: &mut Expr,
+        message: impl FnOnce() -> String,
+    ) -> bool {
+        self.judge(Sink::Reject, written, value, message)
+    }
+
+    fn judge(
+        &mut self,
+        sink: Sink,
+        written: Written<'_>,
+        value: &mut Expr,
+        message: impl FnOnce() -> String,
+    ) -> bool {
         let level = self.mark(value);
         if accepts(sink, level) {
             return true;
         }
         let at = disclosed(sink, written, value);
-        let what = match sink {
-            Sink::Reject => "a public place cannot take a sensitive value",
-            Sink::Expose | Sink::Accept => {
-                "a sensitive value reaches a process argument only through expose"
-            }
-        };
-        self.error(Code::SensitiveValueDisclosed, at, what);
+        self.error(Code::SensitiveValueDisclosed, at, message());
         false
     }
 }
