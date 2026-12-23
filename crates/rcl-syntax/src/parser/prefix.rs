@@ -11,10 +11,10 @@ use rcl_diag::{Code, Span};
 /// What a construct takes before it (language.md, sections 39.12 and 40.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Owner {
-    /// An import, a parameter and a binding of `values`: `@build` and
-    /// `@nolint`, no prefix property.
+    /// An import, a parameter, a secret, a record type and a binding of
+    /// `values`: `@build` and `@nolint`, no prefix property.
     Directives,
-    /// A declaration other than a parameter: `@build`.
+    /// Another declaration: `@build`.
     Build,
     /// A `match` step: `@build` and `@tags`.
     Match,
@@ -22,8 +22,9 @@ pub(super) enum Owner {
     Group,
     /// An invocation: every directive and every prefix property.
     Invoke,
-    /// The output of a file or of a case: `@nolint`.
-    Output,
+    /// The output of a file or of a case, and a required session:
+    /// `@nolint`.
+    NoLint,
     /// Any other construct takes nothing.
     Nothing,
 }
@@ -45,7 +46,7 @@ fn group_prefix(property: &Property) -> bool {
         | Property::Limit { .. }
         | Property::Output(_)
         | Property::Hook { .. } => true,
-        Property::Fields { name, fields } => {
+        Property::Fields { name, fields, .. } => {
             name.name == "policy" || (name.name == "outputs" && !fields.dotted)
         }
         Property::Notify { .. }
@@ -84,14 +85,15 @@ impl Parser<'_> {
         Ok(chain)
     }
 
-    /// Reads the directives before the dash of a list element. An element
-    /// takes `@nolint` and nothing else (language.md, section 40.2).
-    pub(super) fn element_directives(&mut self) -> R<Vec<Directive>> {
+    /// Reads the directives before the dash of a list element or before an
+    /// entry of `sessions`, which take `@nolint` and nothing else
+    /// (language.md, section 40.2).
+    pub(super) fn lint_directives(&mut self, owner: &str) -> R<Vec<Directive>> {
         let mut directives = Vec::new();
         while self.peek().kind == Kind::At {
             let at = self.peek().span;
             if !self.is_word(self.nth(1), "nolint") {
-                return Err(self.unexpected(self.nth(1), "\"nolint\" before a list element"));
+                return Err(self.unexpected(self.nth(1), &format!("\"nolint\" before {owner}")));
             }
             directives.push(self.directive(false)?);
             self.attached(at);
@@ -131,7 +133,7 @@ impl Parser<'_> {
             Owner::Directives => d.kind != DirectiveKind::Tags,
             Owner::Match => d.kind != DirectiveKind::NoLint,
             Owner::Build => d.kind == DirectiveKind::Build,
-            Owner::Output => d.kind == DirectiveKind::NoLint,
+            Owner::NoLint => d.kind == DirectiveKind::NoLint,
             Owner::Nothing => false,
         });
         let prefixes = chain.prefixes.iter().all(|p| match owner {
@@ -475,29 +477,10 @@ impl Parser<'_> {
         let brackets = self.close_key(open)?;
         self.expect(Kind::Colon, "\":\" after the key")?;
         let name = self.ident(key);
-        let fields = matches!(name.name.as_str(), "policy" | "outputs" | "args" | "using");
-        if fields
-            && path.is_empty()
-            && let Some((at, wanted)) = self.not_fields(0)
-        {
-            return Err(self.unexpected(at, wanted));
+        if matches!(name.name.as_str(), "policy" | "outputs" | "args" | "using") {
+            return Ok((brackets, self.field_set(name, path, false)?));
         }
-        let place = if fields && path.is_empty() {
-            Place::Fields
-        } else {
-            Place::Block
-        };
-        let value = nest(path, self.value_expr(place)?);
-        if fields {
-            if !value.ends_line() {
-                self.expect(Kind::Newline, "the end of the line")?;
-            }
-            let Expr::Fields(fields) = value else {
-                unreachable!("a block of fields or a dotted key gives fields");
-            };
-            let fields = *fields;
-            return Ok((brackets, Property::Fields { name, fields }));
-        }
+        let value = nest(path, self.value_expr(Place::Block)?);
         let value = self.finish_argument(value)?;
         Ok((brackets, Property::Arg { name, value }))
     }

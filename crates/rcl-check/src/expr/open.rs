@@ -10,7 +10,7 @@ use rcl_diag::{Code, Span};
 use rcl_plan::{Expr, ExprKind, Level, Type};
 use rcl_syntax::ast;
 
-use super::{required, ungroup};
+use super::{required, ungroup, widen};
 use crate::{Checker, Place};
 
 /// What the place of the next expression says about a type that the
@@ -130,6 +130,61 @@ impl Checker<'_> {
         self.optional(expr, place, expected)
     }
 
+    /// The type that an operand of `==` or `!=` takes from the other one,
+    /// which has the type `other`: braces take a record type, a map type
+    /// and `any`, and a list in square brackets a list type and `any`
+    /// (language.md, section 8.8).
+    pub(super) fn given(&self, operand: &ast::Expr, other: &Type) -> Option<Type> {
+        let other = required(other);
+        let takes = match ungroup(operand) {
+            ast::Expr::Record(_) => matches!(other, Type::Record(_) | Type::Map(_) | Type::Any),
+            _ => written(operand) && matches!(other, Type::List(_) | Type::Any),
+        };
+        (takes && !self.unknown(other)).then(|| other.clone())
+    }
+
+    /// Such an operand next to a value of the type `any`: it keeps its own
+    /// type if the comparison is valid with it, and is `any` otherwise. Every
+    /// other type is the own type of the operand in a valid comparison, so
+    /// only `any` needs this choice.
+    ///
+    /// An operand can hold another such comparison. The choice is made once
+    /// for each of them while the outermost one is checked, so the time does
+    /// not double with every level.
+    pub(super) fn own_type_or_any(&mut self, operand: &ast::Expr, place: Place) -> Option<Expr> {
+        let key = operand.span().start;
+        let outermost = self.own_types.is_none();
+        let known = self.own_types.get_or_insert_default().get(&key).copied();
+        let mut value = None;
+        if known != Some(false) {
+            let own = |checker: &mut Self| {
+                let before = checker.diags.len();
+                let mut value = checker.first_look(operand, place, None)?;
+                if checker.unknown(&value.ty) {
+                    value = checker.second_look(operand, place, None, &Type::Any)?;
+                    checker.align_element(&mut value, &Type::Any);
+                }
+                if value.ty.contains_record() {
+                    widen(&mut value, &Type::Any);
+                }
+                (checker.diags.len() == before && value.ty.widens_to(&Type::Any)).then_some(value)
+            };
+            value = self.probe(own);
+        }
+        if known.is_none()
+            && let Some(types) = &mut self.own_types
+        {
+            types.insert(key, value.is_some());
+        }
+        if value.is_none() {
+            value = self.value(operand, place, Some(&Type::Any));
+        }
+        if outermost {
+            self.own_types = None;
+        }
+        value
+    }
+
     /// The type that the other parts give an empty list or empty braces.
     /// Null gives none. Without one the type stays unknown in a first look,
     /// and is `RCL2307` otherwise.
@@ -184,6 +239,16 @@ pub(super) fn braces(source: &ast::Expr) -> bool {
             ..
         } => braces(left) || braces(right),
         ast::Expr::Match(value) => value.arms.iter().any(|arm| braces(&arm.value)),
+        _ => false,
+    }
+}
+
+/// Whether an operand of a comparison is written as braces without a type,
+/// or as a list or a list comprehension in square brackets.
+pub(super) fn written(source: &ast::Expr) -> bool {
+    match ungroup(source) {
+        ast::Expr::Record(_) | ast::Expr::List { .. } => true,
+        ast::Expr::Collect(collect) => collect.comprehension,
         _ => false,
     }
 }

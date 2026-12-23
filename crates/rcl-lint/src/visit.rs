@@ -250,6 +250,7 @@ fn property<'a>(
         Property::Fields {
             name,
             fields: block,
+            ..
         } => fields(block, &place.at(&name.name), f),
         Property::Hook { body, .. } => items(tree, &body.items, f),
         Property::Notify { .. } => {}

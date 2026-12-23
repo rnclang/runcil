@@ -242,11 +242,10 @@ impl<'a> Parser<'a> {
     /// Whether the tokens from `n` on start a property on the line of an
     /// invocation: a key, which is a dotted path at its longest, a colon,
     /// and a value on the same line. A colon at the end of the line opens
-    /// a block instead. `policy`, `outputs`, `args` and `using` stand on
-    /// the line only with a dotted key, `always` not at all, and only those
-    /// four and the name of an argument take a dotted key (language.md,
-    /// sections 39.3 and 39.4). Another key is no property there, and after
-    /// the head it is the primary argument.
+    /// a block instead. `always` does not stand on the line, and only
+    /// `policy`, `outputs`, `args`, `using` and the name of an argument take
+    /// a dotted key (language.md, sections 39.3 and 39.4). Another key is no
+    /// property there, and after the head it is the primary argument.
     fn starts_line_key(&self, n: usize) -> bool {
         if self.nth(n).kind != Kind::Ident {
             return false;
@@ -257,7 +256,7 @@ impl<'a> Parser<'a> {
             end += 2;
         }
         let fits = if end == n + 1 {
-            !matches!(word, "policy" | "outputs" | "args" | "using" | "always")
+            word != "always"
         } else {
             matches!(word, "policy" | "outputs" | "args" | "using")
                 || !PROPERTY_WORDS.contains(&word)
@@ -558,13 +557,14 @@ impl<'a> Parser<'a> {
                 Kind::Ident => {
                     let word = self.text(token.span);
                     let owner = match word {
-                        "import" | "param" | "primary" | "secret" => Owner::Directives,
-                        "params" | "type" | "defaults" | "resources" | "template" | "test"
-                        | "handler" => Owner::Build,
+                        "import" | "param" | "primary" | "secret" | "type" => Owner::Directives,
+                        "params" | "defaults" | "resources" | "template" | "test" | "handler" => {
+                            Owner::Build
+                        }
                         "match" => Owner::Match,
                         "group" => Owner::Group,
-                        "output" | "outputs" => Owner::Output,
-                        "session" | "sessions" | "values" => Owner::Nothing,
+                        "output" | "outputs" | "session" => Owner::NoLint,
+                        "sessions" | "values" => Owner::Nothing,
                         _ if starts_invoke => Owner::Invoke,
                         _ => Owner::Nothing,
                     };
@@ -604,9 +604,10 @@ impl<'a> Parser<'a> {
                             s.directives = directives;
                             declarations.push(Decl::Secret(s));
                         }),
-                        "session" if phase == 0 => self
-                            .required_session()
-                            .map(|s| declarations.push(Decl::Session(Box::new(s)))),
+                        "session" if phase == 0 => self.required_session().map(|mut s| {
+                            s.directives = directives;
+                            declarations.push(Decl::Session(Box::new(s)));
+                        }),
                         "sessions" if phase == 0 => self.sessions().map(|(head, entries)| {
                             declarations.push(Decl::Sessions(head, entries))
                         }),
@@ -961,8 +962,13 @@ impl<'a> Parser<'a> {
     /// `outputs:` and a block of fields: the output record of a scenario
     /// (language.md, section 13.8).
     fn outputs(&mut self) -> R<Output> {
-        let Property::Fields { name, fields } = self.field_property(false)? else {
-            unreachable!("field_property gives a block of fields");
+        let Property::Fields {
+            name,
+            braces,
+            fields,
+        } = self.field_property(false)?
+        else {
+            unreachable!("field_property gives fields");
         };
         Ok(Output {
             directives: Vec::new(),
@@ -970,7 +976,11 @@ impl<'a> Parser<'a> {
             fields: true,
             ty: None,
             span: name.span.to(fields.span),
-            value: Expr::Fields(Box::new(fields)),
+            value: if braces {
+                Expr::Record(Box::new(fields))
+            } else {
+                Expr::Fields(Box::new(fields))
+            },
         })
     }
 
@@ -1368,15 +1378,14 @@ impl<'a> Parser<'a> {
     }
 
     /// The token that cannot continue a block of fields that starts at
-    /// the `n`-th token, if any, and what it should be. Such a block starts
-    /// with the end of the line, or on the line with a key and its colon
-    /// (`Fields`). A key in parentheses has an error of its own
-    /// (`starts_field`).
-    fn not_fields(&self, n: usize) -> Option<(&'a Token, &'static str)> {
-        let token = self.nth(n);
+    /// hand, if any, and what it should be. Such a block starts with the end
+    /// of the line, or on the line with a key and its colon (`Fields`). A
+    /// key in parentheses has an error of its own (`starts_field`).
+    fn not_fields(&self) -> Option<(&'a Token, &'static str)> {
+        let token = self.peek();
         match token.kind {
             Kind::Newline | Kind::LParen => None,
-            Kind::Ident | Kind::Str(_) | Kind::Raw(_) => Some(self.nth(n + 1))
+            Kind::Ident | Kind::Str(_) | Kind::Raw(_) => Some(self.nth(1))
                 .filter(|t| t.kind != Kind::Colon)
                 .map(|t| (t, "\":\" after the key of a field")),
             _ => Some((token, "a block of fields")),
@@ -1506,7 +1515,7 @@ impl<'a> Parser<'a> {
         let mut start = None;
         let items = self
             .block(colon, |p| {
-                let directives = p.element_directives()?;
+                let directives = p.lint_directives("a list element")?;
                 let dash = p.expect(Kind::Dash, "a dash before the list element")?.span;
                 start.get_or_insert(dash);
                 let value = p.value_expr(Place::Element)?;

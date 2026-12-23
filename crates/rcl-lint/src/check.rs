@@ -364,7 +364,9 @@ fn arguments<'a>(invoke: &'a Invoke, op: &Operation, primary: bool) -> Vec<(Stri
                 name,
                 value: ArgValue::Fields(fields),
             } if name.name == "args" => block(fields, &mut args),
-            Property::Fields { name, fields } if name.name == "args" => block(fields, &mut args),
+            Property::Fields { name, fields, .. } if name.name == "args" => {
+                block(fields, &mut args)
+            }
             _ => {}
         }
     }

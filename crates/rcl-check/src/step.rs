@@ -440,7 +440,21 @@ impl<'a> Checker<'a> {
     ) -> Option<Vec<Policy>> {
         let mut policies = Vec::new();
         let mut failed = false;
+        let mut seen = HashSet::new();
         for field in &fields.fields {
+            let Some(name) = self.name_key(&field.key) else {
+                failed = true;
+                continue;
+            };
+            if !seen.insert(name.clone()) {
+                self.error(
+                    Code::DuplicateBinding,
+                    field.key.span(),
+                    format!("the policy {name} is given twice"),
+                );
+                failed = true;
+                continue;
+            }
             match self.policy(field, group, place, Some(tried)) {
                 Some(checked) => policies.push(self.apply(checked, alias)),
                 None => failed = true,
@@ -799,13 +813,13 @@ impl<'a> Checker<'a> {
                 | Property::Title { .. }
                 | Property::Each(_)
                 | Property::Limit { .. } => {}
-                Property::Fields { name, fields } if name.name == "policy" => {
+                Property::Fields { name, fields, .. } if name.name == "policy" => {
                     match self.policies(fields, true, place, alias, &mut unused) {
                         Some(checked) => policies.extend(checked),
                         None => failed = true,
                     }
                 }
-                Property::Fields { name, fields } if name.name == "outputs" => {
+                Property::Fields { name, fields, .. } if name.name == "outputs" => {
                     outputs_prop = Some(fields);
                 }
                 Property::Hook { kind, body } => hooks.push((*kind, body)),
@@ -877,10 +891,12 @@ impl<'a> Checker<'a> {
         let handlers = self.handlers(&handler_decls, &scoped);
         let output = match (output_prop, outputs_prop) {
             (Some(out), _) => Some(self.sequence_output(out)),
-            (None, Some(fields)) => Some(self.fields(fields, Place::End, None).map(|mut value| {
-                self.constant(&mut value);
-                value
-            })),
+            (None, Some(fields)) => {
+                Some(self.output_fields(fields, Place::End).map(|mut value| {
+                    self.constant(&mut value);
+                    value
+                }))
+            }
             (None, None) => None,
         };
         let sessions = self.close();

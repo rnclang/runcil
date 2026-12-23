@@ -56,6 +56,7 @@ impl Printer<'_> {
         self.unit(indent, head.start, head.end, "sessions:");
         let inner = indent + INDENT;
         for s in entries {
+            self.attached(&s.directives, &[], inner);
             let head = format!("{}: {}", s.name.name, s.ty);
             let span = s.header;
             let Some(fields) = &s.settings else {
@@ -142,6 +143,7 @@ impl Printer<'_> {
                     self.suite(&format!("handler {}", handler.name.name), &handler.body, 0)
                 }
                 Decl::Session(s) => {
+                    self.attached(&s.directives, &[], 0);
                     let head = format!("session {}: {}", s.name.name, s.ty);
                     self.unit(0, s.header.start, s.header.end, &head);
                 }

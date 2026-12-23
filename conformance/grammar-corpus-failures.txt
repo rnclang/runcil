@@ -3,28 +3,3 @@
 # source as a JSON string. crates/rcl-conformance/tests/grammar_corpus.rs
 # fails when a listed input passes or is no longer in the corpus.
 # Each group names the issue that makes its inputs pass.
-
-# #475: braces of policy, args, using and outputs, and @nolint before a
-# session.
-File	"@[ args ] : { }\nx\n"
-File	"@[ outputs ] : { }\nx\n"
-File	"@[ policy ] : { }\ngroup :\n    output : |\n        text\n"
-File	"@[ policy ] : { }\nx\n"
-File	"@[ using ] : { }\nx\n"
-File	"@nolint ( x ) : \"s\"\nsession x : x\n"
-File	"group :\n    output : |\n        text\n    policy : { }\n"
-File	"group :\n    outputs : { }\n"
-File	"group :\n    policy : { }\n"
-File	"outputs : { }\n"
-File	"sessions :\n    @nolint ( x ) : \"s\"\n    x : x\n"
-File	"x :\n    args : { }\n"
-File	"x :\n    forward x\n    args : { }\n"
-File	"x :\n    forward x\n    policy : { }\n"
-File	"x :\n    forward x\n    using : { }\n"
-File	"x :\n    outputs : { }\n"
-File	"x :\n    policy : { }\n"
-File	"x :\n    using : { }\n"
-File	"x args : { }\n"
-File	"x outputs : { }\n"
-File	"x policy : { }\n"
-File	"x using : { }\n"

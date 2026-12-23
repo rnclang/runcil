@@ -17,7 +17,7 @@ use rcl_diag::{Code, Diagnostic, Source, Span};
 use rcl_syntax::Parsed;
 use rcl_syntax::ast::{
     ArgValue, Decl, Directive, DirectiveKind, Expr, Fields, GroupPart, Invoke, Item, Key, Output,
-    ParamEntry, Property, TemplatePart, Values,
+    ParamEntry, Property, Session, TemplatePart, Values,
 };
 
 use crate::tree::Tree;
@@ -31,6 +31,8 @@ pub enum Kind {
     Import,
     /// A parameter, also of a `params` block.
     Param,
+    /// A secret, a record type or a session.
+    Declaration,
     /// A binding of a `values` block.
     Binding,
     /// An invocation of an operation or a module.
@@ -105,6 +107,12 @@ pub fn owners(parsed: &Parsed, contracts: &[Contract]) -> Vec<Owner> {
                     }
                 }
             }
+            Decl::Secret(secret) => {
+                walk.declaration(secret.span, &secret.directives);
+            }
+            Decl::Record(record) => walk.declaration(record.header, &record.directives),
+            Decl::Session(session) => walk.declaration(session.header, &session.directives),
+            Decl::Sessions(_, sessions) => walk.sessions(sessions),
             Decl::Handler(handler) => walk.items(&handler.body.items),
             Decl::Template(template) => {
                 for part in &template.parts {
@@ -141,6 +149,17 @@ struct Walk<'t, 'a> {
 }
 
 impl Walk<'_, '_> {
+    fn declaration(&mut self, span: Span, directives: &[Directive]) {
+        self.owners
+            .push(Owner::new(Kind::Declaration, span.start, directives));
+    }
+
+    fn sessions(&mut self, sessions: &[Session]) {
+        for session in sessions {
+            self.declaration(session.header, &session.directives);
+        }
+    }
+
     fn items(&mut self, items: &[Item]) {
         for item in items {
             match item {
@@ -171,8 +190,8 @@ impl Walk<'_, '_> {
                             GroupPart::Values(values) => self.values(values),
                             GroupPart::Handler(handler) => self.items(&handler.body.items),
                             GroupPart::Steps(steps) => self.items(&steps.items),
-                            GroupPart::Defaults(_) | GroupPart::Sessions(..) | GroupPart::On(_) => {
-                            }
+                            GroupPart::Sessions(_, sessions) => self.sessions(sessions),
+                            GroupPart::Defaults(_) | GroupPart::On(_) => {}
                         }
                     }
                 }
@@ -253,7 +272,7 @@ fn property_paths(property: &Property, out: &mut Vec<(String, u32)>) {
             ArgValue::Expr(expr) => nested(&name.name, expr, out),
             ArgValue::Fields(fields) => block(&name.name, fields, out),
         },
-        Property::Fields { name, fields } => block(&name.name, fields, out),
+        Property::Fields { name, fields, .. } => block(&name.name, fields, out),
         Property::Each(each) => out.push(("each".into(), each.items.span().start)),
         Property::Hook { .. } | Property::Notify { .. } | Property::Forward(_) => {}
     }

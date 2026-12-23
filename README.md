@@ -501,7 +501,9 @@ You can compare a record with a value of type `any`. For example,
 `input == json.decode(raw)` compares the present fields of `input`
 with the decoded object. An absent field differs from a field set to
 `null`. For `ports == {}`, the map `ports` supplies the type of the
-empty map.
+empty map. Braces with fields and a list in square brackets take the type
+of the other operand too: `labels == {tier: "web"}` compares two maps, and
+`ratios == [1, 2]` two lists of floats.
 
 ## Build a record of a type
 
@@ -549,6 +551,15 @@ exec "make", env: {MODE: "test", "JOBS_$stage": "4"}
 values. `{}` is the empty map or the record without fields. It takes its
 type from its place, as in `labels == {}` and `merge(labels, {})`. Where
 nothing gives a type, write it: `map[string] {}`.
+
+The properties `policy`, `args`, `using` and `outputs` hold fields, in a
+block or between braces. The braces also stand on the line of a step:
+
+```rcl
+exec "make test" as tests, policy: {attempts: 3, delay: 5s}, outputs: {tries: result.attempts}
+
+output: tests.output.tries
+```
 
 After a dash, a name and a colon are always a key: `- Server: "foo"` is a
 record with the field `Server`. In the same way `web: Server` reads the
@@ -816,9 +827,9 @@ exec "make install"
 exec "curl https://example.com/health", policy.attempts: 3
 ```
 
-The directive can also stand before `output` or before one element of a list
-block. There it silences the advice inside that element, and the other
-elements keep theirs:
+The directive can also stand before a record type, a session, `output` or one
+element of a list block. Before an element it silences the advice inside that
+element, and the other elements keep theirs:
 
 ```rcl
 type Server:

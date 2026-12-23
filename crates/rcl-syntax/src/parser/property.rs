@@ -1,5 +1,6 @@
+use super::dotted::nest;
 use super::{Invoke, Kind, Parser, Place, Property, R, Token, merge_keys};
-use crate::ast::{Expr, Handler, Hook, Suite};
+use crate::ast::{Expr, Handler, Hook, Ident, Suite};
 use rcl_diag::Code;
 
 impl Parser<'_> {
@@ -163,40 +164,60 @@ impl Parser<'_> {
         })
     }
 
-    /// `policy`, `outputs` or `args`, whose value is a block of fields.
+    /// `policy`, `args`, `using` or `outputs`, with an optional dotted key.
     /// The keys of `args` are the names of arguments, also the names of
-    /// structural properties (language.md, section 12.9). On the line of
-    /// the head these properties take only a dotted key (section 39.4).
+    /// structural properties (language.md, section 12.9).
     pub(super) fn field_property(&mut self, line: bool) -> R<Property> {
-        let token = self.peek();
-        let dotted = self
-            .tokens
-            .get(self.pos + 1)
-            .is_some_and(|t| t.kind == Kind::Dot);
-        if line && !dotted {
-            return Err(self.unexpected(token, "a block of fields"));
-        }
+        let token = self.bump();
         let name = self.ident(token);
-        self.bump();
-        if !dotted
-            && self.peek().kind == Kind::Colon
-            && let Some((at, wanted)) = self.not_fields(1)
-        {
-            return Err(self.unexpected(at, wanted));
-        }
-        let place = if dotted {
-            Place::after_key(line)
+        let depth = self.depth;
+        let result = self.dotted_path().and_then(|path| {
+            self.expect(Kind::Colon, "\":\" after the name of a property")?;
+            self.field_set(name, path, line)
+        });
+        self.depth = depth;
+        result
+    }
+
+    /// The value of a property that holds fields (`FieldSet`): a block of
+    /// fields, or braces without a type. On the line of the head only the
+    /// braces stand (language.md, sections 11.2 and 39.3). Below a dotted
+    /// key any value stands.
+    pub(super) fn field_set(&mut self, name: Ident, path: Vec<Ident>, line: bool) -> R<Property> {
+        let braces = path.is_empty() && self.peek().kind == Kind::LBrace;
+        let (fields, open) = if braces {
+            self.enter()?;
+            let fields = self.nested(|p| p.braces(false))?;
+            self.depth -= 1;
+            (fields, true)
         } else {
-            Place::Fields
+            if path.is_empty() {
+                if line {
+                    return Err(self.unexpected(self.peek(), "braces with the fields"));
+                }
+                if let Some((at, wanted)) = self.not_fields() {
+                    return Err(self.unexpected(at, wanted));
+                }
+            }
+            let place = if path.is_empty() {
+                Place::Fields
+            } else {
+                Place::after_key(line)
+            };
+            let value = nest(path, self.value_expr(place)?);
+            let open = !value.ends_line();
+            let Expr::Fields(fields) = value else {
+                unreachable!("a block of fields or a dotted key gives fields");
+            };
+            (*fields, open)
         };
-        let value = self.key_value(true, place, "\":\" after the name of a property")?;
-        if !line && !value.ends_line() {
+        if !line && open {
             self.expect(Kind::Newline, "the end of the line")?;
         }
-        let Expr::Fields(fields) = value else {
-            unreachable!("a block of fields or a dotted key gives fields");
-        };
-        let fields = *fields;
-        Ok(Property::Fields { name, fields })
+        Ok(Property::Fields {
+            name,
+            braces,
+            fields,
+        })
     }
 }

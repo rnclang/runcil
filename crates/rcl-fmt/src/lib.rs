@@ -212,13 +212,14 @@ fn first_token(value: &Expr) -> u32 {
     }
 }
 
-/// The fields of a value that is written with braces, with a type before
-/// them or without one.
-fn in_braces(value: &Expr) -> Option<&Fields> {
+/// The fields of a value that is written with braces, and the text that
+/// stands before the braces on the line of `head`: the head, and the type of
+/// the value if it has one.
+fn in_braces<'e>(head: &str, value: &'e Expr) -> Option<(String, &'e Fields)> {
     match value {
-        Expr::Record(fields) => Some(fields),
+        Expr::Record(fields) => Some((head.to_owned(), fields)),
         Expr::Construct(construct) => match &construct.body {
-            Body::Braces(fields) => Some(fields),
+            Body::Braces(fields) => Some((format!("{head} {}", construct.ty), fields)),
             _ => None,
         },
         _ => None,
@@ -785,7 +786,12 @@ impl<'a> Printer<'a> {
         let mut parts = Vec::new();
         for prop in props {
             match prop {
-                Property::Fields { name, fields }
+                Property::Fields {
+                    name,
+                    braces: true,
+                    fields,
+                } => parts.push(format!("{}: {}", name.name, self.braces(fields))),
+                Property::Fields { name, fields, .. }
                 | Property::Arg {
                     name,
                     value: ArgValue::Fields(fields),
@@ -854,7 +860,14 @@ impl<'a> Printer<'a> {
                 self.output(output, indent);
             }
             Property::Forward(fwd) => self.forward(fwd, indent),
-            Property::Fields { name, fields }
+            Property::Fields {
+                name,
+                braces: true,
+                fields,
+            } => {
+                self.braces_entry(indent, &format!("{}:", name.name), name.span, fields);
+            }
+            Property::Fields { name, fields, .. }
             | Property::Arg {
                 name,
                 value: ArgValue::Fields(fields),
@@ -930,17 +943,15 @@ impl<'a> Printer<'a> {
             Expr::Construct(construct) if is_block(value) => {
                 self.construct(indent, head, span.start, construct);
             }
-            value if self.braces_go(indent, head, value, slot) => {
-                match value {
-                    Expr::Construct(construct) => {
-                        self.construct(indent, head, span.start, construct);
-                    }
-                    Expr::Record(fields) => {
-                        self.block_head(indent, span, head);
-                        self.opened(fields, indent + INDENT);
-                    }
-                    _ => unreachable!("only braces go"),
-                }
+            Expr::Record(fields) if slot != Slot::Dash => {
+                return self.braces_entry(indent, head, span, fields);
+            }
+            Expr::Construct(construct)
+                if slot != Slot::Dash
+                    && in_braces(head, value)
+                        .is_some_and(|(lead, fields)| self.braces_go(indent, &lead, fields)) =>
+            {
+                self.construct(indent, head, span.start, construct);
                 // A comment line after the braces was not in them.
                 return true;
             }
@@ -955,34 +966,44 @@ impl<'a> Printer<'a> {
         true
     }
 
-    /// Whether the value is written with braces that the canonical text
-    /// writes as a block (format.md, section 9.13).
-    fn braces_go(&mut self, indent: usize, head: &str, value: &Expr, slot: Slot) -> bool {
-        self.could_go(indent, head, value, slot)
-            && in_braces(value).is_some_and(|fields| {
-                // The next prefix or the owner stands on the line after a
-                // prefix property, with no comment line between them.
-                self.prefix_end != Some(fields.span.end)
-                    || !self.ends_with_comment(fields, indent + INDENT)
-            })
+    /// Prints `head` and braces without a type where a block can stand: on
+    /// one line, or as a block of fields. Whether a block stands below the
+    /// line.
+    fn braces_entry(&mut self, indent: usize, head: &str, span: Span, fields: &Fields) -> bool {
+        if self.braces_go(indent, head, fields) {
+            self.block_head(indent, span, head);
+            self.opened(fields, indent + INDENT);
+            return true;
+        }
+        let end = fields.span.end;
+        let line = self.settle(indent, end, &|p| format!("{head} {}", p.braces(fields)));
+        self.unit(indent, span.start, end, &line);
+        false
+    }
+
+    /// Whether the canonical text writes the braces after `lead` as a block
+    /// (format.md, section 9.13).
+    fn braces_go(&mut self, indent: usize, lead: &str, fields: &Fields) -> bool {
+        self.could_go(indent, lead, fields)
+            // The next prefix or the owner stands on the line after a prefix
+            // property, with no comment line between them.
+            && (self.prefix_end != Some(fields.span.end)
+                || !self.ends_with_comment(fields, indent + INDENT))
     }
 
     /// The same without a look at the comments after a prefix property:
     /// braces with a field that go over several lines where a block can
     /// stand.
-    fn could_go(&mut self, indent: usize, head: &str, value: &Expr, slot: Slot) -> bool {
-        let Some(fields) = in_braces(value) else {
-            return false;
-        };
-        let Some(first) = first_entry(fields).filter(|_| slot != Slot::Dash) else {
+    fn could_go(&mut self, indent: usize, lead: &str, fields: &Fields) -> bool {
+        let Some(first) = first_entry(fields) else {
             return false;
         };
         if self.continues(fields.span) {
             return false;
         }
         if !self.opens(fields.span, first) {
-            self.settle(indent, value.span().end, &|p| {
-                format!("{head} {}", p.expr(value))
+            self.settle(indent, fields.span.end, &|p| {
+                format!("{lead} {}", p.braces(fields))
             });
         }
         self.opens(fields.span, first)
@@ -1012,9 +1033,9 @@ impl<'a> Printer<'a> {
             return false;
         };
         let head = format!("{}:", self.key(last));
-        self.could_go(indent, &head, &last.value, Slot::Key)
-            && in_braces(&last.value)
-                .is_some_and(|inner| self.ends_with_comment(inner, indent + INDENT))
+        in_braces(&head, &last.value).is_some_and(|(lead, inner)| {
+            self.could_go(indent, &lead, inner) && self.ends_with_comment(inner, indent + INDENT)
+        })
     }
 
     /// Whether a comment stands inside the expression of a field of `braces`

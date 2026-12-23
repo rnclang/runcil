@@ -203,7 +203,9 @@ fn summary(prop: &Property) -> String {
         format!("{name}{{{}}}", keys.join(","))
     };
     match prop {
-        Property::Fields { name, fields: f }
+        Property::Fields {
+            name, fields: f, ..
+        }
         | Property::Arg {
             name,
             value: ArgValue::Fields(f),

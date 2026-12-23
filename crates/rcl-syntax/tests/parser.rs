@@ -638,9 +638,9 @@ fn the_error_stands_at_the_first_token_that_cannot_continue() {
             ("RCL1101", 1, 12),
         ),
         (
-            "policy after the primary argument",
+            "policy after the primary argument without braces",
             "exec \"a\", policy: x\n",
-            ("RCL1101", 1, 11),
+            ("RCL1101", 1, 19),
         ),
         (
             "outputs of the file without a colon",
@@ -670,10 +670,10 @@ fn the_error_stands_at_the_first_token_that_cannot_continue() {
 }
 
 #[test]
-fn policy_and_args_in_defaults_take_a_block_of_fields() {
+fn policy_and_args_in_defaults_take_fields() {
     // language.md, section 33.15: the grammar takes any value after policy
-    // and args in defaults; another value than a block of fields is RCL1202
-    // at its first token, and the entry stays in the tree.
+    // and args in defaults; another value than a block of fields or braces is
+    // RCL1202 at its first token, and the entry stays in the tree.
     let rows: [(&str, &str, &[Error]); 12] = [
         (
             "a block of fields on the line of the key",
@@ -683,6 +683,11 @@ fn policy_and_args_in_defaults_take_a_block_of_fields() {
         (
             "a block of fields below the key",
             "defaults for exec:\n    args:\n        workdir: \"/\"\n",
+            &[],
+        ),
+        (
+            "braces",
+            "defaults for exec:\n    args: {workdir: \"/\"}\n    policy: {}\n",
             &[],
         ),
         (
@@ -708,11 +713,6 @@ fn policy_and_args_in_defaults_take_a_block_of_fields() {
         (
             "a block literal",
             "defaults for exec:\n    args: |\n        text\n",
-            &[("RCL1202", 2, 11)],
-        ),
-        (
-            "a record in braces",
-            "defaults for exec:\n    args: {workdir: \"/\"}\n",
             &[("RCL1202", 2, 11)],
         ),
         (

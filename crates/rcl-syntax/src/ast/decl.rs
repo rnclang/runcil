@@ -95,6 +95,8 @@ pub struct Secret {
 /// A session requirement or an entry of a sessions block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
+    /// The `@nolint` directives before it.
+    pub directives: Vec<super::Directive>,
     /// From the keyword or name through the type.
     pub header: Span,
     /// The local session name.
