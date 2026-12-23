@@ -1,0 +1,8 @@
+---
+webserver_package: httpd
+webserver_service: httpd
+webserver_user: apache
+webserver_conf: /etc/httpd/conf.d/site.conf
+webserver_log_dir: "/var/log/{{ webserver_service }}"
+webserver_modules: []
+webserver_keepalive: true

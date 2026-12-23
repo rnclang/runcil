@@ -62,10 +62,12 @@ pub enum Out {
     Ops(Vec<Op>),
     /// The variables of `set_fact`.
     Values(Vec<(String, Arg)>),
+    /// The file of `include_vars`.
+    File(Arg),
 }
 
 /// The modules of the subset, by their short names.
-const MODULES: [&str; 28] = [
+const MODULES: [&str; 29] = [
     "apt",
     "dnf",
     "yum",
@@ -89,6 +91,7 @@ const MODULES: [&str; 28] = [
     "assert",
     "pause",
     "set_fact",
+    "include_vars",
     "apt_repository",
     "apt_key",
     "yum_repository",
@@ -138,15 +141,14 @@ pub fn unknown(module: &str) -> Reason {
     let short = module.strip_prefix("ansible.builtin.").unwrap_or(module);
     match short {
         "include" => "include is not converted: write include_tasks or import_tasks".into(),
-        "include_vars" => {
-            "include_vars is not converted: write the variables into vars or give them as parameters".into()
-        }
         "add_host" | "group_by" => {
             format!(
                 "{short} is not converted: write the hosts and their groups into the inventory of the run"
             )
         }
-        "meta" => "meta is not converted".into(),
+        "unarchive" => {
+            "unarchive is not converted: the standard library has no package for archives yet, so write exec with tar and creates".into()
+        }
         _ => format!("the module {module} is not in the basic subset"),
     }
 }
@@ -154,7 +156,7 @@ pub fn unknown(module: &str) -> Reason {
 /// How the module reads a string in the place of its arguments.
 pub fn form(module: &str) -> Form {
     match module {
-        "command" | "include_tasks" | "import_tasks" => Form::Command,
+        "command" | "include_tasks" | "import_tasks" | "include_vars" => Form::Command,
         "shell" => Form::Script,
         _ => Form::Pairs,
     }
@@ -224,6 +226,10 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
             let refs: Vec<&str> = names.iter().map(String::as_str).collect();
             args.ignore(&refs);
             return Ok(Out::Values(entries));
+        }
+        "include_vars" => {
+            let file = crate::system_vars::file_in(args).ok_or("include_vars needs a file")?;
+            return Ok(Out::File(file));
         }
         "apt_repository" => apt_repository(p, args, line)?,
         "apt_key" => {

@@ -13,7 +13,7 @@ use crate::typed::{Absent, Field, Kind, Part, Ty, Typed, level};
 use crate::value::{Scalar, is_name};
 
 /// The names of distributions in Ansible, and their `ID` in os-release.
-const DISTRIBUTIONS: [(&str, &str); 14] = [
+pub(crate) const DISTRIBUTIONS: [(&str, &str); 14] = [
     ("Debian", "debian"),
     ("Ubuntu", "ubuntu"),
     ("RedHat", "rhel"),
@@ -31,7 +31,7 @@ const DISTRIBUTIONS: [(&str, &str); 14] = [
 ];
 
 /// The families of systems in Ansible, and those of `facts`.
-const FAMILIES: [(&str, &str); 4] = [
+pub(crate) const FAMILIES: [(&str, &str); 4] = [
     ("Debian", "debian"),
     ("RedHat", "redhat"),
     ("Suse", "suse"),

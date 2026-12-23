@@ -1,5 +1,6 @@
 nginx/defaults/main.yml:24: not converted: the value of nginx_worker_processes is not converted (the fact ansible_processor_count is not converted: read it with a step, such as exec.read, in "{{ ansible_facts.processor_vcpus | default(ansible_facts.pr...): give it as the parameter nginx_worker_processes
-nginx/tasks/main.yml:3: not converted: include_vars is not converted: write the variables into vars or give them as parameters
+nginx/tasks/main.yml:3: note: these files are for no system that the converter knows, and are left out: AlmaLinux.yml, Archlinux.yml, FreeBSD.yml, OpenBSD.yml, Rocky.yml
+nginx/tasks/main.yml:3: note: the variable __nginx_user is named nginx_user_2
 nginx/tasks/main.yml:6: not converted: set_fact with a condition or a loop is not converted: write the value as an expression with if and else
 nginx/tasks/main.yml:6: note: the variable nginx_user became the parameter nginx_user
 nginx/tasks/main.yml:12: not converted: Rocky is no name that the converter knows: compare system.os.family with its value on that system, in ansible_facts.os_family == 'RedHat' or ansible_facts.os_fami...
@@ -14,7 +15,5 @@ nginx/tasks/setup-Suse.yml:11: note: the variable nginx_package_name became the 
 nginx/tasks/setup-Ubuntu.yml:7: not converted: a repo that is not literal is not converted
 nginx/tasks/setup-Ubuntu.yml:7: note: the variable nginx_ppa_use became the parameter nginx_ppa_use
 nginx/tasks/setup-Ubuntu.yml:15: not converted: the test changed of a value that is no result is not converted, in nginx_ppa_added is changed
-nginx/tasks/vhosts.yml:2: note: the variable nginx_default_vhost_path became the parameter nginx_default_vhost_path
-nginx/tasks/vhosts.yml:9: note: the variable nginx_vhost_path became the parameter nginx_vhost_path
 nginx/tasks/vhosts.yml:16: not converted: the method split of Python is not converted: use a function of Runcil, in {{ nginx_vhost_path }}/{{ item.filename|default(item.server_...
 nginx/tasks/vhosts.yml:30: not converted: the method split of Python is not converted: use a function of Runcil, in {{ nginx_vhost_path }}/{{ item.filename|default(item.server_...

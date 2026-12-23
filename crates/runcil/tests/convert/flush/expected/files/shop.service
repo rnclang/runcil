@@ -1,0 +1,5 @@
+[Unit]
+Description=Shop
+
+[Service]
+ExecStart=/usr/bin/shop

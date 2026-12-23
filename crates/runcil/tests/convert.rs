@@ -439,14 +439,310 @@ const ROWS: &[Row] = &[
         name: "a handler notified in pre_tasks",
         files: &[(
             "a.yml",
-            "- hosts: all\n  pre_tasks:\n    - command: /bin/true\n      notify: done\n  tasks:\n    - command: /bin/true\n  handlers:\n    - name: done\n      command: /bin/true\n",
+            "- hosts: all\n  pre_tasks:\n    - command: first\n    - command: change\n      notify: one\n  tasks:\n    - command: after\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"first\"\n\ngroup \"Run the handlers of pre_tasks\":\n    handler one:\n",
+            "            notify: one\n\nexec \"after\"",
+            "handler two:",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "flush_handlers in the middle",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: first\n    - command: change\n      notify: one\n    - command: more\n    - meta: flush_handlers\n    - command: after\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"first\"\n\ngroup \"Run the handlers after these steps\":\n    handler one:\n        exec \"run one\"",
+            "        exec \"more\"\n\nexec \"after\"",
+        ],
+        lacks: &["not converted", "handler one_2"],
+    },
+    Row {
+        name: "flush_handlers at the end",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: change\n      notify: one\n    - meta: flush_handlers\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["handler one:\n", "    notify: one\n"],
+        lacks: &["group", "not converted", "note:"],
+    },
+    Row {
+        name: "flush_handlers without a notification",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: first\n    - meta: flush_handlers\n    - command: change\n      notify: one\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:4: note: no converted task before flush_handlers notifies a handler, so it is left out",
+            "\nhandler one:",
+        ],
+        lacks: &["group", "not converted"],
+    },
+    Row {
+        name: "a handler that is not converted before and after flush_handlers",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      notify: one\n    - meta: flush_handlers\n    - command: b\n      notify: one\n  handlers:\n    - name: one\n      unknown_module:\n",
         )],
         paths: &["a.yml"],
         status: 1,
         has: &[
-            "a.yml:2: not converted: Ansible runs the notified handlers at the end of pre_tasks",
+            "handler one:\n",
+            "handler one_2:\n",
+            "\na.yml:9: not converted: the module unknown_module",
+        ],
+        lacks: &[
+            "is not in the basic subset\na.yml:9: not converted: the module unknown_module is not in the basic subset",
+        ],
+    },
+    Row {
+        name: "flush_handlers twice",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      notify: one\n    - meta: flush_handlers\n    - command: b\n      notify: one\n    - meta: flush_handlers\n    - command: c\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "            notify: one\n\ngroup \"Run the handlers after these steps\":\n    handler one:",
+        ],
+        lacks: &["one_2", "\nhandler one:", "not converted"],
+    },
+    Row {
+        name: "a handler that is notified before and after flush_handlers",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      notify: one\n    - meta: flush_handlers\n    - command: b\n      notify: one\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "\nhandler one:\n",
+            "    handler one_2:\n",
+            "            notify: one_2\n",
+            "    notify: one\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a handler that notifies another one before flush_handlers",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      notify: one\n    - meta: flush_handlers\n    - command: b\n  handlers:\n    - name: one\n      command: run one\n      notify: two\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "    handler one:\n",
+            "    handler two:\n",
+            "            notify: two\n",
+        ],
+        lacks: &["not converted", "\nhandler two"],
+    },
+    Row {
+        name: "a result that is read after flush_handlers",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: change\n      register: r\n      notify: one\n    - meta: flush_handlers\n    - command: after\n      when: r is changed\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "r is set before flush_handlers at line 6, whose steps are a group, and a group keeps its names",
         ],
         lacks: &[],
+    },
+    Row {
+        name: "a result from before the first notification is read after flush_handlers",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: ask\n      register: r\n    - command: change\n      notify: one\n    - meta: flush_handlers\n    - command: after\n      when: r.stdout == 'x'\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["exec \"ask\" as r"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "flush_handlers after a task that is not converted",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - unknown_module:\n      notify: one\n    - meta: flush_handlers\n    - command: after\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "group \"Run the handlers after these steps\":\n    handler one:",
+            "        fail \"Not converted: the module unknown_module",
+        ],
+        lacks: &["left out"],
+    },
+    Row {
+        name: "flush_handlers in a block with a task before it that notified",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      notify: one\n    - block:\n        - command: b\n        - meta: flush_handlers\n        - command: c\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:7: not converted: flush_handlers is not converted there: a task before the block or the file notified a handler",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "flush_handlers behind a block",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - name: Change it\n      when: x == '1'\n      block:\n        - command: b\n          notify: one\n    - meta: flush_handlers\n    - command: after\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["group \"Change it\":\n    when: x == \"1\"\n    handler one:"],
+        lacks: &["Run the handlers", "not converted"],
+    },
+    Row {
+        name: "flush_handlers in a file of tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_tasks: more.yml\n    - command: after\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+            ),
+            (
+                "more.yml",
+                "- command: b\n  notify: one\n- meta: flush_handlers\n- command: c\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["group \"Run the handlers after these steps\":\n    handler one:"],
+        lacks: &["not converted", "import"],
+    },
+    Row {
+        name: "flush_handlers of a role after a task of the play that notified",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - command: a\n      notify: one\n    - include_role:\n        name: web\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: b\n- meta: flush_handlers\n- command: c\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "the role web has flush_handlers, which runs the handlers of the tasks before the role too in Ansible",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a role whose handlers all run at flush_handlers",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [web]\n  tasks:\n    - command: after\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: b\n  notify: one\n- meta: flush_handlers\n- command: c\n",
+            ),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: one\n  command: run one\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["handler one:\n"],
+        lacks: &["not converted", "note:"],
+    },
+    Row {
+        name: "a role that ends with flush_handlers",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [web]\n  tasks:\n    - command: after\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: b\n  notify: one\n- meta: flush_handlers\n",
+            ),
+            (
+                "roles/web/handlers/main.yml",
+                "- name: one\n  command: run one\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["handler one:\n"],
+        lacks: &["not converted", "note:"],
+    },
+    Row {
+        name: "flush_handlers in a file with tags",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      tags: web\n      notify: one\n    - meta: flush_handlers\n    - command: after\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["also in one with --tags that leaves flush_handlers out in Ansible"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "handlers in another order than their definition",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      notify: two\n    - command: b\n      notify: [two, one]\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: Ansible runs the handler one before two, in the order of their definition",
+            "notify: [one, two]",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "handlers in the order of their definition",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      notify: one\n    - command: b\n      notify: [two, one]\n  handlers:\n    - name: one\n      command: run one\n    - name: two\n      command: run two\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["notify: [one, two]"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "other values of meta",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - meta: noop\n    - meta: end_host\n      when: x == '1'\n    - meta: end_play\n    - meta: reset_connection\n    - meta: clear_facts\n    - meta: flush_handlers\n      when: x == '1'\n    - meta: flush_handlers\n      tags: never\n    - command: a\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: meta: end_host is not converted: no step ends a scenario with success",
+            "a.yml:6: not converted: meta: end_play",
+            "a.yml:7: not converted: meta: reset_connection",
+            "a.yml:8: not converted: meta: clear_facts",
+            "a.yml:9: not converted: flush_handlers with when",
+            "a.yml:11: not converted: flush_handlers with the tag never",
+        ],
+        lacks: &["noop"],
     },
     Row {
         name: "a NUL in the name of a play",
@@ -1554,6 +1850,304 @@ const ROWS: &[Row] = &[
         status: 0,
         has: &["import \"./roles/user/user.rcl\" as user_role"],
         lacks: &[],
+    },
+    // include_vars.
+    Row {
+        name: "variables of the system from a file for each family",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: \"{{ ansible_os_family }}.yml\"\n    - command: serve {{ name }}\n",
+            ),
+            ("vars/Debian.yml", "name: a\n"),
+            ("vars/RedHat.yml", "name: b\n"),
+            ("vars/Suse.yml", "name: a\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "values:\n    name: match system.os.family\n        \"debian\", \"suse\": \"a\"\n        \"redhat\": \"b\"\n",
+            "exec \"serve $name\"",
+        ],
+        lacks: &["not converted", "note:"],
+    },
+    Row {
+        name: "one value for every family keeps the choice of systems",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: \"{{ ansible_os_family }}.yml\"\n    - command: serve {{ name }}\n",
+            ),
+            ("vars/Debian.yml", "name: a\n"),
+            ("vars/RedHat.yml", "name: a\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["    name: match system.os.family\n        \"debian\", \"redhat\": \"a\"\n"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a system without the variable keeps the value from before",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars:\n    name: other\n  tasks:\n    - include_vars: \"{{ ansible_os_family }}.yml\"\n    - command: serve {{ name }}\n",
+            ),
+            ("vars/Debian.yml", "name: a\nport: 1\n"),
+            ("vars/RedHat.yml", "port: 2\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "    name: \"other\"\n",
+            "    name_2: match system.os.family\n        \"debian\": \"a\"\n        \"redhat\": name\n",
+            "serve $name_2",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a variable that only one system has",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: \"{{ ansible_os_family }}.yml\"\n    - command: serve {{ name }}\n",
+            ),
+            ("vars/Debian.yml", "name: a\n"),
+            ("vars/RedHat.yml", "port: 2\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "vars/Debian.yml:1: not converted: the value of name is not converted (vars/RedHat.yml does not have it): give it as the parameter name",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a variable with another type for each system",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: \"{{ ansible_os_family }}.yml\"\n    - command: serve {{ name }}\n",
+            ),
+            ("vars/Debian.yml", "name: a\n"),
+            ("vars/RedHat.yml", "name: 2\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["its values have different types in the files of the systems"],
+        lacks: &[],
+    },
+    Row {
+        name: "a mapping that differs by the system",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: \"{{ ansible_os_family }}.yml\"\n    - command: serve {{ name.x }}\n",
+            ),
+            ("vars/Debian.yml", "name: {x: a}\n"),
+            ("vars/RedHat.yml", "name: {x: b}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["only texts, numbers, Booleans and lists of them can differ by the system"],
+        lacks: &[],
+    },
+    Row {
+        name: "a value of include_vars wins over the vars of the play and of the task",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars:\n    name: one\n  tasks:\n    - include_vars: site.yml\n    - command: serve {{ name }}\n      vars:\n        name: three\n",
+            ),
+            ("vars/site.yml", "name: two\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["    name_2: \"two\"", "exec \"serve $name_2\""],
+        lacks: &["not converted", "three"],
+    },
+    Row {
+        name: "a value of set_fact wins over include_vars",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - set_fact:\n        name: one\n    - include_vars: site.yml\n    - command: serve {{ name }}\n",
+            ),
+            ("vars/site.yml", "name: two\nport: 1\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "name: \"one\"",
+            "port: 1",
+            "a task set name before, and that value wins",
+        ],
+        lacks: &["\"two\""],
+    },
+    Row {
+        name: "a value of include_vars that reads a variable set later",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: site.yml\n    - set_fact:\n        root: /b\n    - command: serve {{ logs }}\n",
+            ),
+            ("vars/site.yml", "logs: \"{{ root }}/logs\"\nroot: /a\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["the value of logs from include_vars reads a variable that a task sets again"],
+        lacks: &[],
+    },
+    Row {
+        name: "a value of include_vars that reads a variable of its task",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: site.yml\n      vars:\n        root: /a\n    - command: serve {{ logs }}\n",
+            ),
+            ("vars/site.yml", "logs: \"{{ root }}/logs\"\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["it reads root, which has another value in other tasks"],
+        lacks: &[],
+    },
+    Row {
+        name: "a new value of a variable that another one of the file reads",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars:\n    root: /old\n  tasks:\n    - include_vars: site.yml\n    - command: serve {{ logs }}\n",
+            ),
+            ("vars/site.yml", "logs: \"{{ root }}/logs\"\nroot: /new\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["    root_2: \"/new\"\n    logs: \"$root_2/logs\""],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a default that reads a variable of include_vars",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            ("roles/web/defaults/main.yml", "name: \"{{ __name }}\"\n"),
+            (
+                "roles/web/tasks/main.yml",
+                "- include_vars: Debian.yml\n- command: serve {{ name }}\n",
+            ),
+            ("roles/web/vars/Debian.yml", "__name: a\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "__name is a value of roles/web/vars/Debian.yml, and the default of a parameter reads only other parameters",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a variable of include_vars that the play gives the role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles:\n    - role: web\n      site: b\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- include_vars: site.yml\n- command: serve {{ site }}\n",
+            ),
+            ("roles/web/vars/site.yml", "site: a\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["site is given to web and also set by a task or by the vars of a role"],
+        lacks: &[],
+    },
+    Row {
+        name: "a variable that include_vars gives later roles",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web, app]\n"),
+            (
+                "roles/web/tasks/main.yml",
+                "- include_vars: site.yml\n- command: serve {{ name }}\n",
+            ),
+            ("roles/web/vars/site.yml", "name: a\n"),
+            ("roles/app/tasks/main.yml", "- command: run {{ name }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["not converted: name is set"],
+        lacks: &[],
+    },
+    Row {
+        name: "a private variable leaves the plain name to the parameter",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: site.yml\n    - command: serve {{ __name }} {{ name }}\n",
+            ),
+            ("vars/site.yml", "__name: a\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["param name: string\n", "exec \"serve $name_2 $name\""],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "include_vars with a tag",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: site.yml\n      tags: web\n    - command: serve {{ name }}\n",
+            ),
+            ("vars/site.yml", "name: a\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["values has no tags: every run has name, also one that leaves its tags out"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a secret in a file of include_vars",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: site.yml\n    - command: serve {{ name }}\n",
+            ),
+            (
+                "vars/site.yml",
+                "name: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  00\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "the value of name is under !vault and is not converted: give it as the secret name",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "forms of include_vars that are reported",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: \"{{ ansible_os_family }}.yml\"\n      when: ansible_os_family == 'Debian'\n    - include_vars: \"{{ item }}\"\n      loop: [site.yml]\n    - include_vars:\n        dir: vars\n    - include_vars:\n        file: site.yml\n        name: settings\n    - include_vars: \"{{ ansible_distribution }}-{{ ansible_distribution_major_version }}.yml\"\n    - include_vars: none.yml\n    - include_vars: site.yml\n      ignore_errors: true\n    - include_vars: \"{{ lookup('first_found', files) }}\"\n",
+            ),
+            ("vars/site.yml", "name: a\n"),
+            ("vars/Debian.yml", "name: a\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: include_vars with a condition or a loop",
+            "a.yml:5: not converted: include_vars with a condition or a loop",
+            "a.yml:7: not converted: include_vars",
+            "a.yml:9: not converted: the option name of include_vars",
+            "a.yml:12: not converted: include_vars is converted only for one file",
+            "a.yml:13: not converted: include_vars names none.yml, which is not in vars/",
+            "a.yml:14: not converted: include_vars with ignore_errors",
+            "a.yml:16: not converted: include_vars is converted only for one file",
+        ],
+        lacks: &["values:"],
     },
     // Defaults.
     Row {

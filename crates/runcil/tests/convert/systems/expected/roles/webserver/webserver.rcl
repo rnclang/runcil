@@ -1,0 +1,60 @@
+## The role webserver
+##
+## Converted from the role roles/webserver.
+
+## The port that the server listens on.
+param webserver_port: int = 8080
+
+handler restart_the_server:
+    service.restart webserver_service:
+        title: "Restart the server"
+
+facts as system
+
+# Load the variables of the system
+values:
+    webserver_package: match system.os.family
+        "debian": "apache2"
+        "redhat": "httpd"
+    webserver_service: match system.os.family
+        "debian": "apache2"
+        "redhat": "httpd"
+    webserver_user: match system.os.family
+        "debian": "www-data"
+        "redhat": "apache"
+    webserver_conf: match system.os.family
+        "debian": "/etc/apache2/conf-enabled/site.conf"
+        "redhat": "/etc/httpd/conf.d/site.conf"
+    webserver_log_dir: match system.os.family
+        "debian": "/var/log/apache2"
+        "redhat": "/var/log/$webserver_service"
+    webserver_modules: match system.os.family
+        "debian": ["headers", "rewrite"]
+        "redhat": []
+    webserver_keepalive: true
+
+package webserver_package:
+    title: "Install the server"
+
+directory webserver_log_dir:
+    title: "Create the directory for the logs"
+    owner: webserver_user
+    mode: 0o750
+
+exec "a2enmod $item":
+    title: "Turn on the modules"
+    each: item in webserver_modules
+    creates: "/etc/apache2/mods-enabled/$item.load"
+
+file webserver_conf:
+    title: "Write the settings"
+    content: f|
+        Listen $webserver_port
+        KeepAlive $("On" if webserver_keepalive else "Off")
+    mode: 0o644
+    notify: restart_the_server
+
+service webserver_service:
+    title: "Start the server"
+    state: "started"
+    enabled: true

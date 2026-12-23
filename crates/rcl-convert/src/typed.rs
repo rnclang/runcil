@@ -336,6 +336,14 @@ impl Typed {
         }
     }
 
+    /// The value of a property.
+    pub fn to_value(&self) -> source::Value {
+        match &self.parts {
+            Some(parts) => text_value(parts),
+            None => source::Value::Expr(self.code.clone()),
+        }
+    }
+
     /// The expression with a value in every run.
     pub fn present(self) -> Result<Typed, String> {
         match &self.absent {

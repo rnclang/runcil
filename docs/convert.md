@@ -72,7 +72,7 @@ Nothing of the result stays then, so the command can run again.
 | `delegate_to: localhost` | the session `local` before the step |
 | `block` without `rescue` and `always` | a `group` with the name of the block. A block without a name, and one whose `register` or `set_fact` is read after it, becomes a comment and its tasks, with its keywords on each of them. Ansible evaluates the condition of a block for each of its tasks: a task that sets a variable that the condition reads, also through another variable, is reported |
 | `block` with `rescue` or `always` | a `group` with `on failure` and `always`; with `rescue`, `policy: allowFail: true` |
-| `handlers` | `handler` declarations. Of two handlers with one name, `notify` finds the last. Ansible runs the notified handlers at the end of `pre_tasks`, `tasks` and `post_tasks`, a scenario once at its end: a section that notifies a handler and has another section after it is reported |
+| `handlers` | `handler` declarations. Of two handlers with one name, `notify` finds the last. Ansible runs the notified handlers at the end of `pre_tasks`, `tasks` and `post_tasks`, a scenario once at its end: where another section follows, the steps since the first notification become a `group` with their handlers. See "Handlers" |
 
 A variable that the playbook does not define, such as one of the inventory,
 becomes a parameter, with a note. A value under `!vault` becomes a `secret`
@@ -191,6 +191,8 @@ runs. Runcil does none of this, so such a path or word is reported.
 | `assert` | `fail` with the opposite condition | `that`, `fail_msg`. See "Assertions" |
 | `pause` | `sleep` | `seconds`, `minutes`. A prompt is reported |
 | `set_fact` | `values` | the variables; with a condition, a loop or `cacheable` it is reported |
+| `include_vars` | `values` | one file. See "Variables of the system" |
+| `meta` | a `group` with handlers | `flush_handlers`, `noop`. See "Handlers" |
 | `setup` | `facts` | without options |
 | `reboot` | `reboot` | without options |
 
@@ -211,6 +213,80 @@ also happens where a condition of the task would skip the assertion.
 
 `register`, `notify`, `ignore_errors` and the other keywords that read or change
 the result of an assertion are reported.
+
+**Variables of the system.** `include_vars` with a literal name becomes a
+`values` block. In the usual form the name holds the family or the distribution
+of the system, and each variable becomes a `match` over the fact:
+
+```yaml
+- include_vars: "{{ ansible_os_family }}.yml"
+```
+
+```rcl
+facts as system
+
+values:
+    nginx_user: match system.os.family
+        "debian": "www-data"
+        "redhat": "nginx"
+```
+
+The converter reads the files in `vars/` for the families and distributions that
+it knows, and a note names the others. On a system without a file the scenario
+fails at the `values` block, as Ansible does at the task. A variable that a file
+does not have keeps the value from before; without one it is reported. So are a
+variable with another type for each system, and a mapping that differs.
+
+The variables win over the `vars` of the play, the role and the task, and
+`set_fact` wins over them. Ansible evaluates them where they are used: a
+variable that reads another one is reported where a task sets that one again.
+A condition, a loop, `ignore_errors`, `dir`, `name`, `first_found` and any other
+expression in the name are reported. With a tag, a note says that `values` has
+no tags.
+
+**Handlers.** A handler runs once, at the end of its scope. `meta:
+flush_handlers` runs the notified handlers before the next task, so the steps
+since the first notification become a `group` that has the handlers itself:
+
+```rcl
+param settings: string
+
+group "Run the handlers after these steps":
+    handler restart_app:
+        exec "systemctl restart app"
+
+    steps:
+        file "/etc/app.conf":
+            content: settings
+            notify: restart_app
+
+exec "curl -fsS http://localhost:8080/health"
+```
+
+- A handler that a later step notifies too is declared twice. The one in the
+  group gets a number, because it cannot hide the other.
+- A group keeps its names: a result or a variable of these steps that a later
+  task reads is reported there.
+- As the last task, and where no task before it notifies a handler,
+  `flush_handlers` is left out.
+- In a block or a file of tasks it is reported if a task before the block or the
+  file notified a handler. So is `flush_handlers` with a condition or with the
+  tag `never`.
+- The group runs its handlers in every run. Ansible leaves `flush_handlers` out
+  in a run with `--tags` that does not select it. A note says so in a playbook
+  with tags.
+
+Ansible runs handlers in the order in which the playbook defines them, and
+Runcil in the order in which they are notified. A list in `notify` is written in
+the order of Ansible. Where a step notifies a handler and another one that is
+defined later can wait already, the place is reported: put both into one
+handler, or notify the first one earlier.
+
+`meta: end_host` and `end_play` are reported, because no step ends a scenario
+with success: put the tasks after it into a group with the opposite condition.
+Every other value except `noop` is reported too.
+
+`unarchive` is reported: the standard library has no package for archives yet.
 
 ## Roles
 
@@ -262,7 +338,9 @@ because Ansible shares the names of a role with the whole play:
   Ansible runs only the last one.
 
 **Order.** The handlers of a role run at the end of its module, and those of
-Ansible after the tasks of the play. A note says so where steps follow. Ansible
+Ansible after the tasks of the play. A note says so where steps follow, and also
+where a role with `flush_handlers` follows a task of the play that notified a
+handler. Ansible
 runs a role once in a play for the same variables. The converter leaves the
 second entry out. It cannot leave out a role that two other roles depend on,
 and writes a note.
@@ -280,7 +358,7 @@ the scenario or the module of the role, and the task becomes its invocation.
 `loop` of an include becomes `each`. The tasks stand in the scenario itself
 where a module cannot do the same: a task notifies a handler, sets a variable
 that another file reads, reads the result of a step of the scenario, or has
-`become: false` under `become`, or the import has `environment` or
+`become: false` under `become` or `flush_handlers`, or the import has `environment` or
 `ignore_errors`. The same holds for a task with the tag `never` in an import
 with tags, and for a task with a tag in an import with `never`. An include with
 `loop` is reported then.
@@ -288,8 +366,7 @@ with tags, and for a task with a tag in an import with `never`. An include with
 An include with a computed name, such as `setup-{{ ansible_os_family }}.yml`,
 is reported: write one step with a condition for each file. On `include_tasks`
 and `include_role`, `become`, `environment` and `ignore_errors` are reported,
-because Ansible does not give them to the tasks of the file. `include_vars` is
-reported too.
+because Ansible does not give them to the tasks of the file.
 
 `import_playbook` converts the other playbook into scenarios of its own. A
 note says at which place of the order they run. `when`, `vars` and `tags` on it

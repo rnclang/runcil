@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use crate::args::{Arg, Args};
-use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in, names_set};
+use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in};
 use crate::source::{File, Item, Param, Prop, Step, Value};
 use crate::typed::{Absent, Ty, Typed};
 use crate::value::Scalar;
@@ -281,6 +281,10 @@ pub struct Module {
     pub tagged: bool,
     /// One has the tag `never`.
     pub never: bool,
+    /// It has `flush_handlers`, or invokes a module that has it.
+    pub flushes: bool,
+    /// Its handlers run at its end, and no `flush_handlers` stands there.
+    pub late: bool,
 }
 
 /// A variable of the caller of a module.
@@ -583,8 +587,8 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
         .filter_map(|path| project.load(&path));
     let values = [&role.defaults, &role.vars, &role.meta];
     for (input, node) in tasks.chain(values.into_iter().flatten().cloned()) {
-        names_set(&node, &mut sets);
         let words = p.reading(&input, |p| {
+            p.sets(&node, &mut sets);
             p.read_uses(&node);
             p.read_words(&node)
         });
@@ -657,17 +661,22 @@ fn close(
         plain: p.st.plain,
         tagged: p.st.tagged,
         never: p.st.never,
+        flushes: p.st.flushes,
+        late: !file.handlers.is_empty() && !p.st.flushed_last,
         steps,
     })
 }
 
 impl Play<'_> {
-    /// The words of the tasks below `node`, and of the templates that they
-    /// name.
+    /// The words of the tasks below `node`, and of the templates and the files
+    /// of variables that they name.
     fn file_words(&self, node: &Node) -> HashSet<String> {
         let mut out = HashSet::new();
         words_of(node, &mut out);
         out.extend(self.template_words(node));
+        for (_, vars) in self.included_vars(node) {
+            words_of(&vars, &mut out);
+        }
         out
     }
 
@@ -704,6 +713,9 @@ impl Play<'_> {
             known: &self.literals,
         };
         crate::uses::collect(node, &files, &mut uses);
+        for (_, vars) in self.included_vars(node) {
+            crate::uses::collect(&vars, &files, &mut uses);
+        }
         self.uses = uses;
     }
 
@@ -867,15 +879,17 @@ impl Play<'_> {
         let mut own = keys(&role.defaults);
         own.extend(in_vars.iter().cloned());
         let mut others = dependencies(role);
+        let mut files: Vec<(Input, Node)> = role.vars.iter().cloned().collect();
         for part in ["tasks", "handlers"] {
             for path in files_below(&role.dir.join(part)) {
-                if let Some((_, n)) = is_yaml(&path).then(|| self.project.load(&path)).flatten() {
+                if let Some((i, n)) = is_yaml(&path).then(|| self.project.load(&path)).flatten() {
                     others.extend(imported_roles(&n));
+                    files.extend(self.reading(&i, |p| p.included_vars(&n)));
                 }
             }
         }
         let shared = self.share(others, &own);
-        if let Some((input, vars)) = &role.vars {
+        for (input, vars) in &files {
             for (k, _) in vars.entries().unwrap_or_default() {
                 let name = k.text().unwrap_or_default().to_owned();
                 let reason = format!(
@@ -920,7 +934,12 @@ impl Play<'_> {
             .and_then(|(_, h)| h.items())
             .map(<[Node]>::to_vec)
             .unwrap_or_default();
-        self.name_handlers(&handler_nodes);
+        if let Some((input, _)) = &role.handlers {
+            self.reading(input, |p| {
+                let end = p.input.lines.len() + 1;
+                p.name_handlers(&handler_nodes, end);
+            });
+        }
         let inh = Inherit::default();
         if let Some((input, meta)) = &role.meta
             && let Some(list) = meta.get("dependencies")
@@ -933,16 +952,10 @@ impl Play<'_> {
         if let Some((input, tasks)) = &role.tasks {
             steps.extend(self.reading(input, |p| {
                 let end = p.input.lines.len() + 1;
-                p.tasks(Some(tasks), end, &inh)
+                p.tasks(Some(tasks), end, &Inherit::to_the_end())
             }));
         }
-        let handlers = match &role.handlers {
-            Some((input, _)) => self.reading(input, |p| {
-                let end = p.input.lines.len() + 1;
-                p.handler_bodies(&handler_nodes, end, &inh)
-            }),
-            None => Vec::new(),
-        };
+        let handlers = self.file_handlers();
         self.finish(&mut file, steps, 0, handlers);
         file
     }
@@ -1316,7 +1329,18 @@ impl Play<'_> {
         let step = self.invoke(&module, names, inh, node, title, when, each)?;
         if !module.handlers.is_empty() {
             self.known_handlers.extend(module.handlers.iter().cloned());
-            self.st.with_handlers.push((name.to_owned(), node.line));
+            if module.late {
+                self.st.with_handlers.push((name.to_owned(), node.line));
+            }
+        }
+        self.st.flushes |= module.flushes;
+        if module.flushes && !self.st.notified.is_empty() {
+            self.note(
+                node.line,
+                format!(
+                    "the role {name} has flush_handlers, which runs the handlers of the tasks before the role too in Ansible: here they run at the end of their own scope"
+                ),
+            );
         }
         let again: Vec<String> = module
             .ran
@@ -1484,6 +1508,12 @@ impl Play<'_> {
         if any("notify", &|_| true) {
             return Some("a task notifies a handler, which a module does not see".into());
         }
+        if ["meta", "ansible.builtin.meta"]
+            .iter()
+            .any(|key| any(key, &crate::flush::flushes))
+        {
+            return Some("a task runs the handlers, which a module does not see".into());
+        }
         if !inh.env.is_empty() || inh.ignore_errors {
             return Some("its tasks take the environment or ignore_errors of the include".into());
         }
@@ -1507,8 +1537,10 @@ impl Play<'_> {
         let mut sets = Vec::new();
         let mut words = HashSet::new();
         for (input, list) in files {
-            names_set(list, &mut sets);
-            words.extend(self.reading(input, |p| p.file_words(list)));
+            words.extend(self.reading(input, |p| {
+                p.sets(list, &mut sets);
+                p.file_words(list)
+            }));
         }
         let others = |name: &String| {
             inh.reads.contains(name)
@@ -1537,7 +1569,7 @@ impl Play<'_> {
         title: Option<String>,
     ) -> Result<Vec<Item>, Reason> {
         let mut sets = Vec::new();
-        names_set(list, &mut sets);
+        self.reading(input, |p| p.sets(list, &mut sets));
         self.settled(&own_names(node), &sets, &input.path)?;
         let mut inner = inh.clone();
         if let Some(w) = node.get("when") {
@@ -1617,8 +1649,8 @@ impl Play<'_> {
         let steps = p.tasks(Some(list), end, &Inherit::default());
         p.finish(&mut file, steps, 0, Vec::new());
         let mut sets = Vec::new();
-        for (_, list) in files {
-            names_set(list, &mut sets);
+        for (input, list) in files {
+            p.reading(input, |p| p.sets(list, &mut sets));
         }
         let done = close(p, file, path, stem, sets, None);
         self.project
@@ -2232,7 +2264,7 @@ mod tests {
     fn the_names_that_tasks_set_are_found_in_blocks() {
         let text = "- command: a\n  register: one\n- block:\n    - set_fact:\n        two: 1\n  always:\n    - command: b\n      register: three\n";
         let mut out = Vec::new();
-        names_set(&yaml::parse(text).expect("yaml"), &mut out);
+        crate::play::names_set(&yaml::parse(text).expect("yaml"), &mut out);
         out.sort();
         assert_eq!(out, ["one", "three", "two"]);
     }

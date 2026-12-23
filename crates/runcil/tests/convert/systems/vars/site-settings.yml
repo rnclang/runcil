@@ -1,0 +1,4 @@
+---
+# Where the site lives.
+site_root: "/srv/{{ site_name }}"
+site_name: shop

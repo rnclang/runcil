@@ -19,6 +19,8 @@ pub enum Value {
     Folded(String, bool),
     /// A block of fields below the key, such as `policy` or `env`.
     Block(Vec<Prop>),
+    /// A `match` over the subject: the patterns of each case and its value.
+    Match(String, Vec<(String, Value)>),
     /// No value: the key is the whole line, such as `forward args`.
     Bare,
 }
@@ -96,6 +98,8 @@ pub struct Group {
     pub title: String,
     /// The properties before `steps`.
     pub props: Vec<Prop>,
+    /// The handlers of the group.
+    pub handlers: Vec<Handler>,
     /// The steps.
     pub steps: Vec<Item>,
     /// The hook `on failure`.
@@ -423,6 +427,13 @@ fn write_group(out: &mut String, level: usize, group: &Group) {
     indent(out, level);
     let _ = writeln!(out, "group {}:", group.title);
     props(out, level + 1, &group.props);
+    for h in &group.handlers {
+        comments(out, level + 1, &h.comments);
+        indent(out, level + 1);
+        let _ = writeln!(out, "handler {}:", h.name);
+        items(out, level + 2, &h.steps);
+        out.push('\n');
+    }
     for (key, list) in [
         ("steps", &group.steps),
         ("on failure", &group.on_failure),
@@ -472,6 +483,17 @@ fn props(out: &mut String, level: usize, list: &[Prop]) {
             Value::Block(inner) => {
                 let _ = writeln!(out, "{}:", p.key);
                 props(out, level + 1, inner);
+            }
+            Value::Match(subject, cases) => {
+                let _ = writeln!(out, "{}: match {subject}", p.key);
+                let cases: Vec<Prop> = cases
+                    .iter()
+                    .map(|(key, value)| Prop {
+                        key: key.clone(),
+                        value: value.clone(),
+                    })
+                    .collect();
+                props(out, level + 1, &cases);
             }
             Value::Bare => {
                 let _ = writeln!(out, "{}", p.key);
