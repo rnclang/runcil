@@ -1272,6 +1272,15 @@
       "result": "i32"
     },
     {
+      "name": "rcl_run_inventory",
+      "params": [
+        "i32",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
       "name": "rcl_run_record",
       "params": [
         "ptr",
@@ -1373,6 +1382,15 @@
         "ptr"
       ],
       "result": "void"
+    },
+    {
+      "name": "rcl_v_known",
+      "params": [
+        "ptr",
+        "ptr",
+        "i32"
+      ],
+      "result": "i32"
     },
     {
       "name": "rcl_v_null",
@@ -1756,6 +1774,23 @@
       "symbol": "rcl_op_random_string"
     },
     {
+      "args": [],
+      "name": "core/reboot",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_reboot"
+    },
+    {
       "args": [
         "url",
         "headers",
@@ -1991,6 +2026,15 @@
       "symbol": "rcl_op_net_upload"
     }
   ],
+  "param_origins": {
+    "default": 1,
+    "forks": 3,
+    "given": 2,
+    "maxFailures": 4,
+    "option": 0,
+    "prompt": 6,
+    "user": 5
+  },
   "properties": {
     "always": 11,
     "case": 13,
@@ -2318,6 +2362,18 @@
         },
         {
           "name": "secret",
+          "optional": true
+        },
+        {
+          "name": "origin",
+          "optional": true
+        },
+        {
+          "name": "given",
+          "optional": true
+        },
+        {
+          "name": "given_count",
           "optional": true
         }
       ],
