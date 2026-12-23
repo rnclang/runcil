@@ -440,6 +440,20 @@ pub struct ToolCase {
     pub inventory: Option<(String, String)>,
     /// The expected arguments or exit status.
     pub result: ToolResult,
+    /// The text of standard output, which a case with a status can give.
+    pub stdout: Option<String>,
+    /// The error that a case with the status 2 can give.
+    pub error: Option<ToolError>,
+}
+
+/// An error that a program reports before its first step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolError {
+    /// The code, such as `RCL2012`.
+    pub code: String,
+    /// The position of the error and that of the step that the selection
+    /// leaves out, each as `line:column`.
+    pub at: Vec<String>,
 }
 
 /// The two possible assertions of a tool case.
@@ -464,6 +478,8 @@ pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
                 "inventory",
                 "args",
                 "status",
+                "stdout",
+                "error",
             ],
         )?;
         let source = text(case, "source")?;
@@ -502,6 +518,26 @@ pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
             }
             _ => return Err("expected either an args mapping or status 0 or 2".into()),
         };
+        let stdout = match case.get("stdout") {
+            None => None,
+            Some(_) if matches!(result, ToolResult::Status(_)) => Some(text(case, "stdout")?),
+            Some(_) => return Err("stdout stands with a status".into()),
+        };
+        let error = match case.get("error") {
+            None => None,
+            Some(error) if result == ToolResult::Status(2) => {
+                keys(error, &["code", "at", "leftOut"])?;
+                let mut at = vec![text(error, "at")?];
+                if error.get("leftOut").is_some() {
+                    at.push(text(error, "leftOut")?);
+                }
+                Some(ToolError {
+                    code: text(error, "code")?,
+                    at,
+                })
+            }
+            Some(_) => return Err("an error stands with the status 2".into()),
+        };
         Ok(ToolCase {
             name,
             source,
@@ -509,6 +545,8 @@ pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
             args_file,
             inventory,
             result,
+            stdout,
+            error,
         })
     })
 }

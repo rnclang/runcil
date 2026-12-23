@@ -4,6 +4,8 @@ mod call;
 mod common;
 mod construction;
 pub(super) use construction::default_expr;
+mod open;
+pub(crate) use open::{Peers, needs_type};
 mod presence;
 mod selection;
 
@@ -94,6 +96,53 @@ fn element_names<'e>(
     }
 }
 
+/// A map of values without a known type.
+static ANY_MAP: std::sync::LazyLock<Type> = std::sync::LazyLock::new(|| Type::map(Type::Unknown));
+
+/// Whether the function takes a map as its argument at `index`, or as the
+/// one with the name `label`. The keys of braces there can insert values.
+fn takes_map(
+    checker: &Checker,
+    call: &ast::Call,
+    index: usize,
+    label: Option<&ast::Ident>,
+) -> bool {
+    let name = call.name();
+    let function = checker.contracts.iter().find_map(|c| c.function(&name));
+    function.is_some_and(|function| {
+        function.signatures.iter().any(|sig| {
+            match label {
+                Some(label) => sig.arguments.iter().find(|arg| arg.name == label.name),
+                None => sig
+                    .arguments
+                    .get(index)
+                    .or_else(|| sig.arguments.last().filter(|arg| arg.variadic)),
+            }
+            .is_some_and(|arg| arg.ty.starts_with("map["))
+        })
+    })
+}
+
+/// The arguments of a call without the first `skip`. A stage of a pipeline
+/// gets its first argument from the left, so `offset` is 1 there.
+fn argument_names<'e>(
+    checker: &mut Checker,
+    call: &'e ast::Call,
+    skip: usize,
+    offset: usize,
+    out: &mut Vec<Read<'e>>,
+) {
+    for (index, arg) in call.args.iter().enumerate().skip(skip) {
+        let map = takes_map(checker, call, index + offset, arg.name.as_ref());
+        value_names(
+            checker,
+            &arg.value,
+            map.then_some(&ANY_MAP).map(|t| &**t),
+            out,
+        );
+    }
+}
+
 fn parameter_record(mut expr: &ast::Expr) -> Option<&ast::Ident> {
     while let ast::Expr::Paren { inner, .. } = expr {
         expr = inner;
@@ -113,11 +162,12 @@ fn value_names<'e>(
     match expr {
         ast::Expr::Name(id) => out.push(Read::Name(&id.name)),
         ast::Expr::Pipeline { input, stages, .. } => {
-            names(checker, input, out);
+            let map = stages
+                .first()
+                .is_some_and(|stage| takes_map(checker, &stage.call, 0, None));
+            value_names(checker, input, map.then_some(&ANY_MAP).map(|t| &**t), out);
             for stage in stages {
-                for arg in &stage.call.args {
-                    names(checker, &arg.value, out);
-                }
+                argument_names(checker, &stage.call, 0, 1, out);
             }
         }
         ast::Expr::Field { base, name, .. } => match parameter_record(base) {
@@ -134,20 +184,14 @@ fn value_names<'e>(
         }
         ast::Expr::Call(call) => {
             let first = usize::from(call.path.len() == 1 && call.path[0].name == "render");
-            for arg in call.args.iter().skip(first) {
-                names(checker, &arg.value, out);
-            }
+            argument_names(checker, call, first, 0, out);
         }
         ast::Expr::Str(s) => string_names(checker, s, out),
         ast::Expr::List { items, .. } => element_names(checker, items.iter(), expected, out),
         ast::Expr::Elements(block) => element_names(checker, block.values(), expected, out),
-        ast::Expr::Fields(fields) => field_names(checker, fields, expected, out),
-        ast::Expr::Record(fields) => field_names(
-            checker,
-            fields,
-            expected.filter(|t| !matches!(required(t), Type::Map(_))),
-            out,
-        ),
+        ast::Expr::Fields(fields) | ast::Expr::Record(fields) => {
+            field_names(checker, fields, expected, out);
+        }
         ast::Expr::Construct(construct) => {
             // A type argument can turn a field into a map, whose quoted
             // keys can read names.
@@ -451,6 +495,8 @@ impl Checker<'_> {
         mut value: Expr,
         expected: Option<&Type>,
     ) -> Option<Expr> {
+        // A type that is not known yet refuses nothing.
+        let expected = expected.filter(|ty| !self.unknown(ty));
         if let Some(want) = expected
             && self.assignable(&value.ty, want)
         {
@@ -550,7 +596,8 @@ impl Checker<'_> {
         expected: Option<&Type>,
     ) -> Option<Expr> {
         let streams = std::mem::take(&mut self.streams);
-        let value = self.unrefined_kind(expr, place, expected, streams)?;
+        let peers = std::mem::take(&mut self.peers);
+        let value = self.unrefined_kind(expr, place, expected, streams, peers)?;
         let choice = matches!(
             expr,
             ast::Expr::Paren { .. }
@@ -573,6 +620,7 @@ impl Checker<'_> {
         place: Place,
         expected: Option<&Type>,
         streams: Streams,
+        peers: Peers,
     ) -> Option<Expr> {
         let at = self.pos(expr.span());
         let node = |ty: Type, kind: ExprKind| {
@@ -622,9 +670,9 @@ impl Checker<'_> {
             }
             ast::Expr::Str(s) => self.string(s, place),
             ast::Expr::Name(id) => self.name(id, place),
-            ast::Expr::Call(call) => self.call_expr(call, place, expected),
+            ast::Expr::Call(call) => self.call_expr(call, place, expected, &peers),
             ast::Expr::Pipeline { input, stages, .. } => {
-                self.pipeline(input, stages, place, expected)
+                self.pipeline(input, stages, place, expected, &peers)
             }
             ast::Expr::Index {
                 base,
@@ -633,26 +681,34 @@ impl Checker<'_> {
             } => self.index(expr, base, index, *brackets, place),
             ast::Expr::Field { base, dot, name } => self.field(expr, base, *dot, name, place),
             ast::Expr::List { items, span } => {
-                self.list(items.iter(), *span, place, expected.map(required))
+                self.list(items.iter(), *span, place, expected.map(required), &peers)
             }
-            ast::Expr::Elements(block) => {
-                self.list(block.values(), block.span, place, expected.map(required))
-            }
-            ast::Expr::Record(fields) if matches!(expected.map(required), Some(Type::Map(_))) => {
-                self.map_in_braces(fields.span)
-            }
+            ast::Expr::Elements(block) => self.list(
+                block.values(),
+                block.span,
+                place,
+                expected.map(required),
+                &peers,
+            ),
             ast::Expr::Fields(fields) | ast::Expr::Record(fields) => {
-                self.fields(fields, place, expected.map(required))
+                self.fields_among(fields, place, expected.map(required), &peers)
             }
             ast::Expr::Construct(construct) => self.construct(construct, place),
-            ast::Expr::Match(value) => self.match_value(value, place, expected, streams),
-            ast::Expr::Collect(collect) => self.collect(collect, place, expected.map(required)),
+            ast::Expr::Match(value) => self.match_value(value, place, expected, streams, &peers),
+            ast::Expr::Collect(collect) => {
+                self.collect(collect, place, expected.map(required), &peers)
+            }
             ast::Expr::Paren { inner, .. } => {
                 self.streams = streams;
+                self.peers = peers;
                 let value = self.optional(inner, place, expected)?;
                 match expected {
                     // The innermost part that does not fit is reported.
-                    Some(want) if value.ty != *want && !is_nullable_of(&value.ty, want) => {
+                    Some(want)
+                        if value.ty != *want
+                            && !is_nullable_of(&value.ty, want)
+                            && !self.unknown(want) =>
+                    {
                         self.fits(inner.span(), value, expected)
                     }
                     _ => Some(value),
@@ -705,6 +761,7 @@ impl Checker<'_> {
                         expected,
                         Some(&condition),
                         streams,
+                        &peers,
                     )?
                     .try_into()
                     .ok()?;
@@ -736,7 +793,7 @@ impl Checker<'_> {
                 op_span,
                 left,
                 right,
-            } => self.binary(*op, *op_span, left, right, place, expected, streams),
+            } => self.binary(*op, *op_span, left, right, place, expected, streams, &peers),
         }
     }
 
@@ -761,7 +818,7 @@ impl Checker<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)] // The operands and both of their places.
+    #[allow(clippy::too_many_arguments)] // The operands and what their place says.
     fn binary(
         &mut self,
         op: BinOp,
@@ -771,6 +828,7 @@ impl Checker<'_> {
         place: Place,
         expected: Option<&Type>,
         streams: Streams,
+        peers: &Peers,
     ) -> Option<Expr> {
         let at = self.pos(op_span);
         let build = |ty: Type, op: BinaryOp, left: Expr, right: Expr| {
@@ -833,18 +891,7 @@ impl Checker<'_> {
                 build(ty, operation, l, r)
             }
             BinOp::Eq | BinOp::NotEq => {
-                // An operand whose own type is unknown, such as [], gets the
-                // type of the other operand.
-                let (mut l, mut r) = if needs_element_type(left) && !needs_element_type(right) {
-                    let r = self.optional(right, place, None)?;
-                    (self.optional(left, place, Some(required(&r.ty)))?, r)
-                } else if needs_element_type(right) {
-                    let l = self.optional(left, place, None)?;
-                    let r = self.optional(right, place, Some(required(&l.ty)))?;
-                    (l, r)
-                } else {
-                    self.operands(left, right, place)?
-                };
+                let (mut l, mut r) = self.compared(left, right, place)?;
                 // Equality under any compares maps of present fields. Keep
                 // ordinary record equality structural and check it below.
                 if l.ty == Type::Any && r.ty.contains_record() {
@@ -883,8 +930,40 @@ impl Checker<'_> {
                     },
                 })
             }
-            BinOp::Coalesce => self.coalesce(left, right, op_span, place, expected, streams),
+            BinOp::Coalesce => {
+                self.coalesce([left, right], op_span, place, expected, streams, peers)
+            }
         }
+    }
+
+    /// The operands of `==` and `!=`. One whose own type is unknown, such as
+    /// `[]` and `{}`, gets the type of the other one. If both are unknown,
+    /// the first is reported (language.md, section 4.11).
+    fn compared(
+        &mut self,
+        left: &ast::Expr,
+        right: &ast::Expr,
+        place: Place,
+    ) -> Option<(Expr, Expr)> {
+        let (reverse, literal) = (self.decimal(left), self.decimal(right));
+        let (first, second) = if reverse && !literal {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        let mut a = self.first_look(first, place, None)?;
+        let float = required(&a.ty) == &Type::Float && (reverse || literal);
+        let mut b = self.first_look(second, place, float.then_some(&Type::Float))?;
+        let (open_a, open_b) = (self.unknown(&a.ty), self.unknown(&b.ty));
+        if open_a {
+            a = self.second_look(first, place, None, &b.ty)?;
+            self.align_element(&mut a, required(&b.ty));
+        }
+        if open_b {
+            b = self.second_look(second, place, None, &a.ty)?;
+            self.align_element(&mut b, required(&a.ty));
+        }
+        Some(if reverse && !literal { (b, a) } else { (a, b) })
     }
 
     /// Only a dynamic left operand can be absent or null throughout a
@@ -993,10 +1072,10 @@ impl Checker<'_> {
         right: &ast::Expr,
         place: Place,
     ) -> Option<Expr> {
-        // [] and an integer literal on the left need the collection's
-        // element type. In the opposite direction a literal list gets the
-        // needle's type, unless its own elements are floats and the needle
-        // is an integer literal (language.md, section 4.11).
+        // Braces, [] and an integer literal on the left need the element
+        // type of the collection. In the opposite direction a literal list
+        // gets the needle's type, unless its own elements are floats and the
+        // needle is an integer literal (language.md, section 4.11).
         let literal = ungroup(right);
         let infer_needle = self.decimal(left)
             && (!matches!(literal, ast::Expr::List { .. })
@@ -1006,19 +1085,31 @@ impl Checker<'_> {
                         Type::List(item) => required(item) == &Type::Float,
                         _ => false,
                     }));
-        let (needle, collection) = if infer_needle || is_empty_list(left) && !is_empty_list(right) {
+        let first = if infer_needle || open::braces(left) {
+            None
+        } else {
+            Some(self.first_look(left, place, None)?)
+        };
+        let (needle, collection) = if let Some(needle) =
+            first.filter(|needle| !self.unknown(&needle.ty) || is_empty_list(right))
+        {
+            // Both sides can be empty: then the first is reported.
+            let needle = if self.unknown(&needle.ty) {
+                self.optional(left, place, None)?
+            } else {
+                needle
+            };
+            let want = (matches!(literal, ast::Expr::List { .. }) && needle.ty != Type::Null)
+                .then(|| Type::list(needle.ty.clone()));
+            let collection = self.optional(right, place, want.as_ref())?;
+            (needle, collection)
+        } else {
             let collection = self.optional(right, place, None)?;
             let expected = match required(&collection.ty) {
                 Type::List(item) => Some(item.as_ref()),
                 _ => None,
             };
             (self.optional(left, place, expected)?, collection)
-        } else {
-            let needle = self.optional(left, place, None)?;
-            let want = (matches!(literal, ast::Expr::List { .. }) && needle.ty != Type::Null)
-                .then(|| Type::list(needle.ty.clone()));
-            let collection = self.optional(right, place, want.as_ref())?;
-            (needle, collection)
         };
         let (op, want) = match required(&collection.ty) {
             Type::List(item) => (BinaryOp::InList, item.as_ref()),
@@ -1066,23 +1157,30 @@ impl Checker<'_> {
         span: Span,
         place: Place,
         expected: Option<&Type>,
+        peers: &Peers,
     ) -> Option<Expr> {
         let at = self.pos(span);
-        let element = match expected {
-            Some(Type::List(e)) => Some((**e).clone()),
-            Some(Type::Any) => Some(Type::Any),
-            Some(_) => None,
-            None if items.len() == 0 => {
-                self.error(
-                    Code::CannotInferType,
-                    span,
-                    "the type of [] cannot be determined",
-                );
-                return None;
-            }
-            None => None,
+        let element = |ty: &Type| match ty {
+            Type::List(item) => Some((**item).clone()),
+            Type::Any => Some(Type::Any),
+            _ => None,
         };
-        let out = self.common_values(items, place, element.as_ref(), None, Streams::None)?;
+        let element = if items.len() == 0 && expected.is_none_or(|ty| self.unknown(ty)) {
+            match self.type_of_empty(span, "[]", peers)? {
+                Some(ty) => element(&ty),
+                None => return Some(self.half_known(span, Type::list(Type::Unknown))),
+            }
+        } else {
+            expected.and_then(element)
+        };
+        let out = self.common_values(
+            items,
+            place,
+            element.as_ref(),
+            None,
+            Streams::None,
+            &peers.element(),
+        )?;
         // A list for an expected type of another kind does not fit as a
         // whole. The caller reports it.
         let ty = Type::list(
@@ -1099,15 +1197,26 @@ impl Checker<'_> {
         })
     }
 
-    /// Lists, match arms and conditional branches share the common type rules.
-    fn common_values<'a>(
+    /// Lists, match arms, conditional branches and the values of a map
+    /// without a known type share the common type rules. The type of the
+    /// values is unknown only if `peers` allows it.
+    pub(crate) fn common_values<'a>(
         &mut self,
         items: impl ExactSizeIterator<Item = &'a ast::Expr>,
         place: Place,
         expected: Option<&Type>,
         condition: Option<&Expr>,
         streams: Streams,
+        peers: &Peers,
     ) -> Option<Vec<Expr>> {
+        // The type map[T] of a function that does not know T yet says that
+        // braces are a map, and the values still need a common type.
+        let shape = expected.filter(|ty| self.unknown(ty));
+        let expected = expected.filter(|_| shape.is_none());
+        let settled = peers
+            .ty
+            .as_ref()
+            .filter(|ty| **ty != Type::Null && !self.unknown(ty));
         let mut out = Vec::with_capacity(items.len());
         let mut common = expected.cloned();
         // Direct decimal literals need no bindings. Resolve their magnitude
@@ -1115,15 +1224,6 @@ impl Checker<'_> {
         let mut only_literals = true;
         let mut failed = false;
         for (index, item) in items.enumerate() {
-            // Empty collections need a sibling with a known element type.
-            // A preceding null cannot supply it.
-            if expected.is_none()
-                && needs_element_type(item)
-                && matches!(common, None | Some(Type::Null))
-            {
-                out.push((item, None));
-                continue;
-            }
             let value = if expected.is_none() && self.decimal(item) {
                 None
             } else {
@@ -1138,14 +1238,17 @@ impl Checker<'_> {
                         || matches!(ungroup(item), ast::Expr::Fields(_) | ast::Expr::Record(_))
                 });
                 self.streams = streams;
+                self.peers = Peers {
+                    ty: settled.or(expected).cloned(),
+                    open: expected.is_none(),
+                };
                 let value = match hint {
                     Some(ty) if condition.is_some() => self
                         .optional(item, place, Some(ty))
                         .and_then(|v| self.fits(item.span(), v, Some(ty))),
                     Some(ty) => self.value(item, place, Some(ty)),
-                    _ if needs_element_type(item) => self.value(item, place, common.as_ref()),
-                    _ if condition.is_some() => self.optional(item, place, None),
-                    _ => self.expr(item, place, None),
+                    _ if condition.is_some() => self.optional(item, place, shape),
+                    _ => self.expr(item, place, shape),
                 };
                 self.facts.truncate(mark);
                 let Some(value) = value else {
@@ -1168,7 +1271,7 @@ impl Checker<'_> {
                         Type::Float
                     });
                 }
-                only_literals &= value.is_none() || *part == Type::Null;
+                only_literals &= value.is_none() || matches!(part, Type::Null | Type::Unknown);
                 common = match &common {
                     None => Some(part.clone()),
                     Some(ty) => match self.common_type(ty, part, item.span()) {
@@ -1185,21 +1288,55 @@ impl Checker<'_> {
                     },
                 };
             }
-            out.push((item, value));
+            out.push((index, item, value));
         }
         if failed {
             return None;
         }
+        let Some(mut common) = common else {
+            return Some(Vec::new());
+        };
+        if self.unknown(&common) && peers.open {
+            // The parts around this expression can still give the type.
+            for (_, item, value) in &mut out {
+                *value = Some(self.half_known(item.span(), common.clone()));
+            }
+            return Some(out.into_iter().filter_map(|(.., value)| value).collect());
+        }
+        if self.unknown(&common)
+            && let Some(ty) = &peers.ty
+            && let Some(ty) = self.common_type(&common, ty, out.first()?.1.span())
+        {
+            common = ty;
+        }
         let mut values = Vec::with_capacity(out.len());
-        for (item, value) in out {
-            let Some(mut value) = value else {
-                let hint = common.as_ref().filter(|ty| **ty != Type::Null);
-                self.streams = streams;
-                values.push(self.value(item, place, hint)?);
-                continue;
+        for (index, item, value) in out {
+            let value = match value {
+                None => {
+                    let hint = Some(&common).filter(|ty| !matches!(ty, Type::Null | Type::Unknown));
+                    self.streams = streams;
+                    values.push(self.value(item, place, hint)?);
+                    continue;
+                }
+                Some(value) if self.unknown(&value.ty) => {
+                    let mark = self.facts.len();
+                    if let Some(test) = condition {
+                        self.assume(test, index == 0);
+                    }
+                    self.streams = streams;
+                    let value = self.second_look(item, place, shape, &common);
+                    self.facts.truncate(mark);
+                    let value = value?;
+                    if condition.is_some() {
+                        value
+                    } else {
+                        self.require_present(value, ungroup(item).span())?
+                    }
+                }
+                Some(value) => value,
             };
-            let ty = common.as_ref()?;
-            if !self.align_element(&mut value, ty) {
+            let mut value = value;
+            if !self.align_element(&mut value, &common) {
                 self.error(
                     Code::TypeMismatch,
                     item.span(),
@@ -1337,6 +1474,7 @@ impl Checker<'_> {
             let issue = if !seen.insert(name.name.as_str()) {
                 Some((Code::DuplicateDeclaration, "is declared twice in each"))
             } else if PREDECLARED.contains(&name.name.as_str())
+                || (!self.isolated && crate::session::RESERVED.contains(&name.name.as_str()))
                 || self.sessions.contains_key(&name.name)
                 || self.names.get(&name.name).is_some_and(|decl| {
                     place == Place::End
@@ -1409,6 +1547,7 @@ impl Checker<'_> {
         collect: &ast::Collect,
         place: Place,
         expected: Option<&Type>,
+        peers: &Peers,
     ) -> Option<Expr> {
         // The check reads no tree with a syntax error, so each and item are
         // there.
@@ -1442,8 +1581,14 @@ impl Checker<'_> {
                 (Some(Type::List(item)), false) | (Some(Type::Map(item)), true) => Some(&**item),
                 _ => None,
             };
+            let peers = if key.is_some() {
+                peers.entry()
+            } else {
+                peers.element()
+            };
             let item = Box::new(match &**value {
                 ast::ArgValue::Expr(expr) => {
+                    checker.peers = peers;
                     let item = checker.expr(expr, place, expected_item)?;
                     // If nothing expects a type, the items have that of the
                     // expression, as the elements of a list have: it can be
@@ -1454,7 +1599,8 @@ impl Checker<'_> {
                     }
                 }
                 ast::ArgValue::Fields(fields) => {
-                    let item = checker.fields(fields, place, expected_item.map(required))?;
+                    let expected_item = expected_item.map(required);
+                    let item = checker.fields_among(fields, place, expected_item, &peers)?;
                     checker.fits(fields.span, item, expected_item)?
                 }
             });
@@ -1487,6 +1633,17 @@ impl Checker<'_> {
         place: Place,
         expected: Option<&Type>,
     ) -> Option<Expr> {
+        self.fields_among(block, place, expected, &Peers::default())
+    }
+
+    /// A block of fields or braces next to the parts of `peers`.
+    fn fields_among(
+        &mut self,
+        block: &ast::Fields,
+        place: Place,
+        expected: Option<&Type>,
+        peers: &Peers,
+    ) -> Option<Expr> {
         if let Some(Type::Record(name)) = expected {
             let at = block
                 .fields
@@ -1494,8 +1651,15 @@ impl Checker<'_> {
                 .map_or(block.span, |field| field.key.span());
             return self.construct_record(name, block, place, at);
         }
-        if let Some(ty) = expected {
-            return self.map(block, ty, place);
+        if let Some(ty) = expected.filter(|ty| **ty != Type::Unknown) {
+            return self.map_among(block, ty, place, peers);
+        }
+        // Empty braces can be a map and a record (language.md, section 11.2).
+        if block.fields.is_empty() && block.forward.is_none() {
+            return match self.type_of_empty(block.span, "{}", peers)? {
+                Some(ty) => self.fields(block, place, Some(&ty)),
+                None => Some(self.half_known(block.span, Type::Unknown)),
+            };
         }
         let mut seen = std::collections::HashSet::new();
         let mut fields = Vec::new();
@@ -1512,6 +1676,10 @@ impl Checker<'_> {
                 );
                 continue;
             }
+            self.peers = peers.part(|ty| {
+                let (_, field) = self.lookup_field(ty, &name)?;
+                Some(field.ty)
+            });
             if let Some(value) = self.optional(&field.value, place, None) {
                 fields.push(Field {
                     name,
@@ -1797,12 +1965,12 @@ impl Checker<'_> {
             }
             name => {
                 // A template has a name space of its own without sessions. A
-                // value with the name of one of the prelude has its error at
-                // the declaration, and is a value here.
+                // name that the file declares comes before `sudo`.
                 if !self.isolated
                     && (self.sessions.contains_key(name)
                         || (matches!(name, "target" | "local" | "sudo")
-                            && !self.names.contains_key(name)))
+                            && !self.names.contains_key(name)
+                            && !self.alias(name)))
                 {
                     self.error(
                         Code::ResourceEscape,
@@ -1812,11 +1980,11 @@ impl Checker<'_> {
                     return None;
                 }
                 let Some(decl) = self.names.get(name).copied() else {
-                    if self.imports.contains_key(name) {
+                    if self.alias(name) {
                         self.error(
                             Code::NotVisible,
                             id.span,
-                            format!("{name} is the alias of a module and not a value"),
+                            format!("{name} is the alias of an import and not a value"),
                         );
                     } else if !self.isolated && self.bound.contains(name) {
                         self.error(
@@ -2059,7 +2227,7 @@ impl Checker<'_> {
         Some(self.read_field(value, selected, whole))
     }
 
-    fn lookup_field(&self, ty: &Type, name: &str) -> Option<(usize, Field)> {
+    pub(crate) fn lookup_field(&self, ty: &Type, name: &str) -> Option<(usize, Field)> {
         let record = self.records.get(ty.record()?)?;
         record
             .fields
@@ -2115,19 +2283,6 @@ pub(crate) fn ungroup(mut expr: &ast::Expr) -> &ast::Expr {
         expr = inner;
     }
     expr
-}
-
-/// Only defer expressions that cannot supply a type and have no other
-/// inputs to check. Leave every call with arguments in source order so
-/// its own errors take precedence over a binding or inference error.
-fn needs_element_type(source: &ast::Expr) -> bool {
-    match ungroup(source) {
-        ast::Expr::List { items, .. } => items.iter().all(needs_element_type),
-        ast::Expr::Call(call) => {
-            call.types.is_empty() && call.args.is_empty() && call.name() == "emptyMap"
-        }
-        _ => false,
-    }
 }
 
 pub(super) fn is_empty_list(expr: &ast::Expr) -> bool {

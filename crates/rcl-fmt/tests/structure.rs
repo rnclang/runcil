@@ -65,9 +65,12 @@ fn a_comment_after_any_token_keeps_the_structure() {
             .map(|t| t.span.end as usize)
             .collect::<Vec<_>>();
         ends.dedup();
-        for at in ends {
+        for (at, comment) in ends
+            .into_iter()
+            .flat_map(|at| [(at, "  # why\n"), (at, "\n# why\n"), (at, "\n    ## why\n")])
+        {
             let (before, after) = source.split_at(at);
-            let source = format!("{before}  # why\n{after}");
+            let source = format!("{before}{comment}{after}");
             let parsed = parse("main.rcl", source.as_bytes());
             // Not every token can stand before a line break.
             if !parsed.diagnostics.is_empty() {

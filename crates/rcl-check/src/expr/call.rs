@@ -11,10 +11,10 @@ use rcl_diag::{Code, Span};
 use rcl_plan::{Expr, ExprKind, Level, Type};
 use rcl_syntax::ast;
 
+use super::{Peers, open};
 use crate::{Checker, Place};
 
 /// The first argument of a stage can already be a checked expression.
-/// Leave an empty list untyped until the call has a selected signature.
 struct Argument<'a> {
     name: Option<&'a ast::Ident>,
     span: Span,
@@ -23,7 +23,14 @@ struct Argument<'a> {
 
 enum ArgumentValue<'a> {
     Checked(Expr),
+    /// Not checked yet, such as a decimal literal.
     Source(&'a ast::Expr),
+    /// An argument that leaves a part of its type unknown, such as `[]`,
+    /// and the type of the first look at it.
+    Open(&'a ast::Expr, Type),
+    /// Braces, whose meaning depends on the parameter (language.md, section
+    /// 8.6).
+    Braces(&'a ast::Expr),
     Invalid,
 }
 
@@ -43,8 +50,9 @@ impl Checker<'_> {
         call: &ast::Call,
         place: Place,
         expected: Option<&Type>,
+        peers: &Peers,
     ) -> Option<Expr> {
-        self.check_call(call, place, None, expected)
+        self.check_call(call, place, None, expected, peers)
     }
 
     /// Check stages from left to right. Move the result of each stage into
@@ -55,16 +63,15 @@ impl Checker<'_> {
         stages: &[ast::Stage],
         place: Place,
         expected: Option<&Type>,
+        peers: &Peers,
     ) -> Option<Expr> {
         let mut left = Argument::source(None, input);
         for (index, stage) in stages.iter().enumerate() {
             let at = stage.call.span;
-            let hint = if index + 1 == stages.len() {
-                expected
-            } else {
-                None
-            };
-            let result = self.check_call(&stage.call, place, Some(left), hint);
+            let last = index + 1 == stages.len();
+            let hint = expected.filter(|_| last);
+            let peers = if last { peers } else { &Peers::default() };
+            let result = self.check_call(&stage.call, place, Some(left), hint, peers);
             left = Argument {
                 name: None,
                 span: at,
@@ -83,6 +90,7 @@ impl Checker<'_> {
         place: Place,
         left: Option<Argument<'_>>,
         expected: Option<&Type>,
+        peers: &Peers,
     ) -> Option<Expr> {
         let piped = left.is_some();
         let name = call.name();
@@ -124,9 +132,7 @@ impl Checker<'_> {
             // Even while a call is unsupported, its inputs may read a
             // parameter and close a default cycle.
             for arg in &call.args {
-                if !super::is_empty_list(&arg.value) {
-                    self.optional(&arg.value, place, None);
-                }
+                self.first_look(&arg.value, place, None);
             }
             self.error(
                 Code::NotSupported,
@@ -149,27 +155,36 @@ impl Checker<'_> {
             return self.decode_call(call, function?, args, place, piped);
         }
         if name == "default" {
-            return self.default_call(call, function?, args, place, piped, expected);
+            return self.default_call(call, function?, args, (place, peers), piped, expected);
         }
         if rcl_plan::generic_function(&name) {
-            return self.generic_call(call, function?, args, place, piped, expected);
+            return self.generic_call(call, function?, args, place, piped, expected, peers);
         }
         if let Some(signature) = fixed {
             return self.fixed_call(call, function?, args, place, piped, signature);
         }
         // Check each ordinary input, including a previous pipeline stage.
-        // Leave an empty list for the selected signature.
+        // `len` takes a map and no record, so braces are a map there.
+        let braces = (name == "len").then(|| Type::map(Type::Unknown));
         for arg in &mut args {
-            let value = match std::mem::replace(&mut arg.value, ArgumentValue::Invalid) {
-                ArgumentValue::Checked(value) => self.require_present(value, arg.span),
-                ArgumentValue::Source(expr) if super::is_empty_list(expr) => {
-                    arg.value = ArgumentValue::Source(expr);
-                    continue;
+            arg.value = match std::mem::replace(&mut arg.value, ArgumentValue::Invalid) {
+                ArgumentValue::Checked(value) => self
+                    .require_present(value, arg.span)
+                    .map_or(ArgumentValue::Invalid, ArgumentValue::Checked),
+                ArgumentValue::Source(expr) => {
+                    let shape = braces.as_ref().filter(|_| open::braces(expr));
+                    match self.first_look(expr, place, shape) {
+                        Some(value) if self.unknown(&value.ty) => {
+                            ArgumentValue::Open(expr, value.ty)
+                        }
+                        Some(value) => self
+                            .require_present(value, super::ungroup(expr).span())
+                            .map_or(ArgumentValue::Invalid, ArgumentValue::Checked),
+                        None => ArgumentValue::Invalid,
+                    }
                 }
-                ArgumentValue::Source(expr) => self.expr(expr, place, None),
-                ArgumentValue::Invalid => None,
+                value => value,
             };
-            arg.value = value.map_or(ArgumentValue::Invalid, ArgumentValue::Checked);
         }
         if args
             .iter()
@@ -194,8 +209,10 @@ impl Checker<'_> {
     ) -> Option<Expr> {
         if let Some(at) = stage {
             let fits = match &arg.value {
-                ArgumentValue::Checked(value) => self.assignable(&value.ty, want),
-                ArgumentValue::Source(_) => matches!(want, Type::List(_)),
+                ArgumentValue::Checked(Expr { ty, .. }) | ArgumentValue::Open(_, ty) => {
+                    self.assignable(ty, want)
+                }
+                ArgumentValue::Source(_) | ArgumentValue::Braces(_) => true,
                 ArgumentValue::Invalid => return None,
             };
             if !fits {
@@ -212,13 +229,15 @@ impl Checker<'_> {
         }
         match arg.value {
             ArgumentValue::Checked(value) => self.fits(arg.span, value, Some(want)),
-            ArgumentValue::Source(expr) => self.value(expr, place, Some(want)),
+            ArgumentValue::Source(expr)
+            | ArgumentValue::Open(expr, _)
+            | ArgumentValue::Braces(expr) => self.value(expr, place, Some(want)),
             ArgumentValue::Invalid => None,
         }
     }
 
     /// One eager argument. An overload is selected before checking
-    /// nullability. An untyped empty list waits for its element type.
+    /// nullability. A type argument can give an empty collection its type.
     fn unary_overload(
         &mut self,
         call: &ast::Call,
@@ -236,7 +255,9 @@ impl Checker<'_> {
         let at = call.path[0].span;
 
         let actual = match args.first().map(|arg| &arg.value) {
-            Some(ArgumentValue::Checked(v)) => Some(super::required(&v.ty)),
+            Some(ArgumentValue::Checked(Expr { ty, .. }) | ArgumentValue::Open(_, ty)) => {
+                Some(super::required(ty).clone())
+            }
             _ => None,
         };
         let want = {
@@ -269,25 +290,22 @@ impl Checker<'_> {
                 {
                     return false;
                 }
-                match (param.ty.as_str(), actual) {
-                    ("string", Some(Type::String))
-                    | ("bytes", Some(Type::Bytes))
-                    | ("list[T]", None) => true,
+                match (param.ty.as_str(), &actual) {
+                    ("string", Some(Type::String)) | ("bytes", Some(Type::Bytes)) => true,
                     ("list[T]", Some(Type::List(inner))) | ("map[T]", Some(Type::Map(inner))) => {
-                        explicit.as_ref().is_none_or(|t| t == inner.as_ref())
+                        explicit
+                            .as_ref()
+                            .is_none_or(|t| t == inner.as_ref() || self.unknown(inner))
                     }
                     _ => false,
                 }
             }) else {
                 return mismatch(self);
             };
-            let Some(want) = actual.cloned().or_else(|| explicit.map(Type::list)) else {
-                self.error(
-                    Code::CannotInferType,
-                    arg.span,
-                    "cannot infer the element type of an empty list",
-                );
-                return None;
+            let want = match (actual?, explicit) {
+                (Type::List(_), Some(item)) => Type::list(item),
+                (Type::Map(_), Some(item)) => Type::map(item),
+                (ty, _) => ty,
             };
             if sig.returns != ty.to_string()
                 || (name == "sha256" && !matches!(want, Type::String | Type::Bytes))
@@ -302,6 +320,7 @@ impl Checker<'_> {
             want
         };
         let value = self.call_input(args.pop()?, place, &want, piped.then_some(at))?;
+        debug_assert!(!self.unknown(&value.ty));
         Some(Expr {
             at: self.pos(at),
             ty,

@@ -383,6 +383,7 @@ fn fits(plan: &Plan, ty: &Type, value: &Value) -> bool {
     match ty {
         Type::Any => true,
         Type::Null => value.is_null(),
+        Type::Unknown => false,
         Type::Bool => value.is_boolean(),
         Type::Int => value.is_i64() || marked("$int"),
         Type::Float => marked("$float"),

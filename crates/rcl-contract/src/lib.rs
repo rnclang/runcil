@@ -297,9 +297,12 @@ impl Value {
                 let items = items.iter().map(|node| Value::of(node, item));
                 items.collect::<Option<_>>().map(Value::List)
             }
-            (_, Node::Map(entries)) if entries.is_empty() && ty.starts_with("map[") => {
-                Some(Value::EmptyMap)
-            }
+            // `{$map: {}}`: `{}` alone is a record without fields (values.md,
+            // section 16).
+            (_, Node::Map(_)) if ty.starts_with("map[") => match node.get("$map")? {
+                Node::Map(entries) if entries.is_empty() => Some(Value::EmptyMap),
+                _ => None,
+            },
             _ => None,
         }
     }

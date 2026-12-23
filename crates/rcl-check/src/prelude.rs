@@ -37,7 +37,7 @@ pub(crate) fn load<'m>(
 ) -> Loaded {
     let manifest = manifest::prelude();
     // The names that can stand for a session before the head: the session
-    // types of the contracts and the names that the prelude reserves.
+    // types of the contracts and the names of the language.
     let session_words: BTreeSet<&str> = contracts
         .iter()
         .flat_map(|c| &c.sessions)
@@ -107,7 +107,9 @@ pub fn invocation_heads(file: &ast::File) -> Vec<&[ast::Ident]> {
 
 /// The operations of `manifest` that the steps of `file` can invoke: every
 /// head of an invocation that names one, also after a name that can be a
-/// session: one that the file declares or one of `session_words`.
+/// session: one that the file declares or one of `session_words`. An alias
+/// of the file comes before an operation, and the alias of the prelude
+/// before a hidden one (language.md, section 13.10).
 fn invocations(
     file: &ast::File,
     manifest: &Manifest,
@@ -115,6 +117,8 @@ fn invocations(
 ) -> BTreeSet<String> {
     let heads = invocation_heads(file);
     let mut sessions: HashSet<String> = session_words.iter().map(|w| (*w).to_owned()).collect();
+    let mut aliases = HashSet::new();
+    let mut prelude = HashSet::new();
     crate::session::group_sessions(&file.items, &mut sessions);
     for decl in &file.declarations {
         match decl {
@@ -127,23 +131,36 @@ fn invocations(
             Decl::Sessions(_, list) => {
                 sessions.extend(list.iter().map(|s| s.name.name.clone()));
             }
+            Decl::Import(import) if crate::project::is_prelude(import) => {
+                prelude.insert(import.alias.name.as_str());
+            }
+            Decl::Import(import) => {
+                aliases.insert(import.alias.name.as_str());
+            }
             _ => {}
         }
     }
     let mut names = BTreeSet::new();
-    for mut head in heads {
-        if let [first, _, ..] = head
-            && sessions.contains(first.name.as_str())
-        {
-            head = &head[1..];
-        }
-        let name = head
-            .iter()
-            .map(|id| id.name.as_str())
-            .collect::<Vec<_>>()
-            .join(".");
+    let mut add = |head: &[ast::Ident]| {
+        let head = match head {
+            [first, rest @ ..] if prelude.contains(first.name.as_str()) => rest,
+            [first, ..] if aliases.contains(first.name.as_str()) => return,
+            _ => head,
+        };
+        let name = crate::module::joined(head);
         if manifest.operation(&name).is_some() {
             names.insert(name);
+        }
+    };
+    for head in heads {
+        // The session of a group is no name outside of it, so its name can
+        // also start an operation.
+        add(head);
+        if let [first, rest @ ..] = head
+            && !rest.is_empty()
+            && sessions.contains(first.name.as_str())
+        {
+            add(rest);
         }
     }
     names

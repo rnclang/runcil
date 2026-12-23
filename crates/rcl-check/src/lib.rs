@@ -236,6 +236,9 @@ struct Checker<'a> {
     /// The standard packages that this file imports, by their aliases: the
     /// operations of each, with their modules if the file can invoke them.
     packages: HashMap<String, HashMap<String, Option<module::PreludeOperation<'a>>>>,
+    /// The aliases of the imports of the prelude (language.md, section
+    /// 28.8).
+    prelude_aliases: HashSet<String>,
     /// Whether the file is a module of `std/`, which can bind an argument
     /// that only such a module binds, such as `code` of `fail`.
     std: bool,
@@ -310,6 +313,9 @@ struct Checker<'a> {
     /// What the place of the next expression takes besides data. The
     /// expression resets it for its parts.
     streams: stream::Streams,
+    /// What the place of the next expression says about a type that the
+    /// expression leaves open. The expression takes it.
+    peers: expr::Peers,
     /// The secrets in the order of their declarations.
     secrets: Vec<rcl_plan::Secret>,
     /// The levels of the fields of each result, by its variable.
@@ -347,6 +353,7 @@ impl<'a> Checker<'a> {
             imports: HashMap::new(),
             prelude: HashMap::new(),
             packages: HashMap::new(),
+            prelude_aliases: HashSet::new(),
             std: false,
             prelude_body: false,
             silenced: false,
@@ -381,6 +388,7 @@ impl<'a> Checker<'a> {
             facts: Vec::new(),
             separators: HashMap::new(),
             streams: stream::Streams::None,
+            peers: expr::Peers::default(),
             secrets: Vec::new(),
             shapes: HashMap::new(),
             insertions: None,
@@ -439,7 +447,7 @@ impl<'a> Checker<'a> {
             self.error(
                 code,
                 id.span,
-                format!("{} is the name of a session of the prelude", id.name),
+                format!("{} is a session of every scenario", id.name),
             );
         }
         if self.session_clash(id) {
@@ -450,7 +458,7 @@ impl<'a> Checker<'a> {
         let predeclared = PREDECLARED.contains(&id.name.as_str());
         // An alias belongs to the value name space (language.md, section
         // 13.10).
-        let alias = self.imports.contains_key(&id.name);
+        let alias = self.alias(&id.name);
         let clash = match existing {
             _ if alias => Some(Code::DuplicateDeclaration),
             Some(decl)
@@ -638,6 +646,7 @@ impl<'a> Checker<'a> {
         for expr in scenario.exprs_mut() {
             self.mark(expr);
         }
+        self.drop_unknown_records();
         scenario
     }
 
@@ -700,23 +709,8 @@ impl<'a> Checker<'a> {
         ) && !self.record_names.contains_key(&id.name)
             && !self.type_arguments.contains_key(id.name.as_str())
         {
-            // The record types of an inventory are in the prelude
-            // (inventory.md, section 1), and so are HostFacts, the output of
-            // facts, and OsRelease, which it holds (rnclang/rnclang#318).
-            if matches!(
-                id.name.as_str(),
-                "Host" | "Inventory" | "HostFacts" | "OsRelease"
-            ) {
-                if let Some(arg) = id.args.first() {
-                    self.error(
-                        Code::InvalidTypeArguments,
-                        arg.span,
-                        format!("too many type arguments for {}", id.name),
-                    );
-                    return None;
-                }
-                let ty = self.contract_type(&id.name)?;
-                return Some(if id.nullable { Type::nullable(ty) } else { ty });
+            if PRELUDE_TYPES.contains(&id.name.as_str()) {
+                return self.prelude_type(id, &id.name);
             }
             self.error(
                 Code::UnknownType,
@@ -906,6 +900,10 @@ impl<'a> Checker<'a> {
         }
     }
 }
+
+/// The record types of the prelude that every file names without an import
+/// (language.md, section 28.8). `Error` and `FileInfo` have no plain name.
+pub const PRELUDE_TYPES: [&str; 4] = ["Host", "Inventory", "HostFacts", "OsRelease"];
 
 /// The prelude type of a parameter that `--inventory` and `--limit` bind,
 /// with the name of its contract.

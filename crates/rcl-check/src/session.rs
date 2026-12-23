@@ -15,9 +15,9 @@ use crate::{
     profile::{Known, Machine, Need},
 };
 
-/// The names that only the prelude gives to a session. No value, session
-/// or alias has one (sessions.md, section 8).
-pub(crate) const RESERVED: [&str; 4] = ["local", "sudo", "ssh", "target"];
+/// The sessions of every scenario, which are names of the language. No
+/// value, session or alias has one (sessions.md, section 8).
+pub(crate) const RESERVED: [&str; 2] = ["local", "target"];
 
 /// The interface of a machine, which every target implements.
 pub(crate) const HOST: &str = "host";
@@ -124,7 +124,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The session type of the prelude or of a contract with this name.
-    fn session_type(&self, name: &str) -> Option<(&'a str, &'a SessionType)> {
+    pub(crate) fn session_type(&self, name: &str) -> Option<(&'a str, &'a SessionType)> {
         let contracts: &'a [rcl_contract::Contract] = self.contracts;
         contracts.iter().find_map(|c| {
             c.sessions
@@ -152,7 +152,7 @@ impl<'a> Checker<'a> {
         let key = name.name.as_str();
         let code = if RESERVED.contains(&key) || PREDECLARED.contains(&key) {
             Some(self.clash(0))
-        } else if self.imports.contains_key(key) {
+        } else if self.alias(key) {
             Some(Code::DuplicateDeclaration)
         } else if let Some(other) = self.sessions.get(key) {
             Some(self.clash(other.level))
@@ -556,7 +556,12 @@ impl<'a> Checker<'a> {
                 machine: self.target(),
             });
         }
-        let Some((contract, ty)) = self.session_type(&id.name) else {
+        // A name that the file declares comes before one of the prelude
+        // (language.md, section 25.12).
+        let given = self
+            .session_type(&id.name)
+            .filter(|_| !self.hidden(&id.name));
+        let Some((contract, ty)) = given else {
             if self.hidden_sessions.contains(&id.name) && !self.names.contains_key(&id.name) {
                 self.error(
                     Code::NotVisible,
@@ -680,7 +685,23 @@ impl<'a> Checker<'a> {
         let [first, _, ..] = head else {
             return false;
         };
-        self.sessions.contains_key(&first.name) || self.session_type(&first.name).is_some()
+        self.sessions.contains_key(&first.name)
+            || (!self.hidden(&first.name)
+                && (first.name == "target" || self.session_type(&first.name).is_some()))
+    }
+
+    /// Whether the name is the alias of an import.
+    pub(crate) fn alias(&self, name: &str) -> bool {
+        self.imports.contains_key(name)
+            || self.packages.contains_key(name)
+            || self.prelude_aliases.contains(name)
+    }
+
+    /// Whether a value, a result, a parameter or an alias of the file hides
+    /// the session without a declaration that has the name, in the scope at
+    /// hand (language.md, section 25.12).
+    fn hidden(&self, name: &str) -> bool {
+        self.names.contains_key(name) || self.alias(name)
     }
 }
 

@@ -42,6 +42,8 @@ pub(crate) struct Scope<'a> {
     pub records: HashMap<String, String>,
     pub generics: HashMap<String, &'a ast::Record>,
     pub imports: HashMap<String, Rc<Interface<'a>>>,
+    /// The aliases of the prelude.
+    pub prelude: std::collections::HashSet<String>,
 }
 
 /// What a module exports through the alias of an import.
@@ -88,13 +90,19 @@ pub(crate) struct PreludeOperation<'a> {
 }
 
 /// The module that the head of an invocation names.
-pub(crate) enum Head<'a> {
-    /// The head names no module.
-    Operation,
+pub(crate) enum Head<'a, 'h> {
+    /// An operation of a contract, by its name without an alias.
+    Operation(&'h [ast::Ident]),
     /// The scenario of an imported module.
     Module(Rc<Interface<'a>>),
     /// An operation of the prelude that is a module, by its name.
     Prelude(String, PreludeOperation<'a>),
+}
+
+/// The name of an operation in the parts of a head.
+pub(crate) fn joined(head: &[ast::Ident]) -> String {
+    let parts: Vec<&str> = head.iter().map(|id| id.name.as_str()).collect();
+    parts.join(".")
 }
 
 /// Whether a file has a scenario: a step or an output (language.md, section
@@ -195,6 +203,7 @@ impl<'a> Checker<'a> {
                 records: self.record_names.clone(),
                 generics: self.generics.clone(),
                 imports: self.imports.clone(),
+                prelude: self.prelude_aliases.clone(),
             },
             failed,
             args,
@@ -226,11 +235,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether the head names the scenario of an imported module. A part
-    /// after the alias is `RCL2004`, because a module exports no operation
-    /// (language.md, section 12.9). `None` after an error, also after one
-    /// in the module itself, which needs no second diagnostic.
-    pub(crate) fn module_head(&mut self, head: &[ast::Ident]) -> Option<Head<'a>> {
+    /// What the head without its session names: an alias of the file comes
+    /// before the operations of the prelude (language.md, section 13.10).
+    /// A part after the alias of a module is `RCL2004`, because a module
+    /// exports no operation (section 12.9). `None` after an error, also
+    /// after one in the module itself, which needs no second diagnostic.
+    pub(crate) fn module_head<'h>(&mut self, head: &'h [ast::Ident]) -> Option<Head<'a, 'h>> {
         // The alias of a standard package and the name of one of its
         // operations (std.md).
         if let Some(operations) = self.packages.get(&head[0].name) {
@@ -269,27 +279,31 @@ impl<'a> Checker<'a> {
                 }
             };
         }
+        // The alias of the prelude, and the name of one of its operations
+        // (section 28.8).
+        if self.prelude_aliases.contains(&head[0].name) {
+            if head.len() == 1 {
+                self.error(
+                    Code::NoEntryPoint,
+                    head[0].span,
+                    format!(
+                        "{} is the alias of the prelude, which has no scenario",
+                        head[0].name
+                    ),
+                );
+                return None;
+            }
+            return self.prelude_head(&head[1..]);
+        }
         let Some(module) = self.imports.get(&head[0].name).cloned() else {
-            let name = head
-                .iter()
-                .map(|id| id.name.as_str())
-                .collect::<Vec<_>>()
-                .join(".");
-            return Some(match self.prelude.get(&name) {
-                Some(op) if op.interface.failed => {
-                    self.silenced = true;
-                    return None;
-                }
-                Some(op) => Head::Prelude(name, op.clone()),
-                None => Head::Operation,
-            });
+            return self.prelude_head(head);
         };
         if let Some(part) = head.get(1) {
-            self.error(
-                Code::UnknownCommand,
-                part.span,
-                format!("the module {} exports no operation", head[0].name),
-            );
+            let mut message = format!("the module {} exports no operation", head[0].name);
+            if let Some(note) = self.hides(&head[0].name, head) {
+                message.push_str(&note);
+            }
+            self.error(Code::UnknownCommand, part.span, message);
             return None;
         }
         if module.failed {
@@ -308,6 +322,47 @@ impl<'a> Checker<'a> {
             return None;
         }
         Some(Head::Module(module))
+    }
+
+    /// An operation of the prelude, by its plain name.
+    fn prelude_head<'h>(&mut self, head: &'h [ast::Ident]) -> Option<Head<'a, 'h>> {
+        let name = joined(head);
+        match self.prelude.get(&name) {
+            Some(op) if op.interface.failed => {
+                self.silenced = true;
+                None
+            }
+            Some(op) => Some(Head::Prelude(name, op.clone())),
+            None => Some(Head::Operation(head)),
+        }
+    }
+
+    /// The part of a message that says that the alias or the session `name`
+    /// of the file hides the operations of the prelude that start with it,
+    /// and how the operation `head` is written.
+    pub(crate) fn hides(&self, name: &str, head: &[ast::Ident]) -> Option<String> {
+        let start = format!("{name}.");
+        let starts = |op: &str| op == name || op.starts_with(&start);
+        let operation = self
+            .contracts
+            .iter()
+            .flat_map(|c| &c.operations)
+            .any(|op| starts(&op.name))
+            || rcl_contract::manifest::prelude()
+                .operations
+                .iter()
+                .any(|op| starts(&op.name));
+        operation.then(|| {
+            let (import, alias) = match self.prelude_aliases.iter().min() {
+                Some(alias) => (String::new(), alias.as_str()),
+                None => ("after import \"std/prelude\" as p, ".to_owned(), "p"),
+            };
+            format!(
+                ". {name} is declared in this file and hides the operations of the prelude \
+                 that start with {name}: {import}write {alias}.{}",
+                joined(head)
+            )
+        })
     }
 
     /// A record type `Args` or `Params` of this module, named by `base`
@@ -351,6 +406,18 @@ impl<'a> Checker<'a> {
     pub(crate) fn imported_type(&mut self, id: &ast::TypeRef) -> Option<Type> {
         let parts = self.type_parts(id);
         let (alias, _) = &parts[0];
+        if self.prelude_aliases.contains(alias) {
+            let (name, at) = &parts[1];
+            if parts.len() > 2 || !self.prelude_record(name) {
+                self.error(
+                    Code::UnknownType,
+                    *at,
+                    format!("the prelude has no record type {name}"),
+                );
+                return None;
+            }
+            return self.prelude_type(id, name);
+        }
         let Some(module) = self.imports.get(alias).cloned() else {
             self.error(
                 Code::UnknownType,
@@ -425,17 +492,41 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// Whether a contract of the prelude has the record type.
+    fn prelude_record(&self, name: &str) -> bool {
+        self.contracts
+            .iter()
+            .any(|c| c.types.iter().any(|ty| ty.name == name))
+    }
+
+    /// The record type `name` of the prelude, which `id` names with its
+    /// plain name or after the alias of the prelude.
+    pub(crate) fn prelude_type(&mut self, id: &ast::TypeRef, name: &str) -> Option<Type> {
+        if let Some(arg) = id.args.first() {
+            self.error(
+                Code::InvalidTypeArguments,
+                arg.span,
+                format!("too many type arguments for {}", id.name),
+            );
+            return None;
+        }
+        let ty = self.contract_type(name)?;
+        Some(if id.nullable { Type::nullable(ty) } else { ty })
+    }
+
     /// Runs `check` with the names of the types of another file.
     fn in_scope<T>(&mut self, scope: &Scope<'a>, check: impl FnOnce(&mut Self) -> T) -> T {
         let records = std::mem::replace(&mut self.record_names, scope.records.clone());
         let generics = std::mem::replace(&mut self.generics, scope.generics.clone());
         let imports = std::mem::replace(&mut self.imports, scope.imports.clone());
+        let prelude = std::mem::replace(&mut self.prelude_aliases, scope.prelude.clone());
         let source = std::mem::replace(&mut self.module_source, &scope.parsed.source);
         let parsed = std::mem::replace(&mut self.parsed, scope.parsed);
         let out = check(self);
         self.record_names = records;
         self.generics = generics;
         self.imports = imports;
+        self.prelude_aliases = prelude;
         self.module_source = source;
         self.parsed = parsed;
         out

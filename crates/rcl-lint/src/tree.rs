@@ -24,8 +24,11 @@ pub(crate) struct Tree<'a> {
     /// The aliases of the imports of local modules. `defaults` does not
     /// reach their invocations.
     modules: HashSet<&'a str>,
-    /// The sessions that a head can start with.
-    sessions: HashSet<&'a str>,
+    /// The aliases of the imports of the prelude (section 28.8).
+    prelude: HashSet<&'a str>,
+    /// The sessions that a head can start with, each with the group that
+    /// declares it, or `None` for one of the whole file.
+    sessions: Vec<(&'a str, Option<Span>)>,
 }
 
 /// A construct that the walk over the steps of a file visits.
@@ -41,30 +44,55 @@ pub(crate) enum Node<'a> {
 impl<'a> Tree<'a> {
     pub(crate) fn new(file: &'a File, source: &'a Source, contracts: &'a [Contract]) -> Self {
         let mut modules = HashSet::new();
-        let mut sessions = HashSet::from(["local", "sudo"]);
+        let mut prelude = HashSet::new();
+        let mut sessions = vec![("local", None), ("target", None)];
         for decl in &file.declarations {
             match decl {
                 Decl::Import(import) => {
-                    if import.path.literal().is_some_and(|p| p.starts_with('.')) {
+                    let path = import.path.literal();
+                    if path.as_deref() == Some("std/prelude") {
+                        prelude.insert(import.alias.name.as_str());
+                    } else if path.is_some_and(|p| p.starts_with('.')) {
                         modules.insert(import.alias.name.as_str());
                     }
                 }
-                Decl::Session(session) => {
-                    sessions.insert(session.name.name.as_str());
-                }
+                Decl::Session(session) => sessions.push((session.name.name.as_str(), None)),
                 Decl::Sessions(_, list) => {
-                    sessions.extend(list.iter().map(|s| s.name.name.as_str()));
+                    sessions.extend(list.iter().map(|s| (s.name.name.as_str(), None)));
                 }
                 _ => {}
             }
         }
-        Self {
+        // An alias of the file comes before the session of the prelude
+        // (section 25.12).
+        if !modules.contains("sudo") && !prelude.contains("sudo") {
+            sessions.push(("sudo", None));
+        }
+        let mut tree = Self {
             file,
             source,
             contracts,
             modules,
+            prelude,
             sessions,
+        };
+        let mut groups = Vec::new();
+        tree.walk(&mut |node, _| {
+            if let Node::Group(group) = node {
+                groups.push(group);
+            }
+        });
+        for group in groups {
+            for part in &group.parts {
+                if let GroupPart::Sessions(_, list) = part {
+                    let names = list
+                        .iter()
+                        .map(|s| (s.name.name.as_str(), Some(group.span)));
+                    tree.sessions.extend(names);
+                }
+            }
         }
+        tree
     }
 
     /// A finding of `code` at `at`, about the owner that starts at `owner`.
@@ -106,12 +134,19 @@ impl<'a> Tree<'a> {
         walk_items(&self.file.items, &mut scope, visit);
     }
 
+    /// Whether a head can start with the session `name` at `at`.
+    pub(crate) fn session(&self, name: &str, at: u32) -> bool {
+        self.sessions.iter().any(|(session, group)| {
+            *session == name && group.is_none_or(|span| (span.start..span.end).contains(&at))
+        })
+    }
+
     /// The head of an invocation without a session before it.
     fn head<'i>(&self, invoke: &'i Invoke) -> &'i [Ident] {
         let head = invoke.operation_head();
         match head {
             [session, rest @ ..]
-                if !rest.is_empty() && self.sessions.contains(session.name.as_str()) =>
+                if !rest.is_empty() && self.session(&session.name, session.span.start) =>
             {
                 rest
             }
@@ -119,15 +154,30 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// The operation that an invocation names, without a session before
-    /// it: `exec`, `exec.read`, `apt.repository`.
-    pub(crate) fn operation(&self, invoke: &Invoke) -> String {
-        let parts: Vec<&str> = self
-            .head(invoke)
-            .iter()
-            .map(|id| id.name.as_str())
-            .collect();
+    /// The name of an operation in the parts of a head without a session.
+    /// The alias of the prelude is no part of it.
+    fn name(&self, head: &[Ident]) -> String {
+        let head = match head {
+            [alias, rest @ ..]
+                if !rest.is_empty() && self.prelude.contains(alias.name.as_str()) =>
+            {
+                rest
+            }
+            _ => head,
+        };
+        let parts: Vec<&str> = head.iter().map(|id| id.name.as_str()).collect();
         parts.join(".")
+    }
+
+    /// The operation that an invocation names, without a session and
+    /// without the alias of the prelude before it: `exec`, `exec.read`,
+    /// `apt.repository`. Empty for the invocation of a module, whose alias
+    /// can hide the name of an operation.
+    pub(crate) fn operation(&self, invoke: &Invoke) -> String {
+        if self.module(invoke) {
+            return String::new();
+        }
+        self.name(self.head(invoke))
     }
 
     /// Whether an invocation invokes a local module, also through a
@@ -170,10 +220,7 @@ impl<'a> Tree<'a> {
         };
         scope.iter().rev().find_map(|defaults| {
             let named = defaults.operations.is_empty()
-                || defaults.operations.iter().any(|op| {
-                    let parts: Vec<&str> = op.iter().map(|id| id.name.as_str()).collect();
-                    parts.join(".") == name
-                });
+                || defaults.operations.iter().any(|op| self.name(op) == name);
             if named {
                 value(&defaults.entries, path)
             } else {

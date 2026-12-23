@@ -1,9 +1,0 @@
-maintenance.rcl:15:6: error RCL2004: no operation has the name package.upgrade
-15 | sudo.package.upgrade:
-   |      ^
-maintenance.rcl:20:6: error RCL2004: no operation has the name package.upgrade
-20 | sudo.package.upgrade:
-   |      ^
-maintenance.rcl:25:6: error RCL2004: no operation has the name package.upgrade
-25 | sudo.package.upgrade:
-   |      ^

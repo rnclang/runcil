@@ -11,6 +11,7 @@
 
 mod check;
 mod nolint;
+mod prelude;
 mod read_only;
 mod rules;
 mod tree;

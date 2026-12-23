@@ -12,10 +12,12 @@ use rcl_plan::{
 };
 use rcl_syntax::ast::{self, ArgValue, Key, Property};
 
+use crate::expr::Peers;
 use crate::profile::{Machine, Need};
 use crate::script::is_script;
 use crate::secret::{Shape, Written};
 use crate::session::HOST;
+use crate::stream::Streams;
 use crate::{Checker, Place, module, step};
 use rcl_fold::{self as consts, Value};
 
@@ -155,18 +157,26 @@ impl<'a> Checker<'a> {
     /// that is a module, of the prelude or of a standard package, which
     /// `defaults` names like an operation (language.md, section 13.16).
     fn default_target(&mut self, head: &[ast::Ident]) -> Option<Contracted> {
-        let name = head
-            .iter()
-            .map(|id| id.name.as_str())
-            .collect::<Vec<_>>()
-            .join(".");
-        if self.packages.contains_key(&head[0].name) || self.prelude.contains_key(&name) {
-            let module::Head::Prelude(_, op) = self.module_head(head)? else {
-                return None;
-            };
-            return op.interface.scenario.as_ref().map(|(c, _)| c.clone());
+        // No session stands after `for`, so only an alias comes before an
+        // operation of the prelude. A module exports no operation, and the
+        // alias of the prelude alone names none.
+        if self.imports.contains_key(&head[0].name)
+            || (head.len() == 1 && self.prelude_aliases.contains(&head[0].name))
+        {
+            let mut message = format!("{} is an alias and no operation", head[0].name);
+            if let Some(note) = self.hides(&head[0].name, head) {
+                message.push_str(&note);
+            }
+            self.error(Code::UnknownCommand, head[0].span, message);
+            return None;
         }
-        self.resolve(head, false).map(|(op, _)| op.clone())
+        match self.module_head(head)? {
+            module::Head::Prelude(_, op) => op.interface.scenario.as_ref().map(|(c, _)| c.clone()),
+            module::Head::Operation(head) => {
+                self.resolve(head, false, None).map(|(op, _)| op.clone())
+            }
+            module::Head::Module(_) => None,
+        }
     }
 
     /// One argument default for each operation of the list. An argument
@@ -219,18 +229,16 @@ impl<'a> Checker<'a> {
         Some((name, value))
     }
 
-    /// The operation that the head of an invocation names, or `RCL2004`.
+    /// The operation that the head of an invocation names, or `RCL2004`,
+    /// whose message ends with `note`.
     fn resolve(
         &mut self,
         head: &[ast::Ident],
         invocation: bool,
+        note: Option<String>,
     ) -> Option<(&'a Contracted, Option<Span>)> {
         let contracts: &'a [Contract] = self.contracts;
-        let name = head
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect::<Vec<_>>()
-            .join(".");
+        let name = module::joined(head);
         if let Some(op) = contracts.iter().find_map(|c| c.operation(&name)) {
             return Some((op, None));
         }
@@ -281,11 +289,20 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        self.error(
-            Code::UnknownCommand,
-            at,
-            format!("no operation has the name {name}"),
-        );
+        let mut message = format!("no operation has the name {name}");
+        if let Some(note) = note {
+            message.push_str(&note);
+        } else if invocation
+            && head.len() > 1
+            && self.names.contains_key(&head[0].name)
+            && self.session_type(&head[0].name).is_some()
+        {
+            message.push_str(&format!(
+                ": {} is a name of this file and no session here",
+                head[0].name
+            ));
+        }
+        self.error(Code::UnknownCommand, at, message);
         None
     }
 
@@ -333,7 +350,6 @@ impl<'a> Checker<'a> {
         }
         // The first word of the head, and that of the operation in it.
         let head = inv.head[0].span;
-        let name = operation[0].span;
         let around = self.target();
         let target = session.as_ref().map_or(around, |s| s.machine);
         let mut failed = limits.is_none();
@@ -350,8 +366,14 @@ impl<'a> Checker<'a> {
                 prelude = Some((name, op.timeout, op.once, op.prelude));
                 Some(op.interface)
             }
-            module::Head::Operation => None,
+            module::Head::Operation(_) => None,
         };
+        // The name of the operation stands after the session and after the
+        // alias of the prelude (language.md, section 12.9).
+        if operation.len() > 1 && self.prelude_aliases.contains(&operation[0].name) {
+            operation = &operation[1..];
+        }
+        let name = operation[0].span;
         let (op, read, invoked) = match &module {
             Some(_) if session.as_ref().is_some_and(|s| !s.fits(HOST)) => {
                 self.error(
@@ -402,7 +424,11 @@ impl<'a> Checker<'a> {
                 (contract, None, Some(invoked))
             }
             None => {
-                let (op, read) = self.resolve(operation, true)?;
+                // A session with the first name of an operation hides it.
+                let note = session
+                    .as_ref()
+                    .and_then(|_| self.hides(&inv.head[0].name, inv.operation_head()));
+                let (op, read) = self.resolve(operation, true, note)?;
                 if let Some(session) = &session {
                     let interface = op.interface.as_ref().or(op.receiver.as_ref());
                     if !interface.is_some_and(|i| session.implements.contains(i)) {
@@ -1144,7 +1170,21 @@ impl<'a> Checker<'a> {
     /// value. Statically equal keys are `RCL2204` at the second key.
     /// In a record, an interpolated key is `RCL1204`.
     pub(super) fn map(&mut self, fields: &ast::Fields, ty: &Type, place: Place) -> Option<Expr> {
-        let first = fields.fields.first().map_or(fields.span, |f| f.key.span());
+        self.map_among(fields, ty, place, &Peers::default())
+    }
+
+    /// A block of fields or braces that are a map, next to the parts of
+    /// `peers`. For the type `map[T]` of a function that does not know `T`
+    /// yet, the values have a common type (language.md, section 8.6).
+    pub(super) fn map_among(
+        &mut self,
+        fields: &ast::Fields,
+        ty: &Type,
+        place: Place,
+        peers: &Peers,
+    ) -> Option<Expr> {
+        // The first key of a block, or the opening brace.
+        let first = fields.span;
         let element = match ty {
             Type::Map(element) => element.as_ref(),
             Type::Any => &Type::Any,
@@ -1160,7 +1200,15 @@ impl<'a> Checker<'a> {
                 return None;
             }
         };
+        let open = self.unknown(element);
+        if open && fields.fields.is_empty() {
+            return match self.type_of_empty(fields.span, "{}", peers)? {
+                Some(ty) => self.map(fields, &ty, place),
+                None => Some(self.half_known(fields.span, ty.clone())),
+            };
+        }
         let mut seen = BTreeSet::new();
+        let mut keys = Vec::new();
         let mut entries = Vec::new();
         let mut failed = false;
         for field in &fields.fields {
@@ -1227,17 +1275,43 @@ impl<'a> Checker<'a> {
                     continue;
                 }
             }
+            if open {
+                failed |= key.is_none();
+                keys.extend(key);
+                continue;
+            }
             let value = self.value(&field.value, place, Some(element));
             match (key, value) {
                 (Some(key), Some(value)) => entries.push(MapEntry { key, value }),
                 _ => failed = true,
             }
         }
+        let mut element = element.clone();
+        if open {
+            let values = self.common_values(
+                fields.fields.iter().map(|field| &field.value),
+                place,
+                Some(&element),
+                None,
+                Streams::None,
+                &peers.entry(),
+            );
+            if let Some(values) = values {
+                element = values.first()?.ty.clone();
+                entries = keys
+                    .into_iter()
+                    .zip(values)
+                    .map(|(key, value)| MapEntry { key, value })
+                    .collect();
+            } else {
+                failed = true;
+            }
+        }
         if failed {
             return None;
         }
         let map = Expr {
-            ty: Type::map(element.clone()),
+            ty: Type::map(element),
             at: self.pos(first),
             level: Level::Public,
             kind: ExprKind::Map { entries },

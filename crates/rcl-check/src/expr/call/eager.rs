@@ -86,7 +86,7 @@ impl Checker<'_> {
     }
 
     /// Check inner expressions before reporting errors of the call itself.
-    /// Decimal literals and empty collections need the parameter type first.
+    /// Decimal literals and braces wait for the type of the parameter.
     pub(super) fn prepare_inputs<'t>(
         &mut self,
         args: &mut [Argument<'_>],
@@ -95,13 +95,16 @@ impl Checker<'_> {
     ) -> Option<()> {
         for (i, arg) in args.iter_mut().enumerate() {
             match arg.value {
-                ArgumentValue::Checked(_) => {}
+                ArgumentValue::Checked(_) | ArgumentValue::Open(..) | ArgumentValue::Braces(_) => {}
                 ArgumentValue::Invalid => return None,
+                ArgumentValue::Source(source) if self.decimal(source) => {}
                 ArgumentValue::Source(source) => {
-                    if !expr::needs_element_type(source) && !self.decimal(source) {
-                        arg.value =
-                            ArgumentValue::Checked(self.optional(source, place, hint(i))?);
-                    }
+                    let value = self.first_look(source, place, hint(i))?;
+                    arg.value = if self.unknown(&value.ty) {
+                        ArgumentValue::Open(source, value.ty)
+                    } else {
+                        ArgumentValue::Checked(value)
+                    };
                 }
             }
         }
@@ -172,7 +175,9 @@ impl Checker<'_> {
     ) -> Option<Expr> {
         let value = match arg.value {
             ArgumentValue::Checked(value) => value,
-            ArgumentValue::Source(source) => self.optional(source, place, Some(want))?,
+            ArgumentValue::Source(source)
+            | ArgumentValue::Open(source, _)
+            | ArgumentValue::Braces(source) => self.optional(source, place, Some(want))?,
             ArgumentValue::Invalid => return None,
         };
         if let Some(at) = stage

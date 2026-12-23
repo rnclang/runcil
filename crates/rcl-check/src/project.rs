@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-use rcl_contract::manifest::{Manifest, Operation};
+use rcl_contract::manifest::Operation;
 use rcl_contract::{Contract, Profile, Profiles};
 use rcl_diag::{Code, Diagnostic};
 use rcl_syntax::{
@@ -45,7 +45,17 @@ pub struct Package {
     pub operations: Vec<(Operation, Option<usize>)>,
 }
 
-/// Whether an import names a standard package: its path starts with `std/`.
+/// The path of the prelude. An import of it gives the names of the prelude
+/// an alias (language.md, section 28.8).
+const PRELUDE: &str = "std/prelude";
+
+/// Whether an import names the prelude, which is no package.
+pub(crate) fn is_prelude(import: &Import) -> bool {
+    import.path.literal().is_some_and(|path| path == PRELUDE)
+}
+
+/// Whether an import names a standard package or the prelude: its path
+/// starts with `std/`.
 pub fn is_package(import: &Import) -> bool {
     import
         .path
@@ -163,24 +173,23 @@ pub fn check_project_with(
                     "the import is part of a cycle",
                 ));
             }
-            if crate::session::RESERVED.contains(&import.alias.name.as_str())
-                || names.insert(import.alias.name.clone(), target).is_some()
+            names.insert(import.alias.name.clone(), target);
+        }
+        // An alias belongs to the value name space. What a file declares
+        // comes before the names of the prelude, so only the names of the
+        // language are taken (language.md, sections 13.10 and 25.12).
+        let mut seen: HashSet<&str> = crate::session::RESERVED
+            .into_iter()
+            .chain(crate::PREDECLARED)
+            .collect();
+        for decl in &module.parsed.file.declarations {
+            if let Decl::Import(import) = decl
+                && !seen.insert(import.alias.name.as_str())
             {
                 diags.push(module.problem(
                     Code::DuplicateDeclaration,
                     import.alias.span.start,
                     format!("the alias {} is already declared", import.alias.name),
-                ));
-            } else if operation_word(contracts, &prelude.manifest, &import.alias.name) {
-                // An alias is never the first name of an operation
-                // (language.md, section 13.10).
-                diags.push(module.problem(
-                    Code::DuplicateDeclaration,
-                    import.alias.span.start,
-                    format!(
-                        "the alias {} is the first name of an operation",
-                        import.alias.name
-                    ),
                 ));
             }
         }
@@ -227,6 +236,15 @@ pub fn check_project_with(
                     prelude: true,
                 };
                 Some((name.clone(), operation))
+            })
+            .collect();
+        checker.prelude_aliases = parsed
+            .file
+            .declarations
+            .iter()
+            .filter_map(|decl| match decl {
+                Decl::Import(import) if is_prelude(import) => Some(import.alias.name.clone()),
+                _ => None,
             })
             .collect();
         checker.packages = modules[i]
@@ -349,20 +367,4 @@ pub fn check_project_with(
     // The entry module started with the layouts of the others.
     checked.plan.types.dedup_by(|a, b| a.name == b.name);
     Ok(checked)
-}
-
-/// Whether `alias` is the name of an operation or its first part, such as
-/// `exec` or `fs`, also of an operation of the prelude.
-fn operation_word(contracts: &[Contract], prelude: &Manifest, alias: &str) -> bool {
-    let names = contracts
-        .iter()
-        .flat_map(|c| &c.operations)
-        .map(|op| op.name.as_str())
-        .chain(prelude.operations.iter().map(|op| op.name.as_str()));
-    names.into_iter().any(|name| {
-        name == alias
-            || name
-                .strip_prefix(alias)
-                .is_some_and(|rest| rest.starts_with('.'))
-    })
 }

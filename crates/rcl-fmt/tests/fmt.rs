@@ -1018,7 +1018,7 @@ fn record_fields_preserve_comments_and_the_scalar_boundary() {
         ("output: {name,port:x}\n", "output: {name, port: x}\n"),
         (
             "output: {\n name, # service\n port:x,\n}\n",
-            "output: {\n    name    # service\n    port: x\n}\n",
+            "output:\n    name    # service\n    port: x\n",
         ),
         ("output: {name}\n", "output: {name}\n"),
         (
@@ -1132,7 +1132,7 @@ fn braces_over_several_lines_have_no_commas_and_typed_ones_become_a_block() {
         // A nested literal follows the same rule, and one on a line stays.
         (
             "output: A {\n    b: B {\n        c: 1\n    }\n    d: D {e: 1,\n        f: 2}\n    g: {\n        h: 1,\n        i: 2,\n    }\n}\n",
-            "output: A:\n    b: B:\n        c: 1\n    d: D {e: 1, f: 2}\n    g: {\n        h: 1\n        i: 2\n    }\n",
+            "output: A:\n    b: B:\n        c: 1\n    d: D {e: 1, f: 2}\n    g:\n        h: 1\n        i: 2\n",
         ),
         // Everywhere else the braces stay.
         (
@@ -1167,15 +1167,22 @@ fn braces_over_several_lines_have_no_commas_and_typed_ones_become_a_block() {
             "output: Limits {\n    # nothing yet\n}\n",
             "output: Limits {\n    # nothing yet\n}\n",
         ),
+        // The rule reads no types, also not one that takes no braces.
         (
             "output: map[int] {\n    a: 1,\n}\n",
-            "output: map[int] {\n    a: 1\n}\n",
+            "output: map[int]:\n    a: 1\n",
+        ),
+        (
+            "output: list[int]? {\n    a: 1,\n}\n",
+            "output: list[int]?:\n    a: 1\n",
         ),
         // A value goes on after an operator.
         (
             "output: {\n    a: 1 +\n        2\n    b: 3\n}\n",
-            "output: {\n    a: 1 + 2\n    b: 3\n}\n",
+            "output:\n    a: 1 + 2\n    b: 3\n",
         ),
+        // Braces without a field and a comment are one token in every layout.
+        ("output: f({\n\n}, [{ }])\n", "output: f({}, [{}])\n"),
         // A typed block and a quoted key stay.
         (
             "output: list[Server] :\n  - \"Server\" : \"foo\"\n  - Server:\n      host:\"db\"\n",
@@ -1239,6 +1246,12 @@ fn comments_in_braces_keep_their_order_in_the_block() {
             "output: Page {\n    child: Page {\n        a: 1 + # why\n            2\n    }\n    b: f( # so\n        1)\n}\n",
             "output: Page:\n    child: Page {\n        a: 1 +    # why\n            2\n    }\n    b: f(    # so\n        1,\n    )\n",
         ),
+        // Every operator can end a line between braces, and the brackets
+        // after it close in the column of their line.
+        (
+            "output: {\n  a: 1 +  # one\n   [\n    2,\n  ]\n  b: not  # two\n   c\n  d: x if  # three\n   y else  # four\n    z\n  e: -  # five\n   1\n  f: x is  # six\n   missing\n  g: x |>  # seven\n   trim\n  h: x ??\n   ## eight\n   # nine\n   {\n    i: 1\n   }\n}\n",
+            "output: {\n    a: 1 +    # one\n        [\n            2,\n        ]\n    b: not    # two\n        c\n    d: x if    # three\n        y else    # four\n        z\n    e: -    # five\n        1\n    f: x is    # six\n        missing\n    g: x |>    # seven\n        trim\n    h: x ??\n        ## eight\n        # nine\n        {\n            i: 1\n        }\n}\n",
+        ),
         // `@build` takes one name and no comma after it.
         (
             "@build(\n  os): \"linux\"\nparam a: int\noutput: a\n",
@@ -1272,7 +1285,7 @@ fn braces_on_a_line_that_is_too_long_open_from_the_outside_in() {
         ),
         (
             "    web: {none: {}, some: {host: \"@\"}}",
-            "    web: {\n        none: {}\n        some: {host: \"@\"}\n    }",
+            "    web:\n        none: {}\n        some: {host: \"@\"}",
         ),
         // Brackets and parentheses keep their form.
         ("    web: [f(\"@\"), [1]]", "    web: [f(\"@\"), [1]]"),

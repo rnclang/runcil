@@ -223,3 +223,68 @@ fn an_element_and_an_output_take_no_selector() {
         }
     }
 }
+
+#[test]
+fn a_rule_about_an_operation_means_the_operation_and_not_a_name_that_hides_it() {
+    let prelude = "import \"std/prelude\" as p\n";
+    let module = "import \"./lib.rcl\" as exec\n";
+    for (source, rules) in [
+        ("exec \"sh -c x\"\n".to_owned(), &["shell-in-exec"][..]),
+        (
+            format!("{prelude}p.exec \"sh -c x\"\n"),
+            &["shell-in-exec"],
+        ),
+        (
+            format!("{prelude}sudo.p.exec \"sh -c x\"\n"),
+            &["shell-in-exec"],
+        ),
+        (format!("{module}exec \"sh -c x\"\n"), &[]),
+        (format!("{module}sudo.exec \"sh -c x\"\n"), &[]),
+        // The session of a group hides the operation in the group alone.
+        (
+            "group \"g\":\n    sessions:\n        exec: sudo\n    steps:\n        exec.exec \"sh -c x\"\n\nexec \"sh -c x\"\n"
+                .to_owned(),
+            &["shell-in-exec", "shell-in-exec"],
+        ),
+        (
+            format!("{prelude}defaults for p.exec: readOnly: true\np.exec \"rm a\"\nexec \"git push\"\n"),
+            &["suspicious-read-only", "suspicious-read-only"],
+        ),
+        (
+            format!("{module}{prelude}defaults for p.exec: readOnly: true\nexec \"git push\"\n"),
+            &[],
+        ),
+    ] {
+        let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+        assert!(parsed.diagnostics.is_empty(), "{source}");
+        let found: Vec<_> = rcl_lint::lint(
+            &parsed,
+            &rcl_contract::spec(),
+            &Registry::standard(),
+            &|name| matches!(name, "shell-in-exec" | "suspicious-read-only"),
+            Vec::new(),
+        )
+        .into_iter()
+        .map(|finding| finding.rule)
+        .collect();
+        assert_eq!(found, rules, "{source}");
+    }
+}
+
+#[test]
+fn an_alias_behind_a_session_is_used() {
+    let source =
+        "import \"./a.rcl\"\nimport \"./b.rcl\"\nimport \"./read.rcl\"\n\nsudo.a\nfs.read \"x\"\n";
+    let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());
+    let found: Vec<_> = rcl_lint::lint(
+        &parsed,
+        &rcl_contract::spec(),
+        &Registry::standard(),
+        &|name| name == "unused",
+        Vec::new(),
+    )
+    .into_iter()
+    .map(|finding| finding.at.line)
+    .collect();
+    assert_eq!(found, [2, 3]);
+}

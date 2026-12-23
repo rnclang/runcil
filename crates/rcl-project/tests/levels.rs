@@ -183,3 +183,17 @@ fn a_step_marks_an_output_that_is_not_public() {
     let error = Plan::from_json(&json.to_string()).unwrap_err();
     assert!(error.0.contains("does not mark it"), "{error}");
 }
+
+/// `sensitive: true` on an operation without an output names `output` in the
+/// plan only to hide its diff, so its result is public.
+#[test]
+fn a_sensitive_operation_without_an_output_has_a_public_result() {
+    let entry = "file \"/etc/app.conf\" as written:\n    content: \"a\"\n    sensitive: true\n    \
+                 policy.allowFail: true\n\noutput: written.error != null\n";
+    let plan = plan(entry, LOGIN);
+    let Some(rcl_plan::Step::Operation(op)) = plan.scenario.steps.first() else {
+        panic!("the first step is an operation");
+    };
+    assert_eq!(op.sensitive, ["output"]);
+    plan.validate().unwrap();
+}

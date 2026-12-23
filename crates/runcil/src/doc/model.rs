@@ -9,7 +9,7 @@ use rcl_plan::Plan;
 use rcl_project::Project;
 use rcl_syntax::{
     Parsed,
-    ast::{Decl, TemplatePart},
+    ast::{self, Decl, TemplatePart},
 };
 use serde::Serialize;
 
@@ -93,6 +93,54 @@ pub(super) struct Output {
     pub ty: String,
 }
 
+/// The name of a record type of the prelude in a document, by its name in
+/// the plan, such as `core/Host`: the plain name if it means the type in
+/// `file`, and the name of its package before it otherwise (tool.md, section
+/// "Public information").
+fn prelude_type(name: &str, file: &ast::File) -> Option<String> {
+    let (_, name) = name.split_once('/')?;
+    // The record of the result of an operation has no name.
+    if !name.starts_with(|c: char| c.is_ascii_uppercase()) || name.contains(['.', '(']) {
+        return None;
+    }
+    let hidden = file
+        .declarations
+        .iter()
+        .any(|decl| matches!(decl, Decl::Record(record) if record.name.name == name));
+    Some(if rcl_check::PRELUDE_TYPES.contains(&name) && !hidden {
+        name.to_owned()
+    } else {
+        format!("std/prelude.{name}")
+    })
+}
+
+/// A written type, in which a name after the alias of the prelude has the
+/// name that the document gives the type.
+fn written(ty: &ast::TypeRef, file: &ast::File) -> String {
+    let mut ty = ty.clone();
+    rename(&mut ty, file);
+    ty.to_string()
+}
+
+fn rename(ty: &mut ast::TypeRef, file: &ast::File) {
+    let of_prelude = |alias: &str| {
+        file.declarations.iter().any(|decl| {
+            matches!(decl, Decl::Import(import)
+                if import.alias.name == alias
+                    && import.path.literal().as_deref() == Some("std/prelude"))
+        })
+    };
+    if let Some((alias, name)) = ty.name.split_once('.')
+        && of_prelude(alias)
+        && let Some(name) = prelude_type(&format!("core/{name}"), file)
+    {
+        ty.name = name;
+    }
+    for arg in &mut ty.args {
+        rename(arg, file);
+    }
+}
+
 /// The word of the marker of the scenario parameter `name`, if it has one.
 fn marker(file: &rcl_syntax::ast::File, name: &str) -> Option<&'static str> {
     use rcl_syntax::ast::{Decl, ParamEntry};
@@ -134,6 +182,7 @@ impl Selection {
         let source = project.entry_syntax();
         let id = file_id(path);
         let plan = &checked.plan;
+        let named = |name: &str| prelude_type(name, &source.file);
         let params: Vec<_> = plan
             .command_line
             .iter()
@@ -143,7 +192,7 @@ impl Selection {
                     id: parameter_id(&id, &var.name),
                     name: var.name.clone(),
                     option: Some(format!("--{}", opt.option)),
-                    ty: plan.public_type(&var.ty)?,
+                    ty: plan.public_type_with(&var.ty, &named)?,
                     required: opt.default_text.is_none(),
                     positional: Some(opt.primary),
                     marker: marker(&source.file, &var.name),
@@ -182,7 +231,10 @@ impl Selection {
             .scenario
             .output
             .as_ref()
-            .map(|value| plan.public_type(&value.ty).map(|ty| Output { ty }))
+            .map(|value| {
+                plan.public_type_with(&value.ty, &named)
+                    .map(|ty| Output { ty })
+            })
             .transpose()?;
         let scenario = !params.is_empty() || !source.file.items.is_empty() || output.is_some();
         let usage = scenario.then(|| usage(path, plan));
@@ -241,8 +293,10 @@ impl Selection {
                         name: p.name.name.clone(),
                         option: None,
                         ty: match &p.ty {
-                            Some(ty) => ty.to_string(),
-                            None => plan.public_type(&var.ty)?,
+                            Some(ty) => written(ty, &parsed.file),
+                            None => plan.public_type_with(&var.ty, &|name| {
+                                prelude_type(name, &parsed.file)
+                            })?,
                         },
                         required: p.default.is_none(),
                         positional: None,
@@ -269,7 +323,7 @@ impl Selection {
                         ty: t
                             .result
                             .as_ref()
-                            .map_or_else(|| "string".to_owned(), ToString::to_string),
+                            .map_or_else(|| "string".to_owned(), |ty| written(ty, &parsed.file)),
                     },
                 },
             );

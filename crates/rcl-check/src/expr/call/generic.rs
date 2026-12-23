@@ -8,9 +8,11 @@ use rcl_plan::{Expr, ExprKind, Level, Type};
 use rcl_syntax::ast;
 
 use super::{Argument, ArgumentValue, eager::permutation};
-use crate::{Checker, Place, expr};
+use crate::expr::{self, Peers, open};
+use crate::{Checker, Place};
 
 impl Checker<'_> {
+    #[allow(clippy::too_many_arguments)] // The call and what its place says.
     pub(super) fn generic_call(
         &mut self,
         call: &ast::Call,
@@ -19,6 +21,7 @@ impl Checker<'_> {
         place: Place,
         piped: bool,
         expected: Option<&Type>,
+        peers: &Peers,
     ) -> Option<Expr> {
         let at = call.path[0].span;
         let name = &function.name;
@@ -28,6 +31,13 @@ impl Checker<'_> {
         } else {
             Code::TypeMismatch
         };
+        for arg in &mut args {
+            if let ArgumentValue::Source(source) = arg.value
+                && open::braces(source)
+            {
+                arg.value = ArgumentValue::Braces(source);
+            }
+        }
         let before = self.diags.len();
         let explicit = call.types.first().and_then(|t| self.type_name(t));
         if !call.types.is_empty() && explicit.is_none() {
@@ -41,6 +51,7 @@ impl Checker<'_> {
         let hints = explicit.as_ref().map(|t| hints(call, &args, function, t));
         self.prepare_inputs(&mut args, place, |i| hints.as_ref()?.get(i)?.as_ref())?;
         if let Some(extra) = call.types.get(1) {
+            self.values_in_braces(&args, place)?;
             if overload {
                 self.error(
                     mismatch,
@@ -62,6 +73,7 @@ impl Checker<'_> {
                 Ok(slots) => slots,
                 Err(_) if overload => continue,
                 Err((code, span, message)) => {
+                    self.values_in_braces(&args, place)?;
                     self.error(code, span, message);
                     return None;
                 }
@@ -77,6 +89,7 @@ impl Checker<'_> {
             }
         }
         let Some((sig, mut slots)) = selected else {
+            self.values_in_braces(&args, place)?;
             self.error(
                 mismatch,
                 at,
@@ -100,11 +113,25 @@ impl Checker<'_> {
             );
             return None;
         }
+        self.typed_braces(&mut args, &slots, sig, explicit.as_ref(), place)?;
         let elem = match (explicit, args.first().map(|a| &a.value)) {
             (Some(t), _) => t,
             // `expose` returns its argument as it is, a nullable one too.
             (None, Some(ArgumentValue::Checked(value))) if name == "expose" => value.ty.clone(),
-            (None, _) => self.infer_element(sig, &args, &slots, expected, at, piped)?,
+            (None, _) => {
+                let given = self.infer_element(sig, &args, &slots, at, piped)?;
+                let elem = self.element_of_place(sig, given, expected, peers, at);
+                if self.unknown(&elem) {
+                    if peers.open && sig.returns.contains('T') {
+                        // The parts around the call can still give the type.
+                        let ty = substitute(&sig.returns, &elem)?;
+                        return Some(self.half_known(at, ty));
+                    }
+                    self.unknown_element(&args, &slots, sig, &elem, place, at);
+                    return None;
+                }
+                elem
+            }
         };
         if parameter.constraint.as_deref() == Some("ordered") && !elem.ordered() {
             self.error(
@@ -219,40 +246,35 @@ impl Checker<'_> {
         Some(())
     }
 
+    /// The type parameter that the arguments give. It is unknown, or
+    /// unknown in part, where they leave it open.
     fn infer_element(
         &mut self,
         sig: &Signature,
         args: &[Argument<'_>],
         slots: &[usize],
-        expected: Option<&Type>,
         at: Span,
         piped: bool,
     ) -> Option<Type> {
         let mut inferred = None;
         let mut only_literals = true;
-        let mut empty = None;
         for (i, (arg, &slot)) in args.iter().zip(slots).enumerate() {
             let form = param(sig, slot);
             if !form.contains('T') {
                 continue;
             }
-            if let ArgumentValue::Source(source) = arg.value
-                && expr::needs_element_type(source)
-                && (form == "T" || accepts(self, form, arg, None))
-            {
-                empty.get_or_insert(arg.span);
-                continue;
-            }
             let decimal =
                 matches!(arg.value, ArgumentValue::Source(source) if self.decimal(source));
             let candidate = match &arg.value {
-                ArgumentValue::Checked(value)
+                ArgumentValue::Checked(Expr { ty, .. }) | ArgumentValue::Open(_, ty)
                     if form == "T"
                         && sig.parameters[0].constraint.as_deref() == Some("serializable") =>
                 {
-                    Some(&value.ty)
+                    Some(ty)
                 }
-                ArgumentValue::Checked(value) => extract(form, expr::required(&value.ty)),
+                ArgumentValue::Checked(Expr { ty, .. }) | ArgumentValue::Open(_, ty) => {
+                    extract(form, expr::required(ty))
+                }
                 ArgumentValue::Source(_) if form == "T" && decimal => {
                     Some(if inferred == Some(Type::Float) {
                         &Type::Float
@@ -282,7 +304,7 @@ impl Checker<'_> {
             if only_literals && *candidate == Type::Float && inferred == Some(Type::Int) {
                 inferred = Some(Type::Float);
             }
-            only_literals &= decimal;
+            only_literals &= decimal || *candidate == Type::Unknown;
             inferred = Some(if let Some(prev) = &inferred {
                 let Some(common) = self.common_type(prev, candidate, arg.span) else {
                     self.error(
@@ -297,20 +319,99 @@ impl Checker<'_> {
                 candidate.clone()
             });
         }
-        inferred
-            .or_else(|| {
-                expected
-                    .and_then(|t| extract(&sig.returns, expr::required(t)))
-                    .cloned()
-            })
-            .or_else(|| {
-                self.error(
-                    Code::CannotInferType,
-                    empty.unwrap_or(at),
-                    "cannot infer the element type",
-                );
-                None
-            })
+        Some(inferred.unwrap_or(Type::Unknown))
+    }
+
+    /// The type parameter, with the expected type of the call and the type
+    /// of the parts next to it where the arguments leave it open.
+    fn element_of_place(
+        &mut self,
+        sig: &Signature,
+        given: Type,
+        expected: Option<&Type>,
+        peers: &Peers,
+        at: Span,
+    ) -> Type {
+        let mut elem = given;
+        for ty in expected.into_iter().chain(&peers.ty) {
+            if self.unknown(&elem)
+                && let Some(ty) = extract(&sig.returns, expr::required(ty))
+                && let Some(common) = self.common_type(&elem, ty, at)
+            {
+                elem = common;
+            }
+        }
+        elem
+    }
+
+    /// `RCL2307` at the innermost argument that leaves the type parameter
+    /// unknown, or at the name of the function.
+    fn unknown_element(
+        &mut self,
+        args: &[Argument<'_>],
+        slots: &[usize],
+        sig: &Signature,
+        elem: &Type,
+        place: Place,
+        at: Span,
+    ) {
+        let before = self.diags.len();
+        for (arg, &slot) in args.iter().zip(slots) {
+            if let ArgumentValue::Open(source, _) = arg.value {
+                let shape = substitute(param(sig, slot), elem).unwrap_or(Type::Unknown);
+                let braces = open::braces(source).then_some(&shape);
+                if self.second_look(source, place, braces, &shape).is_none() {
+                    break;
+                }
+            }
+        }
+        if self.diags.len() == before {
+            self.error(
+                Code::CannotInferType,
+                at,
+                "cannot infer the type parameter of the function",
+            );
+        }
+    }
+
+    /// Check braces after the choice of the signature. A parameter of the
+    /// type `map[T]` makes them a map before `T` is known.
+    fn typed_braces(
+        &mut self,
+        args: &mut [Argument<'_>],
+        slots: &[usize],
+        sig: &Signature,
+        explicit: Option<&Type>,
+        place: Place,
+    ) -> Option<()> {
+        for (arg, &slot) in args.iter_mut().zip(slots) {
+            let ArgumentValue::Braces(source) = arg.value else {
+                continue;
+            };
+            let shape = substitute(param(sig, slot), explicit.unwrap_or(&Type::Unknown));
+            let value = self.first_look(source, place, shape.as_ref())?;
+            arg.value = if self.unknown(&value.ty) {
+                ArgumentValue::Open(source, value.ty)
+            } else {
+                ArgumentValue::Checked(value)
+            };
+        }
+        Some(())
+    }
+
+    /// The errors inside braces come before an error of the call, as far as
+    /// they do not need the type of the parameter.
+    fn values_in_braces(&mut self, args: &[Argument<'_>], place: Place) -> Option<()> {
+        for arg in args {
+            if let ArgumentValue::Braces(source) = arg.value
+                && let ast::Expr::Record(fields) = expr::ungroup(source)
+            {
+                for field in &fields.fields {
+                    self.first_look(&field.value, place, None)?;
+                }
+            }
+        }
+        Some(())
     }
 }
 
@@ -449,7 +550,8 @@ fn substitute(form: &str, t: &Type) -> Option<Type> {
 
 fn extract<'a>(form: &str, ty: &'a Type) -> Option<&'a Type> {
     match (form, ty) {
-        ("T", t) => Some(t),
+        // Every part of an unknown type is unknown.
+        ("T", t) | (_, t @ Type::Unknown) => Some(t),
         ("list[T]", Type::List(t)) | ("map[T]", Type::Map(t)) => Some(t),
         ("list[list[T]]", Type::List(t)) => extract("list[T]", t),
         _ => None,
@@ -458,8 +560,15 @@ fn extract<'a>(form: &str, ty: &'a Type) -> Option<&'a Type> {
 
 fn accepts(checker: &Checker<'_>, form: &str, arg: &Argument<'_>, explicit: Option<&Type>) -> bool {
     match &arg.value {
-        ArgumentValue::Checked(value) => {
-            let ty = expr::required(&value.ty);
+        // Empty braces fit every map type and every record type.
+        ArgumentValue::Open(_, Type::Unknown) | ArgumentValue::Braces(_) => {
+            form.starts_with("map[")
+                || (form == "T"
+                    && explicit
+                        .is_none_or(|t| matches!(t, Type::Map(_) | Type::Record(_) | Type::Any)))
+        }
+        ArgumentValue::Checked(Expr { ty, .. }) | ArgumentValue::Open(_, ty) => {
+            let ty = expr::required(ty);
             match form {
                 "int" => ty == &Type::Int,
                 "string" => ty == &Type::String,
@@ -467,18 +576,10 @@ fn accepts(checker: &Checker<'_>, form: &str, arg: &Argument<'_>, explicit: Opti
                     .is_some_and(|item| explicit.is_none_or(|t| checker.assignable(item, t))),
             }
         }
-        ArgumentValue::Source(source) => {
-            if expr::needs_element_type(source) {
-                if list_literal(source) {
-                    form.starts_with("list[")
-                } else {
-                    form.starts_with("map[")
-                }
-            } else {
-                form == "int"
-                    || (form == "T"
-                        && explicit.is_none_or(|t| matches!(t, Type::Int | Type::Float)))
-            }
+        // A decimal literal.
+        ArgumentValue::Source(_) => {
+            form == "int"
+                || (form == "T" && explicit.is_none_or(|t| matches!(t, Type::Int | Type::Float)))
         }
         ArgumentValue::Invalid => false,
     }
