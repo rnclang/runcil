@@ -1,0 +1,85 @@
+---
+- name: Install the application on hosts that can run it
+  hosts: app
+  become: true
+  vars:
+    app_port: 8080
+    app_ports_in_use: [22, 80, 443]
+  pre_tasks:
+    - name: Check the variables of the release
+      ansible.builtin.assert:
+        that:
+          - app_version is defined
+          - app_version is string
+          - app_version | length > 0
+        quiet: true
+      tags: always
+
+    - name: Check the system
+      ansible.builtin.assert:
+        that:
+          - ansible_os_family == "Debian"
+          - ansible_architecture == "x86_64"
+        fail_msg: "{{ inventory_hostname }} is no Debian system for x86_64"
+        success_msg: The system fits
+      tags: always
+
+    - name: Check the accounts
+      assert:
+        that:
+          - item.name is defined
+          - item.name != "root"
+          - item.uid is number
+          - item.uid >= 1000
+        fail_msg: "The account {{ item.name }} cannot be used"
+      loop: "{{ app_users }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+  tasks:
+    - name: Read the free space
+      ansible.builtin.command: df --output=avail -m /srv
+      register: space
+      changed_when: false
+
+    - name: Check the free space
+      ansible.builtin.assert:
+        that: (space.stdout_lines | last | int) > 500
+        msg: There are less than 500 MB left in /srv
+
+    - name: Check the ports
+      ansible.builtin.assert:
+        that:
+          - app_port not in app_ports_in_use
+          - app_tls_port is not defined or app_tls_port != app_port
+      changed_when: false
+
+    - name: Check the certificate
+      ansible.builtin.assert:
+        that: app_tls_certificate is defined
+        fail_msg: Give app_tls_certificate, because app_tls_port is set
+      when: app_tls_port is defined
+
+    - name: Create the accounts
+      ansible.builtin.user:
+        name: "{{ item.name }}"
+        uid: "{{ item.uid }}"
+        shell: "{{ item.shell | default('/bin/bash') }}"
+      loop: "{{ app_users }}"
+
+    - name: Install the release
+      ansible.builtin.command: /srv/installer --version {{ app_version }} --port {{ app_port }}
+      args:
+        creates: /srv/app/{{ app_version }}
+
+    - name: Install the certificate
+      ansible.builtin.copy:
+        content: "{{ app_tls_certificate }}"
+        dest: /srv/app/tls.pem
+        mode: "0644"
+      when: app_tls_port is defined
+
+    - name: Warn about an old kernel
+      ansible.builtin.assert:
+        that: ansible_kernel is version('5.10', '>=')
+      ignore_errors: true

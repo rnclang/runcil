@@ -178,20 +178,7 @@ impl Play<'_> {
     fn or(&mut self, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
         let a = self.truth(a, line)?;
         let b = self.under(&a.no, |p| p.truth(b, line))?;
-        // a or b is not (not a and not b).
-        let code = match (a.constant(), b.constant()) {
-            (Some(true), _) | (_, Some(true)) => return Ok(Typed::bool(true)),
-            (Some(false), _) => return Ok(b),
-            (_, Some(false)) => return Ok(a),
-            _ => format!("{} or {}", a.at(level::OR), b.at(level::AND)),
-        };
-        let mut no = a.no;
-        no.extend(b.no);
-        Ok(Typed {
-            no,
-            secret: a.secret || b.secret,
-            ..Typed::new(code, Ty::Bool, level::OR)
-        })
+        Ok(either(a, b))
     }
 
     /// The condition that is true where Jinja2 counts the value as true.
@@ -1043,6 +1030,12 @@ impl Play<'_> {
             return Err(format!("{sign} between these values is not converted"));
         }
         let (x, y) = (a.at(level::SUM), b.at(level::SUM));
+        // A length is never below 0.
+        let opposite = if op == Op::Gt && y == "0" && x.starts_with("len(") {
+            "=="
+        } else {
+            opposite
+        };
         Ok(Typed {
             secret: a.secret || b.secret,
             ..Typed::test(
@@ -1174,6 +1167,7 @@ impl Play<'_> {
                             )
                         })
                     }
+                    Absent::Never if self.st.asserting => Ok(Typed::bool(false)),
                     _ => {
                         Err("a test for none of a value that is never null is not converted".into())
                     }
@@ -1209,7 +1203,46 @@ impl Play<'_> {
                 }
                 Ok(test.negated())
             }
+            "string" | "boolean" | "number" | "integer" | "float" | "mapping" | "iterable"
+            | "sequence"
+                if self.st.asserting =>
+            {
+                self.has_type(a, name, line)
+            }
             n => Err(unknown(format!("the test {n}"))),
+        }
+    }
+
+    /// Whether a value has the type that an assertion wants. The type of the
+    /// value answers that: a run stops before its first step if it gets a
+    /// value of another type.
+    fn has_type(&mut self, a: &Expr, name: &str, line: usize) -> Result<Typed, Reason> {
+        let t = self.expr(a, None, line)?;
+        let fits = match name {
+            "string" => t.ty == Ty::Str,
+            "boolean" => t.ty == Ty::Bool,
+            "number" => matches!(t.ty, Ty::Int | Ty::Float),
+            "integer" => t.ty == Ty::Int,
+            "float" => t.ty == Ty::Float,
+            "mapping" => matches!(t.ty, Ty::Record(_)),
+            // A text and a mapping can be iterated too.
+            _ => matches!(t.ty, Ty::Str | Ty::Empty | Ty::List(_) | Ty::Record(_)),
+        };
+        if !fits {
+            return Err(format!(
+                "the test {name} of {}, which has another type here, is not converted",
+                t.code
+            ));
+        }
+        match t.absent {
+            Absent::Never => Ok(Typed::bool(true)),
+            // An undefined variable has none of these types.
+            Absent::Undefined(_) if !matches!(name, "iterable" | "sequence") => {
+                self.defined(a, line)
+            }
+            _ => Err(format!(
+                "the test {name} of a value that can be missing is not converted"
+            )),
         }
     }
 
@@ -1703,12 +1736,51 @@ pub(crate) fn both(a: Typed, b: Typed) -> Typed {
         (_, Some(true)) => return a,
         _ => format!("{} and {}", a.at(level::AND), b.at(level::NOT)),
     };
+    let not = opposite(&a, &b, "or", level::OR);
     let mut yes = a.yes;
     yes.extend(b.yes);
     Typed {
         yes,
+        not,
         secret: a.secret || b.secret,
         ..Typed::new(code, Ty::Bool, level::AND)
+    }
+}
+
+/// The opposites of two conditions with the other word between them, if both
+/// have one that is as short: `not (a == 1 and b)` is no better than
+/// `a != 1 or not b`.
+fn opposite(a: &Typed, b: &Typed, word: &str, at: u8) -> Option<(String, u8)> {
+    let side = |t: &Typed, least: u8| {
+        t.not.as_ref().map(|(code, level)| {
+            if *level >= least {
+                code.clone()
+            } else {
+                format!("({code})")
+            }
+        })
+    };
+    let (a, b) = (side(a, at)?, side(b, at + 1)?);
+    Some((format!("{a} {word} {b}"), at))
+}
+
+/// `a or b`.
+pub(crate) fn either(a: Typed, b: Typed) -> Typed {
+    // a or b is not (not a and not b).
+    let code = match (a.constant(), b.constant()) {
+        (Some(true), _) | (_, Some(true)) => return Typed::bool(true),
+        (Some(false), _) => return b,
+        (_, Some(false)) => return a,
+        _ => format!("{} or {}", a.at(level::OR), b.at(level::AND)),
+    };
+    let not = opposite(&a, &b, "and", level::AND);
+    let mut no = a.no;
+    no.extend(b.no);
+    Typed {
+        no,
+        not,
+        secret: a.secret || b.secret,
+        ..Typed::new(code, Ty::Bool, level::OR)
     }
 }
 

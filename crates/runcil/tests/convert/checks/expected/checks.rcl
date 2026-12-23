@@ -1,0 +1,76 @@
+## Install the application on hosts that can run it
+##
+## Converted from checks.yml:2. Ansible ran the play on the hosts app.
+
+type AppUser:
+    name: string
+    uid: int
+    shell?: string
+
+param app_version: string
+## The host of the inventory, in a run over an inventory.
+param host: Host
+param app_users: list[AppUser]
+param app_tls_port: int? = null
+param app_tls_certificate: string
+
+@tags(always)
+facts as system
+
+values:
+    app_port: 8080
+    app_ports_in_use: [22, 80, 443]
+
+@tags(always)
+fail "Assertion failed: app_version | length > 0":
+    title: "Check the variables of the release"
+    when: len(app_version) == 0
+
+@tags(always)
+fail "$(host.name) is no Debian system for x86_64":
+    title: "Check the system"
+    when: system.os.family != "debian" or system.machine != "x86_64"
+
+fail "The account $(item.name) cannot be used":
+    title: "Check the accounts"
+    when: item.name == "root" or item.uid < 1000
+    each: item in app_users
+
+sudo.exec "df --output=avail -m /srv" as space:
+    title: "Read the free space"
+    policy:
+        changedWhen: false
+
+fail "There are less than 500 MB left in /srv":
+    title: "Check the free space"
+    when: parse[int](last(lines(space.text)) ?? "") <= 500
+
+fail "Assertion failed: app_port not in app_ports_in_use":
+    title: "Check the ports"
+    when: app_port in app_ports_in_use
+
+fail "Assertion failed: app_tls_port is not defined or app_tls_port != app_port":
+    title: "Check the ports"
+    when: app_tls_port has value and app_tls_port == app_port
+
+sudo.user item.name:
+    title: "Create the accounts"
+    each: item in app_users
+    uid: item.uid
+    shell: item.shell ?? "/bin/bash"
+
+sudo.exec "/srv/installer --version $app_version --port $app_port":
+    title: "Install the release"
+    creates: "/srv/app/$app_version"
+
+sudo.file "/srv/app/tls.pem":
+    title: "Install the certificate"
+    when: app_tls_port has value
+    content: app_tls_certificate
+    mode: 0o644
+
+# - name: Warn about an old kernel
+#   ansible.builtin.assert:
+#     that: ansible_kernel is version('5.10', '>=')
+#   ignore_errors: true
+fail "Not converted: an assertion with ignore_errors is not converted: write its text with message and the opposite condition (checks.yml:82)"

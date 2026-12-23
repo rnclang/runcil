@@ -53,7 +53,7 @@ Nothing of the result stays then, so the command can run again.
 |---|---|
 | `name` of a task | `title` |
 | `when` | `when`; a list joins its conditions with `and` |
-| `loop`, `with_items`, `with_list` | `each: item in ...`; `with_items` flattens one level |
+| `loop`, `with_items`, `with_list` | `each: item in ...`; `with_items` flattens one level. A loop over `users` with `when: users is defined` becomes `each: item in users ?? []`: Ansible asks the condition first |
 | `loop_control` | `loop_var` names the variable of `each`. `label` is left out, because it only changes what Ansible prints. The other keys are reported |
 | `register: r` | the step is bound to `r` with `as`; a name that is set again becomes `r_2` |
 | `notify` | `notify`, with the handlers found by `name` and by `listen` |
@@ -85,7 +85,7 @@ This is every keyword of a play, a role, a block and a task:
 |---|---|
 | Converted | `name`, `hosts` (named in the description), `vars`, `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `gather_facts` (a scenario reads the facts that it uses) |
 | In part, as the table above says | `handlers`, `listen`, `notify`, `loop_control`, `with_items` and `with_list`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
-| Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `run_once`, `serial`, `strategy`, `throttle`: `--forks` and `--max-failures` of a run over an inventory choose how the hosts run |
+| Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `run_once` (left out on an assertion, with a note: every host checks it), `serial`, `strategy`, `throttle`: `--forks` and `--max-failures` of a run over an inventory choose how the hosts run |
 | Reported: the inventory and the sessions say it | `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
 | Reported: write it by hand | `action`, `local_action`, `check_mode`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `no_log` (declare the values as secrets), `timeout`, `vars_files`, `vars_prompt`, and the other loops `with_*` |
 
@@ -188,12 +188,29 @@ runs. Runcil does none of this, so such a path or word is reported.
 | `slurp` | `fs.read` | `src` |
 | `debug` | `message` | `msg`, `var`. The result of a command shows its output, a list and a mapping their JSON |
 | `fail` | `fail` | `msg` |
+| `assert` | `fail` with the opposite condition | `that`, `fail_msg`. See "Assertions" |
 | `pause` | `sleep` | `seconds`, `minutes`. A prompt is reported |
 | `set_fact` | `values` | the variables; with a condition, a loop or `cacheable` it is reported |
 | `setup` | `facts` | without options |
 | `reboot` | `reboot` | without options |
 
 `apt_key` is reported: give the key to `apt.repository`.
+
+**Assertions.** `assert` becomes a step `fail` with the opposite condition.
+With `fail_msg` there is one step for all conditions. Without it each condition
+gets a step whose text names it: `fail "Assertion failed: port > 1024"` with
+`when: port <= 1024`. `quiet` and `success_msg` are left out.
+
+A condition that the types and the values of the scenario make true needs no
+step, and a note lists it: `port is defined`, `port is number` and `port is not
+none` hold for every value of `param port: int`. The tests `string`, `boolean`,
+`number`, `integer`, `float`, `mapping`, `iterable` and `sequence` are converted
+only there, and they give a variable its type. So a run that does not give the
+variable, or gives a value of another type, stops before its first step. That
+also happens where a condition of the task would skip the assertion.
+
+`register`, `notify`, `ignore_errors` and the other keywords that read or change
+the result of an assertion are reported.
 
 ## Roles
 
@@ -312,7 +329,8 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `unique`, `sort` | `unique`, `sort`. `sort` puts capital letters first, where Jinja2 ignores the case; a note says so |
 | `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. A pattern outside of the subset of RE2 that Runcil has is reported |
 
-Every other filter, test and function is reported, and so are lookups,
+Every other filter, test and function is reported, except for the tests in an
+assertion that name a type. So are lookups,
 methods of Python, `if` without `else`, `//`, `%` and `**`, a comparison of a
 number with a text, and a list or a mapping in a text.
 

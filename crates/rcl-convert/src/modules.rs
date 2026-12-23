@@ -3,7 +3,7 @@
 //! lists the same mapping for people.
 
 use crate::args::{Arg, Args, Form, plain_words, shell_words};
-use crate::expr::checked_pattern;
+use crate::expr::{checked_pattern, either};
 use crate::jinja;
 use crate::play::{Play, Reason};
 use crate::source::{self, Prop, Step, Value};
@@ -20,6 +20,8 @@ pub struct Op {
     pub process: bool,
     /// It takes `env`.
     pub env: bool,
+    /// A condition of its own, beside that of the task.
+    pub when: Option<Typed>,
 }
 
 impl Op {
@@ -29,6 +31,7 @@ impl Op {
             host: true,
             process: false,
             env: false,
+            when: None,
         }
     }
 
@@ -38,6 +41,7 @@ impl Op {
             host: true,
             process: true,
             env: true,
+            when: None,
         }
     }
 
@@ -47,6 +51,7 @@ impl Op {
             host: false,
             process: false,
             env: false,
+            when: None,
         }
     }
 }
@@ -60,7 +65,7 @@ pub enum Out {
 }
 
 /// The modules of the subset, by their short names.
-const MODULES: [&str; 27] = [
+const MODULES: [&str; 28] = [
     "apt",
     "dnf",
     "yum",
@@ -81,6 +86,7 @@ const MODULES: [&str; 27] = [
     "slurp",
     "debug",
     "fail",
+    "assert",
     "pause",
     "set_fact",
     "apt_repository",
@@ -194,6 +200,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
             };
             vec![Op::plain(Step::new("fail", Some(msg)))]
         }
+        "assert" => assert(p, args, line)?,
         "pause" => pause(p, args, line)?,
         "set_fact" => {
             if args.has(&["cacheable"]) {
@@ -1292,6 +1299,78 @@ fn authorized_key(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
         return Err("exclusive is not converted".into());
     }
     Ok(vec![Op::host(step)])
+}
+
+/// `assert`: a step `fail` with the opposite condition. A text of the task
+/// stands for all conditions, and without one each condition has a step that
+/// names it. A condition that the types and the values of the scenario make
+/// true needs no step.
+fn assert(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let that = args.get(&["that"]).ok_or("assert needs that")?;
+    let text = args.get(&["fail_msg", "msg"]);
+    if args.has(&["success_msg"]) {
+        p.note(line, "the success_msg of the assertion is left out".into());
+    }
+    args.ignore(&["quiet", "success_msg"]);
+    let conditions = match that {
+        Arg::List(items) => items,
+        one => vec![one],
+    };
+    if conditions.is_empty() {
+        return Err("assert without a condition is not converted".into());
+    }
+    let mut known = Vec::new();
+    let mut left = Vec::new();
+    let mut wrong: Vec<(String, Typed)> = Vec::new();
+    for c in &conditions {
+        let Arg::Scalar { raw, .. } = c else {
+            return Err(
+                "a condition of assert that is a list or a mapping is not converted".into(),
+            );
+        };
+        let shown = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        p.st.asserting = true;
+        let holds = p.under(&known, |p| p.cond(c, line));
+        p.st.asserting = false;
+        let holds = holds?;
+        if holds.constant() == Some(true) {
+            left.push(shown);
+            continue;
+        }
+        known.extend_from_slice(&holds.yes);
+        wrong.push((shown, holds.negated()));
+    }
+    if !left.is_empty() {
+        p.note(
+            line,
+            format!(
+                "left out of the assertion, because the types and the values of the scenario decide it: {}",
+                left.join("; ")
+            ),
+        );
+    }
+    let steps = match text {
+        Some(text) => {
+            let Some(when) = wrong.into_iter().map(|(_, w)| w).reduce(either) else {
+                return Ok(Vec::new());
+            };
+            if matches!(text, Arg::List(_)) {
+                return Err("a list in fail_msg is not converted: write one text".into());
+            }
+            vec![(public(p.text_of(&text, line)?, "a message")?, when)]
+        }
+        None => wrong
+            .into_iter()
+            .map(|(shown, when)| (source::string(&format!("Assertion failed: {shown}")), when))
+            .collect(),
+    };
+    Ok(steps
+        .into_iter()
+        .map(|(text, when)| Op {
+            when: Some(when),
+            ..Op::plain(Step::new("fail", Some(text)))
+        })
+        .collect())
 }
 
 fn debug(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
