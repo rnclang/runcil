@@ -392,6 +392,135 @@ secrets:
     }
 }
 
+/// A command can ask for a touch of a key. So the program looks at its
+/// command line first (#514).
+#[test]
+fn a_wrong_command_line_starts_no_command_of_a_secret() {
+    let main = "param host: string\nparam port: int = 22\n\nsecret token: string\n\n\
+                @tags(deploy)\nmessage \"deploy to $host\", when: token != \"\"\n";
+    let manifest = r#"language: 1
+
+secrets:
+  token:
+    command: ["sh", "-c", "echo ran >>started; echo zq7Walk9"]
+"#;
+    let cli = Runner::new("wrong");
+    let root = project(&cli, "wrong", main, manifest);
+    fs::write(root.join("scenarios/hosts.yaml"), "hosts: {web01: {}}\n").unwrap();
+    let started = root.join("started");
+    // Each row: the arguments, and the first error.
+    for (args, error) in [
+        (&["--hots=web01"][..], "unknown option --hots"),
+        (&[], "the parameter host is required: give it with --host"),
+        (
+            &["--host=web01", "--port=ssh"],
+            "--port: \"ssh\" is not a value of the type int",
+        ),
+        (
+            &["--host=web01", "--tags=deplyo"],
+            "the option --tags names the tag deplyo, and the program has the tags deploy",
+        ),
+        (
+            &["--host=web01", "--args-file=none.yaml"],
+            "the argument file none.yaml cannot be read: No such file or directory (os error 2)",
+        ),
+    ] {
+        let output = run(&cli, &root, args, &[]);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let first = errors(&output).into_iter().next();
+        let want = format!("runcil run main.rcl: {error}");
+        assert_eq!(first, Some(want), "{args:?}");
+        assert_eq!(output.stdout, b"", "{args:?}");
+        assert!(!started.exists(), "{args:?}");
+    }
+    let hosts = ["--inventory=hosts.yaml", "--limit=db01", "--host=web01"];
+    let output = run(&cli, &root, &hosts, &[]);
+    assert_eq!(output.status.code(), Some(2), "{}", all_output(&output));
+    assert!(!started.exists());
+    let output = cli
+        .command(&root.join("scenarios"))
+        .args(["run", "--no-cache", "--link", "objects", "main.rcl"])
+        .output()
+        .expect("runcil run");
+    assert_eq!(output.status.code(), Some(2), "{}", all_output(&output));
+    assert!(!started.exists());
+
+    // The program runs once, and so does the command.
+    let output = run(&cli, &root, &["--host=web01"], &[]);
+    let text = all_output(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert_eq!(text.matches("deploy to web01").count(), 1, "{text}");
+    assert_eq!(fs::read_to_string(&started).unwrap(), "ran\n");
+}
+
+/// A check of the command line would take the arguments of a pipe away from
+/// the run.
+#[test]
+fn an_argument_file_that_is_no_file_reaches_the_run() {
+    let main = "param host: string\n\nsecret token: string\n\n\
+                message \"deploy to $host\", when: token != \"\"\n";
+    let manifest = "language: 1\n\nsecrets:\n  token:\n    command: [echo, zq7Walk9]\n";
+    let cli = Runner::new("once");
+    let root = project(&cli, "once", main, manifest);
+    let file = root.join("arguments.yaml");
+    fs::write(&file, "host: web01\n").unwrap();
+    let from_pipe = || {
+        let (reader, mut writer) = io::pipe().unwrap();
+        writer.write_all(b"host: web01\n").unwrap();
+        Stdio::from(reader)
+    };
+    let from_file = || Stdio::from(File::open(&file).unwrap());
+    for (input, name) in [(from_pipe(), "a pipe"), (from_file(), "a file")] {
+        let mut command = cli.command(&root.join("scenarios"));
+        command
+            .args(["run", "--link", "objects", "main.rcl"])
+            .arg("--args-file=/dev/stdin")
+            .stdin(input);
+        detach(&mut command);
+        let output = command.output().expect("runcil run");
+        let text = all_output(&output);
+        assert_eq!(output.status.code(), Some(0), "{name}: {text}");
+        assert!(text.contains("deploy to web01"), "{name}: {text}");
+    }
+}
+
+/// The start code of `runcil` opens `/dev/null` for a closed descriptor. The
+/// program must not take that for the secret (#524).
+#[test]
+fn a_closed_standard_input_gives_no_secret() {
+    let main = "param to: string\n\nsecret token: string\n\nfile \"$to/ran\", content: token\n";
+    let cli = Runner::new("closed");
+    let root = project(&cli, "closed", main, "language: 1\n");
+    let runcil = cli.command(&root);
+    let run = |redirection: &str| {
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!("exec \"$0\" \"$@\" {redirection}"))
+            .arg(runcil.get_program())
+            .args(["run", "--link", "objects", "scenarios/main.rcl"])
+            .arg(format!("--to={}", root.display()))
+            .arg("--secret-fd=token=0")
+            .current_dir(&root)
+            .envs(runcil.get_envs().filter_map(|(k, v)| Some((k, v?))));
+        detach(&mut command);
+        command.output().expect("runcil run")
+    };
+    let output = run("<&-");
+    let text = all_output(&output);
+    assert_eq!(output.status.code(), Some(2), "{text}");
+    assert!(
+        text.contains("token") && text.contains("os error 9"),
+        "{text}"
+    );
+    assert!(!root.join("ran").exists());
+
+    // Something empty that the caller gives is an empty secret.
+    let output = run("</dev/null");
+    assert_eq!(output.status.code(), Some(0), "{}", all_output(&output));
+    assert_eq!(fs::read(root.join("ran")).unwrap(), b"");
+}
+
 /// The wrapper of a run over an inventory is no file of the project, so the
 /// record names the scenario (#510).
 #[test]

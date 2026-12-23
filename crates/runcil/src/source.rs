@@ -192,7 +192,7 @@ fn fmt_file(mode: Mode, file: &Path) -> Result<u8, Failure> {
     match mode {
         Mode::Write => {
             output::rewrite(file, text.as_bytes())
-                .map_err(|e| Failure::Error(format!("{name}: {e}")))?;
+                .map_err(|e| Failure::Input(format!("{name}: {e}")))?;
             print(&format!("{name}\n"))?;
             Ok(status::OK)
         }
@@ -224,7 +224,7 @@ fn fmt_stdin() -> Result<u8, Failure> {
     let mut bytes = Vec::new();
     std::io::stdin()
         .read_to_end(&mut bytes)
-        .map_err(|e| Failure::Error(format!("standard input: {e}")))?;
+        .map_err(|e| Failure::Input(format!("standard input: {e}")))?;
     let name = "<stdin>";
     match rcl_fmt::format(name, &bytes) {
         Ok(text) => {

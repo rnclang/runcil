@@ -116,7 +116,7 @@ pub fn test(args: &[&str]) -> Result<u8, Failure> {
         &[],
         None,
         |pack| rcl_llvm::generate_tests(&files, pack),
-        || Ok(Sources::default()),
+        |_| Ok(Sources::default()),
     )
 }
 

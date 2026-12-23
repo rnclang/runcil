@@ -5,7 +5,7 @@
 use std::io::{IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
@@ -128,7 +128,15 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         &args,
         show.then_some(path),
         |pack| rcl_llvm::generate_with_resources(&input.checked.plan, pack, &input.store),
-        || Sources::obtain(&input.checked.plan, &input.manifest, &input.root, &args),
+        |check| {
+            Sources::obtain(
+                &input.checked.plan,
+                &input.manifest,
+                &input.root,
+                &args,
+                check,
+            )
+        },
     )
 }
 
@@ -149,14 +157,15 @@ pub struct Program {
 
 impl Program {
     /// Generate, link if needed and replace the current process. `sources`
-    /// gives the options for the secrets, right before the program starts.
+    /// gives the options for the secrets, right before the program starts. It
+    /// gets a function that lets the program check its command line.
     pub fn execute(
         self,
         arg0: &str,
         args: &[&str],
         show: Option<&Path>,
         emit: impl FnOnce(&rcl_llvm::Pack) -> Result<String, rcl_llvm::Error>,
-        sources: impl FnOnce() -> Result<Sources, Failure>,
+        sources: impl FnOnce(&dyn Fn() -> Result<(), Failure>) -> Result<Sources, Failure>,
     ) -> Result<u8, Failure> {
         let dir = cache_dir()?;
         let cache = open_cache(&dir)?;
@@ -170,7 +179,13 @@ impl Program {
         } else {
             cache.program(&key, build)?.path
         };
-        let secrets = sources()?;
+        let secrets = sources(&|| {
+            if self.no_cache {
+                return check(&program, arg0, args);
+            }
+            let (program, _held) = cache.hold(&key, build)?;
+            check(&program, arg0, args)
+        })?;
         // A command that gives a secret can take minutes, and a removal of
         // the entry does not wait for it. So the lock comes after it.
         let _held;
@@ -180,16 +195,42 @@ impl Program {
         secrets
             .pass()
             .map_err(|e| Failure::Error(format!("the pipe of a secret: {e}")))?;
+        crate::descriptors::restore();
         let error = Command::new(&program)
             .arg0(arg0)
             .args(&secrets.options)
             .args(args)
             .exec();
-        Err(Failure::Error(format!(
-            "{} did not start: {error}",
-            program.display()
-        )))
+        Err(not_started(&program, &error))
     }
+}
+
+/// Lets the program check its command line and do nothing else
+/// (design/architecture.md, section 3.3). The option is no option for users.
+fn check(program: &Path, arg0: &str, args: &[&str]) -> Result<(), Failure> {
+    let output = Command::new(program)
+        .arg0(arg0)
+        .arg("--runcil:check")
+        .args(args)
+        // The argument file can be /dev/stdin.
+        .stdin(Stdio::inherit())
+        .output()
+        .map_err(|e| not_started(program, &e))?;
+    let text = String::from_utf8_lossy(&output.stderr);
+    let text = text.trim_end();
+    match output.status.code() {
+        Some(0) => Ok(()),
+        Some(2) => Err(Failure::Refused(text.to_owned())),
+        _ => Err(Failure::Error(format!(
+            "{} did not check its command line: {}\n{text}",
+            program.display(),
+            output.status
+        ))),
+    }
+}
+
+fn not_started(program: &Path, error: &std::io::Error) -> Failure {
+    Failure::Error(format!("{} did not start: {error}", program.display()))
 }
 
 /// Reads the command line of `run`: its own options, the options of the

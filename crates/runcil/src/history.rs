@@ -75,7 +75,7 @@ pub fn history(args: &[&str]) -> Result<u8, Failure> {
         (Select::List, Some(_)) => list(&records),
         (Select::Last | Select::Id(_), Some((id, record))) => show(id, record),
     };
-    print(&text).map_err(|e| Failure::Input(e.to_string()))?;
+    print(&text)?;
     Ok(status::OK)
 }
 

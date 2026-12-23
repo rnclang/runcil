@@ -50,8 +50,8 @@ profile of the target, so a scenario that uses something the target lacks
 fails before anything is built. A step that the target removes uses
 nothing. A scenario
 with an error ends the command with the status 3. An invalid command line,
-or a scenario that cannot be read, ends it with 2. A build that fails ends
-it with 1.
+a scenario that cannot be read, or an output that cannot be written, ends it
+with 2. A build that fails ends it with 1.
 
 ## Targets
 
@@ -130,6 +130,10 @@ runcil licenses --self                        Print the notices of runcil itself
 
 On a machine without network, `runcil toolchain fetch --offline` names the
 files to copy, and `runcil toolchain install` checks and unpacks them.
+
+`runcil toolchain` and `runcil cache` keep files for `runcil` itself. If they
+cannot write or remove one, they end with 1, not with the 2 of a command that
+cannot write its result.
 
 `verify` compares every file with its digest and looks whether you can execute
 the programs of a kit. A copy of the cache through a zip archive, for example,

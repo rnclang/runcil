@@ -368,7 +368,7 @@ fn check_reserved(root: &Path, name: &str, output: &Path) -> Result<(), Failure>
 /// Writes the output `path`.
 fn write(path: &Path, bytes: &[u8], executable: bool) -> Result<(), Failure> {
     crate::output::replace(path, bytes, executable)
-        .map_err(|e| Failure::Error(format!("{}: {e}", path.display())))
+        .map_err(|e| Failure::Input(format!("{}: {e}", path.display())))
 }
 
 pub fn llvm(e: rcl_llvm::Error) -> Failure {

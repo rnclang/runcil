@@ -11,6 +11,7 @@
 mod build;
 mod cache;
 mod convert;
+mod descriptors;
 mod doc;
 mod history;
 mod inventory;
@@ -477,7 +478,8 @@ pub enum Failure {
     /// command says how to write it.
     Usage(String),
     /// The input is not valid: a path that does not exist or cannot be read,
-    /// or a value that the command cannot work with.
+    /// or a value that the command cannot work with. Or the command cannot
+    /// write its result (tool.md, section "Exit status").
     Input(String),
     /// The command failed with a message.
     Error(String),
@@ -506,7 +508,7 @@ impl Failure {
 /// An error of standard output.
 impl From<std::io::Error> for Failure {
     fn from(e: std::io::Error) -> Self {
-        Failure::Error(e.to_string())
+        Failure::Input(e.to_string())
     }
 }
 
