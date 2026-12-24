@@ -274,7 +274,7 @@ jobs:
           sh tests/run-over-hosts.sh target/debug/runcil runtime "$RUNNER_TEMP/hosts"
 
       # The other sample programs are measured at night (nightly.yml).
-      - name: The local sample program stays below its limit of 1.5 MB
+      - name: The local sample program stays below its limit
         if: runner.os == 'Linux'
         shell: bash
         run: |

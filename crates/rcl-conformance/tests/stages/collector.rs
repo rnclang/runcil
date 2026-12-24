@@ -130,6 +130,11 @@ fn compare(want: &Value, secrets: &[String], got: &[Request]) -> Result<(), Stri
             return Err(format!("the collector got the secret {secret}: {body}"));
         }
         let body: Value = serde_json::from_str(body).map_err(|e| format!("{e} in {body}"))?;
+        // In the text of the body a quote, a backslash or a line feed of the
+        // secret is escaped.
+        if let Some(secret) = secrets.iter().find(|secret| holds(&body, secret)) {
+            return Err(format!("the collector got the secret {secret}: {body}"));
+        }
         match path.as_str() {
             "/v1/traces" => spans.extend(items(&body, "resourceSpans", "scopeSpans", "spans")),
             "/v1/logs" => logs.extend(items(&body, "resourceLogs", "scopeLogs", "logRecords")),
@@ -145,6 +150,18 @@ fn compare(want: &Value, secrets: &[String], got: &[Request]) -> Result<(), Stri
         same_logs(want, &logs, &spans).map_err(|e| format!("{e}, in the logs {}", json!(logs)))?;
     }
     Ok(())
+}
+
+/// Whether a string of the value contains the secret.
+fn holds(value: &Value, secret: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(secret),
+        Value::Array(list) => list.iter().any(|value| holds(value, secret)),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, value)| key.contains(secret) || holds(value, secret)),
+        _ => false,
+    }
 }
 
 /// The spans or the log records of a request.
@@ -195,6 +212,15 @@ fn valid<'a>(spans: &'a [Value], logs: &[Value]) -> Result<&'a Value, String> {
         let ((start, end), (from, to)) = (time(span), time(parent));
         if start < from || end < to || start > end.0 {
             return Err(format!("a span is not in the time of its parent: {span}"));
+        }
+        // Spans that are the parents of each other lead to no root.
+        let mut top = span;
+        for _ in 0..spans.len() {
+            let next = spans.iter().find(|s| s["spanId"] == top["parentSpanId"]);
+            top = next.unwrap_or(top);
+        }
+        if top["spanId"] != root["spanId"] {
+            return Err(format!("the root is not above a span: {span}"));
         }
     }
     for item in spans.iter().chain(logs) {
@@ -325,7 +351,7 @@ fn joined(logs: &[Value]) -> Vec<Value> {
             let whole = text(piece).unwrap_or_default() + &text(log).unwrap_or_default();
             piece["body"]["stringValue"] = json!(whole);
         } else if let Some(first) = first {
-            let before = stream(&out[first]) > Some(own);
+            let before = stream(&out[first]) < Some(own);
             out.insert(first + usize::from(!before), log.clone());
         } else {
             out.push(log.clone());
@@ -355,4 +381,55 @@ fn same_logs(want: &Value, got: &[Value], spans: &[Value]) -> Result<(), String>
         same_attributes(want, got)?;
     }
     Ok(())
+}
+
+#[test]
+fn a_collector_finds_what_no_case_expects() {
+    let span = |id: u64, parent: Option<u64>| {
+        let mut span = json!({
+            "traceId": format!("{:032x}", 1), "spanId": format!("{id:016x}"),
+            "startTimeUnixNano": "1", "endTimeUnixNano": "2", "name": "exec",
+        });
+        if let Some(parent) = parent {
+            span["parentSpanId"] = json!(format!("{parent:016x}"));
+        }
+        span
+    };
+    let sent = |spans: &[Value]| {
+        let body = json!({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]});
+        ("/v1/traces".to_owned(), body.to_string())
+    };
+    let check = |spans: &[Value], secrets: &[String]| compare(&json!({}), secrets, &[sent(spans)]);
+
+    assert_eq!(check(&[span(1, None), span(2, Some(1))], &[]), Ok(()));
+    let own = check(&[span(1, None), span(2, Some(2))], &[]).unwrap_err();
+    assert!(own.starts_with("the root is not above a span"), "{own}");
+    let ring = [span(1, None), span(2, Some(3)), span(3, Some(2))];
+    let ring = check(&ring, &[]).unwrap_err();
+    assert!(ring.starts_with("the root is not above a span"), "{ring}");
+
+    let mut leak = span(1, None);
+    leak["name"] = json!("a \"quoted\"\nvalue");
+    let leak = check(&[leak], &["\"quoted\"\nvalue".to_owned()]).unwrap_err();
+    assert!(leak.starts_with("the collector got the secret"), "{leak}");
+
+    let piece = |stream: &str, text: &str| {
+        let name = json!({"key": "log.iostream", "value": {"stringValue": stream}});
+        json!({"spanId": "1", "attributes": [name], "body": {"stringValue": text}})
+    };
+    let pieces = [
+        piece("stderr", "b"),
+        piece("stdout", "a"),
+        piece("stderr", "c"),
+    ];
+    let bodies = |logs: &[Value]| -> Vec<Value> {
+        let joined = joined(logs);
+        joined
+            .iter()
+            .map(|log| log["body"]["stringValue"].clone())
+            .collect()
+    };
+    assert_eq!(bodies(&pieces), ["a", "bc"]);
+    let pieces = [piece("stdout", "a"), piece("stderr", "b")];
+    assert_eq!(bodies(&pieces), ["a", "b"]);
 }
