@@ -1,0 +1,25 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    size: 128M
+    pairs: [{section: Session, option: gc, value: "3600"}, {section: Date, option: zone, value: UTC}]
+  tasks:
+    - copy: {dest: "{{ out }}/php.ini", content: "top = 1\n\n[PHP]\n# a comment\nmemory_limit = 64M\nold = x\n\n[Session]\ngc = 1\n\n[Gone]\na = 1\nb = 2\n"}
+    - community.general.ini_file: {path: "{{ out }}/php.ini", section: PHP, option: memory_limit, value: "{{ size }}", mode: "0640"}
+      register: first
+    - ini_file: {path: "{{ out }}/php.ini", section: PHP, option: memory_limit, value: "{{ size }}", mode: "0640"}
+      register: second
+    - ini_file: {path: "{{ out }}/php.ini", section: "{{ item.section }}", option: "{{ item.option }}", value: "{{ item.value }}"}
+      loop: "{{ pairs }}"
+    - ini_file: {path: "{{ out }}/php.ini", option: top, value: 2, no_extra_spaces: yes}
+    - ini_file: {path: "{{ out }}/php.ini", section: PHP, option: old, state: absent}
+    - ini_file: {path: "{{ out }}/php.ini", section: Gone, state: absent}
+    - ini_file: {path: "{{ out }}/php.ini", section: Empty, allow_no_value: yes}
+    - ini_file: {dest: "{{ out }}/my.cnf", section: mysqld, option: skip-name-resolve, allow_no_value: yes}
+    # Ansible starts a new file with an empty line.
+    - lineinfile: {path: "{{ out }}/my.cnf", regexp: '^$', state: absent}
+    - ini_file: {path: "{{ out }}/none.ini", section: a, option: b, state: absent}
+    - copy: {dest: "{{ out }}/changed", content: "{{ first is changed }} {{ second is changed }}"}
+    # The file does not exist and may not be created: both fail.
+    - ini_file: {path: "{{ out }}/none.ini", section: a, option: b, value: c, create: no}
