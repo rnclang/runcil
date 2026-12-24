@@ -70,6 +70,31 @@ const FOREIGN_FAMILIES: [&str; 7] = [
     "HP-UX",
 ];
 
+/// Whether `t` is `ansible_os_family | lower`.
+fn lowered_family(t: &Typed) -> bool {
+    t.ty == Ty::Str && t.code.ends_with(".os.family")
+}
+
+/// Makes a comparison of `ansible_os_family | lower` with literals one of the
+/// fact itself, because Runcil has another name for Arch Linux.
+fn family_names(fact: &mut Typed, others: &mut [Typed]) {
+    let name = |t: &Typed| {
+        let known = t.known.as_deref()?;
+        let mut names = FAMILIES.iter().map(|(name, _)| *name);
+        let mut names = names.by_ref().chain(FOREIGN_FAMILIES);
+        names.find(|n| n.to_ascii_lowercase() == known)
+    };
+    if !lowered_family(fact) || others.iter().any(|t| name(t).is_none()) {
+        return;
+    }
+    fact.ty = Ty::Family;
+    for other in others {
+        if let Some(name) = name(other) {
+            *other = Typed::text(name);
+        }
+    }
+}
+
 /// Whether `name` is a system on which Runcil does not run, in lower case.
 pub(crate) fn foreign_name(name: &str) -> bool {
     let mut names = FOREIGN_DISTRIBUTIONS.iter().chain(&FOREIGN_FAMILIES);
@@ -401,6 +426,9 @@ impl Play<'_> {
                     self.st.depth -= 1;
                     out
                 }
+                Found::Bound(b) if self.st.inside.contains(&b.ident) => Err(format!(
+                    "the default of {name} in its role reads a fact, and only the role has the value: set {name} in the vars of the play"
+                )),
                 Found::Bound(b) => Ok(self.bound(&b)),
                 Found::Hidden(reason) => Err(reason),
             };
@@ -488,6 +516,7 @@ impl Play<'_> {
             default: None,
             nullable: false,
             constant: false,
+            computed: false,
             given: Given::word(),
             give: Give::Host,
         });
@@ -1189,8 +1218,12 @@ impl Play<'_> {
             _ => None,
         };
         let (ha, hb) = (hint(a), hint(b));
-        let left = self.expr(a, hb.as_ref(), line)?;
-        let right = self.expr(b, ha.as_ref(), line)?;
+        let mut left = self.expr(a, hb.as_ref(), line)?;
+        let mut right = self.expr(b, ha.as_ref(), line)?;
+        if equality {
+            family_names(&mut left, std::slice::from_mut(&mut right));
+            family_names(&mut right, std::slice::from_mut(&mut left));
+        }
         for (fact, other) in [(&left, &right), (&right, &left)] {
             if fact.ty == Ty::ServiceManager {
                 if !equality || other.known.as_deref() != Some("systemd") {
@@ -1387,15 +1420,27 @@ impl Play<'_> {
                 level::TEST,
             )
         };
-        let left = self.expr(a, None, line)?;
+        let mut left = self.expr(a, None, line)?;
+        let mut literals = Vec::new();
+        if let Expr::List(items) = b
+            && lowered_family(&left)
+        {
+            for item in items {
+                literals.push(self.expr(item, None, line)?);
+            }
+            family_names(&mut left, &mut literals);
+        }
         if matches!(left.ty, Ty::Distribution | Ty::Family | Ty::Major) {
             let Expr::List(items) = b else {
                 return Err(format!("{} is compared only with literals", left.code));
             };
             let mut codes = Vec::new();
             let mut subject = left.at(level::SUM);
-            for item in items {
-                let item = self.expr(item, None, line)?;
+            for (i, item) in items.iter().enumerate() {
+                let item = match literals.get(i) {
+                    Some(literal) => literal.clone(),
+                    None => self.expr(item, None, line)?,
+                };
                 if self.unsupported(&left, &item, line) {
                     continue;
                 }
@@ -1889,7 +1934,12 @@ impl Play<'_> {
                         return Ok(Typed::new(code, Ty::Int, level::PRODUCT));
                     }
                 }
-                let t = self.expr(e, Some(&Ty::Int), line)?.present()?;
+                let mut t = self.expr(e, Some(&Ty::Int), line)?.present()?;
+                // Python reads 24.04 as 24.
+                if t.code.ends_with("system.os.version") {
+                    let major = Expr::Name("ansible_distribution_major_version".into());
+                    t = self.expr(&major, None, line)?;
+                }
                 match t.ty {
                     Ty::Int => Ok(t),
                     Ty::Major => Ok(Typed { ty: Ty::Int, ..t }),
@@ -2002,6 +2052,8 @@ impl Play<'_> {
             ("regex_replace", 1 | 2) => {
                 let t = self.string_arg(e, line)?;
                 let (pattern, groups) = self.pattern(&args.list[0], line)?;
+                let start = pattern.starts_with('^') && !pattern.contains('|');
+                let ends_empty = !start && crate::modules::found(&pattern, "");
                 let new = match args.list.get(1) {
                     Some(Expr::Str(s)) => source::string(&replacement(s, groups)?),
                     Some(_) => {
@@ -2011,6 +2063,11 @@ impl Play<'_> {
                     }
                     None => "\"\"".into(),
                 };
+                if ends_empty && new != "\"\"" {
+                    return Err(format!(
+                        "regex_replace with the pattern {pattern:?} is not converted: Python replaces the empty text behind a match once more; write a pattern that finds at least one character"
+                    ));
+                }
                 call(
                     format!(
                         "regex.replace({}, {}, {new})",

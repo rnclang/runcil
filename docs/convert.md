@@ -71,7 +71,7 @@ Nothing of the result stays then, so the command can run again.
 | `become: true` | the session `sudo` before every step on the host |
 | `become_user: u` | a declared session `become_u: sudo:` with `user: "u"`. As in Ansible, it has an effect only together with `become: true`, and each of the two comes from the task or from the place around it, also from the play into its roles and files. See "Roles" |
 | `ignore_errors: true` | `policy: allowFail: true` |
-| `failed_when`, `changed_when` | `policy: failedWhen` and `changedWhen` |
+| `failed_when`, `changed_when` | `policy: failedWhen` and `changedWhen`. `failed_when: false` gives `allowFail: true` too, because `failedWhen` is evaluated only after the program ran, and a program that is not installed does not run. For another condition the run ends there, and a note says so unless Ansible fails too |
 | `retries`, `delay`, `until` | `policy: attempts` (retries + 1, 4 without retries, as Ansible tries 3 times again), `delay` (5s by default) and `failedWhen` with the opposite condition |
 | `tags` of a task | `@tags(...)` before the step |
 | `tags` of a block | `@tags(...)` before the group, or before each step if the block becomes a list of steps |
@@ -193,21 +193,21 @@ where an item of a loop or the default of a parameter holds it.
 
 | Module | Runcil | Options |
 |---|---|---|
-| `apt`, `dnf`, `yum`, `package` | `package` | `name` (a list, a string with commas, or `name=version` for `apt`), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` as `refresh`. `cache_valid_time` other than 0 gives `refresh: true` too, as in Ansible. The time itself is left out, because `package` refreshes the index only before a change. A version in a list of names, a pattern, a file, a URL and a group of packages are reported. `apt` with only `update_cache` becomes `exec "apt-get update"`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf` and `yum` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` |
-| `service`, `systemd` | `service`, `service.restart`, `service.reload` | `name`, `state` (`started`, `stopped`, `restarted`, `reloaded`), `enabled`. `daemon_reload` adds `systemd.reload` of `std/systemd` before. `scope` other than `system`, `masked` (also `masked: no`, which unmasks the unit) and `daemon_reexec` are reported. `no_block: yes` is left out with a note |
-| `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`, also for a symbolic link. `lstrip_blocks: yes` and `trim_blocks: no` are reported, and so is a template with options in a first line `#jinja2:` |
-| `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result and declared as a resource), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak`), `follow`. A `validate` whose `%s` is not the last word becomes a command of `sh`, such as `["sh", "-c", 'exec haproxy -f "$1" -c', "sh"]`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. `remote_src` and `force: no` are reported |
-| `file` | `file`, `directory`, `link` | `path`, `state` (`file`, `directory`, `link`, `absent`), `owner`, `group`, `mode`, `src` of a link. `recurse`, `touch` and `hard` are reported. The converter cannot see what the path names: without `state` it writes `file`, and for `absent` a `file` with `state: "absent"`. Both fail on a directory, and then the step is a `directory`. `directory` gives the owner and the mode to the last directory only, Ansible also to the ones that it makes on the way |
-| `lineinfile` | `file.line` | `path`, `line`, `regexp` as `pattern`, `search_string` (escaped into `pattern`), `state`, `create`, `owner`, `group`, `mode`, `validate`, `insertafter: EOF`. Other places, `backrefs` and `backup` are reported |
+| `apt`, `dnf`, `yum`, `package` | `package` | `name` (a list, a string with commas, or `name=version` for `apt`), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` as `refresh`. `cache_valid_time` other than 0 gives `refresh: true` too, as in Ansible. The time itself is left out, because `package` refreshes the index only before a change. A state from a variable can be `installed` or `removed` too. A list from a variable that is empty by default gets the condition `len(...) > 0`, because Ansible does nothing for an empty list and `package` needs a name. A version in a list of names, a pattern, a file, a URL and a group of packages are reported, and so is an empty list in the task. `apt` with only `update_cache` becomes `exec "apt-get update"`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf` and `yum` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` |
+| `service`, `systemd` | `service`, `service.restart`, `service.reload` | `name`, `state` (`started`, `stopped`, `restarted`, `reloaded`), `enabled`. A state from a variable that can be `restarted` or `reloaded` becomes three steps, `service`, `service.restart` and `service.reload`, each with its condition. `daemon_reload` adds `systemd.reload` of `std/systemd` before. `scope` other than `system`, `masked` (also `masked: no`, which unmasks the unit) and `daemon_reexec` are reported. `no_block: yes` is left out with a note |
+| `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`, also for a symbolic link. `lstrip_blocks: yes` and `trim_blocks: no` are reported, and so is a template with options in a first line `#jinja2:`. A `dest` that ends with `/` gets the name of `src`, with its `.j2`, as in Ansible |
+| `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result and declared as a resource), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak`), `follow`. A `validate` whose `%s` is not the last word becomes a command of `sh`, such as `["sh", "-c", 'exec haproxy -f "$1" -c', "sh"]`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. A `dest` that ends with `/` gets the name of `src`. Without the `/` the converter cannot see that `dest` is a directory, and the step fails there. `remote_src` and `force: no` are reported |
+| `file` | `file`, `directory`, `link` | `path`, `state` (`file`, `directory`, `link`, `absent`), `owner`, `group`, `mode`, `src` of a link. `recurse`, `touch` and `hard` are reported. The converter cannot see what the path names: without `state` it writes `file`, and for `absent` a `file` with `state: "absent"`. Both fail on a directory, and then the step is a `directory`. `directory` gives the owner and the mode to the last directory only, Ansible also to the ones that it makes on the way. A `directory` whose path is a symbolic link to one fails, and Ansible accepts the link |
+| `lineinfile` | `file.line` | `path`, `line`, `regexp` as `pattern`, `search_string` (escaped into `pattern`), `state`, `create`, `owner`, `group`, `mode`, `validate`, `insertafter: EOF`. If `regexp` does not find the new line, the pattern is `(?:regexp)\|^the new line$`, so that the second run finds it. If the pattern finds several lines, the step fails, and Ansible replaces the last of them: a note says so once. `state: absent` fails for a file that does not exist. A line with a line break, other places, `backrefs` and `backup` are reported |
 | `blockinfile` | `file.block` | `path`, `block` (an empty one is reported), `marker` (Ansible's marker is written out, so the blocks that Ansible wrote are found), `state`, `create`, `owner`, `group`, `mode`, `validate` |
 | `command` | `exec` | the command line, `cmd`, `argv`, `chdir` as `workdir`, `creates`, `removes` (a pattern such as `app-*` is reported), `stdin`. A word that a line would have to escape makes the command a list of words. See "Values in commands" for the insertions |
 | `shell` | `sh` | the script, `cmd`, `chdir`, `executable` as `shell`. `sh` stops a script at the first command that fails, and Ansible goes on: a script of several commands without `set -e` gets the line `set +e`, also where they stand in `$(...)` inside of quotes. With `creates` or `removes`, and for some values, it becomes `exec ["/bin/sh", "-c", script]`: see "Values in commands" |
 | `user` | `user` | `name`, `uid`, `group`, `groups`, `append`, `shell`, `home`, `system`, `state`. The home directory of a system account is made by Ansible and not by `user`: a note says so, unless the task has `create_home: no`. For another account `create_home: no` is reported, and so are the password options |
 | `group` | `user.group` | `name`, `gid`, `system`, `state` |
 | `authorized_key` | `openssh.authorizedKey` of `std/openssh` | `user`, `key` (one key; a URL is reported), `state`. `exclusive` and `manage_dir: no` are reported |
-| `apt_repository` | `apt.repository` of `std/apt` | `repo` (`deb [arch=...] url suite components`), `filename` as `name`. The next `apt` step refreshes the index, as `apt_repository` does, unless the task has `update_cache: no`. The file is `<name>.sources`: remove the `<name>.list` that Ansible wrote |
+| `apt_repository` | `apt.repository` of `std/apt` | `repo` (`deb [arch=...] url suite components`), `filename` as `name`. Without `filename` the name comes from the URL, the suite and the components. Two repositories with one `filename` are two entries of one file in Ansible: a note says that the second step replaces the first. The next `apt` step refreshes the index, as `apt_repository` does, unless the task has `update_cache: no`. The file is `<name>.sources`: remove the `<name>.list` that Ansible wrote |
 | `yum_repository` | `yum.repository` of `std/yum` | `name`, `baseurl`, `description`, `gpgkey`, `gpgcheck`, `enabled` |
-| `get_url` | `net.download` | `url`, `dest` as `to`, `mode`, `checksum` (`sha256:` only), `url_username`, `url_password`. The file is fetched and compared every time, unless it has the checksum. A symbolic link at `dest` stays, as for `copy` |
+| `get_url` | `net.download` | `url`, `dest` as `to`, `mode`, `checksum` (`sha256:` only), `url_username`, `url_password`. The file is fetched and compared every time, unless it has the checksum. A `dest` that ends with `/` gets the name at the end of the URL, with a note. A symbolic link at `dest` stays, as for `copy` |
 | `uri` | `http.get`, `http.post`, `http.put`, `http.patch`, `http.delete` | `url`, `method`, `status_code` as `expect` (200 without it, as in Ansible), `body` (raw), `url_username`, `url_password` |
 | `stat` | `fs.stat` | `path` |
 | `slurp` | `fs.read` | `src` |
@@ -636,8 +636,9 @@ optional fields.
 
 A step with a condition, with `ignore_errors`, `creates` or `removes` can have
 no result. The converter writes a value in its place, such as `r.text ?? ""` and
-`r.exitCode ?? -1`; Ansible stops at an undefined variable there. The results of
-a loop are reported. In `until`, `failed_when` and `changed_when`, the
+`r.exitCode ?? -1`; Ansible stops at an undefined variable there. Where the task
+tolerates a failure it is `r.exitCode ?? 2`, because Ansible gives a program
+that is not installed the status 2. The results of a loop are reported. In `until`, `failed_when` and `changed_when`, the
 registered name becomes `result`. `changed` of a command is always true in
 Ansible, or what `changed_when` gives, so `r is changed` becomes `true` or that
 condition there. `until` becomes `failedWhen` with the opposite
@@ -652,14 +653,16 @@ start.
 Runcil does not run on FreeBSD, OpenBSD, NetBSD, Solaris and AIX, and Ansible
 calls no system `Red Hat Enterprise Linux`. A comparison with such a name is
 false, with a note, and a task whose condition is false for that reason is left
-out.
+out. What it registers is the result of a skipped task: `r is changed` is false
+and `r is skipped` true, and its other values are reported. A handler that is
+left out shows a message in place of its work.
 
 | Fact | Runcil |
 |---|---|
 | `ansible_distribution`, compared with a name | `system.os.id`: `RedHat` is `rhel`, `Ubuntu` is `ubuntu` |
-| `ansible_os_family`, compared with a name | `system.os.family` |
+| `ansible_os_family`, compared with a name, also after `\| lower` | `system.os.family` |
 | `ansible_distribution_major_version` | `system.os.major ?? 0`, a number. Ansible has a text, and there `'10' >= '8'` is false. So a comparison with `<`, `<=`, `>` or `>=` and a text gets a note; one after `\| int` compares numbers in Ansible too |
-| `ansible_distribution_version` | `system.os.version`. CentOS 7 gives `7`, and Ansible `7.9` |
+| `ansible_distribution_version` | `system.os.version`. CentOS 7 gives `7`, and Ansible `7.9`. With `\| int` it is the major version, as Python reads `24.04` |
 | `ansible_distribution_release` | `system.os.codename ?? ""`. Red Hat has none |
 | `ansible_hostname`, `ansible_nodename` | `split(system.hostname, ".")[0]`, `system.hostname` |
 | `ansible_check_mode` | `false`, with a note: no value says that a run is a dry run. A dry run leaves out the steps that change the machine |

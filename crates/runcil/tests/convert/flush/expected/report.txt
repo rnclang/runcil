@@ -1,2 +1,3 @@
 flush.yml:9: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
 flush.yml:23: not converted: Ansible runs the handler read_the_units_again before restart_the_shop, in the order of their definition; the scenario runs first what is notified first, and that is restart_the_shop: notify read_the_units_again in an earlier step, or put both into one handler
+flush.yml:54: note: if regexp of lineinfile finds several lines of the file, the step fails, and Ansible replaces the last of them

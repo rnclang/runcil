@@ -13,7 +13,7 @@ use crate::become_user::{Ask, Elevation};
 use crate::by_system;
 use crate::disk;
 use crate::listeners::{Call, Listener, lost};
-use crate::modules::{ENDS_EARLY, THROUGH_LINKS};
+use crate::modules::{ENDS_EARLY, SEVERAL_LINES, THROUGH_LINKS};
 use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in};
 use crate::source::{File, Item, Param, Prop, Step, Value, without_marks};
 use crate::typed::{Absent, Given, Ty, Typed};
@@ -87,7 +87,7 @@ impl Project {
         out.report
             .sort_by_key(|l| (place(&l.file).unwrap_or(usize::MAX), l.line));
         // These hold for every such task, so the first place is enough.
-        for text in [THROUGH_LINKS, ENDS_EARLY] {
+        for text in [THROUGH_LINKS, ENDS_EARLY, SEVERAL_LINES] {
             let mut seen = false;
             out.report
                 .retain(|l| l.text != text || !std::mem::replace(&mut seen, true));
@@ -417,6 +417,8 @@ pub struct Take {
     pub constant: bool,
     /// The parameter can be null: the variable can be undefined.
     pub nullable: bool,
+    /// The role has a default behind the null, which its caller does not see.
+    pub computed: bool,
     /// How the caller gives it.
     pub give: Give,
     /// The texts that the input has for it.
@@ -1391,6 +1393,7 @@ impl Play<'_> {
             default: None,
             nullable: false,
             constant: false,
+            computed: false,
             given: Given::default(),
             give: Give::Secret,
         });
@@ -2456,6 +2459,9 @@ impl Play<'_> {
                 continue;
             }
             let binding = Binding::of(take);
+            if take.computed {
+                self.st.inside.insert(binding.ident.clone());
+            }
             self.st.scopes[0].insert(take.name.clone(), binding);
             if take.default.is_none() && !take.nullable {
                 needed.push(take.name.as_str());

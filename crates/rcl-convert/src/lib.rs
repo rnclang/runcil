@@ -374,12 +374,12 @@ fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
 
 /// Whether an entry of a playbook imports another playbook.
 fn imports(node: &yaml::Node) -> bool {
-    node.get("import_playbook").is_some() || node.get("include").is_some()
+    node.get("import_playbook").is_some()
 }
 
 /// Converts the playbook that `node` imports into scenarios of its own.
 fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Result<(), Error> {
-    let value = node.get("import_playbook").or(node.get("include"));
+    let value = node.get("import_playbook");
     let name = value.and_then(yaml::Node::text).unwrap_or_default();
     let mut line = Line {
         file: shown.to_owned(),
@@ -389,7 +389,7 @@ fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Resu
     };
     let other = node.entries().unwrap_or_default().iter().find(|(k, _)| {
         let key = k.text().unwrap_or_default();
-        !matches!(key, "import_playbook" | "include" | "name")
+        !matches!(key, "import_playbook" | "name")
     });
     let path = dir.join(name);
     if let Some((key, _)) = other {
@@ -430,6 +430,7 @@ fn playbook(project: &Project, path: &Path, text: &str, imported: bool) -> Resul
     let dir = path.parent().unwrap_or(Path::new("."));
     project.read(&shown);
     let mut doc = yaml::parse(text).map_err(|e| Error::at(&shown, e.line, e.message))?;
+    by_system::rename_imports(&mut doc);
     project.spread(&mut doc, path, &[]);
     let Some(plays) = doc.items() else {
         return Err(Error::at(&shown, doc.line, "a playbook is a list of plays"));

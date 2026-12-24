@@ -581,6 +581,16 @@ fn reachable(tests: &Tests, file: &str) -> Result<bool, Reason> {
     }
 }
 
+/// Whether `value` is the name of a system that the converter knows, alone or
+/// with something behind it as in `Debian-12`.
+pub(crate) fn known_system(value: &str) -> bool {
+    FAMILIES.iter().chain(&DISTRIBUTIONS).any(|(name, _)| {
+        value.is_char_boundary(name.len())
+            && value[..name.len()].eq_ignore_ascii_case(name)
+            && (value.len() == name.len() || value[name.len()..].starts_with(['-', '_', '.']))
+    })
+}
+
 /// Whether the facts in `parts` can be `key` for some system. The name of a
 /// system that the converter knows, with something behind it as in
 /// `Debian-12`, is not the name of another system.
@@ -593,12 +603,15 @@ fn can_name(parts: &[Part], key: &str) -> bool {
         Some((Part::Fact(fact, case), rest)) => ((*fact, *case), rest),
     };
     let system = matches!(first.0, Fact::Family | Fact::Distribution);
-    let more = |value: &str| {
-        FAMILIES.iter().chain(&DISTRIBUTIONS).any(|(name, _)| {
-            value.is_char_boundary(name.len())
-                && value[..name.len()].eq_ignore_ascii_case(name)
-                && value[name.len()..].starts_with(['-', '_'])
-        })
+    // Debian alone can be followed by the next part.
+    let own = |value: &str| {
+        let names = match first.0 {
+            Fact::Family => &FAMILIES[..],
+            _ => &DISTRIBUTIONS[..],
+        };
+        names
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(value))
     };
     let ends = key.char_indices().map(|(at, c)| at + c.len_utf8());
     ends.into_iter().any(|end| {
@@ -608,7 +621,7 @@ fn can_name(parts: &[Part], key: &str) -> bool {
             Case::Lower => !system || foreign_name(value),
             Case::Kept | Case::Title => !system || value.starts_with(char::is_uppercase),
         };
-        fits && !(system && more(value)) && can_name(rest, &key[end..])
+        fits && !(system && known_system(value) && !own(value)) && can_name(rest, &key[end..])
     })
 }
 
@@ -791,6 +804,26 @@ pub(crate) fn spread(node: &mut Node, dirs: &[PathBuf], notes: &mut Vec<(usize, 
             }
         }
         items.push(item);
+    }
+}
+
+/// Writes `import_playbook` in the place of its other names between the plays
+/// of a playbook. `include` is the one of old versions.
+pub(crate) fn rename_imports(node: &mut Node) {
+    let Kind::Seq(items) = &mut node.kind else {
+        return;
+    };
+    for item in items {
+        let Kind::Map(entries) = &mut item.kind else {
+            continue;
+        };
+        for (key, _) in entries {
+            let name = key.text().unwrap_or_default();
+            let name = name.strip_prefix("ansible.builtin.").unwrap_or(name);
+            if matches!(name, "include" | "import_playbook") {
+                *key = scalar(key, "import_playbook");
+            }
+        }
     }
 }
 

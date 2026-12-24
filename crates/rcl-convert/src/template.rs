@@ -1073,7 +1073,7 @@ fn choice_code(t: Typed) -> Code {
     }
 }
 
-fn string_code(code: String, level: u8) -> Code {
+pub(crate) fn string_code(code: String, level: u8) -> Code {
     Code {
         code,
         level,

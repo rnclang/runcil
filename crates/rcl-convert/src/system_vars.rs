@@ -743,6 +743,8 @@ impl Play<'_> {
             .filter(|n| !matches!(n.as_str(), "main.yml" | "main.yaml"))
             // The names of Ansible start with a capital letter, mostly.
             .filter(|n| *lower || n[start.len()..].starts_with(char::is_uppercase))
+            // Another task can have the file of a system that is known.
+            .filter(|n| !by_system::known_system(&n[start.len()..]))
             .filter(|n| {
                 cases
                     .iter()

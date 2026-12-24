@@ -87,7 +87,7 @@ pretend() {
     find "$1" -name '*.rcl' | while read -r file; do
         awk -v names="{os: {id: \"$2\", family: \"$3\", version: \"$4\", major: $5}}" '
             /^facts as system$/ { print "values:\n    system: " names; next }
-            { gsub(/\(system\.os\.major \?\? 0\)/, "system.os.major"); print }
+            { gsub(/\(system\.os\.major \?\? 0\)/, "(system.os.major)"); print }
         ' "$file" >"$file.new"
         mv "$file.new" "$file"
     done

@@ -1,0 +1,28 @@
+# Tasks and handlers for a system on which Runcil does not run.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {ansible_os_family: Debian}
+  tasks:
+    - command: echo a
+      register: r
+      when: ansible_os_family != 'FreeBSD'
+      notify: [here, elsewhere]
+    - copy: {dest: "{{ out }}/before", content: "{{ r is changed }}"}
+    - command: echo b
+      register: r
+      when: ansible_os_family == 'FreeBSD'
+    - copy: {dest: "{{ out }}/after", content: "{{ r is changed }} {{ r is skipped }} {{ r is failed }} {{ r is succeeded }}"}
+    - copy: {dest: "{{ out }}/never", content: "x"}
+      when: r is changed
+    - block:
+        - command: echo c
+          register: inner
+      when: ansible_os_family == 'FreeBSD'
+    - copy: {dest: "{{ out }}/inner", content: "{{ inner is defined }} {{ inner is changed }}"}
+  handlers:
+    - name: here
+      copy: {dest: "{{ out }}/handler", content: "x"}
+    - name: elsewhere
+      command: "true"
+      when: ansible_os_family == 'FreeBSD'

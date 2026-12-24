@@ -14,7 +14,7 @@ use crate::jinja::{self, Expr, Piece};
 use crate::listeners::{Call, lost, topics};
 use crate::modules::{self, Op};
 use crate::options::joined_and;
-use crate::results::{Registered, implies_success};
+use crate::results::{Registered, fails_without_program, implies_success, never_fails};
 use crate::roles::{Give, Outer, Project, Take};
 use crate::source::{self, File, Group, Handler, Item, Param, Prop, Step, Value};
 use crate::typed::{self, Absent, Given, Part, Ty, Typed, level};
@@ -212,6 +212,10 @@ pub struct State {
     /// `apt_repository` refreshes the index itself, and `apt.repository`
     /// leaves that to `package`.
     pub stale_index: bool,
+    /// The files of repositories that tasks name, with their repositories.
+    pub repositories: Vec<(String, String)>,
+    /// The parameters of roles whose defaults only the role computes.
+    pub(crate) inside: HashSet<String>,
     /// The variables without which a step in front of the task fails.
     pub(crate) required: Vec<String>,
     /// How often the task has put in the value of a variable: a cycle of
@@ -793,6 +797,7 @@ impl<'a> Play<'a> {
             default,
             nullable,
             constant: false,
+            computed: false,
             give: Give::Value,
             given: Given::default(),
         });
@@ -1259,6 +1264,28 @@ impl<'a> Play<'a> {
         never
     }
 
+    /// Binds what the tasks of `node`, which are left out, register: in Ansible
+    /// each of them has the result of a skipped task.
+    fn skipped_results(&mut self, node: &Node) {
+        if let Some(name) = node.get("register").and_then(Node::text) {
+            let alias = self.free_ident(&ident(name));
+            self.st
+                .registered
+                .insert(alias.clone(), Registered::left_out());
+            let binding = Binding {
+                absent: Absent::Skipped("-1"),
+                fact: true,
+                ..Binding::new(alias, Ty::Result(typed::Kind::Other))
+            };
+            self.bind(name, binding);
+        }
+        for key in ["block", "rescue", "always"] {
+            for task in node.get(key).and_then(Node::items).unwrap_or_default() {
+                self.skipped_results(task);
+            }
+        }
+    }
+
     pub(crate) fn task(
         &mut self,
         node: &Node,
@@ -1284,6 +1311,7 @@ impl<'a> Play<'a> {
                 "the task is left out: Runcil does not run on the systems that its condition names"
                     .into(),
             );
+            self.skipped_results(node);
             return Ok(Vec::new());
         }
         if node.get("block").is_some() {
@@ -1611,7 +1639,11 @@ impl<'a> Play<'a> {
             self.session(inh, line)?
         };
         let mut policy = Vec::new();
-        if inh.ignore_errors {
+        // failedWhen judges only what the operation did, and Ansible goes on
+        // after every failure then, such as a program that is not installed.
+        let never_fails = never_fails(node);
+        let tolerated = inh.ignore_errors || never_fails;
+        if tolerated {
             policy.push(Prop::expr("allowFail", "true"));
         }
         let until = node.get("until").map(Arg::of);
@@ -1671,13 +1703,21 @@ impl<'a> Play<'a> {
                 policy.push(Prop::expr("failedWhen", failed));
             }
         }
-        if let Some(f) = node.get("failed_when") {
-            let c = self.result_cond(&Arg::of(f), register.as_deref(), kind, line)?;
+        if let Some(f) = node.get("failed_when").filter(|_| !never_fails) {
+            let f = Arg::of(f);
+            let c = self.result_cond(&f, register.as_deref(), kind, line)?;
             policy.push(Prop::expr("failedWhen", c.code));
+            let exec = ops.last().is_some_and(|op| op.step.head == "exec");
+            if exec
+                && !tolerated
+                && !fails_without_program(&f, register.as_deref().unwrap_or_default())
+            {
+                self.note(line, NOT_INSTALLED.to_owned());
+            }
         }
         self.st.result_changed = None;
         let changed_when = changed_when.map(|c| c.code);
-        if each.is_some() && !inh.ignore_errors && ops.iter().any(|op| op.host || op.process) {
+        if each.is_some() && !tolerated && ops.iter().any(|op| op.host || op.process) {
             self.note(line, crate::modules::ENDS_EARLY.to_owned());
         }
         if !notify.is_empty() && each.is_some() && inh.ignore_errors {
@@ -1687,6 +1727,10 @@ impl<'a> Play<'a> {
             );
         }
         let count = ops.len();
+        let mut others = Vec::new();
+        let last_alias = register
+            .as_ref()
+            .map(|name| self.fresh(name, line, "result"));
         let mut items = Vec::new();
         for (i, op) in ops.into_iter().enumerate() {
             let Op {
@@ -1696,8 +1740,11 @@ impl<'a> Play<'a> {
                 env,
                 when: own,
                 changed: own_changed,
+                counts,
             } = op;
             let when = match own {
+                // The task has the same condition.
+                Some(own) if when.code.split(" and ").any(|c| c == own.code) => when.clone(),
                 Some(own) => both(when.clone(), own),
                 None => when.clone(),
             };
@@ -1731,6 +1778,10 @@ impl<'a> Play<'a> {
             }
             let mut policy = policy.clone();
             let head = step.head.as_str();
+            // The output of a program that failed can be read then.
+            if never_fails && matches!(kind_of(head), typed::Kind::Process | typed::Kind::Http) {
+                policy.push(Prop::expr("failedWhen", "false"));
+            }
             // command and shell always change something in Ansible.
             let changes = process
                 && changed_when.is_none()
@@ -1785,20 +1836,32 @@ impl<'a> Play<'a> {
             if !inh.hook {
                 step.tags = inh.own_tags();
             }
-            if i + 1 == count
+            if i + 1 < count
+                && counts
                 && let Some(name) = &register
             {
-                let alias = self.fresh(name, line, "result");
+                let alias = self.free_ident(&ident(name));
+                others.push(alias.clone());
+                step.alias = Some(alias);
+            }
+            if i + 1 == count
+                && let Some(name) = &register
+                && let Some(alias) = last_alias.clone()
+            {
                 let skips = |key: &str| step.props.iter().any(|p| p.key == key);
                 let absent = if skips("creates") || skips("removes") {
                     // Ansible gives such a command the code 0.
                     Absent::Skipped("0")
-                } else if when.constant() != Some(true) || inh.ignore_errors {
+                } else if tolerated && step.head == "exec" {
+                    // A program that is not installed.
+                    Absent::Skipped("2")
+                } else if when.constant() != Some(true) || tolerated {
                     Absent::Skipped("-1")
                 } else {
                     Absent::Never
                 };
-                let task = Registered::of(node, kind, each.is_some(), inh.ignore_errors);
+                let mut task = Registered::of(node, kind, each.is_some(), tolerated);
+                task.others = std::mem::take(&mut others);
                 self.st.registered.insert(alias.clone(), task);
                 let kind = if each.is_some() {
                     typed::Kind::Loop
@@ -2471,7 +2534,14 @@ impl<'a> Play<'a> {
                     let reason = kept(&name, h.line);
                     self.st.hidden.insert(name, reason);
                 }
-                items
+                if items.is_empty() {
+                    // A task for a system on which Runcil does not run.
+                    let text = format!("The handler {} has nothing to do", handler.name);
+                    let step = Step::new("message", Some(source::string(&text)));
+                    vec![Item::Step(step)]
+                } else {
+                    items
+                }
             }
             Err(reason) => {
                 self.st = before;
@@ -2763,6 +2833,7 @@ impl<'a> Play<'a> {
             default: None,
             nullable: false,
             constant: false,
+            computed: false,
             give: Give::Value,
             given: Given::default(),
         });
@@ -2820,6 +2891,9 @@ impl<'a> Play<'a> {
         };
         self.st.scopes[0].insert(name.to_owned(), binding);
         self.st.computed.push(ident.clone());
+        if let Some(take) = self.st.takes.iter_mut().find(|t| t.ident == param.ident) {
+            take.computed = true;
+        }
         out.push((ident, Value::Expr(code)));
         Ok(())
     }
@@ -3027,6 +3101,9 @@ fn kind_of(head: &str) -> typed::Kind {
         _ => typed::Kind::Other,
     }
 }
+
+/// The note about `failed_when` and a program that is not installed.
+const NOT_INSTALLED: &str = "if the program is not installed, the run ends here, and Ansible evaluates failed_when with the status 2 and no output";
 
 /// The condition `failedWhen` for the condition of `until`, or `None` where
 /// it is the judgment of the operation itself. Ansible tries again until the

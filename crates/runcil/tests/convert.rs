@@ -5526,6 +5526,193 @@ const ROWS: &[Row] = &[
         ],
         lacks: &["site.yml:7: not"],
     },
+    Row {
+        name: "a program that is not installed",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  tasks:\n    - command: which php\n      register: php\n      failed_when: false\n      changed_when: false\n    - debug: {msg: x}\n      when: php.rc != 0\n    - command: which ruby\n      register: ruby\n      failed_when: ruby.rc not in [0, 1]\n    - debug: {msg: y}\n      when: ruby.rc != 0\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["allowFail: true", "when: (php.exitCode ?? 2) != 0"],
+        lacks: &["(ruby.exitCode ?? 2)"],
+    },
+    Row {
+        name: "a state and a list from a variable",
+        files: &[
+            (
+                "r/defaults/main.yml",
+                "pkgs: []\npkg_state: installed\nup: started\nagain: restarted\n",
+            ),
+            (
+                "r/tasks/main.yml",
+                "- package: {name: \"{{ pkgs }}\", state: \"{{ pkg_state }}\"}\n- service: {name: web, state: \"{{ up }}\"}\n- service: {name: web, state: \"{{ again }}\", enabled: yes}\n  register: w\n- debug: {msg: x}\n  when: w is changed\n- package: {name: []}\n",
+            ),
+        ],
+        paths: &["r"],
+        status: 1,
+        has: &[
+            "package pkgs:\n    when: len(pkgs) > 0\n    state: \"present\" if pkg_state == \"installed\" else pkg_state",
+            "service \"web\":\n    state: up\n",
+            "service.restart \"web\" as w_3:\n    when: again == \"restarted\"",
+            "service.reload \"web\" as w:\n    when: again == \"reloaded\"",
+            "when: w_2.changed == true or w_3.changed == true or w.changed == true",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a line that the old pattern does not find",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  vars: {port: 80}\n  tasks:\n    - lineinfile: {path: /etc/a, regexp: '^#Port', line: \"Port {{ port }}\"}\n    - lineinfile: {path: /etc/b, regexp: '^#?Port', line: \"Port {{ port }}\"}\n    - lineinfile: {path: /etc/c, regexp: '^# en_US.UTF-8$', line: en_US.UTF-8}\n    - lineinfile: {path: /etc/d, line: \"a\\nb\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "pattern: \"(?:^#Port)|^$(regex.escape(\"Port $port\"))$$\"",
+            "pattern: \"^#?Port\"",
+            "pattern: '(?:^# en_US.UTF-8$)|^en_US\\.UTF-8$'",
+            "a.yml:5: note: if regexp of lineinfile finds several lines of the file, the step fails, and Ansible replaces the last of them",
+            "a.yml:8: not converted: ",
+        ],
+        lacks: &["a.yml:6: note", "a.yml:7: note"],
+    },
+    Row {
+        name: "a destination that is a directory",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {dir: /etc/web, v: \"1\"}\n  tasks:\n    - template: {src: a.conf.j2, dest: \"{{ dir }}/\"}\n    - copy: {src: b.txt, dest: /etc/x/}\n    - get_url: {url: \"https://a.org/b-{{ v }}.tgz?x=1\", dest: /opt/}\n    - get_url: {url: \"https://a.org/{{ dir }}\", dest: /opt/}\n",
+            ),
+            ("templates/a.conf.j2", "x\n"),
+            ("files/b.txt", "x\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "file \"$dir/a.conf.j2\":",
+            "file \"/etc/x/b.txt\":",
+            "to: \"/opt/b-$v.tgz\"",
+            "a.yml:8: not converted: get_url into a directory is not converted where the name of the file is not at the end of the URL",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "sysctl with a result and words for true and false",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  tasks:\n    - sysctl: name=k.a value=0 state=present reload=yes\n      register: s\n    - sysctl: {name: k.b, value: 0, sysctl_set: \"yes\", reload: \"no\"}\n    - debug: {msg: x}\n      when: s is changed\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "\"-p\", \"/etc/sysctl.conf\"] as s:",
+            "\"-w\", \"k.b=0\"]:",
+            "when: s_2.changed == true or s.changed == true",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "two repositories of one server",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  tasks:\n    - apt_repository: {repo: \"deb http://deb.debian.org/debian bookworm-backports main\"}\n    - apt_repository: {repo: \"deb http://deb.debian.org/debian sid main contrib\"}\n    - apt_repository: {repo: \"deb http://a.org/x stable main\", filename: x}\n    - apt_repository: {repo: \"deb http://b.org/x stable main\", filename: x}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "name: \"deb_debian_org_debian_bookworm_backports_main\"",
+            "name: \"deb_debian_org_debian_sid_main_contrib\"",
+            "a.yml:7: note: ",
+        ],
+        lacks: &["a.yml:4: note", "a.yml:6: note"],
+    },
+    Row {
+        name: "the result of a task and a handler that are left out",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: echo a\n      register: r\n      notify: h\n    - command: echo b\n      register: r\n      when: ansible_os_family == 'FreeBSD'\n    - debug: {msg: c}\n      when: r is changed\n    - debug: {msg: s}\n      when: r is skipped\n    - debug: {msg: \"{{ r.stdout }}\"}\n  handlers:\n    - name: h\n      command: \"true\"\n      when: ansible_os_family == 'FreeBSD'\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "handler h:\n    message \"The handler h has nothing to do\"",
+            "message \"c\":\n    when: false",
+            "message \"s\"\n",
+            "a.yml:13: not converted: the task that registers the result is left out, because Runcil does not run on its systems, so stdout has no value",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "facts in the defaults of a role and in comparisons",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles: [r]\n  tasks:\n    - debug: {msg: \"{{ b | default('none') }}\"}\n    - debug: {msg: old}\n      when: ansible_distribution_version | int < 9\n    - debug: {msg: arch}\n      when: ansible_os_family | lower == 'archlinux'\n    - debug: {msg: some}\n      when: ansible_os_family | lower in ['redhat', 'archlinux', 'freebsd']\n    - debug: {msg: \"{{ '/a/' | regex_replace('/*$', '/') }}{{ '/a/' | regex_replace('/*$', '') }}\"}\n",
+            ),
+            (
+                "r/defaults/main.yml",
+                "b: \"{{ ansible_system | lower }}-b\"\n",
+            ),
+            ("r/tasks/main.yml", "- debug: {msg: \"{{ b }}\"}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:4: not converted: the default of b in its role reads a fact, and only the role has the value",
+            "message \"old\":\n    when: (system.os.major ?? 0) < 9",
+            "when: system.os.family == \"arch\"",
+            "when: system.os.family in [\"redhat\", \"arch\"]",
+            "a.yml:11: not converted: regex_replace with the pattern \"/*$\" is not converted",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "files of known systems for another task",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: \"{{ ansible_os_family }}.yml\"\n    - include_vars: \"{{ ansible_os_family }}-{{ ansible_distribution_major_version }}.yml\"\n      when: ansible_os_family == 'RedHat'\n    - debug: {msg: \"{{ v }}\"}\n    - shell: echo a-local >> /tmp/log\n",
+            ),
+            ("vars/Alpine.yml", "v: Alpine\n"),
+            ("vars/Archlinux.yml", "v: Archlinux\n"),
+            ("vars/Debian.yml", "v: Debian\n"),
+            ("vars/RedHat.yml", "v: RedHat\n"),
+            ("vars/RedHat-9.yml", "v: RedHat-9\n"),
+            ("vars/Suse.yml", "v: Suse\n"),
+            ("vars/Fedora.yml", "v: Fedora\n"),
+            ("vars/FreeBSD.yml", "v: FreeBSD\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:3: note: these files are for no system that the converter knows, and are left out: FreeBSD.yml\n",
+        ],
+        lacks: &["Fedora.yml", "left out: RedHat-9"],
+    },
+    Row {
+        name: "include in the list of plays",
+        files: &[
+            (
+                "site.yml",
+                "- include: a.yml\n- hosts: all\n  gather_facts: no\n  tasks:\n    - include: t.yml\n",
+            ),
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - debug: {msg: a}\n",
+            ),
+            ("t.yml", "- debug: {msg: t}\n"),
+        ],
+        paths: &["site.yml"],
+        status: 0,
+        has: &[
+            "site.yml:1: note: the playbook a.yml became scenarios of its own",
+            "site.yml:5: note: include is read as import_tasks",
+            "message \"a\"",
+            "message \"t\"",
+        ],
+        lacks: &["site.yml:1: note: include is read"],
+    },
 ];
 
 #[test]
@@ -5924,7 +6111,7 @@ const CONDITIONS: &[(&str, &str)] = &[
     ("maybe is not skipped", "not maybe.skipped"),
     ("r.rc == 0", "r.exitCode == 0"),
     ("r.rc > 1", "(r.exitCode ?? -1) > 1"),
-    ("maybe.rc != 0", "(maybe.exitCode ?? -1) != 0"),
+    ("maybe.rc != 0", "(maybe.exitCode ?? 2) != 0"),
     ("maybe.stdout is defined", "maybe.text is present"),
     ("r.stdout == '5'", "r.text == \"5\""),
     ("'ok' in r.stdout", "contains(r.text, \"ok\")"),

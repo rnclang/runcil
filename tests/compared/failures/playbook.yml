@@ -1,0 +1,54 @@
+# What a task with failed_when or ignore_errors does if the operation cannot
+# start.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - command: no-such-program --version
+      register: missing
+      failed_when: false
+      changed_when: false
+    - copy:
+        dest: "{{ out }}/missing"
+        content: "{{ missing.rc }} {{ missing is failed }} {{ missing is changed }} {{ missing is succeeded }}"
+      when: missing.rc != 0
+    - command: sh -c "echo text; exit 3"
+      register: status
+      failed_when: false
+    - copy:
+        dest: "{{ out }}/status"
+        content: "{{ status.rc }} {{ status.stdout }} {{ status is failed }} {{ status is changed }}"
+    - command: no-such-program --version
+      register: ignored
+      ignore_errors: true
+    - copy:
+        dest: "{{ out }}/ignored"
+        content: "{{ ignored.rc }} {{ ignored is failed }}"
+      when: ignored.rc != 0
+    - shell: no-such-program --version
+      register: script
+      failed_when: false
+    - copy: {dest: "{{ out }}/script", content: "{{ script.rc }}"}
+    - command: ls
+      args: {chdir: "{{ out }}/none"}
+      failed_when: false
+    - file: {path: "{{ out }}/none", mode: "0600"}
+      failed_when: false
+    - slurp: {src: "{{ out }}/none"}
+      failed_when: false
+    - lineinfile: {path: "{{ out }}/none", line: x}
+      failed_when: false
+    - uri: {url: "http://127.0.0.1:9/"}
+      register: answer
+      failed_when: false
+    - copy: {dest: "{{ out }}/answer", content: "{{ answer.status }}"}
+      when: answer.status != 200
+    - command: "{{ item }}"
+      loop: [no-such-program, "true"]
+      register: each
+      failed_when: false
+    - copy: {dest: "{{ out }}/each", content: "{{ each is failed }}"}
+    - command: no-such-program --version
+      register: last
+      failed_when: last.rc not in [0, 1]
+    - copy: {dest: "{{ out }}/never", content: ""}
