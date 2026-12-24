@@ -3,6 +3,7 @@
 //! other values.
 
 use crate::args::Arg;
+use crate::jinja::{self, Expr, Op};
 use crate::play::{Play, Reason};
 use crate::typed::{self, Typed, level};
 use crate::value::Scalar;
@@ -45,6 +46,46 @@ impl Registered {
             tolerated,
             failure,
         }
+    }
+}
+
+/// Whether the condition of `until` is false for every module that failed.
+/// `register` names the result, and `status` is the status that a request
+/// expects.
+pub(crate) fn implies_success(condition: &Arg, register: &str, status: Option<&str>) -> bool {
+    match condition {
+        // A list joins its conditions with `and`.
+        Arg::List(items) => items.iter().any(|i| implies_success(i, register, status)),
+        a => a
+            .literal_text()
+            .and_then(|text| jinja::parse(text).ok())
+            .is_some_and(|e| succeeded(&e, register, status)),
+    }
+}
+
+/// Whether `e` is true only for a module that succeeded.
+fn succeeded(e: &Expr, register: &str, status: Option<&str>) -> bool {
+    let result = |e: &Expr| matches!(e, Expr::Name(n) if n == register);
+    let field = |e: &Expr, name: &str| matches!(e, Expr::Attr(r, f) if f == name && result(r));
+    let equal = |a: &Expr, b: &Expr| match b {
+        Expr::Int(0) if field(a, "rc") => true,
+        Expr::Int(n) if field(a, "status") => status == Some(n.to_string().as_str()),
+        Expr::Bool(false) => field(a, "failed"),
+        _ => false,
+    };
+    match e {
+        Expr::And(a, b) => succeeded(a, register, status) || succeeded(b, register, status),
+        Expr::Or(a, b) => succeeded(a, register, status) && succeeded(b, register, status),
+        Expr::Op(Op::Eq, a, b) => equal(a, b) || equal(b, a),
+        Expr::Test(r, name, _) => {
+            matches!(name.as_str(), "succeeded" | "success" | "successful") && result(r)
+        }
+        Expr::Not(e) => {
+            field(e, "failed")
+                || matches!(&**e, Expr::Test(r, name, _)
+                    if matches!(name.as_str(), "failed" | "failure") && result(r))
+        }
+        _ => false,
     }
 }
 

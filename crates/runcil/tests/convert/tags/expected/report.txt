@@ -1,3 +1,4 @@
 tags.yml:18: note: the result version is named version_var
+tags.yml:31: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
 tags.yml:35: note: the tag stage:prod is named stage_prod
 tags.yml:49: not converted: a tag inside rescue or always of a block is not converted: these steps run with their block

@@ -1,0 +1,2 @@
+# The modules of the roles import each other, so this directory is a project.
+language: 1

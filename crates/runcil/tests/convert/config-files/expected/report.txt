@@ -1,1 +1,2 @@
+config-files.yml:12: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
 config-files.yml:63: not converted: the mode 644 is a decimal number; write it as "0644"

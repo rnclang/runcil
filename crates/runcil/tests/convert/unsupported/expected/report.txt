@@ -5,8 +5,9 @@ unsupported.yml:7: not converted: the value of api_token is under !vault and is 
 unsupported.yml:10: not converted: the value of motd is not converted (the lookup file is not converted: give the value as a parameter or a resource, in {{ lookup('file', 'motd.txt') }}): give it as the parameter motd
 unsupported.yml:12: not converted: async and poll are not converted: Runcil has no tasks in the background
 unsupported.yml:17: not converted: run_once is not converted: a run over an inventory runs every step on every host; move the step into a scenario of its own and run it with --limit on one host
-unsupported.yml:21: not converted: delegate_to another host than localhost is not converted: declare an ssh session for that host and write the step on it
+unsupported.yml:21: not converted: delegate_to is converted only with localhost, on a task or a block: for another host declare an ssh session and write the step on it
 unsupported.yml:25: not converted: add_host is not converted: write the hosts and their groups into the inventory of the run
 unsupported.yml:30: not converted: group_by is not converted: write the hosts and their groups into the inventory of the run
 unsupported.yml:34: not converted: the template app.conf.j2 is not in templates/ next to the playbook
 unsupported.yml:39: not converted: the role common is not in roles/ next to the playbook: put it there and convert again
+unsupported.yml:43: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes

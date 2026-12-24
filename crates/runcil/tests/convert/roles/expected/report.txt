@@ -4,6 +4,7 @@ site.yml:9: note: these defaults of the role nginx are not parameters here: ngin
 site.yml:9: note: the role nginx runs common again: Ansible runs a role once in a play with the same variables
 site.yml:15: note: the variable app_version became the parameter app_version
 site.yml:15: note: these defaults of the role app are not parameters here: app_port, app_debug. Declare one and give it to the role to set it from outside
+roles/common/tasks/main.yml:13: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
 roles/common/tasks/main.yml:13: note: the play reads its host: a run with --inventory gives it to the parameter host
 roles/nginx/defaults/main.yml:13: note: no file of the role reads the default nginx_unused: it is left out
 roles/nginx/tasks/install.yml:1: note: the variable nginx_package became the parameter nginx_package

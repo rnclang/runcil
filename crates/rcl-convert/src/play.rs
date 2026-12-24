@@ -13,7 +13,7 @@ use crate::jinja::{self, Piece};
 use crate::listeners::{Call, lost, topics};
 use crate::modules::{self, Op};
 use crate::options::joined_and;
-use crate::results::Registered;
+use crate::results::{Registered, implies_success};
 use crate::roles::{Give, Outer, Project, Take};
 use crate::source::{self, File, Group, Handler, Item, Param, Prop, Step, Value};
 use crate::typed::{self, Absent, Given, Part, Ty, Typed, level};
@@ -215,6 +215,8 @@ pub(crate) struct Inherit {
     pub reads: Vec<String>,
     pub elevation: Elevation,
     pub ignore_errors: bool,
+    /// A block around the task has `delegate_to: localhost`.
+    pub local: bool,
     /// The tags that Ansible gives the task: its own and those of the blocks
     /// and of the play, the nearest first.
     pub tags: Vec<String>,
@@ -350,8 +352,8 @@ pub(crate) fn keyword_reason(key: &str) -> String {
                 "{key} is not converted: --forks and --max-failures of the run choose how hosts run"
             )
         }
-        "delegate_to" => "delegate_to another host than localhost is not converted: declare an \
-                          ssh session for that host and write the step on it"
+        "delegate_to" => "delegate_to is converted only with localhost, on a task or a block: for \
+                          another host declare an ssh session and write the step on it"
             .into(),
         "local_action" => {
             "local_action is not converted: write the step with the session local".into()
@@ -704,11 +706,16 @@ impl<'a> Play<'a> {
         nullable: bool,
         line: usize,
     ) -> Result<Binding, Reason> {
+        // The caller has a value, or the inventory shows one.
+        let known = self.hint(name).is_some() || self.project.in_inventory(name);
         let b = self.declare(name, ty, default, nullable, line)?;
-        self.note(
-            line,
-            format!("the variable {name} became the parameter {}", b.ident),
-        );
+        let mut text = format!("the variable {name} became the parameter {}", b.ident);
+        if let Some(files) = self.project.sealed().filter(|_| !known) {
+            text.push_str(&format!(
+                ", and can be a value of {files}, which is under a vault: declare it as a secret then"
+            ));
+        }
+        self.note(line, text);
         Ok(b)
     }
 
@@ -874,7 +881,7 @@ impl<'a> Play<'a> {
             None | Some(Found::Bound(_)) if self.st.pending.contains(name) => {
                 return Err(WAIT.into());
             }
-            None if let Some(reason) = self.foreign(name) => return Err(reason.clone()),
+            None if let Some(reason) = self.foreign(name) => return Err(reason),
             _ => {}
         }
         Ok(found)
@@ -1225,13 +1232,7 @@ impl<'a> Play<'a> {
         self.st.vars = inh.vars.clone();
         self.st.known.clone_from(&inh.known);
         self.keywords(node, &mut inh)?;
-        let delegate = match node.get("delegate_to").map(Arg::of) {
-            None => false,
-            Some(a) => match a.literal_text() {
-                Some("localhost" | "127.0.0.1") => true,
-                _ => return Err(keyword_reason("delegate_to")),
-            },
-        };
+        let delegate = inh.local;
         let mut args = Args::of(
             short,
             node.get(module).unwrap_or(node),
@@ -1309,6 +1310,12 @@ impl<'a> Play<'a> {
         }
         if let Some(u) = node.get("become_user") {
             inh.elevation.user = Some(Arg::of(u));
+        }
+        if let Some(host) = node.get("delegate_to").map(Arg::of) {
+            match host.literal_text() {
+                Some("localhost" | "127.0.0.1") => inh.local = true,
+                _ => return Err(keyword_reason("delegate_to")),
+            }
         }
         if let Some(i) = node.get("ignore_errors").map(Arg::of) {
             match self.boolean(&i, node.line)?.as_str() {
@@ -1514,12 +1521,13 @@ impl<'a> Play<'a> {
             }
             let c = self.result_cond(u, register.as_deref(), kind, line)?;
             // The status that the request expects is its own judgment.
-            let expected = ops
-                .last()
-                .and_then(|op| op.step.get("expect"))
-                .map(|status| format!("result.statusCode == {status}"));
+            let status = ops.last().and_then(|op| op.step.get("expect"));
+            let expected = status.map(|status| format!("result.statusCode == {status}"));
+            let judged = register
+                .as_deref()
+                .is_some_and(|r| implies_success(u, r, status));
             if expected.as_deref() != Some(c.code.as_str())
-                && let Some(failed) = until_failed(&c, kind)
+                && let Some(failed) = until_failed(&c, kind, judged)
             {
                 policy.push(Prop::expr("failedWhen", failed));
             }
@@ -1826,7 +1834,7 @@ impl<'a> Play<'a> {
     }
 
     fn block(&mut self, node: &Node, end: usize, inh: &Inherit) -> Result<Vec<Item>, Reason> {
-        const BLOCK_KEYS: [&str; 13] = [
+        const BLOCK_KEYS: [&str; 14] = [
             "block",
             "rescue",
             "always",
@@ -1835,6 +1843,7 @@ impl<'a> Play<'a> {
             "become",
             "become_user",
             "become_method",
+            "delegate_to",
             "ignore_errors",
             "tags",
             "vars",
@@ -2656,7 +2665,8 @@ fn kind_of(head: &str) -> typed::Kind {
 /// The condition `failedWhen` for the condition of `until`, or `None` where
 /// it is the judgment of the operation itself. Ansible tries again until the
 /// condition is true, and then the task still fails if the module failed.
-fn until_failed(c: &Typed, kind: typed::Kind) -> Option<String> {
+/// `judged` says that the condition is false for a module that failed.
+fn until_failed(c: &Typed, kind: typed::Kind, judged: bool) -> Option<String> {
     if matches!(
         c.code.as_str(),
         "result.exitCode == 0" | "result.succeeded" | "not result.failed"
@@ -2664,9 +2674,6 @@ fn until_failed(c: &Typed, kind: typed::Kind) -> Option<String> {
         return None;
     }
     let failed = c.negated();
-    let judged = c.code.contains("result.exitCode == 0")
-        || c.code.contains("result.statusCode ==")
-        || c.code.contains("result.succeeded");
     Some(match kind {
         typed::Kind::Process | typed::Kind::Http if !judged => {
             format!("result.failed or {}", failed.at(level::AND))

@@ -31,7 +31,10 @@ writes below the output directory and replaces no file there.
   (file:line)"`, with the text of the task as comments above it, under the
   tags and the `when` of the task. The scenario then runs up to that place
   and stops. Where there is a form to write instead, the reason names it.
-- Every file has its canonical text and passes `runcil check --os linux`.
+- Every file has its canonical text and passes `runcil check --os linux`, also
+  the whole directory at once. A role that runs another role imports a file
+  above its own directory, which only a project may do: the result has a
+  `runcil.yaml` then, with nothing but the version of the language.
 
 The command prints one line on standard error for each place that it did
 not convert, and notes about choices that you should check:
@@ -69,15 +72,15 @@ Nothing of the result stays then, so the command can run again.
 | `vars` of a task or a block | the values are put into the arguments |
 | `vars` of a play | a `values` block. Ansible evaluates a value where it is used: where a task sets a variable that the value reads, the converter puts the value in there |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |
-| `delegate_to: localhost` | the session `local` before the step. With `become` it is reported, also where `become` stands on the play, the role or the import |
+| `delegate_to: localhost` | the session `local` before the step. With `become` it is reported, also where `become` stands on the play, the role or the import. On a `block` it holds for each task in it; a file of tasks or a role in such a block is reported |
 | `block` without `rescue` and `always` | a `group` with the name of the block. A block without a name, and one whose `register` or `set_fact` is read after it, becomes a comment and its tasks, with its keywords on each of them. Ansible evaluates the condition of a block for each of its tasks: a task that sets a variable that the condition reads, also through another variable, is reported |
 | `block` with `rescue` or `always` | a `group` with `on failure` and `always`; with `rescue`, `policy: allowFail: true` |
 | `handlers` | `handler` declarations. Of two handlers with one name, `notify` finds the last. Ansible runs the notified handlers at the end of `pre_tasks`, `tasks` and `post_tasks`, a scenario once at its end: where another section follows, the steps since the first notification become a `group` with their handlers. See "Handlers" |
 
 A variable that the playbook does not define, such as one of the inventory,
 becomes a parameter, with a note. A value under `!vault` becomes a `secret`
-parameter and is reported. A name that is set inside a group cannot be read
-after it, and such a use is reported.
+parameter and is reported, also one of an inventory. A name that is set inside a
+group cannot be read after it, and such a use is reported.
 
 This is every keyword of a play, a role, a block and a task:
 
@@ -168,10 +171,10 @@ runs. Runcil does none of this, so such a path or word is reported.
 
 | Module | Runcil | Options |
 |---|---|---|
-| `apt`, `dnf`, `yum`, `package` | `package` | `name` (a list, a string with commas, or `name=version` for `apt`), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` as `refresh`. `cache_valid_time` is left out, because `package` refreshes the index only before a change. A version in a list of names, a pattern, a file, a URL and a group of packages are reported. So is `state: latest` with `notify`: `package` cannot tell whether it upgraded something. `apt` with only `update_cache` becomes `exec "apt-get update"`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf` and `yum` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` |
-| `service`, `systemd` | `service`, `service.restart`, `service.reload` | `name`, `state` (`started`, `stopped`, `restarted`, `reloaded`), `enabled`. `daemon_reload` adds `systemd.reload` of `std/systemd` before. `scope` other than `system`, `masked` and `daemon_reexec` are reported |
-| `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`. `lstrip_blocks: yes` and `trim_blocks: no` are reported |
-| `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result and declared as a resource), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak`). `remote_src` and `force: no` are reported |
+| `apt`, `dnf`, `yum`, `package` | `package` | `name` (a list, a string with commas, or `name=version` for `apt`), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` as `refresh`. `cache_valid_time` other than 0 gives `refresh: true` too, as in Ansible. The time itself is left out, because `package` refreshes the index only before a change. A version in a list of names, a pattern, a file, a URL and a group of packages are reported. So is `state: latest` with `notify`: `package` cannot tell whether it upgraded something. `apt` with only `update_cache` becomes `exec "apt-get update"`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf` and `yum` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` |
+| `service`, `systemd` | `service`, `service.restart`, `service.reload` | `name`, `state` (`started`, `stopped`, `restarted`, `reloaded`), `enabled`. `daemon_reload` adds `systemd.reload` of `std/systemd` before. `scope` other than `system`, `masked` (also `masked: no`, which unmasks the unit) and `daemon_reexec` are reported. `no_block: yes` is left out with a note |
+| `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`, also for a symbolic link. `lstrip_blocks: yes` and `trim_blocks: no` are reported |
+| `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result and declared as a resource), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak`), `follow`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. `remote_src` and `force: no` are reported |
 | `file` | `file`, `directory`, `link` | `path`, `state` (`file`, `directory`, `link`, `absent`), `owner`, `group`, `mode`, `src` of a link. `recurse`, `touch` and `hard` are reported. The converter cannot see what the path names: without `state` it writes `file`, and for `absent` a `file` with `state: "absent"`. Both fail on a directory, and then the step is a `directory`. `directory` gives the owner and the mode to the last directory only, Ansible also to the ones that it makes on the way |
 | `lineinfile` | `file.line` | `path`, `line`, `regexp` as `pattern`, `search_string` (escaped into `pattern`), `state`, `create`, `owner`, `group`, `mode`, `validate`, `insertafter: EOF`. Other places, `backrefs` and `backup` are reported |
 | `blockinfile` | `file.block` | `path`, `block` (an empty one is reported), `marker` (Ansible's marker is written out, so the blocks that Ansible wrote are found), `state`, `create`, `owner`, `group`, `mode`, `validate` |
@@ -182,7 +185,7 @@ runs. Runcil does none of this, so such a path or word is reported.
 | `authorized_key` | `openssh.authorizedKey` of `std/openssh` | `user`, `key` (one key; a URL is reported), `state`. `exclusive` and `manage_dir: no` are reported |
 | `apt_repository` | `apt.repository` of `std/apt` | `repo` (`deb [arch=...] url suite components`), `filename` as `name`. The next `apt` step refreshes the index, as `apt_repository` does, unless the task has `update_cache: no`. The file is `<name>.sources`: remove the `<name>.list` that Ansible wrote |
 | `yum_repository` | `yum.repository` of `std/yum` | `name`, `baseurl`, `description`, `gpgkey`, `gpgcheck`, `enabled` |
-| `get_url` | `net.download` | `url`, `dest` as `to`, `mode`, `checksum` (`sha256:` only), `url_username`, `url_password`. The file is fetched and compared every time, unless it has the checksum |
+| `get_url` | `net.download` | `url`, `dest` as `to`, `mode`, `checksum` (`sha256:` only), `url_username`, `url_password`. The file is fetched and compared every time, unless it has the checksum. A symbolic link at `dest` stays, as for `copy` |
 | `uri` | `http.get`, `http.post`, `http.put`, `http.patch`, `http.delete` | `url`, `method`, `status_code` as `expect` (200 without it, as in Ansible), `body` (raw), `url_username`, `url_password` |
 | `stat` | `fs.stat` | `path` |
 | `slurp` | `fs.read` | `src` |
@@ -486,13 +489,15 @@ optional fields.
 | `r.status`, `r.content`, `r.json` of `uri` | `r.statusCode`, `r.body`, `json.decode(r.body)` |
 | `r.content \| b64decode` of `slurp` | `r.output` |
 
-A step with a condition, with `ignore_errors`, `creates` or `removes` can
-have no result. The converter writes a value in its place, such as
-`r.text ?? ""` and `r.exitCode ?? -1`; Ansible stops at an undefined
-variable there. The results of a loop are reported. In `until`, `failed_when`
-and `changed_when`, the registered name becomes `result`. `until` becomes
-`failedWhen` with the opposite condition, or nothing where it asks whether the
-command succeeded.
+A step with a condition, with `ignore_errors`, `creates` or `removes` can have
+no result. The converter writes a value in its place, such as `r.text ?? ""` and
+`r.exitCode ?? -1`; Ansible stops at an undefined variable there. The results of
+a loop are reported. In `until`, `failed_when` and `changed_when`, the
+registered name becomes `result`. `until` becomes `failedWhen` with the opposite
+condition, or nothing where it asks whether the command succeeded. A command
+that failed still fails the task in Ansible when the condition is true:
+`failedWhen` starts with `result.failed or` then, unless the condition is false
+for each command that failed.
 
 **Facts.** A play that reads a fact gets the step `facts as system` at its
 start.
@@ -532,7 +537,11 @@ file without marks of Jinja2 becomes a resource.
 An inventory in the INI or the YAML form becomes an inventory file of Runcil
 with the name of the input: `hosts` and `hosts.ini` give `hosts.yaml`. The
 files of `group_vars/` and `host_vars/` next to the inventory, and next to the
-playbooks of the same command, go into it. Name both in one command:
+playbooks of the same command, go into it: the ones that Ansible reads, in its
+order. For the group `web` that is the directory `web/` or else the first of
+`web`, `web.yml`, `web.yaml` and `web.json`; in a directory, the files with one
+of these endings or without one, also in the directories below. So a backup
+such as `main.yml.bak` is not read. Name both in one command:
 
 ```sh
 runcil convert site.yml production.ini -o converted
@@ -568,8 +577,13 @@ These places are reported:
 
 - a value with an expression, such as `"{{ base }}/shop"`: an inventory holds
   only data;
-- a value under a vault, and passwords such as `ansible_password`: declare a
-  secret in the scenario;
+- a value under a vault. The variable becomes a `secret` of the scenario, and of
+  each role that reads it, and no host has a value for it in the inventory. So
+  does a variable whose value reads such a variable. The names in a file that is
+  under a vault as a whole are not known: a variable that no file sets becomes a
+  secret if its name starts with `vault_`. For any other one, the note names the
+  file. A run takes one value of a secret for all its hosts;
+- passwords such as `ansible_password`: the run asks for them;
 - a name of a host or a group with other characters than letters, digits, `.`,
   `-` and `_`, and a host with the name of a group;
 - the other variables `ansible_*` of the connection. A note says how a run

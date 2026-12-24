@@ -124,9 +124,7 @@ fn golden_cases() {
             .collect();
         got.insert("report.txt".into(), report.into_bytes());
         got.insert("status".into(), format!("{status}\n").into_bytes());
-        // A module of a role imports those of other roles, above its own
-        // directory.
-        let mut check = vec!["check", "--os", "linux", "--project-root", "."];
+        let mut check = vec!["check", "--os", "linux"];
         check.extend(scenarios.iter().map(String::as_str));
         let (checked, diagnostics) = if scenarios.is_empty() {
             (0, String::new())
@@ -2634,6 +2632,162 @@ const ROWS: &[Row] = &[
         ],
         lacks: &["values:"],
     },
+    // Modules.
+    Row {
+        name: "until keeps the failure of a command unless the condition rules it out",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      register: r\n      until: r.rc == 0 or 'already' in r.stdout\n    - command: b\n      register: r\n      until: r.rc == 0 and 'done' in r.stdout\n    - command: c\n      register: r\n      until: \"'done' in r.stdout\"\n    - command: d\n      register: r\n      until: r is succeeded or r.rc == 0\n    - command: e\n      register: r\n      until: [not r.failed, \"'done' in r.stdout\"]\n    - command: f\n      register: r\n      until: r.rc == 0\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"a\" as r:\n    policy:\n        attempts: 4\n        delay: 5s\n        failedWhen: result.failed or not (result.exitCode == 0 or contains(result.text, \"already\"))\n",
+            "        failedWhen: not (result.exitCode == 0 and contains(result.text, \"done\"))\n",
+            "        failedWhen: result.failed or not contains(result.text, \"done\")\n",
+            "        failedWhen: result.failed and result.exitCode != 0\n",
+            "        failedWhen: not (not result.failed and contains(result.text, \"done\"))\n",
+            "exec \"f\"",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "until keeps the failure of a request unless the condition rules it out",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - uri: {url: \"http://a\", return_content: true}\n      register: r\n      until: r.status == 200 or 'up' in r.content\n    - uri: {url: \"http://b\", return_content: true}\n      register: r\n      until: r.status == 200 and 'up' in r.content\n    - uri: {url: \"http://c\", status_code: 204}\n      register: r\n      until: r.status == 200\n    - uri: {url: \"http://d\"}\n      register: r\n      until: r.status == 200\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "failedWhen: result.failed or not (result.statusCode == 200 or contains(result.body, \"up\"))",
+            "failedWhen: not (result.statusCode == 200 and contains(result.body, \"up\"))",
+            "failedWhen: result.failed or result.statusCode != 200",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "cache_valid_time refreshes the index",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - apt: {name: one, cache_valid_time: 3600}\n    - apt: {name: two, cache_valid_time: 3600, update_cache: false}\n    - apt: {name: three, cache_valid_time: 0}\n    - apt: {name: four, cache_valid_time: \"{{ valid | int }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "package \"one\":\n    refresh: true\n",
+            "package \"two\":\n    refresh: true\n",
+            "package \"three\"\n",
+            "package \"four\":\n    refresh: valid != 0\n",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "masked and no_block of systemd",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - systemd: {name: a, masked: false, enabled: true, state: started}\n    - systemd: {name: b, masked: true}\n    - systemd: {name: c, state: restarted, no_block: true}\n    - systemd: {name: d, state: restarted, no_block: false}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: masked is not converted: write a step for systemctl unmask",
+            "a.yml:4: not converted: masked is not converted: write a step for systemctl mask",
+            "a.yml:5: note: no_block is left out",
+            "service.restart \"d\"",
+        ],
+        lacks: &["service \"a\"", "a.yml:6"],
+    },
+    Row {
+        name: "copy and get_url over a symbolic link",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - copy: {dest: /a, content: a, follow: true}\n    - copy: {dest: /b, content: b}\n    - copy: {dest: /c, content: c, follow: false}\n    - get_url: {url: \"http://d\", dest: /d}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:4: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link",
+            "file \"/a\"",
+            "file \"/c\"",
+        ],
+        lacks: &["a.yml:3", "a.yml:5", "a.yml:6"],
+    },
+    Row {
+        name: "get_url alone over a symbolic link",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - get_url: {url: \"http://d\", dest: /d}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:3: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a block with delegate_to localhost",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - delegate_to: localhost\n      block:\n        - command: one\n        - debug: msg=two\n        - name: inner\n          block:\n            - command: three\n          rescue:\n            - command: four\n    - command: five\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "local.exec \"one\"",
+            "\nmessage \"two\"",
+            "local.exec \"three\"",
+            "local.exec \"four\"",
+            "\nexec \"five\"",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "what a block with delegate_to does not reach",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - delegate_to: localhost\n      block:\n        - import_tasks: one.yml\n        - command: two\n          become: true\n    - delegate_to: other\n      block:\n        - command: three\n",
+            ),
+            ("one.yml", "- command: one\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: delegate_to of the block around import_tasks is not converted: write it on the tasks",
+            "a.yml:6: not converted: delegate_to localhost with become is not converted",
+            "a.yml:8: not converted: delegate_to is converted only with localhost",
+        ],
+        lacks: &["exec \"three\""],
+    },
+    Row {
+        name: "a role that depends on another role makes the output a project",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            ("roles/web/meta/main.yml", "dependencies: [common]\n"),
+            ("roles/web/tasks/main.yml", "- command: web\n"),
+            ("roles/common/tasks/main.yml", "- command: common\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "import \"../common/common.rcl\" as common",
+            "\nlanguage: 1\n",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "roles that import nothing make no project",
+        files: &[
+            ("a.yml", "- hosts: all\n  roles: [web]\n"),
+            ("roles/web/tasks/main.yml", "- command: web\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[],
+        lacks: &["language: 1"],
+    },
     // Defaults.
     Row {
         name: "defaults that read other variables",
@@ -3394,6 +3548,224 @@ const ROWS: &[Row] = &[
         ],
         lacks: &["port: 80, level"],
     },
+    Row {
+        name: "the files of variables that Ansible reads",
+        files: &[
+            ("hosts", "[web]\nweb01\n"),
+            ("group_vars/all.yml", "e: all\nf: all\ng: all\n"),
+            ("group_vars/web/main.yml", "e: web\n"),
+            ("group_vars/web/main.yml.bak", "e: BACKUP\n"),
+            ("group_vars/web/main.yml.orig", "e: BACKUP\n"),
+            ("group_vars/web/main.yml~", "e: BACKUP\n"),
+            ("group_vars/web/.main.yml", "e: BACKUP\n"),
+            ("group_vars/web/net/ports.yml", "f: below\n"),
+            ("group_vars/web/net.d/ports.yml", "f: BACKUP\n"),
+            ("group_vars/web/plain", "g: plain\n"),
+            ("group_vars/web/values.json", "{\"h\": \"json\"}\n"),
+            ("group_vars/web.yml", "e: BACKUP\n"),
+            ("host_vars/web01.yml", "i: host\n"),
+            ("host_vars/web01.yaml", "i: BACKUP\n"),
+        ],
+        paths: &["hosts"],
+        status: 0,
+        has: &[
+            "  all: {vars: {e: all, f: all, g: all}}\n",
+            "  web: {vars: {e: web, f: below, g: plain, h: json}}\n",
+            "i: host",
+            "group_vars/web.yml:1: note: the file is left out: Ansible reads group_vars/web for web",
+            "host_vars/web01.yaml:1: note: the file is left out: Ansible reads host_vars/web01.yml for web01",
+        ],
+        lacks: &["BACKUP"],
+    },
+    Row {
+        name: "the order of the files of variables",
+        files: &[
+            ("hosts", "[web]\nweb01\n"),
+            ("group_vars/web/a.yml", "x: first\ny: first\n"),
+            ("group_vars/web/b/c.yml", "x: second\n"),
+            ("group_vars/web/d.yml", "y: third\n"),
+        ],
+        paths: &["hosts"],
+        status: 0,
+        has: &["{x: second, y: third}"],
+        lacks: &["first"],
+    },
+    Row {
+        name: "a value of group_vars under a vault is a secret of the scenario and of the role",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: web\n  roles: [app]\n  tasks:\n    - copy: {dest: /a, content: \"p={{ db_password }}\"}\n",
+            ),
+            ("hosts", "[web]\nweb01\n"),
+            (
+                "group_vars/web.yml",
+                "db_password: !vault |\n    $ANSIBLE_VAULT;1.1;AES256\n    3132\nport: 80\n",
+            ),
+            (
+                "roles/app/tasks/main.yml",
+                "- copy: {dest: /b, content: \"q={{ db_password }}:{{ port }}\"}\n",
+            ),
+        ],
+        paths: &["a.yml", "hosts"],
+        status: 1,
+        has: &[
+            "secret db_password: string",
+            "group_vars/web.yml:1: not converted: the value of db_password is not converted: it is under !vault; give it as a secret",
+            "the variable db_password became the secret db_password: the inventory has it under a vault",
+            "using:\n        db_password: db_password\n",
+            "port: 80",
+        ],
+        lacks: &["param db_password", "$ANSIBLE_VAULT", "3132"],
+    },
+    Row {
+        name: "values under a vault in an inventory and in host_vars",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: web\n  tasks:\n    - copy: {dest: /a, content: \"{{ one }}\"}\n    - copy: {dest: /b, content: \"{{ two }}\"}\n    - copy: {dest: /c, content: \"{{ three }}\"}\n",
+            ),
+            (
+                "hosts.yml",
+                "web:\n  hosts:\n    web01:\n    web02: {two: plain}\n  vars:\n    one: !vault |\n      $ANSIBLE_VAULT;1.1;AES256\n      3132\n",
+            ),
+            (
+                "host_vars/web01.yml",
+                "two: !vault |\n    $ANSIBLE_VAULT;1.1;AES256\n    3132\nthree: \"x-{{ one }}\"\n",
+            ),
+        ],
+        paths: &["a.yml", "hosts.yml"],
+        status: 1,
+        has: &[
+            "secret one: string",
+            "secret two: string",
+            "secret three: string",
+            "hosts.yml:4: not converted: the value of two is not converted: another value of it is under a vault, so it is a secret",
+            "host_vars/web01.yml:4: not converted: the value of three is not converted: it reads a value under a vault; give it as a secret",
+        ],
+        lacks: &["param ", "plain}"],
+    },
+    Row {
+        name: "the default of a role that the inventory has under a vault",
+        files: &[
+            ("a.yml", "- hosts: web\n  roles: [app]\n"),
+            ("hosts", "[web]\nweb01\n"),
+            (
+                "group_vars/web.yml",
+                "db_password: !vault |\n    $ANSIBLE_VAULT;1.1;AES256\n    3132\n",
+            ),
+            ("roles/app/defaults/main.yml", "db_password: changeme\n"),
+            (
+                "roles/app/tasks/main.yml",
+                "- copy: {dest: /b, content: \"{{ db_password }}\"}\n",
+            ),
+        ],
+        paths: &["a.yml", "hosts"],
+        status: 1,
+        has: &[
+            "secret db_password: string",
+            "using:\n        db_password: db_password\n",
+        ],
+        lacks: &["changeme", "param db_password"],
+    },
+    Row {
+        name: "a file of group_vars under a vault",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: web\n  vars: {shop: a}\n  roles: [r]\n  tasks:\n    - copy: {dest: /a, content: \"{{ db_password }}\"}\n    - copy: {dest: /b, content: \"{{ vault_key }}\"}\n    - copy: {dest: /c, content: \"{{ api_key }}\"}\n    - copy: {dest: /d, content: \"{{ port }}\"}\n    - command: \"ls {{ dir }}\"\n",
+            ),
+            ("hosts", "[web]\nweb01\n"),
+            (
+                "roles/r/tasks/main.yml",
+                "- copy: {dest: /r, content: \"{{ shop }}\"}\n",
+            ),
+            (
+                "group_vars/web/vars.yml",
+                "db_password: \"{{ vault_db_password }}\"\nport: 80\ndir: \"{{ base | default('/srv') }}/app\"\n",
+            ),
+            (
+                "group_vars/web/vault.yml",
+                "$ANSIBLE_VAULT;1.1;AES256\n3132\n",
+            ),
+        ],
+        paths: &["a.yml", "hosts"],
+        status: 1,
+        has: &[
+            "secret db_password: string",
+            "secret vault_key: string",
+            "param api_key: string",
+            "param dir: string",
+            "the variable vault_key became the secret vault_key: it can be a value of group_vars/web/vault.yml, which is under a vault",
+            "vars.yml:1: not converted: the value of db_password is not converted: it reads a value under a vault; give it as a secret",
+            "write the value, or give it as a secret if it reads a value under a vault",
+            "a.yml:7: note: the variable api_key became the parameter api_key, and can be a value of group_vars/web/vault.yml, which is under a vault: declare it as a secret then",
+            "a.yml:8: note: the variable port became the parameter port\n",
+            "roles/r/tasks/main.yml:1: note: the variable shop became the parameter shop\n",
+            "group_vars/web/vault.yml:1: not converted: the file is under a vault",
+        ],
+        lacks: &["3132"],
+    },
+    Row {
+        name: "a part of a value under a vault",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: web\n  tasks:\n    - copy: {dest: /a, content: \"{{ db.password }}\"}\n",
+            ),
+            ("hosts", "[web]\nweb01\n"),
+            (
+                "group_vars/web.yml",
+                "db:\n  user: shop\n  password: !vault |\n    $ANSIBLE_VAULT;1.1;AES256\n    3132\n",
+            ),
+        ],
+        paths: &["a.yml", "hosts"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: a part of db in the inventory is under a vault: write that part into a variable of its own",
+        ],
+        lacks: &["param db"],
+    },
+    Row {
+        name: "a playbook under a vault",
+        files: &[("a.yml", "$ANSIBLE_VAULT;1.1;AES256\n3132\n")],
+        paths: &["a.yml"],
+        status: 2,
+        has: &["a.yml: the file is under a vault, and nothing decrypts it here"],
+        lacks: &[],
+    },
+    Row {
+        name: "an inventory under a vault",
+        files: &[("hosts", "$ANSIBLE_VAULT;1.1;AES256\n3132\n")],
+        paths: &["hosts"],
+        status: 2,
+        has: &["hosts: the file is under a vault, and nothing decrypts it here"],
+        lacks: &[],
+    },
+    Row {
+        name: "a file of tasks and the vars of a role under a vault",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: web\n  roles: [app]\n  tasks:\n    - import_tasks: t.yml\n",
+            ),
+            ("t.yml", "$ANSIBLE_VAULT;1.1;AES256\n3132\n"),
+            (
+                "roles/app/vars/main.yml",
+                "$ANSIBLE_VAULT;1.1;AES256\n3132\n",
+            ),
+            ("roles/app/tasks/main.yml", "- command: \"run {{ key }}\"\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "t.yml:1: not converted: the file is under a vault",
+            "a.yml:4: not converted: the file t.yml is not a list of tasks",
+            "roles/app/vars/main.yml:1: not converted: the file is under a vault",
+            "the variable key became the parameter key, and can be a value of",
+        ],
+        lacks: &["3132"],
+    },
     // Playbooks of playbooks, and a role as the input.
     Row {
         name: "a playbook imports others",
@@ -3487,10 +3859,7 @@ fn small_playbooks() {
                 .map(|w| format!("has {w:?}")),
         );
         if status != 2 {
-            let (status, text) = runcil(
-                &dir.join("out"),
-                &["check", "--os", "linux", "--project-root", ".", "."],
-            );
+            let (status, text) = runcil(&dir.join("out"), &["check", "--os", "linux", "."]);
             if status != 0 {
                 wrong.push(format!("check {status}: {text}"));
             }

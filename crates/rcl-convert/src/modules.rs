@@ -428,14 +428,28 @@ fn package(
         _ => args.get(&["name", "pkg"]),
     };
     let stale = p.st.stale_index && matches!(module, "apt" | "package");
-    let refresh = match args.get(&["update_cache", "update-cache"]) {
+    let update = match args.get(&["update_cache", "update-cache"]) {
         _ if stale => "true".into(),
         Some(a) => p.boolean(&a, line)?,
         None => "false".into(),
     };
-    // package refreshes the index only before a change, so a time of
-    // validity has nothing left to limit.
-    args.ignore(&["cache_valid_time"]);
+    // A time of validity asks for a fresh index too, also with update_cache:
+    // no. package refreshes it only before a change, so the time itself has
+    // nothing left to limit.
+    let refresh = match args.get(&["cache_valid_time"]) {
+        Some(a) if update != "true" => {
+            let time = p.int(&a, line)?;
+            match (update.as_str(), time.as_str()) {
+                (_, "0") => update,
+                (_, t) if t.parse::<i64>().is_ok() => "true".into(),
+                ("false", _) => format!("{time} != 0"),
+                _ => {
+                    return Err("update_cache and cache_valid_time that are both computed are not converted: write one of them as a value".into());
+                }
+            }
+        }
+        _ => update,
+    };
     let every = matches!(&names, Some(Arg::Scalar { value: Scalar::Str(s), .. }) if s == "*");
     // upgrade of apt: full and dist may remove packages, as allowRemove.
     let (upgrade, allow_remove) = if module == "apt" {
@@ -625,6 +639,26 @@ fn service(
     {
         return Err("daemon_reexec is not converted".into());
     }
+    if module == "systemd" {
+        if let Some(s) = args.get(&["scope"])
+            && s.literal_text() != Some("system")
+        {
+            return Err("a scope other than system is not converted".into());
+        }
+        if let Some(masked) = opt_bool(p, args, &["masked"], line)? {
+            let name = if masked { "mask" } else { "unmask" };
+            return Err(format!(
+                "masked is not converted: write a step for systemctl {name}, and the others without masked"
+            ));
+        }
+        if opt_bool(p, args, &["no_block"], line)? == Some(true) {
+            p.note(
+                line,
+                "no_block is left out: the step waits until the change of the unit has ended"
+                    .into(),
+            );
+        }
+    }
     let mut ops = Vec::new();
     if reload {
         let alias = p.import("std/systemd");
@@ -683,19 +717,12 @@ fn service(
             "{module} with neither state nor enabled does nothing"
         ));
     }
-    if module == "systemd" {
-        if let Some(s) = args.get(&["scope"])
-            && s.literal_text() != Some("system")
-        {
-            return Err("a scope other than system is not converted".into());
-        }
-        if opt_bool(p, args, &["masked"], line)? == Some(true) {
-            return Err("masked is not converted".into());
-        }
-        args.ignore(&["no_block"]);
-    }
     Ok(ops)
 }
+
+/// The note about a symbolic link at the path of a file. The report has it
+/// once, because it holds for every such task.
+pub(crate) const THROUGH_LINKS: &str = "if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes";
 
 /// `copy` and `template`: a file with a content.
 fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
@@ -711,6 +738,9 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
     }
     if opt_bool(p, args, &["remote_src"], line)? == Some(true) {
         return Err("remote_src is not converted".into());
+    }
+    if opt_bool(p, args, &["follow"], line)? != Some(true) {
+        p.note(line, THROUGH_LINKS.into());
     }
     if opt_bool(p, args, &["force"], line)? == Some(false) {
         return Err("force: no is not converted: file always writes the content".into());
@@ -1564,6 +1594,7 @@ fn yum_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
 fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let url = required(p, args, &["url"], line)?;
     let dest = required_path(p, args, &["dest"], line)?;
+    p.note(line, THROUGH_LINKS.into());
     let mut step = Step::new("net.download", Some(url));
     step.prop("to", dest);
     if let Some(a) = args.get(&["mode"]) {

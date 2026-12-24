@@ -27,6 +27,7 @@ mod template;
 mod typed;
 mod uses;
 mod value;
+mod vaults;
 pub mod yaml;
 
 use std::fmt;
@@ -105,6 +106,11 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
             continue;
         }
         let text = std::fs::read_to_string(path).map_err(|e| Error(format!("{shown}: {e}")))?;
+        if vaults::is_sealed(&text) {
+            return Err(Error(format!(
+                "{shown}: the file is under a vault, and nothing decrypts it here: convert a copy of it in plain text"
+            )));
+        }
         if text.starts_with("#!") {
             return Err(Error(format!(
                 "{shown}: a program that writes an inventory is not run: convert its output"
