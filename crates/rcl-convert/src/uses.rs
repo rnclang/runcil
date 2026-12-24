@@ -71,6 +71,30 @@ pub fn joined(a: &Ty, b: &Ty) -> Ty {
     }
 }
 
+/// The type `a` with the fields that only `b` has and that can be missing.
+/// They are the ones that a role reads and its own default does not show.
+pub fn with_optional(a: &Ty, b: &Ty) -> Ty {
+    match (a, b) {
+        (Ty::List(a), Ty::List(b)) => Ty::List(Box::new(with_optional(a, b))),
+        (Ty::Record(a), Ty::Record(b)) => {
+            let twin = |f: &Field| b.iter().find(|g| g.name == f.name);
+            let mut out: Vec<Field> = a
+                .iter()
+                .map(|f| Field {
+                    ty: twin(f).map_or_else(|| f.ty.clone(), |g| with_optional(&f.ty, &g.ty)),
+                    ..f.clone()
+                })
+                .collect();
+            let more = b
+                .iter()
+                .filter(|g| g.optional && a.iter().all(|f| f.name != g.name));
+            out.extend(more.cloned());
+            Ty::Record(out)
+        }
+        _ => a.clone(),
+    }
+}
+
 /// The type of the elements of a list by the uses of the loop variable
 /// `name`: a record if something reads a field of it. The uses of the
 /// variable are removed.

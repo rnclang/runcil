@@ -485,6 +485,9 @@ impl Play<'_> {
 
     /// Makes a value of the scenario a parameter of the template.
     pub(crate) fn pass(&mut self, e: &Expr, t: Typed) -> Result<Typed, Reason> {
+        if t.is_nothing() {
+            return Ok(t);
+        }
         // A literal needs no parameter.
         let number = t.code.bytes().all(|b| b.is_ascii_digit());
         if t.constant().is_some() || number || (t.known.is_some() && t.parts.is_some()) {

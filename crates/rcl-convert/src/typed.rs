@@ -421,6 +421,11 @@ impl Typed {
         }
     }
 
+    /// Whether no value can stand here.
+    pub fn is_nothing(&self) -> bool {
+        self.code == "null" && matches!(self.absent, Absent::Undefined(_))
+    }
+
     /// A condition with its negation.
     pub fn test(code: String, level: u8, not: String, not_level: u8) -> Typed {
         Typed {

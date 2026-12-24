@@ -2665,6 +2665,8 @@ impl<'a> Play<'a> {
             Some(hint) => t.ty.common(&hint).unwrap_or_else(|| t.ty.clone()),
             None => t.ty.clone(),
         };
+        let used = self.uses.get(name).and_then(|u| u.ty.as_ref());
+        let ty = used.map_or(ty.clone(), |used| uses::with_optional(&ty, used));
         let constant = names_read(arg).is_empty()
             && match &t.ty {
                 Ty::List(item) => item.is_scalar(),

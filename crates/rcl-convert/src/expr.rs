@@ -770,10 +770,9 @@ impl Play<'_> {
                         "the key {name} of the mapping is not a string, and Ansible does not find it with one"
                     ));
                 }
-                let field = fields
-                    .iter()
-                    .find(|f| f.name == name)
-                    .ok_or_else(|| format!("the mapping has no key {name}"))?;
+                let Some(field) = fields.iter().find(|f| f.name == name) else {
+                    return Ok(Typed::nothing(&format!("the key {name}")));
+                };
                 let code = if is_name(name) {
                     format!("{}.{name}", b.at(level::ATOM))
                 } else {
@@ -1531,6 +1530,9 @@ impl Play<'_> {
             Expr::Name(_) | Expr::Attr(..) => self.expr(e, None, line)?,
             _ => return Err("defined is converted only for a name and a field".into()),
         };
+        if t.is_nothing() {
+            return Ok(Typed::bool(false));
+        }
         let code = t.at(level::SUM);
         let (yes, no) = match &t.absent {
             // A parameter that is not given is null, and so is the parameter
@@ -1570,6 +1572,9 @@ impl Play<'_> {
                 .known
                 .ok_or("the filter comment is converted only for a text that the input gives")?;
             return Ok(Typed::text(&crate::comment::comment(&text, args)?));
+        }
+        if name == "indent" {
+            return self.indent(e, args, line);
         }
         if !args.named.is_empty() {
             return Err(unknown(format!("the filter {name} with named arguments")));
@@ -1828,6 +1833,42 @@ impl Play<'_> {
         }
     }
 
+    /// The filter `indent`: spaces in front of every line but the first one,
+    /// and of an empty line only with `blank`.
+    fn indent(&mut self, e: &Expr, args: &Args, line: usize) -> Result<Typed, Reason> {
+        let (mut width, mut first, mut blank) = (4, false, false);
+        let places = ["width", "first", "blank"].into_iter().zip(&args.list);
+        let named = args
+            .named
+            .iter()
+            .map(|(name, value)| (name.as_str(), value));
+        for given in places.chain(named) {
+            match given {
+                ("width", Expr::Int(n)) => width = *n,
+                ("first", Expr::Bool(b)) => first = *b,
+                ("blank", Expr::Bool(b)) => blank = *b,
+                (name, _) => return Err(format!("{name} of the filter indent is not converted")),
+            }
+        }
+        let spaces = usize::try_from(width).unwrap_or_default();
+        let spaces = " ".repeat(spaces);
+        let t = self.string_arg(e, line)?;
+        let code = if blank {
+            format!("replace({}, \"\\n\", \"\\n{spaces}\")", t.code)
+        } else {
+            format!(
+                "regex.replace({}, '\\n([^\\n])', \"\\n{spaces}$${{1}}\")",
+                t.code
+            )
+        };
+        let code = Typed::new(code, Ty::Str, level::ATOM);
+        if !first {
+            return Ok(code);
+        }
+        let parts = code.into_parts()?;
+        Ok(Typed::joined([vec![Part::Text(spaces)], parts].concat()))
+    }
+
     /// The string that Ansible makes of a value.
     fn string_of(&mut self, t: Typed) -> Result<Typed, Reason> {
         let t = t.present()?;
@@ -1884,6 +1925,7 @@ impl Play<'_> {
         let t = self.expr(e, hint.as_ref(), line)?;
         let out = match &t.absent {
             Absent::Never | Absent::Omit => t,
+            _ if t.is_nothing() => d.clone(),
             _ => {
                 let ty =
                     t.ty.common(&d.ty)

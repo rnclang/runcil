@@ -3446,6 +3446,32 @@ const ROWS: &[Row] = &[
         lacks: &[],
     },
     Row {
+        name: "keys that the data of a role does not have",
+        files: &[
+            (
+                "site.yml",
+                "- hosts: all\n  vars:\n    app: {name: shop}\n  roles:\n    - r\n  tasks:\n    - debug: {msg: \"{{ app.port | default(80) }}\"}\n    - command: a\n      when: app.port is defined\n",
+            ),
+            (
+                "roles/r/defaults/main.yml",
+                "vhosts:\n  - name: local.dev\n    root: /srv\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- debug: {msg: \"{{ item.name }} {{ item.alias | default('none') }}\"}\n  loop: \"{{ vhosts }}\"\n- debug: {msg: \"{{ item.admin }}\"}\n  loop: \"{{ vhosts }}\"\n  when: item.admin is defined\n",
+            ),
+        ],
+        paths: &["site.yml"],
+        status: 0,
+        has: &[
+            "    root: string\n    alias?: string\n    admin?: string\n",
+            "message \"$(item.name) $(item.alias ?? \"none\")\":\n",
+            "message \"80\"\n",
+            "exec \"a\":\n    when: false\n",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "keys that are not strings",
         files: &[(
             "a.yml",
@@ -5093,6 +5119,7 @@ const CONDITIONS: &[(&str, &str)] = &[
     ),
     ("name is regex('b$')", "regex.matches(name, 'b$')"),
     ("port is number and enabled", "enabled"),
+    ("app.missing is defined", "false"),
     (
         "r.stdout is version('5.10', '>=')",
         "version.ge(r.text, \"5.10\")",
@@ -5231,7 +5258,11 @@ const REPORTED: &[(&str, &str)] = &[
         "port == '80'",
         "a comparison of two values with different types",
     ),
-    ("app.missing", "the mapping has no key missing"),
+    ("app.missing", "the key missing can be undefined there"),
+    (
+        "name | indent(first=enabled)",
+        "first of the filter indent is not converted",
+    ),
     ("override", "override can be undefined there"),
     ("'a' if enabled", "an if without else is not converted"),
     (

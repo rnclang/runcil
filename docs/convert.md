@@ -421,7 +421,10 @@ reads a secret becomes a value of the module, with a note.
 An empty list as the default does not say what it holds. The loops over it do:
 `item.name` gives its elements a field `name`, and `item.state |
 default('present')` an optional field `state`. The converter declares a type
-with these fields. A field that nothing gives a type is a string.
+with these fields. A field that nothing gives a type is a string. A default with
+elements shows its fields itself, and gets the optional ones that the role reads
+and the default does not have. A key that a mapping does not have is no value:
+`is defined` is `false` and `default(d)` is `d`.
 
 **A module keeps its names.** These uses are reported where they stand,
 because Ansible shares the names of a role with the whole play:
@@ -552,6 +555,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `basename`, `dirname` | `regex.replace` with a pattern |
 | `unique`, `sort` | `unique`, `sort`. `sort` puts capital letters first, where Jinja2 ignores the case; a note says so |
 | `comment` | The text with the signs of a comment, for a text that the input gives, such as `ansible_managed`. The styles and the arguments of Ansible, except `newline` and the counts |
+| `indent` | `regex.replace` that puts the spaces in front of every line but the first one, with literal arguments |
 | `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. A pattern outside of the subset of RE2 that Runcil has is reported. `$` is the end of the text; in Python it is also the place in front of a line break at the end, and a note says so |
 
 Every other filter, test and function is reported, except for the tests in an
