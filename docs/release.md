@@ -17,7 +17,7 @@ Steps 1 and 2 do not depend on each other. A kit belongs to a Rust release,
 so step 2 is done once for each release of Rust and skipped if
 `gh release view kit-<rust version> --repo rnclang/runcil` finds it.
 
-The commands below make release 0.1.0 with Rust 1.100.1. They run in
+The commands below make release 0.1.0 with Rust 1.101.0. They run in
 checkouts of the two repositories next to each other, `runcil/` and
 `runtime/`, with the [GitHub CLI](https://cli.github.com/) signed in.
 
@@ -183,15 +183,15 @@ commit=$(git rev-parse origin/master)
 Then:
 
 ```sh
-git tag -a kit-1.100.1 -m "kit-1.100.1" "$commit"
-git push origin kit-1.100.1
+git tag -a kit-1.101.0 -m "kit-1.101.0" "$commit"
+git push origin kit-1.101.0
 ```
 
 Check:
 
 ```sh
-gh run list --repo rnclang/runcil --workflow kits.yml --branch kit-1.100.1
-gh release view kit-1.100.1 --repo rnclang/runcil
+gh run list --repo rnclang/runcil --workflow kits.yml --branch kit-1.101.0
+gh release view kit-1.101.0 --repo rnclang/runcil
 ```
 
 The run is green, and the release has five files: `SHA256SUMS` and
@@ -202,7 +202,7 @@ release.
 
 ```sh
 git switch -c build/release-0.1.0 origin/master
-cargo xtask lock --runtime v0.1.0 --kits kit-1.100.1
+cargo xtask lock --runtime v0.1.0 --kits kit-1.101.0
 ```
 
 The command downloads all eight archives and checks each against
@@ -322,7 +322,7 @@ gh release delete v0.1.0 --repo rnclang/runcil
 GitHub never accepts the name of its tag again, because the release was
 immutable. The next release of `runcil` or of the runtime has the next
 version. The tag of the kits has the version of Rust and no other number, so
-after the removal of `kit-1.100.1` a pull request has to give the tag another
+after the removal of `kit-1.101.0` a pull request has to give the tag another
 form, in `kits.yml` and in `cargo xtask lock`.
 
 Nobody can replace a file of a release. `toolchain.lock` of a published

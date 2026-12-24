@@ -117,27 +117,48 @@ web.file "/etc/motd":
     content: "Welcome\n"
 
 web.exec ["/opt/app/bin/migrate"]:
-    creates: "/var/lib/app/migrated"
+    policy:
+        timeout: 2h
 ```
 
 ```sh
 runcil run --reconnect-timeout 30m deploy.rcl
 ```
 
-- What happens to the step that the loss ended depends on the step. `file`,
-  `directory`, `link`, a command with `readOnly: true`, and one with `creates`
-  or `removes` run again, up to three times. This needs no `policy`.
-- Another command fails with `RCL5304`, because nobody knows how far it got.
-  Give it `creates` if it leaves a file.
-- `timeout` of a step stands still while the run waits. `timeout` of a group
-  around the step does not.
+- `file`, `directory`, `link` and a command with `readOnly: true` run again, up
+  to three times. This needs no `policy`.
+- Every other command of `exec` or `sh` goes on while the machine is away. When
+  it is back, the step has everything that the command printed, and its exit
+  code.
+- `timeout` of a command goes on while the run waits, because the command does
+  too. For every other step it stands still. `timeout` of a group around the
+  step goes on in both cases.
+- If the machine does not come back in time, the step fails with `RCL5304`. The
+  command can still run there.
 - The first connection to a machine gets only three tries, with waits of 1 and
   3 seconds, so that a wrong address fails soon. With `0s` the same holds after
   a loss, and a step runs again only if its `policy` has tries left.
 - A quiet connection counts as lost after about 90 seconds. `keepAlive` of the
   session sets this.
-- The run lives on this computer. Nothing goes on while it sleeps, and a closed
-  terminal cancels the run.
+- The run lives on this computer. No further step starts while it sleeps, and a
+  closed terminal cancels the run.
+
+Some commands cannot go on without their connection. Such a command runs again
+if it has `creates` or `removes`. Without them it fails with `RCL5304`, because
+nobody knows how far it got:
+
+- One with `stdin`.
+- Every one in a run with `--reconnect-timeout 0s`.
+- One on a machine without `dd`, `tee`, `wc` or the other usual tools.
+- One whose output is secret, on macOS. The output waits in a file on the
+  machine, and for a secret one that has to be a file in memory, below
+  `/dev/shm`.
+
+The output of every other command waits in a directory below `/tmp` that only
+its user can read. It is gone as soon as the run has it. If nobody asks for it,
+the machine removes it after the command has ended and `reconnectTimeout` plus
+one minute has passed. If a computer sleeps so long that the output is gone, the
+step fails with `RCL5304`. The command does not start a second time.
 
 ## Secrets
 
