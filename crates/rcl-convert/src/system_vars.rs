@@ -53,6 +53,8 @@ enum Choice {
         rules: Vec<Rule>,
         /// The last file is the one for every other system.
         whole: bool,
+        /// What has a value where the condition of the task is false.
+        outside: Vec<String>,
         /// The condition of the task.
         when: Box<Typed>,
     },
@@ -244,10 +246,10 @@ impl Play<'_> {
 
     /// Whether the task includes variables from the first file that exists.
     pub(crate) fn chooses_vars(&self, node: &Node) -> bool {
-        node.entries()
-            .unwrap_or_default()
-            .iter()
-            .any(|(k, _)| k.text().and_then(modules::short_name) == Some("include_vars"))
+        let entries = node.entries().unwrap_or_default().iter();
+        let mut vars =
+            entries.filter(|(k, _)| k.text().and_then(modules::short_name) == Some("include_vars"));
+        vars.any(|(_, v)| by_system::loops(node, &Arg::of(v.get("file").unwrap_or(v))))
     }
 
     /// The files that the task `node` chooses from.
@@ -294,6 +296,12 @@ impl Play<'_> {
         }
         let (skip, rules, unknown) = self.rules(node, file)?;
         let cases = self.files_of(&rules);
+        if rules.is_empty() && skip {
+            if !unknown.is_empty() {
+                self.unknown_files(node.line, &unknown);
+            }
+            return Ok(Vec::new());
+        }
         if cases.is_empty() || cases.len() != rules.len() {
             return Err(
                 "include_vars finds no file in vars/ for a system that the converter knows".into(),
@@ -314,6 +322,7 @@ impl Play<'_> {
         let choice = Choice::Rules {
             rules,
             whole,
+            outside: [inh.known.as_slice(), when.no.as_slice()].concat(),
             when: Box::new(when.clone()),
         };
         out.extend(self.block_of(node, inh, &cases, &choice, selected)?);
@@ -503,8 +512,8 @@ impl Play<'_> {
                 return Ok((value, t, reads));
             }
             Choice::Match(subject) => subject,
-            Choice::Rules { rules, whole, when } => {
-                let t = self.first_value(name, cases, rules, *whole, when, &mut reads)?;
+            Choice::Rules { .. } => {
+                let t = self.first_value(name, cases, choice, &mut reads)?;
                 return Ok((t.to_value(), t, reads));
             }
         };
@@ -577,22 +586,34 @@ impl Play<'_> {
         &mut self,
         name: &str,
         cases: &[Case],
-        rules: &[Rule],
-        whole: bool,
-        when: &Typed,
+        choice: &Choice,
         reads: &mut Reads,
     ) -> Result<Typed, Reason> {
+        let Choice::Rules {
+            rules,
+            whole,
+            outside,
+            when,
+        } = choice
+        else {
+            return Err("the file does not have it".into());
+        };
         let line = cases[0].vars.line;
-        let before = match self.lookup(name) {
+        // The value from before, where the condition of the task is true, and
+        // where it is false. The condition can say that there is one.
+        let (before, elsewhere) = match self.lookup(name) {
             Some(Found::Bound(b)) => {
                 reads.extend(self.reads_of(&b.ident));
-                self.bound(&b)
+                let inside = std::mem::replace(&mut self.st.known, outside.clone());
+                let elsewhere = self.bound(&b);
+                self.st.known = inside;
+                (self.bound(&b), elsewhere)
             }
             Some(Found::Value(_)) => {
                 return Err("it has another value in other tasks".into());
             }
             Some(Found::Hidden(reason)) => return Err(reason),
-            None => Typed::nothing(name),
+            None => (Typed::nothing(name), Typed::nothing(name)),
         };
         // Files with the same value share a condition. Those from one place of
         // the list can move in front of each other, because a system has only
@@ -620,7 +641,7 @@ impl Play<'_> {
             }
         }
         let differ = "its values have different types in the files of the systems";
-        let last = if whole { groups.pop() } else { None };
+        let last = if *whole { groups.pop() } else { None };
         let mut out = last.map_or_else(|| before.clone(), |(_, t)| t);
         for (rules, t) in groups.into_iter().rev() {
             if t.code != out.code {
@@ -628,8 +649,12 @@ impl Play<'_> {
                 out = chosen(&test, t, out).ok_or(differ)?;
             }
         }
-        if when.constant() != Some(true) && out.code != before.code {
-            out = chosen(when, out, before).ok_or(differ)?;
+        if when.constant() != Some(true) {
+            out = if out.code == elsewhere.code {
+                elsewhere
+            } else {
+                chosen(when, out, elsewhere).ok_or(differ)?
+            };
         }
         match &out.ty {
             Ty::Empty => Err("an empty list is not converted: its elements have no type".into()),

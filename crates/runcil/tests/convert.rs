@@ -2652,6 +2652,26 @@ const ROWS: &[Row] = &[
         lacks: &["not converted", "fail"],
     },
     Row {
+        name: "include_vars that finds nothing, and one that keeps a tested value",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: \"{{ item }}\"\n      with_first_found:\n        - files: [none.yml]\n          skip: true\n    - include_vars: x.yml\n      when: ansible_os_family == 'Debian'\n    - include_vars: y.yml\n      when: name is defined\n    - command: \"serve {{ name }}\"\n    - include_vars: x.yml\n      with_first_found:\n        - files: [none.yml]\n          skip: true\n",
+            ),
+            ("vars/x.yml", "name: a\n"),
+            ("vars/y.yml", "name: b\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "    name: \"a\" if system.os.family == \"debian\" else null\n",
+            "    name_2: \"b\" if name has value else name\n",
+            "a.yml:11: not converted: name can be undefined there",
+            "a.yml:12: not converted: the loop with_first_found is not converted",
+        ],
+        lacks: &["a.yml:3: not converted"],
+    },
+    Row {
         name: "first_found as a lookup, without a file for every system",
         files: &[
             (
@@ -3253,6 +3273,38 @@ const ROWS: &[Row] = &[
             "tune:\n    when: tuned and system.os.family != \"debian\"\n",
         ],
         lacks: &["not converted"],
+    },
+    Row {
+        name: "an include that the system chooses in its other places",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars:\n    data:\n      - include_tasks: \"{{ ansible_os_family }}.yml\"\n  tasks:\n    - include_tasks: tasks/more.yml\n    - include_tasks: \"{{ item }}\"\n      with_first_found:\n        - files: [none.yml]\n          skip: true\n    - include_tasks: \"{{ ansible_os_family }}.yml\"\n      when: enabled\n      vars: {enabled: false}\n    - include_tasks: \"loop-{{ ansible_os_family }}.yml\"\n      loop: [a, b]\n      loop_control: {loop_var: site}\n    - include_tasks: \"{{ picked }}\"\n      with_first_found: [picked.yml]\n      loop_control: {loop_var: picked}\n    - command: change\n      notify: setup\n  handlers:\n    - name: setup\n      include_tasks: \"{{ ansible_os_family }}.yml\"\n",
+            ),
+            (
+                "tasks/more.yml",
+                "- include_tasks: \"{{ item }}\"\n  with_first_found: [\"near-{{ ansible_os_family }}.yml\", fallback.yml]\n",
+            ),
+            ("near-Debian.yml", "- command: near\n"),
+            ("tasks/fallback.yml", "- command: fallback\n"),
+            ("Debian.yml", "- command: debian\n"),
+            ("loop-Debian.yml", "- command: \"open {{ site }}\"\n"),
+            ("picked.yml", "- command: \"cat {{ picked }}\"\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "near_Debian:\n    when: system.os.family == \"debian\"\n",
+            "fallback:\n    when: system.os.family != \"debian\"\n",
+            "    each: site in [\"a\", \"b\"]\n",
+            "a.yml:17: not converted: the loop with_first_found is not converted",
+            "a.yml:23: not converted: include_tasks with a computed name",
+        ],
+        lacks: &[
+            "a.yml:7: not converted",
+            "param enabled",
+            "param site: string\n\nfacts",
+        ],
     },
     Row {
         name: "includes that are reported",

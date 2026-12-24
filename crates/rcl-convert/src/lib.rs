@@ -246,7 +246,7 @@ fn playbook(project: &Project, path: &Path, text: &str, imported: bool) -> Resul
     project.read(&shown);
     let mut doc =
         yaml::parse(text).map_err(|e| Error(format!("{shown}:{}: {}", e.line, e.message)))?;
-    project.spread(&mut doc, path);
+    project.spread(&mut doc, path, &[]);
     let Some(plays) = doc.items() else {
         return Err(Error(format!(
             "{shown}:{}: a playbook is a list of plays",

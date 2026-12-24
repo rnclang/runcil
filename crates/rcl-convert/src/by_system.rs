@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::args::Arg;
 use crate::expr::{DISTRIBUTIONS, FAMILIES};
 use crate::jinja::{self, Expr, Op, Piece};
-use crate::play::Reason;
+use crate::play::{Reason, names_in};
 use crate::value::Scalar;
 use crate::yaml::{self, Kind, Node};
 
@@ -178,13 +178,17 @@ fn fits(parts: &[Part], file: &str, out: &mut Tests) -> bool {
                 Fact::Major => c.is_ascii_digit(),
                 _ => c.is_ascii_digit() || c == '.',
             };
+            // All these characters have one byte. The text after the fact can
+            // start with one of them, so a shorter value can fit.
             let end = file.find(|c| !part(c)).unwrap_or(file.len());
-            let value = file[..end].trim_end_matches('.');
-            if value.is_empty() || !fits(rest, &file[value.len()..], out) {
-                return false;
+            for end in (1..=end).rev() {
+                let value = &file[..end];
+                if !value.ends_with('.') && fits(rest, &file[end..], out) {
+                    out.insert(0, (fact, value.to_owned()));
+                    return true;
+                }
             }
-            out.insert(0, (fact, value.to_owned()));
-            return true;
+            return false;
         }
     };
     for name in names {
@@ -560,6 +564,22 @@ fn files(dirs: &[PathBuf], sub: &str) -> Vec<String> {
     out
 }
 
+/// The name that a task gives the variable of its loop.
+fn loop_name(node: &Node) -> Option<&str> {
+    node.get("loop_control")?.get("loop_var")?.text()
+}
+
+/// Whether `file` is what the loop `with_first_found` of the task finds.
+pub(crate) fn loops(node: &Node, file: &Arg) -> bool {
+    let found = node.get("with_first_found").is_some();
+    let lookup = |text: &str| text.contains("first_found");
+    let text = file.scalar().and_then(|s| match s {
+        Scalar::Template(text) => Some(text.as_str()),
+        _ => None,
+    });
+    found && !text.is_some_and(lookup) && first_found(node, file).is_some()
+}
+
 /// The list of `first_found` in a task: that of `with_first_found`, or the
 /// one that the lookup names.
 fn first_found(node: &Node, file: &Arg) -> Option<Result<Node, Reason>> {
@@ -573,9 +593,7 @@ fn first_found(node: &Node, file: &Arg) -> Option<Result<Node, Reason>> {
     match e {
         Expr::Name(name) => {
             let list = node.get("with_first_found")?;
-            let control = node.get("loop_control").and_then(|c| c.get("loop_var"));
-            let item = control.and_then(Node::text).unwrap_or("item");
-            (name == item).then(|| Ok(list.clone()))
+            (name == loop_name(node).unwrap_or("item")).then(|| Ok(list.clone()))
         }
         Expr::Call(f, args) if matches!(f.as_ref(), Expr::Name(n) if n == "lookup") => {
             match args.list.as_slice() {
@@ -593,49 +611,75 @@ fn first_found(node: &Node, file: &Arg) -> Option<Result<Node, Reason>> {
     }
 }
 
+/// The lists of tasks in a play. A handler keeps its one name, so an include
+/// among the handlers is not spread.
+const LISTS: [&str; 3] = ["pre_tasks", "tasks", "post_tasks"];
+
+/// The lists of tasks in a block.
+const BLOCKS: [&str; 3] = ["block", "rescue", "always"];
+
 /// Puts a task for each file in the place of a task that includes the tasks
-/// of a file which the system chooses. `path` is the file of `node`. `notes`
-/// gets the line of a task and the files that are for no known system.
-pub(crate) fn spread(node: &mut Node, path: &Path, notes: &mut Vec<(usize, Vec<String>)>) {
-    match &mut node.kind {
-        Kind::Scalar(_) => {}
-        Kind::Map(entries) => entries.iter_mut().for_each(|(_, v)| spread(v, path, notes)),
-        Kind::Seq(items) => {
-            let old = std::mem::take(items);
-            for mut item in old {
-                match tasks(&item, path) {
-                    Some((new, unknown)) => {
-                        if !unknown.is_empty() {
-                            notes.push((item.line, unknown));
-                        }
-                        items.extend(new);
-                    }
-                    None => {
-                        spread(&mut item, path, notes);
-                        items.push(item);
-                    }
+/// of a file which the system chooses. `node` is a playbook or a file of
+/// tasks, and `dirs` are the directories where Ansible looks for the files.
+/// `notes` gets the line of a task and the files that are for no known system.
+pub(crate) fn spread(node: &mut Node, dirs: &[PathBuf], notes: &mut Vec<(usize, Vec<String>)>) {
+    let Kind::Seq(items) = &mut node.kind else {
+        return;
+    };
+    for mut item in std::mem::take(items) {
+        if let Some((new, unknown)) = tasks(&item, dirs) {
+            if !unknown.is_empty() {
+                notes.push((item.line, unknown));
+            }
+            items.extend(new);
+            continue;
+        }
+        let inner: &[&str] = if item.get("hosts").is_some() {
+            &LISTS
+        } else {
+            &BLOCKS
+        };
+        if let Kind::Map(entries) = &mut item.kind {
+            for (key, value) in entries {
+                if key.text().is_some_and(|k| inner.contains(&k)) {
+                    spread(value, dirs, notes);
                 }
             }
         }
+        items.push(item);
     }
 }
 
 /// The tasks for the files of `node`, and the files for no known system.
 /// `None` if it is another task.
-fn tasks(node: &Node, path: &Path) -> Option<(Vec<Node>, Vec<String>)> {
+fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {
     let (key, value) = node.entries()?.iter().find(|(k, _)| {
         let key = k.text().unwrap_or_default();
         key.strip_prefix("ansible.builtin.").unwrap_or(key) == "include_tasks"
     })?;
     let name = value.get("file").unwrap_or(value);
-    let names = Names::of(node, &Arg::of(name))?.ok()?;
-    let here = path.parent()?;
-    let mut dirs = vec![here.to_owned()];
-    let above = here.ancestors().skip(1);
-    dirs.extend(above.filter(|d| d.ends_with("tasks")).map(Path::to_owned));
-    let (rules, unknown) = names.rules(&dirs, node.get("when")).ok()?;
-    if rules.is_empty() {
+    let file = Arg::of(name);
+    // Another loop than the one over the names is not converted.
+    if node.get("with_first_found").is_some() && !loops(node, &file) {
         return None;
+    }
+    let names = Names::of(node, &file)?.ok()?;
+    let (rules, unknown) = names.rules(dirs, node.get("when")).ok()?;
+    if rules.is_empty() {
+        return names.skip.then_some((Vec::new(), unknown));
+    }
+    // The tasks of the file can read the name of the file.
+    if let Some(chosen) = loop_name(node).filter(|_| loops(node, &file)) {
+        let reads = |rule: &Rule| {
+            let paths = dirs.iter().map(|d| d.join(&rule.file));
+            let text = paths.filter_map(|p| std::fs::read_to_string(p).ok()).next();
+            let mut words = Vec::new();
+            names_in(&text.unwrap_or_default(), &mut words);
+            words.iter().any(|w| w == chosen)
+        };
+        if rules.iter().any(reads) {
+            return None;
+        }
     }
     let mut out = Vec::new();
     for (i, rule) in rules.iter().enumerate() {
@@ -679,7 +723,7 @@ pub(crate) fn guard(node: &Node, rules: &[Rule], module: &str) -> Option<Node> {
     let Kind::Map(entries) = &mut out.kind else {
         return None;
     };
-    entries.retain(|(k, _)| matches!(k.text(), Some("when" | "tags")));
+    entries.retain(|(k, _)| matches!(k.text(), Some("when" | "tags" | "vars")));
     let text = format!("{module} has no file for this system");
     set(&mut out, "fail", {
         let msg = (scalar(node, "msg"), scalar(node, &text));
@@ -694,7 +738,9 @@ pub(crate) fn guard(node: &Node, rules: &[Rule], module: &str) -> Option<Node> {
 /// The task with more conditions, and without what chooses the file.
 fn under(node: &Node, conditions: &[String]) -> Node {
     let mut out = node.clone();
-    if let Kind::Map(entries) = &mut out.kind {
+    if let Kind::Map(entries) = &mut out.kind
+        && node.get("with_first_found").is_some()
+    {
         entries.retain(|(k, _)| !matches!(k.text(), Some("with_first_found" | "loop_control")));
     }
     if conditions.is_empty() {
@@ -784,6 +830,11 @@ mod tests {
                 "{{ ansible_distribution + '-' + ansible_distribution_version }}.yml",
                 "Ubuntu-24.04.yml",
                 "ansible_distribution == 'Ubuntu' and ansible_distribution_version == '24.04'",
+            ),
+            (
+                "{{ ansible_distribution }}-{{ ansible_distribution_major_version }}1.yml",
+                "Debian-121.yml",
+                "ansible_distribution == 'Debian' and ansible_distribution_major_version == '12'",
             ),
             (
                 "{{ ansible_distribution }}-{{ ansible_distribution_release }}.yml",
