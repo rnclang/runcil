@@ -1731,7 +1731,7 @@ impl Play<'_> {
         inh: &Inherit,
         dependency: bool,
     ) -> Result<Vec<Item>, Reason> {
-        const KEYS: [&str; 10] = [
+        const KEYS: [&str; 11] = [
             "role",
             "name",
             "when",
@@ -1742,6 +1742,7 @@ impl Play<'_> {
             "become_method",
             "environment",
             "ignore_errors",
+            "no_log",
         ];
         self.st.expansions = 0;
         self.st.depth = 0;
@@ -2552,6 +2553,9 @@ impl Play<'_> {
                 key: "using".into(),
                 value: Value::Block(using),
             });
+        }
+        if inh.hidden {
+            step.prop("sensitive", "true");
         }
         Ok(step)
     }

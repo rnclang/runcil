@@ -1106,6 +1106,9 @@ impl<'a> Gen<'a> {
             row.push(("sensitive", fields));
             row.push(("sensitive_count", Word::Int(count)));
         }
+        if op.private {
+            row.push(("private", Word::Int(1)));
+        }
         Ok(row)
     }
 

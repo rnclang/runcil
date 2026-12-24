@@ -6047,6 +6047,44 @@ const ROWS: &[Row] = &[
         ],
         lacks: &[],
     },
+    Row {
+        name: "no_log hides what a step shows",
+        files: &[
+            (
+                "play.yml",
+                "- hosts: all\n  tasks:\n    - name: Setting the password\n      command: a\n      no_log: true\n      register: r\n    - command: b\n      when: r.rc == 0 and r is changed and 'x' in r.stdout\n    - copy: {content: \"{{ r.stdout }}\", dest: /etc/x}\n    - user: {name: \"{{ item.name }}\"}\n      loop: [{name: u}]\n      no_log: \"{{ hide }}\"\n    - block:\n        - command: c\n        - command: d\n          no_log: false\n      no_log: true\n    - import_tasks: more.yml\n      no_log: true\n",
+            ),
+            ("more.yml", "- command: e\n"),
+        ],
+        paths: &["play.yml"],
+        status: 0,
+        has: &[
+            "exec \"a\" as r:\n    title: \"Setting the password\"\n    sensitive: true\n",
+            "exec \"b\":\n    when: r.exitCode == 0",
+            "    each: item in [{name: \"u\"}]\n    sensitive: true\n",
+            "play.yml:10: note: no_log is decided by {{ hide }}: here nothing shows the arguments and the result, whatever its value",
+            "exec \"c\":\n    sensitive: true\n",
+            "more:\n    sensitive: true\n",
+            "exec \"e\"\n",
+        ],
+        lacks: &["param hide", "exec \"d\":\n    sensitive"],
+    },
+    Row {
+        name: "a hidden result in a place that everybody reads",
+        files: &[(
+            "play.yml",
+            "- hosts: all\n  no_log: true\n  tasks:\n    - command: a\n      register: r\n    - debug: {msg: \"{{ r.rc }}\"}\n    - debug: {var: r}\n    - stat: {path: /a}\n      register: s\n    - command: \"b {{ s.stat.size }}\"\n      when: s.stat.exists\n    - command: c\n      when: s.stat.exists\n",
+        )],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "play.yml:6: not converted: a secret in ",
+            "play.yml:7: not converted: a secret in ",
+            "play.yml:10: not converted: a secret in a command is not converted",
+            "exec \"c\":\n    when: s.output != null\n    sensitive: true\n",
+        ],
+        lacks: &[],
+    },
 ];
 
 #[test]

@@ -175,6 +175,9 @@ pub struct State {
     pub(crate) fed: bool,
     /// The results of the processes that got a secret: their output is one.
     pub(crate) protected: HashSet<String>,
+    /// The results of the tasks with `no_log`: every field of theirs is a
+    /// secret.
+    pub(crate) private: HashSet<String>,
     /// The condition that is converted belongs to `assert`.
     pub(crate) asserting: bool,
     /// The template that is being converted.
@@ -268,6 +271,8 @@ pub(crate) struct Inherit {
     pub last: bool,
     /// A block or a file of tasks around the task has a condition.
     pub conditional: bool,
+    /// `no_log`: nothing shows what the task gets and gives.
+    pub hidden: bool,
     pub env: Vec<(String, Arg)>,
     /// A block around the task gives an environment.
     block_env: bool,
@@ -302,7 +307,7 @@ impl Inherit {
 }
 
 /// The keywords of a task that are converted.
-const TASK_KEYS: [&str; 23] = [
+const TASK_KEYS: [&str; 24] = [
     "name",
     "when",
     "loop",
@@ -326,11 +331,12 @@ const TASK_KEYS: [&str; 23] = [
     "args",
     "delegate_to",
     "check_mode",
+    "no_log",
 ];
 
 /// The other keywords of a task, block or play of Ansible: they are
 /// reported where they stand.
-const OTHER_KEYS: [&str; 31] = [
+const OTHER_KEYS: [&str; 30] = [
     "action",
     "any_errors_fatal",
     "async",
@@ -344,7 +350,6 @@ const OTHER_KEYS: [&str; 31] = [
     "ignore_unreachable",
     "local_action",
     "module_defaults",
-    "no_log",
     "poll",
     "port",
     "remote_user",
@@ -396,7 +401,6 @@ pub(crate) fn keyword_reason(key: &str) -> String {
         "local_action" => {
             "local_action is not converted: write the step with the session local".into()
         }
-        "no_log" => "no_log is not converted: declare the values as secrets".into(),
         "vars_files" => "vars_files is not converted: give the values as parameters".into(),
         "vars_prompt" => "vars_prompt is not converted: give the values as parameters".into(),
         k if k.starts_with("with_") => format!("the loop {k} is not converted"),
@@ -1535,6 +1539,21 @@ impl<'a> Play<'a> {
                 _ => return Err("an ignore_errors that a variable decides is not converted".into()),
             }
         }
+        if let Some(n) = node.get("no_log").map(Arg::of) {
+            // Only what the run shows depends on it, so a variable is no
+            // reason to show a value that it can hide.
+            inh.hidden = match n.scalar() {
+                Some(Scalar::Template(_)) => {
+                    let text = n.raw().unwrap_or_default();
+                    let text = format!(
+                        "no_log is decided by {text}: here nothing shows the arguments and the result, whatever its value"
+                    );
+                    self.note(node.line, text);
+                    true
+                }
+                _ => self.boolean(&n, node.line)? == "true",
+            };
+        }
         if let Some(e) = node.get("environment") {
             match Arg::of(e) {
                 Arg::Map(entries) => {
@@ -1844,6 +1863,9 @@ impl<'a> Play<'a> {
                     step.head
                 ));
             }
+            if inh.hidden {
+                props.push(Prop::expr("sensitive", "true"));
+            }
             let mut policy = policy.clone();
             let head = step.head.as_str();
             // The output of a program that failed can be read then.
@@ -1944,6 +1966,9 @@ impl<'a> Play<'a> {
                 self.bind(name, binding);
                 if self.st.fed {
                     self.st.protected.insert(alias.clone());
+                }
+                if inh.hidden {
+                    self.st.private.insert(alias.clone());
                 }
                 step.alias = Some(alias);
             }
@@ -2218,7 +2243,7 @@ impl<'a> Play<'a> {
     }
 
     fn block(&mut self, node: &Node, end: usize, inh: &Inherit) -> Result<Vec<Item>, Reason> {
-        const BLOCK_KEYS: [&str; 14] = [
+        const BLOCK_KEYS: [&str; 15] = [
             "block",
             "rescue",
             "always",
@@ -2232,6 +2257,7 @@ impl<'a> Play<'a> {
             "tags",
             "vars",
             "environment",
+            "no_log",
             "notify",
         ];
         for (k, _) in node.entries().unwrap_or_default() {
@@ -2394,7 +2420,7 @@ impl<'a> Play<'a> {
     /// Converts the play `node` into a file.
     pub fn play(&mut self, node: &Node, end: usize) -> Option<File> {
         let entries = node.entries()?;
-        const PLAY_KEYS: [&str; 16] = [
+        const PLAY_KEYS: [&str; 17] = [
             "name",
             "hosts",
             "become",
@@ -2410,6 +2436,7 @@ impl<'a> Play<'a> {
             "environment",
             "gather_facts",
             "ignore_errors",
+            "no_log",
             "connection",
         ];
         const CONNECTION_KEYS: [&str; 6] = [

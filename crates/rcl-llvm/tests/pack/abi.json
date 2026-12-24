@@ -2285,6 +2285,10 @@
         {
           "name": "sensitive_count",
           "optional": true
+        },
+        {
+          "name": "private",
+          "optional": true
         }
       ],
       "name": "rcl_step"

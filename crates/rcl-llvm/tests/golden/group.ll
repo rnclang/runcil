@@ -163,8 +163,8 @@ declare void @rcl_v_unknown(ptr)
 @rcl_session_ssh = external constant <{ ptr, ptr }>
 @rcl_session_sudo = external constant <{ ptr, ptr }>
 ; The layout that this module is made for: the SHA-256 of abi.json. Only a pack with the same layout defines the symbol.
-@rcl_layout_50d37c98d2206bc05ced25ee64056b82e812045617a7e3ce977ead43ef9609d9 = external constant i8
-@rcl_layout = internal constant ptr @rcl_layout_50d37c98d2206bc05ced25ee64056b82e812045617a7e3ce977ead43ef9609d9
+@rcl_layout_3d8d694f768280a87cfa3e8ee28522cae0107c48118d5e5c986a7074cc310ec7 = external constant i8
+@rcl_layout = internal constant ptr @rcl_layout_3d8d694f768280a87cfa3e8ee28522cae0107c48118d5e5c986a7074cc310ec7
 @llvm.used = appending global [1 x ptr] [ptr @rcl_layout], section "llvm.metadata"
 
 @s.0 = private unnamed_addr constant [5 x i8] c"fresh"
@@ -189,16 +189,16 @@ declare void @rcl_v_unknown(ptr)
   { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.7, i64 7, i64 4, ptr @e.4, i64 0, i64 0, i64 0 },
   { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.8, i64 8, i64 4, ptr @e.5, i64 0, i64 0, i64 0 }
 ]
-@steps.6 = private unnamed_addr constant [2 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 }] [
-  { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { i64 0, ptr null, i64 3, i64 0, ptr null, i64 0, ptr null, i64 0, ptr @e.2, i64 0, i64 0, i64 0, i64 0 },
-  { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 4, i64 2, ptr @args.4, i64 3, ptr null, i64 0, ptr null, i64 0, i64 0, i64 0, i64 0 }
+@steps.6 = private unnamed_addr constant [2 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, i64 }] [
+  { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, i64 } { i64 0, ptr null, i64 3, i64 0, ptr null, i64 0, ptr null, i64 0, ptr @e.2, i64 0, i64 0, i64 0, i64 0, i64 0 },
+  { i64, ptr, i64, i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_exec, i64 4, i64 2, ptr @args.4, i64 3, ptr null, i64 0, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0 }
 ]
 @seq.2 = private constant { i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { i64 2, ptr @steps.6, i64 2, ptr null, i64 0, ptr @e.6, i64 0, i64 0, i64 0, i64 0 }
 @args.9 = private unnamed_addr constant [1 x { ptr, i64, i64, ptr, i64, i64, i64 }] [
   { ptr, i64, i64, ptr, i64, i64, i64 } { ptr @s.9, i64 4, i64 8, ptr @e.7, i64 0, i64 0, i64 0 }
 ]
-@steps.11 = private unnamed_addr constant [1 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64 }] [
-  { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_message, i64 7, i64 0, ptr @args.9, i64 1, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
+@steps.11 = private unnamed_addr constant [1 x { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64, i64 }] [
+  { i64, ptr, i64, i64, ptr, i64, ptr, i64, i64, i64, i64, i64, i64, i64 } { i64 1, ptr @rcl_op_message, i64 7, i64 0, ptr @args.9, i64 1, ptr null, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
 ]
 @seq.7 = private constant { i64, ptr, i64, ptr, i64, ptr, i64, i64, i64, i64 } { i64 0, ptr @steps.11, i64 1, ptr null, i64 0, ptr null, i64 0, i64 0, i64 0, i64 0 }
 @props.12 = private unnamed_addr constant [4 x { i64, i64, ptr, ptr, i64, i64 }] [
@@ -207,8 +207,8 @@ declare void @rcl_v_unknown(ptr)
   { i64, i64, ptr, ptr, i64, i64 } { i64 9, i64 6, ptr null, ptr @seq.2, i64 0, i64 0 },
   { i64, i64, ptr, ptr, i64, i64 } { i64 10, i64 9, ptr null, ptr @seq.7, i64 0, i64 0 }
 ]
-@steps.13 = private unnamed_addr constant [1 x { i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64, i64, i64 }] [
-  { i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64, i64, i64 } { i64 2, i64 0, i64 0, i64 2, i64 0, i64 0, ptr @props.12, i64 4, i64 0, i64 0, i64 0, i64 0, i64 0 }
+@steps.13 = private unnamed_addr constant [1 x { i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64, i64, i64, i64 }] [
+  { i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64, i64, i64, i64 } { i64 2, i64 0, i64 0, i64 2, i64 0, i64 0, ptr @props.12, i64 4, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0 }
 ]
 @positions = private unnamed_addr constant [10 x { ptr, i64, i64, i64 }] [
   { ptr, i64, i64, i64 } { ptr @s.11, i64 8, i64 3, i64 1 },

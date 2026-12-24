@@ -1966,7 +1966,7 @@ fn debug(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
 /// The text of a value in a message: the output of a command, and JSON for a
 /// list or a mapping.
 fn printed(p: &Play<'_>, t: Typed) -> Result<Typed, Reason> {
-    let secret = t.secret || p.st.protected.contains(&t.code);
+    let secret = t.secret || p.st.protected.contains(&t.code) || p.st.private.contains(&t.code);
     let t = match &t.ty {
         Ty::Result(crate::typed::Kind::Process) => {
             let done = t.absent == crate::typed::Absent::Never;
