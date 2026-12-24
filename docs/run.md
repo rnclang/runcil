@@ -133,7 +133,7 @@ runcil run --reconnect-timeout 30m deploy.rcl
   around the step does not.
 - The first connection to a machine gets only three tries, with waits of 1 and
   3 seconds, so that a wrong address fails soon. With `0s` the same holds after
-  a loss.
+  a loss, and a step runs again only if its `policy` has tries left.
 - A quiet connection counts as lost after about 90 seconds. `keepAlive` of the
   session sets this.
 - The run lives on this computer. Nothing goes on while it sleeps, and a closed
