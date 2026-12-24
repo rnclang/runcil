@@ -6642,6 +6642,7 @@ fn wrong_type_arguments_and_reserved_options_point_to_the_cause() {
         ("v: list[Unknown]", "RCL2005", 15),
         ("dryRun: bool", "RCL2210", 7),
         ("secret_env: string", "RCL2210", 7),
+        ("reconnectTimeout: duration", "RCL2210", 7),
         ("version: int", "RCL2210", 7),
     ] {
         let errors = check_all(&format!("param {decl}\n")).unwrap_err();

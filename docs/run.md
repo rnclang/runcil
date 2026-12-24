@@ -92,6 +92,53 @@ A step whose result many steps read, such as `facts` or a module that only
 computes its output, needs `@tags(always)` or the tags of its readers.
 `runcil history` with the id of a run shows the tags of its command line.
 
+## A network that fails during the run
+
+An `ssh` session that loses its connection waits for its machine, 5 minutes by
+default. It tries to connect again after 1, 3 and then every 10 seconds, and
+the run goes on when the machine answers. The progress has a line for this:
+
+```text
+waiting for the machine of the session web: the connection was lost (up to 5m00s)
+```
+
+`reconnectTimeout` of the session sets another time, and the option
+`--reconnect-timeout` sets it for all sessions of one run:
+
+```rcl
+sessions:
+    web: ssh:
+        host: "web01.example.com"
+        user: "deploy"
+        agent: true
+        reconnectTimeout: 15m
+
+web.file "/etc/motd":
+    content: "Welcome\n"
+
+web.exec ["/opt/app/bin/migrate"]:
+    creates: "/var/lib/app/migrated"
+```
+
+```sh
+runcil run --reconnect-timeout 30m deploy.rcl
+```
+
+- What happens to the step that the loss ended depends on the step. `file`,
+  `directory`, `link`, a command with `readOnly: true`, and one with `creates`
+  or `removes` run again, up to three times. This needs no `policy`.
+- Another command fails with `RCL5304`, because nobody knows how far it got.
+  Give it `creates` if it leaves a file.
+- `timeout` of a step stands still while the run waits. `timeout` of a group
+  around the step does not.
+- The first connection to a machine gets only three tries, with waits of 1 and
+  3 seconds, so that a wrong address fails soon. With `0s` the same holds after
+  a loss.
+- A quiet connection counts as lost after about 90 seconds. `keepAlive` of the
+  session sets this.
+- The run lives on this computer. Nothing goes on while it sleeps, and a closed
+  terminal cancels the run.
+
 ## Secrets
 
 For each secret of the scenario, `run` uses the first source that applies:

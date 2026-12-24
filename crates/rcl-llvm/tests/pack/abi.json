@@ -2120,6 +2120,7 @@
         "hostKey",
         "via",
         "connectTimeout",
+        "reconnectTimeout",
         "keepAlive"
       ],
       "symbol": "rcl_session_ssh",
