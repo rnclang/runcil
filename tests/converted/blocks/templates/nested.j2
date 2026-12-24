@@ -1,0 +1,13 @@
+{% for n in names %}
+[{{ n }}]
+{% for m in names %}
+member {{ m }}
+
+{% endfor %}
+{% endfor %}
+{% if fast %}
+{% for n in none_of_them %}
+absent {{ n }}
+{% endfor %}
+{% endif %}
+end

@@ -53,22 +53,44 @@ fn literal(e: &Expr) -> bool {
     }
 }
 
+/// A number with a fraction. Python writes a very small and a very large one
+/// with an exponent, which Runcil does not.
+fn float(f: f64, raw: &str) -> Result<Typed, Reason> {
+    if f != 0.0 && !(1e-4..1e16).contains(&f.abs()) {
+        return Err(format!(
+            "the number {raw} is not converted: Ansible and Runcil write it differently"
+        ));
+    }
+    Ok(Typed::new(format!("{f:?}"), Ty::Float, level::ATOM))
+}
+
 impl Play<'_> {
     /// Translates an expression. `want` is the type that its place needs, if
-    /// one is known: a variable that nothing defines gets it.
+    /// one is known: a variable that nothing defines gets it. What is computed
+    /// from a secret is one too, whatever the operation and its type.
     pub(crate) fn expr(
         &mut self,
         e: &Expr,
         want: Option<&Ty>,
         line: usize,
     ) -> Result<Typed, Reason> {
+        let around = std::mem::take(&mut self.st.sensitive);
+        let value = self.value_of(e, want, line);
+        let read = std::mem::replace(&mut self.st.sensitive, around);
+        let mut t = value?;
+        t.secret |= read;
+        self.st.sensitive |= t.secret;
+        Ok(t)
+    }
+
+    fn value_of(&mut self, e: &Expr, want: Option<&Ty>, line: usize) -> Result<Typed, Reason> {
         if let Some(passed) = self.passed(e, want, line) {
             return passed;
         }
         match e {
             Expr::Str(s) => Ok(Typed::text(s)),
             Expr::Int(n) => Ok(Typed::new(n.to_string(), Ty::Int, level::ATOM)),
-            Expr::Float(f) => Ok(Typed::new(format!("{f:?}"), Ty::Float, level::ATOM)),
+            Expr::Float(f) => float(*f, &format!("{f:?}")),
             Expr::Bool(b) => Ok(Typed::bool(*b)),
             Expr::None => Err("none is converted only in a comparison".into()),
             Expr::Name(n) => self.named(n, want, line),
@@ -485,12 +507,7 @@ impl Play<'_> {
                 Scalar::Str(s) => Ok(Typed::text(s)),
                 Scalar::Int(n) => Ok(Typed::new(n.to_string(), Ty::Int, level::ATOM)),
                 Scalar::Bool(b) => Ok(Typed::bool(*b)),
-                Scalar::Float(f) if *f == 0.0 || (1e-4..1e16).contains(&f.abs()) => {
-                    Ok(Typed::new(format!("{f:?}"), Ty::Float, level::ATOM))
-                }
-                Scalar::Float(_) => Err(format!(
-                    "the number {raw} is not converted: Ansible and Runcil write it differently"
-                )),
+                Scalar::Float(f) => float(*f, raw),
                 Scalar::Null => Err("a value is empty".into()),
                 Scalar::Vault => Err("a value under !vault is not converted".into()),
                 Scalar::Other(reason) => Err(reason.clone()),
@@ -553,9 +570,6 @@ impl Play<'_> {
                 Piece::Text(t) => out.push(Part::Text(t.clone())),
                 Piece::Insert(e) => {
                     let value = self.expr(e, Some(&Ty::Str), line)?;
-                    if value.secret {
-                        self.st.sensitive = true;
-                    }
                     out.extend(value.into_parts()?);
                 }
                 Piece::Tag(tag, _) => {
@@ -774,7 +788,12 @@ impl Play<'_> {
                     ..Typed::new(code, Ty::Any, level::ATOM)
                 })
             }
-            Ty::Result(kind) => self.result_field(&b, kind, name),
+            Ty::Result(kind) => {
+                let output = name.starts_with("stdout") || name.starts_with("stderr");
+                let secret = output && self.st.protected.contains(&b.code);
+                let field = self.result_field(&b, kind, name)?;
+                Ok(Typed { secret, ..field })
+            }
             Ty::Stat => self.stat_field(&b, name),
             _ => Err(format!(
                 "the field {name} of a value that has no fields is not converted"
@@ -1036,12 +1055,22 @@ impl Play<'_> {
             _ => None,
         };
         let (ha, hb) = (hint(a), hint(b));
-        let a = self.expr(a, hb.as_ref(), line)?;
-        let b = self.expr(b, ha.as_ref(), line)?;
+        let left = self.expr(a, hb.as_ref(), line)?;
+        let right = self.expr(b, ha.as_ref(), line)?;
         if let Some((a, b)) = self
-            .translated(&a, &b)?
-            .or(self.translated(&b, &a)?.map(|(b, a)| (a, b)))
+            .translated(&left, &right)?
+            .or(self.translated(&right, &left)?.map(|(b, a)| (a, b)))
         {
+            let names = |t: &Typed| matches!(t.ty, Ty::Distribution | Ty::Family);
+            if !equality && (names(&left) || names(&right)) {
+                return Err(format!("{sign} between names of systems is not converted"));
+            }
+            if !equality && (left.ty == Ty::Major || right.ty == Ty::Major) {
+                self.note(
+                    line,
+                    "the major version is compared as a number: Ansible compares two texts, where '10' is less than '8'".into(),
+                );
+            }
             return Ok(Typed::test(
                 format!("{a} {sign} {b}"),
                 level::TEST,
@@ -1049,6 +1078,7 @@ impl Play<'_> {
                 level::TEST,
             ));
         }
+        let (a, b) = (left, right);
         if equality {
             // x == true is x.
             for (value, other) in [(&a, &b), (&b, &a)] {
@@ -1735,7 +1765,7 @@ impl Play<'_> {
                     self.truth(&e, line).map_err(|r| self.about(s, r))
                 }
                 Scalar::Template(t) => {
-                    let pieces = jinja::pieces(t).map_err(|e| unread(t, &e))?;
+                    let pieces = jinja::file_pieces(t).map_err(|e| unread(t, &e))?;
                     match pieces.as_slice() {
                         [Piece::Insert(e)] => self.truth(e, line).map_err(|r| self.about(t, r)),
                         _ => Err(format!(

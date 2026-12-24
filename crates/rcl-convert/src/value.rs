@@ -1,6 +1,7 @@
 //! The values of a playbook as Ansible reads them: the plain scalars of
 //! YAML 1.1, strings with Jinja2 parts, and values under `!vault`.
 
+use crate::jinja::HEADER;
 use crate::yaml::{Kind, Node};
 
 /// What a scalar of YAML means to Ansible.
@@ -92,7 +93,7 @@ fn integer(n: Option<i64>, raw: &str) -> Scalar {
 
 /// A string: a template if it has a part of Jinja2.
 pub fn text(s: &str) -> Scalar {
-    if s.contains("{{") || s.contains("{%") || s.contains("{#") {
+    if ["{{", "{%", "{#"].iter().any(|m| s.contains(m)) || s.starts_with(HEADER) {
         Scalar::Template(s.to_owned())
     } else {
         Scalar::Str(s.to_owned())

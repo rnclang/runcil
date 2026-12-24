@@ -307,8 +307,28 @@ impl File {
             out.push('\n');
         }
         out.push_str(&sections.join("\n"));
-        out
+        counted(&out)
     }
+}
+
+/// Stands with a number and a line break after a literal that ends with this
+/// number of empty lines. No text of a literal has this character.
+const EMPTY_LINES: char = '\0';
+
+/// The text of the file with the empty lines of its literals. Each empty line
+/// after a literal with `+` belongs to its text, so the one that separates
+/// the next entry goes.
+fn counted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(EMPTY_LINES) {
+        out.push_str(before);
+        let (count, after) = after.split_once('\n').unwrap_or((after, ""));
+        out.push_str(&"\n".repeat(count.parse().unwrap_or_default()));
+        rest = after.trim_start_matches('\n');
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A line of a comment with its control characters other than a tab
@@ -464,7 +484,7 @@ fn props(out: &mut String, level: usize, list: &[Prop]) {
                 }
             }
             Value::Text(t) | Value::Insert(t) => {
-                let (marker, body) = block_literal(t);
+                let (marker, body, empty) = block_literal(t);
                 let mark = if matches!(p.value, Value::Insert(_)) {
                     "f"
                 } else {
@@ -478,6 +498,9 @@ fn props(out: &mut String, level: usize, list: &[Prop]) {
                         indent(out, level + 1);
                         let _ = writeln!(out, "{line}");
                     }
+                }
+                if empty > 0 {
+                    let _ = writeln!(out, "{EMPTY_LINES}{empty}");
                 }
             }
             Value::Block(inner) => {
@@ -502,8 +525,9 @@ fn props(out: &mut String, level: usize, list: &[Prop]) {
     }
 }
 
-/// The marker and the lines of a block literal for `text`.
-fn block_literal(text: &str) -> (&'static str, &str) {
+/// The marker and the lines of a block literal for `text`, and the number of
+/// the empty lines after them that belong to the text.
+fn block_literal(text: &str) -> (&'static str, &str, usize) {
     let body = text.trim_end_matches('\n');
     let trailing = text.len() - body.len();
     let marker = match trailing {
@@ -511,11 +535,7 @@ fn block_literal(text: &str) -> (&'static str, &str) {
         1 => "|",
         _ => "|+",
     };
-    if trailing > 1 {
-        // With `+` the empty lines at the end belong to the text.
-        return (marker, &text[..text.len() - 1]);
-    }
-    (marker, body)
+    (marker, body, trailing.saturating_sub(1))
 }
 
 /// Whether `text` can be written as a block literal: it has a line break,
@@ -597,9 +617,11 @@ mod tests {
 
     #[test]
     fn block_literals_keep_the_end_of_the_text() {
-        assert_eq!(block_literal("a\nb\n"), ("|", "a\nb"));
-        assert_eq!(block_literal("a\nb"), ("|-", "a\nb"));
-        assert_eq!(block_literal("a\n\n"), ("|+", "a\n"));
+        assert_eq!(block_literal("a\nb\n"), ("|", "a\nb", 0));
+        assert_eq!(block_literal("a\nb"), ("|-", "a\nb", 0));
+        assert_eq!(block_literal("a\n\n"), ("|+", "a", 1));
+        assert_eq!(counted("a\n\u{0}2\n\nb\n"), "a\n\n\nb\n");
+        assert_eq!(counted("a\n\u{0}1\n"), "a\n\n");
         assert!(!fits_block("one line"));
         assert!(!fits_block("a \nb\n"));
         assert!(fits_block("a\n  b\n"));

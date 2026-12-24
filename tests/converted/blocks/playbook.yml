@@ -1,0 +1,91 @@
+# Writes templates whose blocks end with empty lines or write nothing, and
+# texts with backslashes.
+- name: Blocks of templates
+  hosts: all
+  gather_facts: false
+  vars:
+    names: [x, y]
+    none_of_them: []
+    fast: true
+    debug: false
+    level: info
+    closed: "line\n"
+    text: "a\nb"
+    file: site.conf
+  tasks:
+    - name: Create the directory
+      file:
+        path: /srv/blocks
+        state: directory
+
+    - name: Write for
+      template:
+        src: for.j2
+        dest: /srv/blocks/for
+
+    - name: Write if
+      template:
+        src: if.j2
+        dest: /srv/blocks/if
+
+    - name: Write nested
+      template:
+        src: nested.j2
+        dest: /srv/blocks/nested
+
+    - name: Write selected
+      template:
+        src: selected.j2
+        dest: /srv/blocks/selected
+
+    - name: Write empty
+      template:
+        src: empty.j2
+        dest: /srv/blocks/empty
+
+    - name: Write last
+      template:
+        src: last.j2
+        dest: /srv/blocks/last
+
+    - name: Write value
+      template:
+        src: value.j2
+        dest: /srv/blocks/value
+
+    - name: Write comments
+      template:
+        src: comments.j2
+        dest: /srv/blocks/comments
+
+    - name: Write only comment
+      template:
+        src: only_comment.j2
+        dest: /srv/blocks/only_comment
+
+    - name: Write the text plain
+      copy:
+        dest: /srv/blocks/plain
+        content: kept {{ file | regex_replace('\\.conf$', '') }}
+
+    - name: Write the text single
+      copy:
+        dest: /srv/blocks/single
+        content: '{{ file | regex_replace("\.conf$", "") }} {{ "a\tb" }}'
+
+    - name: Write the text double
+      copy:
+        dest: /srv/blocks/double
+        content: "{{ file | regex_replace('\\.conf$', '') }} {{ 'a\\tb' }}"
+
+    - name: Write the text block
+      copy:
+        dest: /srv/blocks/block
+        content: |
+          {{ text | replace('\n', '-') }}
+          {{ text | replace('b', 'c') }}
+
+    - name: Write the text tail
+      copy:
+        dest: /srv/blocks/tail
+        content: "{{ level }}\n\n"

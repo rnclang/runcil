@@ -128,7 +128,7 @@ const SIGNS: [&str; 26] = [
     "*", "/", "%", "~", "<", ">", "=", ";",
 ];
 
-fn tokens(text: &str) -> Result<Vec<Token>, Error> {
+fn tokens(text: &str, escapes: Escapes) -> Result<Vec<Token>, Error> {
     let mut out = Vec::new();
     let mut rest = text;
     loop {
@@ -137,7 +137,7 @@ fn tokens(text: &str) -> Result<Vec<Token>, Error> {
             return Ok(out);
         };
         if c == '"' || c == '\'' {
-            let (value, after) = string(rest, c)?;
+            let (value, after) = string(rest, c, escapes)?;
             out.push(Token::Str(value));
             rest = after;
         } else if c.is_ascii_digit() {
@@ -181,8 +181,18 @@ fn bad(rest: &str) -> Error {
     Error(format!("{start:?} is no part of an expression"))
 }
 
+/// What a backslash in a string literal of an expression is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Escapes {
+    /// The start of an escape, as Jinja2 reads it.
+    Read,
+    /// A backslash. Ansible doubles each one in the `{{ }}` of a playbook
+    /// before Jinja2 reads it.
+    Kept,
+}
+
 /// The value of the string literal at the start of `text`, and what follows.
-fn string(text: &str, quote: char) -> Result<(String, &str), Error> {
+fn string(text: &str, quote: char, escapes: Escapes) -> Result<(String, &str), Error> {
     let mut out = String::new();
     let mut chars = text.char_indices().skip(1);
     while let Some((i, c)) = chars.next() {
@@ -194,6 +204,11 @@ fn string(text: &str, quote: char) -> Result<(String, &str), Error> {
             continue;
         }
         let Some((_, c)) = chars.next() else { break };
+        if escapes == Escapes::Kept {
+            out.push('\\');
+            out.push(c);
+            continue;
+        }
         match c {
             'n' => out.push('\n'),
             't' => out.push('\t'),
@@ -226,10 +241,14 @@ struct Parser {
     depth: usize,
 }
 
-/// Parses one expression.
+/// Parses one expression, such as a condition.
 pub fn parse(text: &str) -> Result<Expr, Error> {
+    parse_with(text, Escapes::Read)
+}
+
+fn parse_with(text: &str, escapes: Escapes) -> Result<Expr, Error> {
     let mut p = Parser {
-        tokens: tokens(text)?,
+        tokens: tokens(text, escapes)?,
         at: 0,
         depth: 0,
     };
@@ -590,13 +609,39 @@ pub enum Piece {
     Tag(String, usize),
 }
 
+impl Piece {
+    /// The text of a piece that is one.
+    pub fn text(&self) -> &str {
+        match self {
+            Piece::Text(t) => t,
+            Piece::Insert(_) | Piece::Tag(..) => "",
+        }
+    }
+}
+
 /// The marks of a template and what closes them.
 const MARKS: [(&str, &str); 3] = [("{{", "}}"), ("{%", "%}"), ("{#", "#}")];
 
-/// The pieces of a template. `trim` removes the line break after a tag and a
-/// comment, as the module `template` does and a string of a playbook does
-/// too.
+/// The first line of a template with options for Jinja2.
+pub const HEADER: &str = "#jinja2:";
+
+/// The pieces of a string of a playbook. The line break after a tag and a
+/// comment goes, as in a template file.
 pub fn pieces(text: &str) -> Result<Vec<Piece>, Error> {
+    pieces_with(text, Escapes::Kept)
+}
+
+/// The pieces of a template file, and of a condition with `{{ }}`.
+pub fn file_pieces(text: &str) -> Result<Vec<Piece>, Error> {
+    pieces_with(text, Escapes::Read)
+}
+
+fn pieces_with(text: &str, escapes: Escapes) -> Result<Vec<Piece>, Error> {
+    if text.starts_with(HEADER) {
+        return Err(Error(format!(
+            "the options of the line {HEADER} are not converted: write the text for the usual options of Ansible and remove the line"
+        )));
+    }
     let mut out: Vec<Piece> = Vec::new();
     let mut rest = text;
     let mut strip = false;
@@ -647,7 +692,7 @@ pub fn pieces(text: &str) -> Result<Vec<Piece>, Error> {
             rest = rest.strip_prefix('\n').unwrap_or(rest);
         }
         match open {
-            "{{" => out.push(Piece::Insert(parse(body)?)),
+            "{{" => out.push(Piece::Insert(parse_with(body, escapes)?)),
             "{%" => {
                 let tag = body.trim();
                 if tag == "raw" {

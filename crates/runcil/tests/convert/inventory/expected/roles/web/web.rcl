@@ -21,7 +21,8 @@ template httpd_conf:
 
     section http_sites_lines:
         each: site in http_sites
-        text: "site $(site.name) $(site.root)$(" cache $(site.cache)" if site.cache is present else "")"
+        text: f|
+            site $(site.name) $(site.root)$(" cache $(site.cache)" if site.cache is present else "")
 
     source: "./templates/httpd.conf.rclt"
 

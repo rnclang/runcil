@@ -151,6 +151,10 @@ pub struct State {
     pub(crate) facts: Option<String>,
     /// The text that is converted holds a secret.
     pub(crate) sensitive: bool,
+    /// The environment of the task has a secret.
+    pub(crate) fed: bool,
+    /// The results of the processes that got a secret: their output is one.
+    pub(crate) protected: HashSet<String>,
     /// The condition that is converted belongs to `assert`.
     pub(crate) asserting: bool,
     /// The template that is being converted.
@@ -504,8 +508,8 @@ impl Input {
     }
 }
 
-/// The name of the parameter for a variable, if no other name of the file is
-/// the same.
+/// The name of the parameter for a variable, or of a declaration for a file,
+/// if no other name of the scenario is the same.
 pub(crate) fn param_ident(name: &str) -> String {
     let base = ident(name);
     if RESERVED.contains(&base.as_str()) {
@@ -1182,6 +1186,7 @@ impl<'a> Play<'a> {
         self.st.expansions = 0;
         self.st.depth = 0;
         self.st.sensitive = false;
+        self.st.fed = false;
         if inh.hook && inh.on_request() {
             return Err(
                 "a task with the tag never inside rescue or always of a block is not converted: Ansible runs it only when a run selects one of its tags"
@@ -1347,7 +1352,6 @@ impl<'a> Play<'a> {
                     if t.ty == Ty::Str
                         && t.absent == Absent::Never
                         && !t.secret
-                        && !self.st.sensitive
                         && self.st.lines.len() == before.lines.len()
                         && self.st.facts == before.facts =>
                 {
@@ -1450,8 +1454,10 @@ impl<'a> Play<'a> {
         }
         let codes: Vec<&str> = lists.iter().map(|l| l.code.as_str()).collect();
         let code = format!("concat({})", codes.join(", "));
+        let secret = lists.iter().any(|l| l.secret);
         let given = lists.into_iter().map(|l| l.given).reduce(Given::or);
         Ok(Typed {
+            secret,
             given: given.unwrap_or_default(),
             ..Typed::new(code, ty, level::ATOM)
         })
@@ -1659,6 +1665,9 @@ impl<'a> Play<'a> {
                     ..Binding::new(alias.clone(), Ty::Result(kind))
                 };
                 self.bind(name, binding);
+                if self.st.fed {
+                    self.st.protected.insert(alias.clone());
+                }
                 step.alias = Some(alias);
             }
             items.push(Item::Step(step));
@@ -1688,14 +1697,17 @@ impl<'a> Play<'a> {
     }
 
     fn env(&mut self, entries: &[(String, Arg)], node: &Node) -> Result<Vec<Prop>, Reason> {
-        let mut out: Vec<Prop> = Vec::new();
+        // A later entry takes the place of an earlier one with its name, and
+        // the process gets only that one.
+        let mut out: Vec<(Prop, bool)> = Vec::new();
         for (k, v) in entries {
-            let value = self.string(v, node.line)?;
+            let value = self.text_of(v, node.line)?;
             let key = source::string(k);
-            out.retain(|p| p.key != key);
-            out.push(Prop::expr(&key, value));
+            out.retain(|(p, _)| p.key != key);
+            out.push((Prop::expr(&key, value.code), value.secret));
         }
-        Ok(out)
+        self.st.fed |= out.iter().any(|(_, secret)| *secret);
+        Ok(out.into_iter().map(|(p, _)| p).collect())
     }
 
     /// The handlers that `notify` names. It is an error if Ansible runs one
@@ -2602,7 +2614,7 @@ impl<'a> Play<'a> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let base = ident(&stem);
+        let base = param_ident(&stem);
         let mut name = base.clone();
         let mut n = 1;
         while self.st.file.resources.iter().any(|(r, _, _)| *r == name) {

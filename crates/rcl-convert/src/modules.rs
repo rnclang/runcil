@@ -319,6 +319,26 @@ fn optional_string(
     Ok(())
 }
 
+/// The password of a request, which can be a secret.
+fn password(p: &mut Play<'_>, args: &mut Args, step: &mut Step, line: usize) -> Result<(), Reason> {
+    if let Some(a) = args.get(&["url_password", "password"]) {
+        let v = match p.left_out(&a, &Ty::Str, line)? {
+            Some(t) => t.code,
+            None => p.protected(&a, line)?,
+        };
+        step.prop("password", v);
+    }
+    Ok(())
+}
+
+/// The address of a request, which can hold a secret.
+fn address(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<String, Reason> {
+    let a = args
+        .get(&["url"])
+        .ok_or_else(|| format!("{} needs url", args.module))?;
+    p.protected(&a, line)
+}
+
 fn optional_bool(
     p: &mut Play<'_>,
     args: &mut Args,
@@ -519,7 +539,7 @@ fn package(
         Arg::Scalar {
             value: Scalar::Template(_),
             ..
-        } => match p.arg(&names, Some(&Ty::strings()), line)? {
+        } => match p.open_arg(&names, Some(&Ty::strings()), line)? {
             t if t.ty == Ty::Str => match (module, versioned(&t)?) {
                 ("apt", Some((name, v))) => {
                     version = Some(v);
@@ -756,7 +776,7 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
     match (args.get(&["content"]), args.get(&["src"])) {
         (Some(_), Some(_)) => return Err("copy with content and src is not converted".into()),
         (Some(c), None) => {
-            let v = p.text(&c, line)?;
+            let v = p.content(&c, line)?;
             step.props.push(Prop {
                 key: "content".into(),
                 value: v,
@@ -1032,6 +1052,8 @@ fn command(p: &mut Play<'_>, args: &mut Args, line: usize, shell: bool) -> Resul
         exec(p.command(&words)?)
     } else {
         let text = text.ok_or_else(|| format!("{module} has no command"))?;
+        // The condition and the loop of the task can read a secret.
+        p.st.sensitive = false;
         if !shell && executable.is_some() {
             return Err("executable of command is not converted".into());
         }
@@ -1431,7 +1453,7 @@ fn debug(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
                 Some(Scalar::Template(_)) => p.arg(&m, Some(&Ty::Str), line)?,
                 _ => p.text_of(&m, line)?,
             };
-            public(printed(t)?, "a message")?
+            public(printed(p, t)?, "a message")?
         }
         (None, Some(v)) => {
             let name = v
@@ -1441,9 +1463,10 @@ fn debug(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
             let e = jinja::parse(&name)
                 .map_err(|e| format!("the expression {name:?} is not converted: {e}"))?;
             let t = p.expr(&e, None, line)?;
+            let t = printed(p, t)?;
             public(t.clone(), "a message")?;
             let mut parts = vec![Part::Text(format!("{name}: "))];
-            parts.extend(printed(t)?.into_parts()?);
+            parts.extend(t.into_parts()?);
             Typed::joined(parts).code
         }
         (None, None) => source::string("Hello world!"),
@@ -1453,8 +1476,8 @@ fn debug(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
 
 /// The text of a value in a message: the output of a command, and JSON for a
 /// list or a mapping.
-fn printed(t: Typed) -> Result<Typed, Reason> {
-    let secret = t.secret;
+fn printed(p: &Play<'_>, t: Typed) -> Result<Typed, Reason> {
+    let secret = t.secret || p.st.protected.contains(&t.code);
     let t = match &t.ty {
         Ty::Result(crate::typed::Kind::Process) => {
             let done = t.absent == crate::typed::Absent::Never;
@@ -1592,7 +1615,7 @@ fn yum_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
 }
 
 fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
-    let url = required(p, args, &["url"], line)?;
+    let url = address(p, args, line)?;
     let dest = required_path(p, args, &["dest"], line)?;
     p.note(line, THROUGH_LINKS.into());
     let mut step = Step::new("net.download", Some(url));
@@ -1619,14 +1642,7 @@ fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Re
         &mut step,
         line,
     )?;
-    optional_string(
-        p,
-        args,
-        &["url_password", "password"],
-        "password",
-        &mut step,
-        line,
-    )?;
+    password(p, args, &mut step, line)?;
     if opt_bool(p, args, &["validate_certs"], line)? == Some(false) {
         return Err("validate_certs: no is not converted".into());
     }
@@ -1634,7 +1650,7 @@ fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Re
 }
 
 fn uri(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
-    let url = required(p, args, &["url"], line)?;
+    let url = address(p, args, line)?;
     let method = match args.get(&["method"]) {
         Some(m) => m
             .literal_text()
@@ -1670,18 +1686,11 @@ fn uri(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason
         {
             return Err("body_format is not converted yet".into());
         }
-        let v = p.string(&b, line)?;
+        let v = p.protected(&b, line)?;
         step.prop("body", v);
     }
     optional_string(p, args, &["url_username", "user"], "user", &mut step, line)?;
-    optional_string(
-        p,
-        args,
-        &["url_password", "password"],
-        "password",
-        &mut step,
-        line,
-    )?;
+    password(p, args, &mut step, line)?;
     args.ignore(&["return_content"]);
     if opt_bool(p, args, &["validate_certs"], line)? == Some(false) {
         return Err("validate_certs: no is not converted".into());
