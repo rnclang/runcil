@@ -141,14 +141,16 @@ runcil run --reconnect-timeout 30m deploy.rcl
 - A quiet connection counts as lost after about 90 seconds. `keepAlive` of the
   session sets this.
 - The run lives on this computer. No further step starts while it sleeps, and a
-  closed terminal cancels the run.
+  closed terminal cancels the run. A run with `--remote`, in the next section,
+  goes on without it.
 
 Some commands cannot go on without their connection. Such a command runs again
 if it has `creates` or `removes`. Without them it fails with `RCL5304`, because
 nobody knows how far it got:
 
 - One with `stdin`.
-- Every one in a run with `--reconnect-timeout 0s`.
+- Every one in a run with `--reconnect-timeout 0s`. It runs again only if its
+  `policy` also has tries left.
 - One on a machine without `dd`, `tee`, `wc` or the other usual tools.
 - One whose output is secret, on macOS. The output waits in a file on the
   machine, and for a secret one that has to be a file in memory, below
@@ -159,6 +161,70 @@ its user can read. It is gone as soon as the run has it. If nobody asks for it,
 the machine removes it after the command has ended and `reconnectTimeout` plus
 one minute has passed. If a computer sleeps so long that the output is gone, the
 step fails with `RCL5304`. The command does not start a second time.
+
+## A run that goes on without this computer
+
+With `--remote`, the program of the scenario runs on another machine. This
+computer only starts it and shows its report. The run goes on there if the
+network fails, if this computer sleeps, and if its terminal is closed:
+
+```sh
+runcil run --remote deploy@app1.example.com upgrade.rcl --release 1.4
+```
+
+`runcil` builds the program for that machine, copies it there with the `ssh` of
+this computer, and starts it. The scenario then works on that machine as one
+that was started there. It can also manage further machines through sessions,
+if that machine reaches them.
+
+After a lost connection `runcil` connects again, as often as it is needed. The
+machine keeps the whole report, so nothing in it is missing or comes twice:
+
+```text
+ok       Stop the application (1.2s)
+runcil: the connection to deploy@app1.example.com is lost, and the run goes on there. The last part of the report came 1 s ago. Trying again: Connection to app1.example.com closed by remote host.
+runcil: connected to deploy@app1.example.com again after 2 min 10 s
+ok       Migrate the database (1 min 48 s)
+```
+
+Ctrl+C ends only the command on this computer. It prints how to come back:
+
+```text
+runcil: The run goes on at deploy@app1.example.com.
+  To see it:    runcil attach deploy@app1.example.com 2f0b22ed-9f8e-48a1-8b46-e626c197c73c
+  To cancel it: runcil cancel deploy@app1.example.com 2f0b22ed-9f8e-48a1-8b46-e626c197c73c
+```
+
+- `runcil attach host` shows the run that started last on the machine, from its
+  beginning, and ends with its status. This works from another computer too,
+  and for 30 days after the end of the run.
+- `runcil cancel host id` asks the run to end, as Ctrl+C does for a run on this
+  computer.
+- The program starts at most once, also if the connection is lost during the
+  start.
+- The files of `--args-file` and `--inventory` come from this computer. Every
+  other path in the arguments is a path on that machine. Relative ones start at
+  the home directory of the user there.
+- Secrets come from the sources of the next section, on this computer. Without
+  a source `runcil` asks for the value. It sends the values through the
+  connection, and no file and no command line there has them.
+- The file of `--identity-file` comes from this computer too. The options
+  `--ask-password` and `--ask-become-password` are errors with `--remote`: the
+  program there has no terminal to ask on.
+
+The machine needs `sh` with the usual tools, and x86-64 or ARM64 with Linux or
+macOS. Programs and reports are in `~/.local/state/runcil/remote`, or below
+`$XDG_STATE_HOME` if the login there sets it. For root they are in
+`/var/lib/runcil/remote`, and on macOS in `/var/db/runcil/remote`. Only that user
+can read them. `--remote-dir` names
+another directory, for example if the home directory allows no programs.
+`attach` and `cancel` need the same option then. A program that was not used for
+a week and a run that ended more than 30 days ago are removed at the next
+start.
+
+A restart of the machine ends the run, and `attach` says so. On a machine whose
+`systemd` ends all programs of a user at the logout (`KillUserProcesses=yes`),
+only root can start such a run.
 
 ## Secrets
 

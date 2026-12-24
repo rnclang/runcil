@@ -214,6 +214,7 @@ describes the file and the options.
 | `test` | Runs the tests of templates |
 | `run` | Runs a scenario. See [Run](docs/run.md) |
 | `build` | Builds a program. See [Build](docs/build.md) |
+| `attach`, `cancel` | Shows a run that `run --remote` started on another machine, or asks it to end |
 | `history` | Lists the records of earlier runs and shows one of them |
 | `doc` | Writes a reference of the parameters in Markdown, JSON or HTML. See [Reference](docs/doc.md) |
 | `convert` | Turns Ansible playbooks into scenarios. See [Convert](docs/convert.md). `run` also takes a [playbook or a role as it is](docs/ansible.md), and a scenario can import a role |

@@ -93,6 +93,18 @@ impl Options {
         self.once(name)
     }
 
+    /// Refuses the options that ask a person, for a program on another
+    /// machine: it has no terminal.
+    pub fn without_terminal(&self) -> Result<(), Failure> {
+        let asks = |name: &&String| name.starts_with("--ask-");
+        match self.given.iter().find(asks) {
+            Some(name) => Err(Failure::Usage(format!(
+                "{name} needs a terminal, and a program on another machine has none"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     fn once(&mut self, name: &str) -> Result<(), Failure> {
         if self.given.iter().any(|g| g == name) {
             return Err(Failure::Usage(format!("{name} is given twice")));

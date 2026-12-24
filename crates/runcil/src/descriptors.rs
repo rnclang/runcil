@@ -7,8 +7,8 @@
 //! (#524). A function that runs before the start code notes the closed ones.
 
 use std::fs::File;
-use std::io;
-use std::os::fd::AsRawFd;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +45,27 @@ pub fn restore() {
             unsafe { libc::close(fd) };
         }
     }
+}
+
+/// The bytes of the descriptor with the number `number` that the caller of
+/// `runcil` opened, to its end.
+pub fn read(number: &str) -> io::Result<Vec<u8>> {
+    let closed = || io::Error::from_raw_os_error(libc::EBADF);
+    let fd: i32 = number.parse().map_err(|_| closed())?;
+    let place = usize::try_from(fd).map_err(|_| closed())?;
+    if CLOSED.get(place).is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(closed());
+    }
+    // SAFETY: dup(2) only reads the number, and fails for one that is not
+    // open.
+    let copy = unsafe { libc::dup(fd) };
+    if copy == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut bytes = Vec::new();
+    // SAFETY: the copy is open, and nothing else owns it.
+    unsafe { File::from_raw_fd(copy) }.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Lets the program that `command` starts have `file`, under the number that it
