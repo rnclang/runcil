@@ -11,15 +11,16 @@ use std::rc::Rc;
 use crate::args::{Arg, Args};
 use crate::become_user::{Ask, Elevation};
 use crate::by_system;
+use crate::disk;
 use crate::listeners::{Call, Listener, lost};
 use crate::modules::{ENDS_EARLY, THROUGH_LINKS};
 use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in};
-use crate::source::{File, Item, Param, Prop, Step, Value};
+use crate::source::{File, Item, Param, Prop, Step, Value, without_marks};
 use crate::typed::{Absent, Given, Ty, Typed};
 use crate::value::Scalar;
 use crate::vaults::{PREFIX, SEALED, is_sealed};
 use crate::yaml::{self, Kind, Node};
-use crate::{Conversion, Error, Line};
+use crate::{Conversion, Error, Line, Origin};
 
 /// What the files of one conversion share.
 #[derive(Default)]
@@ -59,9 +60,18 @@ struct Shared {
     sealed: Vec<String>,
     /// The first file that is not YAML.
     error: Option<Error>,
+    /// Whether the origins of the lines are wanted.
+    traced: bool,
 }
 
 impl Project {
+    /// A project whose result knows the origins of its lines.
+    pub fn traced() -> Project {
+        let project = Project::default();
+        project.shared.borrow_mut().traced = true;
+        project
+    }
+
     /// The files and the report, or the error of an input that cannot be read.
     pub fn finish(self) -> Result<Conversion, Error> {
         let Shared {
@@ -146,7 +156,7 @@ impl Project {
                 Ok(())
             }
             Some((_, same)) if *same == bytes => Ok(()),
-            Some(_) => Err(Error(format!(
+            Some(_) => Err(Error::new(format!(
                 "two inputs give different files with the name {}: convert them into different directories",
                 path.display()
             ))),
@@ -156,15 +166,44 @@ impl Project {
     /// Adds a source file, in its canonical text, with the files that belong
     /// to it.
     pub fn write(&self, path: &Path, file: &File) -> Result<(), Error> {
-        let source = file.text();
+        let source = file.text(None);
         let name = path.to_string_lossy();
-        let formatted = rcl_fmt::format(&name, source.as_bytes()).map_err(|diags| {
-            let first = diags.first().map(|d| d.to_string()).unwrap_or_default();
-            Error(format!(
-                "{name}: the converter wrote source that does not parse ({first}); please report it:\n{source}"
-            ))
-        })?;
+        let format = |source: &str| {
+            rcl_fmt::format(&name, source.as_bytes()).map_err(|diags| {
+                let first = diags.first().map(|d| d.to_string()).unwrap_or_default();
+                Error::new(format!(
+                    "{name}: the converter wrote source that does not parse ({first}); please report it:\n{source}"
+                ))
+            })
+        };
+        let formatted = format(&source)?;
+        if self.shared.borrow().traced {
+            // The marks go through the formatter as comments that nothing in
+            // the source has.
+            let mut mark = String::from("#@");
+            while source.contains(&mark) {
+                mark.push('@');
+            }
+            let (text, origins) =
+                without_marks(&format(&file.text(Some(&mark)))?, &mark, &file.from);
+            debug_assert_eq!(text, formatted, "the marks change the source");
+            let shared = &mut self.shared.borrow_mut().out;
+            shared.origins.insert(path.to_owned(), origins);
+        }
         self.add(path.to_owned(), formatted.into_bytes())
+    }
+
+    /// Notes the input file from which a file of the result comes.
+    pub fn origin(&self, path: PathBuf, from: &Path) {
+        let mut shared = self.shared.borrow_mut();
+        if shared.traced {
+            let origin = Origin {
+                line: 1,
+                file: from.to_string_lossy().into(),
+                at: 1,
+            };
+            shared.out.origins.insert(path, vec![origin]);
+        }
     }
 
     /// Whether the result can have the file `path` with these bytes, and no
@@ -196,7 +235,7 @@ impl Project {
     /// Reads a file of YAML. An error of its syntax ends the conversion.
     pub fn load(&self, path: &Path) -> Option<(Input, Node)> {
         let shown = path.to_string_lossy().into_owned();
-        let text = std::fs::read_to_string(path).ok()?;
+        let text = disk::text(path).ok()?;
         self.read(&shown);
         if is_sealed(&text) && self.seal(&shown) {
             self.report(&mut vec![Line {
@@ -209,7 +248,7 @@ impl Project {
         match yaml::parse(&text) {
             Ok(node) => Some((Input::new(&shown, &text), node)),
             Err(e) => {
-                let error = Error(format!("{shown}:{}: {}", e.line, e.message));
+                let error = Error::at(&shown, e.line, e.message);
                 self.shared.borrow_mut().error.get_or_insert(error);
                 None
             }
@@ -468,7 +507,7 @@ impl Role {
         let find = |part: &str| {
             let names = ["main.yml", "main.yaml", "main"];
             let mut paths = names.iter().map(|f| dir.join(part).join(f));
-            paths.find(|p| p.is_file())
+            paths.find(|p| disk::is_file(p))
         };
         let main = |part: &str| project.load(&find(part)?);
         let role = Role {
@@ -481,7 +520,10 @@ impl Role {
             meta: main("meta"),
         };
         let parts = ["defaults", "vars", "handlers", "tasks", "meta"];
-        parts.iter().any(|p| dir.join(p).is_dir()).then_some(role)
+        parts
+            .iter()
+            .any(|p| disk::is_dir(dir.join(p)))
+            .then_some(role)
     }
 
     fn parts(&self) -> impl Iterator<Item = &(Input, Node)> {
@@ -499,7 +541,7 @@ impl Role {
 
 /// The key of a role or of a file in the project.
 pub(crate) fn key(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+    disk::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
 /// The directory of the role `name` in one of `dirs`. `place` says in the
@@ -509,7 +551,7 @@ pub(crate) fn find_role(name: &str, dirs: &[PathBuf], place: &str) -> Result<Pat
     let plain = rel
         .components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    let found = plain.then(|| dirs.iter().map(|d| d.join(rel)).find(|p| p.is_dir()));
+    let found = plain.then(|| dirs.iter().map(|d| d.join(rel)).find(|p| disk::is_dir(p)));
     found
         .flatten()
         .ok_or_else(|| format!("the role {name} is not {place}: put it there and convert again"))
@@ -566,12 +608,12 @@ fn files_below(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_owned()];
     while let Some(dir) = todo.pop() {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
+        for entry in disk::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = dir.join(entry.file_name());
             // A link to a directory could lead back here.
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 todo.push(path);
-            } else if path.is_file() {
+            } else if disk::is_file(&path) {
                 out.push(path);
             }
         }
@@ -715,7 +757,7 @@ pub fn convert_role(project: &Project, dir: &Path, out: &Path) -> Result<(), Err
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "role".into());
     let Some(role) = Role::load(project, &name, dir) else {
-        return Err(Error(format!(
+        return Err(Error::new(format!(
             "{shown}: the directory holds no role: it has no tasks, handlers, defaults, vars or meta. Name an inventory by its file"
         )));
     };
@@ -794,7 +836,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
         read.extend(words);
     }
     for path in files_below(&role.dir.join("templates")) {
-        if let Ok(text) = std::fs::read_to_string(path) {
+        if let Some(text) = disk::words(path) {
             let mut words = Vec::new();
             names_in(&text, &mut words);
             read.extend(words);
@@ -1087,7 +1129,7 @@ impl Play<'_> {
         file.doc
             .push(format!("Converted from the role {}.", role.dir.display()));
         for part in ["defaults", "vars", "handlers", "tasks", "meta"] {
-            if role.dir.join(part).join("main").is_dir() {
+            if disk::is_dir(role.dir.join(part).join("main")) {
                 self.report(
                     1,
                     format!("the directory {part}/main of the role is not converted: put its files into {part}/main.yml"),
@@ -1446,6 +1488,7 @@ impl Play<'_> {
                     out.push(self.guarded(item, node, &inh));
                 }
             }
+            self.come_from(&mut out, node.line);
         }
         out
     }
@@ -1667,7 +1710,7 @@ impl Play<'_> {
             .ok_or_else(|| format!("the directory {} holds no role", dir.display()))?;
         let mut read = HashSet::new();
         for path in files_below(dir) {
-            if let Ok(text) = std::fs::read_to_string(path) {
+            if let Some(text) = disk::words(path) {
                 let mut words = Vec::new();
                 names_in(&text, &mut words);
                 read.extend(words);
@@ -1781,7 +1824,7 @@ impl Play<'_> {
             .chain(self.tasks_dir.clone())
             .chain([self.dir.clone()])
             .map(|d| d.join(rel))
-            .find(|p| p.is_file())
+            .find(|p| disk::is_file(p))
     }
 
     /// The directories where the tasks of this file find templates and other
@@ -2608,7 +2651,7 @@ fn template_texts(dirs: &[PathBuf], src: &str) -> Vec<String> {
     } else {
         crate::play::template_file(dirs, src).into_iter().collect()
     };
-    let texts = paths.iter().filter_map(|p| std::fs::read_to_string(p).ok());
+    let texts = paths.iter().filter_map(disk::words);
     texts.collect()
 }
 

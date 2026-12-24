@@ -204,25 +204,61 @@ pub fn history_cases(path: &Path) -> Result<Vec<HistoryCase>, String> {
     })
 }
 
-/// Ansible input for `runcil convert`, and what the command reports.
+/// Files of Ansible for `runcil convert`, or for the import of a scenario.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConvertCase {
     /// Case name within the file.
     pub name: String,
     /// The input files, by their paths and contents.
     pub files: Vec<(String, String)>,
-    /// The paths of the command line, before `-o`.
-    pub paths: Vec<String>,
-    /// The exit status: 0, 1 or 2.
+    /// The exit status: 0, 1 or 2, and 0, 2 or 3 for a check.
     pub status: i32,
-    /// The places that are reported as not converted, as `file:line`, for
-    /// the status 0 and 1. `None` for the status 2.
-    pub reported: Option<Vec<String>>,
+    /// The command.
+    pub act: ConvertAct,
+}
+
+/// The command of a case of the stage `convert`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConvertAct {
+    /// `convert paths... -o out`.
+    Convert {
+        /// The paths of the command line, before `-o`.
+        paths: Vec<String>,
+        /// The places that are reported as not converted, as `file:line`, for
+        /// the status 0 and 1. `None` for the status 2.
+        reported: Option<Vec<String>>,
+    },
+    /// `check --os=linux` of a scenario that imports files of Ansible.
+    Check {
+        /// The scenario.
+        entry: String,
+        /// Every error, as `CODE file:line:column`.
+        errors: Vec<String>,
+    },
 }
 
 /// Reads a file of cases of the stage `convert`.
 pub fn convert_cases(path: &Path) -> Result<Vec<ConvertCase>, String> {
     cases(path, |name, case| {
+        if let Some(entry) = case.get("check") {
+            keys(case, &["name", "files", "check", "status", "errors"])?;
+            let errors = case.get("errors").map(|_| strings(case, "errors"));
+            let errors = errors.transpose()?.unwrap_or_default();
+            let status = match case.get("status") {
+                Some(Node::Scalar(s)) if (s == "0" || s == "2") && errors.is_empty() => {
+                    s.parse().unwrap_or(2)
+                }
+                Some(Node::Scalar(s)) if s == "3" && !errors.is_empty() => 3,
+                _ => return Err("expected the status 0 or 2, or 3 with errors".into()),
+            };
+            let entry = entry.as_str().ok_or("expected a file to check")?.to_owned();
+            return Ok(ConvertCase {
+                name,
+                files: files(case)?,
+                status,
+                act: ConvertAct::Check { entry, errors },
+            });
+        }
         keys(case, &["name", "files", "paths", "status", "reported"])?;
         let reported = case
             .get("reported")
@@ -238,9 +274,11 @@ pub fn convert_cases(path: &Path) -> Result<Vec<ConvertCase>, String> {
         Ok(ConvertCase {
             name,
             files: files(case)?,
-            paths: strings(case, "paths")?,
             status,
-            reported,
+            act: ConvertAct::Convert {
+                paths: strings(case, "paths")?,
+                reported,
+            },
         })
     })
 }

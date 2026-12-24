@@ -4,6 +4,7 @@
 use rcl_diag::{Diagnostic, Severity, Source};
 use rcl_lint::{Level, Registry};
 
+use crate::print::message;
 use crate::source::{self, PROJECT_OPTIONS};
 use crate::{Failure, status};
 
@@ -47,6 +48,7 @@ pub fn lint(args: &[&str]) -> Result<u8, Failure> {
     let registry = Registry::standard();
     let mut code = status::OK;
     let mut failures = source::Failures::default();
+    let mut notes = std::collections::HashSet::new();
     for file in files {
         let loaded = file.and_then(|file| Ok((source::load(&file, &target, &options)?, file)));
         let (project, file) = match loaded {
@@ -70,6 +72,14 @@ pub fn lint(args: &[&str]) -> Result<u8, Failure> {
                 None
             }
         };
+        for note in project.notes() {
+            let file = source::relative(&project.root().join(&note.file));
+            let text = format!("{}:{}: note: {}", file.display(), note.line, note.text);
+            // Two scenarios can import the same role.
+            if notes.insert(text.clone()) {
+                message(&text);
+            }
+        }
         let parsed = project.entry_syntax();
         if !parsed.diagnostics.is_empty() || project.excluded() {
             continue;

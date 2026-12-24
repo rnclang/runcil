@@ -135,7 +135,7 @@ pub fn holds_groups(text: &str) -> bool {
 
 impl Inventory {
     fn error(&self, line: usize, text: impl std::fmt::Display) -> Error {
-        Error(format!("{}:{line}: {text}", self.shown))
+        Error::at(&self.shown, line, text.to_string())
     }
 
     fn say(&mut self, var: &Var, kind: Kind, text: String) {
@@ -402,7 +402,8 @@ impl Inventory {
     fn file(&mut self, project: &Project, file: &Path, vars: &mut Vars) -> Result<(), Error> {
         let shown = file.to_string_lossy().into_owned();
         project.read(&shown);
-        let text = std::fs::read_to_string(file).map_err(|e| Error(format!("{shown}: {e}")))?;
+        let text =
+            std::fs::read_to_string(file).map_err(|e| Error::new(format!("{shown}: {e}")))?;
         if is_sealed(&text) {
             self.sealed = true;
             project.seal(&shown);
@@ -414,8 +415,7 @@ impl Inventory {
             self.say(&var, Kind::NotConverted, SEALED.into());
             return Ok(());
         }
-        let doc =
-            yaml::parse(&text).map_err(|e| Error(format!("{shown}:{}: {}", e.line, e.message)))?;
+        let doc = yaml::parse(&text).map_err(|e| Error::at(&shown, e.line, e.message))?;
         for (k, v) in doc.entries().unwrap_or_default() {
             let var = Var {
                 value: Arg::of(v),

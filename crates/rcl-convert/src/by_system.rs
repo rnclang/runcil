@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::args::Arg;
+use crate::disk;
 use crate::expr::{DISTRIBUTIONS, FAMILIES, foreign_name};
 use crate::jinja::{self, Expr, Op, Piece};
 use crate::play::{Reason, names_in};
@@ -687,7 +688,7 @@ fn files(dirs: &[PathBuf], sub: &str, depth: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for dir in dirs {
         let dir = Path::new(".").join(dir).join(sub);
-        let entries = std::fs::read_dir(dir).into_iter().flatten();
+        let entries = disk::read_dir(dir).into_iter().flatten();
         for entry in entries.flatten() {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
@@ -860,7 +861,7 @@ fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {
     let role = |d: &PathBuf| d.parent().map(|p| p.join("files"));
     let first = |rule: &Rule| {
         let mut files = dirs.iter().filter_map(role).map(|d| d.join(&rule.file));
-        files.any(|f| f.is_file())
+        files.any(disk::is_file)
     };
     if loops(node, &file) && rules.iter().any(first) {
         return None;
@@ -869,7 +870,7 @@ fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {
     if let Some(chosen) = loop_name(node).filter(|_| loops(node, &file)) {
         let reads = |rule: &Rule| {
             let paths = dirs.iter().map(|d| d.join(&rule.file));
-            let text = paths.filter_map(|p| std::fs::read_to_string(p).ok()).next();
+            let text = paths.filter_map(disk::words).next();
             let mut words = Vec::new();
             names_in(&text.unwrap_or_default(), &mut words);
             words.iter().any(|w| w == chosen)

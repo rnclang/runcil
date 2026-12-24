@@ -1,0 +1,5 @@
+- name: Write the note
+  copy:
+    content: "{{ note }}\n"
+    dest: "{{ note_dir }}/note"
+    mode: "0600"

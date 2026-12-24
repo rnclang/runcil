@@ -1,0 +1,4 @@
+- name: Reload
+  command: touch reloaded
+  args:
+    chdir: "{{ web_dir }}"

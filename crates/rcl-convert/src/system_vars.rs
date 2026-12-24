@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::args::{Arg, Args};
 use crate::by_system::{self, Names, Rule, guard};
+use crate::disk;
 use crate::expr::{DISTRIBUTIONS, FAMILIES, replaced};
 use crate::jinja::{self, Expr, Piece};
 use crate::modules;
@@ -733,7 +734,7 @@ impl Play<'_> {
         };
         let start = before.rsplit('/').next().unwrap_or_default();
         let dir = Path::new(&*first.input.path).parent();
-        let entries = dir.and_then(|d| std::fs::read_dir(d).ok());
+        let entries = dir.and_then(|d| disk::read_dir(d).ok());
         let mut names: Vec<String> = entries
             .into_iter()
             .flatten()

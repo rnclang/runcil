@@ -38,6 +38,20 @@ pub struct Manifest {
     /// The levels of the lint rules, by the names of the rules. A rule that
     /// is not here has the level `advice`.
     pub lint: HashMap<String, Level>,
+    /// `ansible.accept`: the files of Ansible whose places without a form in
+    /// the language the project accepts.
+    pub accept: Vec<Accepted>,
+}
+
+/// An entry of `ansible.accept`, with its place in the manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accepted {
+    /// The path of the file, from the root of the project.
+    pub path: String,
+    /// The line.
+    pub line: usize,
+    /// The column.
+    pub column: usize,
 }
 
 /// Where the value of a secret comes from.
@@ -222,10 +236,11 @@ impl Check {
                 "secrets" => self.secrets(node, manifest),
                 "limits" => self.limits(node, manifest),
                 "lint" => self.lint(node, manifest),
+                "ansible" => self.ansible(node, manifest),
                 _ => self.unknown(
                     key,
                     "the manifest",
-                    "language, packages, allow, secrets, limits and lint",
+                    "language, packages, allow, secrets, limits, lint and ansible",
                 ),
             }
         }
@@ -398,6 +413,27 @@ impl Check {
             self.misfit(node.at, message);
         }
         bytes
+    }
+
+    fn ansible(&mut self, node: &Node, manifest: &mut Manifest) {
+        for (key, value) in self.map(node, "ansible").unwrap_or_default() {
+            if key.text != "accept" {
+                self.unknown(key, "ansible", "accept");
+                continue;
+            }
+            for (at, path) in self.strings(value, "accept").unwrap_or_default() {
+                let part = |part: &str| !matches!(part, "" | "." | "..");
+                if !path.split('/').all(part) {
+                    let message = format!("{path:?} is no path of a file from the root");
+                    self.error(at, message);
+                } else if manifest.accept.iter().any(|a| a.path == path) {
+                    self.error(at, format!("accept names {path} twice"));
+                } else {
+                    let (line, column) = at;
+                    manifest.accept.push(Accepted { path, line, column });
+                }
+            }
+        }
     }
 
     fn lint(&mut self, node: &Node, manifest: &mut Manifest) {

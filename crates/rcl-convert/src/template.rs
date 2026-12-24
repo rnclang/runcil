@@ -5,8 +5,9 @@
 //! tag and keeps the spaces before it, and the converted text keeps both.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use crate::disk;
 use crate::jinja::{self, Expr, Piece};
 use crate::play::{Play, Reason, ident, template_file};
 use crate::source::{self, Section, Template, Value};
@@ -891,8 +892,8 @@ impl Play<'_> {
         let found = template_file(&self.search(), src).ok_or_else(|| {
             format!("the template {src} is not in templates/ next to the playbook")
         })?;
-        let text = std::fs::read_to_string(&found)
-            .map_err(|e| format!("the template {src} cannot be read: {e}"))?;
+        let text =
+            disk::text(&found).map_err(|e| format!("the template {src} cannot be read: {e}"))?;
         if text.contains(['\r', '\0']) || text.starts_with('\u{feff}') {
             return Err(format!(
                 "the template {src} has carriage returns, a byte order mark or a character U+0000, which .rclt files do not keep"
@@ -901,7 +902,7 @@ impl Play<'_> {
         let stem = src.strip_suffix(".j2").unwrap_or(src);
         let of = |reason: String| format!("{reason}, in the template {src}");
         if !jinja::has_marks(&text) {
-            return self.text_resource(stem, &text);
+            return self.text_resource(stem, &text, &found);
         }
         // Jinja2 drops the last line break of a template.
         let pieces = jinja::file_pieces(text.strip_suffix('\n').unwrap_or(&text))
@@ -915,7 +916,7 @@ impl Play<'_> {
         let (body, sure) = body.map_err(of)?;
         if pieces.iter().all(|p| matches!(p, Piece::Text(_))) {
             let text = known(&body.parts(0).unwrap_or_default()).unwrap_or_default();
-            return self.text_resource(stem, &text);
+            return self.text_resource(stem, &text, &found);
         }
         let body = body.block(0).map_err(of)?;
         let mut texts = render.sections.iter().map(|s| match &s.text {
@@ -931,7 +932,7 @@ impl Play<'_> {
             ));
         }
         let path = PathBuf::from("templates").join(format!("{stem}.rclt"));
-        self.declare_template(stem, path, render, body)
+        self.declare_template(stem, path, render, body, &found)
     }
 
     /// What Ansible does with the end of a result: it adds line breaks until
@@ -1003,6 +1004,7 @@ impl Play<'_> {
         path: PathBuf,
         render: Render,
         body: String,
+        from: &Path,
     ) -> Result<String, Reason> {
         let args: Vec<(String, String)> = render
             .params
@@ -1039,7 +1041,10 @@ impl Play<'_> {
                 && written.is_none_or(|(_, b)| b == body.as_bytes())
                 && self.project.claim(&self.out.join(&file), body.as_bytes());
             if same {
+                self.project.origin(self.out.join(&file), from);
                 if known.is_none() {
+                    let place = (from.to_string_lossy().into_owned(), 1);
+                    self.st.names.insert(name.clone(), place);
                     self.st.file.templates.push(template);
                 }
                 if written.is_none() {

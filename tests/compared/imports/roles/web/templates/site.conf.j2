@@ -1,0 +1,5 @@
+port {{ web_port }}
+{% for name in web_names %}
+name {{ name }}
+{% endfor %}
+end

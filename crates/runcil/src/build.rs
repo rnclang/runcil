@@ -9,7 +9,7 @@ use rcl_cache::{Cache, Inputs, Key};
 use rcl_llvm::{LinkMode, Pack, Stop, Tools};
 use rcl_toolchain::{Parts, Target, Toolchain};
 
-use crate::source::{checked_plan, unreadable};
+use crate::source::{checked_plan, count_notes, unreadable};
 use crate::{Failure, status, toolchain};
 
 /// The variable that sets the link mode of every command that is not given
@@ -82,6 +82,7 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         PathBuf::from(name)
     });
     check_output(&options.path, &output)?;
+    count_notes(&options.path.to_string_lossy(), input.notes);
     for file in &input.files {
         check_output(&input.root.join(file), &output)?;
     }

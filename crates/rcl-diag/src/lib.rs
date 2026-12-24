@@ -146,6 +146,13 @@ impl Source {
         }
     }
 
+    /// The position of the first column of line `line`, counted from 1. A line
+    /// past the end is the last one.
+    pub fn line_start(&self, line: u32) -> Position {
+        let index = (line.max(1) as usize).min(self.lines.len()) - 1;
+        self.position(self.lines[index])
+    }
+
     /// The text of line `line`, counted from 1, without its end: the line
     /// feed and a carriage return before it. A line that does not exist is
     /// empty.

@@ -1,0 +1,13 @@
+import "./roles/web" as web
+import "./tasks/note.yml"
+
+param out: string
+param port: int = 80
+
+web:
+    web_dir: "$out/web"
+    web_port: port
+
+note:
+    note: "port $port"
+    note_dir: out

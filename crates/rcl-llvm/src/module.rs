@@ -10,6 +10,7 @@ mod template;
 pub use cases::{Case, generate_cases};
 pub use suite::{TestFile, generate_tests};
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -365,20 +366,18 @@ impl<'a> Gen<'a> {
 
     /// The index of a position in the table of positions.
     fn pos(&mut self, at: &Pos) -> u64 {
-        let mut qualified;
-        let at = if self.prefix.is_empty() {
-            at
-        } else {
-            qualified = at.clone();
-            qualified.file = format!("{}/{}", self.prefix, at.file).into();
-            &qualified
-        };
-        if let Some(n) = self.position_index.get(at) {
+        let place = self.plan.place(at);
+        let mut at = Cow::Borrowed(place.as_ref().unwrap_or(at));
+        if !self.prefix.is_empty() {
+            at.to_mut().file = format!("{}/{}", self.prefix, at.file).into();
+        }
+        if let Some(n) = self.position_index.get(&*at) {
             return *n;
         }
         let n = len_of(&self.positions);
+        let at = at.into_owned();
         self.positions.push(at.clone());
-        self.position_index.insert(at.clone(), n);
+        self.position_index.insert(at, n);
         n
     }
 

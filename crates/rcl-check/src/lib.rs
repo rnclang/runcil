@@ -976,6 +976,7 @@ impl<'a> Checker<'a> {
             command_line,
             hosts: None,
             tags: Vec::new(),
+            origins: BTreeMap::new(),
         }
     }
 }

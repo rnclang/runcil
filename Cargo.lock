@@ -307,6 +307,7 @@ dependencies = [
  "libc",
  "rcl-check",
  "rcl-contract",
+ "rcl-convert",
  "rcl-diag",
  "rcl-lint",
  "rcl-plan",

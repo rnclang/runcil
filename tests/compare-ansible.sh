@@ -8,6 +8,8 @@
 #   runs     one variable for each run, such as flag=true
 #   systems  if it exists, a run for each system of the list below, whose names
 #            both tools get in place of the facts of this machine
+#   NAME.rcl if it exists, the scenario to run for the playbook NAME.yml. It
+#            imports the files of Ansible, and nothing is converted before
 #   bin/     programs that stand in for those of the system. OUT is the
 #            directory out
 #
@@ -104,11 +106,14 @@ for name; do
         label=$name/${file%.yml}
         out=$work/out
         rm -rf "$out"
-        (cd "$case" && "$runcil" convert "$file" -o "$out") 2>"$work/report" || {
-            cat "$work/report" >&2
-            fail "$label: the playbook does not convert as a whole"
-        }
-        scenario=$out/${file%.yml}.rcl
+        scenario=${playbook%.yml}.rcl
+        if [ ! -e "$scenario" ]; then
+            (cd "$case" && "$runcil" convert "$file" -o "$out") 2>"$work/report" || {
+                cat "$work/report" >&2
+                fail "$label: the playbook does not convert as a whole"
+            }
+            scenario=$out/${file%.yml}.rcl
+        fi
         if [ -e "$case/systems" ]; then
             echo "$systems" >"$work/systems"
             while read -r distribution family version major id short; do

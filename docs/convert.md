@@ -19,6 +19,9 @@ itself: it becomes a module, and the variables that it reads and does not set
 become parameters. It finds templates and other files next to itself, because
 nothing says to which role it belongs.
 
+A scenario can also import a role or a file of tasks without this command: see
+[Using roles of Ansible without conversion](ansible.md).
+
 The command reads the input as data. It evaluates no expression, runs no
 program, connects to no machine and needs neither Ansible nor Python. It
 writes below the output directory and replaces no file there.

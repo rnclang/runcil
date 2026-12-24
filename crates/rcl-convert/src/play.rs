@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use crate::args::{Arg, Args};
 use crate::become_user::{Ask, Elevation};
+use crate::disk;
 use crate::expr::both;
 use crate::flush::{Known, Segment, distinct, meta_of};
 use crate::jinja::{self, Expr, Piece};
@@ -155,6 +156,8 @@ pub struct State {
     pub(crate) host: Option<String>,
     /// The values that stand for defaults of parameters.
     computed: Vec<String>,
+    /// The places of the names of the file.
+    pub(crate) names: source::Names,
     /// The name of the step `facts` that the play needs.
     pub(crate) facts: Option<String>,
     /// A comparison had the name of a system or of a connection that Runcil
@@ -526,7 +529,10 @@ impl Input {
     pub fn new(path: &str, text: &str) -> Input {
         Input {
             path: path.into(),
-            lines: text.lines().map(str::to_owned).collect(),
+            lines: text
+                .lines()
+                .map(|line| line.replace(source::MARK, "\\u{1}"))
+                .collect(),
         }
     }
 }
@@ -677,6 +683,8 @@ impl<'a> Play<'a> {
             };
         }
         self.st.used.insert(candidate.clone());
+        let place = (self.input.path.to_string(), line);
+        self.st.names.insert(candidate.clone(), place);
         if candidate != name {
             self.note(line, format!("the {what} {name} is named {candidate}"));
         }
@@ -1085,6 +1093,9 @@ impl<'a> Play<'a> {
         let outside = self.st.notified.len();
         let mut segment: Option<Segment> = None;
         for (i, node) in items.iter().enumerate() {
+            if let Some(before) = i.checked_sub(1) {
+                self.come_from(&mut out, items[before].line);
+            }
             // Several tasks can stand for one of the source.
             let mut after = items[i + 1..].iter().map(|n| n.line);
             let next = after.find(|l| *l > node.line).unwrap_or(end);
@@ -1124,8 +1135,18 @@ impl<'a> Play<'a> {
                 segment.get_or_insert(start);
             }
         }
+        if let Some(last) = items.last() {
+            self.come_from(&mut out, last.line);
+        }
         self.segment = segment;
         out
+    }
+
+    /// Notes the line of this file for the steps that have no place yet.
+    pub(crate) fn come_from(&self, items: &mut [Item], line: usize) {
+        for item in items {
+            item.come_from(&self.input.path, line);
+        }
     }
 
     /// Adds the tags of a task, a block or a play to those around it, and
@@ -2458,8 +2479,10 @@ impl<'a> Play<'a> {
                 vec![self.guarded(item, &task, &inh)]
             }
         };
+        let mut steps = steps;
+        self.come_from(&mut steps, h.line);
         Handler {
-            comments: Vec::new(),
+            comments: vec![source::mark(&self.input.path, h.line)],
             name: handler.ident.clone(),
             steps,
         }
@@ -2505,12 +2528,16 @@ impl<'a> Play<'a> {
         }
         let names: HashSet<String> = handlers.iter().map(|h| h.name.clone()).collect();
         distinct(&mut steps, &names);
+        // Such as the step that reads the facts.
+        self.come_from(&mut steps, 1);
         let own = std::mem::take(&mut self.st.file);
         *file = File {
             doc: std::mem::take(&mut file.doc),
             tags: std::mem::take(&mut file.tags),
             handlers,
             steps,
+            names: std::mem::take(&mut self.st.names),
+            from: self.input.path.to_string(),
             ..own
         };
     }
@@ -2905,16 +2932,21 @@ impl<'a> Play<'a> {
         let found = source_file(&self.search(), "files", src)
             .ok_or_else(|| format!("the file {src} is not in files/ next to the playbook"))?;
         let bytes =
-            std::fs::read(&found).map_err(|e| format!("the file {src} cannot be read: {e}"))?;
-        self.add_resource(rel, bytes)
+            disk::read(&found).map_err(|e| format!("the file {src} cannot be read: {e}"))?;
+        self.add_resource(rel, bytes, &found)
     }
 
     /// The resource for a template without marks of Jinja2.
-    pub(crate) fn text_resource(&mut self, src: &str, text: &str) -> Result<String, Reason> {
-        self.add_resource(Path::new(src), text.as_bytes().to_vec())
+    pub(crate) fn text_resource(
+        &mut self,
+        src: &str,
+        text: &str,
+        from: &Path,
+    ) -> Result<String, Reason> {
+        self.add_resource(Path::new(src), text.as_bytes().to_vec(), from)
     }
 
-    fn add_resource(&mut self, rel: &Path, bytes: Vec<u8>) -> Result<String, Reason> {
+    fn add_resource(&mut self, rel: &Path, bytes: Vec<u8>, from: &Path) -> Result<String, Reason> {
         let out = PathBuf::from("files").join(rel);
         if !self.project.claim(&self.out.join(&out), &bytes) {
             return Err(format!(
@@ -2922,6 +2954,7 @@ impl<'a> Play<'a> {
                 out.display()
             ));
         }
+        self.project.origin(self.out.join(&out), from);
         let path = format!("./{}", out.to_string_lossy().replace('\\', "/"));
         if let Some((name, _, _)) = self.st.file.resources.iter().find(|(_, _, p)| *p == path) {
             return Ok(format!("resources.{name}"));
@@ -3034,7 +3067,7 @@ pub(crate) fn source_file(dirs: &[PathBuf], kind: &str, src: &str) -> Option<Pat
     }
     dirs.iter()
         .flat_map(|dir| [dir.join(kind).join(rel), dir.join(rel)])
-        .find(|p| p.is_file())
+        .find(|p| disk::is_file(p))
 }
 
 /// An error for a keyword that reads the result of `assert` or changes what a
