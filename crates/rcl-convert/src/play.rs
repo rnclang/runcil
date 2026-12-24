@@ -1112,6 +1112,27 @@ impl<'a> Play<'a> {
         item
     }
 
+    /// Binds what a task that is not converted registers to the result of its
+    /// `fail` step. The run goes on after this step only if it was skipped, and
+    /// a step by hand in its place keeps the result.
+    fn result_of_gap(&mut self, mut item: Item, node: &Node, inh: &Inherit) -> Item {
+        if let Item::Step(step) = &mut item
+            && let Some(name) = node.get("register").and_then(Node::text)
+            && not_read("register sets", name, &inh.reads).is_ok()
+        {
+            let alias = self.fresh(name, node.line, "result");
+            self.st.registered.insert(alias.clone(), Registered::gap());
+            let binding = Binding {
+                absent: Absent::Skipped("-1"),
+                fact: true,
+                ..Binding::new(alias.clone(), Ty::Result(typed::Kind::Other))
+            };
+            self.bind(name, binding);
+            step.alias = Some(alias);
+        }
+        item
+    }
+
     /// Converts a list of tasks.
     pub(crate) fn tasks(&mut self, list: Option<&Node>, end: usize, inh: &Inherit) -> Vec<Item> {
         let Some(list) = list else {
@@ -1162,7 +1183,8 @@ impl<'a> Play<'a> {
                 Err(reason) => {
                     self.st = before;
                     let item = self.not_converted(node, next, reason);
-                    out.push(self.guarded(item, node, &inh));
+                    let item = self.guarded(item, node, &inh);
+                    out.push(self.result_of_gap(item, node, &inh));
                     // Its handlers stand where the step by hand needs them.
                     let handlers = self.notified_by(node);
                     self.st.notified.extend(handlers);

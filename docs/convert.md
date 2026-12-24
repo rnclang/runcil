@@ -38,7 +38,10 @@ writes below the output directory and replaces no file there.
 - What is not converted becomes a step `fail "Not converted: reason
   (file:line)"`, with the text of the task as comments above it, under the
   tags and the `when` of the task. The scenario then runs up to that place
-  and stops. Where there is a form to write instead, the reason names it.
+  and stops. Where there is a form to write instead, the reason names it. With
+  `register`, the step has the name too, so `r is changed` in a later task is
+  converted, and a step that you write in the place of `fail` keeps its result.
+  Another field of the result, such as `r.stdout`, is reported.
 - Every file has its canonical text and passes `runcil check --os linux`, also
   the whole directory at once. A role that runs another role imports a file
   above its own directory, which only a project may do: the result has a

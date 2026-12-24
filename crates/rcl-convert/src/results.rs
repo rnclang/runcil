@@ -19,6 +19,8 @@ pub(crate) struct Registered {
     never_fails: bool,
     /// The task is for a system on which Runcil does not run.
     left_out: bool,
+    /// The task is not converted, and a `fail` step stands for it.
+    gap: bool,
     /// What `changed` is after a failure.
     failure: Changed,
     /// The names of the other steps of the task whose results count.
@@ -44,8 +46,19 @@ impl Registered {
             tolerated: false,
             never_fails: true,
             left_out: true,
+            gap: false,
             failure: Changed::No,
             others: Vec::new(),
+        }
+    }
+
+    /// A task that is not converted.
+    pub fn gap() -> Registered {
+        Registered {
+            never_fails: false,
+            left_out: false,
+            gap: true,
+            ..Registered::left_out()
         }
     }
 
@@ -64,6 +77,7 @@ impl Registered {
             tolerated,
             never_fails: never_fails(node),
             left_out: false,
+            gap: false,
             failure,
             others: Vec::new(),
         }
@@ -266,6 +280,11 @@ impl Play<'_> {
                     "the task that registers the result is left out, because Runcil does not run on its systems, so {name} has no value"
                 )),
             };
+        }
+        if task.gap && !matches!(name, "changed" | "failed" | "skipped") {
+            return Err(format!(
+                "the task that registers the result is not converted, so {name} has no value"
+            ));
         }
         if !task.others.is_empty() && matches!(name, "changed" | "failed" | "skipped") {
             return Ok(Some(together(&task, code, name)));
