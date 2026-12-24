@@ -3399,6 +3399,28 @@ const ROWS: &[Row] = &[
         lacks: &["a.yml:4: not converted"],
     },
     Row {
+        name: "an include that sets the variable of its own condition",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {macs: '', kex: ''}\n  tasks:\n    - include_tasks: macs.yml\n      when: not macs\n    - import_tasks: kex.yml\n      when: not kex\n    - command: \"a {{ macs }}\"\n",
+            ),
+            (
+                "macs.yml",
+                "- set_fact: {macs: one}\n- set_fact: {macs: two}\n  when: ansible_os_family == 'Debian'\n",
+            ),
+            ("kex.yml", "- set_fact: {kex: one}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "    macs_2: \"one\" if macs == \"\" else macs\n",
+            "    macs_3: \"two\" if macs == \"\" and system.os.family == \"debian\" else macs_2\n",
+            "kex.yml:1: not converted: set_fact sets kex, which the condition of an enclosing block reads",
+        ],
+        lacks: &["macs.yml:1: not converted", "macs.yml:2: not converted"],
+    },
+    Row {
         name: "keys that are not strings",
         files: &[(
             "a.yml",

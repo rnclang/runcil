@@ -1490,10 +1490,12 @@ impl Play<'_> {
             let own = self.cond(&Arg::of(w), node.line)?;
             self.st.known.extend_from_slice(&own.yes);
             when.push(own);
-            let mut words = Vec::new();
-            crate::play::condition_words(&Arg::of(w), &mut words);
-            let words = self.reached(words);
-            inh.reads.extend(words);
+            if !crate::play::evaluated_once(node) {
+                let mut words = Vec::new();
+                crate::play::condition_words(&Arg::of(w), &mut words);
+                let words = self.reached(words);
+                inh.reads.extend(words);
+            }
         }
         Ok(crate::options::joined_and(&when))
     }
@@ -1839,9 +1841,11 @@ impl Play<'_> {
             inner.known.extend_from_slice(&c.yes);
             inner.when.push(c);
             inner.conditional = true;
-            let mut words = Vec::new();
-            crate::play::condition_words(&Arg::of(w), &mut words);
-            inner.reads.extend(self.reached(words));
+            if !crate::play::evaluated_once(node) {
+                let mut words = Vec::new();
+                crate::play::condition_words(&Arg::of(w), &mut words);
+                inner.reads.extend(self.reached(words));
+            }
         }
         let name = node.get("name").and_then(Node::text);
         let about = match (title, name) {

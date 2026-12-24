@@ -473,6 +473,10 @@ session than the module has (`become: false` under `become`, or another
 with tags, and for a task with a tag in an import with `never`. An include with
 `loop` is reported then.
 
+Ansible evaluates the condition of `include_tasks` and `include_role` once, so a
+task of the file can set a variable that the condition reads. The condition of
+`import_tasks` stands on every task, and such a task is reported.
+
 An include whose file the system chooses, such as
 `setup-{{ ansible_os_family }}.yml` or a list with `first_found`, becomes one
 step with a condition for each file that exists. On a system without a file the

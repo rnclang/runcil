@@ -3089,6 +3089,13 @@ fn include_of(node: &Node) -> Option<&str> {
     })
 }
 
+/// Whether Ansible evaluates the condition of the task once, for the include
+/// itself. The condition of an import, as that of a block, stands on every
+/// task inside.
+pub(crate) fn evaluated_once(node: &Node) -> bool {
+    matches!(include_of(node), Some("include_tasks" | "include_role"))
+}
+
 /// Whether the `apply` of a dynamic include gives the tasks the tags of the
 /// include itself, and nothing else.
 pub(crate) fn applies_tags(node: &Node) -> bool {
