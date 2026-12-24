@@ -4921,6 +4921,43 @@ const ROWS: &[Row] = &[
         lacks: &[],
     },
     Row {
+        name: "wait_for",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  vars: {db: db01}\n  tasks:\n    - wait_for: {host: \"{{ db }}\", port: 5432, timeout: 60, sleep: 2}\n    - wait_for: port=8080 delay=10 msg='not up'\n      register: up\n    - debug: {msg: \"{{ up is changed }}\"}\n    - wait_for: {path: /run/app.pid, connect_timeout: 1}\n    - wait_for: {path: /run/lock, state: absent, timeout: 5}\n      ignore_errors: yes\n    - wait_for: {timeout: 30, delay: 5}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "net.check db:\n    port: 5432\n    connectTimeout: 5s\n    policy:\n        attempts: 30\n        delay: 2s\n        timeout: 60s\n",
+            "sleep 10s\n",
+            "net.check \"127.0.0.1\" as up:\n    port: 8080\n    connectTimeout: 5s\n    policy:\n        attempts: 300\n        delay: 1s\n        timeout: 300s\n",
+            "fs.stat \"/run/app.pid\":\n    policy:\n        attempts: 300\n        delay: 1s\n        timeout: 300s\n        failedWhen: result.output is null\n",
+            "fs.stat \"/run/lock\":\n    policy:\n        allowFail: true\n        attempts: 5\n        delay: 1s\n        timeout: 5s\n        failedWhen: result.output has value\n",
+            "sleep 35s\n",
+            "a.yml:6: note: msg of wait_for is left out",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "wait_for that has no form",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  vars: {t: 5}\n  tasks:\n    - wait_for: {port: 80, state: stopped}\n    - wait_for: {port: 80, state: drained}\n    - wait_for: {port: 80, search_regex: OpenSSH}\n    - wait_for: {port: 80, timeout: \"{{ t }}\"}\n    - wait_for: {port: 80, path: /run/a}\n    - wait_for: {port: 80}\n      retries: 3\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: a wait until a port is closed",
+            "a.yml:6: not converted: the state drained of wait_for",
+            "a.yml:7: not converted: the option search_regex of wait_for",
+            "a.yml:8: not converted: timeout of wait_for that is not a literal number",
+            "a.yml:9: not converted: wait_for takes a port or a path",
+            "a.yml:10: not converted: until, retries and failed_when of a module that waits itself",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "unarchive on the machine",
         files: &[(
             "a.yml",
