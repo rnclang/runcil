@@ -681,6 +681,31 @@ fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {
             return None;
         }
     }
+    let put = |task: &mut Node, file: &str| {
+        let mut file = scalar(name, file);
+        if value.entries().is_some() {
+            let mut with = value.clone();
+            set(&mut with, "file", file);
+            file = with;
+        }
+        if let Some(key) = key.text() {
+            set(task, key, file);
+        }
+    };
+    let out = per_file(node, &rules, names.skip, "include_tasks", put);
+    Some((out, unknown))
+}
+
+/// The task `node` for each file of `rules`, under the condition of the file.
+/// `put` writes the name of the file into the task. Without `skip` a system
+/// that has no file ends the run.
+pub(crate) fn per_file(
+    node: &Node,
+    rules: &[Rule],
+    skip: bool,
+    module: &str,
+    put: impl Fn(&mut Node, &str),
+) -> Vec<Node> {
     let mut out = Vec::new();
     for (i, rule) in rules.iter().enumerate() {
         let mut conditions: Vec<String> = Vec::new();
@@ -695,21 +720,13 @@ fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {
             conditions.push(format!("not ({})", condition(&earlier)));
         }
         let mut task = under(node, &conditions);
-        let mut file = scalar(name, &rule.file);
-        if value.entries().is_some() {
-            let mut with = value.clone();
-            set(&mut with, "file", file);
-            file = with;
-        }
-        set(&mut task, key.text()?, file);
+        put(&mut task, &rule.file);
         out.push(task);
     }
-    if !names.skip
-        && let Some(guard) = guard(node, &rules, "include_tasks")
-    {
+    if !skip && let Some(guard) = guard(node, rules, module) {
         out.push(guard);
     }
-    Some((out, unknown))
+    out
 }
 
 /// The task that ends the run on a system for which no file exists, as
@@ -719,14 +736,20 @@ pub(crate) fn guard(node: &Node, rules: &[Rule], module: &str) -> Option<Node> {
         return None;
     }
     let some = condition(&rules.iter().collect::<Vec<_>>());
-    let mut out = under(node, &[format!("not ({some})")]);
+    let text = format!("{module} has no file for this system");
+    stop(node, &format!("not ({some})"), &text)
+}
+
+/// A task that ends the run with `text` where `node` runs and `condition` is
+/// true.
+pub(crate) fn stop(node: &Node, condition: &str, text: &str) -> Option<Node> {
+    let mut out = under(node, &[condition.to_owned()]);
     let Kind::Map(entries) = &mut out.kind else {
         return None;
     };
     entries.retain(|(k, _)| matches!(k.text(), Some("when" | "tags" | "vars")));
-    let text = format!("{module} has no file for this system");
     set(&mut out, "fail", {
-        let msg = (scalar(node, "msg"), scalar(node, &text));
+        let msg = (scalar(node, "msg"), scalar(node, text));
         Node {
             kind: Kind::Map(vec![msg]),
             ..node.clone()
@@ -736,7 +759,7 @@ pub(crate) fn guard(node: &Node, rules: &[Rule], module: &str) -> Option<Node> {
 }
 
 /// The task with more conditions, and without what chooses the file.
-fn under(node: &Node, conditions: &[String]) -> Node {
+pub(crate) fn under(node: &Node, conditions: &[String]) -> Node {
     let mut out = node.clone();
     if let Kind::Map(entries) = &mut out.kind
         && node.get("with_first_found").is_some()
@@ -760,7 +783,7 @@ fn under(node: &Node, conditions: &[String]) -> Node {
 }
 
 /// Gives `key` a value in the mapping `node`.
-fn set(node: &mut Node, key: &str, value: Node) {
+pub(crate) fn set(node: &mut Node, key: &str, value: Node) {
     let name = scalar(node, key);
     if let Kind::Map(entries) = &mut node.kind {
         match entries.iter_mut().find(|(k, _)| k.text() == Some(key)) {
@@ -771,7 +794,7 @@ fn set(node: &mut Node, key: &str, value: Node) {
 }
 
 /// A scalar without quotes at the place of `node`.
-fn scalar(node: &Node, text: &str) -> Node {
+pub(crate) fn scalar(node: &Node, text: &str) -> Node {
     Node {
         kind: Kind::Scalar(yaml::Scalar {
             text: text.to_owned(),

@@ -13,11 +13,11 @@ users/tasks/manage_user.yml:3: note: the variable user became the parameter user
 users/tasks/manage_user.yml:26: note: the variable users_home_create became the parameter users_home_create
 users/tasks/manage_user.yml:26: note: the variable users_home became the parameter users_home
 users/tasks/manage_user.yml:26: note: the variable users_group became the parameter users_group
-users/tasks/manage_user_home.yml:3: not converted: the fact ansible_check_mode is not converted: read it with a step, such as exec.read, in {{ ansible_check_mode }}
+users/tasks/manage_user_home.yml:3: not converted: a mode that a text gives is not converted: declare it as an int, such as 0o644
 users/tasks/manage_user_home.yml:11: note: the variable users_home became the parameter users_home
 users/tasks/manage_user_home.yml:11: note: the variable user became the parameter user
 users/tasks/manage_user_home.yml:11: note: the variable users_group became the parameter users_group
 users/tasks/manage_user_home.yml:19: not converted: no_log is not converted: declare the values as secrets
 users/tasks/manage_user_home.yml:29: not converted: the loop with_dict is not converted
-users/tasks/manage_user_home.yml:39: not converted: the fact ansible_check_mode is not converted: read it with a step, such as exec.read, in {{ ansible_check_mode }}
+users/tasks/manage_user_home.yml:39: not converted: exclusive that a variable decides is not converted
 users/tasks/manage_user_home.yml:46: not converted: a src that is not literal is not converted

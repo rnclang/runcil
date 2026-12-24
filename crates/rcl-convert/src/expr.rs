@@ -357,6 +357,10 @@ impl Play<'_> {
                 Found::Hidden(reason) => Err(reason),
             };
         }
+        if name == "ansible_check_mode" {
+            self.note(line, "ansible_check_mode is false: no value says that a run is a dry run, and a dry run leaves out what changes the machine".to_owned());
+            return Ok(Typed::bool(false));
+        }
         if let Some(fact) = name.strip_prefix("ansible_") {
             return self.fact(fact);
         }
@@ -1227,7 +1231,92 @@ impl Play<'_> {
         }
     }
 
+    /// The test `version`, a comparison of two versions.
+    fn version(&mut self, a: &Expr, args: &Args, line: usize) -> Result<Typed, Reason> {
+        let mut operator = args.list.get(1);
+        for (key, value) in &args.named {
+            match key.as_str() {
+                "operator" => operator = Some(value),
+                key => return Err(format!("{key} of the test version is not converted")),
+            }
+        }
+        if args.list.len() > 2 {
+            return Err("the test version with strict or a type is not converted".into());
+        }
+        let operator = match operator {
+            None => "==",
+            Some(Expr::Str(s)) => s,
+            Some(_) => return Err("the test version needs a literal operator".into()),
+        };
+        // The operator, the function, and whether its answer is the opposite.
+        let (sign, function, not) = match operator {
+            "<" | "lt" => ("<", "lt", "ge"),
+            "<=" | "le" => ("<=", "le", "gt"),
+            ">" | "gt" => (">", "gt", "le"),
+            ">=" | "ge" => (">=", "ge", "lt"),
+            "=" | "==" | "eq" => ("==", "eq", ""),
+            "!=" | "<>" | "ne" => ("!=", "", "eq"),
+            _ => {
+                return Err(format!(
+                    "the operator {operator} of the test version is unknown"
+                ));
+            }
+        };
+        let other = args.list.first().ok_or("the test version has no version")?;
+        let other = self.string_arg(other, line)?;
+        let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        let numbers = |t: &Typed| match &t.known {
+            Some(text) if !text.split('.').all(number) => Err(format!(
+                "the version {text} is not converted: only numbers with dots between them are compared"
+            )),
+            _ => Ok(()),
+        };
+        numbers(&other)?;
+        let left = self.expr(a, Some(&Ty::Str), line)?;
+        if matches!(left.ty, Ty::Major | Ty::Int)
+            && let Some(n) = other.known.as_ref().and_then(|t| t.parse::<i64>().ok())
+        {
+            let x = left.present()?.at(level::SUM);
+            let opposite = match sign {
+                "<" => ">=",
+                "<=" => ">",
+                ">" => "<=",
+                ">=" => "<",
+                "==" => "!=",
+                _ => "==",
+            };
+            return Ok(Typed::test(
+                format!("{x} {sign} {n}"),
+                level::TEST,
+                format!("{x} {opposite} {n}"),
+                level::TEST,
+            ));
+        }
+        let left = self.string_of(left)?;
+        numbers(&left)?;
+        // The longer one of 1.2 and 1.2.0 is later in Ansible. That changes
+        // nothing for x >= 1.2 and x < 1.2.
+        let zero = |n: &str| n.bytes().all(|b| b == b'0');
+        let zeros = |t: &String| t.rsplit_once('.').is_some_and(|(_, last)| zero(last));
+        let zeros = other.known.as_ref().is_none_or(zeros);
+        if zeros || !matches!(sign, ">=" | "<") {
+            self.note(line, "1.2 and 1.2.0 are one version in the comparison here, and in Ansible 1.2.0 is the later one".into());
+        }
+        if left.known.is_none() {
+            self.note(line, "a version that has other characters than numbers and dots ends the run in a comparison, and Ansible compares it too".into());
+        }
+        let call = |f: &str| format!("version.{f}({}, {})", left.code, other.code);
+        Ok(match (function, not) {
+            ("", equal) => Typed::new(call(equal), Ty::Bool, level::ATOM).negated(),
+            (_, "") => Typed::new(call(function), Ty::Bool, level::ATOM),
+            _ => Typed::test(call(function), level::ATOM, call(not), level::ATOM),
+        })
+    }
+
     fn is(&mut self, a: &Expr, name: &str, args: &Args, line: usize) -> Result<Typed, Reason> {
+        if matches!(name, "version" | "version_compare") {
+            return self.version(a, args, line);
+        }
         if !args.list.is_empty() || !args.named.is_empty() {
             return Err(unknown(format!("the test {name}")));
         }

@@ -1,0 +1,458 @@
+//! The `src` of `template` and `copy` with a name that is not literal. A
+//! template and a resource of Runcil have a fixed path, so one task becomes a
+//! task for each file that the input has for the name.
+
+use std::path::PathBuf;
+
+use crate::args::Arg;
+use crate::by_system::{self, Names};
+use crate::jinja::{self, Expr, Op, Piece};
+use crate::play::{Found, Play, Reason, names_in};
+use crate::typed::{Absent, Ty};
+use crate::value::Scalar;
+use crate::yaml::{Kind, Node};
+
+/// The keywords of a loop over a list that stands in the task.
+const LOOPS: [&str; 3] = ["loop", "with_items", "with_list"];
+
+impl Play<'_> {
+    /// The tasks for the files that `src` of the task can name. `key` is the
+    /// module as the task writes it. `None` if `src` is one name, or if the
+    /// input does not say which files it can name.
+    pub(crate) fn by_source(
+        &mut self,
+        node: &Node,
+        key: &str,
+        module: &str,
+    ) -> Result<Option<Vec<Node>>, Reason> {
+        let Some(src) = node.get(key).and_then(|o| o.get("src")) else {
+            return Ok(None);
+        };
+        let file = Arg::of(src);
+        let Some(Scalar::Template(text)) = file.scalar() else {
+            return Ok(None);
+        };
+        if let Some(tasks) = each_item(node, text) {
+            self.note(node.line, crate::modules::ENDS_EARLY.to_owned());
+            return Ok(Some(tasks));
+        }
+        // Two steps cannot give one result.
+        let one = node.get("register").is_some();
+        let put = |task: &mut Node, name: &str| {
+            let Some(mut options) = task.get(key).cloned() else {
+                return;
+            };
+            by_system::set(&mut options, "src", by_system::scalar(src, name));
+            by_system::set(task, key, options);
+        };
+        if let Some(Ok(names)) = Names::of(node, &file) {
+            let kind = if module == "template" {
+                "templates"
+            } else {
+                "files"
+            };
+            let dirs = self.search();
+            let dirs: Vec<PathBuf> = dirs
+                .iter()
+                .flat_map(|d| [d.join(kind), d.clone()])
+                .collect();
+            let (rules, unknown) = names.rules(&dirs, node.get("when"))?;
+            if rules.is_empty() && !names.skip || one && rules.len() > 1 {
+                return Ok(None);
+            }
+            if !unknown.is_empty() {
+                self.note(node.line, by_system::left_out(&unknown));
+            }
+            return Ok(Some(by_system::per_file(
+                node, &rules, names.skip, module, put,
+            )));
+        }
+        let Some((name, given, all)) = self.names_of_source(text, node.line)? else {
+            return Ok(None);
+        };
+        let mut files: Vec<(String, Vec<String>)> = Vec::new();
+        for value in given {
+            let Some(file) = filled(text, &name, &value) else {
+                return Ok(None);
+            };
+            match files.iter_mut().find(|(f, _)| *f == file) {
+                Some((_, values)) => values.push(value),
+                None => files.push((file, vec![value])),
+            }
+        }
+        if one && files.len() > 1 {
+            return Ok(None);
+        }
+        let test = |values: &[String]| {
+            let quoted: Vec<String> = values.iter().map(|v| format!("'{v}'")).collect();
+            match quoted.as_slice() {
+                [one] => format!("{name} == {one}"),
+                _ => format!("{name} in [{}]", quoted.join(", ")),
+            }
+        };
+        let mut out = Vec::new();
+        if !all {
+            let known: Vec<String> = files.iter().flat_map(|(_, v)| v.clone()).collect();
+            let text = format!("{name} names a file that the converted playbook does not have");
+            out.extend(by_system::stop(
+                node,
+                &format!("not ({})", test(&known)),
+                &text,
+            ));
+        }
+        let several = files.len() > 1;
+        for (file, values) in &files {
+            let condition = several.then(|| test(values));
+            let mut task = by_system::under(node, condition.as_slice());
+            put(&mut task, file);
+            out.push(task);
+        }
+        Ok(Some(out))
+    }
+
+    /// The one variable in the name of a source, the texts that it can have,
+    /// and whether it can have no other text.
+    fn names_of_source(
+        &mut self,
+        text: &str,
+        line: usize,
+    ) -> Result<Option<(String, Vec<String>, bool)>, Reason> {
+        let Some(name) = only_name(text) else {
+            return Ok(None);
+        };
+        let binding = match self.var(&name)? {
+            Some(Found::Bound(b)) => b,
+            Some(Found::Value(v)) => {
+                let text = v.literal_text().map(|t| (name, vec![t.to_owned()], true));
+                return Ok(text);
+            }
+            Some(Found::Hidden(reason)) => return Err(reason),
+            None => match self.hinted(&name, line) {
+                Some(b) => b?,
+                None => return Ok(None),
+            },
+        };
+        if let Some(known) = &binding.known {
+            return Ok(Some((name, vec![known.clone()], true)));
+        }
+        let given = &binding.given;
+        // U+0000 stands for a part of the text that the input does not give.
+        let whole = |t: &String| !t.contains(['\0', '\'', '\\']);
+        let usable = binding.ty == Ty::Str
+            && binding.absent == Absent::Never
+            && !binding.secret
+            && !given.texts.is_empty()
+            && given.texts.iter().all(whole);
+        // A list of texts that is complete can still leave out plain words.
+        Ok(usable.then(|| (name, given.texts.clone(), false)))
+    }
+}
+
+/// Whether a source with this name can be `file`: every expression in the name
+/// stands for any text.
+pub(crate) fn can_be(src: &str, file: &str) -> bool {
+    let Ok(pieces) = jinja::pieces(src) else {
+        return false;
+    };
+    let mut rest = file;
+    let mut any = false;
+    for (i, piece) in pieces.iter().enumerate() {
+        let Piece::Text(text) = piece else {
+            any = true;
+            continue;
+        };
+        let last = i + 1 == pieces.len();
+        rest = match rest.find(text.as_str()) {
+            Some(0) if !any && !last => &rest[text.len()..],
+            Some(_) if last && any && rest.ends_with(text.as_str()) => "",
+            Some(at) if any && !last => &rest[at + text.len()..],
+            _ if !any && last && rest == text => "",
+            _ => return false,
+        };
+        any = false;
+    }
+    any || rest.is_empty()
+}
+
+/// The only variable in the text of a template, if it has one.
+fn only_name(text: &str) -> Option<String> {
+    fn names(e: &Expr, out: &mut Vec<String>) -> Option<()> {
+        match e {
+            Expr::Name(n) => out.push(n.clone()),
+            Expr::Str(_) => {}
+            Expr::Op(Op::Concat, a, b) => {
+                names(a, out)?;
+                names(b, out)?;
+            }
+            Expr::Filter(e, f, args) if f == "basename" || f == "default" => {
+                names(e, out)?;
+                for a in &args.list {
+                    names(a, out)?;
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+    let mut out = Vec::new();
+    for piece in jinja::pieces(text).ok()? {
+        match piece {
+            Piece::Text(_) => {}
+            Piece::Insert(e) => names(&e, &mut out)?,
+            Piece::Tag(..) => return None,
+        }
+    }
+    out.dedup();
+    <[String; 1]>::try_from(out).ok().map(|[name]| name)
+}
+
+/// The text of a template where the variable `name` has the text `value`.
+fn filled(text: &str, name: &str, value: &str) -> Option<String> {
+    fn fill(e: &Expr, name: &str, value: &str) -> Option<String> {
+        Some(match e {
+            Expr::Name(n) if n == name => value.to_owned(),
+            Expr::Str(s) => s.clone(),
+            Expr::Op(Op::Concat, a, b) => fill(a, name, value)? + &fill(b, name, value)?,
+            // The variable has a value.
+            Expr::Filter(e, f, _) if f == "default" => fill(e, name, value)?,
+            Expr::Filter(e, f, _) if f == "basename" => {
+                let path = fill(e, name, value)?;
+                path.rsplit('/').next().unwrap_or_default().to_owned()
+            }
+            _ => return None,
+        })
+    }
+    let mut out = String::new();
+    for piece in jinja::pieces(text).ok()? {
+        match piece {
+            Piece::Text(t) => out.push_str(&t),
+            Piece::Insert(e) => out.push_str(&fill(&e, name, value)?),
+            Piece::Tag(..) => return None,
+        }
+    }
+    Some(out)
+}
+
+/// A task for each item of a loop over literal values, if `src` reads the
+/// item. Each of them has the value in the place of the item.
+pub(crate) fn each_item(node: &Node, src: &str) -> Option<Vec<Node>> {
+    let list = LOOPS.iter().find_map(|k| node.get(k))?;
+    let mut item = "item";
+    if let Some(control) = node.get("loop_control") {
+        for (k, v) in control.entries()? {
+            match k.text()? {
+                "loop_var" => item = v.text()?,
+                "label" => {}
+                _ => return None,
+            }
+        }
+    }
+    if !reads(src, item) || node.get("register").is_some() {
+        return None;
+    }
+    let items = list.items()?;
+    let literal =
+        |n: &Node| matches!(Arg::of(n).scalar(), Some(s) if !matches!(s, Scalar::Template(_)));
+    let plain = |n: &Node| match n.entries() {
+        Some(fields) => fields.iter().all(|(_, v)| literal(v)),
+        None => literal(n),
+    };
+    if items.is_empty() || !items.iter().all(plain) {
+        return None;
+    }
+    let task = |value: &Node| {
+        let mut task = node.clone();
+        if let Kind::Map(entries) = &mut task.kind {
+            entries.retain(|(k, _)| {
+                k.text()
+                    .is_none_or(|k| !LOOPS.contains(&k) && k != "loop_control")
+            });
+        }
+        put_in(&mut task, item, value);
+        for key in ["when", "changed_when", "failed_when"] {
+            if let Some(test) = task.get(key) {
+                let mut test = test.clone();
+                in_tests(&mut test, item, value);
+                by_system::set(&mut task, key, test);
+            }
+        }
+        if still_reads(&task, item) {
+            let mut vars = task.get("vars").cloned().unwrap_or(Node {
+                kind: Kind::Map(Vec::new()),
+                ..node.clone()
+            });
+            by_system::set(&mut vars, item, value.clone());
+            by_system::set(&mut task, "vars", vars);
+        }
+        task
+    };
+    Some(items.iter().map(task).collect())
+}
+
+/// Whether `text` has the word `name`.
+fn reads(text: &str, name: &str) -> bool {
+    let mut words = Vec::new();
+    names_in(text, &mut words);
+    words.iter().any(|w| w == name)
+}
+
+fn still_reads(node: &Node, name: &str) -> bool {
+    match &node.kind {
+        Kind::Scalar(s) => reads(&s.text, name),
+        Kind::Seq(items) => items.iter().any(|n| still_reads(n, name)),
+        Kind::Map(entries) => entries.iter().any(|(_, v)| still_reads(v, name)),
+    }
+}
+
+/// Puts the literal `value` in the place of `{{ item }}` and `{{ item.field }}`
+/// in every text below `node`.
+fn put_in(node: &mut Node, item: &str, value: &Node) {
+    let of = |e: &Expr| match e {
+        Expr::Name(n) if n == item => value.scalar().map(|_| value),
+        Expr::Attr(base, field) if matches!(base.as_ref(), Expr::Name(n) if n == item) => {
+            value.get(field)
+        }
+        _ => None,
+    };
+    let text = match &mut node.kind {
+        Kind::Seq(items) => return items.iter_mut().for_each(|n| put_in(n, item, value)),
+        Kind::Map(entries) => {
+            return entries.iter_mut().for_each(|(_, v)| put_in(v, item, value));
+        }
+        Kind::Scalar(s) => &mut s.text,
+    };
+    let mut out = String::new();
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find("{{") {
+        let Some(len) = rest[start..].find("}}") else {
+            break;
+        };
+        let end = start + len + 2;
+        let inner = rest[start + 2..end - 2].trim_matches('-').trim();
+        let found = jinja::parse(inner).ok();
+        let literal = found.as_ref().and_then(of);
+        if let Some(whole) = literal.filter(|_| start == 0 && end == text.len()) {
+            // The value keeps its type, as a number or a Boolean.
+            node.kind = whole.kind.clone();
+            return;
+        }
+        out.push_str(&rest[..start]);
+        match literal.and_then(Node::text) {
+            Some(t) => out.push_str(t),
+            None => out.push_str(&in_expression(&rest[start..end], item, value)),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    *text = out;
+}
+
+/// Puts the literal `value` into the conditions of `node`.
+fn in_tests(node: &mut Node, item: &str, value: &Node) {
+    match &mut node.kind {
+        Kind::Scalar(s) => s.text = in_expression(&s.text, item, value),
+        Kind::Seq(items) => items.iter_mut().for_each(|n| in_tests(n, item, value)),
+        Kind::Map(_) => {}
+    }
+}
+
+/// The expression `text` with the literal `value` in the place of `item` and
+/// `item.field`. What it cannot write as a literal stays.
+fn in_expression(text: &str, item: &str, value: &Node) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let literal = |n: &Node| match Arg::of(n).scalar() {
+        Some(Scalar::Str(s)) if !s.contains(['\'', '\\', '\n']) => Some(format!("'{s}'")),
+        Some(Scalar::Int(n)) => Some(n.to_string()),
+        Some(Scalar::Bool(b)) => Some(b.to_string()),
+        _ => None,
+    };
+    let mut out = String::new();
+    let mut quote = None;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let start = !out.ends_with(|c: char| word(c) || c == '.');
+        let after = rest.strip_prefix(item).filter(|r| !r.starts_with(word));
+        if let (None, true, Some(after)) = (quote, start, after) {
+            let end = |r: &str| r.find(|c: char| !word(c)).unwrap_or(r.len());
+            let field = after.strip_prefix('.').map(|r| r.split_at(end(r)));
+            let (found, tail) = match field {
+                Some((field, tail)) => (value.get(field), tail),
+                None => (Some(value), after),
+            };
+            // A bracket after it takes a part of the value.
+            let whole = !tail.starts_with(['.', '[', '(']);
+            if let Some(l) = found.filter(|_| whole).and_then(literal) {
+                out.push_str(&l);
+                rest = tail;
+                continue;
+            }
+        }
+        match quote {
+            Some(q) if q == c => quote = None,
+            None if matches!(c, '\'' | '"') => quote = Some(c),
+            _ => {}
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_literal_stands_for_the_item() {
+        let value = crate::yaml::parse("{name: a, port: 80, on: true, odd: \"it's\"}\n").unwrap();
+        let rows = [
+            ("item.name | upper", "'a' | upper"),
+            ("item.port > 79 and item.on", "80 > 79 and true"),
+            ("x == 'item.name' ~ item.name", "x == 'item.name' ~ 'a'"),
+            ("my.item.name ~ items.name", "my.item.name ~ items.name"),
+            ("item.none is defined", "item.none is defined"),
+            ("item.odd", "item.odd"),
+            ("item.name[0]", "item.name[0]"),
+        ];
+        for (text, want) in rows {
+            assert_eq!(in_expression(text, "item", &value), want);
+        }
+    }
+
+    #[test]
+    fn a_name_with_one_variable_is_filled() {
+        let rows = [
+            ("{{ a }}", "x.j2", Some("x.j2")),
+            ("{{ a }}.j2", "x", Some("x.j2")),
+            (
+                "{{ a | basename }}.j2",
+                "/etc/ntp.conf",
+                Some("ntp.conf.j2"),
+            ),
+            ("{{ a | default('b') }}", "x", Some("x")),
+            ("{{ 'etc/' ~ a }}", "x", Some("etc/x")),
+            ("{{ a | upper }}", "x", None),
+        ];
+        for (text, value, want) in rows {
+            let name = only_name(text);
+            assert_eq!(name.is_some(), want.is_some(), "{text}");
+            assert_eq!(filled(text, "a", value).as_deref(), want, "{text}");
+        }
+        let rows = [
+            ("a.j2", "a.j2", true),
+            ("a.j2", "b.j2", false),
+            ("{{ x }}", "etc/a.j2", true),
+            ("{{ x }}.j2", "a.j2", true),
+            ("{{ x }}.j2", "a.j2.old", false),
+            ("a-{{ x }}.conf.j2", "a-Debian.conf.j2", true),
+            ("a-{{ x }}.conf.j2", "b-Debian.conf.j2", false),
+            ("{{ x }}-{{ y }}.j2", "a-b-c.j2", true),
+            ("{{ x }}-{{ y }}.j2", "a.j2", false),
+        ];
+        for (src, file, want) in rows {
+            assert_eq!(can_be(src, file), want, "{src} {file}");
+        }
+        assert_eq!(only_name("{{ a }}/{{ b }}"), None);
+        assert_eq!(only_name("{{ a }}/{{ a }}").as_deref(), Some("a"));
+    }
+}

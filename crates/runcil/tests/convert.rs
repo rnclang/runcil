@@ -1763,7 +1763,7 @@ const ROWS: &[Row] = &[
             "a.yml:4: not converted: the test string of port, which has another type here, is not converted",
             "a.yml:5: not converted: register of an assertion",
             "a.yml:7: not converted: an assertion with ignore_errors",
-            "a.yml:9: not converted: the test version",
+            "a.yml:9: not converted: the version app is not converted",
             "a.yml:10: not converted: a list in fail_msg",
             "a.yml:11: not converted: assert needs that",
             "a.yml:12: not converted: changed_when of an assertion",
@@ -2618,14 +2618,68 @@ const ROWS: &[Row] = &[
             ("vars/site.yml", "name: a\nport: 80\n"),
         ],
         paths: &["a.yml"],
-        status: 1,
+        status: 0,
         has: &[
             "    name_2: \"a\" if system.os.family == \"debian\" else name\n",
             "    port: 80 if system.os.family == \"debian\" else null\n",
             "exec \"serve $name_2\"",
-            "a.yml:8: not converted: port can be undefined there",
+            "fail \"The variable port has no value\":\n    when: port is null\n\nexec \"open $(port ?? 0)\"",
         ],
-        lacks: &["a.yml:5: not converted"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a task fails where a variable has no value",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - set_fact: {tool: a, tools: [a, b]}\n      when: flag | bool\n    - command: one\n      when: [word == 'a', tool == 'b', word != 'c']\n    - command: \"two {{ item }}\"\n      loop: \"{{ tools }}\"\n      when: word == 'a'\n    - block:\n        - command: \"three {{ tool }}\"\n      when: word == 'b'\n    - command: four\n      notify: h\n  handlers:\n    - name: h\n      command: \"five {{ tool }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "fail \"The variable tool has no value\":\n    when: word == \"a\" and tool is null\n\nexec \"one\"",
+            "fail \"The variable tools has no value\":\n    when: word == \"a\" and tools is null\n",
+            "    each: item in tools ?? []\n",
+            "fail \"The variable tool has no value\":\n    when: word == \"b\" and tool is null\n\nexec \"three $(tool ?? \"\")\"",
+            "    fail \"The variable tool has no value\":\n        when: tool is null\n\n    exec \"five $(tool ?? \"\")\"",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a missing value that a step in front of the task cannot stand for",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - set_fact: {tool: a, tools: [a, b]}\n      when: flag | bool\n    - command: \"one {{ tool }}\"\n      ignore_errors: true\n    - command: two\n      when: word == 'a' or tool == 'b'\n    - command: \"three {{ item }} {{ tool }}\"\n      loop: \"{{ words }}\"\n    - command: \"four {{ word if word == 'a' else tool }}\"\n    - command: five\n      register: r\n      changed_when: tool in r.stdout\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: tool can be undefined there",
+            "a.yml:7: not converted: tool can be undefined there",
+            "a.yml:9: not converted: tool can be undefined there",
+            "a.yml:11: not converted: tool can be undefined there",
+            "a.yml:12: not converted: tool can be undefined there",
+        ],
+        lacks: &["has no value"],
+    },
+    Row {
+        name: "a value of include_vars that reads a missing one",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - include_vars: b.yml\n      when: ansible_os_family == 'Debian'\n    - include_vars: \"{{ ansible_os_family }}.yml\"\n    - command: \"serve {{ dir }}\"\n",
+            ),
+            ("vars/b.yml", "version: \"8.2\"\n"),
+            ("vars/Debian.yml", "dir: \"/etc/{{ version }}\"\n"),
+            ("vars/RedHat.yml", "dir: /etc/php\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "        \"debian\": \"/etc/$version_var\" if version_var != null else null\n",
+            "        \"redhat\": \"/etc/php\"\n",
+            "fail \"The variable dir has no value\":\n    when: dir is null\n\nexec \"serve $(dir ?? \"\")\"",
+        ],
+        lacks: &["not converted"],
     },
     Row {
         name: "include_vars with the first file that exists",
@@ -2666,7 +2720,7 @@ const ROWS: &[Row] = &[
         has: &[
             "    name: \"a\" if system.os.family == \"debian\" else null\n",
             "    name_2: \"b\" if name has value else name\n",
-            "a.yml:11: not converted: name can be undefined there",
+            "fail \"The variable name has no value\":\n    when: name_2 is null\n",
             "a.yml:12: not converted: the loop with_first_found is not converted",
         ],
         lacks: &["a.yml:3: not converted"],
@@ -3305,6 +3359,81 @@ const ROWS: &[Row] = &[
             "param enabled",
             "param site: string\n\nfacts",
         ],
+    },
+    Row {
+        name: "versions that Ansible compares in another way",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      when: tool is version('1.2', '>=')\n    - command: b\n      when: tool is version('1.2', '>')\n    - command: c\n      when: tool is version('1.0', '>=')\n    - command: d\n      when: tool is version('1.05', '<')\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:5: note: 1.2 and 1.2.0 are one version",
+            "a.yml:7: note: 1.2 and 1.2.0 are one version",
+            "a.yml:3: note: a version that has other characters",
+        ],
+        lacks: &["a.yml:3: note: 1.2", "a.yml:9: note: 1.2"],
+    },
+    Row {
+        name: "sources with a computed name",
+        files: &[
+            (
+                "roles/web/tasks/main.yml",
+                "- template: {src: \"{{ web_template }}\", dest: /etc/web.conf, mode: \"0644\"}\n  register: written\n- template: {src: \"{{ item }}.j2\", dest: \"/etc/{{ item }}\", mode: \"0644\"}\n  with_items: [one, two]\n  when: item != skipped\n- copy: {src: \"sub/{{ part.src }}\", dest: \"/etc/{{ part.dest | upper }}\", mode: \"{{ part.mode }}\"}\n  loop:\n    - {src: a.txt, dest: a, mode: \"0600\"}\n    - {src: b.txt, dest: b, mode: \"0644\"}\n  loop_control: {loop_var: part}\n- template: {src: \"for-{{ ansible_os_family }}.j2\", dest: /etc/family, mode: \"0644\"}\n- template: {src: \"{{ item }}.j2\", dest: \"/etc/{{ item }}\", mode: \"0644\"}\n  with_items: [one, two]\n  register: both\n- template: {src: \"{{ web_other }}\", dest: /etc/other, mode: \"0644\"}\n",
+            ),
+            (
+                "roles/web/defaults/main.yml",
+                "web_template: web.conf.j2\nweb_name: site\nweb_port: 80\n",
+            ),
+            ("roles/web/templates/web.conf.j2", "name {{ web_name }}\n"),
+            (
+                "roles/web/templates/one.j2",
+                "{% if web_port > 80 %}\nhigh\n{% endif %}\n",
+            ),
+            ("roles/web/templates/two.j2", "two\n"),
+            ("roles/web/templates/for-Debian.j2", "deb\n"),
+            ("roles/web/files/sub/a.txt", "a\n"),
+            ("roles/web/files/sub/b.txt", "b\n"),
+        ],
+        paths: &["roles/web"],
+        status: 1,
+        has: &[
+            "fail \"web_template names a file that the converted playbook does not have\":\n    when: web_template != \"web.conf.j2\"\n",
+            "file \"/etc/web.conf\" as written:\n    content: render(web_conf, web_name: web_name)\n",
+            "file \"/etc/one\":\n    when: \"one\" != skipped\n    content: render(one, web_port: web_port)\n",
+            "file \"/etc/two\":\n    when: \"two\" != skipped\n",
+            "file \"/etc/$(upper(\"a\"))\":\n    content: resources.a_txt\n    mode: 0o600\n",
+            "content: resources.b_txt\n    mode: 0o644\n",
+            "file \"/etc/family\":\n    when: system.os.family == \"debian\"\n",
+            "fail \"template has no file for this system\":\n    when: system.os.family != \"debian\"\n",
+            "main.yml:3: note: a loop ends at the first item that fails",
+            "main.yml:12: not converted: a src that is not literal is not converted",
+            "main.yml:15: not converted: a src that is not literal is not converted",
+        ],
+        lacks: &["param item", "param part", ".dest"],
+    },
+    Row {
+        name: "tasks that check mode performs too",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: cat /etc/hostname\n      register: name\n      changed_when: false\n      check_mode: false\n    - shell: \"cat /etc/hosts | wc -l\"\n      register: lines\n      check_mode: no\n    - debug: {msg: \"{{ name.stdout }} {{ lines.stdout }}\"}\n      when: lines.changed\n      check_mode: false\n    - stat: {path: /etc/passwd}\n      check_mode: false\n    - file: {path: /srv/www, state: directory, mode: \"0755\"}\n      check_mode: false\n      ignore_errors: \"{{ ansible_check_mode }}\"\n    - command: real\n      when: not ansible_check_mode\n    - command: dry\n      when: ansible_check_mode\n    - command: never\n      check_mode: true\n    - command: asked\n      check_mode: \"{{ ask }}\"\n    - block:\n        - command: inside\n      check_mode: false\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "exec \"cat /etc/hostname\" as name:\n    readOnly: true\n\nsh",
+            "as lines:\n    policy:\n        changedWhen: true\n",
+            "a.yml:7: note: a dry run leaves sh out",
+            "a.yml:15: note: a dry run leaves directory out",
+            "a.yml:15: note: ansible_check_mode is false",
+            "exec \"real\"\n",
+            "exec \"dry\":\n    when: false\n",
+            "a.yml:22: not converted: check_mode is converted only with false",
+            "a.yml:24: not converted: check_mode is converted only with false",
+            "a.yml:26: not converted: the keyword check_mode is not converted",
+        ],
+        lacks: &["allowFail", "a.yml:13: note", "leaves message out"],
     },
     Row {
         name: "includes that are reported",
@@ -4504,7 +4633,7 @@ const ROWS: &[Row] = &[
             "param tool_name: string? = null\nparam pkgs: list[string]? = null\n",
             "values:\n    tool_name_2: tool_name ?? base\n\nexec \"a1 $tool_name_2\"\n",
             "values:\n    tool: \"yum-cron\" if (system.os.major ?? 0) < 8 else null\n\nexec \"a2 $tool\":\n    when: tool has value\n",
-            "a.yml:11: not converted: tool can be undefined there",
+            "fail \"The variable tool has no value\":\n    when: tool is null\n\nexec \"a3 $(tool ?? \"\")\"",
             "values:\n    tool_2: \"dnf-automatic\" if base == \"vim\" else tool\n\nexec \"a4 $(tool_2 ?? \"none\")\"\n",
             "values:\n    mode_2: \"prod\" if base == \"vim\" else mode\n    other: \"$mode-x\" if base == \"vim\" else null\n\nexec \"a5 $mode_2\"\n",
             "values:\n    pkgs_2: pkgs ?? [\"a\", \"b\"]\n\npackage pkgs_2\n",
@@ -4852,6 +4981,26 @@ const CONDITIONS: &[(&str, &str)] = &[
     ("not enabled", "not enabled"),
     ("enabled == true", "enabled"),
     ("enabled is defined", "true"),
+    (
+        "r.stdout is version('5.10', '>=')",
+        "version.ge(r.text, \"5.10\")",
+    ),
+    (
+        "r.stdout is not version_compare('5.10', 'lt')",
+        "version.ge(r.text, \"5.10\")",
+    ),
+    (
+        "r.stdout is version('5.10', operator='ne')",
+        "not version.eq(r.text, \"5.10\")",
+    ),
+    (
+        "ansible_distribution_major_version is version('8', '>=')",
+        "(system.os.major ?? 0) >= 8",
+    ),
+    (
+        "ansible_distribution_version is version('9.4', '<')",
+        "version.lt(system.os.version, \"9.4\")",
+    ),
     ("port > 1024 and enabled", "port > 1024 and enabled"),
     (
         "not (port > 1024 or enabled)",
@@ -4938,6 +5087,14 @@ const CONDITIONS: &[(&str, &str)] = &[
 
 /// An expression of each kind that is not converted, and a part of the reason.
 const REPORTED: &[(&str, &str)] = &[
+    (
+        "r.stdout is version('1.2rc1', '>')",
+        "the version 1.2rc1 is not converted",
+    ),
+    (
+        "r.stdout is version('1.2', '>', strict=true)",
+        "strict of the test version is not converted",
+    ),
     (
         "name | to_nice_json",
         "the filter to_nice_json is not converted",

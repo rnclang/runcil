@@ -196,6 +196,8 @@ pub struct State {
     /// `apt_repository` refreshes the index itself, and `apt.repository`
     /// leaves that to `package`.
     pub stale_index: bool,
+    /// The variables without which a step in front of the task fails.
+    pub(crate) required: Vec<String>,
     /// How often the task has put in the value of a variable: a cycle of
     /// variables ends at the limit.
     pub(crate) expansions: usize,
@@ -276,7 +278,7 @@ impl Inherit {
 }
 
 /// The keywords of a task that are converted.
-const TASK_KEYS: [&str; 22] = [
+const TASK_KEYS: [&str; 23] = [
     "name",
     "when",
     "loop",
@@ -299,17 +301,17 @@ const TASK_KEYS: [&str; 22] = [
     "environment",
     "args",
     "delegate_to",
+    "check_mode",
 ];
 
 /// The other keywords of a task, block or play of Ansible: they are
 /// reported where they stand.
-const OTHER_KEYS: [&str; 32] = [
+const OTHER_KEYS: [&str; 31] = [
     "action",
     "any_errors_fatal",
     "async",
     "become_exe",
     "become_flags",
-    "check_mode",
     "collections",
     "connection",
     "debugger",
@@ -698,6 +700,9 @@ impl<'a> Play<'a> {
     pub(crate) fn bound(&self, b: &Binding) -> Typed {
         let absent = match &b.absent {
             Absent::Undefined(_) if self.st.known.contains(&b.ident) => Absent::Never,
+            Absent::Undefined(name) => self
+                .stand_in(name, &b.ty)
+                .unwrap_or_else(|| b.absent.clone()),
             absent => absent.clone(),
         };
         Typed {
@@ -1079,7 +1084,7 @@ impl<'a> Play<'a> {
             };
             let outer = self.st.on_request;
             self.st.on_request = inh.on_request();
-            match self.task(node, next, &inh) {
+            match self.task_or_fail(node, next, &inh) {
                 Ok(items) => out.extend(items),
                 Err(reason) => {
                     self.st = before;
@@ -1246,6 +1251,7 @@ impl<'a> Play<'a> {
             return Err("the task has no module".into());
         };
         let short = modules::short_name(module).ok_or_else(|| modules::unknown(module))?;
+        let outer = inh;
         let mut inh = inh.clone();
         if let Some(v) = node.get("vars") {
             inh.vars.extend(own_vars(v, &inh.reads)?);
@@ -1256,6 +1262,16 @@ impl<'a> Play<'a> {
         self.st.vars = inh.vars.clone();
         self.st.known.clone_from(&inh.known);
         self.keywords(node, &mut inh)?;
+        self.check_mode(node, short)?;
+        if matches!(short, "template" | "copy")
+            && let Some(tasks) = self.by_source(node, module, short)?
+        {
+            let mut out = Vec::new();
+            for task in &tasks {
+                out.extend(self.task(task, end, outer)?);
+            }
+            return Ok(out);
+        }
         let delegate = inh.local;
         let mut args = Args::of(
             short,
@@ -1319,6 +1335,20 @@ impl<'a> Play<'a> {
         let items = self.finish_steps(node, ops, &inh, title, &when, each, delegate);
         self.st.item = None;
         items
+    }
+
+    /// Only `check_mode: false` is converted: check mode performs the task too.
+    fn check_mode(&mut self, node: &Node, module: &str) -> Result<(), Reason> {
+        let Some(c) = node.get("check_mode") else {
+            return Ok(());
+        };
+        if modules::is_include(module) {
+            return Err(keyword_reason("check_mode"));
+        }
+        if self.boolean(&Arg::of(c), c.line)? != "false" {
+            return Err("check_mode is converted only with false: a step that never changes the machine is one that a dry run performs".into());
+        }
+        Ok(())
     }
 
     /// Reads the keywords that a task or a block passes on.
@@ -1629,14 +1659,31 @@ impl<'a> Play<'a> {
                 ));
             }
             let mut policy = policy.clone();
+            let head = step.head.as_str();
+            // command and shell always change something in Ansible.
+            let changes = process
+                && changed_when.is_none()
+                && (!notify.is_empty() || register.is_some() && self.reads_changed());
+            let changed = changed_when
+                .clone()
+                .or_else(|| changes.then(|| "true".to_owned()));
+            if (host || process) && node.get("check_mode").is_some() {
+                // A step with readOnly has never changed something, whatever
+                // changedWhen says.
+                if matches!(head, "exec" | "sh") && changed.as_ref().is_none_or(|c| c == "false") {
+                    props.push(Prop::expr("readOnly", "true"));
+                } else if !matches!(head, "fs.stat" | "fs.read" | "http.get" | "http.head") {
+                    let text = format!(
+                        "a dry run leaves {head} out, and Ansible performs it in check mode too, because of check_mode: false"
+                    );
+                    self.note(line, text);
+                }
+            }
+            let read_only = props.iter().any(|p| p.key == "readOnly");
             if host || process {
-                if let Some(c) = &changed_when {
-                    policy.push(Prop::expr("changedWhen", c.clone()));
-                } else if process
-                    && (!notify.is_empty() || register.is_some() && self.reads_changed())
-                {
-                    // command and shell always change something in Ansible.
-                    policy.push(Prop::expr("changedWhen", "true"));
+                // A step that only reads has changed nothing.
+                if let Some(c) = changed.filter(|_| !read_only) {
+                    policy.push(Prop::expr("changedWhen", c));
                 }
             } else if changed_when.as_ref().is_some_and(|c| c != "false") || !policy.is_empty() {
                 // Such a step never changes something, in Ansible too.
@@ -1894,7 +1941,7 @@ impl<'a> Play<'a> {
 
     /// Remembers the types of the values in `facts`. A condition that tests
     /// whether such a variable is defined declares a parameter for it.
-    fn types_of(&mut self, facts: &Node, line: usize) {
+    pub(crate) fn types_of(&mut self, facts: &Node, line: usize) {
         for (k, v) in facts.entries().unwrap_or_default() {
             let name = k.text().unwrap_or_default();
             if self.lookup(name).is_some() {
@@ -2331,7 +2378,7 @@ impl<'a> Play<'a> {
             ..inh.clone()
         };
         self.st.scopes.push(HashMap::new());
-        let steps = match self.task(&task, handler.end, &inh) {
+        let steps = match self.task_or_fail(&task, handler.end, &inh) {
             Ok(items) => {
                 let scope = self.st.scopes.pop().unwrap_or_default();
                 for name in scope.into_keys() {

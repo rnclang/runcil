@@ -853,7 +853,7 @@ impl Play<'_> {
     pub(crate) fn template_words(&self, node: &Node) -> Vec<String> {
         let mut out = Vec::new();
         for src in template_names(node) {
-            if let Some(text) = template_text(&self.search(), &src) {
+            for text in template_texts(&self.search(), &src) {
                 names_in(&text, &mut out);
             }
         }
@@ -874,7 +874,7 @@ impl Play<'_> {
         let mut uses = std::mem::take(&mut self.uses);
         let dirs = self.search();
         let files = crate::uses::Files {
-            template: &|src| template_text(&dirs, src),
+            template: &|src| template_texts(&dirs, src),
             tasks: &|name| {
                 let (_, node) = self.load_tasks(&self.find_tasks(name)?)?;
                 Some(node)
@@ -2533,9 +2533,24 @@ fn template_names(node: &Node) -> Vec<String> {
     out
 }
 
-/// The text of the template `src` of a role or of a playbook.
-fn template_text(dirs: &[PathBuf], src: &str) -> Option<String> {
-    std::fs::read_to_string(crate::play::template_file(dirs, src)?).ok()
+/// The texts of the templates of a role or of a playbook that `src` can name.
+fn template_texts(dirs: &[PathBuf], src: &str) -> Vec<String> {
+    let paths: Vec<PathBuf> = if src.contains("{{") {
+        let dirs = dirs.iter().map(|d| d.join("templates"));
+        let below = dirs.flat_map(|dir| {
+            let mut files = files_below(&dir);
+            files.retain(|f| {
+                let name = f.strip_prefix(&dir).map(|f| f.to_string_lossy());
+                name.is_ok_and(|name| crate::sources::can_be(src, &name))
+            });
+            files
+        });
+        below.collect()
+    } else {
+        crate::play::template_file(dirs, src).into_iter().collect()
+    };
+    let texts = paths.iter().filter_map(|p| std::fs::read_to_string(p).ok());
+    texts.collect()
 }
 
 pub(crate) fn is_true(node: &Node) -> bool {

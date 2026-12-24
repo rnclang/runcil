@@ -71,6 +71,7 @@ Nothing of the result stays then, so the command can run again.
 | `tags` of a play | `@unit.tags(...)` at the start of the file |
 | `vars` of a task or a block | the values are put into the arguments |
 | `vars` of a play | a `values` block. Ansible evaluates a value where it is used: where a task sets a variable that the value reads, the converter puts the value in there |
+| `check_mode: false` | `readOnly: true` of `exec` and `sh`: a dry run performs the step too. Such a step always has `changed: false`. So a command whose change notifies a handler or is read later stays a plain step, and a note says that a dry run leaves it out. The same note stands at every other step that changes the machine. Any other value of `check_mode` is reported |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |
 | `delegate_to: localhost` | the session `local` before the step. With `become` it is reported, also where `become` stands on the play, the role or the import. On a `block` it holds for each task in it; a file of tasks or a role in such a block is reported |
 | `block` without `rescue` and `always` | a `group` with the name of the block. A block without a name, and one whose `register` or `set_fact` is read after it, becomes a comment and its tasks, with its keywords on each of them. Ansible evaluates the condition of a block for each of its tasks: a task that sets a variable that the condition reads, also through another variable, is reported |
@@ -87,10 +88,10 @@ This is every keyword of a play, a role, a block and a task:
 | | Keywords |
 |---|---|
 | Converted | `name`, `hosts` (named in the description), `vars`, `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `gather_facts` (a scenario reads the facts that it uses) |
-| In part, as the table above says | `handlers`, `listen`, `notify`, `loop_control`, `with_items` and `with_list`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
+| In part, as the table above says | `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items` and `with_list`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
 | Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `run_once` (left out on an assertion, with a note: every host checks it), `serial`, `strategy`, `throttle`: `--forks` and `--max-failures` of a run over an inventory choose how the hosts run |
 | Reported: the inventory and the sessions say it | `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
-| Reported: write it by hand | `action`, `local_action`, `check_mode`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `no_log` (declare the values as secrets), `timeout`, `vars_files`, `vars_prompt`, and the other loops `with_*` |
+| Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `no_log` (declare the values as secrets), `timeout`, `vars_files`, `vars_prompt`, and the other loops `with_*` |
 
 A name that `register` or `set_fact` gave wins over the `vars` of a task and a
 block, and these win over the variables of the play, as in Ansible.
@@ -315,9 +316,27 @@ values:
 ```
 
 `skip: true` leaves out the step `fail`. A variable without a value on some
-systems can be null, and a task that reads it without a test is reported.
+systems can be null. See "Variables without a value".
 Ansible reads the minor version of Debian and CentOS, and `/etc/os-release` does
 not have it, so a file such as `Debian-12.5.yml` is reported.
+
+**Variables without a value.** A variable that a task sets under a condition, or
+that only some systems have, can be null in the scenario. Ansible fails a task
+that reads it, if the task runs. A step in front of the task does the same:
+
+```rcl
+param port: int? = null
+
+fail "The variable port has no value":
+    when: port is null
+
+exec "serve $(port ?? 0)"
+```
+
+The value after `??` is never used. The variable is reported where the step could
+fail and Ansible would not: with `ignore_errors`, in a condition with `or`, in an
+expression with `if` or `default`, and in the body of a loop whose list the input
+does not show.
 
 **Handlers.** A handler runs once, at the end of its scope. `meta:
 flush_handlers` runs the notified handlers before the next task, so the steps
@@ -465,6 +484,22 @@ because Ansible does not give them to the tasks of the file.
 note says at which place of the order they run. `when`, `vars` and `tags` on it
 are reported.
 
+## Sources with a computed name
+
+A template and a resource of a scenario have a fixed path. So a `src` of
+`template` and `copy` that is not one literal name becomes a step for each file
+that the input has for it:
+
+- A loop over literal items, as in `src: "{{ item }}.j2"`, becomes a step for
+  each item. With `register` it is reported, because several steps have no
+  common result.
+- A name with a fact of the system, as in `{{ ansible_os_family }}.conf.j2`,
+  becomes a step with a condition for each file, as for an include.
+- A name that one variable gives, such as the default of a role, becomes a step
+  for each value that the input has for the variable. Before it a step `fail`
+  ends the run if the variable has another value: the scenario does not have
+  that file.
+
 ## Expressions
 
 The converter reads the expressions of Jinja2 in strings, in conditions and
@@ -483,6 +518,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `x if c else y` | the same |
 | `x is defined`, `x is undefined` | `x has value`, `x is null` for a variable; `is present`, `is missing` for a field |
 | `x is none` | `x is null` |
+| `x is version('1.2', '>=')` | `version.ge(x, "1.2")`, and `major >= 8` for a number. `1.2` and `1.2.0` are one version here, and in Ansible the longer one is later: a note says so where this can matter. A version with letters ends the run; reduce it with `regex_search` first. `strict` and `version_type` are reported |
 | `r is changed`, `r is failed`, `r is skipped` | `r.changed == true`, `r.failed`, `r.skipped` |
 | `r is succeeded` | `r.succeeded`; `not r.failed` for a step that can be skipped, because Ansible counts a skipped task as succeeded |
 | `r is failed` after a loop with `ignore_errors` | `len([i for i in r.iterations when i.failed]) > 0`: Ansible calls the loop failed if an item failed |
@@ -561,6 +597,7 @@ start.
 | `ansible_distribution_version` | `system.os.version`. CentOS 7 gives `7`, and Ansible `7.9` |
 | `ansible_distribution_release` | `system.os.codename ?? ""`. Red Hat has none |
 | `ansible_hostname`, `ansible_nodename` | `split(system.hostname, ".")[0]`, `system.hostname` |
+| `ansible_check_mode` | `false`, with a note: no value says that a run is a dry run. A dry run leaves out the steps that change the machine |
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |
