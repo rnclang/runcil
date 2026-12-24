@@ -941,8 +941,10 @@ fn service(
     Ok(ops)
 }
 
-/// The note about a symbolic link at the path of a file. The report has it
-/// once, because it holds for every such task.
+/// The notes that hold for every such task. The report has each of them once.
+pub(crate) const GENERAL: [&str; 4] = [CREATES_NOTHING, THROUGH_LINKS, ENDS_EARLY, SEVERAL_LINES];
+
+/// The note about a symbolic link at the path of a file.
 pub(crate) const THROUGH_LINKS: &str = "if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes";
 
 /// The note about a loop with an item that fails, once in a report too.

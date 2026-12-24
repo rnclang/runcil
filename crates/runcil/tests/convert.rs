@@ -6070,6 +6070,36 @@ const ROWS: &[Row] = &[
         lacks: &["param hide", "exec \"d\":\n    sensitive"],
     },
     Row {
+        name: "a reason names no value that no_log hides",
+        files: &[
+            (
+                "play.yml",
+                "- hosts: all\n  roles:\n    - {role: app, sensitive: no, no_log: yes}\n  tasks:\n    - command: echo $HOME/token-1\n      no_log: true\n    - ufw: {rule: allow, from: token-2}\n      no_log: true\n    - block:\n        - command: echo $HOME/token-3\n      no_log: true\n    - command: echo $HOME/token-4\n      no_log: false\n      notify: h\n  handlers:\n    - name: h\n      command: echo $HOME/token-5\n      no_log: true\n",
+            ),
+            ("roles/app/defaults/main.yml", "sensitive: yes\n"),
+            (
+                "roles/app/tasks/main.yml",
+                "- debug: {msg: a}\n  when: sensitive\n",
+            ),
+        ],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "app:\n    args.sensitive: false\n    sensitive: true\n",
+            "play.yml:5: not converted: this text can name a value that no_log hides, so it is not shown",
+            "fail \"Not converted: this text can name a value that no_log hides, so it is not shown: convert a copy of the task without no_log to read it (play.yml:5)\"\n",
+            "play.yml:7: not converted: the module ufw is not in the basic subset",
+            "play.yml:10: not converted: this text can name a value",
+            "play.yml:12: not converted: the word $HOME/token-4 of the command is not converted",
+            "play.yml:16: not converted: this text can name a value",
+        ],
+        lacks: &[
+            "word $HOME/token-1",
+            "word $HOME/token-3",
+            "word $HOME/token-5",
+        ],
+    },
+    Row {
         name: "a hidden result in a place that everybody reads",
         files: &[(
             "play.yml",

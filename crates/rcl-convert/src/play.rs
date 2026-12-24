@@ -573,6 +573,9 @@ pub struct Play<'a> {
     pub(crate) out: PathBuf,
     /// What the caller of a module knows about the variables.
     pub(crate) outer: Outer,
+    /// The words of the values that `no_log` hides, while a task with it is
+    /// converted: no line of the report and no `fail` step names one.
+    pub(crate) hushed: HashSet<String>,
     /// The state.
     pub st: State,
     pub(crate) handlers: Vec<crate::flush::Known>,
@@ -631,6 +634,7 @@ impl<'a> Play<'a> {
             dir: dir.to_owned(),
             out: out.to_owned(),
             outer: Outer::default(),
+            hushed: HashSet::new(),
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),
@@ -673,6 +677,7 @@ impl<'a> Play<'a> {
 
     /// Adds a line to the report, once: a handler can stand in several groups.
     fn line(&mut self, line: usize, kind: Kind, text: String) {
+        let text = self.discreet(text);
         let line = Line {
             file: self.input.path.to_string(),
             line,
@@ -682,6 +687,38 @@ impl<'a> Play<'a> {
         if !self.st.lines.contains(&line) {
             self.st.lines.push(line);
         }
+    }
+
+    /// Starts to keep the values of `node` out of the report if `no_log` holds
+    /// for it. The result is for the end of the task: the words that were
+    /// kept out before.
+    pub(crate) fn hush(&mut self, node: &Node, inh: &Inherit) -> HashSet<String> {
+        let before = self.hushed.clone();
+        let own = node
+            .get("no_log")
+            .is_some_and(|n| !matches!(n.text(), Some("no" | "false" | "False" | "No")));
+        if inh.hidden || own {
+            // These keywords hold no value that the task works with.
+            const NAMES: [&str; 6] = ["name", "register", "notify", "listen", "tags", "no_log"];
+            for (key, value) in node.entries().unwrap_or_default() {
+                if !key.text().is_some_and(|k| NAMES.contains(&k)) {
+                    words_of(value, &mut self.hushed);
+                }
+            }
+        }
+        before
+    }
+
+    /// `text`, or a text in its place if it names a value that is hidden.
+    pub(crate) fn discreet(&self, text: String) -> String {
+        // A general note names no value, whatever its words.
+        let general = crate::modules::GENERAL.contains(&text.as_str());
+        if general || !words(&text).any(|word| self.hushed.contains(word)) {
+            return text;
+        }
+        "this text can name a value that no_log hides, so it is not shown: \
+         convert a copy of the task without no_log to read it"
+            .into()
     }
 
     /// A new identifier of the file for `name`.
@@ -1069,6 +1106,7 @@ impl<'a> Play<'a> {
     /// A step `fail` for a task that is not converted, with the task as
     /// comments above it.
     pub(crate) fn not_converted(&mut self, node: &Node, end: usize, reason: Reason) -> Item {
+        let reason = self.discreet(reason);
         self.report(node.line, reason.clone());
         self.st.gaps += 1;
         let mut step = Step::new(
@@ -1182,6 +1220,7 @@ impl<'a> Play<'a> {
             };
             let outer = self.st.on_request;
             self.st.on_request = inh.on_request();
+            let hushed = self.hush(node, &inh);
             match self.task_or_fail(node, next, &inh) {
                 Ok(items) => out.extend(items),
                 Err(reason) => {
@@ -1194,6 +1233,7 @@ impl<'a> Play<'a> {
                     self.st.notified.extend(handlers);
                 }
             }
+            self.hushed = hushed;
             self.st.on_request = outer;
             if self.st.notified.len() > start.notified {
                 segment.get_or_insert(start);
@@ -2654,6 +2694,7 @@ impl<'a> Play<'a> {
             ..inh.clone()
         };
         self.st.scopes.push(HashMap::new());
+        let hushed = self.hush(h, &inh);
         let steps = match self.task_or_fail(&task, handler.end, &inh) {
             Ok(items) => {
                 let scope = self.st.scopes.pop().unwrap_or_default();
@@ -2676,6 +2717,7 @@ impl<'a> Play<'a> {
                 vec![self.guarded(item, &task, &inh)]
             }
         };
+        self.hushed = hushed;
         let mut steps = steps;
         self.come_from(&mut steps, h.line);
         Handler {
@@ -3261,6 +3303,23 @@ fn kind_of(head: &str) -> typed::Kind {
 
 /// The start of the text of a step `fail` for a task that is not converted.
 const GAP: &str = "Not converted: ";
+
+/// The words of a text: its longest runs of letters, digits and `_`.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty())
+}
+
+/// Adds the words of every value in `node`, at any depth.
+fn words_of(node: &Node, out: &mut HashSet<String>) {
+    out.extend(words(node.text().unwrap_or_default()).map(str::to_owned));
+    for item in node.items().unwrap_or_default() {
+        words_of(item, out);
+    }
+    for (_, value) in node.entries().unwrap_or_default() {
+        words_of(value, out);
+    }
+}
 
 /// The note about `failed_when` and a program that is not installed.
 const NOT_INSTALLED: &str = "if the program is not installed, the run ends here, and Ansible evaluates failed_when with the status 2 and no output";
