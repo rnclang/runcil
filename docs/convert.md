@@ -552,6 +552,9 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `to_json`, `to_yaml` | `json`, `yaml`. The text has other spaces than that of Python |
 | `from_json`, `from_yaml` | `json.decode`, `yaml.decode`, whose fields are compared with a value |
 | `b64encode`, `b64decode` | `base64.encode`, `base64.decode` |
+| `split`, `x.split(...)`, `x.strip()`, `x.lower()`, `x.upper()`, `x.replace(a, b)`, `x.startswith(a)`, `x.endswith(a)` | `split`, or `regex.split` without a separator; `trim`, `lower`, `upper`, `replace`, `startsWith`, `endsWith`. Other methods of Python are reported |
+| `x[2] \| default(d)` | `at(x, 2) ?? d` for a list |
+| `ternary(a, b)` | `a if x else b` |
 | `basename`, `dirname` | `regex.replace` with a pattern |
 | `unique`, `sort` | `unique`, `sort`. `sort` puts capital letters first, where Jinja2 ignores the case; a note says so |
 | `comment` | The text with the signs of a comment, for a text that the input gives, such as `ansible_managed`. The styles and the arguments of Ansible, except `newline` and the counts |

@@ -214,8 +214,33 @@ fn string(text: &str, quote: char, escapes: Escapes) -> Result<(String, &str), E
             't' => out.push('\t'),
             'r' => out.push('\r'),
             '\\' | '\'' | '"' => out.push(c),
-            'x' | 'u' => {
-                let size = if c == 'x' { 2 } else { 4 };
+            'a' => out.push('\u{7}'),
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'v' => out.push('\u{b}'),
+            // A backslash at the end of a line joins the two lines.
+            '\n' => {}
+            'N' => return Err(Error("the escape \\N".into())),
+            // Up to three octal digits.
+            '0'..='7' => {
+                let mut value = c.to_digit(8).unwrap_or_default();
+                for _ in 0..2 {
+                    let mut next = chars.clone();
+                    let Some(digit) = next.next().and_then(|(_, c)| c.to_digit(8)) else {
+                        break;
+                    };
+                    value = value * 8 + digit;
+                    chars = next;
+                }
+                let value = char::from_u32(value);
+                out.push(value.ok_or_else(|| Error(format!("the escape \\{c}")))?);
+            }
+            'x' | 'u' | 'U' => {
+                let size = match c {
+                    'x' => 2,
+                    'u' => 4,
+                    _ => 8,
+                };
                 let digits: String = chars.by_ref().take(size).map(|(_, c)| c).collect();
                 let value = u32::from_str_radix(&digits, 16)
                     .ok()

@@ -147,6 +147,13 @@ impl Play<'_> {
             Expr::Op(op, a, b) => self.operator(*op, a, b, want, line),
             Expr::Filter(a, name, args) => self.filter(a, name, args, want, line),
             Expr::Test(a, name, args) => self.is(a, name, args, line),
+            Expr::Call(f, args) if matches!(f.as_ref(), Expr::Attr(_, n) if METHODS.contains(&n.as_str())) =>
+            {
+                let Expr::Attr(e, name) = f.as_ref() else {
+                    unreachable!("the guard has the form");
+                };
+                self.method(e, name, args, line)
+            }
             Expr::Call(f, args) => Err(match f.as_ref() {
                 Expr::Name(n) if matches!(n.as_str(), "lookup" | "query" | "q") => {
                     let plugin = match args.list.first() {
@@ -982,6 +989,23 @@ impl Play<'_> {
         Ok(Some(out))
     }
 
+    /// An element of a list, or no value where the list is shorter.
+    fn element(&mut self, base: &Expr, index: &Expr, line: usize) -> Result<Typed, Reason> {
+        let list = self.expr(base, None, line)?;
+        let (Ty::List(t), Absent::Never, Expr::Int(n)) = (&list.ty, &list.absent, index) else {
+            return self.index(base, index, line);
+        };
+        Ok(Typed {
+            absent: Absent::Undefined(format!("the element {n}")),
+            given: list.given.element(),
+            ..Typed::new(
+                format!("at({}, {n})", list.code),
+                (**t).clone(),
+                level::ATOM,
+            )
+        })
+    }
+
     fn index(&mut self, base: &Expr, index: &Expr, line: usize) -> Result<Typed, Reason> {
         let missing = Typed::nothing("the key for this system");
         if let Some(t) = self.by_fact(base, index, missing, line)? {
@@ -1576,6 +1600,9 @@ impl Play<'_> {
         if name == "indent" {
             return self.indent(e, args, line);
         }
+        if name == "split" {
+            return self.method(e, name, args, line);
+        }
         if !args.named.is_empty() {
             return Err(unknown(format!("the filter {name} with named arguments")));
         }
@@ -1602,6 +1629,13 @@ impl Play<'_> {
                     format!("replace({}, {}, {})", t.code, old.code, new.code),
                     Ty::Str,
                 )
+            }
+            ("ternary", 2) => {
+                let test = self.truth(e, line)?;
+                let then = self.expr(&args.list[0], want, line)?.present()?;
+                let other = self.expr(&args.list[1], want, line)?.present()?;
+                choice(&test, then, other)
+                    .ok_or_else(|| "the two values of ternary have different types".into())
             }
             // A list stays as it is. Jinja2 splits a text into its characters.
             ("list", 0) => {
@@ -1833,6 +1867,51 @@ impl Play<'_> {
         }
     }
 
+    /// A method of a text of Python.
+    fn method(&mut self, e: &Expr, name: &str, args: &Args, line: usize) -> Result<Typed, Reason> {
+        if !args.named.is_empty() {
+            return Err(format!(
+                "the method {name} of Python with named arguments is not converted"
+            ));
+        }
+        let call = |code: String, ty: Ty| Ok(Typed::new(code, ty, level::ATOM));
+        match (name, args.list.as_slice()) {
+            ("split", []) => {
+                let t = self.string_arg(e, line)?;
+                let w = self.free_ident("w");
+                self.st.used.remove(&w);
+                let code = format!(
+                    "[{w} for {w} in regex.split({}, '\\s+') when {w} != \"\"]",
+                    t.code
+                );
+                call(code, Ty::strings())
+            }
+            ("split", [separator]) if *separator != Expr::Str(String::new()) => {
+                let t = self.string_arg(e, line)?;
+                let separator = self.string_arg(separator, line)?;
+                call(
+                    format!("split({}, {})", t.code, separator.code),
+                    Ty::strings(),
+                )
+            }
+            ("strip", []) => self.filter(e, "trim", args, None, line),
+            ("lower" | "upper", []) | ("replace", [_, _]) => self.filter(e, name, args, None, line),
+            ("startswith" | "endswith", [part]) => {
+                let t = self.string_arg(e, line)?;
+                let part = self.string_arg(part, line)?;
+                let function = if name == "startswith" {
+                    "startsWith"
+                } else {
+                    "endsWith"
+                };
+                call(format!("{function}({}, {})", t.code, part.code), Ty::Bool)
+            }
+            _ => Err(format!(
+                "the method {name} of Python with these arguments is not converted"
+            )),
+        }
+    }
+
     /// The filter `indent`: spaces in front of every line but the first one,
     /// and of an empty line only with `blank`.
     fn indent(&mut self, e: &Expr, args: &Args, line: usize) -> Result<Typed, Reason> {
@@ -1922,7 +2001,10 @@ impl Play<'_> {
         }
         // The checker does not compare a value with one of another type, so
         // an unknown variable takes the type of its default.
-        let t = self.expr(e, hint.as_ref(), line)?;
+        let t = match e {
+            Expr::Index(list, n) if matches!(**n, Expr::Int(0..)) => self.element(list, n, line)?,
+            _ => self.expr(e, hint.as_ref(), line)?,
+        };
         let out = match &t.absent {
             Absent::Never | Absent::Omit => t,
             _ if t.is_nothing() => d.clone(),
@@ -2067,6 +2149,17 @@ const LISTED: [&str; 24] = [
     "sort",
     "regex_replace",
     "regex_search",
+];
+
+/// The methods of a text in Python that are converted.
+const METHODS: [&str; 7] = [
+    "split",
+    "strip",
+    "lower",
+    "upper",
+    "replace",
+    "startswith",
+    "endswith",
 ];
 
 /// The operands of a chain of `or`.

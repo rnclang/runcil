@@ -4364,6 +4364,27 @@ const ROWS: &[Row] = &[
         ],
     },
     Row {
+        name: "the escapes of Python in a template",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {fast: true}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n",
+            ),
+            (
+                "templates/a.j2",
+                "{{ '\\101\\1012\\60' }} {{ 'a\\d' if fast else '\\7x\\18' }} {{ '\\U000000e9' }}\nend\n",
+            ),
+            ("templates/b.j2", "a {{ '\\N{BULLET}' }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "AA20 $('a\\d' if fast else \"\\u0007x\\u00018\") \u{e9}\nend",
+            "a.yml:6: not converted: the template b.j2 is not converted: the escape \\N",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "a character U+0000 in a template",
         files: &[
             (
@@ -5008,6 +5029,20 @@ const TEXTS: &[(&str, &str)] = &[
     ("app.name", "app.name"),
     ("app['port']", "\"$(app.port)\""),
     ("hosts[0]", "hosts[0]"),
+    ("hosts[5] | default('x')", "at(hosts, 5) ?? \"x\""),
+    ("path.split('/')[1]", "split(path, \"/\")[1]"),
+    (
+        "(name | split) | join('+')",
+        "join([w for w in regex.split(name, '\\s+') when w != \"\"], \"+\")",
+    ),
+    ("name.strip()", "trim(name)"),
+    ("name.upper()", "upper(name)"),
+    ("name.replace('a', 'b')", "replace(name, \"a\", \"b\")"),
+    ("enabled | ternary('a', 'b')", "\"a\" if enabled else \"b\""),
+    (
+        "(hosts | length > 1) | ternary(port, 1)",
+        "\"$(port if len(hosts) > 1 else 1)\"",
+    ),
     ("hosts[-1]", "hosts[len(hosts) - 1]"),
     ("'a'", "\"a\""),
     // Operators.
@@ -5120,6 +5155,8 @@ const CONDITIONS: &[(&str, &str)] = &[
     ("name is regex('b$')", "regex.matches(name, 'b$')"),
     ("port is number and enabled", "enabled"),
     ("app.missing is defined", "false"),
+    ("name.startswith('w')", "startsWith(name, \"w\")"),
+    ("not name.endswith('w')", "not endsWith(name, \"w\")"),
     (
         "r.stdout is version('5.10', '>=')",
         "version.ge(r.text, \"5.10\")",
@@ -5248,8 +5285,16 @@ const REPORTED: &[(&str, &str)] = &[
     ),
     ("lookup('env', 'HOME')", "the lookup env is not converted"),
     (
-        "path.split('/')",
-        "the method split of Python is not converted",
+        "path.split('/', 1)",
+        "the method split of Python with these arguments is not converted",
+    ),
+    (
+        "path.format(1)",
+        "the method format of Python is not converted",
+    ),
+    (
+        "enabled | ternary('a', 1)",
+        "the two values of ternary have different types",
     ),
     ("range(3)", "the function range of Jinja2 is not converted"),
     ("port % 2", "the operator % is not converted"),
