@@ -409,10 +409,14 @@ all parameters of the module over with `embed web.Params` and `forward args`.
 Else it gives the module the variables that it has, and a note lists the
 defaults that stay inside. A variable that the role reads and does not define
 gets its type from the play; if nothing defines it, it becomes a parameter of
-the module and of the scenario. The default of a parameter reads only other
-parameters, so a default that reads a fact or a value of `vars/main.yml` is
-reported, and so is one that reads a variable which a task sets again. A default
-that reads a secret becomes a value of the module, with a note.
+the module and of the scenario.
+
+The default of a parameter reads only other parameters. A default that reads a
+fact becomes a parameter that can be null and a value with the default behind
+it, such as `url_2: url ?? "$base/$(system.os.id)"`, and so does a default that
+reads such a value. A default that reads a value of `vars/main.yml` is reported,
+and so is one that reads a variable which a task sets again. A default that
+reads a secret becomes a value of the module, with a note.
 
 An empty list as the default does not say what it holds. The loops over it do:
 `item.name` gives its elements a field `name`, and `item.state |

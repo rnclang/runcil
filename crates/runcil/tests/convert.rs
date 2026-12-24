@@ -3421,6 +3421,31 @@ const ROWS: &[Row] = &[
         lacks: &["macs.yml:1: not converted", "macs.yml:2: not converted"],
     },
     Row {
+        name: "defaults of a role that read facts",
+        files: &[
+            (
+                "site.yml",
+                "- hosts: all\n  vars: {fast: true}\n  roles:\n    - {role: r, dist: other}\n",
+            ),
+            (
+                "roles/r/defaults/main.yml",
+                "base: http://a\n# The name of the system.\ndist: \"{{ ansible_os_family | lower }}\"\nurl: \"{{ base }}/{{ dist }}\"\nfast: \"{{ ansible_distribution == 'Alpine' }}\"\nplain: \"{{ base }}/x\"\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- debug: {msg: \"{{ url }} {{ plain }}\"}\n  when: fast\n",
+            ),
+        ],
+        paths: &["site.yml"],
+        status: 0,
+        has: &[
+            "## The name of the system.\nparam dist: string? = null\nparam url: string? = null\nparam fast: bool? = null\nparam plain: string = \"$base/x\"\n",
+            "    dist_2: dist ?? system.os.family\n    url_2: url ?? \"$base/$dist_2\"\n    fast_2: fast ?? system.os.id == \"alpine\"\n",
+            "    dist: \"other\"\n    fast: fast\n",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "keys that are not strings",
         files: &[(
             "a.yml",

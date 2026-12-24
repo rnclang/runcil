@@ -147,6 +147,8 @@ pub struct State {
     pub(crate) known: Vec<String>,
     /// The parameter for the host of the inventory.
     pub(crate) host: Option<String>,
+    /// The values that stand for defaults of parameters.
+    computed: Vec<String>,
     /// The name of the step `facts` that the play needs.
     pub(crate) facts: Option<String>,
     /// The text that is converted holds a secret.
@@ -2533,16 +2535,18 @@ impl<'a> Play<'a> {
         match self.value(name, arg, line) {
             Ok((value, t)) if self.defaults => {
                 self.st.pending.remove(name);
-                if self.st.facts != before.facts || self.st.host != before.host {
-                    self.st = before;
-                    self.st.pending.remove(name);
-                    let reason =
-                        "the default of a parameter reads only other parameters".to_owned();
-                    self.unread_value(line, name, shown_type(arg), &reason);
-                    return true;
-                }
+                let read = |ident: &Option<String>| {
+                    ident.as_deref().is_some_and(|i| reads_ident(&t.code, i))
+                };
+                let computed = names_read(arg).iter().any(|n| {
+                    matches!(self.lookup(n), Some(Found::Bound(b)) if self.st.computed.contains(&b.ident))
+                });
                 if t.secret {
                     self.secret_default(line, name, arg, (value, t), out);
+                } else if computed || read(&self.st.facts) || read(&self.st.host) {
+                    if let Err(reason) = self.computed_default(line, name, arg, t, out) {
+                        self.unread_value(line, name, shown_type(arg), &reason);
+                    }
                 } else if let Err(reason) = self.default_of(line, name, arg, t) {
                     self.unread_value(line, name, shown_type(arg), &reason);
                 }
@@ -2671,6 +2675,33 @@ impl<'a> Play<'a> {
         self.constant(constant);
         self.document(&b.ident, line);
         self.remember(&b.ident, arg, true);
+        Ok(())
+    }
+
+    /// Writes a default of a role that reads a fact. The default of a
+    /// parameter reads only other parameters, so the parameter can be null and
+    /// a value has the default behind it.
+    fn computed_default(
+        &mut self,
+        line: usize,
+        name: &str,
+        arg: &Arg,
+        t: Typed,
+        out: &mut Vec<(String, Value)>,
+    ) -> Result<(), Reason> {
+        let t = t.present()?;
+        let param = self.declare(name, t.ty.clone(), None, true, line)?;
+        self.document(&param.ident, line);
+        let ident = self.fresh(name, line, "variable");
+        self.remember(&ident, arg, true);
+        let code = format!("{} ?? {}", param.ident, t.at(level::ELSE));
+        let binding = Binding {
+            given: t.given.open(),
+            ..Binding::new(ident.clone(), t.ty)
+        };
+        self.st.scopes[0].insert(name.to_owned(), binding);
+        self.st.computed.push(ident.clone());
+        out.push((ident, Value::Expr(code)));
         Ok(())
     }
 
@@ -2933,6 +2964,14 @@ fn not_asserted(node: &Node, inh: &Inherit) -> Result<(), Reason> {
         );
     }
     Ok(())
+}
+
+/// Whether the expression `code` can read a field of `ident`.
+fn reads_ident(code: &str, ident: &str) -> bool {
+    code.match_indices(ident).any(|(at, _)| {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        !code[..at].ends_with(word) && !code[at + ident.len()..].starts_with(word)
+    })
 }
 
 /// The name of the loop variable by the keyword `loop_control`.
