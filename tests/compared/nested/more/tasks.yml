@@ -1,0 +1,2 @@
+- copy: {content: "tasks\n", dest: "{{ out }}/tasks"}
+- include_role: {name: inner}

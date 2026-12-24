@@ -5028,8 +5028,11 @@ const ROWS: &[Row] = &[
         name: "a play without hosts",
         files: &[("play.yml", "- pre_tasks:\n    - command: a\n")],
         paths: &["play.yml"],
-        status: 0,
-        has: &["## A play of play.yml\n"],
+        status: 1,
+        has: &[
+            "## A play of play.yml\n",
+            "play.yml:1: not converted: the play has no hosts",
+        ],
         lacks: &["The tasks of"],
     },
     Row {
@@ -5903,6 +5906,95 @@ const ROWS: &[Row] = &[
         status: 0,
         has: &["else \"\")\" and load\n"],
         lacks: &["not converted"],
+    },
+    Row {
+        name: "a role that only sets a variable",
+        files: &[
+            (
+                "play.yml",
+                "- hosts: all\n  vars: {v: play}\n  tasks:\n    - include_role: {name: setter}\n    - command: \"echo {{ v }}\"\n",
+            ),
+            ("roles/setter/tasks/main.yml", "- set_fact: {v: fact}\n"),
+        ],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "play.yml:5: not converted: v is set inside the module setter, which keeps its names",
+            "the role setter only sets variables",
+        ],
+        lacks: &["has no tasks"],
+    },
+    Row {
+        name: "a second caller has a value for a default of a nested role",
+        files: &[
+            (
+                "play.yml",
+                "- hosts: all\n  tasks:\n    - include_role: {name: r}\n    - include_role: {name: r}\n      vars: {pw: b}\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- command: \"echo {{ out }}\"\n- include_role: {name: d}\n",
+            ),
+            ("roles/d/defaults/main.yml", "pw: a\n"),
+            (
+                "roles/d/tasks/main.yml",
+                "- command: \"echo {{ out }} {{ pw }}\"\n",
+            ),
+        ],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "play.yml:4: not converted: pw has a value here, and a role inside the module r was converted without one",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "connection variables outside of an inventory",
+        files: &[
+            (
+                "play.yml",
+                "- hosts: all\n  vars: {ansible_host: web1, ansible_python_interpreter: python3}\n  roles:\n    - {role: r, ansible_user: b}\n    - v\n  tasks:\n    - command: a\n      vars: {ansible_become: true}\n    - set_fact: {ansible_connection: local}\n    - block: [{command: c}]\n      vars: {ansible_port: 22}\n",
+            ),
+            ("roles/r/tasks/main.yml", "- command: r\n"),
+            ("roles/v/tasks/main.yml", "- command: v\n"),
+            ("roles/v/vars/main.yml", "ansible_connection: ssh\n"),
+        ],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "play.yml:2: not converted: ansible_host is not converted",
+            "play.yml:4: not converted: ansible_user is not converted",
+            "play.yml:7: not converted: ansible_become is not converted",
+            "play.yml:9: not converted: ansible_connection is not converted",
+            "play.yml:10: not converted: ansible_port is not converted",
+            "roles/v/vars/main.yml:1: not converted: ansible_connection is not converted",
+        ],
+        lacks: &["python"],
+    },
+    Row {
+        name: "connection variables of a play on this machine",
+        files: &[(
+            "play.yml",
+            "- hosts: localhost\n  vars: {ansible_connection: local, ansible_user: a}\n  tasks: [{command: a}]\n",
+        )],
+        paths: &["play.yml"],
+        status: 0,
+        has: &["exec \"a\""],
+        lacks: &["ansible_"],
+    },
+    Row {
+        name: "two repositories with one default name",
+        files: &[(
+            "play.yml",
+            "- hosts: all\n  tasks:\n    - apt_repository: {repo: \"deb http://host/a-b sid main\"}\n    - apt_repository: {repo: \"deb http://host/a_b sid main\"}\n    - apt_repository: {repo: \"deb http://host/a-b sid main\"}\n",
+        )],
+        paths: &["play.yml"],
+        status: 0,
+        has: &[
+            "name: \"host_a_b_sid_main\"",
+            "name: \"host_a_b_sid_main_2\"",
+        ],
+        lacks: &["main_3"],
     },
 ];
 

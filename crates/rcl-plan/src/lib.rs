@@ -144,6 +144,12 @@ pub struct LineOrigin {
     pub at: u32,
 }
 
+/// The file of the project behind the name of a source file. A module that a
+/// tool made from a file has the name of that file, `//` and a name of its own.
+pub fn made_from(name: &str) -> &str {
+    name.split_once("//").map_or(name, |(file, _)| file)
+}
+
 impl LineOrigin {
     /// The origin of `line` among those of its file, which are in the order of
     /// their lines.
@@ -1732,10 +1738,11 @@ impl Plan {
     /// is no file of the project.
     pub fn entry(&self) -> Option<&str> {
         let module = |hosts: &Hosts| self.modules.get(hosts.module as usize);
-        match self.hosts.as_ref().and_then(module) {
-            Some(module) => Some(&module.scenario.file),
-            None => self.files.first().map(|file| &**file),
-        }
+        let file = match self.hosts.as_ref().and_then(module) {
+            Some(module) => &module.scenario.file,
+            None => &**self.files.first()?,
+        };
+        Some(made_from(file))
     }
 
     /// The variable with the identifier `id`.

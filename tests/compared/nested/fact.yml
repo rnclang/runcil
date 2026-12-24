@@ -1,0 +1,5 @@
+- hosts: localhost
+  connection: local
+  tasks:
+    - set_fact: {word: of the fact}
+    - include_role: {name: outer}

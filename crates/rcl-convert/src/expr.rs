@@ -519,11 +519,14 @@ impl Play<'_> {
             return ident.clone();
         }
         let ident = self.free_ident("host");
+        // Without an inventory nothing else gives it.
+        let host = self.project.host();
+        let default = host.map(|name| format!("{{name: {}}}", source::string(&name)));
         self.st.file.params.push(source::Param {
             doc: vec!["The host of the inventory, in a run over an inventory.".into()],
             name: ident.clone(),
             ty: "Host".into(),
-            default: None,
+            default: default.clone(),
             secret: false,
         });
         self.st.takes.push(Take {
@@ -537,12 +540,14 @@ impl Play<'_> {
             given: Given::word(),
             give: Give::Host,
         });
-        self.note(
-            line,
-            format!(
-                "the play reads its host: a run with --inventory gives it to the parameter {ident}"
-            ),
-        );
+        if default.is_none() {
+            self.note(
+                line,
+                format!(
+                    "the play reads its host: a run with --inventory gives it to the parameter {ident}"
+                ),
+            );
+        }
         self.st.host = Some(ident.clone());
         ident
     }

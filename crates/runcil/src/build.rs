@@ -75,12 +75,26 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
     let Some(input) = checked_plan(&options.path, &target, &options.project, None)? else {
         return Ok(status::INVALID);
     };
-    let output = options.output.clone().unwrap_or_else(|| {
-        let stem = options.path.file_stem().unwrap_or_default();
-        let mut name = stem.to_os_string();
-        name.push(options.emit.extension());
-        PathBuf::from(name)
-    });
+    // The name of a role can have a dot in it.
+    let stem = match options.path.is_dir() {
+        true => options.path.file_name(),
+        false => options.path.file_stem(),
+    };
+    let output = match (&options.output, stem) {
+        (Some(output), _) => output.clone(),
+        (None, Some(stem)) => {
+            let mut name = stem.to_os_string();
+            name.push(options.emit.extension());
+            PathBuf::from(name)
+        }
+        // A role can be the working directory.
+        (None, None) => {
+            let path = options.path.display();
+            return Err(Failure::Usage(format!(
+                "build {path} needs -o: the path gives the program no name"
+            )));
+        }
+    };
     check_output(&options.path, &output)?;
     count_notes(&options.path.to_string_lossy(), input.notes);
     for file in &input.files {

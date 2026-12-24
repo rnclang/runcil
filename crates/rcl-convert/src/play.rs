@@ -12,6 +12,7 @@ use crate::expr::both;
 use crate::flush::{Known, Segment, distinct, meta_of};
 use crate::jinja::{self, Expr, Piece};
 use crate::listeners::{Call, lost, topics};
+use crate::local::connection;
 use crate::modules::{self, Op};
 use crate::options::joined_and;
 use crate::results::{Registered, fails_without_program, implies_success, never_fails};
@@ -154,6 +155,9 @@ pub struct State {
     pub(crate) known: Vec<String>,
     /// The parameter for the host of the inventory.
     pub(crate) host: Option<String>,
+    /// The parameters whose defaults are the variables of a local play. They
+    /// win over the default that a role has.
+    pub(crate) local: HashSet<String>,
     /// The values that stand for defaults of parameters.
     computed: Vec<String>,
     /// The places of the names of the file.
@@ -602,6 +606,12 @@ pub struct Play<'a> {
     pub(crate) role: Option<PathBuf>,
     /// What its tasks notify, also those of the modules that it invokes.
     pub(crate) calls: Vec<Call>,
+    /// The defaults of the roles that it runs, and of the roles in them, that
+    /// nothing outside of the file can replace.
+    pub(crate) kept: Vec<String>,
+    /// The defaults of the role, or of a role in it, that became secrets
+    /// because the caller has one.
+    pub(crate) sealed: Vec<String>,
 }
 
 impl<'a> Play<'a> {
@@ -634,6 +644,8 @@ impl<'a> Play<'a> {
             asks: Vec::new(),
             role: None,
             calls: Vec::new(),
+            kept: Vec::new(),
+            sealed: Vec::new(),
         }
     }
 
@@ -1352,7 +1364,8 @@ impl<'a> Play<'a> {
         let outer = inh;
         let mut inh = inh.clone();
         if let Some(v) = node.get("vars") {
-            inh.vars.extend(own_vars(v, &inh.reads)?);
+            inh.vars
+                .extend(own_vars(v, &inh.reads, self.project.is_here())?);
         }
         if let Some(r) = node.get("register").and_then(Node::text) {
             not_read("register sets", r, &inh.reads)?;
@@ -2059,6 +2072,10 @@ impl<'a> Play<'a> {
             if !value::is_name(k) {
                 return Err(format!("{k:?} is not a name of a variable"));
             }
+            if let Some(lost) = connection(k, v, self.project.is_here()) {
+                lost?;
+                continue;
+            }
             not_read("set_fact sets", k, &inh.reads)?;
             // values has no tags. A run of other tags would read this value
             // in the place of an earlier one.
@@ -2183,7 +2200,8 @@ impl<'a> Play<'a> {
         }
         let mut inner = inh.clone();
         if let Some(v) = node.get("vars") {
-            inner.vars.extend(own_vars(v, &inner.reads)?);
+            let here = self.project.is_here();
+            inner.vars.extend(own_vars(v, &inner.reads, here)?);
         }
         self.st.vars = inner.vars.clone();
         self.st.known.clone_from(&inner.known);
@@ -2404,6 +2422,8 @@ impl<'a> Play<'a> {
         }
         if let Some(c) = node.get("connection").map(Arg::of) {
             match c.literal_text() {
+                // A run of the playbook itself does that.
+                Some("local") if self.project.is_traced() => {}
                 Some("local") => self.note(
                     node.line,
                     "connection local: run the scenario with runcil run on the machine itself"
@@ -2451,8 +2471,11 @@ impl<'a> Play<'a> {
             .filter_map(|(k, _)| k.text().map(str::to_owned))
             .collect();
         let shared = self.share(crate::roles::roles_of_play(node), &own);
+        if self.project.is_run() && self.project.is_here() {
+            values = self.local_vars(node, &own);
+        }
         if let Some(vars) = node.get("vars") {
-            values = self.play_vars(vars);
+            values.extend(self.play_vars(vars));
         }
         self.st.hidden.extend(shared);
         if node.get("environment").is_some() {
@@ -2663,6 +2686,15 @@ impl<'a> Play<'a> {
     /// Declares a secret for a value under `!vault`, and reports it.
     pub(crate) fn vault(&mut self, name: &str, line: usize) -> Binding {
         let b = self.secret(name, line);
+        if self.project.is_traced() {
+            // The caller gives it, and the check finds a missing one.
+            let text = format!(
+                "the value of {name} is under !vault, and nothing decrypts it here: give it as the secret {}",
+                b.ident
+            );
+            self.note(line, text);
+            return b;
+        }
         self.report(
             line,
             format!(
@@ -2682,33 +2714,51 @@ impl<'a> Play<'a> {
             self.report(vars.line, "the variables are not a mapping".into());
             return out;
         };
-        let mut waiting = Vec::new();
-        for (k, v) in entries {
+        let vars = entries.iter().map(|(k, v)| {
             let name = k.text().unwrap_or_default().to_owned();
+            (self.input.clone(), k.line, name, Arg::of(v))
+        });
+        let vars = vars.collect();
+        out.extend(self.convert_vars(vars));
+        out
+    }
+
+    /// Converts variables with their files and lines. The result has those
+    /// that are values, and no parameters.
+    pub(crate) fn convert_vars(&mut self, vars: Vec<crate::local::Var>) -> Vec<(String, Value)> {
+        let mut out = Vec::new();
+        let mut waiting = Vec::new();
+        for (input, line, name, arg) in vars {
             if !value::is_name(&name) {
-                self.report(k.line, format!("{name:?} is not a name of a variable"));
+                let text = format!("{name:?} is not a name of a variable");
+                self.reading(&input, |p| p.report(line, text));
                 continue;
             }
-            let arg = Arg::of(v);
+            if let Some(lost) = connection(&name, &arg, self.project.is_here()) {
+                if let Err(text) = lost {
+                    self.reading(&input, |p| p.report(line, text));
+                }
+                continue;
+            }
             if arg.scalar() == Some(&Scalar::Vault) {
-                let b = self.vault(&name, k.line);
+                let b = self.reading(&input, |p| p.vault(&name, line));
                 self.bind(&name, b);
                 continue;
             }
-            waiting.push((k.line, name, arg));
+            waiting.push((input, line, name, arg));
         }
         // A value can read a variable that the play declares later: it waits
         // until that one is converted. What still waits at the end reads in a
         // cycle and is converted as it is.
-        self.st.pending = waiting.iter().map(|(_, n, _)| n.clone()).collect();
+        self.st.pending = waiting.iter().map(|(_, _, n, _)| n.clone()).collect();
         loop {
             let mut progress = false;
             let mut rest = Vec::new();
-            for (line, name, arg) in waiting {
-                if self.play_var(line, &name, &arg, &mut out, false) {
+            for (input, line, name, arg) in waiting {
+                if self.reading(&input, |p| p.play_var(line, &name, &arg, &mut out, false)) {
                     progress = true;
                 } else {
-                    rest.push((line, name, arg));
+                    rest.push((input, line, name, arg));
                 }
             }
             waiting = rest;
@@ -2717,8 +2767,8 @@ impl<'a> Play<'a> {
             }
         }
         self.st.pending.clear();
-        for (line, name, arg) in waiting {
-            self.play_var(line, &name, &arg, &mut out, true);
+        for (input, line, name, arg) in waiting {
+            self.reading(&input, |p| p.play_var(line, &name, &arg, &mut out, true));
         }
         out
     }
@@ -3253,12 +3303,20 @@ pub(crate) fn not_read(what: &str, name: &str, reads: &[String]) -> Result<(), R
 
 /// The vars of a task or a block, none of which the condition of an enclosing
 /// block reads.
-pub(crate) fn own_vars(node: &Node, reads: &[String]) -> Result<Vec<(String, Arg)>, Reason> {
-    let vars = vars_of(node)?;
-    for (name, _) in &vars {
-        not_read("the vars set", name, reads)?;
+pub(crate) fn own_vars(
+    node: &Node,
+    reads: &[String],
+    here: bool,
+) -> Result<Vec<(String, Arg)>, Reason> {
+    let mut out = Vec::new();
+    for (name, value) in vars_of(node)? {
+        not_read("the vars set", &name, reads)?;
+        match connection(&name, &value, here) {
+            None => out.push((name, value)),
+            Some(lost) => lost?,
+        }
     }
-    Ok(vars)
+    Ok(out)
 }
 
 /// The words of the conditions in `a` that can be names of variables.

@@ -20,7 +20,7 @@ become parameters. It finds templates and other files next to itself, because
 nothing says to which role it belongs.
 
 A scenario can also import a role or a file of tasks without this command: see
-[Using roles of Ansible without conversion](ansible.md).
+[Using playbooks and roles of Ansible without conversion](ansible.md).
 
 The command reads the input as data. It evaluates no expression, runs no
 program, connects to no machine and needs neither Ansible nor Python. It
@@ -98,7 +98,7 @@ This is every keyword of a play, a role, a block and a task:
 | Converted | `name`, `hosts` (named in the description), `vars`, `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `gather_facts` (a scenario reads the facts that it uses) |
 | In part, as the table above says | `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items` and `with_list`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
 | Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `run_once` (left out on an assertion, with a note: every host checks it), `serial`, `strategy`, `throttle`: `--forks` and `--max-failures` of a run over an inventory choose how the hosts run |
-| Reported: the inventory and the sessions say it | `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
+| Reported: the inventory and the sessions say it | the variables of a connection, such as `ansible_host`, `ansible_user` and `ansible_become`, in `vars`, `set_fact` and the files of a role; `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
 | Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `no_log` (declare the values as secrets), `timeout`, `vars_files`, `vars_prompt`, and the other loops `with_*` |
 
 A name that `register` or `set_fact` gave wins over the `vars` of a task and a
@@ -470,6 +470,8 @@ because Ansible shares the names of a role with the whole play:
   parameter like any other;
 - a variable is given to a role that also sets it, unless the role sets it only
   where it is not defined;
+- a role runs at two places, only one of them has a value for a default of a
+  role inside it, and the module was converted for the other one;
 - a role and the play, or two roles, have different handlers with one name:
   Ansible runs only the last one;
 - a task notifies a topic or a name, and a handler of another role or of the

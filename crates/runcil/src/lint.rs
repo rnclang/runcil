@@ -73,15 +73,15 @@ pub fn lint(args: &[&str]) -> Result<u8, Failure> {
             }
         };
         for note in project.notes() {
-            let file = source::relative(&project.root().join(&note.file));
-            let text = format!("{}:{}: note: {}", file.display(), note.line, note.text);
+            let text = source::shown(&project, note);
             // Two scenarios can import the same role.
             if notes.insert(text.clone()) {
                 message(&text);
             }
         }
         let parsed = project.entry_syntax();
-        if !parsed.diagnostics.is_empty() || project.excluded() {
+        // Nobody can follow advice on the text that the converter made.
+        if !parsed.diagnostics.is_empty() || project.excluded() || project.is_converted() {
             continue;
         }
         // A rule that needs the check reports nothing when the check fails.

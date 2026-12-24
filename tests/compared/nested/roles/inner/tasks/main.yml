@@ -1,0 +1,2 @@
+- copy: {content: "{{ word }}\n", dest: "{{ out }}/inner"}
+- copy: {content: "of {{ list | length }}\n", dest: "{{ out }}/list"}

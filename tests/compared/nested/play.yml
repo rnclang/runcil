@@ -1,0 +1,4 @@
+- hosts: localhost
+  connection: local
+  vars: {word: of the play, list: [a, b]}
+  roles: [outer]

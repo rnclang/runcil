@@ -35,7 +35,16 @@ impl Problem {
             Self::Outside => io::Error::other("entry is outside the project root"),
             Self::Read(e) => e,
             Self::NotConverted(_, reason) => io::Error::other(reason),
-            Self::File(_, problem) => problem.entry(),
+            Self::File(name, problem) => match *problem {
+                Self::TooLarge => {
+                    io::Error::other(format!("{name} exceeds the file or project size limit"))
+                }
+                Self::Outside => io::Error::other(format!("{name} is outside the project root")),
+                problem => {
+                    let error = problem.entry();
+                    io::Error::new(error.kind(), format!("{name}: {error}"))
+                }
+            },
         }
     }
 }
@@ -124,9 +133,12 @@ fn locate(entry: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf, String)
     let parent = absolute
         .parent()
         .ok_or_else(|| io::Error::other("entry needs a file name"))?;
+    // A role can be a project of its own.
+    let own = absolute.join("runcil.yaml").is_file();
+    let first = if own { &absolute } else { parent };
     let root = match explicit {
         Some(dir) => std::path::absolute(dir)?,
-        None => parent
+        None => first
             .ancestors()
             .find(|p| p.join("runcil.yaml").is_file())
             .unwrap_or(parent)
@@ -154,6 +166,11 @@ fn locate(entry: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf, String)
                     .ok_or_else(|| io::Error::other("entry needs a file name"))?,
             )
         }
+    };
+    let relative = if absolute == root {
+        PathBuf::from(".")
+    } else {
+        relative
     };
     let name = relative
         .to_str()

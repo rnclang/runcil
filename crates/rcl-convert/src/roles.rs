@@ -65,13 +65,52 @@ struct Shared {
     error: Option<Error>,
     /// Whether the origins of the lines are wanted.
     traced: bool,
+    /// Whether the module runs on this machine.
+    run: bool,
+    /// Where the play that is being converted runs.
+    hosts: crate::Hosts,
 }
 
 impl Project {
-    /// A project whose result knows the origins of its lines.
-    pub fn traced() -> Project {
+    /// Whether the result is a module in memory. A tool uses it at once, and
+    /// no person reads it.
+    pub fn is_traced(&self) -> bool {
+        self.shared.borrow().traced
+    }
+
+    /// Whether the module runs on this machine, right after the conversion.
+    pub fn is_run(&self) -> bool {
+        self.shared.borrow().run
+    }
+
+    /// Notes where the next play runs.
+    pub fn runs_on(&self, hosts: crate::Hosts) {
+        self.shared.borrow_mut().hosts = hosts;
+    }
+
+    /// Whether the play that is being converted works on the machine of the
+    /// tool.
+    pub fn is_here(&self) -> bool {
+        self.shared.borrow().hosts.local
+    }
+
+    /// The name of the host of a run on this machine, if the play names it.
+    /// Ansible gives it that name, whatever it is.
+    pub fn host(&self) -> Option<String> {
+        let shared = self.shared.borrow();
+        let mut entries = shared.hosts.entries.iter().flatten();
+        let name = entries.next().filter(|name| crate::is_here(name));
+        name.filter(|_| shared.run).cloned()
+    }
+
+    /// A project for a module in memory, whose lines keep their origins. `run`
+    /// says that the module runs on this machine.
+    pub fn traced(run: bool) -> Project {
         let project = Project::default();
-        project.shared.borrow_mut().traced = true;
+        let mut shared = project.shared.borrow_mut();
+        shared.traced = true;
+        shared.run = run;
+        drop(shared);
         project
     }
 
@@ -303,7 +342,9 @@ impl Project {
     pub fn repository(&self, name: &str, repo: &str) -> bool {
         let known = &mut self.shared.borrow_mut().repositories;
         let other = known.iter().any(|(n, r)| n == name && r != repo);
-        known.push((name.to_owned(), repo.to_owned()));
+        if !other {
+            known.push((name.to_owned(), repo.to_owned()));
+        }
         other
     }
 
@@ -478,6 +519,11 @@ pub struct Module {
     pub(crate) asks: Vec<Ask>,
     /// What its tasks and those of these modules notify.
     pub(crate) calls: Vec<Call>,
+    /// The defaults of roles in it that its caller cannot replace.
+    pub(crate) kept: Vec<String>,
+    /// The defaults that became secrets for the caller for which it was
+    /// converted.
+    pub(crate) sealed: Vec<String>,
     /// A task of it, or of a module that it invokes, is not converted.
     pub(crate) gaps: bool,
     /// It has a step, so it can be invoked.
@@ -508,6 +554,9 @@ pub struct Outer {
     hints: HashMap<String, Hint>,
     /// The variables that it cannot give, and why.
     foreign: HashMap<String, Reason>,
+    /// The variables that win over the default of a role, also those that only
+    /// a role inside the module reads.
+    wins: HashSet<String>,
     /// The `become` and `become_user` around the module.
     pub(crate) run: Elevation,
     /// The handlers of the play and of all its roles.
@@ -528,6 +577,19 @@ pub(crate) struct Role {
 /// The directories where the tasks of the role in `dir` look for files.
 fn task_dirs(dir: &Path) -> [PathBuf; 2] {
     [dir.join("tasks"), dir.to_owned()]
+}
+
+/// Adds the words of a role that can be names of variables.
+pub(crate) fn words_of_role(dir: &Path, read: &mut HashSet<String>) {
+    // The other files of a role do not go through Jinja2.
+    let parts = ["tasks", "handlers", "templates", "defaults", "vars", "meta"];
+    for path in parts.iter().flat_map(|part| files_below(&dir.join(part))) {
+        if let Some(text) = disk::words(path) {
+            let mut words = Vec::new();
+            names_in(&text, &mut words);
+            read.extend(words);
+        }
+    }
 }
 
 impl Role {
@@ -648,7 +710,7 @@ fn own_names(node: &Node) -> Vec<String> {
 }
 
 /// The files below `dir`, in the order of their names.
-fn files_below(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn files_below(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_owned()];
     while let Some(dir) = todo.pop() {
@@ -957,6 +1019,8 @@ fn close(
         run: std::mem::take(&mut p.outer.run),
         asks: std::mem::take(&mut p.asks),
         calls: std::mem::take(&mut p.calls),
+        kept: std::mem::take(&mut p.kept),
+        sealed: std::mem::take(&mut p.sealed),
         gaps: p.st.gaps > 0,
         tagged: p.st.tagged,
         never: p.st.never,
@@ -1302,6 +1366,16 @@ impl Play<'_> {
                 );
             } else if read.contains(name) && self.project.is_vaulted(name) {
                 self.vaulted(name, k.line);
+            } else if read.contains(name) && self.outer.hints.get(name).is_some_and(|h| h.secret) {
+                let b = self.secret(name, k.line);
+                self.sealed.push(name.to_owned());
+                self.note(
+                    k.line,
+                    format!(
+                        "{name} became the secret {}, because it has the value of one where the role runs: the default is left out",
+                        b.ident
+                    ),
+                );
             } else if read.contains(name) {
                 wanted.push((k.clone(), v.clone()));
             } else {
@@ -1451,14 +1525,64 @@ impl Play<'_> {
         binding
     }
 
+    /// The words that can be names of variables in the roles `names`, each
+    /// with the directories where it is, and in the roles that these run.
+    pub(crate) fn words_below(
+        &self,
+        names: Vec<(String, Vec<PathBuf>)>,
+        read: &mut HashSet<String>,
+    ) {
+        let mut todo = names;
+        let mut seen = HashSet::new();
+        while let Some((name, dirs)) = todo.pop() {
+            let Ok(dir) = find_role(&name, &dirs, "") else {
+                continue;
+            };
+            if !seen.insert(key(&dir)) {
+                continue;
+            }
+            words_of_role(&dir, read);
+            let role = self.project.ahead(|| {
+                Role::load(self.project, &name, &dir).map(|r| roles_of(self.project, &r))
+            });
+            let next = role.into_iter().flatten();
+            todo.extend(next.map(|name| (name, dirs_of(&dir))));
+        }
+    }
+
+    /// Whether `name` has a value here that wins over the default of a role.
+    fn wins(&self, name: &str) -> bool {
+        match self.lookup(name) {
+            None => self.outer.wins.contains(name),
+            Some(Found::Hidden(_) | Found::Value(_)) => true,
+            // The default of a role that the play runs is not such a value.
+            Some(Found::Bound(b)) => {
+                let own = self.st.takes.iter().find(|t| t.ident == b.ident);
+                let default = own.is_some_and(|t| t.default.is_some());
+                !default || self.st.local.contains(&b.ident) || self.outer.wins.contains(name)
+            }
+        }
+    }
+
     /// What this file knows about the variables in `read`, for a module.
-    fn known_to(&mut self, read: &HashSet<String>, inh: &Inherit, line: usize) -> Outer {
+    /// `below` are the words of the roles that the module runs.
+    fn known_to(
+        &mut self,
+        read: &HashSet<String>,
+        below: &HashSet<String>,
+        inh: &Inherit,
+        line: usize,
+    ) -> Outer {
         let mut outer = Outer {
             run: inh.elevation.within(&self.outer.run),
             listeners: Rc::clone(&self.outer.listeners),
             ..Outer::default()
         };
-        for name in read {
+        let all = read.union(below);
+        outer.wins = all.filter(|name| self.wins(name)).cloned().collect();
+        let inner = below.difference(read).filter(|n| outer.wins.contains(*n));
+        let inner: Vec<&String> = inner.collect();
+        for name in read.iter().chain(inner) {
             if let Some(reason) = self.clash.get(name) {
                 outer.foreign.insert(name.clone(), reason.clone());
                 continue;
@@ -1582,7 +1706,11 @@ impl Play<'_> {
                         return Err("a role that Ansible Galaxy installs is not converted: install it next to the role".into());
                     }
                     // Every other key is a variable for the role.
-                    inh.vars.push((key.to_owned(), Arg::of(v)));
+                    let value = Arg::of(v);
+                    match crate::local::connection(key, &value, self.project.is_here()) {
+                        None => inh.vars.push((key.to_owned(), value)),
+                        Some(lost) => lost?,
+                    }
                 }
                 let name = node.get("role").or(node.get("name"));
                 name.map(Arg::of)
@@ -1625,7 +1753,8 @@ impl Play<'_> {
         inh: &mut Inherit,
     ) -> Result<Typed, Reason> {
         if let Some(v) = node.get("vars") {
-            inh.vars.extend(crate::play::own_vars(v, &inh.reads)?);
+            let here = self.project.is_here();
+            inh.vars.extend(crate::play::own_vars(v, &inh.reads, here)?);
         }
         self.st.vars = inh.vars.clone();
         self.st.known.clone_from(&inh.known);
@@ -1693,10 +1822,14 @@ impl Play<'_> {
             }
         };
         if !module.steps {
-            self.note(
-                node.line,
-                format!("the role {name} has no tasks, so nothing invokes its module"),
-            );
+            let text = match module.sets.is_empty() {
+                true => format!("the role {name} has no tasks, so nothing invokes its module"),
+                false => format!(
+                    "the role {name} only sets variables, so nothing invokes its module, and nothing outside of it reads them"
+                ),
+            };
+            self.note(node.line, text);
+            self.keeps(&module);
             return Ok(Vec::new());
         }
         // Of several handlers with one name, Ansible runs the last one of
@@ -1761,16 +1894,12 @@ impl Play<'_> {
         let role = Role::load(self.project, name, dir)
             .ok_or_else(|| format!("the directory {} holds no role", dir.display()))?;
         let mut read = HashSet::new();
-        // The other files of a role do not go through Jinja2.
-        let parts = ["tasks", "handlers", "templates", "defaults", "vars", "meta"];
-        for path in parts.iter().flat_map(|part| files_below(&dir.join(part))) {
-            if let Some(text) = disk::words(path) {
-                let mut words = Vec::new();
-                names_in(&text, &mut words);
-                read.extend(words);
-            }
-        }
-        let outer = self.known_to(&read, inh, line);
+        words_of_role(dir, &mut read);
+        let mut below = HashSet::new();
+        let names = roles_of(self.project, &role).into_iter();
+        let names = names.map(|name| (name, dirs_of(dir))).collect();
+        self.words_below(names, &mut below);
+        let outer = self.known_to(&read, &below, inh, line);
         let out = Path::new("roles").join(ident(name));
         Ok(module_of(self.project, &role, outer, &out))
     }
@@ -1963,7 +2092,7 @@ impl Play<'_> {
         }
         // A name that the file sets and nothing else knows is its own.
         words.retain(|n| !sets.contains(n) || self.lookup(n).is_some());
-        let outer = self.known_to(&words, inh, node.line);
+        let outer = self.known_to(&words, &HashSet::new(), inh, node.line);
         let mut foreign: Vec<(String, Reason)> = outer.foreign.into_iter().collect();
         foreign.sort();
         foreign.into_iter().next().map(|(_, reason)| reason)
@@ -2025,14 +2154,20 @@ impl Play<'_> {
             Some(m) => m,
             None => {
                 let mut words = HashSet::new();
+                let mut names = Vec::new();
                 for (input, list) in files {
                     words.extend(self.reading(input, |p| p.file_words(list)));
+                    let roles = run_roles(list).into_iter();
+                    names.extend(roles.map(|name| (name, self.role_dirs.clone())));
                 }
-                let outer = self.known_to(&words, inh, node.line);
+                let mut below = HashSet::new();
+                self.words_below(names, &mut below);
+                let outer = self.known_to(&words, &below, inh, node.line);
                 self.make_tasks(key, files, outer)
             }
         };
         if !module.steps {
+            self.keeps(&module);
             return Ok(Vec::new());
         }
         let step = self.invoke(&module, &own_names(node), inh, node, title, when, each)?;
@@ -2078,6 +2213,18 @@ impl Play<'_> {
         done
     }
 
+    /// Hides the variables that a module sets: no value of this file is that
+    /// of the module.
+    fn keeps(&mut self, module: &Module) {
+        for name in &module.sets {
+            let reason = format!(
+                "{name} is set inside the module {}, which keeps its names",
+                module.name
+            );
+            self.st.hidden.insert(name.clone(), reason);
+        }
+    }
+
     /// The step that invokes a module, with the arguments that this file has.
     #[allow(clippy::too_many_arguments, reason = "the parts of one step")]
     fn invoke(
@@ -2110,6 +2257,17 @@ impl Play<'_> {
                 "{name} has a value here, and the module {} computes it from a secret: declare a secret for it in the module and give it",
                 module.name
             ));
+        }
+        if let Some(name) = module.kept.iter().find(|n| self.wins(n)) {
+            return Err(format!(
+                "{name} has a value here, and a role inside the module {} was converted without one: declare a parameter for it in the module and give it to that role",
+                module.name
+            ));
+        }
+        for name in &module.kept {
+            if !self.kept.contains(name) {
+                self.kept.push(name.clone());
+            }
         }
         self.module_tags(module, inh, node)?;
         for name in &module.sets {
@@ -2163,7 +2321,20 @@ impl Play<'_> {
                 Give::Secret => {
                     let b = match self.lookup(&take.name) {
                         Some(Found::Bound(b)) if b.secret => b,
-                        None => self.secret(&take.name, line),
+                        None if module.sealed.contains(&take.name)
+                            && !self.outer.wins.contains(&take.name) =>
+                        {
+                            return Err(format!(
+                                "{} is a secret for the role {} in another place, and here Ansible takes the default of the role: give it a value here too",
+                                take.name, module.name
+                            ));
+                        }
+                        None => {
+                            if module.sealed.contains(&take.name) {
+                                self.sealed.push(take.name.clone());
+                            }
+                            self.secret(&take.name, line)
+                        }
                         _ => {
                             return Err(format!(
                                 "the module {} takes {} as a secret, and the value here is none",
@@ -2192,7 +2363,9 @@ impl Play<'_> {
                             }
                             // A parameter of this file with the same type.
                             let own = self.st.takes.iter().find(|t| t.ident == b.ident);
-                            let fits = own.is_some_and(|o| {
+                            // `forward args` would leave out its default.
+                            let local = module.role && self.st.local.contains(&b.ident);
+                            let fits = own.filter(|_| !local).is_some_and(|o| {
                                 o.ident == take.ident
                                     && o.ty == take.ty
                                     && !b.fact
@@ -2205,6 +2378,7 @@ impl Play<'_> {
                                 same.push(take);
                             } else if let Some(o) = own
                                 && module.role
+                                && !local
                                 && o.default.is_some()
                                 && take.default.is_some()
                                 && o.default != take.default
@@ -2227,10 +2401,11 @@ impl Play<'_> {
         let mut kept = Vec::new();
         for take in rest {
             if let Some(default) = take.default.as_ref().filter(|_| module.role) {
-                if !self.project.in_inventory(&take.name) {
+                let inventory = self.project.in_inventory(&take.name);
+                if !inventory && !self.outer.wins.contains(&take.name) {
                     kept.push(take.name.as_str());
                 } else if take.constant {
-                    // `forward args` gives it only if the inventory has it.
+                    // `forward args` gives it only if somebody outside does.
                     let default = Some(default.clone());
                     self.parameter(&take.name, take.ty.clone(), default, false, line)?;
                     self.gives(&take.name, take.given.clone());
@@ -2239,7 +2414,8 @@ impl Play<'_> {
                     self.report(
                         line,
                         format!(
-                            "the inventory sets {}, and its default in the role {} reads other variables: declare a parameter for it and give it to the role",
+                            "{} {}, and its default in the role {} reads other variables: declare a parameter for it and give it to the role",
+                            if inventory { "the inventory sets" } else { "the caller of this file has a value for" },
                             take.name, module.name
                         ),
                     );
@@ -2266,6 +2442,7 @@ impl Play<'_> {
             }
         }
         if !kept.is_empty() {
+            self.kept.extend(kept.iter().map(|name| (*name).to_owned()));
             self.note(
                 line,
                 format!(
@@ -2275,13 +2452,7 @@ impl Play<'_> {
                 ),
             );
         }
-        for name in &module.sets {
-            let reason = format!(
-                "{name} is set inside the module {}, which keeps its names",
-                module.name
-            );
-            self.st.hidden.insert(name.clone(), reason);
-        }
+        self.keeps(module);
         let mut step = Step::new(&alias, None);
         step.session = self.session(inh, line)?;
         self.ask_for(module, inh);

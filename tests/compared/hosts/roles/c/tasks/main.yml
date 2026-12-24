@@ -1,0 +1,2 @@
+- copy: {dest: "{{ out }}/c", content: "{{ fixed }}, {{ strong }}\n"}
+- include_role: {name: d}

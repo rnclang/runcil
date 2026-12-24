@@ -4,14 +4,18 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A directory with files, removed at the end.
 struct Temp(PathBuf);
 
 impl Temp {
     fn new(name: &str, files: &[(&str, &str)]) -> Temp {
+        // Tests run at the same time, and two of them can choose one name.
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("imports-{name}-{}", std::process::id()));
+            .join(format!("imports-{name}-{}-{count}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         for (path, text) in files {
             let path = dir.join(path);
@@ -68,7 +72,7 @@ fn check_counts_the_notes_and_lint_shows_them() {
     assert_eq!(status, 0, "{err}");
     assert_eq!(
         err,
-        "runcil: 1 note about the files of Ansible that main.rcl imports: runcil lint shows them\n"
+        "runcil: main.rcl: 1 note about files of Ansible: runcil lint shows them\n"
     );
     let (status, err) = runcil(&dir.0, &["lint", "--os=linux", "main.rcl"]);
     assert_eq!(status, 0, "{err}");
@@ -122,6 +126,30 @@ fn doc_names_the_file_of_ansible() {
         text.contains("Imports `roles/web/tasks/main.yml` as `web`."),
         "{text}"
     );
+}
+
+/// Nobody finds a file with the name that the converter gives to a module.
+#[test]
+fn doc_names_the_templates_by_the_file_of_ansible() {
+    let loop_ = "{% for w in words %}\n{% if w != 'a' %}\n{{ w }}\n{% endif %}\n{% endfor %}\n";
+    let files = [
+        (
+            "site.yml",
+            "- hosts: localhost\n  vars: {words: [a, b]}\n  tasks:\n    - template: {src: t.j2, dest: /srv/t}\n",
+        ),
+        ("templates/t.j2", loop_),
+    ];
+    let dir = Temp::new("doc-templates", &files);
+    for format in ["md", "json"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_runcil"))
+            .args(["doc", "--format", format, "site.yml"])
+            .current_dir(&dir.0)
+            .output()
+            .expect("start runcil");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("site.yml"), "{text}");
+        assert!(!text.contains("//"), "{text}");
+    }
 }
 
 /// An error in the module is one of the source that nobody sees.
@@ -495,4 +523,182 @@ fn a_file_that_is_no_text_or_no_mapping() {
     assert_eq!(status, 3, "{err}");
     let head = "roles/web/defaults/main.yml:2:1: error RCL2110: \"./roles/web\" gives no module: the file holds no mapping";
     assert!(err.starts_with(head), "{err}");
+}
+
+/// A run does not change this machine for a play that is for other hosts.
+#[test]
+fn a_run_of_a_play_for_other_hosts() {
+    let play = |head: &str| format!("- {head}\n  tasks:\n    - command: a\n");
+    let hosts = "hosts: {web1: {}}\n";
+    let other = "the play is for the hosts web, !db, and the run would change this machine: only a play with hosts: localhost or connection: local does that";
+    let rows: [(&str, &[&str], &str); 4] = [
+        ("hosts: web:!db", &["run", "site.yml"], other),
+        ("hosts: web:!db", &["run", "--dry-run", "site.yml"], other),
+        (
+            "hosts: web",
+            &["run", "--inventory", "hosts.yaml", "site.yml"],
+            "a run of a playbook over an inventory is not supported yet: runcil convert writes a scenario that runs over one",
+        ),
+        (
+            "hosts: localhost",
+            &["run", "--inventory", "hosts.yaml", "site.yml"],
+            "the play works on this machine, so the run takes no --inventory",
+        ),
+    ];
+    for (head, args, message) in rows {
+        let files = [("site.yml", &*play(head)), ("hosts.yaml", hosts)];
+        let dir = Temp::new("other", &files);
+        let (status, err) = runcil(&dir.0, args);
+        let want = format!("runcil: site.yml:1: {message}\n");
+        assert_eq!((status, &*err), (2, &*want), "{args:?}");
+        let (status, err) = runcil(&dir.0, &["check", "--os=linux", "site.yml"]);
+        assert_eq!(status, 0, "{err}");
+    }
+}
+
+/// A role in the working directory, and a project around it.
+#[test]
+fn a_role_is_one_scenario() {
+    let dir = Temp::new(
+        "role",
+        &[
+            ("runcil.yaml", "language: 1\n"),
+            ("other/site.yml", "- hosts: all\n"),
+            ("roles/web/tasks/main.yml", GAP),
+            ("roles/web/main.rcl", "not read\n"),
+        ],
+    );
+    let head = "roles/web/tasks/main.yml:1:1: error RCL2110: not converted: ";
+    let (status, err) = runcil(&dir.0, &["check", "--os=linux", "roles/web"]);
+    assert_eq!(status, 3, "{err}");
+    assert!(err.starts_with(head), "{err}");
+    let (status, err) = runcil(&dir.0.join("roles/web"), &["check", "--os=linux", "."]);
+    assert_eq!(status, 3, "{err}");
+    assert!(err.starts_with(&head["roles/web/".len()..]), "{err}");
+    let dir = Temp::new("role", &[("tasks/main.yml", "- command: a\n")]);
+    let (status, err) = runcil(&dir.0, &["build", "."]);
+    assert_eq!(status, 2, "{err}");
+    assert!(err.starts_with("runcil: build . needs -o"), "{err}");
+}
+
+#[test]
+fn lint_shows_the_notes_of_a_playbook() {
+    let dir = Temp::new(
+        "notes",
+        &[
+            (
+                "site.yml",
+                "- hosts: web\n  tasks:\n    - debug: {msg: \"{{ port }}\"}\n",
+            ),
+            ("group_vars/all.yml", "port: 80\n"),
+        ],
+    );
+    let (status, err) = runcil(&dir.0, &["lint", "--deny", "site.yml"]);
+    let want = "site.yml:1: note: the files of group_vars next to the playbook are not read: only runcil run reads the variables of its hosts\n\
+                site.yml:3: note: the variable port became the parameter port\n";
+    assert_eq!((status, &*err), (0, want));
+}
+
+/// Only a run reads the variables of the hosts, so what a playbook needs in the
+/// manifest is not the same for a check and a run.
+#[test]
+fn the_manifest_accepts_for_a_check_what_a_run_does_not_need() {
+    let files = [
+        (
+            "runcil.yaml",
+            "language: 1\nansible:\n  accept:\n    - site.yml\n",
+        ),
+        (
+            "site.yml",
+            "- hosts: localhost\n  tasks:\n    - debug: {msg: \"{{ conf.a }}\"}\n",
+        ),
+        ("group_vars/all.yml", "conf: {a: 5}\n"),
+    ];
+    let dir = Temp::new("both", &files);
+    let (status, err) = runcil(&dir.0, &["check", "--os=linux", "site.yml"]);
+    assert_eq!(status, 0, "{err}");
+    let (_, err) = runcil(&dir.0, &["run", "--dry-run", "site.yml"]);
+    assert!(!err.contains("ansible.accept"), "{err}");
+}
+
+/// The error of a playbook without a play stands at its line, as in a check.
+#[test]
+fn a_run_of_a_playbook_without_a_play() {
+    let files = [
+        ("site.yml", "- import_playbook: web.yml\n"),
+        ("web.yml", "- hosts: localhost\n  tasks: [{command: a}]\n"),
+    ];
+    let dir = Temp::new("only-imports", &files);
+    for command in ["check", "run"] {
+        let (status, err) = runcil(&dir.0, &[command, "site.yml"]);
+        assert_eq!(status, 3, "{err}");
+        let head = "site.yml:1:1: error RCL2110: not converted: a run has one play";
+        assert!(err.starts_with(head), "{err}");
+    }
+}
+
+/// An error about a file that the entry includes names that file.
+#[test]
+fn an_error_of_another_file_than_the_entry() {
+    let files = [
+        (
+            "plays/site.yml",
+            "- hosts: localhost\n  tasks:\n    - import_tasks: ../common/t.yml\n",
+        ),
+        (
+            "plays/big.yml",
+            "- hosts: localhost\n  tasks:\n    - copy: {src: big, dest: /srv/a}\n",
+        ),
+        ("common/t.yml", "- command: a\n"),
+        ("plays/big", &"a".repeat(2000)),
+    ];
+    let dir = Temp::new("other-file", &files);
+    for (path, want) in [
+        ("plays/site.yml", "common/t.yml is outside the project root"),
+        (
+            "plays/big.yml",
+            "big exceeds the file or project size limit",
+        ),
+    ] {
+        let args = ["check", "--os=linux", "--max-file-size=1000", path];
+        let (status, err) = runcil(&dir.0, &args);
+        assert_eq!(status, 2, "{err}");
+        assert!(err.trim_end().ends_with(want), "{err}");
+        assert!(!err.contains("entry"), "{err}");
+    }
+}
+
+/// `lint` does not read the variables of the hosts, so `run` shows its notes
+/// about them itself.
+#[test]
+fn a_run_shows_the_notes_that_lint_has_not() {
+    let files = [
+        (
+            "site.yml",
+            "- hosts: localhost\n  tasks:\n    - debug: {msg: a}\n    - copy: {content: \"{{ pw }}\", dest: /srv/pw}\n",
+        ),
+        (
+            "group_vars/all.yml",
+            "pw: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  00\n",
+        ),
+    ];
+    let dir = Temp::new("run-notes", &files);
+    let (_, err) = runcil(&dir.0, &["run", "site.yml"]);
+    assert!(err.contains("group_vars/all.yml:1: note: "), "{err}");
+}
+
+/// The name of a role can have a dot in it.
+#[test]
+fn build_takes_the_whole_name_of_a_role() {
+    let files = [("roles/acme.web/tasks/main.yml", "- command: a\n")];
+    let dir = Temp::new("dotted", &files);
+    let args = ["build", "--emit=plan", "roles/acme.web"];
+    let (status, err) = runcil(&dir.0, &args);
+    assert_eq!(status, 0, "{err}");
+    let made = fs::read_dir(&dir.0).expect("the directory");
+    let made = made.map(|e| e.expect("an entry").file_name());
+    let made: Vec<_> = made.filter(|name| name != "roles").collect();
+    assert_eq!(made.len(), 1, "{made:?}");
+    let name = made[0].to_string_lossy();
+    assert!(name.starts_with("acme.web."), "{name}");
 }

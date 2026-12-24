@@ -216,11 +216,12 @@ impl Selection {
             .iter()
             .map(|t| ((t.id.file.as_ref(), t.id.name.as_str()), t))
             .collect();
-        self.signatures(plan, source, None, &signatures)?;
+        let shown = |name: &str| project.shown(name);
+        self.signatures(plan, source, None, &signatures, &shown)?;
         let mut imports = Vec::new();
         for (alias, file) in project.imports() {
             let refs = match checked.template_refs.get(alias) {
-                Some(names) => self.signatures(plan, file, Some(names), &signatures)?,
+                Some(names) => self.signatures(plan, file, Some(names), &signatures, &shown)?,
                 None => Vec::new(),
             };
             imports.push(Import {
@@ -263,9 +264,11 @@ impl Selection {
         parsed: &Parsed,
         names: Option<&HashSet<String>>,
         signatures: &HashMap<(&str, &str), &rcl_plan::Template>,
+        shown: &dyn Fn(&str) -> String,
     ) -> Result<Vec<String>, &'static str> {
         let mut refs = Vec::new();
         let path = parsed.source.name();
+        let public = shown(path);
         for decl in &parsed.file.declarations {
             let Decl::Template(t) = decl else { continue };
             let name = &t.name.name;
@@ -277,7 +280,7 @@ impl Selection {
                 refs.push(template.id.clone());
                 continue;
             }
-            let id = format!("{}--template--{}", file_id(path), encode(name));
+            let id = format!("{}--template--{}", file_id(&public), encode(name));
             // Keep the author's spelling for written types. Inferred
             // types come from parameter slots in declaration order.
             let checked = signatures
@@ -318,7 +321,7 @@ impl Selection {
                 key,
                 Template {
                     id,
-                    path: path.to_owned(),
+                    path: public.clone(),
                     name: name.clone(),
                     // The documentation stands before the directives.
                     doc: parsed.documentation(t.directives.first().map_or(t.header, |d| d.span)),

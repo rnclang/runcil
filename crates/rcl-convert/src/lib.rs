@@ -20,6 +20,7 @@ mod jinja;
 mod line;
 mod listeners;
 mod lists;
+mod local;
 mod modules;
 mod options;
 mod play;
@@ -50,6 +51,9 @@ pub enum Kind {
     NotConverted,
     /// A note about the result, such as a variable that became a parameter.
     Note,
+    /// A note of a run on this machine about the variables next to the
+    /// playbook, which no other command reads.
+    OfRun,
 }
 
 /// A line of the report: a place of the input and what happened there.
@@ -69,7 +73,7 @@ impl fmt::Display for Line {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = match self.kind {
             Kind::NotConverted => "not converted",
-            Kind::Note => "note",
+            Kind::Note | Kind::OfRun => "note",
         };
         write!(f, "{}:{}: {kind}: {}", self.file, self.line, self.text)
     }
@@ -220,7 +224,7 @@ fn variable_files(project: &Project, path: &Path) {
     let dir = path.parent().unwrap_or(Path::new("."));
     let found: Vec<&str> = ["group_vars", "host_vars"]
         .into_iter()
-        .filter(|name| dir.join(name).is_dir())
+        .filter(|name| disk::is_dir(dir.join(name)))
         .collect();
     if !found.is_empty() {
         project.report(&mut vec![Line {
@@ -228,8 +232,13 @@ fn variable_files(project: &Project, path: &Path) {
             line: 1,
             kind: Kind::Note,
             text: format!(
-                "{} next to the playbook is not read: name the inventory in the same command, and its file gets the variables",
-                found.join(" and ")
+                "the files of {} next to the playbook are not read: {}",
+                found.join(" and "),
+                if project.is_traced() {
+                    "only runcil run reads the variables of its hosts"
+                } else {
+                    "name the inventory in the same command, and its file gets the variables"
+                }
             ),
         }]);
     }
@@ -249,7 +258,32 @@ fn is_inventory(path: &Path, text: &str) -> bool {
     }
 }
 
-/// A role or a file of tasks as a module in memory.
+/// How a file of Ansible is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Use {
+    /// A scenario imports it.
+    Import,
+    /// It is the entry of a command, so it can be a playbook too.
+    Entry,
+    /// It is the entry of a run on this machine. A play that works here gets
+    /// the variables that Ansible gives to `localhost`.
+    Run,
+}
+
+/// Where the play of a playbook runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hosts {
+    /// The entries of `hosts`, or `None` where they are not literal.
+    pub entries: Option<Vec<String>>,
+    /// The file and the line of `hosts`.
+    pub file: String,
+    /// See `file`.
+    pub line: usize,
+    /// The play runs on the machine of the tool.
+    pub local: bool,
+}
+
+/// A role, a file of tasks or a playbook as a module in memory.
 #[derive(Debug)]
 pub struct Module {
     /// The files. The first is the module itself.
@@ -258,6 +292,10 @@ pub struct Module {
     pub origins: HashMap<PathBuf, Vec<Origin>>,
     /// The report.
     pub report: Vec<Line>,
+    /// The entries of a playbook that a run cannot have next to its play.
+    pub refused: Vec<Line>,
+    /// Where the play runs, for a playbook.
+    pub hosts: Option<Hosts>,
     /// The files of the project from which the module was made. One that could
     /// not be read is empty here.
     pub read: Vec<(PathBuf, Vec<u8>)>,
@@ -265,7 +303,7 @@ pub struct Module {
     pub outside: Vec<PathBuf>,
 }
 
-/// Limits on the bytes that a conversion for an import reads.
+/// Limits on the bytes that a conversion in memory reads.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Limits {
     /// The largest size of one file.
@@ -274,25 +312,38 @@ pub struct Limits {
     pub project: u64,
 }
 
-/// Converts the role or the file of tasks `path` for an import. All paths are
-/// relative to `root`, the directory of the project without links in its path.
-/// A file above the limits is not read.
-pub fn module(root: &Path, path: &str, limits: Limits) -> Result<Module, Error> {
+/// Converts the role, the file of tasks or, for an entry, the playbook `path`.
+/// All paths are relative to `root`, the directory of the project without links
+/// in its path. A file above the limits is not read. An error with a place is
+/// one of the syntax of YAML.
+pub fn module(root: &Path, path: &str, limits: Limits, use_: Use) -> Result<Module, Error> {
+    let mut refused = Vec::new();
+    let mut hosts = None;
     let (out, root) = disk::below(root, limits, || {
-        let project = Project::traced();
+        let project = Project::traced(use_ == Use::Run);
         let path = Path::new(path);
         if disk::is_dir(path) {
             roles::convert_role(&project, path, Path::new(""))?;
-        } else {
-            let text = disk::text(path).map_err(|e| Error::new(e.to_string()))?;
-            // Such a list is no file of tasks, so the error stands at the import.
-            if !holds_tasks(path, &text, 0).map_err(|e| Error::new(e.to_string()))? {
-                yaml::parse(&text)
-                    .map_err(|e| Error::at(&path.to_string_lossy(), e.line, e.message))?;
-                return Err(Error::new("the file is no list of tasks"));
-            }
-            roles::convert_tasks(&project, path)?;
+            return project.finish();
         }
+        let text = disk::text(path).map_err(|e| Error::new(e.to_string()))?;
+        // Such a list is no file of tasks, so the error stands at the import.
+        if holds_tasks(path, &text, 0).map_err(|e| Error::new(e.to_string()))? {
+            roles::convert_tasks(&project, path)?;
+            return project.finish();
+        }
+        let doc = yaml::parse(&text)
+            .map_err(|e| Error::at(&path.to_string_lossy(), e.line, e.message))?;
+        if use_ == Use::Import {
+            return Err(Error::new("the file is no list of tasks"));
+        }
+        let plays = doc.items().unwrap_or_default();
+        if plays.is_empty() || plays.iter().any(|p| p.entries().is_none()) {
+            return Err(Error::new(
+                "the file is no playbook and no list of tasks of Ansible",
+            ));
+        }
+        hosts = only_play(&project, path, &text, &mut refused)?;
         project.finish()
     });
     let Conversion {
@@ -312,6 +363,8 @@ pub fn module(root: &Path, path: &str, limits: Limits) -> Result<Module, Error> 
         files,
         origins,
         report,
+        refused,
+        hosts,
         read: root.read,
         outside: root.outside,
     })
@@ -381,6 +434,84 @@ fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
     }
 }
 
+/// Converts the play of the playbook `path` for a run of it, and gives the
+/// entries of the playbook that such a run cannot have.
+fn only_play(
+    project: &Project,
+    path: &Path,
+    text: &str,
+    refused: &mut Vec<Line>,
+) -> Result<Option<Hosts>, Error> {
+    let input = Playbook::read(project, path, text)?;
+    let play = input.plays.iter().position(|p| !imports(p));
+    for (i, node) in input.plays.iter().enumerate() {
+        let text = if imports(node) {
+            "a run has one play and imports no playbook: run that playbook itself"
+        } else if Some(i) == play {
+            continue;
+        } else {
+            "a run has one play, and this is another one: write it into a playbook of its own"
+        };
+        refused.push(Line {
+            file: input.shown.clone(),
+            line: node.line,
+            kind: Kind::NotConverted,
+            text: text.to_owned(),
+        });
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let name = PathBuf::from(format!("{stem}.rcl"));
+    let found = play.filter(|i| input.plays[*i].get("hosts").is_some());
+    if let Some(play) = play.filter(|_| found.is_none()) {
+        refused.push(input.without_hosts(&input.plays[play]));
+    }
+    let Some(play) = found else {
+        project.write(&name, &source::File::default())?;
+        return Ok(None);
+    };
+    let hosts = hosts(&input.shown, &input.plays[play]);
+    if !(project.is_run() && hosts.local) {
+        variable_files(project, path);
+    }
+    input.play(project, play, &name)?;
+    Ok(Some(hosts))
+}
+
+/// Whether the host is the machine of the tool.
+pub(crate) fn is_here(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
+/// Where the play `node` of the file `shown` runs.
+pub(crate) fn hosts(shown: &str, node: &yaml::Node) -> Hosts {
+    let value = node.get("hosts");
+    let entries = value.map(args::Arg::of).and_then(|hosts| match &hosts {
+        args::Arg::List(items) => {
+            let items = items.iter().map(|i| i.literal_text().map(host_entries));
+            Some(items.collect::<Option<Vec<_>>>()?.concat())
+        }
+        hosts => hosts.literal_text().map(host_entries),
+    });
+    let connection = node.get("connection").and_then(yaml::Node::text);
+    let here = |entries: &Vec<String>| !entries.is_empty() && entries.iter().all(|e| is_here(e));
+    Hosts {
+        local: connection == Some("local") || entries.as_ref().is_some_and(here),
+        entries,
+        file: shown.to_owned(),
+        line: value.map_or(node.line, |v| v.line),
+    }
+}
+
+/// The entries of a text of `hosts`, which `,` or `:` separate.
+fn host_entries(text: &str) -> Vec<String> {
+    let text = text.trim();
+    let address = text.parse::<std::net::Ipv6Addr>().is_ok();
+    let separator = if text.contains(',') { ',' } else { ':' };
+    let entries = text.split(|c: char| !address && c == separator);
+    let entries = entries.map(str::trim).filter(|e| !e.is_empty());
+    entries.map(str::to_owned).collect()
+}
+
 /// Whether an entry of a playbook imports another playbook.
 fn imports(node: &yaml::Node) -> bool {
     node.get("import_playbook").is_some()
@@ -425,10 +556,68 @@ fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Resu
     Ok(())
 }
 
+/// A playbook that was read.
+struct Playbook {
+    /// Its path for messages.
+    shown: String,
+    dir: PathBuf,
+    input: play::Input,
+    /// The line behind the last one.
+    end: usize,
+    plays: Vec<yaml::Node>,
+}
+
+impl Playbook {
+    fn read(project: &Project, path: &Path, text: &str) -> Result<Playbook, Error> {
+        let shown = path.to_string_lossy().into_owned();
+        project.read(&shown);
+        let mut doc = yaml::parse(text).map_err(|e| Error::at(&shown, e.line, e.message))?;
+        by_system::rename_imports(&mut doc);
+        project.spread(&mut doc, path, &[]);
+        let Some(plays) = doc.items() else {
+            return Err(Error::at(&shown, doc.line, "a playbook is a list of plays"));
+        };
+        if let Some(bad) = plays.iter().find(|p| p.entries().is_none()) {
+            return Err(Error::at(&shown, bad.line, "a play is a mapping"));
+        }
+        let input = play::Input::new(&shown, text);
+        Ok(Playbook {
+            dir: path.parent().unwrap_or(Path::new(".")).to_owned(),
+            end: input.lines.len() + 1,
+            plays: plays.to_vec(),
+            input,
+            shown,
+        })
+    }
+
+    /// The line of the report about a play without the key `hosts`.
+    fn without_hosts(&self, play: &yaml::Node) -> Line {
+        Line {
+            file: self.shown.clone(),
+            line: play.line,
+            kind: Kind::NotConverted,
+            text: "the play has no hosts, and Ansible does not run such a play".to_owned(),
+        }
+    }
+
+    /// Converts the play with this index into the scenario `name`.
+    fn play(&self, project: &Project, index: usize, name: &Path) -> Result<(), Error> {
+        let end = self.plays.get(index + 1).map_or(self.end, |n| n.line);
+        project.runs_on(hosts(&self.shown, &self.plays[index]));
+        let mut play = play::Play::new(project, self.input.clone(), &self.dir, Path::new(""));
+        let file = play.play(&self.plays[index], end);
+        project.report(&mut play.st.lines);
+        let Some(file) = file else { return Ok(()) };
+        for (path, bytes) in play.st.resources.drain(..) {
+            project.add(path, bytes)?;
+        }
+        project.write(name, &file)
+    }
+}
+
 /// Converts one playbook, the text of the file `path`. `imported` says that
 /// another playbook names it.
 fn playbook(project: &Project, path: &Path, text: &str, imported: bool) -> Result<(), Error> {
-    let shown = path.to_string_lossy();
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -436,41 +625,24 @@ fn playbook(project: &Project, path: &Path, text: &str, imported: bool) -> Resul
     let Some(stem) = project.playbook(path, &stem, imported) else {
         return Ok(());
     };
-    let dir = path.parent().unwrap_or(Path::new("."));
-    project.read(&shown);
-    let mut doc = yaml::parse(text).map_err(|e| Error::at(&shown, e.line, e.message))?;
-    by_system::rename_imports(&mut doc);
-    project.spread(&mut doc, path, &[]);
-    let Some(plays) = doc.items() else {
-        return Err(Error::at(&shown, doc.line, "a playbook is a list of plays"));
-    };
-    if let Some(bad) = plays.iter().find(|p| p.entries().is_none()) {
-        return Err(Error::at(&shown, bad.line, "a play is a mapping"));
-    }
-    let input = play::Input::new(&shown, text);
-    let total = input.lines.len() + 1;
-    let count = plays.iter().filter(|p| !imports(p)).count();
+    let input = Playbook::read(project, path, text)?;
+    let count = input.plays.iter().filter(|p| !imports(p)).count();
     let mut number = 0;
-    for (i, node) in plays.iter().enumerate() {
+    for (i, node) in input.plays.iter().enumerate() {
         if imports(node) {
-            import(project, &shown, dir, node)?;
+            import(project, &input.shown, &input.dir, node)?;
             continue;
         }
-        let end = plays.get(i + 1).map_or(total, |n| n.line);
-        let mut play = play::Play::new(project, input.clone(), dir, Path::new(""));
-        let file = play.play(node, end);
-        project.report(&mut play.st.lines);
-        let Some(file) = file else { continue };
+        if node.get("hosts").is_none() {
+            project.report(&mut vec![input.without_hosts(node)]);
+        }
         number += 1;
         let name = if count == 1 {
             format!("{stem}.rcl")
         } else {
             format!("{stem}-{number}.rcl")
         };
-        for (path, bytes) in play.st.resources.drain(..) {
-            project.add(path, bytes)?;
-        }
-        project.write(Path::new(&name), &file)?;
+        input.play(project, i, Path::new(&name))?;
     }
     Ok(())
 }

@@ -2060,7 +2060,16 @@ fn apt_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
             .chain(components.iter().map(String::as_str))
             .chain(arch.as_deref())
             .collect();
-        step.prop("name", source::string(&repository_name(&words)));
+        // Two repositories can give the same name, and the second one would
+        // replace the first.
+        let base = repository_name(&words);
+        let mut name = base.clone();
+        let mut n = 1;
+        while p.project.repository(&name, &repo) {
+            n += 1;
+            name = format!("{base}_{n}");
+        }
+        step.prop("name", source::string(&name));
     }
     step.prop("suite", source::string(&suite));
     if components != ["main"] {
