@@ -125,7 +125,7 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
         }
         if is_inventory(path, &text) {
             inventories.push((path, text));
-        } else if holds_tasks(&shown, &text)? {
+        } else if holds_tasks(path, &text, 0)? {
             tasks.push(path);
         } else {
             playbooks.push((path, text));
@@ -153,8 +153,14 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
         };
         roles::convert_role(&project, path, &out)?;
     }
-    for path in tasks {
-        roles::convert_tasks(&project, path)?;
+    // A file that another one includes goes first, so that both have one module.
+    while !tasks.is_empty() {
+        let free = |path: &&PathBuf| {
+            let mut others = tasks.iter().filter(|other| *other != path);
+            !others.any(|other| roles::includes_file(&project, path, other))
+        };
+        let next = tasks.iter().position(|path| free(path)).unwrap_or(0);
+        roles::convert_tasks(&project, tasks.remove(next))?;
     }
     for (path, text) in &playbooks {
         if inventories.is_empty() {
@@ -199,38 +205,67 @@ fn is_inventory(path: &Path, text: &str) -> bool {
     }
 }
 
-/// Whether a file is a list of tasks and not of plays. A play has hosts or
-/// imports a playbook. A file that holds both is an error.
-fn holds_tasks(shown: &str, text: &str) -> Result<bool, Error> {
-    // The conversion reports an error of the syntax.
+/// Whether the file `path` with this text is a list of tasks and not of plays.
+/// A list that has both, or neither, is an error.
+fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
+    const PLAY: [&str; 7] = [
+        "hosts",
+        "import_playbook",
+        "tasks",
+        "pre_tasks",
+        "post_tasks",
+        "roles",
+        "handlers",
+    ];
+    // The conversion of a playbook reports an error of the syntax, and a file
+    // that is no list of mappings.
     let Ok(doc) = yaml::parse(text) else {
         return Ok(false);
     };
-    let entries = doc.items().unwrap_or_default();
-    let play = |node: &yaml::Node| {
-        let key = |k: &yaml::Node| {
-            let name = k.text().unwrap_or_default();
-            matches!(
-                name.strip_prefix("ansible.builtin.").unwrap_or(name),
-                "hosts" | "import_playbook" | "include"
-            )
-        };
-        let keys = node.entries().unwrap_or_default();
-        keys.is_empty() || keys.iter().any(|(k, _)| key(k))
-    };
-    // A play without hosts has the keys of a play.
-    let task = |node: &&yaml::Node| {
-        !play(node) && node.get("tasks").is_none() && node.get("roles").is_none()
-    };
-    let Some(first) = entries.iter().find(task) else {
+    let Some(entries) = doc.items() else {
         return Ok(false);
     };
-    match entries.iter().find(|n| n.get("hosts").is_some()) {
-        Some(other) => Err(Error(format!(
-            "{shown}:{}: the file has a task here and a play in line {}: a file holds plays or tasks",
-            first.line, other.line
-        ))),
-        None => Ok(true),
+    if entries.iter().any(|node| node.entries().is_none()) {
+        return Ok(false);
+    }
+    let value = |node: &yaml::Node, names: &[&str]| {
+        let mut entries = node.entries().unwrap_or_default().iter();
+        let found = entries.find(|(key, _)| {
+            let key = key.text().unwrap_or_default();
+            names.contains(&key.strip_prefix("ansible.builtin.").unwrap_or(key))
+        });
+        found.map(|(_, value)| value.clone())
+    };
+    let play = |node: &&yaml::Node| value(node, &PLAY).is_some();
+    let include = |node: &yaml::Node| value(node, &["include"]);
+    let task = |node: &&yaml::Node| {
+        let empty = node.entries().is_none_or(<[_]>::is_empty);
+        !empty && !play(node) && include(node).is_none()
+    };
+    let error = |line: usize, text: String| Error(format!("{}:{line}: {text}", path.display()));
+    match (entries.iter().find(task), entries.iter().find(play)) {
+        (Some(task), Some(play)) => Err(error(
+            task.line,
+            format!(
+                "the file has a task here and a play in line {}: a file holds plays or tasks",
+                play.line
+            ),
+        )),
+        (Some(_), None) => Ok(true),
+        (None, Some(_)) => Ok(false),
+        (None, None) => {
+            // Before Ansible 2.16, include names a playbook or a file of tasks.
+            let Some(name) = entries.iter().find_map(include) else {
+                let text = "the list has neither plays nor tasks";
+                return Err(error(doc.line, text.into()));
+            };
+            let name = name.text().unwrap_or_default();
+            let name = name.split_whitespace().next().unwrap_or_default();
+            let file = path.parent().unwrap_or(Path::new("")).join(name);
+            // A file can include itself.
+            let text = std::fs::read_to_string(&file).ok().filter(|_| depth < 16);
+            Ok(text.is_some_and(|text| holds_tasks(&file, &text, depth + 1).unwrap_or(false)))
+        }
     }
 }
 

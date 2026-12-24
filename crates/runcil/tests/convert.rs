@@ -195,7 +195,21 @@ fn errors_of_the_command_line_write_nothing() {
         "- hosts: all\n  tasks: []\n- command: a\n",
     )
     .expect("write");
-    let rows: [(&[&str], &str); 7] = [
+    fs::write(
+        dir.join("imports.yml"),
+        "- import_playbook: good.yml\n- command: a\n",
+    )
+    .expect("write");
+    fs::write(dir.join("empty.yml"), "---\n- {}\n").expect("write");
+    let rows: [(&[&str], &str); 9] = [
+        (
+            &["convert", "imports.yml", "-o", "new"],
+            "imports.yml:2: the file has a task here and a play in line 1",
+        ),
+        (
+            &["convert", "empty.yml", "-o", "new"],
+            "empty.yml:2: the list has neither plays nor tasks",
+        ),
         (
             &["convert", "both.yml", "-o", "new"],
             "both.yml:3: the file has a task here and a play in line 1",
@@ -4967,6 +4981,39 @@ const ROWS: &[Row] = &[
             "directory app_dir:\n    title: \"Directory\"\n",
         ],
         lacks: &["hosts"],
+    },
+    Row {
+        name: "a file of tasks before the one that it includes",
+        files: &[
+            ("root.yml", "- import_tasks: leaf.yml\n- command: a\n"),
+            ("leaf.yml", "- command: \"echo {{ word }}\"\n"),
+        ],
+        paths: &["root.yml", "leaf.yml"],
+        status: 0,
+        has: &["import \"./leaf.rcl\" as leaf\n"],
+        lacks: &["leaf_2", "root_2"],
+    },
+    Row {
+        name: "an include of a file of tasks is a task",
+        files: &[
+            (
+                "all.yml",
+                "- include: one.yml\n- ansible.builtin.include: one.yml\n",
+            ),
+            ("one.yml", "- command: a\n"),
+        ],
+        paths: &["all.yml"],
+        status: 0,
+        has: &["## The tasks of all\n", "import \"./one.rcl\" as one\n"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a play without hosts",
+        files: &[("play.yml", "- pre_tasks:\n    - command: a\n")],
+        paths: &["play.yml"],
+        status: 0,
+        has: &["## A play of play.yml\n"],
+        lacks: &["The tasks of"],
     },
     Row {
         name: "a file of tasks next to the playbook that includes it",

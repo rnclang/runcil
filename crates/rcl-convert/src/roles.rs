@@ -745,6 +745,19 @@ pub fn convert_tasks(project: &Project, path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether the file of tasks `path` includes the file `other`, also through
+/// another one.
+pub fn includes_file(project: &Project, path: &Path, other: &Path) -> bool {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let Some((input, list)) = project.load_tasks(path, &[]) else {
+        return false;
+    };
+    let mut p = Play::new(project, input.clone(), dir, Path::new(""));
+    let files = p.with_includes(&input, &list);
+    let mut files = files[1..].iter().map(|(input, _)| Path::new(&*input.path));
+    files.any(|file| key(file) == key(other))
+}
+
 /// The module of a role. The caller made sure that the role does not depend
 /// on itself.
 fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Module> {
