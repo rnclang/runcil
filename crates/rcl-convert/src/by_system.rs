@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::args::Arg;
-use crate::expr::{DISTRIBUTIONS, FAMILIES};
+use crate::expr::{DISTRIBUTIONS, FAMILIES, foreign_name};
 use crate::jinja::{self, Expr, Op, Piece};
 use crate::play::{Reason, names_in};
 use crate::value::Scalar;
@@ -130,6 +130,18 @@ impl Pattern {
             Some(Part::Text(text)) => text.rfind('/').map_or("", |at| &text[..at]),
             _ => "",
         }
+    }
+
+    /// How many directories of the name have a fact in them, or stand behind
+    /// one that has.
+    fn depth(&self) -> usize {
+        let slashes = |text: &str| text.matches('/').count();
+        let of = |p: &Part| match p {
+            Part::Text(text) => slashes(text),
+            Part::Fact(..) => 0,
+        };
+        let all: usize = self.0.iter().map(of).sum();
+        all - slashes(self.dir()) - usize::from(!self.dir().is_empty())
     }
 
     /// What the facts are where the name is `file`.
@@ -446,7 +458,13 @@ impl Names {
                 }));
             }
         };
-        Some(Names::listed(&list))
+        // The lookup has no value where no file exists, so the task fails in
+        // Ansible, with skip too.
+        let skips = loops(node, file);
+        Some(Names::listed(&list).map(|names| Names {
+            skip: names.skip && skips,
+            ..names
+        }))
     }
 
     fn listed(list: &Node) -> Result<Names, Reason> {
@@ -482,7 +500,10 @@ impl Names {
             };
             let one = [files.clone()];
             for name in files.items().unwrap_or(&one) {
-                out.patterns.push(Pattern::of(&Arg::of(name)).ok_or(other)?);
+                for name in split(name)? {
+                    out.patterns
+                        .push(Pattern::of(&Arg::of(&name)).ok_or(other)?);
+                }
             }
         }
         Ok(out)
@@ -500,7 +521,7 @@ impl Names {
         let mut out: Vec<Rule> = Vec::new();
         let mut unknown: Vec<String> = Vec::new();
         'names: for (place, pattern) in self.patterns.iter().enumerate() {
-            for file in files(dirs, pattern.dir()) {
+            for file in files(dirs, pattern.dir(), pattern.depth()) {
                 let Some(mut tests) = pattern.tests(&file) else {
                     if pattern.like(&file) {
                         unknown.push(file);
@@ -583,7 +604,7 @@ fn can_name(parts: &[Part], key: &str) -> bool {
         let value = &key[..end];
         // The names of Ansible start with a capital letter, mostly.
         let fits = match first.1 {
-            Case::Lower => !value.contains(char::is_uppercase),
+            Case::Lower => !system || foreign_name(value),
             Case::Kept | Case::Title => !system || value.starts_with(char::is_uppercase),
         };
         fits && !(system && more(value)) && can_name(rest, &key[end..])
@@ -640,17 +661,34 @@ pub(crate) fn left_out(names: &[String]) -> String {
     )
 }
 
+/// The names in one text of `first_found`: Ansible splits it at a comma and at
+/// a semicolon.
+fn split(name: &Node) -> Result<Vec<Node>, Reason> {
+    let Some(text) = name.text().filter(|t| t.contains([',', ';'])) else {
+        return Ok(vec![name.clone()]);
+    };
+    let whole = |part: &str| {
+        part.trim() == part && part.matches("{{").count() == part.matches("}}").count()
+    };
+    let parts: Vec<&str> = text.split([',', ';']).collect();
+    if !parts.iter().all(|p| whole(p)) {
+        return Err("a text with commas in first_found is not converted: write a list".into());
+    }
+    Ok(parts.into_iter().map(|p| scalar(name, p)).collect())
+}
+
 fn truth(text: &str) -> bool {
     matches!(text.to_ascii_lowercase().as_str(), "true" | "yes" | "on")
 }
 
-/// The files below the directory `sub` of `dirs`, with `sub` in front.
-fn files(dirs: &[PathBuf], sub: &str) -> Vec<String> {
+/// The files in the directory `sub` of `dirs`, or `depth` directories below
+/// it, with `sub` in front.
+fn files(dirs: &[PathBuf], sub: &str, depth: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for dir in dirs {
         let dir = Path::new(".").join(dir).join(sub);
         let entries = std::fs::read_dir(dir).into_iter().flatten();
-        for entry in entries.flatten().filter(|e| e.path().is_file()) {
+        for entry in entries.flatten() {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
@@ -659,12 +697,15 @@ fn files(dirs: &[PathBuf], sub: &str) -> Vec<String> {
             } else {
                 format!("{sub}/{name}")
             };
-            if !out.contains(&name) {
+            if depth > 0 && entry.path().is_dir() {
+                out.extend(files(dirs, &name, depth - 1));
+            } else if depth == 0 && entry.path().is_file() {
                 out.push(name);
             }
         }
     }
     out.sort();
+    out.dedup();
     out
 }
 
@@ -725,16 +766,14 @@ const BLOCKS: [&str; 3] = ["block", "rescue", "always"];
 /// Puts a task for each file in the place of a task that includes the tasks
 /// of a file which the system chooses. `node` is a playbook or a file of
 /// tasks, and `dirs` are the directories where Ansible looks for the files.
-/// `notes` gets the line of a task and the files that are for no known system.
-pub(crate) fn spread(node: &mut Node, dirs: &[PathBuf], notes: &mut Vec<(usize, Vec<String>)>) {
+/// `notes` gets the line of a task and what the report says about it.
+pub(crate) fn spread(node: &mut Node, dirs: &[PathBuf], notes: &mut Vec<(usize, String)>) {
     let Kind::Seq(items) = &mut node.kind else {
         return;
     };
     for mut item in std::mem::take(items) {
-        if let Some((new, unknown)) = tasks(&item, dirs) {
-            if !unknown.is_empty() {
-                notes.push((item.line, unknown));
-            }
+        if let Some((new, texts)) = tasks(&item, dirs) {
+            notes.extend(texts.into_iter().map(|text| (item.line, text)));
             items.extend(new);
             continue;
         }
@@ -754,7 +793,7 @@ pub(crate) fn spread(node: &mut Node, dirs: &[PathBuf], notes: &mut Vec<(usize, 
     }
 }
 
-/// The tasks for the files of `node`, and the files for no known system.
+/// The tasks for the files of `node`, and what the report says about them.
 /// `None` if it is another task.
 fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {
     let (key, value) = node.entries()?.iter().find(|(k, _)| {
@@ -769,8 +808,27 @@ fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {
     }
     let names = Names::of(node, &file)?.ok()?;
     let (rules, unknown) = names.rules(dirs, node.get("when")).ok()?;
+    let mut texts = Vec::new();
+    if !unknown.is_empty() {
+        texts.push(left_out(&unknown));
+    }
     if rules.is_empty() {
-        return names.skip.then_some((Vec::new(), unknown));
+        // A condition for a system that the converter does not know says
+        // nothing about the files for it.
+        let known = !possible(node.get("when")).is_empty();
+        return (names.skip && known).then_some((Vec::new(), texts));
+    }
+    if !names.skip && !rules.iter().any(Rule::whole) && ends(node, false).is_err() {
+        return None;
+    }
+    // first_found looks into files/ of a role before tasks/.
+    let role = |d: &PathBuf| d.parent().map(|p| p.join("files"));
+    let first = |rule: &Rule| {
+        let mut files = dirs.iter().filter_map(role).map(|d| d.join(&rule.file));
+        files.any(|f| f.is_file())
+    };
+    if loops(node, &file) && rules.iter().any(first) {
+        return None;
     }
     // The tasks of the file can read the name of the file.
     if let Some(chosen) = loop_name(node).filter(|_| loops(node, &file)) {
@@ -797,7 +855,23 @@ fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {
         }
     };
     let out = per_file(node, &rules, names.skip, "include_tasks", put);
-    Some((out, unknown))
+    if looks_first(node, &file, &names, dirs) {
+        texts.push(LOOKS_FIRST.to_owned());
+    }
+    Some((out, texts))
+}
+
+/// The note for `looks_first`.
+pub(crate) const LOOKS_FIRST: &str = "Ansible looks for the file before it evaluates the when, so it fails on each system without a file: the scenario goes on where the when is false";
+
+/// Whether Ansible fails on a system without a file, though `when` is false
+/// there.
+pub(crate) fn looks_first(node: &Node, file: &Arg, names: &Names, dirs: &[PathBuf]) -> bool {
+    let every = || match names.rules(dirs, None) {
+        Ok((rules, _)) => rules.iter().any(Rule::whole),
+        Err(_) => false,
+    };
+    !names.skip && node.get("when").is_some() && loops(node, file) && !every()
 }
 
 /// The task `node` for each file of `rules`, under the condition of the file.
@@ -842,6 +916,21 @@ pub(crate) fn guard(node: &Node, rules: &[Rule], module: &str) -> Option<Node> {
     let some = condition(&rules.iter().collect::<Vec<_>>());
     let text = format!("{module} has no file for this system");
     stop(node, &format!("not ({some})"), &text)
+}
+
+/// Whether a step `fail` in front of `node` ends the run where Ansible does.
+/// Ansible goes on if the task ignores its errors, and if its loop is empty.
+pub(crate) fn ends(node: &Node, ignores: bool) -> Result<(), Reason> {
+    if ignores || node.get("ignore_errors").is_some() || node.get("failed_when").is_some() {
+        return Err("a task with ignore_errors or failed_when is not converted if no file exists on some systems: give it a when for those that have one".into());
+    }
+    let list = ["loop", "with_items", "with_list"]
+        .iter()
+        .find_map(|k| node.get(k));
+    if list.is_some_and(|l| l.items().is_none_or(<[Node]>::is_empty)) {
+        return Err("a task with a loop that can be empty is not converted if no file exists on some systems: give it a when for those that have one".into());
+    }
+    Ok(())
 }
 
 /// A task that ends the run with `text` where `node` runs and `condition` is

@@ -70,6 +70,12 @@ const FOREIGN_FAMILIES: [&str; 7] = [
     "HP-UX",
 ];
 
+/// Whether `name` is a system on which Runcil does not run, in lower case.
+pub(crate) fn foreign_name(name: &str) -> bool {
+    let mut names = FOREIGN_DISTRIBUTIONS.iter().chain(&FOREIGN_FAMILIES);
+    names.any(|n| n.to_ascii_lowercase() == name)
+}
+
 /// The reason for something of Jinja2 or Python that is not in the list.
 fn unknown(what: impl std::fmt::Display) -> Reason {
     format!("{what} is not converted")
@@ -624,11 +630,13 @@ impl Play<'_> {
         line: usize,
     ) -> Result<Vec<Part>, Reason> {
         let mut out = Vec::new();
+        let mut bare = false;
         for piece in pieces {
             match piece {
                 Piece::Text(t) => out.push(Part::Text(t.clone())),
                 Piece::Insert(e) => {
                     let value = self.expr(e, Some(&Ty::Str), line)?;
+                    bare = matches!(value.ty, Ty::Int | Ty::Float | Ty::Bool);
                     out.extend(value.into_parts()?);
                 }
                 Piece::Tag(tag, _) => {
@@ -638,6 +646,9 @@ impl Play<'_> {
                     ));
                 }
             }
+        }
+        if bare && matches!(pieces, [_, Piece::Text(end)] if end.bytes().all(|b| b == b'\n')) {
+            self.note(line, "Ansible 2.19 and later write a number or a Boolean without the line break behind it, and the scenario writes the line break".into());
         }
         // Ansible ends the result with the line breaks of the template, but
         // it adds only those that the last value does not bring.
@@ -742,6 +753,12 @@ impl Play<'_> {
     fn declare_type(&mut self, hint: &str, fields: &[Field]) -> Result<String, Reason> {
         let mut entries = Vec::new();
         for f in fields {
+            if !is_name(&f.name) {
+                return Err(format!(
+                    "a mapping with the key {:?} is not converted here: a type has only names as fields",
+                    f.name
+                ));
+            }
             entries.push((f.name.clone(), self.type_text(&f.ty, &f.name)?, f.optional));
         }
         let singular = hint.strip_suffix('s').unwrap_or(hint);
@@ -1491,6 +1508,7 @@ impl Play<'_> {
             "undefined" => Ok(self.defined(a, line)?.negated()),
             "none" => {
                 let t = self.expr(a, None, line)?;
+                self.not_unset(a, &t, name)?;
                 match &t.absent {
                     Absent::Undefined(_) => {
                         let no = vec![t.code.clone()];
@@ -1562,16 +1580,23 @@ impl Play<'_> {
         if s.replace("\\\\", "").replace("\\$", "").contains('$') {
             self.note(line, "$ in a pattern is the end of the text, and in Ansible also the place in front of a line break at the end".into());
         }
+        let plain = s.replace("\\\\", "");
+        if ["\\w", "\\W", "\\b", "\\B"]
+            .iter()
+            .any(|c| plain.contains(c))
+        {
+            self.note(line, "\\w and \\b in a pattern know the letters of ASCII, and in Ansible those of every language".into());
+        }
         Ok(out)
     }
 
     /// The tests `match`, `search` and `regex`: a pattern in a text, at its
     /// start for `match`.
     fn matches(&mut self, a: &Expr, name: &str, args: &Args, line: usize) -> Result<Typed, Reason> {
-        let mut flags = "";
+        let mut any_case = false;
         for (option, value) in &args.named {
             match (option.as_str(), value) {
-                ("ignorecase", Expr::Bool(on)) => flags = if *on { "(?i)" } else { "" },
+                ("ignorecase", Expr::Bool(on)) => any_case = *on,
                 ("multiline", Expr::Bool(false)) => {}
                 _ => return Err(format!("{option} of the test {name} is not converted")),
             }
@@ -1581,13 +1606,44 @@ impl Play<'_> {
         };
         let t = self.string_arg(a, line)?;
         let (p, _) = self.pattern(p, line)?;
+        // Flags stand in front of everything else.
+        let own = p.strip_prefix("(?").and_then(|r| r.split_once(')'));
+        let own = own.filter(|(f, _)| !f.is_empty() && f.bytes().all(|b| b.is_ascii_alphabetic()));
+        let (mut flags, p) = own.map_or((String::new(), p.as_str()), |(f, p)| (f.to_owned(), p));
+        if name == "match" && flags.contains('m') {
+            return Err("the test match with the flag m is not converted".into());
+        }
+        if any_case && !flags.contains('i') {
+            flags.push('i');
+        }
+        if !flags.is_empty() {
+            flags = format!("(?{flags})");
+        }
         let p = match name {
             "match" if p.contains('|') => format!("{flags}^(?:{p})"),
             "match" if !p.starts_with('^') => format!("{flags}^{p}"),
             _ => format!("{flags}{p}"),
         };
+        checked_pattern(&p)?;
         let code = format!("regex.matches({}, {})", t.code, source::string(&p));
         Ok(Typed::new(code, Ty::Bool, level::ATOM))
+    }
+
+    /// An error if `t`, the value of `a`, comes from a `set_fact` that has a
+    /// condition. Where it is false the variable is undefined, which is not
+    /// none, and Ansible 2.19 and later fail in these tests.
+    fn not_unset(&self, a: &Expr, t: &Typed, test: &str) -> Result<(), Reason> {
+        match a {
+            Expr::Name(n)
+                if matches!(t.absent, Absent::Undefined(_))
+                    && matches!(self.lookup(n), Some(Found::Bound(b)) if b.fact) =>
+            {
+                Err(format!(
+                    "the test {test} of {n}, which can be undefined there, is not converted: test with is defined first"
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether a value has the type that a test wants. The type of the
@@ -1595,6 +1651,7 @@ impl Play<'_> {
     /// value of another type.
     fn has_type(&mut self, a: &Expr, name: &str, line: usize) -> Result<Typed, Reason> {
         let t = self.expr(a, None, line)?;
+        self.not_unset(a, &t, name)?;
         let fits = match name {
             "string" => t.ty == Ty::Str,
             "boolean" => t.ty == Ty::Bool,
@@ -2317,7 +2374,7 @@ fn choice(test: &Typed, then: Typed, other: Typed) -> Option<Typed> {
     if let Some(constant) = test.constant() {
         return Some(if constant { then } else { other });
     }
-    let ty = then.ty.common(&other.ty)?;
+    let ty = then.ty.same(&other.ty)?;
     let code = format!(
         "{} if {} else {}",
         then.at(level::ELSE),

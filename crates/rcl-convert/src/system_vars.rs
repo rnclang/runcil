@@ -3,7 +3,7 @@
 //! variable becomes a `match` over the fact. With a condition, or where the
 //! version of the system or a list of names decides, it becomes an `if`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::args::{Arg, Args};
 use crate::by_system::{self, Names, Rule, guard};
@@ -133,6 +133,18 @@ fn names_of(vars: &Node) -> impl Iterator<Item = &str> {
     entries.filter_map(|(k, _)| k.text())
 }
 
+/// The name of a file of variables without `../vars/`, which leads back to the
+/// directory where Ansible looks first.
+fn from_vars(file: &Arg) -> Arg {
+    let raw = match file.scalar() {
+        Some(Scalar::Str(s) | Scalar::Template(s)) => s.trim(),
+        _ => return file.clone(),
+    };
+    let name = raw.strip_prefix("../vars/");
+    let name = name.or_else(|| raw.strip_prefix("{{ role_path }}/vars/"));
+    name.map_or_else(|| file.clone(), Arg::string)
+}
+
 impl Play<'_> {
     /// The files that fit the name, in the order of the systems.
     fn cases(&self, name: &Name) -> Vec<Case> {
@@ -216,10 +228,10 @@ impl Play<'_> {
         if inh.ignore_errors {
             return Err("include_vars with ignore_errors is not converted: a scenario ends where a system has no variables".into());
         }
-        if when.constant() != Some(true) || Name::of(file).is_err() {
+        if when.constant() != Some(true) || Name::of(&from_vars(file)).is_err() {
             return self.chosen_vars(node, file, inh, when, selected);
         }
-        let name = Name::of(file)?;
+        let name = Name::of(&from_vars(file))?;
         let cases = self.cases(&name);
         let choice = match &name {
             Name::Literal(file) if cases.is_empty() => {
@@ -252,18 +264,22 @@ impl Play<'_> {
         vars.any(|(_, v)| by_system::loops(node, &Arg::of(v.get("file").unwrap_or(v))))
     }
 
+    /// The directories where Ansible looks for files of variables.
+    fn vars_dirs(&self) -> Vec<PathBuf> {
+        let dirs = self.search();
+        let both = dirs.iter().flat_map(|d| [d.join("vars"), d.clone()]);
+        both.collect()
+    }
+
     /// The files that the task `node` chooses from.
     fn rules(&self, node: &Node, file: &Arg) -> Result<(bool, Vec<Rule>, Vec<String>), Reason> {
         if let Some(name) = file.literal_text() {
             let rule = Rule::always(name.trim());
             return Ok((false, vec![rule], Vec::new()));
         }
+        let file = &from_vars(file);
         let names = Names::of(node, file).ok_or("include_vars is converted only for files that facts of the system choose: write the other variables into vars or give them as parameters")??;
-        let dirs = self.search();
-        let dirs: Vec<_> = dirs
-            .iter()
-            .flat_map(|d| [d.join("vars"), d.clone()])
-            .collect();
+        let dirs = self.vars_dirs();
         let (rules, unknown) = names.rules(&dirs, node.get("when"))?;
         Ok((names.skip, rules, unknown))
     }
@@ -306,6 +322,11 @@ impl Play<'_> {
             return Err(
                 "include_vars finds no file in vars/ for a system that the converter knows".into(),
             );
+        }
+        if let Some(Ok(names)) = Names::of(node, file)
+            && by_system::looks_first(node, file, &names, &self.vars_dirs())
+        {
+            self.note(node.line, by_system::LOOKS_FIRST.to_owned());
         }
         let mut out = Vec::new();
         let guard = guard(node, &rules, "include_vars").filter(|_| !skip);
@@ -355,6 +376,13 @@ impl Play<'_> {
                 return Err(format!("include_vars sets {name}: {reason}"));
             }
         }
+        // Where the condition of that task was false, the file wins.
+        let partly = |name: &&String| matches!(self.lookup(name), Some(Found::Bound(b)) if b.partly && !self.st.included.contains(&b.ident));
+        if let Some(name) = waiting.iter().find(partly) {
+            return Err(format!(
+                "include_vars sets {name}, which a task before it sets under a condition: give one of them another name"
+            ));
+        }
         // What a task set before wins over the file.
         waiting.retain(|name| {
             let fact = |b: &Binding| b.fact && !self.st.included.contains(&b.ident);
@@ -382,9 +410,7 @@ impl Play<'_> {
         if out.is_empty() {
             return Ok(Vec::new());
         }
-        if selected {
-            self.untagged(node.line, &out);
-        }
+        self.untagged(node.line, &out, selected, inh);
         let title = node.get("name").and_then(Node::text);
         let comments = title.map(|n| vec![n.to_owned()]).unwrap_or_default();
         Ok(vec![Item::Values(comments, out)])
@@ -742,7 +768,7 @@ pub(crate) fn chosen(test: &Typed, then: Typed, other: Typed) -> Option<Typed> {
             let ty = if then.code == "null" {
                 other.ty.clone()
             } else {
-                then.ty.common(&other.ty)?
+                then.ty.same(&other.ty)?
             };
             let code = format!(
                 "{} if {} else {}",

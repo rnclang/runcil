@@ -18,12 +18,14 @@ const LOOPS: [&str; 3] = ["loop", "with_items", "with_list"];
 impl Play<'_> {
     /// The tasks for the files that `src` of the task can name. `key` is the
     /// module as the task writes it. `None` if `src` is one name, or if the
-    /// input does not say which files it can name.
+    /// input does not say which files it can name. `ignores` says that the task
+    /// or its block ignores errors.
     pub(crate) fn by_source(
         &mut self,
         node: &Node,
         key: &str,
         module: &str,
+        ignores: bool,
     ) -> Result<Option<Vec<Node>>, Reason> {
         let Some(src) = node.get(key).and_then(|o| o.get("src")) else {
             return Ok(None);
@@ -63,6 +65,12 @@ impl Play<'_> {
             if !unknown.is_empty() {
                 self.note(node.line, by_system::left_out(&unknown));
             }
+            if !names.skip && !rules.iter().any(by_system::Rule::whole) {
+                by_system::ends(node, ignores)?;
+            }
+            if by_system::looks_first(node, &file, &names, &dirs) {
+                self.note(node.line, by_system::LOOKS_FIRST.to_owned());
+            }
             return Ok(Some(by_system::per_file(
                 node, &rules, names.skip, module, put,
             )));
@@ -92,6 +100,7 @@ impl Play<'_> {
         };
         let mut out = Vec::new();
         if !all {
+            by_system::ends(node, ignores)?;
             let known: Vec<String> = files.iter().flat_map(|(_, v)| v.clone()).collect();
             let text = format!("{name} names a file that the converted playbook does not have");
             out.extend(by_system::stop(
@@ -321,6 +330,14 @@ fn put_in(node: &mut Node, item: &str, value: &Node) {
         }
         Kind::Scalar(s) => &mut s.text,
     };
+    // Python writes True for yes and 420 for 0644.
+    let written = |n: &Node| match Arg::of(n) {
+        Arg::Scalar {
+            value: Scalar::Null,
+            ..
+        } => Some(String::new()),
+        a => a.literal_text().map(str::to_owned),
+    };
     let mut out = String::new();
     let mut rest = text.as_str();
     while let Some(start) = rest.find("{{") {
@@ -337,8 +354,8 @@ fn put_in(node: &mut Node, item: &str, value: &Node) {
             return;
         }
         out.push_str(&rest[..start]);
-        match literal.and_then(Node::text) {
-            Some(t) => out.push_str(t),
+        match literal.and_then(written) {
+            Some(t) => out.push_str(&t),
             None => out.push_str(&in_expression(&rest[start..end], item, value)),
         }
         rest = &rest[end..];

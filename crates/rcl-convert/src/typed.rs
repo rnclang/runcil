@@ -146,6 +146,19 @@ impl Ty {
         })
     }
 
+    /// The type of a value that is one of two. Mappings with different fields
+    /// have none, because the two sides of a choice have one type.
+    pub fn same(&self, other: &Ty) -> Option<Ty> {
+        fn mapping(t: &Ty) -> bool {
+            match t {
+                Ty::List(t) => mapping(t),
+                t => matches!(t, Ty::Record(_)),
+            }
+        }
+        let ty = self.common(other)?;
+        (self == other || !mapping(self) || !mapping(other)).then_some(ty)
+    }
+
     /// The type of a place that takes values of both types.
     pub fn common(&self, other: &Ty) -> Option<Ty> {
         match (self, other) {

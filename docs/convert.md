@@ -112,7 +112,10 @@ does. No parameter and no condition is written for a tag.
   `stage_prod` and `2fa` is `_2fa`. A note names both.
 - `values` has no tags, so a `set_fact` with a tag gives its value in every
   run, and a note says so. It is reported if it sets a name again, or has the
-  tag `never`.
+  tag `never`. Ansible leaves a `set_fact` or an `include_vars` without a tag
+  out of a run with `--tags`. One note says so in a file with tags.
+- A task with a tag runs with `--tags` where `include_tasks` or `include_role`
+  around it has no tag. Ansible does not reach such a task, and a note says so.
 - `--tags` with a tag that no step has is an error in Runcil, and so is a
   selection in which a step reads the result of a step that is left out.
   Ansible runs nothing for such a tag, and gives such a result as skipped.
@@ -165,6 +168,8 @@ Python does. The converter follows both:
 - `"{{ x }}\n"` ends with one line break in Ansible, also if the value of `x`
   ends with one. The converter knows this only for a value of the input: it
   writes `"$(x)\n"` for a parameter.
+- `"{{ x }}\n"` with a number or a Boolean has no line break in Ansible 2.19 and
+  later. The scenario writes it, and a note says so.
 
 ## Modules
 
@@ -292,7 +297,8 @@ The variables win over the `vars` of the play, the role and the task, and
 `set_fact` wins over them. Ansible evaluates them where they are used: a
 variable that reads another one is reported where a task sets that one again.
 A loop, `ignore_errors`, `dir`, `name` and a name with other variables are
-reported. With a tag, a note says that `values` has no tags.
+reported. So is a file with a variable that a `set_fact` before it sets under a
+condition. With a tag, a note says that `values` has no tags.
 
 Where the version of the system or a condition decides, a variable becomes an
 `if`. That is a name with `ansible_distribution_major_version`, the task
@@ -315,8 +321,18 @@ values:
     php: "8.2" if system.os.id == "debian" and (system.os.major ?? 0) == 12 else "8.3"
 ```
 
-`skip: true` leaves out the step `fail`. A variable without a value on some
-systems can be null. See "Variables without a value".
+`skip: true` of the loop leaves out the step `fail`. The lookup has no value
+where no file exists, so there the step stays. A variable without a value on
+some systems can be null. See "Variables without a value".
+
+The loop `with_first_found` looks for the file before Ansible evaluates `when`.
+So Ansible fails on a system without a file, though `when` is false there. The
+scenario goes on, and a note says so.
+
+A step `fail` cannot stand for a task that has `ignore_errors` or `failed_when`,
+or a loop that can be empty. Such a task is reported if some systems have no
+file.
+
 Ansible reads the minor version of Debian and CentOS, and `/etc/os-release` does
 not have it, so a file such as `Debian-12.5.yml` is reported.
 
@@ -335,8 +351,10 @@ exec "serve $(port ?? 0)"
 
 The value after `??` is never used. The variable is reported where the step could
 fail and Ansible would not: with `ignore_errors`, in a condition with `or`, in an
-expression with `if` or `default`, and in the body of a loop whose list the input
-does not show.
+expression with `if` or `default`, in `debug` with `var`, and in the body or the
+condition of a loop whose list the input does not show. So are the tests `none`,
+`number` and the other types of such a variable: Ansible 2.19 and later fail
+there, and older versions give false.
 
 **Handlers.** A handler runs once, at the end of its scope. `meta:
 flush_handlers` runs the notified handlers before the next task, so the steps
@@ -530,7 +548,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `x is defined`, `x is undefined` | `x has value`, `x is null` for a variable; `is present`, `is missing` for a field |
 | `x is none` | `x is null` |
 | `packages[ansible_os_family] \| default(d)` | `packages.Debian if system.os.family == "debian" else d`, with a condition for each key that names a system. The facts are those of the names of files, also joined, as in `ansible_os_family ~ '-' ~ ansible_distribution_major_version`. A key that is not a string, such as `7`, is left out with a note, because Ansible does not find it. Without a default the value is reported, and so is an index of other variables |
-| `x is match(p)`, `x is search(p)`, `x is regex(p)` | `regex.matches(x, p)`, with `^` in front of the pattern for `match` and `(?i)` for `ignorecase=true` |
+| `x is match(p)`, `x is search(p)`, `x is regex(p)` | `regex.matches(x, p)`, with `^` in front of the pattern for `match` and `(?i)` for `ignorecase=true`. `\w` and `\b` know only the letters of ASCII, and a note says so |
 | `x is number`, `x is string` and the other types, in a condition | `true` where `x` has this type. A note says that the scenario takes no other value |
 | `x is version('1.2', '>=')` | `version.ge(x, "1.2")`, and `major >= 8` for a number. `1.2` and `1.2.0` are one version here, and in Ansible the longer one is later: a note says so where this can matter. A version with letters ends the run; reduce it with `regex_search` first. `strict` and `version_type` are reported |
 | `r is changed`, `r is failed`, `r is skipped` | `r.changed == true`, `r.failed`, `r.skipped` |

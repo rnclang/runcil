@@ -4496,6 +4496,356 @@ const ROWS: &[Row] = &[
         lacks: &[],
     },
     Row {
+        name: "a fact as a directory of a file in first_found",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n    - include_vars: \"{{ item }}\"\n      with_first_found: [\"{{ ansible_os_family }}/main.yml\", default.yml]\n    - copy: {dest: \"{{ out }}/1\", content: \"{{ n }}\"}\n",
+            ),
+            ("vars/Debian/main.yml", "n: deb\n"),
+            ("vars/default.yml", "n: def\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["n: \"deb\" if system.os.family == \"debian\" else \"def\"\n"],
+        lacks: &[],
+    },
+    Row {
+        name: "a fact as a directory of tasks and of a template",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n    - include_tasks: \"os/{{ ansible_distribution }}/{{ ansible_distribution_major_version }}.yml\"\n      when: ansible_distribution == 'Debian'\n    - template: {src: \"{{ lookup('first_found', p) }}\", dest: \"{{ out }}/2\"}\n      vars: {p: {files: [\"{{ ansible_os_family }}/a.j2\", b.j2]}}\n",
+            ),
+            (
+                "os/Debian/12.yml",
+                "- copy: {dest: \"{{ out }}/1\", content: x}\n",
+            ),
+            ("templates/Debian/a.j2", "deb\n"),
+            ("templates/b.j2", "other\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "import \"./v_12.rcl\" as v_12",
+            "v_12:\n    when: system.os.id == \"debian\" and (system.os.major ?? 0) == 12\n",
+            "when: system.os.family == \"debian\"\n    content: resources.a\n",
+            "when: system.os.family != \"debian\"\n    content: resources.b\n",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "two names in one text of first_found",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n    - include_vars: \"{{ item }}\"\n      with_first_found:\n        - files: \"{{ ansible_os_family }}.yml,default.yml\"\n          skip: true\n    - copy: {dest: \"{{ out }}/1\", content: \"{{ n }}\"}\n",
+            ),
+            ("vars/Debian.yml", "n: deb\n"),
+            ("vars/default.yml", "n: def\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["n: \"deb\" if system.os.family == \"debian\" else \"def\"\n"],
+        lacks: &[],
+    },
+    Row {
+        name: "a file that some systems do not have, and ignore_errors",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n    - template: {src: \"{{ ansible_os_family }}.j2\", dest: \"{{ out }}/1\"}\n      ignore_errors: true\n    - block:\n        - template: {src: \"{{ ansible_os_family }}.j2\", dest: \"{{ out }}/2\"}\n      ignore_errors: true\n    - copy: {dest: \"{{ out }}/3\", content: end}\n",
+            ),
+            ("templates/Debian.j2", "d\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: a task with ignore_errors or failed_when is not converted if no file exists on some systems",
+            "a.yml:8: not converted: a task with ignore_errors or failed_when",
+        ],
+        lacks: &["the policies of fail"],
+    },
+    Row {
+        name: "first_found for a system that the converter does not know",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n    - include_tasks: \"{{ item }}\"\n      with_first_found: [{files: [\"{{ ansible_os_family }}.yml\"], skip: true}]\n      when: ansible_distribution == 'Linux Mint'\n",
+            ),
+            (
+                "Debian.yml",
+                "- copy: {dest: \"{{ out }}/1\", content: x}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:5: not converted: "],
+        lacks: &[],
+    },
+    Row {
+        name: "an include in a loop that can be empty",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars: {things: [a]}\n  tasks:\n    - include_tasks: \"{{ ansible_os_family }}.yml\"\n      loop: \"{{ things }}\"\n",
+            ),
+            (
+                "Debian.yml",
+                "- copy: {dest: \"{{ out }}/1\", content: x}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:6: not converted: "],
+        lacks: &["has no file for this system"],
+    },
+    Row {
+        name: "first_found under a when",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n    - include_tasks: \"{{ item }}\"\n      with_first_found: [\"t-{{ ansible_os_family }}.yml\"]\n      when: ansible_os_family == 'Debian'\n",
+            ),
+            (
+                "t-Debian.yml",
+                "- copy: {dest: \"{{ out }}/1\", content: x}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["a.yml:5: note: Ansible looks for the file before it evaluates the when"],
+        lacks: &[],
+    },
+    Row {
+        name: "the lookup first_found with skip",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n    - include_vars: \"{{ lookup('first_found', p) }}\"\n      vars: {p: {files: [\"{{ ansible_os_family }}.yml\"], paths: [vars], skip: true}}\n",
+            ),
+            ("vars/Debian.yml", "n: deb\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "fail \"include_vars has no file for this system\":\n    when: system.os.family != \"debian\"\n",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a name in lower case and other files",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n    - include_tasks: \"{{ ansible_os_family | lower }}.yml\"\n",
+            ),
+            (
+                "debian.yml",
+                "- copy: {dest: \"{{ out }}/1\", content: x}\n",
+            ),
+            (
+                "freebsd.yml",
+                "- copy: {dest: \"{{ out }}/1\", content: x}\n",
+            ),
+            ("other.yml", "[]\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["are left out: freebsd.yml\n"],
+        lacks: &["other.yml", "site"],
+    },
+    Row {
+        name: "include_vars from ../vars",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  roles: [r]\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- include_vars: \"../vars/{{ ansible_os_family }}.yml\"\n- copy: {dest: \"{{ out }}/1\", content: \"{{ n }}\"}\n",
+            ),
+            ("roles/r/vars/Debian.yml", "n: deb\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["n: match system.os.family\n        \"debian\": \"deb\"\n"],
+        lacks: &[],
+    },
+    Row {
+        name: "include_vars after a set_fact with a condition",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars: {flag: false}\n  tasks:\n    - set_fact: {port: 1}\n      when: flag\n    - include_vars: a.yml\n    - copy: {dest: \"{{ out }}/v\", content: \"{{ port }}x\"}\n",
+            ),
+            ("vars/a.yml", "port: 2\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:8: not converted: include_vars sets port, which a task before it sets under a condition",
+        ],
+        lacks: &["that value wins"],
+    },
+    Row {
+        name: "an empty loop with a condition on a variable without a value",
+        files: &[(
+            "a.yml",
+            "- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars: {flag: false, things: []}\n  tasks:\n    - set_fact: {port: 1}\n      when: flag\n    - copy: {dest: \"{{ out }}/1{{ item }}\", content: p}\n      loop: \"{{ things }}\"\n      when: port == 80\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:8: not converted: port can be undefined there"],
+        lacks: &["has no value"],
+    },
+    Row {
+        name: "the full name of debug with a variable without a value",
+        files: &[(
+            "a.yml",
+            "- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars: {flag: false}\n  tasks:\n    - set_fact: {port: 1}\n      when: flag\n    - ansible.builtin.debug: {var: port}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a.yml:8: not converted: port can be undefined there"],
+        lacks: &["has no value"],
+    },
+    Row {
+        name: "the tests for none and a type of a variable without a value",
+        files: &[(
+            "a.yml",
+            "- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars: {c: a}\n  tasks:\n    - set_fact: {port: 1}\n      when: c == 'b'\n    - copy: {dest: \"{{ out }}/1\", content: x}\n      when: port is none\n    - copy: {dest: \"{{ out }}/2\", content: x}\n      when: port is not number\n    - copy: {dest: \"{{ out }}/3\", content: x}\n      when: port is defined and port is number\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:8: not converted: the test none of port",
+            "a.yml:10: not converted: the test number of port",
+            "file \"$out/3\":\n    when: port has value\n",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "the texts of literal items in a loop over src",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n    - copy: {src: \"{{ item.s }}\", dest: \"{{ out }}/{{ item.v }}\"}\n      loop: [{s: x.txt, v: yes}, {s: x.txt, v: 0644}, {s: x.txt, v: 8.10}, {s: x.txt, v: 1_000}, {s: x.txt, v: 1:20}, {s: x.txt, v: 0x10}, {s: x.txt, v: '0644'}]\n    - copy: {src: \"{{ item.s }}\", dest: \"{{ out }}/n{{ item.v }}\"}\n      loop: [{s: x.txt, v: ~}]\n",
+            ),
+            ("files/x.txt", "x\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "file \"$out/True\":",
+            "file \"$out/420\":",
+            "file \"$out/8.1\":",
+            "file \"$out/1000\":",
+            "file \"$out/80\":",
+            "file \"$out/16\":",
+            "file \"$out/0644\":",
+            "file \"$out/n\":",
+        ],
+        lacks: &["$out/yes", "1_000"],
+    },
+    Row {
+        name: "a number in front of a line break",
+        files: &[(
+            "a.yml",
+            "- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars: {p: 80}\n  tasks:\n    - copy: {dest: \"{{ out }}/1\", content: \"{{ p }}\\n\"}\n    - copy: {dest: \"{{ out }}/2\", content: \"a {{ p }}\\n\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:6: note: Ansible 2.19 and later write a number or a Boolean without the line break",
+        ],
+        lacks: &["a.yml:7: note: Ansible 2.19"],
+    },
+    Row {
+        name: "the letters of other languages in a pattern",
+        files: &[(
+            "a.yml",
+            "- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars: {u: e1}\n  tasks:\n    - copy: {dest: \"{{ out }}/1\", content: x}\n      when: u is match('\\w1')\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["a.yml:6: note: \\w and \\b in a pattern know the letters of ASCII"],
+        lacks: &[],
+    },
+    Row {
+        name: "a default whose keys are no names",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  roles: [r]\n",
+            ),
+            (
+                "roles/r/defaults/main.yml",
+                "pkgs: {Debian-12: a, Debian: b}\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- copy: {dest: \"{{ out }}/1\", content: \"{{ pkgs[ansible_distribution ~ '-' ~ ansible_distribution_major_version] | default('x') }}\"}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["a mapping with the key \"Debian-12\" is not converted here"],
+        lacks: &["type Pkg"],
+    },
+    Row {
+        name: "mappings with different fields that a fact chooses",
+        files: &[(
+            "a.yml",
+            "- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars:\n    cfgs: {Debian: {a: 1, b: 2}, RedHat: {a: 3}, default: {a: 5}}\n    cfg: \"{{ cfgs[ansible_os_family] | default(cfgs.default) }}\"\n  tasks:\n    - copy: {dest: \"{{ out }}/1\", content: \"{{ cfg.a }} x\\n\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:6: not converted: the value of cfg is not converted (a default with another type",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a pattern with flags of its own",
+        files: &[(
+            "a.yml",
+            "- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars: {b: web}\n  tasks:\n    - copy: {dest: \"{{ out }}/1\", content: x}\n      when: b is match('(?i)WEB')\n    - copy: {dest: \"{{ out }}/2\", content: x}\n      when: b is search('(?i)WEB', ignorecase=true)\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "regex.matches(b, \"(?i)^WEB\")",
+            "regex.matches(b, \"(?i)WEB\")",
+        ],
+        lacks: &["(?i)(?i)"],
+    },
+    Row {
+        name: "a run with tags, a set_fact and an include without a tag",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars: {p: 80}\n  tasks:\n    - set_fact: {p: 81}\n    - copy: {dest: \"{{ out }}/1\", content: \"p={{ p }}\"}\n      tags: t1\n    - include_tasks: d.yml\n    - import_tasks: e.yml\n",
+            ),
+            (
+                "d.yml",
+                "- copy: {dest: \"{{ out }}/3\", content: x}\n  tags: [t1]\n",
+            ),
+            (
+                "e.yml",
+                "- copy: {dest: \"{{ out }}/4\", content: x}\n  tags: [t1]\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:6: note: values has no tags: a run with --tags has these values too",
+            "a.yml:9: note: a run with --tags selects the tasks of d by their own tags",
+        ],
+        lacks: &["a.yml:10: note: a run with --tags"],
+    },
+    Row {
         name: "the escapes of Python in a template",
         files: &[
             (
