@@ -81,7 +81,8 @@ pub fn lint(args: &[&str]) -> Result<u8, Failure> {
             }
         }
         let parsed = project.entry_syntax();
-        if !parsed.diagnostics.is_empty() || project.excluded() {
+        // Nobody can follow advice on the text that the converter made.
+        if !parsed.diagnostics.is_empty() || project.excluded() || project.is_converted() {
             continue;
         }
         // A rule that needs the check reports nothing when the check fails.

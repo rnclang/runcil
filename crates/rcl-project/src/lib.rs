@@ -27,8 +27,9 @@ use rcl_diag::{Code, Diagnostic, Source};
 use rcl_plan::{Resource, ResourceStore};
 use rcl_syntax::ast::Decl;
 
-pub use ansible::Remark;
+pub use ansible::{Remark, is_role};
 pub use manifest::{Accepted, LOCK, MANIFEST, Manifest, ManifestError, SecretSource, parse_size};
+pub use rcl_convert::Hosts;
 pub use wrapper::{Login, WRAPPER, Wrapper};
 
 /// Limits on the bytes read from a project (values.md, section 18).
@@ -63,6 +64,9 @@ pub struct Options {
     /// (project.md, section 1). It is for a command that runs what the
     /// project says.
     pub only_own_manifest: bool,
+    /// The entry runs on this machine right after the check, so a playbook
+    /// gets the variables that Ansible gives to `localhost`.
+    pub runs_here: bool,
 }
 
 impl Options {
@@ -181,12 +185,9 @@ impl Project {
         let (root, name) = path::root(entry, options.root.as_deref())?;
         let manifest = read_manifest(&root.join(MANIFEST), options.only_own_manifest)?;
         let reader = Reader::new(Files::Disk(root.clone()), options.limits(&manifest));
-        let (name, source) = match wrapper {
-            Some(wrapper) => (WRAPPER.into(), Some(wrapper.source.as_str())),
-            None => (name, None),
-        };
-        let mut project =
-            Self::read(root, name, source, reader, target).map_err(LoadError::Entry)?;
+        let source = wrapper.map(|wrapper| wrapper.source.as_str());
+        let mut project = Self::read(root, name, source, reader, target, options.runs_here)
+            .map_err(LoadError::Entry)?;
         let accept = &manifest.accept;
         let failed = !project.problems.is_empty();
         let idle = project.converted.idle(&project.root, accept, failed);
@@ -211,7 +212,7 @@ impl Project {
         target: &Target,
         limits: Limits,
     ) -> io::Result<Self> {
-        Self::memory_from("main.rcl", None, entry, others, target, limits)
+        Self::memory_from(None, entry, others, target, limits)
     }
 
     /// [`Project::memory`] with `wrapper` as its entry file.
@@ -227,11 +228,10 @@ impl Project {
         limits: Limits,
     ) -> io::Result<Self> {
         let source = Some(wrapper.source.as_str());
-        Self::memory_from(WRAPPER, source, entry, others, target, limits)
+        Self::memory_from(source, entry, others, target, limits)
     }
 
     fn memory_from(
-        first: &str,
         source: Option<&str>,
         entry: &str,
         others: &[(String, String)],
@@ -245,28 +245,53 @@ impl Project {
         files.insert("main.rcl", entry.as_bytes());
         Self::read(
             PathBuf::new(),
-            first.into(),
+            "main.rcl".into(),
             source,
             Reader::new(Files::Memory(files), limits),
             target,
+            false,
         )
     }
 
+    /// Reads the project of the entry `name`, or of the wrapper `source`
+    /// around it. `runs_here` is the option of that name.
     fn read(
         root: PathBuf,
-        entry: String,
+        name: String,
         source: Option<&str>,
         mut reader: Reader<'_>,
         target: &Target,
+        runs_here: bool,
     ) -> io::Result<Self> {
-        let entry = Name::project(entry);
+        let mut entry = Name::project(match source {
+            Some(_) => WRAPPER.into(),
+            None => name.clone(),
+        });
+        let mut problems = Vec::new();
+        let mut converted = Converted::default();
+        converted.entry = Some(name);
+        converted.runs_here = runs_here;
         let bytes = match source {
             Some(text) => text.as_bytes().to_vec(),
-            None => reader.read(&entry).map_err(Problem::entry)?,
+            None => match converted.module(entry.clone(), &mut reader) {
+                Ok(name) => {
+                    entry = name;
+                    reader.read(&entry).map_err(Problem::entry)?
+                }
+                // The place of the error is in the file, so it is one of the
+                // check.
+                Err(Problem::NotConverted(Some(at), reason)) => {
+                    problems.push(Diagnostic::new(Code::NotConverted, at, reason));
+                    Vec::new()
+                }
+                Err(problem) => return Err(problem.entry()),
+            },
         };
-        let mut problems = Vec::new();
         let (first, selected) = module(&entry, &bytes, target, &mut problems);
-        let mut files = vec![Resource::new(entry.path.clone(), &bytes)];
+        let mut files = Vec::new();
+        if !generated(&entry.path) {
+            files.push(Resource::new(entry.path.clone(), &bytes));
+        }
         let mut modules = vec![first];
         drop(bytes);
         // What selection left of each module. A file with a syntax error
@@ -286,7 +311,6 @@ impl Project {
         let mut names = HashMap::from([(entry, 0)]);
         let mut loaded = HashMap::new();
         let mut store = ResourceStore::default();
-        let mut converted = Converted::default();
         let mut current = 0;
         while current < modules.len() {
             if matches!(kept[current], Selected::Excluded(_) | Selected::Failed) {
@@ -533,7 +557,18 @@ impl Project {
 
     /// The logical name that appears in the plan for the entry file.
     pub fn entry(&self) -> &str {
-        self.modules[0].parsed.source.name()
+        rcl_plan::made_from(self.modules[0].parsed.source.name())
+    }
+
+    /// Whether the entry is a file of Ansible, and its module a text that no
+    /// person wrote.
+    pub fn is_converted(&self) -> bool {
+        generated(self.modules[0].parsed.source.name())
+    }
+
+    /// Where the play of the entry runs, if the entry is a playbook.
+    pub fn hosts(&self) -> Option<&Hosts> {
+        self.converted.hosts.as_ref()
     }
 
     /// Whether the entry file has a parameter of the type `Inventory`,

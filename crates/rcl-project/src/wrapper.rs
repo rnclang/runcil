@@ -135,9 +135,10 @@ impl Wrapper {
                 .collect(),
         };
         let host = |ty: &Type| matches!(ty, Type::Record(name) if name == "core/Host");
+        let file = rcl_plan::made_from(&entry.scenario.file);
 
         let mut text = PARAMS
-            .replace("@path", &literal(&format!("./{}", entry.scenario.file)))
+            .replace("@path", &literal(&format!("./{file}")))
             .replace("@value names", &list(params.iter().map(|(n, _)| *n)))
             .replace(
                 "@value hostParams",

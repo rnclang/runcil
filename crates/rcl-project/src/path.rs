@@ -124,9 +124,12 @@ fn locate(entry: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf, String)
     let parent = absolute
         .parent()
         .ok_or_else(|| io::Error::other("entry needs a file name"))?;
+    // A role can be a project of its own.
+    let own = absolute.join("runcil.yaml").is_file();
+    let first = if own { &absolute } else { parent };
     let root = match explicit {
         Some(dir) => std::path::absolute(dir)?,
-        None => parent
+        None => first
             .ancestors()
             .find(|p| p.join("runcil.yaml").is_file())
             .unwrap_or(parent)
@@ -154,6 +157,11 @@ fn locate(entry: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf, String)
                     .ok_or_else(|| io::Error::other("entry needs a file name"))?,
             )
         }
+    };
+    let relative = if absolute == root {
+        PathBuf::from(".")
+    } else {
+        relative
     };
     let name = relative
         .to_str()

@@ -65,13 +65,30 @@ struct Shared {
     error: Option<Error>,
     /// Whether the origins of the lines are wanted.
     traced: bool,
+    /// Whether the module runs on this machine.
+    run: bool,
 }
 
 impl Project {
-    /// A project whose result knows the origins of its lines.
-    pub fn traced() -> Project {
+    /// Whether the result is a module in memory. A tool uses it at once, and
+    /// no person reads it.
+    pub fn is_traced(&self) -> bool {
+        self.shared.borrow().traced
+    }
+
+    /// Whether the module runs on this machine, right after the conversion.
+    pub fn is_run(&self) -> bool {
+        self.shared.borrow().run
+    }
+
+    /// A project for a module in memory, whose lines keep their origins. `run`
+    /// says that the module runs on this machine.
+    pub fn traced(run: bool) -> Project {
         let project = Project::default();
-        project.shared.borrow_mut().traced = true;
+        let mut shared = project.shared.borrow_mut();
+        shared.traced = true;
+        shared.run = run;
+        drop(shared);
         project
     }
 
@@ -530,6 +547,19 @@ fn task_dirs(dir: &Path) -> [PathBuf; 2] {
     [dir.join("tasks"), dir.to_owned()]
 }
 
+/// Adds the words of a role that can be names of variables.
+pub(crate) fn words_of_role(dir: &Path, read: &mut HashSet<String>) {
+    // The other files of a role do not go through Jinja2.
+    let parts = ["tasks", "handlers", "templates", "defaults", "vars", "meta"];
+    for path in parts.iter().flat_map(|part| files_below(&dir.join(part))) {
+        if let Some(text) = disk::words(path) {
+            let mut words = Vec::new();
+            names_in(&text, &mut words);
+            read.extend(words);
+        }
+    }
+}
+
 impl Role {
     /// Reads the role in `dir`, or `None` if the directory holds no role.
     pub fn load(project: &Project, name: &str, dir: &Path) -> Option<Role> {
@@ -648,7 +678,7 @@ fn own_names(node: &Node) -> Vec<String> {
 }
 
 /// The files below `dir`, in the order of their names.
-fn files_below(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn files_below(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_owned()];
     while let Some(dir) = todo.pop() {
@@ -1761,15 +1791,7 @@ impl Play<'_> {
         let role = Role::load(self.project, name, dir)
             .ok_or_else(|| format!("the directory {} holds no role", dir.display()))?;
         let mut read = HashSet::new();
-        // The other files of a role do not go through Jinja2.
-        let parts = ["tasks", "handlers", "templates", "defaults", "vars", "meta"];
-        for path in parts.iter().flat_map(|part| files_below(&dir.join(part))) {
-            if let Some(text) = disk::words(path) {
-                let mut words = Vec::new();
-                names_in(&text, &mut words);
-                read.extend(words);
-            }
-        }
+        words_of_role(dir, &mut read);
         let outer = self.known_to(&read, inh, line);
         let out = Path::new("roles").join(ident(name));
         Ok(module_of(self.project, &role, outer, &out))
@@ -2192,7 +2214,9 @@ impl Play<'_> {
                             }
                             // A parameter of this file with the same type.
                             let own = self.st.takes.iter().find(|t| t.ident == b.ident);
-                            let fits = own.is_some_and(|o| {
+                            // `forward args` would leave out its default.
+                            let local = module.role && self.st.local.contains(&b.ident);
+                            let fits = own.filter(|_| !local).is_some_and(|o| {
                                 o.ident == take.ident
                                     && o.ty == take.ty
                                     && !b.fact
@@ -2205,6 +2229,7 @@ impl Play<'_> {
                                 same.push(take);
                             } else if let Some(o) = own
                                 && module.role
+                                && !local
                                 && o.default.is_some()
                                 && take.default.is_some()
                                 && o.default != take.default

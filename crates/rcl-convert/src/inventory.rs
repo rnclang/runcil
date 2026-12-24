@@ -17,7 +17,7 @@ use crate::typed::Ty;
 use crate::value::{Scalar, is_name};
 use crate::vaults::{SEALED, is_sealed, vaulted};
 use crate::yaml::{self, Node};
-use crate::{Error, Kind, Line};
+use crate::{Error, Kind, Line, disk};
 
 /// A value with its place.
 #[derive(Debug, Clone, PartialEq)]
@@ -385,7 +385,7 @@ impl Inventory {
         }
         let mut out = Files::new();
         for (name, (_, path)) in found {
-            let files = if path.is_dir() {
+            let files = if disk::is_dir(&path) {
                 files_below(&path)
             } else {
                 vec![path]
@@ -402,8 +402,7 @@ impl Inventory {
     fn file(&mut self, project: &Project, file: &Path, vars: &mut Vars) -> Result<(), Error> {
         let shown = file.to_string_lossy().into_owned();
         project.read(&shown);
-        let text =
-            std::fs::read_to_string(file).map_err(|e| Error::new(format!("{shown}: {e}")))?;
+        let text = disk::text(file).map_err(|e| Error::new(format!("{shown}: {e}")))?;
         if is_sealed(&text) {
             self.sealed = true;
             project.seal(&shown);
@@ -795,11 +794,11 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn sorted(dir: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+    let mut out: Vec<PathBuf> = disk::read_dir(dir)
         .into_iter()
         .flatten()
         .filter_map(|e| e.ok())
-        .map(|e| e.path())
+        .map(|e| dir.join(e.file_name()))
         .filter(|p| {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
             name.is_some_and(|n| !n.starts_with('.') && !n.ends_with('~'))
@@ -807,6 +806,20 @@ fn sorted(dir: &Path) -> Vec<PathBuf> {
         .collect();
     out.sort();
     out
+}
+
+/// The files with the variables of the host or the group `name` in `dir`, in
+/// the order in which Ansible reads them. It looks for the name alone, which
+/// can be a directory, and then with each ending, and takes the first that is
+/// there.
+pub(crate) fn variable_files(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let endings = std::iter::once("").chain(ENDINGS);
+    let mut paths = endings.map(|ending| dir.join(format!("{name}{ending}")));
+    match paths.find(|p| disk::is_dir(p) || disk::is_file(p)) {
+        Some(path) if disk::is_dir(&path) => files_below(&path),
+        Some(path) => vec![path],
+        None => Vec::new(),
+    }
 }
 
 /// The files that Ansible reads in a directory of variables, in its order:
@@ -818,7 +831,7 @@ fn files_below(dir: &Path) -> Vec<PathBuf> {
         let ending = path
             .extension()
             .map(|e| format!(".{}", e.to_string_lossy()));
-        if path.is_dir() {
+        if disk::is_dir(&path) {
             if ending.is_none() {
                 out.extend(files_below(&path));
             }

@@ -1,0 +1,1 @@
+- copy: {dest: "{{ out }}/more", content: "{{ more }}, {{ mine }}\n"}

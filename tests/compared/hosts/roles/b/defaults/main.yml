@@ -1,0 +1,2 @@
+clash: b
+nested: {x: 1, y: 2}

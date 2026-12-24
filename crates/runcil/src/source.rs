@@ -134,8 +134,8 @@ pub fn check(args: &[&str]) -> Result<u8, Failure> {
     Ok(code)
 }
 
-/// Says how many notes the converter has about the files of Ansible that the
-/// imports of `entry` name (tool.md, section "Files of Ansible in an import").
+/// Says how many notes the converter has about the files of Ansible that
+/// `entry` is or imports (tool.md, section "Files of Ansible in an import").
 pub fn count_notes(entry: &str, count: usize) {
     let notes = match count {
         0 => return,
@@ -143,7 +143,7 @@ pub fn count_notes(entry: &str, count: usize) {
         n => format!("{n} notes"),
     };
     message(&format!(
-        "runcil: {notes} about the files of Ansible that {entry} imports: runcil lint shows them"
+        "runcil: {entry}: {notes} about files of Ansible: runcil lint shows them"
     ));
 }
 
@@ -259,8 +259,9 @@ fn fmt_stdin() -> Result<u8, Failure> {
 const PACKAGES: &str = ".runcil";
 
 /// The files that the paths of a command name: each file, and every `.rcl`
-/// file below each directory, in the order of their paths. A directory
-/// selects no file below a directory named `.runcil`: the packages there stay
+/// file below each directory, in the order of their paths. The directory of a
+/// role of Ansible is one entry for the commands that check a scenario. Another
+/// directory selects no file below a directory named `.runcil`: the packages there stay
 /// as they were fetched. A path that does not exist is an error of the
 /// command line. A place below a directory that cannot be read stands in the
 /// list with its error.
@@ -283,6 +284,10 @@ pub fn files(paths: &[&str], command: &str) -> Result<Vec<Result<PathBuf, Failur
                     "{}: doc cannot follow a directory link",
                     path.display()
                 )));
+            }
+            if matches!(command, "check" | "doc" | "lint") && rcl_project::is_role(path) {
+                out.push(Ok(path.to_path_buf()));
+                continue;
             }
             let mut found = Vec::new();
             if path.iter().all(|part| part != PACKAGES) {
@@ -391,18 +396,33 @@ pub struct Input {
     pub notes: usize,
 }
 
-/// Check an entry with its imports for `target`, with its profile. `login`
-/// has the options of a run with `--inventory`: a scenario without a
-/// parameter of the type `Inventory` then runs through the wrapper of
-/// inventory.md, section 5.
+/// What `run` asks of its entry.
+#[derive(Default)]
+pub struct Run<'a> {
+    /// The options of a run with `--inventory`: a scenario without a parameter
+    /// of the type `Inventory` then runs through the wrapper of inventory.md,
+    /// section 5.
+    pub login: Option<&'a Login>,
+    /// The program only shows its options or its tags.
+    pub shows: bool,
+}
+
+/// Check an entry with its imports for `target`, with its profile, for a build
+/// or for a run.
 pub fn checked_plan(
     path: &Path,
     target: &Target,
     options: &rcl_project::Options,
-    login: Option<&Login>,
+    run: Option<&Run<'_>>,
 ) -> Result<Option<Input>, Failure> {
     let contracts = rcl_contract::spec();
     let project = load(path, target, options)?;
+    let login = run.and_then(|run| run.login);
+    if let Some((run, hosts)) = run.zip(project.hosts())
+        && !run.shows
+    {
+        works_here(hosts, &project, login.is_some())?;
+    }
     let login = login.filter(|_| !project.takes_inventory());
     // The steps of a scenario in the wrapper work on the hosts, and they
     // have one profile (inventory.md, section 5.5).
@@ -450,6 +470,35 @@ pub fn checked_plan(
     let mut input = Input::from((project, checked));
     input.wrapper = Some(wrapper);
     Ok(Some(input))
+}
+
+/// Whether a run on this machine can have a play for `hosts` (tool.md, section
+/// "Files of Ansible as the entry"). `inventory` says that the run has one.
+fn works_here(
+    hosts: &rcl_project::Hosts,
+    project: &Project,
+    inventory: bool,
+) -> Result<(), Failure> {
+    let file = relative(&project.root().join(&hosts.file));
+    let place = format!("{}:{}", file.display(), hosts.line);
+    let reason = match (hosts.local, inventory) {
+        (true, false) => return Ok(()),
+        (true, true) => "the play works on this machine, so the run takes no --inventory".into(),
+        (false, true) => "a run of a playbook over an inventory is not supported yet: \
+                          runcil convert writes a scenario that runs over one"
+            .into(),
+        (false, false) => {
+            let hosts = match &hosts.entries {
+                Some(entries) if !entries.is_empty() => format!("the hosts {}", entries.join(", ")),
+                _ => "other hosts".to_owned(),
+            };
+            format!(
+                "the play is for {hosts}, and the run would change this machine: \
+                 only a play with hosts: localhost or connection: local does that"
+            )
+        }
+    };
+    Err(Failure::Input(format!("{place}: {reason}")))
 }
 
 impl From<(rcl_project::Project, rcl_check::Checked)> for Input {

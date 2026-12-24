@@ -1,0 +1,14 @@
+# The variables of the host win over those of its groups and over the defaults
+# of roles, and the vars of the play and of a role win over them.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    mine: "from the play"
+  roles: [a, b]
+  tasks:
+    - include_role: {name: c}
+    - include_tasks: tasks/more.yml
+    - copy:
+        dest: "{{ out }}/play"
+        content: "{{ mine }}, {{ clash }}, {{ list | join(',') }}, {{ late }}\n"

@@ -1,6 +1,7 @@
 #!/bin/sh
-# Runs each playbook of tests/compared/ with Ansible and, converted, with
-# Runcil. Both have to end alike and leave the same files with the same modes.
+# Runs each playbook of tests/compared/ with Ansible, and with Runcil converted
+# and as it is. All have to end alike and leave the same files with the same
+# modes.
 # The playbooks run on this machine and write only below a temporary directory.
 #
 # A case is a directory. Each .yml file in it that starts with a play is a
@@ -10,6 +11,8 @@
 #            both tools get in place of the facts of this machine
 #   NAME.rcl if it exists, the scenario to run for the playbook NAME.yml. It
 #            imports the files of Ansible, and nothing is converted before
+#   direct   if it exists, Runcil runs the playbook only as it is, because
+#            convert does not read the variables of the hosts
 #   bin/     programs that stand in for those of the system. OUT is the
 #            directory out
 #
@@ -56,17 +59,23 @@ list() {
     done)
 }
 
-# compare LABEL PLAYBOOK SCENARIO ANSIBLE-VARIABLES [RUNCIL-OPTION]
-compare() {
-    run=$1 playbook=$2 scenario=$3 variables=$4
-    shift 4
-    rm -rf "$work/a" "$work/b"
-    mkdir "$work/a" "$work/b"
+# with_ansible PLAYBOOK ANSIBLE-VARIABLES
+with_ansible() {
+    rm -rf "$work/a"
+    mkdir "$work/a"
     path=$PATH
     if [ -d "$case/bin" ]; then path=$case/bin:$PATH; fi
     ansible=0
-    (cd "$case" && OUT=$work/a PATH=$path ansible-playbook -i localhost, "$playbook" \
-        -e "$variables" -e "out=$work/a") >"$work/a.log" 2>&1 </dev/null || ansible=$?
+    (cd "$case" && OUT=$work/a PATH=$path ansible-playbook -i localhost, "$1" \
+        -e "$2" -e "out=$work/a") >"$work/a.log" 2>&1 </dev/null || ansible=$?
+}
+
+# compare LABEL SCENARIO [RUNCIL-OPTION], after with_ansible
+compare() {
+    run=$1 scenario=$2
+    shift 2
+    rm -rf "$work/b"
+    mkdir "$work/b"
     converted=0
     OUT=$work/b PATH=$path "$runcil" run "$scenario" --out "$work/b" "$@" \
         >"$work/b.log" 2>&1 </dev/null || converted=$?
@@ -107,30 +116,39 @@ for name; do
         out=$work/out
         rm -rf "$out"
         scenario=${playbook%.yml}.rcl
-        if [ ! -e "$scenario" ]; then
+        as_it_is=
+        if [ -e "$case/direct" ]; then
+            scenario=$playbook
+        elif [ ! -e "$scenario" ]; then
             (cd "$case" && "$runcil" convert "$file" -o "$out") 2>"$work/report" || {
                 cat "$work/report" >&2
                 fail "$label: the playbook does not convert as a whole"
             }
             scenario=$out/${file%.yml}.rcl
-        elif [ -e "$case/systems" ]; then
-            fail "$label: a case with a scenario of its own has no systems"
+            as_it_is=yes
         fi
         if [ -e "$case/systems" ]; then
+            [ -n "$as_it_is" ] ||
+                fail "$label: only a converted playbook can have systems"
             echo "$systems" >"$work/systems"
             while read -r distribution family version major id short; do
                 rm -rf "$work/pretend"
                 cp -R "$out" "$work/pretend"
                 pretend "$work/pretend" "$id" "$short" "$version" "$major"
-                compare "$label on $distribution $version" "$file" "$work/pretend/${file%.yml}.rcl" \
-                    "{ansible_distribution: $distribution, ansible_os_family: $family, ansible_distribution_version: '$version', ansible_distribution_major_version: '$major'}"
+                with_ansible "$file" "{ansible_distribution: $distribution, ansible_os_family: $family, ansible_distribution_version: '$version', ansible_distribution_major_version: '$major'}"
+                compare "$label on $distribution $version" "$work/pretend/${file%.yml}.rcl"
             done <"$work/systems"
         elif [ -e "$case/runs" ]; then
             while read -r variable; do
-                compare "$label with $variable" "$file" "$scenario" "$variable" "--$variable"
+                with_ansible "$file" "$variable"
+                compare "$label with $variable" "$scenario" "--$variable"
+                [ -z "$as_it_is" ] ||
+                    compare "$label with $variable, not converted" "$playbook" "--$variable"
             done <"$case/runs"
         else
-            compare "$label" "$file" "$scenario" '{}'
+            with_ansible "$file" '{}'
+            compare "$label" "$scenario"
+            [ -z "$as_it_is" ] || compare "$label, not converted" "$playbook"
         fi
         count=$((count + 1))
     done

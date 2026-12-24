@@ -1,0 +1,1 @@
+- copy: {dest: "{{ out }}/a", content: "{{ clash }}, {{ size }}\n"}

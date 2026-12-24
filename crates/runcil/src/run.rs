@@ -15,7 +15,7 @@ use rcl_toolchain::Target;
 use crate::build::{Toolset, cache_dir, link_mode, llvm, open_cache, parse_link};
 use crate::inventory;
 use crate::secrets::Sources;
-use crate::source::{checked_plan, count_notes};
+use crate::source::{self, checked_plan, count_notes};
 use crate::{Failure, status};
 
 /// The options of a program that take a value (`spec/tool.md`, section
@@ -99,8 +99,11 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
     let inventory = [&options.program[..], options.scenario]
         .iter()
         .any(|args| inventory::has_option(args, "--inventory"));
-    let login = inventory.then_some(&hosts.login);
-    let Some(input) = checked_plan(path, &language, &options.project, login)? else {
+    let run = source::Run {
+        login: inventory.then_some(&hosts.login),
+        shows: only_shows(&options.program, options.scenario),
+    };
+    let Some(input) = checked_plan(path, &language, &options.project, Some(&run))? else {
         return Ok(status::INVALID);
     };
     let added = match &input.wrapper {
@@ -244,6 +247,7 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
     let mut no_cache = false;
     let mut project = rcl_project::Options {
         only_own_manifest: true,
+        runs_here: true,
         ..Default::default()
     };
     let mut program = Vec::new();
@@ -303,6 +307,14 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
     Err(Failure::Usage(
         "run needs the path of a scenario".to_owned(),
     ))
+}
+
+/// Whether the program only shows its options or its tags, so that a playbook
+/// for other hosts does nothing on this machine. Every argument must say so: an
+/// option can also be the value of the one before it.
+fn only_shows(program: &[&str], scenario: &[&str]) -> bool {
+    let mut args = program.iter().chain(scenario).peekable();
+    args.peek().is_some() && args.all(|arg| matches!(*arg, "--help" | "-h" | "--list-tags"))
 }
 
 /// Whether the arguments ask for events as JSON, before a `--`.

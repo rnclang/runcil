@@ -216,7 +216,7 @@ describes the file and the options.
 | `build` | Builds a program. See [Build](docs/build.md) |
 | `history` | Lists the records of earlier runs and shows one of them |
 | `doc` | Writes a reference of the parameters in Markdown, JSON or HTML. See [Reference](docs/doc.md) |
-| `convert` | Turns Ansible playbooks into scenarios. See [Convert](docs/convert.md). A scenario can also [import a role as it is](docs/ansible.md) |
+| `convert` | Turns Ansible playbooks into scenarios. See [Convert](docs/convert.md). `run` also takes a [playbook or a role as it is](docs/ansible.md), and a scenario can import a role |
 | `cache` | Shows, trims or empties the build cache |
 | `toolchain` | Shows, fetches and checks the parts that a build needs. See [Build](docs/build.md#the-toolchain) |
 | `licenses` | Prints the license notices of a built program |

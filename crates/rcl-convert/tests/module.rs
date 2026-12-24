@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rcl_convert::{Kind, Limits, Module, module};
+use rcl_convert::{Kind, Limits, Module, Use, module};
 
 const LIMITS: Limits = Limits {
     file: 1 << 20,
@@ -72,7 +72,7 @@ fn lines_have_origins() {
         ("roles/web/templates/page.j2", "in {{ dir }}\nend\n"),
     ];
     let root = project("origins", &files);
-    let web = module(&root, "roles/web", LIMITS).unwrap();
+    let web = module(&root, "roles/web", LIMITS, Use::Import).unwrap();
     assert_eq!(web.files[0].0, Path::new("web.rcl"));
     for (text, want) in [
         ("param dir: ", "defaults/main.yml:2"),
@@ -133,7 +133,7 @@ end {{ word | int + 1 }}
         ("web/templates/page.j2", page),
     ];
     let root = project("templates", &files);
-    let web = module(&root, "web", LIMITS).unwrap();
+    let web = module(&root, "web", LIMITS, Use::Import).unwrap();
     for (file, text, line) in [
         ("templates/page.rclt", "a $", 4),
         ("templates/page.rclt", "$[list_lines]", 11),
@@ -159,9 +159,9 @@ fn an_error_has_its_place() {
         ("play.yml", "- hosts: all\n"),
     ];
     let root = project("errors", &files);
-    let error = module(&root, "a", LIMITS).unwrap_err();
+    let error = module(&root, "a", LIMITS, Use::Import).unwrap_err();
     assert_eq!(error.place, Some(("a/tasks/b.yml".into(), 3)));
-    let error = module(&root, "play.yml", LIMITS).unwrap_err();
+    let error = module(&root, "play.yml", LIMITS, Use::Import).unwrap_err();
     assert_eq!(error.place, None);
     assert_eq!(error.text, "the file is no list of tasks");
     fs::remove_dir_all(&root).unwrap();
@@ -185,7 +185,7 @@ fn equal_templates_of_two_directories() {
         ("web/tasks/two/templates/page.j2", page),
     ];
     let root = project("equal", &files);
-    let web = module(&root, "web", LIMITS).unwrap();
+    let web = module(&root, "web", LIMITS, Use::Import).unwrap();
     let templates = web.origins.iter();
     let templates = templates.filter(|(p, _)| p.extension().is_some_and(|e| e == "rclt"));
     let mut from: Vec<&str> = templates.map(|(_, origins)| &*origins[0].file).collect();
@@ -206,7 +206,7 @@ fn a_path_with_white_space() {
         ),
     ];
     let root = project("space", &files);
-    let web = module(&root, "we\nb %41;", LIMITS).unwrap();
+    let web = module(&root, "we\nb %41;", LIMITS, Use::Import).unwrap();
     let main = web.files[0].0.to_str().unwrap();
     assert_eq!(
         place(&web, main, "param word"),
@@ -229,7 +229,7 @@ fn the_files_are_below_the_limit_of_the_project() {
     let root = project("budget", &files);
     let read = |project| {
         let limits = Limits { file: 150, project };
-        let web = module(&root, "web", limits).unwrap();
+        let web = module(&root, "web", limits, Use::Import).unwrap();
         web.read.iter().map(|(_, bytes)| bytes.len()).sum::<usize>()
     };
     let all = tasks.len() + 200;
@@ -262,11 +262,128 @@ fn an_error_in_a_template_names_its_line() {
             ("web/templates/page.j2", page),
         ];
         let root = project("unknown", &files);
-        let web = module(&root, "web", LIMITS).unwrap();
+        let web = module(&root, "web", LIMITS, Use::Import).unwrap();
         let gap = web.report.iter().find(|l| l.kind == Kind::NotConverted);
         let gap = &gap.unwrap_or_else(|| panic!("no report: {page}")).text;
         let end = format!("in the template page.j2, line {line}");
         assert!(gap.ends_with(&end), "{gap}: {end}");
         fs::remove_dir_all(&root).unwrap();
     }
+}
+
+/// Only a run on this machine reads the variables next to a playbook. They win
+/// over the defaults of the roles, and the vars of the play over them.
+#[test]
+fn a_run_reads_the_variables_of_localhost() {
+    let play = "- hosts: localhost
+  vars: {mine: play}
+  roles: [a, b]
+  tasks:
+    - debug: {msg: \"{{ mine }} {{ clash }} {{ host }}\"}
+";
+    let files = [
+        ("site.yml", play),
+        (
+            "group_vars/all.yml",
+            "mine: group\nclash: group\nhost: group\nunread: 1\n",
+        ),
+        (
+            "host_vars/localhost/main.yml",
+            "---\nhost: \"{{ clash }} host\"\n",
+        ),
+        ("roles/a/defaults/main.yml", "clash: a\n"),
+        (
+            "roles/a/tasks/main.yml",
+            "- debug: {msg: \"{{ clash }}\"}\n",
+        ),
+        ("roles/b/defaults/main.yml", "clash: b\n"),
+        (
+            "roles/b/tasks/main.yml",
+            "- debug: {msg: \"{{ clash }}\"}\n",
+        ),
+    ];
+    let root = project("localhost", &files);
+    let text = |module: &Module| String::from_utf8(module.files[0].1.clone()).unwrap();
+    let run = module(&root, "site.yml", LIMITS, Use::Run).unwrap();
+    let source = text(&run);
+    for line in [
+        "param clash: string = \"group\"\n",
+        "param host: string = \"$clash host\"\n",
+        "a:\n    clash: clash\n",
+        "b:\n    clash: clash\n",
+        "message \"$mine $clash $host\"\n",
+    ] {
+        assert!(source.contains(line), "{line:?} is not in {source}");
+    }
+    assert!(!source.contains("unread"), "{source}");
+    let at = place(&run, "site.rcl", "param host");
+    assert_eq!(at, "host_vars/localhost/main.yml:2");
+    let read = |module: &Module, path: &str| module.read.iter().any(|f| f.0 == Path::new(path));
+    assert!(read(&run, "group_vars/all.yml"));
+    let hosts = run.hosts.as_ref().unwrap();
+    assert!(hosts.local);
+    assert_eq!((&*hosts.file, hosts.line), ("site.yml", 1));
+
+    let entry = module(&root, "site.yml", LIMITS, Use::Entry).unwrap();
+    assert!(!text(&entry).contains("group"));
+    assert!(!read(&entry, "group_vars/all.yml"));
+    let note = "the files of group_vars and host_vars next to the playbook are not read";
+    let notes = |module: &Module| module.report.iter().any(|l| l.text.starts_with(note));
+    assert!(notes(&entry) && !notes(&run));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn hosts_of_a_play() {
+    let rows = [
+        ("localhost", "", Some("localhost"), true),
+        (
+            "[localhost, 127.0.0.1]",
+            "",
+            Some("localhost 127.0.0.1"),
+            true,
+        ),
+        ("\"::1\"", "", Some("::1"), true),
+        ("web", ", connection: local", Some("web"), true),
+        ("web:!db", "", Some("web !db"), false),
+        ("\"localhost,web\"", "", Some("localhost web"), false),
+        ("all", "", Some("all"), false),
+        ("\"{{ target }}\"", "", None, false),
+    ];
+    for (hosts, more, entries, local) in rows {
+        let text = format!("- {{hosts: {hosts}{more}, tasks: [{{command: a}}]}}\n");
+        let root = project("hosts", &[("site.yml", &text)]);
+        let play = module(&root, "site.yml", LIMITS, Use::Run).unwrap();
+        let got = play.hosts.unwrap();
+        let names = got.entries.map(|e| e.join(" "));
+        assert_eq!((names.as_deref(), got.local), (entries, local), "{hosts}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// Variables that move the work to another machine or user are no parameters.
+#[test]
+fn a_connection_of_localhost() {
+    let files = [
+        (
+            "site.yml",
+            "- hosts: localhost\n  tasks:\n    - command: a\n",
+        ),
+        (
+            "host_vars/localhost.yml",
+            "ansible_connection: ssh\nansible_host: web1\nansible_become: true\nansible_python_interpreter: python3\n",
+        ),
+        (
+            "group_vars/all.yml",
+            "ansible_connection: local\nansible_host: 127.0.0.1\n",
+        ),
+    ];
+    let root = project("connection", &files);
+    let run = module(&root, "site.yml", LIMITS, Use::Run).unwrap();
+    let report = run.report.iter();
+    let gaps = report.filter(|l| l.kind == rcl_convert::Kind::NotConverted);
+    let gaps: Vec<_> = gaps.map(|l| (&*l.file, l.line)).collect();
+    let file = "host_vars/localhost.yml";
+    assert_eq!(gaps, [(file, 1), (file, 2), (file, 3)]);
+    fs::remove_dir_all(&root).unwrap();
 }

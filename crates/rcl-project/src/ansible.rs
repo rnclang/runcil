@@ -1,13 +1,14 @@
-//! Roles and files of tasks of Ansible in an import (tool.md, section "Files
-//! of Ansible in an import"). The converter gives a module with its templates
-//! and resources. They stand in memory below a name that no path can spell,
-//! and every position in them is one of the files of Ansible.
+//! Files of Ansible in an import and as the entry (tool.md, sections "Files of
+//! Ansible in an import" and "Files of Ansible as the entry"). The converter
+//! gives a module with its templates and resources. They stand in memory below
+//! a name that no path can spell, and every position in them is one of the
+//! files of Ansible.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path};
 use std::sync::Arc;
 
-use rcl_convert::{Kind, Line};
+use rcl_convert::{Hosts, Kind, Line, Use};
 use rcl_diag::{Code, Diagnostic, Position, Source};
 use rcl_plan::{LineOrigin, Resource};
 
@@ -25,9 +26,17 @@ pub struct Remark {
     pub text: String,
 }
 
-/// The files of Ansible that the imports of a project name.
+/// The files of Ansible that the entry and the imports of a project name.
 #[derive(Default)]
 pub(super) struct Converted {
+    /// The name of the entry file, which can be a playbook.
+    pub entry: Option<String>,
+    /// The entry runs on this machine right after the check.
+    pub runs_here: bool,
+    /// Where the play of the entry runs.
+    pub hosts: Option<Hosts>,
+    /// The entries of the playbook that a run cannot have.
+    refused: Vec<Remark>,
     /// The names of the modules by those of the roles and files of tasks.
     modules: HashMap<String, Name>,
     /// Where the lines of the modules and templates come from.
@@ -47,20 +56,23 @@ pub(super) fn generated(name: &str) -> bool {
     name.contains("//")
 }
 
-/// Whether the project has a role or a file of tasks with this name.
+/// Whether `path` is the directory of a role: one with a file of tasks where a
+/// role has it.
+pub fn is_role(path: &Path) -> bool {
+    let tasks = path.join("tasks");
+    let main = ["main.yml", "main.yaml", "main"];
+    main.iter().any(|file| tasks.join(file).is_file())
+}
+
+/// Whether the project has a role, a file of tasks or a playbook with this
+/// name.
 fn is_ansible(root: &Path, name: &str) -> bool {
     let path = root.join(name);
-    let yaml = matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("yml" | "yaml")
-    );
-    let main = ["main.yml", "main.yaml", "main"];
     if path.is_dir() {
-        let tasks = path.join("tasks");
-        main.iter().any(|file| tasks.join(file).is_file())
-    } else {
-        yaml
+        return is_role(&path);
     }
+    let ending = path.extension().and_then(|e| e.to_str());
+    matches!(ending, Some("yml" | "yaml"))
 }
 
 /// The name of a file for a path of the converter, which can have `.` and
@@ -88,9 +100,17 @@ fn name_of(root: &Path, path: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
+fn remark(root: &Path, line: &Line) -> Remark {
+    Remark {
+        file: name_of(root, Path::new(&line.file)).unwrap_or_else(|| line.file.clone()),
+        line: line.line as u32,
+        text: line.text.clone(),
+    }
+}
+
 impl Converted {
-    /// The module for the import of `name`, or `name` itself if it is no file
-    /// of Ansible.
+    /// The module for `name`, the entry or the path of an import, or `name`
+    /// itself if it is no file of Ansible.
     pub fn module(&mut self, name: Name, reader: &mut Reader<'_>) -> Result<Name, Problem> {
         let Some(root) = reader.root().filter(|_| !name.standard) else {
             return Ok(name);
@@ -105,7 +125,12 @@ impl Converted {
             // The rules for paths come before what is in the file.
             reader.read(&name)?;
         }
-        let module = match rcl_convert::module(&root, &name.path, reader.limits()) {
+        let use_ = match self.entry.as_ref() == Some(&name.path) {
+            true if self.runs_here => Use::Run,
+            true => Use::Entry,
+            false => Use::Import,
+        };
+        let module = match rcl_convert::module(&root, &name.path, reader.limits(), use_) {
             Ok(module) => module,
             Err(error) => {
                 let place = match error.place {
@@ -140,6 +165,11 @@ impl Converted {
         for line in &module.report {
             self.remark(&root, line);
         }
+        self.refused
+            .extend(module.refused.iter().map(|line| remark(&root, line)));
+        if let Some(hosts) = module.hosts {
+            self.hosts = Some(hosts);
+        }
         let own = |path: &Path| format!("{}//{}", name.path, path.to_string_lossy());
         let entry = Name::project(own(&module.files[0].0));
         for (path, bytes) in module.files {
@@ -166,11 +196,7 @@ impl Converted {
     }
 
     fn remark(&mut self, root: &Path, line: &Line) {
-        let remark = Remark {
-            file: name_of(root, Path::new(&line.file)).unwrap_or_else(|| line.file.clone()),
-            line: line.line as u32,
-            text: line.text.clone(),
-        };
+        let remark = remark(root, line);
         let list = match line.kind {
             Kind::NotConverted => &mut self.gaps,
             Kind::Note => &mut self.notes,
@@ -220,6 +246,7 @@ impl Converted {
         let accepted: HashSet<&str> = accept.iter().map(|a| &*a.path).collect();
         let gaps = self.gaps.iter();
         gaps.filter(|gap| !accepted.contains(&*gap.file))
+            .chain(&self.refused)
             .map(|gap| {
                 let at = self.position(&gap.file, gap.line);
                 let message = format!("not converted: {}", gap.text);
