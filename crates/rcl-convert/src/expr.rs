@@ -5,6 +5,7 @@
 use rcl_value::func::regex::{Pattern, PatternError};
 
 use crate::args::Arg;
+use crate::by_system;
 use crate::jinja::{self, Args, Expr, Op, Piece};
 use crate::play::{Found, Play, Reason};
 use crate::roles::{Give, Take};
@@ -532,9 +533,12 @@ impl Play<'_> {
             Arg::Map(entries) => {
                 let mut fields = Vec::new();
                 for (k, v) in entries {
-                    fields.push((k.clone(), self.arg(v, None, line)?));
+                    fields.push((k.text.clone(), self.arg(v, None, line)?));
                 }
-                record_of(fields)
+                let mut record = record_of(fields)?;
+                let others = entries.iter().filter(|(k, _)| !k.string);
+                record.given.others = others.map(|(k, _)| k.text.clone()).collect();
+                Ok(record)
             }
         }
     }
@@ -761,6 +765,11 @@ impl Play<'_> {
         match b.ty.clone() {
             Ty::Record(fields) => {
                 let b = b.present()?;
+                if b.given.others.iter().any(|o| o == name) {
+                    return Err(format!(
+                        "the key {name} of the mapping is not a string, and Ansible does not find it with one"
+                    ));
+                }
                 let field = fields
                     .iter()
                     .find(|f| f.name == name)
@@ -925,7 +934,60 @@ impl Play<'_> {
         Ok(if known { test } else { both(exists, test) })
     }
 
+    /// The field of the mapping `base` that facts of the system choose, as in
+    /// `packages[ansible_os_family]`, and `other` where the mapping has none
+    /// for the system. `None` if the index has no facts.
+    fn by_fact(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        other: Typed,
+        line: usize,
+    ) -> Result<Option<Typed>, Reason> {
+        let b = self.expr(base, None, line)?;
+        let Ty::Record(fields) = &b.ty else {
+            return Ok(None);
+        };
+        let (others, names): (Vec<&str>, Vec<&str>) = fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .partition(|name| b.given.others.iter().any(|o| o == name));
+        let Some(rules) = by_system::keys(index, &names) else {
+            return Ok(None);
+        };
+        if !others.is_empty() {
+            let text = format!(
+                "these keys are left out, because they are not strings and a fact is one, so Ansible does not find them: {}",
+                others.join(", ")
+            );
+            self.note(line, text);
+        }
+        if by_system::FACTS.iter().any(|f| self.lookup(f).is_some()) {
+            return Err(crate::system_vars::FACT_IS_SET.into());
+        }
+        let (rules, unknown) = rules?;
+        if !unknown.is_empty() {
+            let text = format!(
+                "these keys are for no system that the converter knows, and are left out: {}",
+                unknown.join(", ")
+            );
+            self.note(line, text);
+        }
+        let mut out = other;
+        for rule in rules.iter().rev() {
+            let test = self.condition(&Arg::string(&rule.condition()), line)?;
+            let value = self.attr(base, &rule.file, line)?;
+            out = crate::system_vars::chosen(&test, value, out)
+                .ok_or("a default with another type than the value is not converted")?;
+        }
+        Ok(Some(out))
+    }
+
     fn index(&mut self, base: &Expr, index: &Expr, line: usize) -> Result<Typed, Reason> {
+        let missing = Typed::nothing("the key for this system");
+        if let Some(t) = self.by_fact(base, index, missing, line)? {
+            return Ok(t);
+        }
         let b = self.expr(base, None, line)?;
         match (b.ty.clone(), index) {
             (Ty::List(t), Expr::Int(n)) => {
@@ -1758,6 +1820,12 @@ impl Play<'_> {
         } else {
             Some(d.ty.clone())
         };
+        if let Expr::Index(base, index) = e
+            && !also_false
+            && let Some(t) = self.by_fact(base, index, d.clone(), line)?
+        {
+            return Ok(t);
+        }
         // The checker does not compare a value with one of another type, so
         // an unknown variable takes the type of its default.
         let t = self.expr(e, hint.as_ref(), line)?;

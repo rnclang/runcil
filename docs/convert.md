@@ -518,6 +518,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `x if c else y` | the same |
 | `x is defined`, `x is undefined` | `x has value`, `x is null` for a variable; `is present`, `is missing` for a field |
 | `x is none` | `x is null` |
+| `packages[ansible_os_family] \| default(d)` | `packages.Debian if system.os.family == "debian" else d`, with a condition for each key that names a system. The facts are those of the names of files, also joined, as in `ansible_os_family ~ '-' ~ ansible_distribution_major_version`. A key that is not a string, such as `7`, is left out with a note, because Ansible does not find it. Without a default the value is reported, and so is an index of other variables |
 | `x is version('1.2', '>=')` | `version.ge(x, "1.2")`, and `major >= 8` for a number. `1.2` and `1.2.0` are one version here, and in Ansible the longer one is later: a note says so where this can matter. A version with letters ends the run; reduce it with `regex_search` first. `strict` and `version_type` are reported |
 | `r is changed`, `r is failed`, `r is skipped` | `r.changed == true`, `r.failed`, `r.skipped` |
 | `r is succeeded` | `r.succeeded`; `not r.failed` for a step that can be skipped, because Ansible counts a skipped task as succeeded |

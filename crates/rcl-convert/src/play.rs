@@ -1385,7 +1385,8 @@ impl<'a> Play<'a> {
         if let Some(e) = node.get("environment") {
             match Arg::of(e) {
                 Arg::Map(entries) => {
-                    inh.env.extend(entries);
+                    inh.env
+                        .extend(entries.into_iter().map(|(k, v)| (k.text, v)));
                     inh.block_env = true;
                 }
                 _ => return Err("an environment that is not a mapping is not converted".into()),
@@ -3027,7 +3028,7 @@ fn vars_of(node: &Node) -> Result<Vec<(String, Arg)>, Reason> {
         return Ok(Vec::new());
     }
     match Arg::of(node) {
-        Arg::Map(entries) => Ok(entries),
+        Arg::Map(entries) => Ok(entries.into_iter().map(|(k, v)| (k.text, v)).collect()),
         _ => Err("vars is not a mapping".into()),
     }
 }

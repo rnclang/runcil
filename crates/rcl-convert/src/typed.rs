@@ -130,7 +130,7 @@ impl Ty {
             Arg::Map(entries) => {
                 let fields = entries.iter().map(|(name, v)| {
                     Some(Field {
-                        name: crate::value::is_name(name).then(|| name.clone())?,
+                        name: crate::value::is_name(&name.text).then(|| name.text.clone())?,
                         ty: Ty::of(v)?,
                         optional: false,
                     })
@@ -203,6 +203,8 @@ pub struct Given {
     element: Option<Box<Given>>,
     /// The texts of the fields of a record.
     fields: Vec<(String, Given)>,
+    /// The fields of the record whose keys are not strings in the YAML file.
+    pub others: Vec<String>,
 }
 
 impl Given {
@@ -279,6 +281,7 @@ impl Given {
             (Some(a), Some(b)) => Some(Box::new(a.or(*b))),
             (a, b) => a.or(b),
         };
+        out.others.extend(other.others);
         for (name, given) in other.fields {
             match out.fields.iter_mut().find(|(n, _)| *n == name) {
                 Some((_, own)) => *own = std::mem::take(own).or(given),

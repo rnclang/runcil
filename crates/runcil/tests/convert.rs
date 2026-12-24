@@ -2557,7 +2557,7 @@ const ROWS: &[Row] = &[
         paths: &["a.yml"],
         status: 1,
         has: &[
-            "a.yml:5: not converted: a variable of the playbook has the name of the fact in include_vars",
+            "a.yml:5: not converted: a variable of the playbook has the name of a fact of the system",
         ],
         lacks: &["match"],
     },
@@ -3359,6 +3359,38 @@ const ROWS: &[Row] = &[
             "param enabled",
             "param site: string\n\nfacts",
         ],
+    },
+    Row {
+        name: "keys that facts of the system choose",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    _tools:\n      default: [vim]\n      Debian: [nano]\n      Debian-12: [ed]\n      Debian-n/a: [joe]\n    tools: \"{{ _tools[ansible_os_family ~ '-' ~ ansible_distribution_major_version] | default(_tools[ansible_facts['os_family']] | default(_tools['default'])) }}\"\n    ports: {RedHat: 80, Debian: 81}\n    port: \"{{ ports[ansible_os_family] }}\"\n    name: Debian\n  tasks:\n    - package: {name: \"{{ tools }}\"}\n    - command: \"echo {{ ports[name] }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "tools: tools_2[\"Debian-12\"] if system.os.family == \"debian\" and (system.os.major ?? 0) == 12 else tools_2.Debian if system.os.family == \"debian\" else tools_2.default\n",
+            "a.yml:8: note: these keys are for no system that the converter knows, and are left out: Debian-n/a",
+            "a.yml:10: not converted: the value of port is not converted (the key for this system can be undefined",
+            "a.yml:14: not converted: a computed index is not converted",
+        ],
+        lacks: &["a.yml:8: not converted", "left out: Debian, "],
+    },
+    Row {
+        name: "keys that are not strings",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    a: {7: x, '8': y}\n    b: \"{{ a[ansible_distribution_major_version] | default('none') }}\"\n    c: \"{{ a['7'] }}\"\n    d: \"{{ a['8'] }}\"\n  tasks:\n    - command: \"echo {{ b }} {{ c }} {{ d }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "    b: a[\"8\"] if (system.os.major ?? 0) == 8 else \"none\"\n",
+            "    d: a[\"8\"]\n",
+            "a.yml:4: note: these keys are left out, because they are not strings and a fact is one, so Ansible does not find them: 7",
+            "a.yml:5: not converted: the value of c is not converted (the key 7 of the mapping is not a string",
+        ],
+        lacks: &[],
     },
     Row {
         name: "versions that Ansible compares in another way",
