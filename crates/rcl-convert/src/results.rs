@@ -93,6 +93,9 @@ impl Play<'_> {
     /// The field `name` of the result `r` where it is not the field of Runcil
     /// with that name.
     pub(crate) fn registered(&mut self, r: &Typed, name: &str) -> Result<Option<Typed>, Reason> {
+        if name == "changed" && r.code == "result" && self.st.result_changed.is_some() {
+            return Ok(self.st.result_changed.clone());
+        }
         let Some(task) = self.st.registered.get(&r.code).cloned() else {
             return Ok(None);
         };

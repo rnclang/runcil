@@ -179,6 +179,11 @@ pub struct State {
     pub(crate) registered: HashMap<String, Registered>,
     /// The name of an iteration in an expression about a loop.
     pub(crate) iteration: Option<String>,
+    /// What `changed` of `result` is in a condition after a try, where the
+    /// field of Runcil has another value.
+    pub(crate) result_changed: Option<Typed>,
+    /// The defaults of the role that are values, because they read a secret.
+    pub(crate) fixed: Vec<String>,
     /// The names of the scenario that `include_vars` gave.
     pub(crate) included: HashSet<String>,
     /// Variables of the play that are not converted yet: a value that reads
@@ -1521,6 +1526,16 @@ impl<'a> Play<'a> {
         let kind = ops
             .last()
             .map_or(typed::Kind::Other, |op| kind_of(&op.step.head));
+        // A command always changes something in Ansible, and changed_when is
+        // evaluated before the other conditions.
+        self.st.result_changed = (kind == typed::Kind::Process).then(|| Typed::bool(true));
+        let changed_when = match node.get("changed_when") {
+            Some(c) => Some(self.result_cond(&Arg::of(c), register.as_deref(), kind, line)?),
+            None => None,
+        };
+        if changed_when.is_some() {
+            self.st.result_changed.clone_from(&changed_when);
+        }
         if let Some(u) = &until {
             if node.get("failed_when").is_some() {
                 return Err("until together with failed_when is not converted".into());
@@ -1542,13 +1557,11 @@ impl<'a> Play<'a> {
             let c = self.result_cond(&Arg::of(f), register.as_deref(), kind, line)?;
             policy.push(Prop::expr("failedWhen", c.code));
         }
-        let changed_when = match node.get("changed_when") {
-            Some(c) => Some(
-                self.result_cond(&Arg::of(c), register.as_deref(), kind, line)?
-                    .code,
-            ),
-            None => None,
-        };
+        self.st.result_changed = None;
+        let changed_when = changed_when.map(|c| c.code);
+        if each.is_some() && !inh.ignore_errors && ops.iter().any(|op| op.host || op.process) {
+            self.note(line, crate::modules::ENDS_EARLY.to_owned());
+        }
         if !notify.is_empty() && each.is_some() && inh.ignore_errors {
             self.note(
                 line,
@@ -2374,7 +2387,7 @@ impl<'a> Play<'a> {
         }
         let before = self.st.clone();
         match self.value(name, arg, line) {
-            Ok((_, t)) if self.defaults => {
+            Ok((value, t)) if self.defaults => {
                 self.st.pending.remove(name);
                 if self.st.facts != before.facts || self.st.host != before.host {
                     self.st = before;
@@ -2384,28 +2397,16 @@ impl<'a> Play<'a> {
                     self.unread_value(line, name, shown_type(arg), &reason);
                     return true;
                 }
-                if let Err(reason) = self.default_of(line, name, arg, t) {
+                if t.secret {
+                    self.secret_default(line, name, arg, (value, t), out);
+                } else if let Err(reason) = self.default_of(line, name, arg, t) {
                     self.unread_value(line, name, shown_type(arg), &reason);
                 }
                 true
             }
             Ok((value, t)) => {
                 self.st.pending.remove(name);
-                let ident = self.fresh(name, line, "variable");
-                if let Some(parts) = t.parts
-                    && parts.len() > 1
-                {
-                    self.st.parts.insert(ident.clone(), parts);
-                }
-                self.remember(&ident, arg, false);
-                let binding = Binding {
-                    known: t.known,
-                    given: t.given,
-                    secret: t.secret,
-                    ..Binding::new(ident.clone(), t.ty)
-                };
-                self.bind(name, binding);
-                out.push((ident, value));
+                self.play_value(line, name, arg, (value, t), out);
                 true
             }
             Err(reason) if reason == WAIT && !last => {
@@ -2417,6 +2418,64 @@ impl<'a> Play<'a> {
                 self.st.pending.remove(name);
                 self.unread_value(line, name, shown_type(arg), &reason);
                 true
+            }
+        }
+    }
+
+    /// Adds a variable to the values `out`.
+    fn play_value(
+        &mut self,
+        line: usize,
+        name: &str,
+        arg: &Arg,
+        (value, t): (Value, Typed),
+        out: &mut Vec<(String, Value)>,
+    ) {
+        let ident = self.fresh(name, line, "variable");
+        if let Some(parts) = t.parts
+            && parts.len() > 1
+        {
+            self.st.parts.insert(ident.clone(), parts);
+        }
+        self.remember(&ident, arg, false);
+        let binding = Binding {
+            known: t.known,
+            given: t.given,
+            secret: t.secret,
+            ..Binding::new(ident.clone(), t.ty)
+        };
+        self.bind(name, binding);
+        out.push((ident, value));
+    }
+
+    /// Writes a default of a role that reads a secret. The default of a
+    /// parameter cannot read one, so it is a value, unless something outside
+    /// of the role gives the variable.
+    fn secret_default(
+        &mut self,
+        line: usize,
+        name: &str,
+        arg: &Arg,
+        value: (Value, Typed),
+        out: &mut Vec<(String, Value)>,
+    ) {
+        if self.project.in_inventory(name) {
+            let reason = "it reads a secret, which the default of a parameter cannot, and the inventory sets the variable too";
+            self.unread_value(line, name, shown_type(arg), reason);
+            return;
+        }
+        match self.given_outside(name, line) {
+            Some(Ok(b)) => self.bind(name, b),
+            Some(Err(reason)) => self.unread_value(line, name, shown_type(arg), &reason),
+            None => {
+                self.note(
+                    line,
+                    format!(
+                        "the default {name} reads a secret: it is a value here and no parameter"
+                    ),
+                );
+                self.st.fixed.push(name.to_owned());
+                self.play_value(line, name, arg, value, out);
             }
         }
     }
@@ -2676,9 +2735,12 @@ fn kind_of(head: &str) -> typed::Kind {
 fn until_failed(c: &Typed, kind: typed::Kind, judged: bool) -> Option<String> {
     if matches!(
         c.code.as_str(),
-        "result.exitCode == 0" | "result.succeeded" | "not result.failed"
+        "true" | "result.exitCode == 0" | "result.succeeded" | "not result.failed"
     ) {
         return None;
+    }
+    if c.constant() == Some(false) {
+        return Some("true".to_owned());
     }
     let failed = c.negated();
     Some(match kind {

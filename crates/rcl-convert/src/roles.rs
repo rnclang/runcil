@@ -11,7 +11,7 @@ use std::rc::Rc;
 use crate::args::{Arg, Args};
 use crate::become_user::{Ask, Elevation};
 use crate::listeners::{Call, Listener, lost};
-use crate::modules::THROUGH_LINKS;
+use crate::modules::{ENDS_EARLY, THROUGH_LINKS};
 use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in};
 use crate::source::{File, Item, Param, Prop, Step, Value};
 use crate::typed::{Absent, Given, Ty, Typed};
@@ -75,10 +75,12 @@ impl Project {
         let place = |file: &str| inputs.iter().position(|i| i == file);
         out.report
             .sort_by_key(|l| (place(&l.file).unwrap_or(usize::MAX), l.line));
-        // This one holds for every such task, so the first place is enough.
-        let mut links = false;
-        out.report
-            .retain(|l| l.text != THROUGH_LINKS || !std::mem::replace(&mut links, true));
+        // These hold for every such task, so the first place is enough.
+        for text in [THROUGH_LINKS, ENDS_EARLY] {
+            let mut seen = false;
+            out.report
+                .retain(|l| l.text != text || !std::mem::replace(&mut seen, true));
+        }
         // The module of a role that runs another role imports a file above its
         // own directory, which only a project may do.
         let name = PathBuf::from("runcil.yaml");
@@ -357,6 +359,8 @@ pub struct Module {
     pub takes: Vec<Take>,
     /// The variables that it sets.
     pub sets: Vec<String>,
+    /// Its defaults that are values, because they read a secret.
+    pub(crate) fixed: Vec<String>,
     /// It comes from a role, with defaults of its own.
     pub role: bool,
     /// The names of its handlers, each with the text of the handler.
@@ -774,6 +778,7 @@ fn close(
         name,
         takes: std::mem::take(&mut p.st.takes),
         sets,
+        fixed: std::mem::take(&mut p.st.fixed),
         role: handlers.is_some(),
         handlers: handlers.unwrap_or_default(),
         ran: std::mem::take(&mut p.st.ran),
@@ -1025,8 +1030,12 @@ impl Play<'_> {
                 self.st.hidden.insert(name, reason);
             }
         }
+        let mut steps = Vec::new();
         if let Some((input, defaults)) = &role.defaults {
-            self.reading(input, |p| p.role_defaults(defaults, read, &in_vars));
+            let values = self.reading(input, |p| p.role_defaults(defaults, read, &in_vars));
+            if !values.is_empty() {
+                steps.push(Item::Values(Vec::new(), values));
+            }
         }
         self.st.hidden.clear();
         let shared = shared
@@ -1034,7 +1043,6 @@ impl Play<'_> {
             .filter(|(n, _)| !in_vars.contains(n))
             .collect::<HashMap<_, _>>();
         self.st.hidden.extend(shared);
-        let mut steps = Vec::new();
         if let Some((input, vars)) = &role.vars {
             let taken = self.st.takes.len();
             let values = self.reading(input, |p| p.play_vars(vars));
@@ -1086,8 +1094,14 @@ impl Play<'_> {
         file
     }
 
-    /// The defaults of a role as parameters with defaults.
-    fn role_defaults(&mut self, defaults: &Node, read: &HashSet<String>, in_vars: &[String]) {
+    /// The defaults of a role as parameters with defaults. The result has
+    /// those that read a secret.
+    fn role_defaults(
+        &mut self,
+        defaults: &Node,
+        read: &HashSet<String>,
+        in_vars: &[String],
+    ) -> Vec<(String, Value)> {
         let mut wanted = Vec::new();
         for (k, v) in defaults.entries().unwrap_or_default() {
             let name = k.text().unwrap_or_default();
@@ -1114,9 +1128,9 @@ impl Play<'_> {
             ..defaults.clone()
         };
         self.defaults = true;
-        let left = self.play_vars(&node);
+        let values = self.play_vars(&node);
         self.defaults = false;
-        debug_assert!(left.is_empty(), "a default is a parameter");
+        values
     }
 
     /// Runs `f` where `input` is the file that is read.
@@ -1158,10 +1172,20 @@ impl Play<'_> {
     /// What the caller of this module knows about `name`, where the module
     /// itself does not define it.
     pub(crate) fn hinted(&mut self, name: &str, line: usize) -> Option<Result<Binding, Reason>> {
-        let Some(hint) = self.outer.hints.get(name).cloned() else {
-            let vaulted = self.project.is_vaulted(name);
-            return vaulted.then(|| Ok(self.vaulted(name, line)));
-        };
+        let given = self.given_outside(name, line);
+        if given.is_none() && self.project.is_vaulted(name) {
+            return Some(Ok(self.vaulted(name, line)));
+        }
+        given
+    }
+
+    /// Declares `name` as the caller of this module has it, if it has it.
+    pub(crate) fn given_outside(
+        &mut self,
+        name: &str,
+        line: usize,
+    ) -> Option<Result<Binding, Reason>> {
+        let hint = self.outer.hints.get(name).cloned()?;
         if !hint.secret {
             let b = self.parameter(name, hint.ty, None, hint.nullable, line);
             self.gives(name, hint.given.clone());
@@ -1758,6 +1782,9 @@ impl Play<'_> {
         self.settled(&own_names(node), &sets, &input.path)?;
         let mut inner = inh.clone();
         if let Some(w) = node.get("when") {
+            // The caller read the condition too, so what it tells is known
+            // by now, and the condition would leave it out.
+            self.st.known.clone_from(&inh.known);
             let c = self.cond(&Arg::of(w), node.line)?;
             inner.known.extend_from_slice(&c.yes);
             inner.when.push(c);
@@ -1871,6 +1898,16 @@ impl Play<'_> {
             return Err(format!("a task of {}: {reason}", module.name));
         }
         self.settled(names, &module.sets, &module.name)?;
+        if let Some(name) = module
+            .fixed
+            .iter()
+            .find(|n| self.lookup(n).is_some() || self.outer.hints.contains_key(*n))
+        {
+            return Err(format!(
+                "{name} has a value here, and the module {} computes it from a secret: declare a secret for it in the module and give it",
+                module.name
+            ));
+        }
         self.module_tags(module, inh, node)?;
         for name in &module.sets {
             if inh.reads.contains(name) {

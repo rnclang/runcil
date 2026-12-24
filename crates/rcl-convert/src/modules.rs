@@ -744,6 +744,9 @@ fn service(
 /// once, because it holds for every such task.
 pub(crate) const THROUGH_LINKS: &str = "if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes";
 
+/// The note about a loop with an item that fails, once in a report too.
+pub(crate) const ENDS_EARLY: &str = "a loop ends at the first item that fails, and in Ansible the other items run before the task fails: this holds for every loop. maxFailures lets more items run";
+
 /// `copy` and `template`: a file with a content.
 fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let dest = args
@@ -1152,40 +1155,64 @@ fn exec(command: Value) -> Step {
     }
 }
 
-/// Whether `script` has more than one command: a `;` or a line break outside
-/// of quotes, between other text.
+/// Whether `script` has more than one command: a `;` or a line break between
+/// other text. Those in quotes count only inside of `$(...)` and backquotes,
+/// where commands stand too.
 fn several_commands(script: &str) -> bool {
-    let mut quote = None;
-    let mut chars = script.trim().chars();
+    // The quotes, parentheses and backquotes around the character.
+    let mut around: Vec<char> = Vec::new();
+    let mut before = ' ';
+    let mut chars = script.trim().chars().peekable();
     while let Some(c) = chars.next() {
-        match (quote, c) {
-            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+        let last = std::mem::replace(&mut before, c);
+        match (around.last(), c) {
+            (Some('\''), '\'') | (Some('"'), '"') | (Some('('), ')') => {
+                around.pop();
+            }
             (Some('\''), _) => {}
             (_, '\\') => {
                 chars.next();
             }
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(c),
-            (None, ';' | '\n') => return true,
-            (None, _) => {}
+            (_, '`') => match around.iter().rposition(|a| *a == '`') {
+                Some(open) => around.truncate(open),
+                None => around.push(c),
+            },
+            (Some('"'), '(') if last == '$' => around.push(c),
+            (Some('"'), _) => {}
+            (_, '\'' | '"' | '(') => around.push(c),
+            (_, ';' | '\n') => return true,
+            // A quote in a comment opens nothing.
+            (_, '#') if last.is_whitespace() || last == '(' => {
+                while chars.next_if(|c| *c != '\n').is_some() {}
+            }
+            _ => {}
         }
     }
     false
 }
 
-/// Whether the first command of `script` turns on `-e` itself.
+/// Whether the first command of `script` is a `set` that turns on `-e`.
 fn stops_at_failure(script: &str) -> bool {
     let first = script
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty() && !l.starts_with('#'))
         .unwrap_or_default();
-    let mut words = first.split([' ', ';']);
-    words.next() == Some("set")
-        && (words
-            .clone()
-            .any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('e'))
-            || words.any(|w| w == "errexit") && first.contains("-o"))
+    let command = first.split([';', '&', '|']).next().unwrap_or_default();
+    let mut words = command.split_whitespace();
+    if words.next() != Some("set") {
+        return false;
+    }
+    // The options end at the first word that is none, and at `--`.
+    while let Some(word) = words.next() {
+        let Some(letters) = word.strip_prefix('-').filter(|l| !l.starts_with('-')) else {
+            return false;
+        };
+        if letters.contains('e') || letters.contains('o') && words.next() == Some("errexit") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Places of a script where a shell reads the text of a value as an

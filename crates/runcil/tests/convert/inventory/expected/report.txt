@@ -1,4 +1,5 @@
 hosts.ini:22: note: ansible_python_interpreter is left out: Runcil needs no Python
+site.yml:5: note: a loop ends at the first item that fails, and in Ansible the other items run before the task fails: this holds for every loop. maxFailures lets more items run
 site.yml:10: note: the variable admins became the parameter admins
 site.yml:11: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
 site.yml:11: note: the variable ntp_servers became the parameter ntp_servers

@@ -1,5 +1,6 @@
 users/defaults/main.yml:52: not converted: the value of users_group is not converted (a value is empty): give it as the parameter users_group
 users/tasks/manage.yml:3: note: the variable users_group became the parameter users_group
+users/tasks/manage.yml:9: note: a loop ends at the first item that fails, and in Ansible the other items run before the task fails: this holds for every loop. maxFailures lets more items run
 users/tasks/manage.yml:13: note: the variable users_groups became the parameter users_groups
 users/tasks/manage.yml:15: note: the variable users_user_create became the parameter users_user_create
 users/tasks/manage.yml:15: note: the variable users_home_create became the parameter users_home_create
