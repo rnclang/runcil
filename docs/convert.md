@@ -325,6 +325,8 @@ that only some systems have, can be null in the scenario. Ansible fails a task
 that reads it, if the task runs. A step in front of the task does the same:
 
 ```rcl
+param port: int? = null
+
 fail "The variable port has no value":
     when: port is null
 
