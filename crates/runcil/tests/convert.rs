@@ -6094,13 +6094,51 @@ const ROWS: &[Row] = &[
         lacks: &["main_3"],
     },
     Row {
+        name: "packages of pacman",
+        files: &[(
+            "play.yml",
+            "- hosts: all\n  tasks:\n    - community.general.pacman: {name: [nginx, jq], state: present, update_cache: true, force: false}\n    - pacman: {pkg: tree, state: removed}\n    - pacman: {update_cache: true}\n    - pacman: {update_cache: true, upgrade: true}\n    - pacman: {name: jq, state: latest}\n",
+        )],
+        paths: &["play.yml"],
+        status: 0,
+        has: &[
+            "package [\"nginx\", \"jq\"]:\n    refresh: true\n",
+            "package \"tree\":\n    state: \"absent\"\n",
+            "exec \"pacman --sync --refresh\"\n",
+            "package.upgrade:\n    refresh: true\n",
+            "package \"jq\":\n    state: \"latest\"\n",
+            "play.yml:4: note: a group is not removed: pacman of Ansible removes the packages of a group with the name, and package only a package with it",
+            "play.yml:6: note: package.upgrade stops if the upgrade would remove a package, where pacman of Ansible replaces it",
+        ],
+        lacks: &["play.yml:3: note", "play.yml:7: note"],
+    },
+    Row {
+        name: "options of pacman that have no form",
+        files: &[(
+            "play.yml",
+            "- hosts: all\n  tasks:\n    - pacman: {name: a, state: absent, force: true}\n    - pacman: {name: a, state: absent, extra_args: --recursive}\n    - pacman: {name: a, reason: dependency}\n    - pacman: {name: \"*\", state: latest}\n    - pacman: {name: core/a}\n    - pacman: {name: a=1.0-1}\n    - pacman: {name: a, upgrade: true}\n",
+        )],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "play.yml:3: not converted: force of pacman is not converted",
+            "play.yml:4: not converted: the option extra_args of pacman is not converted",
+            "play.yml:5: not converted: the option reason of pacman is not converted",
+            "play.yml:6: not converted: the package * is not converted",
+            "play.yml:7: not converted: the package core/a is not converted",
+            "play.yml:8: not converted: the package a=1.0-1 is not converted",
+            "play.yml:9: not converted: upgrade together with name is not converted",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "the result of a task that is not converted",
         files: &[
             (
                 "play.yml",
-                "- hosts: all\n  tasks:\n    - pacman: {name: a}\n      when: ansible_os_family == 'Archlinux'\n      register: r\n    - command: b\n      when: r is changed\n    - command: c\n      when: r is skipped\n    - command: \"echo {{ r.stdout }}\"\n    - include_tasks: arch.yml\n      when: ansible_os_family == 'Archlinux'\n    - command: d\n      when: q is defined and q.changed\n",
+                "- hosts: all\n  tasks:\n    - homebrew: {name: a}\n      when: ansible_os_family == 'Archlinux'\n      register: r\n    - command: b\n      when: r is changed\n    - command: c\n      when: r is skipped\n    - command: \"echo {{ r.stdout }}\"\n    - include_tasks: arch.yml\n      when: ansible_os_family == 'Archlinux'\n    - command: d\n      when: q is defined and q.changed\n",
             ),
-            ("arch.yml", "- pacman: {name: b}\n  register: q\n"),
+            ("arch.yml", "- homebrew: {name: b}\n  register: q\n"),
         ],
         paths: &["play.yml"],
         status: 1,

@@ -90,10 +90,11 @@ pub enum Out {
 }
 
 /// The modules of the subset, by their short names.
-const MODULES: [&str; 36] = [
+const MODULES: [&str; 37] = [
     "apt",
     "dnf",
     "yum",
+    "pacman",
     "package",
     "service",
     "systemd",
@@ -140,7 +141,8 @@ pub fn short_name(module: &str) -> Option<&'static str> {
         .unwrap_or(module);
     if module.starts_with("ansible.posix.")
         && !matches!(short, "authorized_key" | "sysctl" | "mount")
-        || module.starts_with("community.general.") && !matches!(short, "timezone" | "ini_file")
+        || module.starts_with("community.general.")
+            && !matches!(short, "timezone" | "ini_file" | "pacman")
     {
         return None;
     }
@@ -196,7 +198,7 @@ pub fn form(module: &str) -> Form {
 /// Converts the call of `module`.
 pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<Out, Reason> {
     let ops = match module {
-        "apt" | "dnf" | "yum" | "package" => package(p, module, args, line)?,
+        "apt" | "dnf" | "yum" | "pacman" | "package" => package(p, module, args, line)?,
         "service" | "systemd" => service(p, module, args, line)?,
         "copy" | "template" => copy(p, module, args, line)?,
         "file" => file(p, args, line)?,
@@ -314,10 +316,11 @@ fn only_off(p: &mut Play<'_>, args: &mut Args, names: &[&str], line: usize) -> R
     Ok(())
 }
 
-/// Whether the task has `state: absent`.
+/// Whether the task has `state: absent`, or `removed` as a package manager
+/// says.
 fn removes(args: &Args) -> bool {
     let mut entries = args.entries.iter();
-    entries.any(|(k, v)| k == "state" && v.literal_text() == Some("absent"))
+    entries.any(|(k, v)| k == "state" && matches!(v.literal_text(), Some("absent" | "removed")))
 }
 
 /// The literal Boolean of the option `names`, if the call has it.
@@ -540,7 +543,7 @@ fn package(
 ) -> Result<Vec<Op>, Reason> {
     let names = match module {
         // An empty name is none for apt.
-        "apt" => args
+        "apt" | "pacman" => args
             .get(&["name", "package", "pkg"])
             .filter(|a| a.scalar() != Some(&Scalar::Null)),
         "package" => args.get(&["name"]),
@@ -569,9 +572,15 @@ fn package(
         }
         _ => update,
     };
-    let every = matches!(&names, Some(Arg::Scalar { value: Scalar::Str(s), .. }) if s == "*");
+    let every = module != "pacman"
+        && matches!(&names, Some(Arg::Scalar { value: Scalar::Str(s), .. }) if s == "*");
+    if module == "pacman" {
+        only_off(p, args, &["force", "remove_nosave"], line)?;
+    }
     // upgrade of apt: full and dist may remove packages, as allowRemove.
-    let (upgrade, allow_remove) = if module == "apt" {
+    let (upgrade, allow_remove) = if module == "pacman" {
+        (opt_bool(p, args, &["upgrade"], line)? == Some(true), false)
+    } else if module == "apt" {
         match args.get(&["upgrade"]) {
             None => (false, false),
             Some(a) => match a.literal_text().map(str::to_ascii_lowercase).as_deref() {
@@ -614,17 +623,27 @@ fn package(
         return Ok(vec![Op::host(step)]);
     }
     let Some(names) = names else {
-        if refresh == "true" && module == "apt" {
+        let command = match module {
+            "apt" => "apt-get update",
+            "pacman" => "pacman --sync --refresh",
+            _ => "",
+        };
+        if refresh == "true" && !command.is_empty() {
             // The state of no package.
             args.ignore(&["state"]);
-            return Ok(vec![Op::command(Step::new(
-                "exec",
-                Some(source::string("apt-get update")),
-            ))]);
+            let command = Some(source::string(command));
+            return Ok(vec![Op::command(Step::new("exec", command))]);
         }
         return Err(format!("{module} without name is not converted"));
     };
     package_names(module, &names)?;
+    if module == "pacman" && removes(args) {
+        p.note(
+            line,
+            "a group is not removed: pacman of Ansible removes the packages of a group with the name, and package only a package with it"
+                .into(),
+        );
+    }
     let mut version = None;
     let mut guard = None;
     let primary = match &names {
@@ -703,7 +722,7 @@ fn package(
     } else if refresh != "false" {
         step.prop("refresh", refresh);
     }
-    if module != "apt"
+    if !matches!(module, "apt" | "pacman")
         && let Some(a) = args.get(&["enablerepo"])
         && let Some(names) = repositories(p, &a, line)?
     {

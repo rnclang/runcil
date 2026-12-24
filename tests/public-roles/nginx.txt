@@ -10,7 +10,7 @@ nginx/tasks/main.yml:24: note: the task is left out: Runcil does not run on the 
 nginx/tasks/main.yml:37: not converted: the tag block of Jinja2 at line 6 of the template is not converted, in the template nginx.conf.j2
 nginx/tasks/main.yml:48: note: the state nginx_service_state is started or stopped here, and a run that gives restarted or reloaded fails: write service.restart for it
 nginx/vars/Debian.yml:9: note: the variable __nginx_user is named nginx_user_2
-nginx/tasks/setup-Archlinux.yml:2: not converted: the module pacman is not in the basic subset
+nginx/tasks/setup-Archlinux.yml:2: note: the variable nginx_package_name became the parameter nginx_package_name
 nginx/tasks/setup-Debian.yml:6: not converted: the option default_release of apt is not converted
 nginx/tasks/setup-Suse.yml:2: not converted: the module zypper_repository is not in the basic subset
 nginx/tasks/setup-Suse.yml:2: note: the variable nginx_zypper_repo_enabled became the parameter nginx_zypper_repo_enabled
