@@ -561,6 +561,10 @@ fn filter_type(filter: &str, _args: &Args, want: Option<&Ty>) -> Option<Ty> {
     match filter {
         "int" => Some(Ty::Int),
         "bool" => Some(Ty::Bool),
+        "list" => match want {
+            Some(list @ Ty::List(_)) => Some(list.clone()),
+            _ => Some(Ty::strings()),
+        },
         "join" | "unique" | "sort" | "first" | "last" => Some(Ty::strings()),
         "default" | "d" => want.cloned(),
         "to_json" | "to_yaml" | "length" | "count" => None,

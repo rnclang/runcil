@@ -1393,6 +1393,14 @@ impl Play<'_> {
                     Ty::Str,
                 )
             }
+            // A list stays as it is. Jinja2 splits a text into its characters.
+            ("list", 0) => {
+                let t = self.expr(e, want.or(list), line)?.present()?;
+                match t.ty {
+                    Ty::List(_) | Ty::Empty => Ok(t),
+                    _ => Err("the filter list is converted only for a list".into()),
+                }
+            }
             ("join", 0 | 1) => {
                 let t = self.expr(e, list, line)?.present()?;
                 let separator = match args.list.first() {
@@ -1781,7 +1789,8 @@ impl Play<'_> {
 }
 
 /// The filters of the list in docs/convert.md.
-const LISTED: [&str; 23] = [
+const LISTED: [&str; 24] = [
+    "list",
     "lower",
     "upper",
     "trim",
@@ -1849,6 +1858,41 @@ fn choice(test: &Typed, then: Typed, other: Typed) -> Option<Typed> {
         given: then.given.or(other.given),
         ..Typed::new(code, ty, level::IF)
     })
+}
+
+/// `then` where `test` is true, and else the value from before.
+pub(crate) fn replaced(test: &Typed, then: Typed, before: Typed) -> Option<Typed> {
+    let absent = match before.absent.clone() {
+        Absent::Never => {
+            // `x if x is null else x` is the operator for a default.
+            let null = format!("{} is null", before.at(level::SUM));
+            if test.code == null {
+                let ty = then.ty.common(&before.ty)?;
+                let code = format!("{} ?? {}", before.at(level::OR), then.at(level::ELSE));
+                return Some(Typed {
+                    secret: then.secret || before.secret,
+                    given: before.given.or(then.given),
+                    ..Typed::new(code, ty, level::ELSE)
+                });
+            }
+            Absent::Never
+        }
+        absent @ Absent::Undefined(_) => absent,
+        _ => return None,
+    };
+    if before.code == "null" {
+        let code = format!(
+            "{} if {} else null",
+            then.at(level::ELSE),
+            test.at(level::ELSE)
+        );
+        return Some(Typed {
+            absent,
+            secret: test.secret || then.secret,
+            ..Typed::new(code, then.ty, level::IF)
+        });
+    }
+    choice(test, then, before).map(|t| Typed { absent, ..t })
 }
 
 /// `a and b`.

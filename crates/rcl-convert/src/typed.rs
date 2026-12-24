@@ -410,6 +410,14 @@ impl Typed {
         }
     }
 
+    /// The variable `name` where nothing gives it a value.
+    pub fn nothing(name: &str) -> Typed {
+        Typed {
+            absent: Absent::Undefined(name.to_owned()),
+            ..Typed::new("null", Ty::Empty, level::ATOM)
+        }
+    }
+
     /// A condition with its negation.
     pub fn test(code: String, level: u8, not: String, not_level: u8) -> Typed {
         Typed {

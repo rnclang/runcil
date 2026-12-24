@@ -359,6 +359,8 @@ pub struct Module {
     pub takes: Vec<Take>,
     /// The variables that it sets.
     pub sets: Vec<String>,
+    /// Those of them that it sets also where its caller gives them.
+    pub(crate) replaces: Vec<String>,
     /// Its defaults that are values, because they read a secret.
     pub(crate) fixed: Vec<String>,
     /// It comes from a role, with defaults of its own.
@@ -773,10 +775,16 @@ fn close(
     if let Err(e) = p.project.write(&path, &file) {
         p.project.fail(e);
     }
+    // `sets` has a name once for each task that sets it.
+    let count = |name: &String| sets.iter().filter(|n| *n == name).count();
+    let left = |name: &String| p.st.left.iter().filter(|(n, ..)| n == name).count();
+    let replaces = sets.iter().filter(|n| left(n) < count(n));
+    let replaces = replaces.cloned().collect();
     Rc::new(Module {
         path,
         name,
         takes: std::mem::take(&mut p.st.takes),
+        replaces,
         sets,
         fixed: std::mem::take(&mut p.st.fixed),
         role: handlers.is_some(),
@@ -1897,7 +1905,7 @@ impl Play<'_> {
         {
             return Err(format!("a task of {}: {reason}", module.name));
         }
-        self.settled(names, &module.sets, &module.name)?;
+        self.settled(names, &module.replaces, &module.name)?;
         if let Some(name) = module
             .fixed
             .iter()

@@ -2621,8 +2621,8 @@ const ROWS: &[Row] = &[
         paths: &["a.yml"],
         status: 1,
         has: &[
-            "a.yml:3: not converted: include_vars with a condition or a loop",
-            "a.yml:5: not converted: include_vars with a condition or a loop",
+            "a.yml:3: not converted: include_vars with a condition",
+            "a.yml:5: not converted: include_vars with a loop",
             "a.yml:7: not converted: include_vars",
             "a.yml:9: not converted: the option name of include_vars",
             "a.yml:12: not converted: include_vars is converted only for one file",
@@ -4201,6 +4201,77 @@ const ROWS: &[Row] = &[
         ],
         lacks: &[],
     },
+    Row {
+        name: "set_fact with a condition",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars: {base: vim, mode: dev, level: 1}\n  tasks:\n    - set_fact: {tool_name: \"{{ base }}\"}\n      when: tool_name is not defined\n    - command: a1 {{ tool_name }}\n    - set_fact: {tool: yum-cron}\n      when: ansible_distribution_major_version | int < 8\n    - command: a2 {{ tool }}\n      when: tool is defined\n    - command: a3 {{ tool }}\n    - set_fact: {tool: dnf-automatic}\n      when: base == 'vim'\n    - command: a4 {{ tool | default('none') }}\n    - set_fact: {mode: prod, other: \"{{ mode }}-x\"}\n      when: base == 'vim'\n    - command: a5 {{ mode }}\n    - set_fact: {pkgs: [a, b]}\n      when: pkgs is not defined\n    - package: {name: \"{{ pkgs | list }}\"}\n    - set_fact: {level: high}\n      when: base == 'x'\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "param tool_name: string? = null\nparam pkgs: list[string]? = null\n",
+            "values:\n    tool_name_2: tool_name ?? base\n\nexec \"a1 $tool_name_2\"\n",
+            "values:\n    tool: \"yum-cron\" if (system.os.major ?? 0) < 8 else null\n\nexec \"a2 $tool\":\n    when: tool has value\n",
+            "a.yml:11: not converted: tool can be undefined there",
+            "values:\n    tool_2: \"dnf-automatic\" if base == \"vim\" else tool\n\nexec \"a4 $(tool_2 ?? \"none\")\"\n",
+            "values:\n    mode_2: \"prod\" if base == \"vim\" else mode\n    other: \"$mode-x\" if base == \"vim\" else null\n\nexec \"a5 $mode_2\"\n",
+            "values:\n    pkgs_2: pkgs ?? [\"a\", \"b\"]\n\npackage pkgs_2\n",
+            "a.yml:21: not converted: level has a value of another type where the condition is false",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "set_fact in a file of tasks with a condition",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {how: a}\n  tasks:\n    - import_tasks: b.yml\n      when: how == 'a'\n    - command: ls {{ dir | default('/') }}\n",
+            ),
+            (
+                "b.yml",
+                "- set_fact: {dir: /srv}\n- set_fact: {dir: /opt}\n  when: how != 'b'\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "dir: \"/srv\" if how == \"a\" else null\n",
+            "dir_2: \"/opt\" if how == \"a\" and how != \"b\" else dir\n",
+            "exec \"ls $(dir_2 ?? \"/\")\"\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a role that computes a default with set_fact",
+        files: &[
+            (
+                "site.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - include_role: {name: r}\n    - include_role: {name: r}\n      vars: {r_user: www}\n    - include_role: {name: s}\n      vars: {s_user: www}\n    - include_role: {name: s}\n      vars: {s_dir: /srv}\n",
+            ),
+            ("roles/r/vars/main.yml", "__r_user: nginx\n"),
+            (
+                "roles/s/tasks/main.yml",
+                "- set_fact: {s_user: nginx}\n  when: s_user is not defined\n- set_fact: {s_dir: /opt}\n- file: {path: \"{{ s_dir }}\", owner: \"{{ s_user }}\", state: directory}\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- set_fact: {r_user: \"{{ __r_user }}\"}\n  when: r_user is not defined\n- user: {name: \"{{ r_user }}\"}\n",
+            ),
+        ],
+        paths: &["site.yml"],
+        status: 1,
+        has: &[
+            "param r_user: string? = null\n",
+            "r_user_3: r_user ?? r_user_2\n",
+            "user r_user_3\n",
+            "site.yml:5: not converted: r_user is given to r and also set by a task",
+            "owner: s_user\n",
+            "s:\n    s_user: \"www\"\n",
+            "site.yml:9: not converted: s_dir is given to s and also set by a task",
+        ],
+        lacks: &["site.yml:7: not"],
+    },
 ];
 
 #[test]
@@ -4582,7 +4653,7 @@ const REPORTED: &[(&str, &str)] = &[
     ),
     (
         "hosts | map('upper') | list",
-        "the filter list is not converted",
+        "the filter map is not converted",
     ),
     ("name is match('w')", "the test match is not converted"),
     ("lookup('env', 'HOME')", "the lookup env is not converted"),
