@@ -405,33 +405,39 @@ fn check_worker() {
 /// result.
 #[test]
 fn a_case_over_a_limit_fails_alone() {
-    let limits = guarded::Limits {
-        mebibytes: 256,
-        time: Duration::from_secs(5),
+    let reasons = |worker, count, seconds| -> Vec<Option<String>> {
+        let limits = guarded::Limits {
+            mebibytes: 256,
+            time: Duration::from_secs(seconds),
+        };
+        let outcomes = guarded::run(worker, count, limits).into_iter();
+        let reason = |outcome| match outcome {
+            Outcome::Passed => None,
+            Outcome::Failed(reason) => Some(reason),
+            Outcome::OtherTarget => unreachable!("a check has no other target"),
+        };
+        outcomes.map(reason).collect()
     };
-    let reasons =
-        guarded::run("limited_worker", 5, limits)
-            .into_iter()
-            .map(|outcome| match outcome {
-                Outcome::Passed => None,
-                Outcome::Failed(reason) => Some(reason),
-                Outcome::OtherTarget => unreachable!("a check has no other target"),
-            });
+    // A slow machine needs seconds to fill the memory, so only the case that
+    // has no end gets a short time.
     assert_eq!(
-        reasons.collect::<Vec<_>>(),
+        reasons("limited_worker", 4, 120),
         [
             None,
             Some("the case needs more than 256 MiB".to_owned()),
-            Some("the case takes more than 5s".to_owned()),
             Some("the process of the case ended with exit status: 3".to_owned()),
             Some("a mismatch".to_owned()),
         ]
+    );
+    assert_eq!(
+        reasons("endless_worker", 2, 5),
+        [Some("the case takes more than 5s".to_owned()), None]
     );
 }
 
 #[test]
 fn limited_worker() {
-    let cases = || vec!["pass", "memory", "time", "end", "mismatch"];
+    let cases = || vec!["pass", "memory", "end", "mismatch"];
     guarded::worker(cases, |case| match *case {
         "pass" => None,
         "memory" => {
@@ -440,12 +446,24 @@ fn limited_worker() {
                 taken.push(vec![1_u8; 1 << 20]);
             }
         }
-        "time" => loop {
-            std::thread::sleep(Duration::from_secs(1));
-        },
         "end" => std::process::exit(3),
         reason => Some(format!("a {reason}")),
     });
+}
+
+#[test]
+fn endless_worker() {
+    guarded::worker(
+        || vec![true, false],
+        |endless| {
+            if *endless {
+                loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+            None
+        },
+    );
 }
 
 #[test]
