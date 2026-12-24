@@ -417,11 +417,23 @@ handler, or notify the first one earlier.
 with success: put the tasks after it into a group with the opposite condition.
 Every other value except `noop` is reported too.
 
-`unarchive` is converted only for a tar archive that the machine already has
-(`remote_src: true`), with `creates`: a step `exec` calls `tar`, and gives a
-`mode` to all files of the archive. Without `creates` it is reported, because
-Ansible then compares the archive with the directory in each run. So are a URL
-as `src` and a zip archive.
+`unarchive` becomes `archive.extract` of `std/archive`, if the machine already
+has the archive (`remote_src: true`). A URL as `src` and a file of the playbook
+are reported.
+
+- With `creates` below `dest` the operation does nothing if the path exists. It
+  fails if the archive does not bring that path. For a path somewhere else, a
+  step `fs.stat` looks for it first.
+- Without `creates` both compare the files with the archive in each run.
+- `--strip-components` in `extra_opts` becomes `strip`. Every other option of a
+  program is reported, and so are `include`, `exclude` and `keep_newer`.
+- The files belong to `owner` and `group`, or to the user of the step. Ansible
+  as root keeps the owners that a tar archive names, and a note says so.
+- The name of the archive decides about its format. Ansible tries one program
+  after the other.
+- `mode` holds for all files of the archive, which the operation does not do. A
+  task with `mode` becomes an `exec` with `tar` and `chmod`, and needs a tar
+  archive and `creates`.
 
 ## Roles
 
