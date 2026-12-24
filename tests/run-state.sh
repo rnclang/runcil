@@ -31,7 +31,10 @@ fedora:43 dnf shadow-utils
 amazonlinux:2 yum shadow-utils
 opensuse/leap:15.6 zypper shadow
 alpine:3.20.0 apk shadow
-alpine:3.22.0 apk shadow"
+alpine:3.22.0 apk shadow
+archlinux:base pacman shadow"
+
+old_tree=https://archive.archlinux.org/packages/t/tree/tree-2.2.1-1-x86_64.pkg.tar.zst
 
 cleanup() {
     $docker ps -aq --filter "name=^$prefix-" | while read -r id; do
@@ -98,6 +101,7 @@ installed() {
         apt) inside dpkg-query --show --showformat '${db:Status-Status} ${Version}\n' "$1" 2>/dev/null |
             sed -n 's/^installed //p' ;;
         apk) inside apk info --verbose 2>/dev/null | sed -n "s/^$1-\([0-9].*\)\$/\1/p" ;;
+        pacman) inside pacman --query "$1" 2>/dev/null | sed -n "s/^$1 //p" ;;
         *) inside rpm --query --queryformat '%{VERSION}-%{RELEASE}\n' "$1" 2>/dev/null |
             grep -v 'not installed' ;;
     esac || true
@@ -145,6 +149,12 @@ packages() {
         want "an old version of jq" "$(step package --name jq --exact "$old")" '{"changed":true,"installed":["jq"],"removed":[]}'
         name=jq
     fi
+    if [ "$tool" = pacman ]; then
+        # An upgrade of one package that others need can break them, so this
+        # is an old version of one that is alone. The repositories keep none.
+        inside pacman --upgrade --noconfirm "$old_tree" >/dev/null
+        name=tree
+    fi
     if [ -n "$name" ]; then
         old=$(installed "$name")
         want "a dry run of latest for $name" "$(plan package --name "$name" --state latest)" "1 package (changed: true)"
@@ -177,6 +187,7 @@ versions() {
     case $tool in
         apt) inside dpkg-query --show ;;
         apk) inside apk info --verbose ;;
+        pacman) inside pacman --query ;;
         *) inside rpm --query --all ;;
     esac | sort
 }
