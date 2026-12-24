@@ -1,0 +1,17 @@
+# The life of a service. The service writes each action to a file, so
+# run-state.sh can compare what happened with what the steps say.
+param name: string
+
+service name as started, state: "started", enabled: true
+service name as same, state: "started", enabled: true
+service.restart name as restarted
+service.reload name as reloaded
+service name as stopped, state: "stopped", enabled: false
+service name as still, state: "stopped", enabled: false
+# A reload starts a service that does not run.
+service.reload name as revived
+service name as last, state: "stopped"
+
+outputs:
+    changed: [started.changed, same.changed, restarted.changed, reloaded.changed, stopped.changed, still.changed, revived.changed, last.changed]
+    actions: [started.output.actions, same.output.actions, stopped.output.actions, still.output.actions, last.output.actions]

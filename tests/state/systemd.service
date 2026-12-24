@@ -1,0 +1,13 @@
+# The service of service.rcl for systemd.
+[Unit]
+Description=Test of the service operations of Runcil
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo start >>/run/runcil-state.log'
+ExecReload=/bin/sh -c 'echo reload >>/run/runcil-state.log'
+ExecStop=/bin/sh -c 'echo stop >>/run/runcil-state.log'
+
+[Install]
+WantedBy=multi-user.target

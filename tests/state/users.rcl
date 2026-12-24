@@ -1,0 +1,48 @@
+# The life of a group and of a user. Every step stands twice, and the second
+# one has nothing to do. getent shows what the system knows in between.
+user.group "runcil-team" as team, gid: 1990
+user.group "runcil-team" as sameTeam, gid: 1990
+user.group "runcil-extra" as extra
+
+user "runcil-app" as created:
+    uid: 1990
+    group: "runcil-team"
+    shell: "/bin/sh"
+    home: "/srv/runcil-app"
+
+user "runcil-app" as sameUser:
+    uid: 1990
+    group: "runcil-team"
+    shell: "/bin/sh"
+    home: "/srv/runcil-app"
+probe ["getent", "passwd", "runcil-app"] as before
+
+user "runcil-app" as changed:
+    shell: "/bin/false"
+    groups: "runcil-extra"
+
+user "runcil-app" as sameChange:
+    shell: "/bin/false"
+    groups: "runcil-extra"
+probe ["getent", "passwd", "runcil-app"] as after
+probe ["getent", "group", "runcil-extra"] as members
+
+user "runcil-app" as removed, state: "absent"
+user "runcil-app" as gone, state: "absent"
+probe ["getent", "passwd", "runcil-app"] as nobody
+
+user.group "runcil-team" as teamRemoved, state: "absent"
+user.group "runcil-team" as teamGone, state: "absent"
+user.group "runcil-extra" as extraRemoved, state: "absent"
+probe ["getent", "group", "runcil-team"] as noTeam
+
+outputs:
+    groups: [team.changed, sameTeam.changed, extra.changed]
+    created: [created.changed, sameUser.changed]
+    before: trim(before.stdout ?? "")
+    changed: [changed.changed, sameChange.changed]
+    after: trim(after.stdout ?? "")
+    # The group ID of this group is the choice of the system.
+    members: regex.find(trim(members.stdout ?? ""), ':([^:]*)$')
+    removed: [removed.changed, gone.changed, teamRemoved.changed, teamGone.changed, extraRemoved.changed]
+    left: [nobody.stdout, noTeam.stdout]

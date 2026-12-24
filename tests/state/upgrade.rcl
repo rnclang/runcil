@@ -1,0 +1,8 @@
+# The upgrade of the whole system.
+package.upgrade as step:
+    refresh: true
+    allowRemove: true
+
+outputs:
+    changed: step.changed
+    upgraded: step.output.upgraded
