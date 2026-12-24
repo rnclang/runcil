@@ -1767,7 +1767,6 @@ const ROWS: &[Row] = &[
             "a.yml:10: not converted: a list in fail_msg",
             "a.yml:11: not converted: assert needs that",
             "a.yml:12: not converted: changed_when of an assertion",
-            "a.yml:14: not converted: the test string",
         ],
         lacks: &["Assertion failed"],
     },
@@ -3375,6 +3374,29 @@ const ROWS: &[Row] = &[
             "a.yml:14: not converted: a computed index is not converted",
         ],
         lacks: &["a.yml:8: not converted", "left out: Debian, "],
+    },
+    Row {
+        name: "the filter comment",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {name: a, text: \"{{ 'a\\n\\nb' | comment('cblock') }}\"}\n  tasks:\n    - template: {src: t.j2, dest: /etc/t}\n    - command: \"a {{ who | comment }}\"\n    - command: \"a {{ 'x' | comment('html') }}\"\n    - command: \"a {{ 'x' | comment(newline='-') }}\"\n    - command: b\n      when: name is regex('a$')\n",
+            ),
+            (
+                "templates/t.j2",
+                "{{ ansible_managed | comment }}\n{{ ansible_managed | comment(decoration='; ', postfix='') }}\nx\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "    text: |-\n        /*\n         *\n         * a\n         *\n         * b\n         *\n         */\n",
+            "a.yml:5: not converted: the filter comment is converted only for a text that the input gives",
+            "a.yml:6: not converted: the filter comment has no style html",
+            "a.yml:7: not converted: newline of the filter comment is not converted",
+            "a.yml:8: note: $ in a pattern is the end of the text",
+        ],
+        lacks: &["a.yml:4: not converted"],
     },
     Row {
         name: "keys that are not strings",
@@ -5014,6 +5036,17 @@ const CONDITIONS: &[(&str, &str)] = &[
     ("enabled == true", "enabled"),
     ("enabled is defined", "true"),
     (
+        "name is match('we|a')",
+        "regex.matches(name, \"^(?:we|a)\")",
+    ),
+    ("name is not match('/')", "not regex.matches(name, \"^/\")"),
+    (
+        "name is search('E', ignorecase=true)",
+        "regex.matches(name, \"(?i)E\")",
+    ),
+    ("name is regex('b$')", "regex.matches(name, 'b$')"),
+    ("port is number and enabled", "enabled"),
+    (
         "r.stdout is version('5.10', '>=')",
         "version.ge(r.text, \"5.10\")",
     ),
@@ -5135,7 +5168,10 @@ const REPORTED: &[(&str, &str)] = &[
         "hosts | map('upper') | list",
         "the filter map is not converted",
     ),
-    ("name is match('w')", "the test match is not converted"),
+    (
+        "name is match('w', multiline=true)",
+        "multiline of the test match is not converted",
+    ),
     ("lookup('env', 'HOME')", "the lookup env is not converted"),
     (
         "path.split('/')",

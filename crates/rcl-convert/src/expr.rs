@@ -1379,6 +1379,9 @@ impl Play<'_> {
         if matches!(name, "version" | "version_compare") {
             return self.version(a, args, line);
         }
+        if matches!(name, "match" | "search" | "regex") {
+            return self.matches(a, name, args, line);
+        }
         if !args.list.is_empty() || !args.named.is_empty() {
             return Err(unknown(format!("the test {name}")));
         }
@@ -1438,16 +1441,55 @@ impl Play<'_> {
                 Ok(test.negated())
             }
             "string" | "boolean" | "number" | "integer" | "float" | "mapping" | "iterable"
-            | "sequence"
-                if self.st.asserting =>
-            {
-                self.has_type(a, name, line)
+            | "sequence" => {
+                let t = self.has_type(a, name, line)?;
+                if !self.st.asserting && !t.given.all {
+                    self.note(line, format!("the scenario accepts only a value that passes the test {name} there, and stops before the first step with another one"));
+                }
+                Ok(t)
             }
             n => Err(unknown(format!("the test {n}"))),
         }
     }
 
-    /// Whether a value has the type that an assertion wants. The type of the
+    /// A pattern of Python as one of Runcil, and the number of its groups.
+    fn pattern(&mut self, e: &Expr, line: usize) -> Result<(String, usize), Reason> {
+        let Expr::Str(s) = e else {
+            return Err("a computed regular expression is not converted".into());
+        };
+        let out = checked_pattern(s)?;
+        if s.replace("\\\\", "").replace("\\$", "").contains('$') {
+            self.note(line, "$ in a pattern is the end of the text, and in Ansible also the place in front of a line break at the end".into());
+        }
+        Ok(out)
+    }
+
+    /// The tests `match`, `search` and `regex`: a pattern in a text, at its
+    /// start for `match`.
+    fn matches(&mut self, a: &Expr, name: &str, args: &Args, line: usize) -> Result<Typed, Reason> {
+        let mut flags = "";
+        for (option, value) in &args.named {
+            match (option.as_str(), value) {
+                ("ignorecase", Expr::Bool(on)) => flags = if *on { "(?i)" } else { "" },
+                ("multiline", Expr::Bool(false)) => {}
+                _ => return Err(format!("{option} of the test {name} is not converted")),
+            }
+        }
+        let [p] = args.list.as_slice() else {
+            return Err(unknown(format!("the test {name} with these arguments")));
+        };
+        let t = self.string_arg(a, line)?;
+        let (p, _) = self.pattern(p, line)?;
+        let p = match name {
+            "match" if p.contains('|') => format!("{flags}^(?:{p})"),
+            "match" if !p.starts_with('^') => format!("{flags}^{p}"),
+            _ => format!("{flags}{p}"),
+        };
+        let code = format!("regex.matches({}, {})", t.code, source::string(&p));
+        Ok(Typed::new(code, Ty::Bool, level::ATOM))
+    }
+
+    /// Whether a value has the type that a test wants. The type of the
     /// value answers that: a run stops before its first step if it gets a
     /// value of another type.
     fn has_type(&mut self, a: &Expr, name: &str, line: usize) -> Result<Typed, Reason> {
@@ -1469,7 +1511,10 @@ impl Play<'_> {
             ));
         }
         match t.absent {
-            Absent::Never => Ok(Typed::bool(true)),
+            Absent::Never => Ok(Typed {
+                given: t.given,
+                ..Typed::bool(true)
+            }),
             // An undefined variable has none of these types.
             Absent::Undefined(_) if !matches!(name, "iterable" | "sequence") => {
                 self.defined(a, line)
@@ -1517,6 +1562,14 @@ impl Play<'_> {
     ) -> Result<Typed, Reason> {
         if matches!(name, "default" | "d") {
             return self.default(e, args, want, line);
+        }
+        if name == "comment" {
+            let t = self.expr(e, Some(&Ty::Str), line)?;
+            let t = self.string_of(t)?;
+            let text = t
+                .known
+                .ok_or("the filter comment is converted only for a text that the input gives")?;
+            return Ok(Typed::text(&crate::comment::comment(&text, args)?));
         }
         if !args.named.is_empty() {
             return Err(unknown(format!("the filter {name} with named arguments")));
@@ -1737,7 +1790,7 @@ impl Play<'_> {
             }
             ("regex_replace", 1 | 2) => {
                 let t = self.string_arg(e, line)?;
-                let (pattern, groups) = pattern(&args.list[0])?;
+                let (pattern, groups) = self.pattern(&args.list[0], line)?;
                 let new = match args.list.get(1) {
                     Some(Expr::Str(s)) => source::string(&replacement(s, groups)?),
                     Some(_) => {
@@ -1758,7 +1811,7 @@ impl Play<'_> {
             }
             ("regex_search", 1) => {
                 let t = self.string_arg(e, line)?;
-                let (pattern, _) = pattern(&args.list[0])?;
+                let (pattern, _) = self.pattern(&args.list[0], line)?;
                 let pattern = source::string(&pattern);
                 if want == Some(&Ty::Bool) {
                     return call(format!("regex.matches({}, {pattern})", t.code), Ty::Bool);
@@ -2157,14 +2210,6 @@ pub(crate) fn record_of(fields: Vec<(String, Typed)>) -> Result<Typed, Reason> {
 
 pub(crate) fn unread(text: &str, e: &jinja::Error) -> Reason {
     format!("the expression {text:?} is not converted: {e}")
-}
-
-/// A pattern of Python as one of Runcil, and the number of its groups.
-fn pattern(e: &Expr) -> Result<(String, usize), Reason> {
-    let Expr::Str(s) = e else {
-        return Err("a computed regular expression is not converted".into());
-    };
-    checked_pattern(s)
 }
 
 /// The pattern, if it is one of Runcil, with the number of its groups.
