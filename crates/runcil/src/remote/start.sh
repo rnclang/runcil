@@ -49,6 +49,9 @@ if [ ! -e "$rr_run/report" ]; then
 			elif [ -e "$rr_f/report" ]; then
 				rr_n=99
 				[ -n "$(find "$rr_f/report" -mtime +29 2>/dev/null)" ] && ! rr_lives "$rr_f" || continue
+				# A program that has just ended gets its status a moment later.
+				sleep 1
+				[ ! -e "$rr_f/status" ] || continue
 			else
 				[ -n "$(find "$rr_f" -prune -mtime +0 2>/dev/null)" ] || continue
 			fi

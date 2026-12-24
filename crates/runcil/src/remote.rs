@@ -15,7 +15,7 @@ use std::fs::File;
 use std::io::{IsTerminal, Write as _};
 use std::os::fd::AsFd as _;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rcl_toolchain::Target;
 use sha2::{Digest, Sha256};
@@ -294,11 +294,9 @@ impl Place {
                 ("rr_secrets", flag(program.args.secrets)),
                 ("rr_plain", flag(program.args.no_color)),
             ];
-            match watch.started {
-                // The report of a run that ended long ago can be gone. START
-                // would run the scenario again.
-                true => self.script(&values, "", ATTACH),
-                false => self.script(&values, &functions, START),
+            match may_start(watch.started, watch.sent, SystemTime::now()) {
+                true => self.script(&values, &functions, START),
+                false => self.script(&values, "", ATTACH),
             }
         };
         let mut watch = Watch::new(self, Some(id.clone()));
@@ -455,6 +453,17 @@ enum End {
     Gone,
 }
 
+/// Whether a call may start the run. The report of a run that ended long ago
+/// can be gone, and a start would run the scenario again. If the connection
+/// was lost during the start, the machine knows for a day whether the run has
+/// started. The clock of the system also counts the time in which this
+/// computer sleeps.
+fn may_start(started: bool, sent: Option<SystemTime>, now: SystemTime) -> bool {
+    const DAY: Duration = Duration::from_secs(86_400);
+    let recent = |sent| now.duration_since(sent).is_ok_and(|time| time < DAY);
+    !started && sent.is_none_or(recent)
+}
+
 /// A run that this tool shows.
 struct Watch<'a> {
     place: &'a Place,
@@ -467,8 +476,8 @@ struct Watch<'a> {
     line: Option<String>,
     /// The directory of the run on the machine.
     dir: String,
-    /// Whether the machine got everything that the start needs.
-    sent: bool,
+    /// When this tool first sent the last line that the start needs.
+    sent: Option<SystemTime>,
     /// Whether the machine said that the run has started.
     started: bool,
     /// The number of bytes of the report that this tool has.
@@ -493,7 +502,7 @@ impl<'a> Watch<'a> {
             secrets: None,
             line: None,
             dir: String::new(),
-            sent: false,
+            sent: None,
             started: false,
             at: 0,
             last: Instant::now(),
@@ -514,8 +523,8 @@ impl<'a> Watch<'a> {
             };
             drop(call);
             match broken {
-                Broken::Lost(why) if self.sent || self.started => self.wait(why)?,
-                Broken::Signal if self.sent || self.started => return Err(self.left()),
+                Broken::Lost(why) if self.sent.is_some() || self.started => self.wait(why)?,
+                Broken::Signal if self.sent.is_some() || self.started => return Err(self.left()),
                 broken => return Err(self.place.broken(broken)),
             }
         }
@@ -555,7 +564,7 @@ impl<'a> Watch<'a> {
                         self.line = Some(line? + "\n");
                     }
                     signals::hold();
-                    self.sent = true;
+                    self.sent.get_or_insert_with(SystemTime::now);
                     let _ = call.send(self.line.as_deref().unwrap_or("").as_bytes());
                     call.finish();
                 }
@@ -815,6 +824,23 @@ mod tests {
         // From the program cksum.
         assert_eq!(checksum(b""), 4_294_967_295);
         assert_eq!(checksum(b"123456789"), 930_766_865);
+    }
+
+    #[test]
+    fn a_run_starts_only_while_the_machine_remembers_it() {
+        let now = SystemTime::now();
+        let ago = |hours: u64| Some(now - Duration::from_secs(hours * 3600));
+        let later = Some(now + Duration::from_secs(3600));
+        for (started, sent, want) in [
+            (false, None, true),
+            (false, ago(23), true),
+            (false, ago(25), false),
+            // Somebody has set the clock back.
+            (false, later, false),
+            (true, ago(0), false),
+        ] {
+            assert_eq!(may_start(started, sent, now), want, "{started} {sent:?}");
+        }
     }
 
     #[test]
