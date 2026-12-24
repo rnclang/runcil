@@ -137,7 +137,7 @@ impl<'a> World<'a> {
         let entry = entry.ok_or_else(|| format!("no entry of world answers {request}"))?;
         entry.used = true;
         let mut answer = serde_json::Map::new();
-        for key in ["result", "failure", "duration"] {
+        for key in ["result", "failure", "duration", "state"] {
             if let Some(value) = entry.call.get(key) {
                 answer.insert(key.to_owned(), value.clone());
             }
