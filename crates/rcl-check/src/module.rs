@@ -14,6 +14,7 @@ use rcl_syntax::{
     ast::{self, MarkerKind},
 };
 
+use crate::operation::{Found, Operations};
 use crate::parameter::Computed;
 use crate::{Checker, parameter};
 
@@ -48,6 +49,8 @@ pub(crate) struct Scope<'a> {
     pub imports: HashMap<String, Rc<Interface<'a>>>,
     /// The aliases of the prelude.
     pub prelude: std::collections::HashSet<String>,
+    /// The operations that the file declares.
+    pub operations: Operations<'a>,
 }
 
 /// What a module exports through the alias of an import.
@@ -74,6 +77,9 @@ pub(crate) struct Interface<'a> {
     /// names and their types or interfaces, in the order of their
     /// declarations.
     pub sessions: Vec<(String, String)>,
+    /// The operations that the module declares, by their names (language.md,
+    /// section 13.17), without one that has an error.
+    pub operations: HashMap<String, Option<Rc<Interface<'a>>>>,
     /// The scenario, if the module has one: its parameters as the
     /// arguments of a contract, and its identifier in the plan.
     pub scenario: Option<(Contracted, ModuleId)>,
@@ -198,6 +204,7 @@ impl<'a> Checker<'a> {
                 param_types: Rc::new(self.parameter_types()),
                 imports: self.imports.clone(),
                 prelude: self.prelude_aliases.clone(),
+                operations: self.operations.clone(),
             },
             failed,
             args,
@@ -225,16 +232,40 @@ impl<'a> Checker<'a> {
                     _ => None,
                 })
                 .collect(),
+            operations: match self.operation {
+                None => self.operations.exports(),
+                // An operation declares no other one.
+                Some(_) => HashMap::new(),
+            },
             scenario: contract,
         }
     }
 
     /// What the head without its session names: an alias of the file comes
     /// before the operations of the prelude (language.md, section 13.10).
-    /// A part after the alias of a module is `RCL2004`, because a module
-    /// exports no operation (section 12.9). `None` after an error, also
-    /// after one in the module itself, which needs no second diagnostic.
+    /// A part after the alias of a module names an operation that the module
+    /// declares (section 13.17); another one is `RCL2004` (section 12.9).
+    /// `None` after an error, also after one in the module itself, which
+    /// needs no second diagnostic.
     pub(crate) fn module_head<'h>(&mut self, head: &'h [ast::Ident]) -> Option<Head<'a, 'h>> {
+        // An operation that this file declares (section 13.17).
+        if let Some(found) = self.declared_operation(&head[0].name) {
+            if let Some(part) = head.get(1) {
+                let mut message = format!(
+                    "{} is an operation of this file and has no operation {}",
+                    head[0].name, part.name
+                );
+                if let Some(note) = self.hides(&head[0].name, head) {
+                    message.push_str(&note);
+                }
+                self.error(Code::UnknownCommand, part.span, message);
+                return None;
+            }
+            return match found {
+                Found::Checked(interface) => Some(Head::Module(interface)),
+                Found::Failed | Found::Early => None,
+            };
+        }
         // The alias of a standard package and the name of one of its
         // operations (std.md).
         if let Some(operations) = self.packages.get(&head[0].name) {
@@ -293,7 +324,21 @@ impl<'a> Checker<'a> {
             return self.prelude_head(head);
         };
         if let Some(part) = head.get(1) {
-            let mut message = format!("the module {} exports no operation", head[0].name);
+            if let Some(operation) = module.operations.get(&part.name)
+                && head.len() == 2
+            {
+                if operation.is_none() {
+                    self.silenced = true;
+                }
+                return operation.clone().map(Head::Module);
+            }
+            // The part after an operation of the module names nothing.
+            let known = module.operations.contains_key(&part.name);
+            let part = if known { &head[2] } else { part };
+            let mut message = format!(
+                "the module {} exports no operation {}",
+                head[0].name, part.name
+            );
             if let Some(note) = self.hides(&head[0].name, head) {
                 message.push_str(&note);
             }
@@ -365,8 +410,9 @@ impl<'a> Checker<'a> {
     /// record type that they give later.
     pub(crate) fn generated_type(&mut self, base: &str) -> Type {
         let name = base.to_lowercase();
-        if self.module != self.catalog.module {
-            // A generic type of another module names its own parameters.
+        if self.module != self.catalog.module || self.outside {
+            // A generic type of another module names its own parameters, and
+            // one of the file those of the file, also in an operation.
             return Type::Record(self.predeclared_name(&name));
         }
         if self.params_declared {
@@ -416,6 +462,27 @@ impl<'a> Checker<'a> {
             }
             return self.prelude_type(id, name);
         }
+        // The types of an operation of this file, such as `unpack.Args`.
+        let (alias_name, alias_at) = (alias.clone(), parts[0].1);
+        if let Some(found) = self.declared_operation(&alias_name) {
+            return match found {
+                Found::Checked(interface) => {
+                    self.operation_type(id, &alias_name, &interface, &parts[1..])
+                }
+                Found::Failed => None,
+                Found::Early => {
+                    self.error(
+                        Code::NotVisible,
+                        alias_at,
+                        format!(
+                            "a record type, a template and a test cannot name a type of the \
+                             operation {alias_name}"
+                        ),
+                    );
+                    None
+                }
+            };
+        }
         let Some(module) = self.imports.get(alias).cloned() else {
             self.error(
                 Code::UnknownType,
@@ -424,16 +491,25 @@ impl<'a> Checker<'a> {
             );
             return None;
         };
+        let (name, at) = &parts[1];
+        if let Some(operation) = module.operations.get(name)
+            && parts.len() > 2
+        {
+            let Some(interface) = operation else {
+                self.silenced = true;
+                return None;
+            };
+            return self.operation_type(id, name, interface, &parts[2..]);
+        }
         if module.failed {
             self.silenced = true;
             return None;
         }
-        let (name, at) = &parts[1];
         if parts.len() > 2 {
             self.error(
                 Code::UnknownType,
                 *at,
-                format!("the module {alias} exports no module {name}"),
+                format!("the module {alias} exports no operation {name}"),
             );
             return None;
         }
@@ -490,6 +566,46 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// The type `Args`, `Params` or `Output` of an operation that a file
+    /// declares (language.md, section 13.17). `parts` stand after its name.
+    fn operation_type(
+        &mut self,
+        id: &ast::TypeRef,
+        operation: &str,
+        interface: &Interface<'a>,
+        parts: &[(String, Span)],
+    ) -> Option<Type> {
+        let (name, at) = &parts[0];
+        let ty = match name.as_str() {
+            _ if parts.len() > 1 => None,
+            "Args" => Some(Type::Record(interface.args.clone())),
+            "Params" => Some(Type::Record(interface.params.clone())),
+            "Output" => interface.output.clone(),
+            _ => None,
+        };
+        let Some(ty) = ty else {
+            self.error(
+                Code::UnknownType,
+                *at,
+                format!("the operation {operation} has no type {name}"),
+            );
+            return None;
+        };
+        if let Some(arg) = id.args.first() {
+            self.error(
+                Code::InvalidTypeArguments,
+                arg.span,
+                format!("too many type arguments for {}", id.name),
+            );
+            return None;
+        }
+        Some(if id.nullable && !matches!(ty, Type::Nullable(_)) {
+            Type::nullable(ty)
+        } else {
+            ty
+        })
+    }
+
     /// Whether a contract of the prelude has the record type.
     fn prelude_record(&self, name: &str) -> bool {
         self.contracts
@@ -521,6 +637,8 @@ impl<'a> Checker<'a> {
         let source = std::mem::replace(&mut self.module_source, &scope.parsed.source);
         let parsed = std::mem::replace(&mut self.parsed, scope.parsed);
         let module = std::mem::replace(&mut self.module, scope.module);
+        let operations = std::mem::replace(&mut self.operations, scope.operations.clone());
+        let operation = self.operation.take();
         let param_types = self.param_types.replace(Rc::clone(&scope.param_types));
         let out = check(self);
         self.record_names = records;
@@ -530,6 +648,8 @@ impl<'a> Checker<'a> {
         self.module_source = source;
         self.parsed = parsed;
         self.module = module;
+        self.operations = operations;
+        self.operation = operation;
         self.param_types = param_types;
         out
     }

@@ -91,7 +91,8 @@ pub(crate) fn load<'m>(
 }
 
 /// The heads of the invocations of the steps of `file`, also of those in
-/// hooks, groups, cases and handlers, and the operations that its
+/// hooks, groups, cases, handlers and declared operations, and the operations
+/// that its
 /// `defaults` blocks name, as written.
 pub fn invocation_heads(file: &ast::File) -> Vec<&[ast::Ident]> {
     let mut heads = Vec::new();
@@ -100,6 +101,7 @@ pub fn invocation_heads(file: &ast::File) -> Vec<&[ast::Ident]> {
         match decl {
             Decl::Handler(handler) => items(&handler.body.items, &mut heads),
             Decl::Defaults(defaults) => heads.extend(defaults.operations.iter().map(Vec::as_slice)),
+            Decl::Operation(operation) => heads.extend(invocation_heads(&operation.body)),
             _ => {}
         }
     }
@@ -121,7 +123,21 @@ fn invocations(
     let mut aliases = HashSet::new();
     let mut prelude = HashSet::new();
     crate::session::group_sessions(&file.items, &mut sessions);
-    for decl in &file.declarations {
+    // The names of the sessions of an operation count for the whole file: a
+    // module that is loaded too much costs little.
+    let operations = file.declarations.iter().filter_map(|decl| match decl {
+        Decl::Operation(operation) => Some(operation),
+        _ => None,
+    });
+    for operation in operations {
+        crate::session::group_sessions(&operation.body.items, &mut sessions);
+        aliases.insert(operation.name.name.as_str());
+    }
+    let inner = file.declarations.iter().flat_map(|decl| match decl {
+        Decl::Operation(operation) => operation.body.declarations.as_slice(),
+        _ => &[],
+    });
+    for decl in file.declarations.iter().chain(inner) {
         match decl {
             Decl::Handler(handler) => {
                 crate::session::group_sessions(&handler.body.items, &mut sessions);

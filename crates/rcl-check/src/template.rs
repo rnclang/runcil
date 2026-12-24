@@ -81,6 +81,7 @@ impl<'a> Checker<'a> {
         checker.record_names.clone_from(&self.record_names);
         checker.record_origins.clone_from(&self.record_origins);
         checker.imports.clone_from(&self.imports);
+        checker.operations = self.operations.clone();
         checker.generics.clone_from(&self.generics);
         checker.failed_instances.clone_from(&self.failed_instances);
         for name in self.record_origins.keys() {
@@ -153,6 +154,7 @@ impl<'a> Checker<'a> {
             self.param_types = Some(Rc::new(first.parameter_types()));
             self.failed_types = first.diags.into_iter().nth(before);
         }
+        self.declare_operations(file);
         let records = self.record_headers(file, module);
         let mut catalog = Catalog {
             module,
@@ -220,10 +222,24 @@ impl<'a> Checker<'a> {
                 // The scenario checks its sessions after its names.
                 Decl::Session(_) | Decl::Sessions(..) | Decl::Secret(_) => {}
                 Decl::Record(_) | Decl::Params(_) => {}
-                Decl::Resources(_) | Decl::Test(_) | Decl::Defaults(_) | Decl::Handler(_) => {}
+                Decl::Resources(_)
+                | Decl::Test(_)
+                | Decl::Defaults(_)
+                | Decl::Handler(_)
+                | Decl::Operation(_) => {}
             }
         }
-        let params = self.parameter_sources(file);
+        // The type of a parameter can be one of an operation, which is
+        // checked after the templates.
+        let operations = file
+            .declarations
+            .iter()
+            .any(|decl| matches!(decl, Decl::Operation(_)));
+        let mut params = if operations {
+            Vec::new()
+        } else {
+            self.parameter_sources(file)
+        };
         let catalog = Rc::get_mut(&mut self.catalog).expect("declarations have no readers yet");
         catalog.local = Rc::new(local);
         // An embed of a type parameter gains its field names only when the
@@ -347,6 +363,10 @@ impl<'a> Checker<'a> {
         self.failed_instances.extend(checker.failed_instances);
         self.records.extend(checker.records);
         self.diags.extend(checker.diags);
+        if operations {
+            self.check_operations(file);
+            params = self.parameter_sources(file);
+        }
         (templates, tests, params)
     }
 

@@ -434,7 +434,7 @@ pub(crate) fn magic(name: &str) -> bool {
 
 /// Words that a scenario cannot use as names of values, parameters,
 /// handlers or sessions.
-pub(crate) const RESERVED: [&str; 70] = [
+pub(crate) const RESERVED: [&str; 71] = [
     "true",
     "false",
     "null",
@@ -469,6 +469,7 @@ pub(crate) const RESERVED: [&str; 70] = [
     "handler",
     "template",
     "test",
+    "operation",
     "group",
     "embed",
     "output",

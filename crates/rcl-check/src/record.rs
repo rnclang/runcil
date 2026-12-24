@@ -357,7 +357,12 @@ impl<'a> Checker<'a> {
         // including the literal text of its defaults, belongs to its module.
         let caller = std::mem::replace(&mut self.source, self.module_source);
         let file = std::mem::replace(&mut self.file, self.module_source.name().into());
+        let operation = self.operation.take();
+        let outside = self.outside;
+        self.outside |= operation.is_some();
         self.resolve_fields(source, Some(name.clone()));
+        self.outside = outside;
+        self.operation = operation;
         self.file = file;
         self.source = caller;
         self.expanding.pop();

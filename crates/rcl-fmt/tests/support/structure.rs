@@ -81,6 +81,7 @@ records! {
     Symbols { symbols, span }
     Symbol { span; keep name }
     Prefix { at, key, property }
+    Operation { directives, name, header, body, span }
     Params { directives, entries }
     Ident { span; keep name }
     TypeRef { name_span, args, span; keep name, nullable }
@@ -141,7 +142,7 @@ macro_rules! variants {
 variants! {
     Decl {
         Import(i), Params(p), Session(s), Sessions(header, entries), Secret(s), Record(r),
-        Defaults(d), Resources(r), Template(t), Handler(h), Test(t)
+        Defaults(d), Resources(r), Template(t), Handler(h), Test(t), Operation(o)
     }
     ParamEntry { Named(p), Embed(head, e) }
     Member { Field(f), Embed(e) }

@@ -275,6 +275,7 @@ pub fn check_project_with(
                 (package.alias.clone(), operations)
             })
             .collect();
+        checker.next_module = ModuleId::try_from(scenarios.len()).expect("fewer than 2^32 modules");
         checker.records.clone_from(&layouts);
         checker.record_origins.clone_from(&origins);
         checker.imports = aliases[i]
@@ -295,6 +296,11 @@ pub fn check_project_with(
         exports[i] = Rc::clone(&checker.catalog.local);
         templates.extend(bindings);
         let mut scenario = Some(checker.scenario(&parsed.file, &parameters));
+        // The operations of a file come before its scenario, which can
+        // invoke them.
+        let operations = crate::operation::split(checker.take_operations());
+        uses.extend(operations.uses);
+        scenarios.extend(operations.modules);
         if i != 0
             && let Some(scenario) = scenario.take()
         {
@@ -330,7 +336,9 @@ pub fn check_project_with(
             entry_uses = std::mem::take(&mut checker.uses);
         }
         if let Some(scenario) = scenario.filter(|_| diags.is_empty()) {
-            selected = Some(checker.finish(scenario, tests, &parameters));
+            let mut checked = checker.finish(scenario, tests, &parameters);
+            checked.operations = operations.declared;
+            selected = Some(checked);
         }
     }
     diags.extend(profile::check(&entry_uses, &uses));

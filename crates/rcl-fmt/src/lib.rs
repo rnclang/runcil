@@ -620,7 +620,7 @@ impl<'a> Printer<'a> {
 
     fn file(&mut self, file: &File) {
         self.attached(&file.directives, &[], 0);
-        self.declarations(&file.declarations);
+        self.declarations(&file.declarations, 0);
         self.statements(&file.items, file.output.as_ref(), 0);
         self.comments_before(self.text.len() as u32 + 1, 0);
         // The empty line that separates a documentation comment from the

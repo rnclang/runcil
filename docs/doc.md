@@ -5,8 +5,8 @@ one HTML page.
 
 Use whole lines that start with `##` to describe a file or declaration.
 Leave a blank line after the file description unless it ends the file.
-For a parameter or template, put the comment immediately above it at
-the same indentation.
+For a parameter, a template or an operation that the file declares, put
+the comment immediately above it at the same indentation.
 `runcil fmt` keeps unrelated descriptions separate when it aligns a block.
 
 ```rcl
@@ -30,20 +30,21 @@ runcil doc --format json --show-defaults release.rcl
 
 The command checks every selected file and its imports first. It needs no
 kit, pack or scenario arguments. It never runs the scenario or its tests.
-A reference lists the parameters, output type, direct imports and public
-template signatures. A template used through two aliases appears once.
+A reference lists the parameters, output type, direct imports, declared
+operations and public template signatures. A template used through two
+aliases appears once.
 See the [example with an imported template](design/doc/project/reference.md)
 and its [version 1 JSON](design/doc/project/reference.json).
 
 Choose `--format html` for a single offline page. The contents link to
-files and template signatures. The first link lets keyboard users skip
+files, operations and template signatures. The first link lets keyboard users skip
 the contents and go straight to the reference. The page uses local fonts
 and needs no scripts or network connections.
 
 Review your comments before sharing a page. Defaults appear as hidden.
-`--show-defaults` publishes single-line scalar literals on scenario
-parameters. Computed defaults, template defaults and resource contents
-stay private.
+`--show-defaults` publishes single-line scalar literals on the parameters
+of scenarios and of declared operations. Computed defaults, template
+defaults and resource contents stay private.
 
 With no paths, `doc` selects the current directory. Directories select
 regular `.rcl` files recursively. Use `--project-root DIR` if entries in

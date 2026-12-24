@@ -200,6 +200,33 @@ const ROWS: &[Row] = &[
         "defaults for exec: readOnly: true\n\nparam target: string\n\nexec.read \"apt-get install --simulate nginx\"\nexec.read \"kubectl --dry-run=server delete job demo\"\nexec.read \"curl -X GET https://example.com\"\nexec.read \"systemctl $target restart\"\nsh \"systemctl restart web\", readOnly: true\nexec \"git push\", readOnly: false\nexec.read \"sed s/a/b/ /etc/app.conf\"\n",
         &[],
     ),
+    // The block of a declared operation sees no value and no `defaults` of
+    // the file, and uses its imports.
+    (
+        "unused",
+        "import \"./lib.rcl\" as lib\nimport \"./other.rcl\" as other\n\noperation build:\n    values:\n        name: \"a\"\n        unused: 1\n    lib.run name\n\nvalues: name: \"b\"\n\nbuild\n",
+        &[(2, 25), (7, 9), (10, 9)],
+    ),
+    (
+        "attempts-without-delay",
+        "defaults for exec: policy.delay: 1s\n\noperation build:\n    exec \"make\", policy.attempts: 3\n\nexec \"make\", policy.attempts: 3\nbuild\n",
+        &[(4, 35)],
+    ),
+    (
+        "missing-title",
+        "operation file:\n    directory \"/srv\"\n\nfile\n",
+        &[(2, 5)],
+    ),
+    (
+        "missing-title",
+        "operation build:\n    @nolint(missing-title): \"The caller has one\"\n    directory \"/srv\"\n\nbuild\n",
+        &[],
+    ),
+    (
+        "camel-case",
+        "@nolint(camel-case): \"An old name\"\noperation old_name:\n    param second_name: string\n    message second_name\n\nold_name second_name: \"a\"\n",
+        &[(3, 11)],
+    ),
 ];
 
 /// A contract with a deprecated operation, a deprecated argument and an

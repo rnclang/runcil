@@ -2094,7 +2094,13 @@ impl Checker<'_> {
                     return None;
                 }
                 let Some(decl) = self.names.get(name).copied() else {
-                    if self.alias(name) {
+                    if self.operations.contains(name) {
+                        self.error(
+                            Code::NotVisible,
+                            id.span,
+                            format!("{name} is an operation of this file and not a value"),
+                        );
+                    } else if self.alias(name) {
                         self.error(
                             Code::NotVisible,
                             id.span,
@@ -2105,6 +2111,15 @@ impl Checker<'_> {
                             Code::NotVisible,
                             id.span,
                             format!("{name} is bound in another scope and is not visible here"),
+                        );
+                    } else if self.outer.contains(name) {
+                        self.error(
+                            Code::NotVisible,
+                            id.span,
+                            format!(
+                                "{name} belongs to the scenario of the file: an operation \
+                                 gets it as an argument"
+                            ),
                         );
                     } else if self.record_names.contains_key(name)
                         || self.generics.contains_key(name)
@@ -2239,9 +2254,10 @@ impl Checker<'_> {
             "params" if self.record_names.contains_key(name) => "Params",
             _ => name,
         };
-        match self.module {
-            0 => base.to_owned(),
-            module => format!("module.{module}.{base}"),
+        match (self.operation, self.module) {
+            (Some(operation), module) => format!("operation.{module}.{operation}.{base}"),
+            (None, 0) => base.to_owned(),
+            (None, module) => format!("module.{module}.{base}"),
         }
     }
 

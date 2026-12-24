@@ -17,9 +17,9 @@ pub(super) fn names(ids: &[Ident], separator: &str) -> String {
 }
 
 impl Printer<'_> {
-    fn embed(&mut self, embed: &Embed) {
+    fn embed(&mut self, embed: &Embed, indent: usize) {
         let line = format!("embed {}", embed.ty);
-        self.unit(INDENT, embed.span.start, embed.span.end, &line);
+        self.unit(indent, embed.span.start, embed.span.end, &line);
     }
 
     fn record(&mut self, record: &Record) {
@@ -35,7 +35,7 @@ impl Printer<'_> {
         self.unit(0, header.start, header.end, &line);
         for member in &record.members {
             match member {
-                Member::Embed(embed) => self.embed(embed),
+                Member::Embed(embed) => self.embed(embed, INDENT),
                 Member::Field(field) => {
                     let mark = if field.optional.is_some() { "?" } else { "" };
                     let mut line = format!("{}{mark}: {}", field.name.name, field.ty);
@@ -83,7 +83,9 @@ impl Printer<'_> {
         self.block_end(self.column(head.start), inner);
     }
 
-    pub(super) fn declarations(&mut self, declarations: &[Decl]) {
+    /// The declarations of a file, or of the block of an operation at
+    /// `indent`.
+    pub(super) fn declarations(&mut self, declarations: &[Decl], indent: usize) {
         let mut previous = None;
         for decl in declarations {
             // A required session and a sessions block are one kind of
@@ -105,9 +107,9 @@ impl Printer<'_> {
             previous = kind;
             match decl {
                 Decl::Secret(secret) => {
-                    self.attached(&secret.directives, &[], 0);
+                    self.attached(&secret.directives, &[], indent);
                     let line = format!("secret {}: {}", secret.name.name, secret.ty);
-                    self.unit(0, secret.span.start, secret.span.end, &line);
+                    self.unit(indent, secret.span.start, secret.span.end, &line);
                 }
                 Decl::Import(import) => {
                     self.attached(&import.directives, &[], 0);
@@ -119,35 +121,46 @@ impl Printer<'_> {
                     self.unit(0, import.span.start, import.span.end, &line);
                 }
                 Decl::Params(params) => {
-                    self.attached(&params.directives, &[], 0);
+                    self.attached(&params.directives, &[], indent);
                     let params = &params.entries;
                     let header = params.first().and_then(|entry| match entry {
                         ParamEntry::Named(p) => p.group,
                         ParamEntry::Embed(header, _) => Some(*header),
                     });
                     if let Some(span) = header {
-                        self.unit(0, span.start, span.end, "params:");
+                        self.unit(indent, span.start, span.end, "params:");
                     }
                     for entry in params {
                         match entry {
-                            ParamEntry::Named(param) => self.param(param, 0),
-                            ParamEntry::Embed(_, embed) => self.embed(embed),
+                            ParamEntry::Named(param) => self.param(param, indent),
+                            ParamEntry::Embed(_, embed) => self.embed(embed, indent + INDENT),
                         }
                     }
                     if let Some(span) = header {
-                        self.block_end(self.column(span.start), INDENT);
+                        self.block_end(self.column(span.start), indent + INDENT);
                     }
                 }
                 Decl::Handler(handler) => {
-                    self.attached(&handler.directives, &[], 0);
-                    self.suite(&format!("handler {}", handler.name.name), &handler.body, 0)
+                    self.attached(&handler.directives, &[], indent);
+                    let head = format!("handler {}", handler.name.name);
+                    self.suite(&head, &handler.body, indent);
+                }
+                Decl::Operation(operation) => {
+                    self.attached(&operation.directives, &[], indent);
+                    let header = operation.header;
+                    let line = format!("operation {}:", operation.name.name);
+                    self.unit(indent, header.start, header.end, &line);
+                    let (body, inner) = (&operation.body, indent + INDENT);
+                    self.declarations(&body.declarations, inner);
+                    self.statements(&body.items, body.output.as_ref(), inner);
+                    self.block_end(self.column(header.start), inner);
                 }
                 Decl::Session(s) => {
-                    self.attached(&s.directives, &[], 0);
+                    self.attached(&s.directives, &[], indent);
                     let head = format!("session {}: {}", s.name.name, s.ty);
-                    self.unit(0, s.header.start, s.header.end, &head);
+                    self.unit(indent, s.header.start, s.header.end, &head);
                 }
-                Decl::Sessions(head, entries) => self.sessions(*head, entries, 0),
+                Decl::Sessions(head, entries) => self.sessions(*head, entries, indent),
                 Decl::Record(record) => self.record(record),
                 Decl::Resources(resources) => {
                     self.attached(&resources.directives, &[], 0);
@@ -164,7 +177,7 @@ impl Printer<'_> {
                     }
                     self.block_end(self.column(head.start), INDENT);
                 }
-                Decl::Defaults(defaults) => self.defaults(defaults, 0),
+                Decl::Defaults(defaults) => self.defaults(defaults, indent),
                 Decl::Template(template) => self.template(template),
                 Decl::Test(test) => {
                     self.attached(&test.directives, &[], 0);

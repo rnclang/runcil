@@ -79,6 +79,10 @@ fn owners(parsed: &Parsed) -> Vec<(String, Vec<String>)> {
                 &handler.directives,
             ),
             Decl::Secret(secret) => add(format!("secret {}", secret.name.name), &secret.directives),
+            Decl::Operation(operation) => add(
+                format!("operation {}", operation.name.name),
+                &operation.directives,
+            ),
             Decl::Session(_) | Decl::Sessions(..) => {}
         }
     }

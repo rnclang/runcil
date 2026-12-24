@@ -41,6 +41,20 @@ pub(super) struct Entry {
     /// The tags that the directives of the file write.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// The operations that the file declares.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<Operation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Output>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Operation {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+    pub params: Vec<Parameter>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Output>,
 }
@@ -161,6 +175,50 @@ fn marker(file: &rcl_syntax::ast::File, name: &str) -> Option<&'static str> {
         .map(|marker| marker.kind.word())
 }
 
+/// Where the parameters of a scenario or of a declared operation come from.
+struct Signature<'a> {
+    plan: &'a Plan,
+    /// The identifier of the entry or of the operation.
+    owner: &'a str,
+    file: &'a ast::File,
+    variables: &'a [rcl_plan::Variable],
+    literal_defaults: &'a HashSet<rcl_plan::VarId>,
+    show_defaults: bool,
+}
+
+impl Signature<'_> {
+    /// The parameters, without the names of command-line options.
+    fn parameters(&self, options: &[rcl_plan::CliOption]) -> Result<Vec<Parameter>, &'static str> {
+        let named = |name: &str| prelude_type(name, self.file);
+        options
+            .iter()
+            .map(|opt| {
+                let var = self
+                    .variables
+                    .get(opt.param as usize)
+                    .ok_or("missing checked parameter")?;
+                Ok(Parameter {
+                    id: parameter_id(self.owner, &var.name),
+                    name: var.name.clone(),
+                    option: None,
+                    ty: self.plan.public_type_with(&var.ty, &named)?,
+                    required: opt.default_text.is_none(),
+                    positional: Some(opt.primary),
+                    marker: marker(self.file, &var.name),
+                    default: opt.default_text.as_ref().map(|text| {
+                        if self.show_defaults && self.literal_defaults.contains(&opt.param) {
+                            DefaultValue::DefaultSource(text.clone())
+                        } else {
+                            DefaultValue::DefaultRedacted(true)
+                        }
+                    }),
+                    doc: opt.doc.clone(),
+                })
+            })
+            .collect()
+    }
+}
+
 impl Document {
     /// Resolve import links using only the public signatures.
     pub fn template_names(&self) -> HashMap<&str, &str> {
@@ -186,30 +244,61 @@ impl Selection {
         let id = file_id(path);
         let plan = &checked.plan;
         let named = |name: &str| prelude_type(name, &source.file);
-        let params: Vec<_> = plan
-            .command_line
-            .iter()
-            .map(|opt| {
-                let var = plan.var(opt.param);
-                Ok(Parameter {
-                    id: parameter_id(&id, &var.name),
-                    name: var.name.clone(),
-                    option: Some(format!("--{}", opt.option)),
-                    ty: plan.public_type_with(&var.ty, &named)?,
-                    required: opt.default_text.is_none(),
-                    positional: Some(opt.primary),
-                    marker: marker(&source.file, &var.name),
-                    default: opt.default_text.as_ref().map(|text| {
-                        if show_defaults && checked.literal_defaults.contains(&opt.param) {
-                            DefaultValue::DefaultSource(text.clone())
-                        } else {
-                            DefaultValue::DefaultRedacted(true)
-                        }
-                    }),
-                    doc: opt.doc.clone(),
+        let returned = |output: Option<&rcl_plan::Expr>| {
+            output
+                .map(|value| {
+                    plan.public_type_with(&value.ty, &named)
+                        .map(|ty| Output { ty })
                 })
-            })
-            .collect::<Result<_, &'static str>>()?;
+                .transpose()
+        };
+        let entry = Signature {
+            plan,
+            owner: &id,
+            file: &source.file,
+            variables: &plan.variables,
+            literal_defaults: &checked.literal_defaults,
+            show_defaults,
+        };
+        let mut params = entry.parameters(&plan.command_line)?;
+        for (param, opt) in params.iter_mut().zip(&plan.command_line) {
+            param.option = Some(format!("--{}", opt.option));
+        }
+        let declared = source.file.declarations.iter().filter_map(|d| match d {
+            Decl::Operation(operation) => Some(operation),
+            _ => None,
+        });
+        let mut operations = Vec::new();
+        for (operation, facts) in declared.zip(&checked.operations) {
+            let module = plan
+                .modules
+                .iter()
+                .find(|module| module.id == facts.module)
+                .ok_or("missing checked operation")?;
+            let name = &operation.name.name;
+            let id = format!("{id}--operation--{}", encode(name));
+            let signature = Signature {
+                plan,
+                owner: &id,
+                file: &operation.body,
+                variables: &module.variables,
+                literal_defaults: &facts.literal_defaults,
+                show_defaults,
+            };
+            operations.push(Operation {
+                name: name.clone(),
+                // The documentation stands before the directives.
+                doc: source.documentation(
+                    operation
+                        .directives
+                        .first()
+                        .map_or(operation.header, |d| d.span),
+                ),
+                params: signature.parameters(&facts.parameters)?,
+                output: returned(module.scenario.output.as_ref())?,
+                id,
+            });
+        }
 
         let signatures: HashMap<_, _> = plan
             .templates
@@ -231,15 +320,7 @@ impl Selection {
             });
         }
 
-        let output = plan
-            .scenario
-            .output
-            .as_ref()
-            .map(|value| {
-                plan.public_type_with(&value.ty, &named)
-                    .map(|ty| Output { ty })
-            })
-            .transpose()?;
+        let output = returned(plan.scenario.output.as_ref())?;
         let scenario = !params.is_empty() || !source.file.items.is_empty() || output.is_some();
         let usage = scenario.then(|| usage(path, plan));
         self.entries.insert(
@@ -252,6 +333,7 @@ impl Selection {
                 params,
                 imports,
                 tags: rcl_check::tags_of(&source.file).into_iter().collect(),
+                operations,
                 output,
             },
         );

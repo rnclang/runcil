@@ -1,6 +1,6 @@
 //! Patterns, case ordering and the two forms of a match step body.
 
-use super::{Parser, Place, R};
+use super::{Holder, Parser, Place, R};
 use crate::ast::{Arm, Case, CaseHead, Expr, Item, MatchStep, MatchValue, Pattern};
 use crate::token::Kind;
 use rcl_diag::Span;
@@ -103,7 +103,7 @@ impl Parser<'_> {
         } else {
             self.bump();
             if self.open_block(head.span.end).is_some() {
-                let (_, items, output) = self.statements(false);
+                let (_, items, output) = self.statements(Holder::Suite);
                 (items, output)
             } else {
                 (Vec::new(), None)

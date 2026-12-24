@@ -1,6 +1,6 @@
 //! Declarations before the first step of a source file.
 
-use super::{ArgValue, Directive, Expr, Ident, Param, Span, Str, TypeRef, Values};
+use super::{ArgValue, Directive, Expr, File, Ident, Param, Span, Str, TypeRef, Values};
 
 /// A top-level declaration, including its original spelling.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,8 @@ pub enum Decl {
     Handler(Handler),
     /// A named test of a template.
     Test(Box<Test>),
+    /// An operation of this file: a module whose file is its block.
+    Operation(Box<Operation>),
 }
 
 impl Decl {
@@ -45,8 +47,26 @@ impl Decl {
             Self::Template(t) => Some(t.header),
             Self::Test(t) => Some(t.header),
             Self::Handler(h) => Some(h.body.header),
+            Self::Operation(o) => Some(o.header),
         }
     }
+}
+
+/// `operation name:` and its block (language.md, section 13.17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Operation {
+    /// The directives before the operation.
+    pub directives: Vec<Directive>,
+    /// The name of the operation.
+    pub name: Ident,
+    /// From the word `operation` through the colon.
+    pub header: Span,
+    /// The block, as the file of a module: parameters, secrets, sessions,
+    /// `defaults` and handlers, then `values` and steps, then the output.
+    /// It has no directives of its own and no other declarations.
+    pub body: File,
+    /// The whole declaration.
+    pub span: Span,
 }
 
 /// A `param` declaration, or a `params` block with its entries.

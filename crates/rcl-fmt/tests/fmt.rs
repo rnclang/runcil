@@ -764,6 +764,14 @@ fn hooks_and_handlers_preserve_comments_and_their_own_scope() {
 }
 
 #[test]
+fn a_declared_operation_is_formatted_like_a_file_with_an_indentation() {
+    let before = "operation empty: # a\n  output: 1\n## Unpacks.\n@build(os): \"linux\"\noperation unpack:\n  # first\n  primary param archive:string # path\n  params:\n    ## Where.\n    folder: string=\"/opt\"\n    embed Common\n  secret key: string\n  session db: ssh\n  sessions:\n    here: local\n    web: ssh:\n      host: \"a\"\n  defaults for file: mode: 0o600\n  handler told:\n    message archive\n  values: n: 1\n  file folder, content: archive # last\n  # end\n  output: n\nunpack \"a\"\n";
+    let after = "operation empty:    # a\n    output: 1\n## Unpacks.\n@build(os): \"linux\"\noperation unpack:\n    # first\n    primary param archive: string    # path\n    params:\n        ## Where.\n        folder: string = \"/opt\"\n        embed Common\n    secret key: string\n    session db: ssh\n    sessions:\n        here: local\n        web: ssh:\n            host: \"a\"\n\n    defaults for file: mode: 0o600\n\n    handler told:\n        message archive\n    values: n: 1\n    file folder, content: archive    # last\n    # end\n    output: n\nunpack \"a\"\n";
+    assert_eq!(format_ok(before), after);
+    assert_eq!(format_ok(after), after);
+}
+
+#[test]
 fn current_target_spelling_stays_in_heads_and_expressions() {
     for source in [
         "target.exec \"uptime\"\n",

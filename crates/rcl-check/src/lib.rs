@@ -22,6 +22,7 @@ mod expr;
 mod flow;
 mod invoke;
 mod module;
+mod operation;
 mod order;
 mod parameter;
 mod prelude;
@@ -85,8 +86,26 @@ pub struct Checked {
     /// Parameters whose source defaults are public single-line literals.
     /// Publishing these still requires the author's opt-in.
     pub literal_defaults: HashSet<VarId>,
+    /// The operations that the file declares, in source order.
+    pub operations: Vec<DeclaredOperation>,
     /// What the lint rules cannot read in the tree of this file.
     pub notes: Notes,
+}
+
+/// An operation that the file declares (language.md, section 13.17), for
+/// `doc`.
+#[derive(Debug)]
+pub struct DeclaredOperation {
+    /// Its module in the plan.
+    pub module: rcl_plan::ModuleId,
+    /// Its place among the operations of the file, without those that the
+    /// build target removes.
+    pub index: usize,
+    /// Its parameters, in the form of the options of a program, which they
+    /// are not.
+    pub parameters: Vec<CliOption>,
+    /// The parameters whose source defaults are public single-line literals.
+    pub literal_defaults: HashSet<VarId>,
 }
 
 /// What the check found out about a file for the lint rules. Each place is
@@ -155,12 +174,17 @@ pub fn check_with_folding(
         checker.declarations(parsed, HashMap::new(), 0, &[], &external);
     let scenario = checker.scenario(&parsed.file, &parameters);
     let mut diags = std::mem::take(&mut checker.diags);
+    let entry_uses = std::mem::take(&mut checker.uses);
+    let operations = operation::split(checker.take_operations());
+    diags.extend(profile::check(&entry_uses, &operations.uses));
     if !diags.is_empty() {
         finish_diagnostics(&mut diags);
         return Err(diags);
     }
     let mut checked = checker.finish(scenario, tests, &parameters);
     checked.plan.templates = templates;
+    checked.plan.modules = operations.modules;
+    checked.operations = operations.declared;
     checked.plan.tags = tags::tags_of(&parsed.file).into_iter().collect();
     let position = |at: &Pos| consts::position(&parsed.source, at);
     match tags::unselected_read(&checked.plan, position) {
@@ -276,6 +300,19 @@ struct Checker<'a> {
     /// The aliases of the imports of the prelude (language.md, section
     /// 28.8).
     prelude_aliases: HashSet<String>,
+    /// The operations that the file declares (language.md, section 13.17).
+    operations: operation::Operations<'a>,
+    /// The name of the one that is being checked.
+    operation: Option<&'a str>,
+    /// Whether a type of the file is being expanded for an operation, so
+    /// that `Args` and `Params` in it are those of the file.
+    outside: bool,
+    /// The names of the scenario of the file, while an operation is checked,
+    /// which does not see them: a use is `RCL2009`.
+    outer: HashSet<String>,
+    /// The identifier in the plan of the next module that an operation of
+    /// the file becomes.
+    next_module: rcl_plan::ModuleId,
     /// Whether the file is a module of `std/`, which can bind an argument
     /// that only such a module binds, such as `code` of `fail`.
     std: bool,
@@ -420,6 +457,11 @@ impl<'a> Checker<'a> {
             prelude: HashMap::new(),
             packages: HashMap::new(),
             prelude_aliases: HashSet::new(),
+            operations: operation::Operations::default(),
+            operation: None,
+            outside: false,
+            outer: HashSet::new(),
+            next_module: 0,
             std: false,
             prelude_body: false,
             silenced: false,
@@ -537,7 +579,7 @@ impl<'a> Checker<'a> {
         // 13.10).
         let alias = self.alias(&id.name);
         let clash = match existing {
-            _ if alias => Some(Code::DuplicateDeclaration),
+            _ if alias => Some(self.alias_clash()),
             Some(decl)
                 if decl.level == level
                     && !matches!(decl.kind, VarKind::Each | VarKind::Collect) =>
@@ -923,6 +965,20 @@ impl<'a> Checker<'a> {
     ) -> Checked {
         let template_refs = std::mem::take(&mut self.template_refs);
         let notes = std::mem::take(&mut self.notes);
+        let (command_line, literal_defaults) = self.options(sources);
+        Checked {
+            plan: self.plan(scenario, command_line),
+            tests,
+            template_refs,
+            literal_defaults,
+            operations: Vec::new(),
+            notes,
+        }
+    }
+
+    /// The parameters as options, and those whose defaults are public
+    /// single-line literals.
+    fn options(&self, sources: &[parameter::Source]) -> (Vec<CliOption>, HashSet<VarId>) {
         let literal_defaults = self
             .params
             .iter()
@@ -934,18 +990,7 @@ impl<'a> Checker<'a> {
                 .then_some(id)
             })
             .collect();
-        Checked {
-            plan: self.plan(scenario, sources),
-            tests,
-            template_refs,
-            literal_defaults,
-            notes,
-        }
-    }
-
-    /// The plan, after a check without a diagnostic.
-    fn plan(self, scenario: Scenario, sources: &[parameter::Source]) -> Plan {
-        let command_line = self
+        let options = self
             .params
             .iter()
             .zip(sources)
@@ -963,6 +1008,11 @@ impl<'a> Checker<'a> {
                 }
             })
             .collect();
+        (options, literal_defaults)
+    }
+
+    /// The plan, after a check without a diagnostic.
+    fn plan(self, scenario: Scenario, command_line: Vec<CliOption>) -> Plan {
         Plan {
             version: rcl_plan::VERSION,
             files: vec![self.file.clone()],

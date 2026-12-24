@@ -17,7 +17,9 @@ use crate::visit::{Part, each, roots};
 use crate::words::{self, Word};
 use crate::{Finding, Unit};
 
-/// A selected file, as the rules of the syntax read it.
+/// A selected file, or the block of an operation that it declares, as the
+/// rules of the syntax read it. A block sees no value, session or `defaults`
+/// of its file (language.md, section 13.17), so it is a tree of its own.
 pub(crate) struct Tree<'a> {
     pub file: &'a File,
     pub source: &'a Source,
@@ -26,18 +28,26 @@ pub(crate) struct Tree<'a> {
     pub contracts: &'a [Contract],
     /// What the check found out, if it passed.
     pub notes: Option<&'a Notes>,
-    /// The aliases of the imports of local modules. `defaults` does not
-    /// reach their invocations.
-    modules: HashSet<&'a str>,
+    /// The aliases of the imports of local modules, each with the path of
+    /// the import, and the operations that the file declares, without one.
+    /// `defaults` does not reach their invocations.
+    modules: HashMap<&'a str, Option<String>>,
     /// The primary parameters of these modules, by their aliases.
     primaries: HashMap<&'a str, &'a str>,
+    /// The primary parameters of the operations that these modules declare,
+    /// by the alias and the name.
+    exported: HashMap<(&'a str, &'a str), &'a str>,
     /// The standard packages that the file imports, by their aliases.
     packages: HashMap<&'a str, String>,
     /// The aliases of the imports of the prelude (section 28.8).
     prelude: HashSet<&'a str>,
+    /// The record types that the file declares, which its operations see.
+    pub types: HashSet<&'a str>,
     /// The sessions that a head can start with, each with the group that
     /// declares it, or `None` for one of the whole file.
     sessions: Vec<(&'a str, Option<Span>)>,
+    /// The blocks of the operations that the file declares.
+    pub operations: Vec<Tree<'a>>,
 }
 
 /// A construct that the walk over the steps of a file visits.
@@ -53,10 +63,12 @@ pub(crate) enum Node<'a> {
 impl<'a> Tree<'a> {
     pub(crate) fn new(unit: &Unit<'a>) -> Self {
         let file = &unit.parsed.file;
-        let mut modules = HashSet::new();
+        let mut modules = HashMap::new();
+        let mut primaries = unit.primaries.clone();
+        let mut bodies = Vec::new();
         let mut packages = HashMap::new();
         let mut prelude = HashSet::new();
-        let mut sessions = vec![("local", None), ("target", None)];
+        let mut types = HashSet::new();
         for decl in &file.declarations {
             match decl {
                 Decl::Import(import) => {
@@ -64,13 +76,56 @@ impl<'a> Tree<'a> {
                     if path.as_deref() == Some("std/prelude") {
                         prelude.insert(import.alias.name.as_str());
                     } else if path.as_ref().is_some_and(|p| p.starts_with('.')) {
-                        modules.insert(import.alias.name.as_str());
+                        modules.insert(import.alias.name.as_str(), path);
                     } else if let Some(name) =
                         path.and_then(|p| p.strip_prefix("std/").map(str::to_owned))
                     {
                         packages.insert(import.alias.name.as_str(), name);
                     }
                 }
+                Decl::Operation(operation) => {
+                    let name = operation.name.name.as_str();
+                    modules.insert(name, None);
+                    if let Some(primary) = operation.body.params().find(|p| p.primary.is_some()) {
+                        primaries.insert(name, primary.name.name.as_str());
+                    }
+                    bodies.push(&operation.body);
+                }
+                Decl::Record(record) => {
+                    types.insert(record.name.name.as_str());
+                }
+                _ => {}
+            }
+        }
+        let tree = |file: &'a File| {
+            Self {
+                file,
+                source: &unit.parsed.source,
+                contracts: unit.contracts,
+                notes: unit.notes,
+                modules: modules.clone(),
+                primaries: primaries.clone(),
+                exported: unit.exported.clone(),
+                packages: packages.clone(),
+                prelude: prelude.clone(),
+                types: types.clone(),
+                sessions: Vec::new(),
+                operations: Vec::new(),
+            }
+            .with_sessions()
+        };
+        Self {
+            operations: bodies.into_iter().map(tree).collect(),
+            ..tree(file)
+        }
+    }
+
+    /// Adds the sessions that a head in the file or in the block can start
+    /// with.
+    fn with_sessions(mut self) -> Self {
+        let mut sessions = vec![("local", None), ("target", None)];
+        for decl in &self.file.declarations {
+            match decl {
                 Decl::Session(session) => sessions.push((session.name.name.as_str(), None)),
                 Decl::Sessions(_, list) => {
                     sessions.extend(list.iter().map(|s| (s.name.name.as_str(), None)));
@@ -80,22 +135,12 @@ impl<'a> Tree<'a> {
         }
         // An alias of the file comes before the session of the prelude
         // (section 25.12).
-        if !modules.contains("sudo") && !prelude.contains("sudo") {
+        if !self.modules.contains_key("sudo") && !self.prelude.contains("sudo") {
             sessions.push(("sudo", None));
         }
-        let mut tree = Self {
-            file,
-            source: &unit.parsed.source,
-            contracts: unit.contracts,
-            notes: unit.notes,
-            modules,
-            primaries: unit.primaries.clone(),
-            packages,
-            prelude,
-            sessions,
-        };
+        self.sessions = sessions;
         let mut groups = Vec::new();
-        tree.walk(&mut |node, _| {
+        self.walk(&mut |node, _| {
             if let Node::Group(group) = node {
                 groups.push(group);
             }
@@ -106,11 +151,16 @@ impl<'a> Tree<'a> {
                     let names = list
                         .iter()
                         .map(|s| (s.name.name.as_str(), Some(group.span)));
-                    tree.sessions.extend(names);
+                    self.sessions.extend(names);
                 }
             }
         }
-        tree
+        self
+    }
+
+    /// The tree of the file and those of its operations.
+    pub(crate) fn all(&self) -> impl Iterator<Item = &Tree<'a>> {
+        std::iter::once(self).chain(&self.operations)
     }
 
     /// A finding of `code` at `at`, about the owner that starts at `owner`.
@@ -132,7 +182,8 @@ impl<'a> Tree<'a> {
     }
 
     /// Visits every step, binding and handler of the file, at any depth,
-    /// with the `defaults` of its scope from the outside in.
+    /// with the `defaults` of its scope from the outside in. The blocks of
+    /// declared operations are trees of their own.
     pub(crate) fn walk(&self, visit: &mut dyn FnMut(Node<'a>, &[&'a Defaults])) {
         let mut scope: Vec<&'a Defaults> = self
             .file
@@ -198,25 +249,19 @@ impl<'a> Tree<'a> {
         self.name(self.head(invoke))
     }
 
-    /// Whether an invocation invokes a local module, also through a
-    /// session.
+    /// Whether an invocation invokes a local module or an operation that the
+    /// file or such a module declares, also through a session.
     fn module(&self, invoke: &Invoke) -> bool {
         self.head(invoke)
             .first()
-            .is_some_and(|id| self.modules.contains(id.name.as_str()))
+            .is_some_and(|id| self.modules.contains_key(id.name.as_str()))
     }
 
     /// The path in the import of the local module that an invocation
     /// invokes, such as `./key.rcl`.
     pub(crate) fn imported(&self, invoke: &Invoke) -> Option<String> {
-        if !self.module(invoke) {
-            return None;
-        }
         let alias = self.head(invoke).first()?.name.as_str();
-        self.file.declarations.iter().find_map(|decl| match decl {
-            Decl::Import(import) if import.alias.name == alias => import.path.literal(),
-            _ => None,
-        })
+        self.modules.get(alias)?.clone()
     }
 
     /// The operation of the contracts that an invocation names, as the
@@ -236,7 +281,12 @@ impl<'a> Tree<'a> {
     pub(crate) fn primary(&self, invoke: &Invoke) -> Option<&str> {
         let head = self.head(invoke);
         if self.module(invoke) {
-            return self.primaries.get(head.first()?.name.as_str()).copied();
+            let first = head.first()?.name.as_str();
+            return match head.get(1) {
+                // An operation that the imported module declares.
+                Some(name) => self.exported.get(&(first, name.name.as_str())).copied(),
+                None => self.primaries.get(first).copied(),
+            };
         }
         if let Some(op) = self.contracted(invoke) {
             return op.primary.as_deref();
@@ -649,6 +699,9 @@ pub(crate) fn camel_case(tree: &Tree<'_>, out: &mut Vec<Finding>) {
     for decl in &tree.file.declarations {
         match decl {
             Decl::Import(import) => check(&import.alias, Case::Lower, Some(import.span.start)),
+            Decl::Operation(operation) => {
+                check(&operation.name, Case::Lower, Some(operation.header.start));
+            }
             Decl::Params(params) => {
                 for entry in &params.entries {
                     if let ParamEntry::Named(param) = entry {

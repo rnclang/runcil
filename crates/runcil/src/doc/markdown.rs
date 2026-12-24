@@ -8,7 +8,7 @@ pub(super) fn render(document: &Document) -> String {
     let names = document.template_names();
     let mut out = String::from("# Runcil reference\n");
     for entry in &document.entries {
-        heading(&mut out, &entry.id, &entry.path, entry.doc.as_deref());
+        heading(&mut out, "##", &entry.id, &entry.path, entry.doc.as_deref());
         if let Some(usage) = &entry.usage {
             // The positional placeholder is ours. Only the path comes from the author.
             let line = if entry.path.contains(['<', '>', '|', '\n', '\r']) {
@@ -44,10 +44,16 @@ pub(super) fn render(document: &Document) -> String {
             }
             out.push('\n');
         }
+        for operation in &entry.operations {
+            let doc = operation.doc.as_deref();
+            heading(&mut out, "###", &operation.id, &operation.name, doc);
+            signature(&mut out, &operation.params, operation.output.as_ref());
+        }
     }
     for t in &document.templates {
         heading(
             &mut out,
+            "##",
             &t.id,
             &format!("{} / {}", t.path, t.name),
             t.doc.as_deref(),
@@ -57,8 +63,8 @@ pub(super) fn render(document: &Document) -> String {
     out
 }
 
-fn heading(out: &mut String, id: &str, title: &str, doc: Option<&str>) {
-    let _ = writeln!(out, "\n<a id=\"{id}\"></a>\n## {}", prose(title));
+fn heading(out: &mut String, level: &str, id: &str, title: &str, doc: Option<&str>) {
+    let _ = writeln!(out, "\n<a id=\"{id}\"></a>\n{level} {}", prose(title));
     if let Some(text) = doc {
         let _ = writeln!(out, "\n{}", prose(text));
     }

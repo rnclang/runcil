@@ -245,9 +245,13 @@ impl<'a> Checker<'a> {
         // operation of the prelude. A module exports no operation, and the
         // alias of the prelude alone names none.
         if self.imports.contains_key(&head[0].name)
+            || self.operations.contains(&head[0].name)
             || (head.len() == 1 && self.prelude_aliases.contains(&head[0].name))
         {
-            let mut message = format!("{} is an alias and no operation", head[0].name);
+            let mut message = format!(
+                "{} is no operation of the prelude or of a package",
+                head[0].name
+            );
             if let Some(note) = self.hides(&head[0].name, head) {
                 message.push_str(&note);
             }
@@ -403,6 +407,19 @@ impl<'a> Checker<'a> {
                 break;
             }
         }
+        if invocation && at == head[0].span && head.len() > 1 && self.outer.contains(&head[0].name)
+        {
+            self.error(
+                Code::NotVisible,
+                at,
+                format!(
+                    "{} belongs to the scenario of the file: an operation requires its own \
+                     sessions",
+                    head[0].name
+                ),
+            );
+            return None;
+        }
         if invocation
             && at == head[0].span
             && head.len() > 1
@@ -544,7 +561,7 @@ impl<'a> Checker<'a> {
                     }
                     None => rcl_plan::Invoked {
                         module: *id,
-                        name: operation[0].name.clone(),
+                        name: module::joined(operation),
                         operation: false,
                         timeout: None,
                         once: false,

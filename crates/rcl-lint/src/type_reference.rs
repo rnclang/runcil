@@ -14,18 +14,14 @@ use crate::visit::{Part, Place, each, elements, roots};
 /// reading, whatever types the file declares. The rule points at them when
 /// a type has the same name.
 pub(crate) fn misleading_type_reference(tree: &Tree<'_>, out: &mut Vec<Finding>) {
-    let mut types = HashSet::new();
+    let types = &tree.types;
     let mut params = HashSet::new();
     for decl in &tree.file.declarations {
-        match decl {
-            Decl::Record(record) => {
-                types.insert(record.name.name.as_str());
-            }
-            Decl::Params(block) => params.extend(block.entries.iter().filter_map(|e| match e {
+        if let Decl::Params(block) = decl {
+            params.extend(block.entries.iter().filter_map(|e| match e {
                 ParamEntry::Named(param) => Some(param.span.start),
                 ParamEntry::Embed(..) => None,
-            })),
-            _ => {}
+            }));
         }
     }
     if types.is_empty() {
@@ -39,7 +35,7 @@ pub(crate) fn misleading_type_reference(tree: &Tree<'_>, out: &mut Vec<Finding>)
         }
         let mut names = Names {
             tree,
-            types: &types,
+            types,
             place,
             out,
         };

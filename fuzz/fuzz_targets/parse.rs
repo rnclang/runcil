@@ -24,7 +24,8 @@ fuzz_target!(|data: &[u8]| {
             && s.settings.as_ref().is_none_or(|f| inside(f.span))
     };
     let mut items: Vec<_> = parsed.file.items.iter().collect();
-    for decl in &parsed.file.declarations {
+    let mut declarations: Vec<_> = parsed.file.declarations.iter().collect();
+    while let Some(decl) = declarations.pop() {
         if let Some(header) = decl.header() {
             assert!(inside(header));
         }
@@ -89,6 +90,11 @@ fuzz_target!(|data: &[u8]| {
             Decl::Handler(h) => {
                 assert!(inside(h.name.span) && inside(h.body.span));
                 items.extend(&h.body.items);
+            }
+            Decl::Operation(o) => {
+                assert!(inside(o.name.span) && inside(o.span) && inside(o.body.span));
+                declarations.extend(&o.body.declarations);
+                items.extend(&o.body.items);
             }
             Decl::Test(t) => {
                 assert!(inside(t.name.span) && inside(t.key));

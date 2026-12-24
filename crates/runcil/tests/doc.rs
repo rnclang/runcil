@@ -325,6 +325,55 @@ output: text
 }
 
 #[test]
+fn every_format_shows_the_operations_that_a_file_declares() {
+    let p = Project::new("operations");
+    p.put(
+        "tools.rcl",
+        r#"type Place:
+    folder: string
+
+## Unpacks an archive.
+@nolint(missing-title): "The caller has the title."
+operation unpack:
+    ## The path of the archive.
+    primary param archive: string = "a.tar"
+    param place: Place
+    param command command: list[string] = ["tar"]
+
+    directory place.folder
+
+    output: place
+"#,
+    );
+    let text = p.text(&["--format=json", "--show-defaults", "tools.rcl"]);
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    let entry = &doc["entries"][0];
+    assert_eq!(entry["params"].as_array().unwrap().len(), 0);
+    assert!(entry.get("usage").is_none(), "{text}");
+    let operation = &entry["operations"][0];
+    assert_eq!(operation["name"], "unpack");
+    assert_eq!(operation["doc"], "Unpacks an archive.");
+    assert_eq!(operation["output"]["type"], "Place");
+    let params = operation["params"].as_array().unwrap();
+    assert_eq!(params[0]["defaultSource"], "\"a.tar\"");
+    assert_eq!(params[0]["positional"], true);
+    assert_eq!(params[1]["type"], "Place");
+    assert_eq!(params[1]["required"], true);
+    assert_eq!(params[2]["marker"], "command");
+    assert!(params.iter().all(|param| param.get("option").is_none()));
+    let id = "d-tools_2Ercl--operation--unpack";
+    assert_eq!(operation["id"], id);
+
+    let text = p.text(&["--format=md", "tools.rcl"]);
+    assert!(text.contains(&format!("<a id=\"{id}\"></a>\n### unpack")));
+    assert!(text.contains("Unpacks an archive."), "{text}");
+    assert!(!text.contains("a.tar"), "{text}");
+    let text = p.text(&["--format=html", "tools.rcl"]);
+    assert!(text.contains(&format!("<a href=\"#{id}\">tools.rcl / unpack</a>")));
+    assert!(text.contains(&format!("<h2 id=\"{id}\"")), "{text}");
+}
+
+#[test]
 fn html_is_portable_and_every_local_link_resolves_once() {
     let a = Project::new("html-A");
     let b = Project::new("html-B");

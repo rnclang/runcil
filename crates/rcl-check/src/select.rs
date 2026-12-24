@@ -102,6 +102,10 @@ fn collect_file<'f>(file: &'f File, out: &mut Vec<&'f Directive>) {
                 collect_items(&handler.body.items, out);
             }
             Decl::Test(test) => out.extend(&test.directives),
+            Decl::Operation(operation) => {
+                out.extend(&operation.directives);
+                collect_file(&operation.body, out);
+            }
         }
     }
     collect_items(&file.items, out);
@@ -471,6 +475,16 @@ impl Pruner<'_> {
                 true
             }
             Decl::Test(test) => self.keep(&test.directives),
+            Decl::Operation(operation) => {
+                if !self.keep(&operation.directives) {
+                    return false;
+                }
+                self.file(&mut operation.body);
+                if !crate::module::has_scenario(&operation.body) {
+                    self.empty(operation.header, "the operation");
+                }
+                true
+            }
         }
     }
 

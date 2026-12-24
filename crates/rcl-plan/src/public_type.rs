@@ -54,7 +54,8 @@ impl Plan {
                 Type::Record(name)
                     if name.starts_with("record.")
                         || name.contains('/')
-                        || name.starts_with("module.") =>
+                        || name.starts_with("module.")
+                        || name.starts_with("operation.") =>
                 {
                     let record = plan.record(name).ok_or("missing record layout")?;
                     out.push('{');
