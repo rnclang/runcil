@@ -723,6 +723,28 @@ pub fn convert_role(project: &Project, dir: &Path, out: &Path) -> Result<(), Err
     Ok(())
 }
 
+/// Converts the file of tasks `path` as an input of the command line. Its
+/// module stands at the top of the result.
+pub fn convert_tasks(project: &Project, path: &Path) -> Result<(), Error> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    // An error of the syntax ends the conversion.
+    let Some((input, list)) = project.load_tasks(path, &[]) else {
+        return Ok(());
+    };
+    let mut p = Play::new(project, input.clone(), dir, Path::new(""));
+    p.read_play(&list);
+    let files = p.with_includes(&input, &list);
+    let outer = Outer {
+        listeners: p.listeners(Vec::new(), Vec::new(), &files),
+        ..Outer::default()
+    };
+    let key = key(path);
+    project.open(&key);
+    p.make_tasks(&key, &files, outer);
+    project.close();
+    Ok(())
+}
+
 /// The module of a role. The caller made sure that the role does not depend
 /// on itself.
 fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Module> {

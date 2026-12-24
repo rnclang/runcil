@@ -99,10 +99,12 @@ impl Conversion {
     }
 }
 
-/// Converts the playbooks, the roles and the inventories that `paths` name.
+/// Converts the playbooks, the roles, the files of tasks and the inventories
+/// that `paths` name.
 pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
     let project = Project::default();
     let mut playbooks = Vec::new();
+    let mut tasks = Vec::new();
     let mut inventories = Vec::new();
     for path in paths {
         let shown = path.to_string_lossy().into_owned();
@@ -123,6 +125,8 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
         }
         if is_inventory(path, &text) {
             inventories.push((path, text));
+        } else if holds_tasks(&shown, &text)? {
+            tasks.push(path);
         } else {
             playbooks.push((path, text));
         }
@@ -148,6 +152,9 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
             roles::place(path)
         };
         roles::convert_role(&project, path, &out)?;
+    }
+    for path in tasks {
+        roles::convert_tasks(&project, path)?;
     }
     for (path, text) in &playbooks {
         if inventories.is_empty() {
@@ -189,6 +196,41 @@ fn is_inventory(path: &Path, text: &str) -> bool {
             plays.iter().any(|p| p.entries().is_some())
         }),
         Some(_) => true,
+    }
+}
+
+/// Whether a file is a list of tasks and not of plays. A play has hosts or
+/// imports a playbook. A file that holds both is an error.
+fn holds_tasks(shown: &str, text: &str) -> Result<bool, Error> {
+    // The conversion reports an error of the syntax.
+    let Ok(doc) = yaml::parse(text) else {
+        return Ok(false);
+    };
+    let entries = doc.items().unwrap_or_default();
+    let play = |node: &yaml::Node| {
+        let key = |k: &yaml::Node| {
+            let name = k.text().unwrap_or_default();
+            matches!(
+                name.strip_prefix("ansible.builtin.").unwrap_or(name),
+                "hosts" | "import_playbook" | "include"
+            )
+        };
+        let keys = node.entries().unwrap_or_default();
+        keys.is_empty() || keys.iter().any(|(k, _)| key(k))
+    };
+    // A play without hosts has the keys of a play.
+    let task = |node: &&yaml::Node| {
+        !play(node) && node.get("tasks").is_none() && node.get("roles").is_none()
+    };
+    let Some(first) = entries.iter().find(task) else {
+        return Ok(false);
+    };
+    match entries.iter().find(|n| n.get("hosts").is_some()) {
+        Some(other) => Err(Error(format!(
+            "{shown}:{}: the file has a task here and a play in line {}: a file holds plays or tasks",
+            first.line, other.line
+        ))),
+        None => Ok(true),
     }
 }
 

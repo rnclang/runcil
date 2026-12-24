@@ -190,7 +190,16 @@ fn errors_of_the_command_line_write_nothing() {
     fs::write(dir.join("bad.yml"), "- hosts: [\n").expect("write");
     fs::write(dir.join("map.yml"), "hosts: all\n").expect("write");
     fs::write(dir.join("out/good.rcl"), "message \"mine\"\n").expect("write");
-    let rows: [(&[&str], &str); 6] = [
+    fs::write(
+        dir.join("both.yml"),
+        "- hosts: all\n  tasks: []\n- command: a\n",
+    )
+    .expect("write");
+    let rows: [(&[&str], &str); 7] = [
+        (
+            &["convert", "both.yml", "-o", "new"],
+            "both.yml:3: the file has a task here and a play in line 1",
+        ),
         (&["convert", "good.yml"], "convert needs -o dir"),
         (&["convert", "-o", "new"], "convert needs a path"),
         (
@@ -4935,6 +4944,46 @@ const ROWS: &[Row] = &[
             "a.yml:12: not converted: ",
         ],
         lacks: &["exec \"b\"", "exec \"d\"", "exec \"e\""],
+    },
+    Row {
+        name: "a file of tasks as the input",
+        files: &[
+            (
+                "tasks/setup.yml",
+                "---\n- name: Directory\n  file: {path: \"{{ app_dir }}\", state: directory}\n- set_fact: {port: \"{{ base_port | int + 1 }}\"}\n- template: {src: conf.j2, dest: \"{{ app_dir }}/conf\"}\n- import_tasks: more.yml\n",
+            ),
+            ("tasks/conf.j2", "{{ port }}\n"),
+            (
+                "tasks/more.yml",
+                "- command: \"touch {{ app_dir }}/{{ item }}\"\n  loop: \"{{ extra }}\"\n",
+            ),
+        ],
+        paths: &["tasks/setup.yml"],
+        status: 0,
+        has: &[
+            "## The tasks of setup\n##\n## Converted from tasks/setup.yml.\n",
+            "import \"./more.rcl\" as more\n",
+            "param app_dir: string\nparam base_port: int\nparam extra: list[string]\n",
+            "directory app_dir:\n    title: \"Directory\"\n",
+        ],
+        lacks: &["hosts"],
+    },
+    Row {
+        name: "a file of tasks next to the playbook that includes it",
+        files: &[
+            (
+                "site.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {d: /srv}\n  tasks:\n    - import_tasks: setup.yml\n",
+            ),
+            (
+                "setup.yml",
+                "- file: {path: \"{{ d }}\", state: directory}\n",
+            ),
+        ],
+        paths: &["setup.yml", "site.yml"],
+        status: 0,
+        has: &["param d: string\n", "import \"./setup.rcl\" as setup\n"],
+        lacks: &["setup_2"],
     },
     Row {
         name: "the escapes of Python in a template",
