@@ -70,28 +70,45 @@ const FOREIGN_FAMILIES: [&str; 7] = [
     "HP-UX",
 ];
 
-/// Whether `t` is `ansible_os_family | lower`.
-fn lowered_family(t: &Typed) -> bool {
-    t.ty == Ty::Str && t.code.ends_with(".os.family")
+/// `ansible_os_family | lower` for the source `fact` of the family: Runcil has
+/// another name for Arch Linux, and the names of Ansible in lower case for the
+/// other families.
+fn lowered(fact: &str) -> Typed {
+    let code = format!("\"archlinux\" if {fact} == \"arch\" else {fact}");
+    Typed::new(code, Ty::Str, level::IF)
+}
+
+/// The source of the family in a value of [`lowered`].
+fn lowered_family(t: &Typed) -> Option<String> {
+    let (_, fact) = t.code.rsplit_once(" else ")?;
+    (t.ty == Ty::Str && lowered(fact).code == t.code).then(|| fact.to_owned())
 }
 
 /// Makes a comparison of `ansible_os_family | lower` with literals one of the
-/// fact itself, because Runcil has another name for Arch Linux.
-fn family_names(fact: &mut Typed, others: &mut [Typed]) {
+/// fact itself. The names of other systems are no families, and equal to those
+/// of the fact in lower case.
+fn family_names(value: &mut Typed, others: &mut [Typed]) {
+    let Some(fact) = lowered_family(value) else {
+        return;
+    };
     let name = |t: &Typed| {
         let known = t.known.as_deref()?;
         let mut names = FAMILIES.iter().map(|(name, _)| *name);
         let mut names = names.by_ref().chain(FOREIGN_FAMILIES);
         names.find(|n| n.to_ascii_lowercase() == known)
     };
-    if !lowered_family(fact) || others.iter().any(|t| name(t).is_none()) {
+    if others.iter().all(|t| name(t).is_some()) {
+        *value = Typed::new(fact, Ty::Family, level::ATOM);
+        for other in others {
+            if let Some(name) = name(other) {
+                *other = Typed::text(name);
+            }
+        }
         return;
     }
-    fact.ty = Ty::Family;
-    for other in others {
-        if let Some(name) = name(other) {
-            *other = Typed::text(name);
-        }
+    let arch = |t: &Typed| matches!(t.known.as_deref(), None | Some("arch" | "archlinux"));
+    if !others.iter().any(arch) {
+        *value = Typed::new(fact, Ty::Str, level::ATOM);
     }
 }
 
@@ -1423,7 +1440,7 @@ impl Play<'_> {
         let mut left = self.expr(a, None, line)?;
         let mut literals = Vec::new();
         if let Expr::List(items) = b
-            && lowered_family(&left)
+            && lowered_family(&left).is_some()
         {
             for item in items {
                 literals.push(self.expr(item, None, line)?);
@@ -1830,7 +1847,7 @@ impl Play<'_> {
             ("lower" | "upper" | "trim", 0) => {
                 let t = self.expr(e, text, line)?;
                 if t.ty == Ty::Family && name == "lower" {
-                    return Ok(Typed { ty: Ty::Str, ..t });
+                    return Ok(lowered(&t.code));
                 }
                 let t = self.string_of(t)?;
                 call(format!("{name}({})", t.code), Ty::Str)

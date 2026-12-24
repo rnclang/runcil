@@ -13,7 +13,7 @@ use crate::become_user::{Ask, Elevation};
 use crate::by_system;
 use crate::disk;
 use crate::listeners::{Call, Listener, lost};
-use crate::modules::{ENDS_EARLY, SEVERAL_LINES, THROUGH_LINKS};
+use crate::modules::{CREATES_NOTHING, ENDS_EARLY, SEVERAL_LINES, THROUGH_LINKS};
 use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in};
 use crate::source::{File, Item, Param, Prop, Step, Value, without_marks};
 use crate::typed::{Absent, Given, Ty, Typed};
@@ -58,6 +58,8 @@ struct Shared {
     vaulted: HashMap<String, Option<Reason>>,
     /// The files that are under a vault as a whole.
     sealed: Vec<String>,
+    /// The files of repositories that tasks name, with their repositories.
+    repositories: Vec<(String, String)>,
     /// The first file that is not YAML.
     error: Option<Error>,
     /// Whether the origins of the lines are wanted.
@@ -87,7 +89,7 @@ impl Project {
         out.report
             .sort_by_key(|l| (place(&l.file).unwrap_or(usize::MAX), l.line));
         // These hold for every such task, so the first place is enough.
-        for text in [THROUGH_LINKS, ENDS_EARLY, SEVERAL_LINES] {
+        for text in [CREATES_NOTHING, THROUGH_LINKS, ENDS_EARLY, SEVERAL_LINES] {
             let mut seen = false;
             out.report
                 .retain(|l| l.text != text || !std::mem::replace(&mut seen, true));
@@ -193,16 +195,18 @@ impl Project {
         self.add(path.to_owned(), formatted.into_bytes())
     }
 
-    /// Notes the input file from which a file of the result comes.
-    pub fn origin(&self, path: PathBuf, from: &Path) {
+    /// Notes the input file from which a file of the result comes, with the
+    /// lines there of the first lines of the result.
+    pub fn origin(&self, path: PathBuf, from: &Path, lines: &[usize]) {
         let mut shared = self.shared.borrow_mut();
         if shared.traced {
-            let origin = Origin {
-                line: 1,
-                file: from.to_string_lossy().into(),
-                at: 1,
-            };
-            shared.out.origins.insert(path, vec![origin]);
+            let from: std::sync::Arc<str> = from.to_string_lossy().into();
+            let origins = (1..).zip(lines).map(|(line, at)| Origin {
+                line,
+                file: from.clone(),
+                at: *at as u32,
+            });
+            shared.out.origins.insert(path, origins.collect());
         }
     }
 
@@ -235,7 +239,15 @@ impl Project {
     /// Reads a file of YAML. An error of its syntax ends the conversion.
     pub fn load(&self, path: &Path) -> Option<(Input, Node)> {
         let shown = path.to_string_lossy().into_owned();
-        let text = disk::text(path).ok()?;
+        let text = match String::from_utf8(disk::read(path).ok()?) {
+            Ok(text) => text,
+            Err(e) => {
+                let good = &e.as_bytes()[..e.utf8_error().valid_up_to()];
+                let line = good.iter().filter(|b| **b == b'\n').count() + 1;
+                self.fail(Error::at(&shown, line, "the file is not UTF-8"));
+                return None;
+            }
+        };
         self.read(&shown);
         if is_sealed(&text) && self.seal(&shown) {
             self.report(&mut vec![Line {
@@ -280,6 +292,15 @@ impl Project {
             sealed.push(shown.to_owned());
         }
         new
+    }
+
+    /// Notes the repository of the file `name`. Says whether another task has
+    /// another repository for it.
+    pub fn repository(&self, name: &str, repo: &str) -> bool {
+        let known = &mut self.shared.borrow_mut().repositories;
+        let other = known.iter().any(|(n, r)| n == name && r != repo);
+        known.push((name.to_owned(), repo.to_owned()));
+        other
     }
 
     /// Whether the value of a variable that the input does not show is a
@@ -453,6 +474,8 @@ pub struct Module {
     pub(crate) asks: Vec<Ask>,
     /// What its tasks and those of these modules notify.
     pub(crate) calls: Vec<Call>,
+    /// A task of it, or of a module that it invokes, is not converted.
+    pub(crate) gaps: bool,
     /// It has a step, so it can be invoked.
     pub steps: bool,
     /// A step of it, or of a module that it invokes, has a tag of its own.
@@ -511,7 +534,21 @@ impl Role {
             let mut paths = names.iter().map(|f| dir.join(part).join(f));
             paths.find(|p| disk::is_file(p))
         };
-        let main = |part: &str| project.load(&find(part)?);
+        let main = |part: &str| {
+            let (input, node) = project.load(&find(part)?)?;
+            // The report has a file under a vault already.
+            let sealed = input.lines.first().is_some_and(|l| is_sealed(l));
+            let mapping = node.is_null() || node.entries().is_some();
+            if part != "handlers" && !sealed && !mapping {
+                project.fail(Error::at(
+                    &input.path,
+                    node.line,
+                    "the file holds no mapping",
+                ));
+                return None;
+            }
+            Some((input, node))
+        };
         let role = Role {
             name: name.to_owned(),
             dir: dir.to_owned(),
@@ -587,9 +624,10 @@ pub(crate) fn role_names(list: &[Node]) -> Vec<String> {
         .collect()
 }
 
-/// Whether Ansible runs the role in `dir` every time that a play names it.
-fn duplicates(project: &Project, dir: &Path) -> bool {
-    let role = Role::load(project, "", dir);
+/// Whether Ansible runs the role with this [`key`] every time that a play names
+/// it.
+fn duplicates(project: &Project, key: &Path) -> bool {
+    let role = Role::load(project, "", &disk::relative(key));
     role.and_then(|r| r.meta)
         .and_then(|(_, m)| m.get("allow_duplicates").map(is_true))
         .unwrap_or(false)
@@ -915,6 +953,7 @@ fn close(
         run: std::mem::take(&mut p.outer.run),
         asks: std::mem::take(&mut p.asks),
         calls: std::mem::take(&mut p.calls),
+        gaps: p.st.gaps > 0,
         tagged: p.st.tagged,
         never: p.st.never,
         flushes: p.st.flushes,
@@ -1131,11 +1170,17 @@ impl Play<'_> {
         file.doc
             .push(format!("Converted from the role {}.", role.dir.display()));
         for part in ["defaults", "vars", "handlers", "tasks", "meta"] {
-            if disk::is_dir(role.dir.join(part).join("main")) {
-                self.report(
+            let dir = role.dir.join(part).join("main");
+            if disk::is_dir(&dir) {
+                // A place is in a file.
+                let first = files_below(&dir).into_iter().next();
+                let place = first.map_or(self.input.clone(), |file| {
+                    Input::new(&file.to_string_lossy(), "")
+                });
+                self.reading(&place, |p| p.report(
                     1,
                     format!("the directory {part}/main of the role is not converted: put its files into {part}/main.yml"),
-                );
+                ));
             }
         }
         let keys = |part: &Option<(Input, Node)>| -> Vec<String> {
@@ -1712,7 +1757,9 @@ impl Play<'_> {
         let role = Role::load(self.project, name, dir)
             .ok_or_else(|| format!("the directory {} holds no role", dir.display()))?;
         let mut read = HashSet::new();
-        for path in files_below(dir) {
+        // The other files of a role do not go through Jinja2.
+        let parts = ["tasks", "handlers", "templates", "defaults", "vars", "meta"];
+        for path in parts.iter().flat_map(|part| files_below(&dir.join(part))) {
             if let Some(text) = disk::words(path) {
                 let mut words = Vec::new();
                 names_in(&text, &mut words);
@@ -2234,6 +2281,7 @@ impl Play<'_> {
         let mut step = Step::new(&alias, None);
         step.session = self.session(inh, line)?;
         self.ask_for(module, inh);
+        self.st.gaps += usize::from(module.gaps);
         for call in &module.calls {
             if !self.calls.contains(call) {
                 self.calls.push(call.clone());

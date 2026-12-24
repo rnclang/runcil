@@ -3454,7 +3454,7 @@ const ROWS: &[Row] = &[
             ),
             (
                 "roles/r/defaults/main.yml",
-                "base: http://a\n# The name of the system.\ndist: \"{{ ansible_os_family | lower }}\"\nurl: \"{{ base }}/{{ dist }}\"\nhosts2: \"{{ [{'name': ansible_hostname}] }}\"\nfast: \"{{ ansible_distribution == 'Alpine' }}\"\nplain: \"{{ base }}/x\"\n",
+                "base: http://a\n# The name of the system.\ndist: \"{{ ansible_architecture }}\"\nurl: \"{{ base }}/{{ dist }}\"\nhosts2: \"{{ [{'name': ansible_hostname}] }}\"\nfast: \"{{ ansible_distribution == 'Alpine' }}\"\nplain: \"{{ base }}/x\"\n",
             ),
             (
                 "roles/r/tasks/main.yml",
@@ -3465,7 +3465,7 @@ const ROWS: &[Row] = &[
         status: 0,
         has: &[
             "## The name of the system.\nparam dist: string? = null\nparam url: string? = null\nparam hosts2: list[Hosts2]? = null\nparam fast: bool? = null\nparam plain: string = \"$base/x\"\n",
-            "    dist_2: dist ?? system.os.family\n    url_2: url ?? \"$base/$dist_2\"\n    hosts2_2: hosts2 ?? [{name: split(system.hostname, \".\")[0]}]\n    fast_2: fast ?? system.os.id == \"alpine\"\n",
+            "    dist_2: dist ?? system.machine\n    url_2: url ?? \"$base/$dist_2\"\n    hosts2_2: hosts2 ?? [{name: split(system.hostname, \".\")[0]}]\n    fast_2: fast ?? system.os.id == \"alpine\"\n",
             "    name: string\n    alias?: string\n",
             "    dist: \"other\"\n    hosts2: [{name: \"a\", alias: \"b\"}]\n    fast: fast\n",
         ],
@@ -5712,6 +5712,160 @@ const ROWS: &[Row] = &[
             "message \"t\"",
         ],
         lacks: &["site.yml:1: note: include is read"],
+    },
+    Row {
+        name: "a task without a form in a block with rescue",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - block:\n        - ufw: {rule: allow}\n      rescue:\n        - debug: {msg: roll back}\n    - block:\n        - command: a\n      rescue:\n        - debug: {msg: fine}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "    on failure:\n        fail result.error.message:\n            when: result.error != null and startsWith(result.error.message, \"Not converted: \")\n        message \"roll back\"\n",
+            "    on failure:\n        message \"fine\"\n",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a task without a form in a file that a block with rescue includes",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - block:\n        - include_tasks: b.yml\n      rescue:\n        - debug: {msg: roll back}\n",
+            ),
+            ("b.yml", "- ufw: {rule: allow}\n- command: b\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &["    on failure:\n        fail result.error.message:\n"],
+        lacks: &[],
+    },
+    Row {
+        name: "a condition of one step inside of the condition of the task",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars: {force: true, enabled: true, load: false}\n  tasks:\n    - sysctl: {name: vm.swappiness, value: \"10\", reload: \"{{ load }}\"}\n      when: force or enabled and load\n    - sysctl: {name: vm.swappiness, value: \"11\", reload: \"{{ load }}\"}\n      when: force and load\n    - sysctl: {name: vm.swappiness, value: \"12\", reload: \"{{ load }}\"}\n      when: (force or load) and enabled\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "    when: (force or enabled and load) and load\n",
+            "    when: (force or load) and enabled and load\n",
+        ],
+        lacks: &["force and load and load"],
+    },
+    Row {
+        name: "a program that is not installed and a task that goes on",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: /opt/a\n      register: a\n      failed_when: false\n      changed_when: true\n    - command: /opt/b\n      register: b\n      ignore_errors: true\n      failed_when: \"'x' in b.stdout\"\n    - command: /opt/c\n      register: c\n      ignore_errors: true\n      changed_when: false\n    - command: /opt/d\n      failed_when: false\n      changed_when: true\n    - debug: {msg: \"{{ a.rc }} {{ b is failed }} {{ c.rc }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:3: note: if the program is not installed, the task has changed nothing here and notifies nothing, and Ansible evaluates changed_when",
+            "a.yml:7: note: if the program is not installed, the result counts as failed here, and Ansible evaluates failed_when",
+        ],
+        lacks: &["a.yml:11: note", "a.yml:15: note"],
+    },
+    Row {
+        name: "repositories of two architectures",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - apt_repository: {repo: \"deb [arch=amd64] http://host/debian sid main\"}\n    - apt_repository: {repo: \"deb [arch=i386] http://host/debian sid main\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "name: \"host_debian_sid_main_amd64\"",
+            "name: \"host_debian_sid_main_i386\"",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "one file of repositories in two files of tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - apt_repository: {repo: \"deb http://a/x sid main\", filename: own}\n    - include_tasks: b.yml\n",
+            ),
+            (
+                "b.yml",
+                "- apt_repository: {repo: \"deb http://b/x sid main\", filename: own}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["b.yml:1: note: another task writes the repository file own too"],
+        lacks: &[],
+    },
+    Row {
+        name: "a directory that dest names with a slash",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - copy: {src: page, dest: /srv/a/}\n    - copy: {src: page, dest: /srv/b/}\n",
+            ),
+            ("files/page", "text\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "file \"/srv/a/page\"",
+            "file \"/srv/b/page\"",
+            "a.yml:3: note: the directory of a dest with a slash at its end has to exist here",
+        ],
+        lacks: &["a.yml:4: note: the directory"],
+    },
+    Row {
+        name: "a line that a pattern with flags finds",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - lineinfile: {path: /etc/a, regexp: \"(?i)^#?root yes\", line: \"Root no\"}\n    - lineinfile: {path: /etc/a, regexp: \"(?i)^root\", line: \"Root no\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "pattern: '(?i)(?:^#?root yes)|^Root no$'",
+            "pattern: \"(?i)^root\"",
+            "a.yml:3: note: the flag i of regexp holds for line too",
+        ],
+        lacks: &["a.yml:4: note: the flag i"],
+    },
+    Row {
+        name: "a state of a service that a caller can give",
+        files: &[
+            ("web/defaults/main.yml", "st: started\n"),
+            (
+                "web/tasks/main.yml",
+                "- service: {name: nginx, state: \"{{ st }}\"}\n",
+            ),
+        ],
+        paths: &["web"],
+        status: 0,
+        has: &[
+            "web/tasks/main.yml:1: note: the state st is started or stopped here, and a run that gives restarted or reloaded fails",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "the family of the system in lower case outside of a comparison",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars: {want: arch}\n  tasks:\n    - set_fact: {fam: \"{{ ansible_os_family | lower }}\"}\n    - debug: {msg: \"on {{ ansible_os_family | lower }}\"}\n    - debug: {msg: a}\n      when: ansible_os_family | lower == want\n    - debug: {msg: b}\n      when: ansible_os_family | lower == 'archlinux'\n    - debug: {msg: c}\n      when: ansible_os_family | lower in ['debian', 'ubuntu']\n    - debug: {msg: d}\n      when: ansible_os_family | lower in ['debian', 'arch']\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "    fam: \"archlinux\" if system.os.family == \"arch\" else system.os.family\n",
+            "message \"on $(\"archlinux\" if system.os.family == \"arch\" else system.os.family)\"",
+            "message \"a\":\n    when: (\"archlinux\" if system.os.family == \"arch\" else system.os.family) == want",
+            "message \"b\":\n    when: system.os.family == \"arch\"",
+            "message \"c\":\n    when: system.os.family in [\"debian\", \"ubuntu\"]",
+            "message \"d\":\n    when: (\"archlinux\" if system.os.family == \"arch\" else system.os.family) in [\"debian\", \"arch\"]",
+        ],
+        lacks: &["not converted"],
     },
 ];
 

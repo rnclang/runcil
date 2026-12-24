@@ -163,6 +163,11 @@ pub struct Section {
     pub when: Option<String>,
     /// The text.
     pub text: Value,
+    /// The line of the input with the tag of the section.
+    pub at: usize,
+    /// The lines of the input for the key of the text and for the lines of
+    /// its literal.
+    pub lines: Vec<usize>,
 }
 
 /// A handler.
@@ -213,8 +218,9 @@ pub struct File {
 /// Names with a file of the input and a line.
 pub type Names = HashMap<String, (String, usize)>;
 
-/// Stands in front of a mark: a comment line `LINE FILE` with the place of the
-/// input that the next lines come from. The lines of the input have the
+/// Stands in front of a mark: a comment line `LINE,... FILE` with the places of
+/// the input that the next lines come from. The last number holds for the rest.
+///  The lines of the input have the
 /// character only escaped, and so does every string.
 pub const MARK: char = '\u{1}';
 
@@ -250,13 +256,14 @@ pub fn without_marks(text: &str, mark: &str, from: &str) -> (String, Vec<Origin>
             line += 1;
             continue;
         };
-        let (at, file) = place.split_once(' ').unwrap_or(("0", ""));
+        let (lines, file) = place.split_once(' ').unwrap_or(("0", ""));
         origins.retain(|o| o.line != line);
-        origins.push(Origin {
+        let file: std::sync::Arc<str> = file.into();
+        origins.extend((line..).zip(lines.split(',')).map(|(line, at)| Origin {
             line,
-            file: file.into(),
+            file: file.clone(),
             at: at.parse().unwrap_or(1),
-        });
+        }));
     }
     if origins.first().is_none_or(|o| o.line != 1) {
         let first = Origin {
@@ -423,8 +430,11 @@ impl File {
             for (name, ty) in &t.params {
                 let _ = writeln!(s, "    param {name}: {ty}");
             }
+            let from = self.names.get(&t.name).map_or(&self.from, |(file, _)| file);
             for section in &t.sections {
-                let _ = writeln!(s, "\n    section {}:", section.name);
+                s.push('\n');
+                let _ = writeln!(s, "    {}", mark(from, section.at));
+                let _ = writeln!(s, "    section {}:", section.name);
                 let mut entries = Vec::new();
                 if let Some(each) = &section.each {
                     entries.push(Prop::expr("each", each.clone()));
@@ -432,15 +442,19 @@ impl File {
                 if let Some(when) = &section.when {
                     entries.push(Prop::expr("when", when.clone()));
                 }
-                entries.push(Prop {
+                props(&mut s, 2, &entries);
+                let lines: Vec<String> = section.lines.iter().map(usize::to_string).collect();
+                let _ = writeln!(s, "        {MARK}{} {from}", lines.join(","));
+                let text = Prop {
                     key: "text".into(),
                     value: section.text.clone(),
-                });
-                props(&mut s, 2, &entries);
+                };
+                props(&mut s, 2, &[text]);
             }
             if !t.params.is_empty() || !t.sections.is_empty() {
                 s.push('\n');
             }
+            self.mark(&mut s, 1, &t.name);
             let _ = writeln!(s, "    source: {}", string(&t.source));
             sections.push(s);
         }

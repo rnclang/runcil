@@ -52,7 +52,7 @@ ansible:
 ```
 
 The task is then a step that fails with the reason. A run that reaches it stops
-there. An entry that is no longer needed is an error, so the list does not
+there, also inside of a `block` with `rescue`. An entry that is no longer needed is an error, so the list does not
 grow old.
 
 ## What to read before the first run

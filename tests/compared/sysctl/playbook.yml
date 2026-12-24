@@ -4,6 +4,7 @@
   vars:
     pairs: [{name: net.a, value: "1 2  3"}, {name: net.b, value: "7"}]
     load: true
+    other: false
   tasks:
     # The stand-in of bin/ keeps the values of the kernel in this file.
     - copy: {dest: "{{ out }}/kernel", content: "vm.swappiness = 0\nvm.x = 1\nnet.a = 0\nnet.b = 7\nnet.c = 0\nvm.y = 3\n"}
@@ -23,3 +24,6 @@
     - sysctl: {name: vm.y, value: 3, sysctl_file: "{{ out }}/conf", sysctl_set: "yes", reload: "no"}
       register: neither
     - copy: {dest: "{{ out }}/file_only", content: "{{ file_only is changed }} {{ neither is changed }}"}
+    # The condition of the task has the word of reload, and does not imply it.
+    - sysctl: {name: vm.x, value: 5, sysctl_file: "{{ out }}/conf", reload: "{{ other }}"}
+      when: load or load and other

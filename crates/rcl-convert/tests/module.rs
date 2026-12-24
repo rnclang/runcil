@@ -86,12 +86,63 @@ fn lines_have_origins() {
     let more = place(&web, "more.rcl", "exec ");
     assert_eq!(more, "roles/web/tasks/more.yml:1");
     let template = place(&web, "templates/page.rclt", "end");
-    assert_eq!(template, "roles/web/templates/page.j2:1");
+    assert_eq!(template, "roles/web/templates/page.j2:2");
     let mut read: Vec<_> = web.read.iter().map(|(p, _)| p.to_str().unwrap()).collect();
     read.sort_unstable();
     let mut want = files.map(|(path, _)| path);
     want.sort_unstable();
     assert_eq!(read, want);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn lines_of_templates_and_variables_have_origins() {
+    let page = "# head
+{# a comment
+ of two lines #}
+a {{ a }}
+{% if on %}
+  b {{ b }}
+{% elif off %}
+c {{ c }}
+{% endif %}
+
+{% for x in list %}
+{{ x }}
+{% endfor %}
+end {{ word | int + 1 }}
+";
+    let files = [
+        (
+            "web/defaults/main.yml",
+            "a: 1\nb: 2\nc: 3\n\"on\": true\n\"off\": false\nlist: [x]\nword: '1'\n",
+        ),
+        (
+            "web/tasks/main.yml",
+            "- include_vars: more.yml\n- template: {src: page.j2, dest: /srv/page}\n- debug: {msg: \"{{ sum }}\"}\n",
+        ),
+        (
+            "web/vars/more.yml",
+            "---\n# The sum.\nsum: \"{{ word | int + 1 }}\"\n",
+        ),
+        ("web/templates/page.j2", page),
+    ];
+    let root = project("templates", &files);
+    let web = module(&root, "web", 1 << 20).unwrap();
+    for (file, text, line) in [
+        ("templates/page.rclt", "a $", 4),
+        ("templates/page.rclt", "$[list_lines]", 11),
+        ("templates/page.rclt", "end ", 14),
+        ("web.rcl", "text: \"b $b\"", 6),
+        ("web.rcl", "text: \"c $c\"", 8),
+        ("web.rcl", "section list_lines", 11),
+        ("web.rcl", "$x", 12),
+    ] {
+        let at = place(&web, file, text);
+        assert_eq!(at, format!("web/templates/page.j2:{line}"), "{text}");
+    }
+    let sum = place(&web, "web.rcl", "sum: ");
+    assert_eq!(sum, "web/vars/more.yml:3");
     fs::remove_dir_all(&root).unwrap();
 }
 

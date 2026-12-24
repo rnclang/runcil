@@ -212,8 +212,8 @@ pub struct State {
     /// `apt_repository` refreshes the index itself, and `apt.repository`
     /// leaves that to `package`.
     pub stale_index: bool,
-    /// The files of repositories that tasks name, with their repositories.
-    pub repositories: Vec<(String, String)>,
+    /// How many tasks of the file and of its modules are not converted.
+    pub gaps: usize,
     /// The parameters of roles whose defaults only the role computes.
     pub(crate) inside: HashSet<String>,
     /// The variables without which a step in front of the task fails.
@@ -1034,10 +1034,11 @@ impl<'a> Play<'a> {
     /// comments above it.
     pub(crate) fn not_converted(&mut self, node: &Node, end: usize, reason: Reason) -> Item {
         self.report(node.line, reason.clone());
+        self.st.gaps += 1;
         let mut step = Step::new(
             "fail",
             Some(source::string(&format!(
-                "Not converted: {reason} ({}:{})",
+                "{GAP}{reason} ({}:{})",
                 self.input.path, node.line
             ))),
         );
@@ -1708,14 +1709,26 @@ impl<'a> Play<'a> {
             let c = self.result_cond(&f, register.as_deref(), kind, line)?;
             policy.push(Prop::expr("failedWhen", c.code));
             let exec = ops.last().is_some_and(|op| op.step.head == "exec");
-            if exec
-                && !tolerated
-                && !fails_without_program(&f, register.as_deref().unwrap_or_default())
-            {
-                self.note(line, NOT_INSTALLED.to_owned());
+            if exec && !fails_without_program(&f, register.as_deref().unwrap_or_default()) {
+                let text = if tolerated {
+                    FAILED_WITHOUT_PROGRAM
+                } else {
+                    NOT_INSTALLED
+                };
+                self.note(line, text.to_owned());
             }
         }
         self.st.result_changed = None;
+        let exec = ops.last().is_some_and(|op| op.step.head == "exec");
+        if exec
+            && tolerated
+            && (register.is_some() || !notify.is_empty())
+            && changed_when
+                .as_ref()
+                .is_some_and(|c| c.constant() != Some(false))
+        {
+            self.note(line, CHANGED_WITHOUT_PROGRAM.to_owned());
+        }
         let changed_when = changed_when.map(|c| c.code);
         if each.is_some() && !tolerated && ops.iter().any(|op| op.host || op.process) {
             self.note(line, crate::modules::ENDS_EARLY.to_owned());
@@ -1744,7 +1757,7 @@ impl<'a> Play<'a> {
             } = op;
             let when = match own {
                 // The task has the same condition.
-                Some(own) if when.code.split(" and ").any(|c| c == own.code) => when.clone(),
+                Some(own) if when.holds(&own.code) => when.clone(),
                 Some(own) => both(when.clone(), own),
                 None => when.clone(),
             };
@@ -2240,10 +2253,16 @@ impl<'a> Play<'a> {
                 inner.hook = true;
                 inner.tags.clear();
             }
+            let gaps = self.st.gaps;
             let items = self.tasks(list, part_end, &inner);
             match part {
-                0 => group.steps = items,
-                1 => group.on_failure = items,
+                0 => {
+                    group.steps = items;
+                    if rescue.is_some() && self.st.gaps > gaps {
+                        group.on_failure.push(self.no_rescue(node.line));
+                    }
+                }
+                1 => group.on_failure.extend(items),
                 _ => group.always = items,
             }
             let scope = self.st.scopes.pop().unwrap_or_default();
@@ -2256,6 +2275,22 @@ impl<'a> Play<'a> {
             return Err("the block has no tasks".into());
         }
         Ok(vec![Item::Group(group)])
+    }
+
+    /// The first step of a rescue that a task without a form in the language
+    /// could reach: it ends the run with the reason, as the task would without
+    /// the block.
+    fn no_rescue(&self, line: usize) -> Item {
+        let message = "result.error.message";
+        let mut step = Step::new("fail", Some(message.to_owned()));
+        let gap = source::string(GAP);
+        step.prop(
+            "when",
+            format!("result.error != null and startsWith({message}, {gap})"),
+        );
+        let mut item = Item::Step(step);
+        item.come_from(&self.input.path, line);
+        item
     }
 
     /// Whether nothing outside of the block reads a name that a task in it
@@ -3028,7 +3063,7 @@ impl<'a> Play<'a> {
                 out.display()
             ));
         }
-        self.project.origin(self.out.join(&out), from);
+        self.project.origin(self.out.join(&out), from, &[1]);
         let path = format!("./{}", out.to_string_lossy().replace('\\', "/"));
         if let Some((name, _, _)) = self.st.file.resources.iter().find(|(_, _, p)| *p == path) {
             return Ok(format!("resources.{name}"));
@@ -3102,8 +3137,17 @@ fn kind_of(head: &str) -> typed::Kind {
     }
 }
 
+/// The start of the text of a step `fail` for a task that is not converted.
+const GAP: &str = "Not converted: ";
+
 /// The note about `failed_when` and a program that is not installed.
 const NOT_INSTALLED: &str = "if the program is not installed, the run ends here, and Ansible evaluates failed_when with the status 2 and no output";
+
+/// The same where the scenario goes on after a failure.
+const FAILED_WITHOUT_PROGRAM: &str = "if the program is not installed, the result counts as failed here, and Ansible evaluates failed_when with the status 2 and no output";
+
+/// The note about `changed_when` and a program that is not installed.
+const CHANGED_WITHOUT_PROGRAM: &str = "if the program is not installed, the task has changed nothing here and notifies nothing, and Ansible evaluates changed_when with the status 2 and no output";
 
 /// The condition `failedWhen` for the condition of `until`, or `None` where
 /// it is the judgment of the operation itself. Ansible tries again until the

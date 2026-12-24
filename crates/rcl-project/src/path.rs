@@ -279,6 +279,18 @@ fn has(dir: &Path, name: &str) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Whether every part of the name of a file has the letters of the disk.
+pub fn spelled(root: &Path, name: &str) -> io::Result<bool> {
+    let mut dir = root.to_path_buf();
+    for component in name.split('/') {
+        if !has(&dir, component)? {
+            return Ok(false);
+        }
+        dir.push(component);
+    }
+    Ok(true)
+}
+
 fn open(root: &Path, name: &str) -> Result<(File, Id, u64), Problem> {
     let path = root.join(name);
     let canonical = path.canonicalize()?;
@@ -287,13 +299,8 @@ fn open(root: &Path, name: &str) -> Result<(File, Id, u64), Problem> {
     }
     // A case-insensitive volume must not turn a misspelled import into
     // another name of the same file.
-    let mut dir = root.to_path_buf();
-    for component in name.split('/') {
-        let found = has(&dir, component)?;
-        dir.push(component);
-        if !found {
-            return Err(io::Error::from(io::ErrorKind::NotFound).into());
-        }
+    if !spelled(root, name)? {
+        return Err(io::Error::from(io::ErrorKind::NotFound).into());
     }
     let before = canonical.metadata()?;
     if !before.is_file() {

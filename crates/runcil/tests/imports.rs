@@ -293,7 +293,7 @@ fn every_file_is_inside_the_project_and_below_the_limits() {
     );
 }
 
-/// A role without files for the converter still has a place for its errors.
+/// An error about a directory stands in a file, which the manifest can accept.
 #[test]
 fn a_place_without_a_file() {
     let dir = Temp::new(
@@ -312,7 +312,7 @@ fn a_place_without_a_file() {
     assert_eq!(status, 3, "{err}");
     assert!(
         err.starts_with(
-            "roles/common:1:1: error RCL2110: not converted: the directory tasks/main of the role"
+            "roles/common/tasks/main/one.yml:1:1: error RCL2110: not converted: the directory tasks/main of the role"
         ),
         "{err}"
     );
@@ -366,7 +366,7 @@ fn a_file_that_is_no_list_of_tasks() {
             "[]\n",
             "all.yml:1: the list has neither plays nor tasks",
         ),
-        ("map", "a: b\n", "the file is no list of tasks"),
+        ("mapping", "a: b\n", "the file is no list of tasks"),
     ];
     for (name, tasks, text) in rows {
         let main = "import \"./all.yml\"\n\nall\n";
@@ -378,4 +378,121 @@ fn a_file_that_is_no_list_of_tasks() {
             "{name}: {err}"
         );
     }
+}
+
+/// Two dependencies that depend on the same role: it runs once.
+#[test]
+fn a_dependency_of_two_dependencies() {
+    let meta = |roles: &str| format!("dependencies: [{roles}]\n");
+    let common = "{role: common}";
+    let dir = Temp::new(
+        "diamond",
+        &[
+            ("main.rcl", MAIN),
+            ("roles/web/meta/main.yml", &meta("{role: a}, {role: b}")),
+            ("roles/web/tasks/main.yml", "- command: web\n"),
+            ("roles/a/meta/main.yml", &meta(common)),
+            ("roles/a/tasks/main.yml", "- command: a\n"),
+            ("roles/b/meta/main.yml", &meta(common)),
+            ("roles/b/tasks/main.yml", "- command: b\n"),
+            ("roles/common/tasks/main.yml", "- command: common\n"),
+        ],
+    );
+    let (status, err) = check(&dir);
+    assert_eq!(status, 0, "{err}");
+}
+
+/// The system goes up from the directory that a link names.
+#[test]
+fn an_include_above_a_link() {
+    let dir = Temp::new(
+        "above",
+        &[
+            ("main.rcl", MAIN),
+            (
+                "shared/web/tasks/main.yml",
+                "- include_tasks: ../../common/x.yml\n",
+            ),
+            ("shared/common/x.yml", GAP),
+            ("roles/README.md", ""),
+        ],
+    );
+    let link = dir.0.join("roles/web");
+    std::os::unix::fs::symlink("../shared/web", link).expect("a link");
+    let (status, err) = check(&dir);
+    assert_eq!(status, 3, "{err}");
+    let head = "shared/common/x.yml:1:1: error RCL2110: not converted: ";
+    assert!(err.starts_with(head), "{err}");
+}
+
+/// An entry of the manifest is judged only after a conversion.
+#[test]
+fn an_error_comes_before_a_needless_entry() {
+    let accept = "language: 1\nansible:\n  accept:\n    - roles/web/tasks/main.yml\n";
+    let dir = Temp::new(
+        "first",
+        &[
+            ("runcil.yaml", accept),
+            ("main.rcl", MAIN),
+            ("roles/web/tasks/main.yml", GAP),
+            ("roles/web/defaults/main.yml", "a: [\n"),
+        ],
+    );
+    let (status, err) = check(&dir);
+    assert_eq!(status, 3, "{err}");
+    let head = "roles/web/defaults/main.yml:2:1: error RCL2110";
+    assert!(err.starts_with(head), "{err}");
+}
+
+/// The name of a file has the letters of the disk, whatever the volume does.
+#[test]
+fn the_manifest_spells_a_file_as_the_disk_does() {
+    let accept = "language: 1\nansible:\n  accept:\n    - roles/web/tasks/Main.yml\n";
+    let dir = Temp::new(
+        "letters",
+        &[
+            ("runcil.yaml", accept),
+            ("main.rcl", MAIN),
+            ("roles/web/tasks/main.yml", GAP),
+        ],
+    );
+    let (status, err) = check(&dir);
+    let want = "runcil.yaml:4:7: error: ansible.accept: the project has no file roles/web/tasks/Main.yml\n";
+    assert_eq!((status, &*err), (2, want));
+}
+
+/// A file that cannot be read as YAML with its variables is an error, and not
+/// a file that the role does not have.
+#[test]
+fn a_file_that_is_no_text_or_no_mapping() {
+    let dir = Temp::new(
+        "latin",
+        &[
+            ("main.rcl", MAIN),
+            ("roles/web/tasks/main.yml", "- command: a\n"),
+        ],
+    );
+    fs::create_dir(dir.0.join("roles/web/meta")).expect("mkdir");
+    let bytes = b"---\n# caf\xe9\ndependencies: []\n";
+    fs::write(dir.0.join("roles/web/meta/main.yml"), bytes).expect("write a file");
+    let (status, err) = check(&dir);
+    assert_eq!(status, 3, "{err}");
+    let head = "roles/web/meta/main.yml:2:1: error RCL2110: \"./roles/web\" gives no module: the file is not UTF-8";
+    assert!(err.starts_with(head), "{err}");
+    let (status, err) = runcil(&dir.0, &["convert", "roles/web", "-o", "out"]);
+    let want = "runcil: roles/web/meta/main.yml:2: the file is not UTF-8\n";
+    assert_eq!((status, &*err), (2, want));
+
+    let dir = Temp::new(
+        "list",
+        &[
+            ("main.rcl", MAIN),
+            ("roles/web/defaults/main.yml", "# Ports.\n- port: 80\n"),
+            ("roles/web/tasks/main.yml", "- command: a\n"),
+        ],
+    );
+    let (status, err) = check(&dir);
+    assert_eq!(status, 3, "{err}");
+    let head = "roles/web/defaults/main.yml:2:1: error RCL2110: \"./roles/web\" gives no module: the file holds no mapping";
+    assert!(err.starts_with(head), "{err}");
 }

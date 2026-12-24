@@ -12,7 +12,7 @@ use rcl_diag::{Code, Diagnostic, Position, Source};
 use rcl_plan::{LineOrigin, Resource};
 
 use crate::manifest::{Accepted, ManifestError};
-use crate::path::{Name, Problem, Reader};
+use crate::path::{self, Name, Problem, Reader};
 
 /// What the converter says about a line of a file of Ansible.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -64,14 +64,22 @@ fn is_ansible(root: &Path, name: &str) -> bool {
 }
 
 /// The name of a file for a path of the converter, which can have `.` and
-/// `..` in it.
-fn name_of(path: &Path) -> Option<String> {
-    let mut parts = Vec::new();
+/// `..` in it. After a link, `..` is the directory above the one that the link
+/// names, as it is for the system.
+fn name_of(root: &Path, path: &Path) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
     for part in path.components() {
         match part {
             Component::CurDir => {}
-            Component::Normal(part) => parts.push(part.to_str()?),
+            Component::Normal(part) => parts.push(part.to_str()?.to_owned()),
             Component::ParentDir => {
+                let here = root.join(parts.join("/"));
+                if let Ok(real) = here.canonicalize()
+                    && real != here
+                {
+                    let real = real.strip_prefix(root).ok()?.to_str()?;
+                    parts = real.split('/').map(str::to_owned).collect();
+                }
                 parts.pop()?;
             }
             Component::RootDir | Component::Prefix(_) => return None,
@@ -103,7 +111,7 @@ impl Converted {
             Err(error) => {
                 let place = match error.place {
                     Some((file, line)) => {
-                        let file = name_of(Path::new(&file)).ok_or(Problem::Outside)?;
+                        let file = name_of(&root, Path::new(&file)).ok_or(Problem::Outside)?;
                         let read = reader.read(&Name::project(file.clone()));
                         let bytes = read.map_err(|e| Problem::File(file.clone(), Box::new(e)))?;
                         self.add(&file, &bytes);
@@ -122,7 +130,7 @@ impl Converted {
             return Err(within(path, Problem::Outside));
         }
         for (path, bytes) in &module.read {
-            let file = name_of(path).ok_or_else(|| within(path, Problem::Outside))?;
+            let file = name_of(&root, path).ok_or_else(|| within(path, Problem::Outside))?;
             let read = reader.read(&Name::project(file.clone()));
             if read.map_err(|problem| within(path, problem))? != *bytes {
                 let error = std::io::Error::other("the file changed after the converter read it");
@@ -131,7 +139,7 @@ impl Converted {
             self.add(&file, bytes);
         }
         for line in &module.report {
-            self.remark(line);
+            self.remark(&root, line);
         }
         let own = |path: &Path| format!("{}//{}", name.path, path.to_string_lossy());
         let entry = Name::project(own(&module.files[0].0));
@@ -141,7 +149,7 @@ impl Converted {
         for (path, origins) in module.origins {
             let origins = origins.into_iter().map(|o| LineOrigin {
                 line: o.line,
-                file: name_of(Path::new(&*o.file)).map_or(o.file, Into::into),
+                file: name_of(&root, Path::new(&*o.file)).map_or(o.file, Into::into),
                 at: o.at,
             });
             self.origins.insert(own(&path).into(), origins.collect());
@@ -158,9 +166,9 @@ impl Converted {
         }
     }
 
-    fn remark(&mut self, line: &Line) {
+    fn remark(&mut self, root: &Path, line: &Line) {
         let remark = Remark {
-            file: name_of(Path::new(&line.file)).unwrap_or_else(|| line.file.clone()),
+            file: name_of(root, Path::new(&line.file)).unwrap_or_else(|| line.file.clone()),
             line: line.line as u32,
             text: line.text.clone(),
         };
@@ -221,17 +229,22 @@ impl Converted {
             .collect()
     }
 
-    /// The entries of `ansible.accept` that accept nothing.
-    pub fn idle(&self, root: &Path, accept: &[Accepted]) -> Vec<ManifestError> {
+    /// The entries of `ansible.accept` that accept nothing. After another
+    /// error, `failed`, a file can be one that was not converted.
+    pub fn idle(&self, root: &Path, accept: &[Accepted], failed: bool) -> Vec<ManifestError> {
         let errors = accept.iter().filter_map(|entry| {
             let path = &entry.path;
-            let message = if !root.join(path).is_file() {
-                format!("ansible.accept: the project has no file {path}")
-            } else if self.sources.contains_key(path) && self.gaps.iter().all(|g| g.file != *path) {
-                format!("ansible.accept: nothing of {path} needs it, so remove the entry")
-            } else {
-                return None;
-            };
+            let message =
+                if !root.join(path).is_file() || !path::spelled(root, path).unwrap_or(true) {
+                    format!("ansible.accept: the project has no file {path}")
+                } else if !failed
+                    && self.sources.contains_key(path)
+                    && self.gaps.iter().all(|g| g.file != *path)
+                {
+                    format!("ansible.accept: nothing of {path} needs it, so remove the entry")
+                } else {
+                    return None;
+                };
             Some(ManifestError::new(
                 (entry.line, entry.column),
                 None,

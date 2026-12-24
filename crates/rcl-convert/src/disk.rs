@@ -87,9 +87,17 @@ pub(crate) fn read_dir(path: impl AsRef<Path>) -> io::Result<fs::ReadDir> {
 /// The text of a file of which only the words count, or `None`.
 pub(crate) fn words(path: impl AsRef<Path>) -> Option<String> {
     let path = path.as_ref();
-    (inside(path) && fits(path))
-        .then(|| fs::read_to_string(full(path)).ok())
-        .flatten()
+    // Nothing needs a file outside of the project here.
+    let bytes = inside(path).then(|| read(path).ok()).flatten()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// The path of an import for the one of [`canonicalize`].
+pub(crate) fn relative(path: &Path) -> PathBuf {
+    ROOT.with_borrow(|root| {
+        let below = root.as_ref().and_then(|r| path.strip_prefix(&r.dir).ok());
+        below.unwrap_or(path).to_owned()
+    })
 }
 
 fn fits(path: &Path) -> bool {

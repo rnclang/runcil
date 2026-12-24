@@ -847,6 +847,9 @@ fn service(
         };
         if !words.is_empty() && words.iter().all(|w| w == "started" || w == "stopped") {
             first.prop("state", state.code.clone());
+            if !state.given.all {
+                p.note(line, format!("the state {} is started or stopped here, and a run that gives restarted or reloaded fails: write service.restart for it", state.code));
+            }
         } else {
             for (word, head) in [
                 ("restarted", "service.restart"),
@@ -914,6 +917,9 @@ pub(crate) const THROUGH_LINKS: &str = "if dest is a symbolic link, the step wri
 /// The note about a loop with an item that fails, once in a report too.
 pub(crate) const ENDS_EARLY: &str = "a loop ends at the first item that fails, and in Ansible the other items run before the task fails: this holds for every loop. maxFailures lets more items run";
 
+/// The note about a directory that does not exist, once in a report too.
+pub(crate) const CREATES_NOTHING: &str = "the directory of a dest with a slash at its end has to exist here, and Ansible creates it: this holds for every copy and template";
+
 /// The path of the file `name` for a `dest` that names a directory with a
 /// slash at its end.
 fn into_directory(dest: Arg, name: Option<&str>) -> Arg {
@@ -933,7 +939,11 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
     let src = args.get(&["src"]);
     let name = src.as_ref().and_then(Arg::literal_text);
     let name = name.map(|s| s.rsplit('/').next().unwrap_or(s).to_owned());
+    let slash = dest.clone();
     let dest = into_directory(dest, name.as_deref());
+    if dest != slash {
+        p.note(line, CREATES_NOTHING.to_owned());
+    }
     let dest_text = dest.literal_text().map(str::to_owned);
     let dest = p.path(&dest, line)?;
     if dest_text.as_deref().is_some_and(|d| d.ends_with('/')) {
@@ -1061,6 +1071,16 @@ fn insert_at_end(args: &mut Args) -> Result<(), Reason> {
     Ok(())
 }
 
+/// The flags at the start of a pattern, such as `(?i)`, and the rest.
+fn flags_of(pattern: &str) -> (&str, &str) {
+    let end = pattern.strip_prefix("(?").and_then(|rest| {
+        let end = rest.find(')')?;
+        let flags = end > 0 && rest[..end].bytes().all(|b| b.is_ascii_alphabetic());
+        flags.then_some(end + 3)
+    });
+    pattern.split_at(end.unwrap_or(0))
+}
+
 fn lineinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let path = required_path(p, args, &["path", "dest", "destfile", "name"], line)?;
     let mut step = Step::new("file.line", Some(path));
@@ -1109,8 +1129,13 @@ fn lineinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>,
                         level::ATOM,
                     )),
                 };
+                // Flags stand only at the start of a pattern.
+                let (flags, old) = flags_of(old);
+                if flags.contains('i') {
+                    p.note(line, "the flag i of regexp holds for line too: a line of the file that differs from it only in the case of its letters is replaced, and Ansible adds one".into());
+                }
                 let parts = [
-                    Part::Text(format!("(?:{old})|^")),
+                    Part::Text(format!("{flags}(?:{old})|^")),
                     new,
                     Part::Text("$".into()),
                 ];
@@ -1993,8 +2018,8 @@ fn deb_line(line: &str) -> Result<(String, String, Vec<String>, Option<String>),
 }
 
 /// The name of the file of a repository: the letters and digits of its URL
-/// without the scheme and the user, as in Ansible, and of its suite and its
-/// components.
+/// without the scheme and the user, as in Ansible, and of its suite, its
+/// components and its architecture.
 fn repository_name(words: &[&str]) -> String {
     let all = words.join(" ");
     let address = all.split_once("://").map_or(all.as_str(), |(_, rest)| rest);
@@ -2022,16 +2047,10 @@ fn apt_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
     let alias = p.import("std/apt");
     let mut step = Step::new(&format!("{alias}.repository"), Some(source::string(&url)));
     if args.has(&["filename"]) {
-        if let Some(name) = args.get(&["filename"]).as_ref().and_then(Arg::literal_text) {
-            let own = (name.to_owned(), repo.clone());
-            if p.st
-                .repositories
-                .iter()
-                .any(|r| r.0 == own.0 && r.1 != own.1)
-            {
-                p.note(line, format!("another task writes the repository file {name} too: the file has one repository, and Ansible adds a second one to it"));
-            }
-            p.st.repositories.push(own);
+        if let Some(name) = args.get(&["filename"]).as_ref().and_then(Arg::literal_text)
+            && p.project.repository(name, &repo)
+        {
+            p.note(line, format!("another task writes the repository file {name} too: the file has one repository, and Ansible adds a second one to it"));
         }
         optional_string(p, args, &["filename"], "name", &mut step, line)?;
     } else {
@@ -2039,6 +2058,7 @@ fn apt_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
         let words: Vec<&str> = [url.as_str(), suite.as_str()]
             .into_iter()
             .chain(components.iter().map(String::as_str))
+            .chain(arch.as_deref())
             .collect();
         step.prop("name", source::string(&repository_name(&words)));
     }

@@ -188,7 +188,8 @@ impl Project {
         let mut project =
             Self::read(root, name, source, reader, target).map_err(LoadError::Entry)?;
         let accept = &manifest.accept;
-        let idle = project.converted.idle(&project.root, accept);
+        let failed = !project.problems.is_empty();
+        let idle = project.converted.idle(&project.root, accept, failed);
         if !idle.is_empty() {
             return Err(LoadError::Manifest(project.root.join(MANIFEST), idle));
         }
