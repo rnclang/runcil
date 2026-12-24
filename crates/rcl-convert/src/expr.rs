@@ -41,6 +41,35 @@ pub(crate) const FAMILIES: [(&str, &str); 5] = [
     ("Archlinux", "arch"),
 ];
 
+/// Distributions of Ansible that no system has on which Runcil runs. Ansible
+/// calls `Red Hat Enterprise Linux` by the name `RedHat`.
+const FOREIGN_DISTRIBUTIONS: [&str; 13] = [
+    "FreeBSD",
+    "OpenBSD",
+    "NetBSD",
+    "DragonFlyBSD",
+    "TrueOS",
+    "Solaris",
+    "OmniOS",
+    "OpenIndiana",
+    "SmartOS",
+    "Nexenta",
+    "AIX",
+    "HPUX",
+    "Red Hat Enterprise Linux",
+];
+
+/// The same for families.
+const FOREIGN_FAMILIES: [&str; 7] = [
+    "FreeBSD",
+    "OpenBSD",
+    "NetBSD",
+    "DragonFly",
+    "Solaris",
+    "AIX",
+    "HP-UX",
+];
+
 /// The reason for something of Jinja2 or Python that is not in the list.
 fn unknown(what: impl std::fmt::Display) -> Reason {
     format!("{what} is not converted")
@@ -137,6 +166,11 @@ impl Play<'_> {
                     return Err("an if without else is not converted: write the other value".into());
                 };
                 let test = self.truth(test, line)?;
+                match test.constant() {
+                    Some(true) => return self.expr(a, want, line)?.present(),
+                    Some(false) => return self.expr(b, want, line)?.present(),
+                    None => {}
+                }
                 let then = self
                     .under(&test.yes, |p| p.expr(a, want, line))?
                     .present()?;
@@ -488,6 +522,15 @@ impl Play<'_> {
             "distribution_release" => {
                 let code = format!("{}.os.codename ?? \"\"", self.facts());
                 return Ok(Typed::new(code, Ty::Str, level::ELSE));
+            }
+            "service_mgr" => {
+                let ident = match self.st.systemd.clone() {
+                    Some(ident) => ident,
+                    None => self.free_ident("systemd"),
+                };
+                self.st.systemd = Some(ident.clone());
+                let code = format!("{ident}.output != null");
+                return Ok(Typed::new(code, Ty::ServiceManager, level::TEST));
             }
             "hostname" => {
                 let facts = self.facts();
@@ -1128,6 +1171,21 @@ impl Play<'_> {
         let (ha, hb) = (hint(a), hint(b));
         let left = self.expr(a, hb.as_ref(), line)?;
         let right = self.expr(b, ha.as_ref(), line)?;
+        for (fact, other) in [(&left, &right), (&right, &left)] {
+            if fact.ty == Ty::ServiceManager {
+                if !equality || other.known.as_deref() != Some("systemd") {
+                    return Err(crate::typed::SERVICE_MANAGER.into());
+                }
+                self.note(line, "systemd manages the services if /run/systemd/system exists; Ansible also says systemd in a container that has it and does not run it".into());
+                let runs = fact.code.clone();
+                let not = runs.replace("!=", "==");
+                let test = Typed::test(runs, level::TEST, not, level::TEST);
+                return Ok(if op == Op::Eq { test } else { test.negated() });
+            }
+            if equality && self.unsupported(fact, other, line) {
+                return Ok(Typed::bool(op == Op::Ne));
+            }
+        }
         if let Some((a, b)) = self
             .translated(&left, &right)?
             .or(self.translated(&right, &left)?.map(|(b, a)| (a, b)))
@@ -1200,6 +1258,25 @@ impl Play<'_> {
         })
     }
 
+    /// Whether `other` is a name that `fact` has on no system where Runcil
+    /// runs. A note says so.
+    fn unsupported(&mut self, fact: &Typed, other: &Typed, line: usize) -> bool {
+        let names = match fact.ty {
+            Ty::Distribution => &FOREIGN_DISTRIBUTIONS[..],
+            Ty::Family => &FOREIGN_FAMILIES[..],
+            _ => return false,
+        };
+        let Some(name) = other.known.as_deref().filter(|n| names.contains(n)) else {
+            return false;
+        };
+        self.st.foreign = true;
+        let text = format!(
+            "Runcil runs on no system that Ansible calls {name}, so the comparison with this name is left out"
+        );
+        self.note(line, text);
+        true
+    }
+
     /// The sides of a comparison of a fact with a literal of Ansible, in the
     /// values of Runcil.
     fn translated(&self, fact: &Typed, other: &Typed) -> Result<Option<(String, String)>, Reason> {
@@ -1270,10 +1347,16 @@ impl Play<'_> {
             let mut subject = left.at(level::SUM);
             for item in items {
                 let item = self.expr(item, None, line)?;
+                if self.unsupported(&left, &item, line) {
+                    continue;
+                }
                 if let Some((x, y)) = self.translated(&left, &item)? {
                     subject = x;
                     codes.push(y);
                 }
+            }
+            if codes.is_empty() {
+                return Ok(Typed::bool(false));
             }
             return Ok(member(subject, format!("[{}]", codes.join(", "))));
         }
@@ -1379,12 +1462,26 @@ impl Play<'_> {
         })
     }
 
-    fn is(&mut self, a: &Expr, name: &str, args: &Args, line: usize) -> Result<Typed, Reason> {
+    pub(crate) fn is(
+        &mut self,
+        a: &Expr,
+        name: &str,
+        args: &Args,
+        line: usize,
+    ) -> Result<Typed, Reason> {
         if matches!(name, "version" | "version_compare") {
             return self.version(a, args, line);
         }
         if matches!(name, "match" | "search" | "regex") {
             return self.matches(a, name, args, line);
+        }
+        if let ([b], []) = (args.list.as_slice(), args.named.as_slice()) {
+            if let Some(op) = crate::lists::operator(name) {
+                return self.operator(op, a, b, None, line);
+            }
+            if name == "contains" {
+                return self.operator(Op::In, b, a, None, line);
+            }
         }
         if !args.list.is_empty() || !args.named.is_empty() {
             return Err(unknown(format!("the test {name}")));
@@ -1559,7 +1656,7 @@ impl Play<'_> {
         })
     }
 
-    fn filter(
+    pub(crate) fn filter(
         &mut self,
         e: &Expr,
         name: &str,
@@ -1580,6 +1677,9 @@ impl Play<'_> {
         }
         if name == "indent" {
             return self.indent(e, args, line);
+        }
+        if crate::lists::FILTERS.contains(&name) {
+            return self.list_filter(e, name, args, line);
         }
         if name == "split" {
             return self.method(e, name, args, line);
@@ -1792,11 +1892,13 @@ impl Play<'_> {
                 let t = self.expr(e, list, line)?.present()?;
                 match &t.ty {
                     Ty::List(e) if matches!(**e, Ty::Str | Ty::Int) => {
-                        if name == "sort" && **e == Ty::Str {
-                            self.note(
-                                line,
-                                "sort puts capital letters before small ones, and Jinja2 ignores the case".into(),
-                            );
+                        if **e == Ty::Str {
+                            let text = if name == "sort" {
+                                "sort puts capital letters before small ones, and Jinja2 ignores the case"
+                            } else {
+                                "unique keeps texts that differ only in capital letters, and Jinja2 keeps the first of them"
+                            };
+                            self.note(line, text.into());
                         }
                         Ok(Typed {
                             given: t.given.clone(),
@@ -1960,6 +2062,22 @@ impl Play<'_> {
             match (name, value) {
                 ("boolean", Expr::Bool(b)) => also_false = *b,
                 _ => return Err("default with these arguments is not converted".into()),
+            }
+        }
+        // An element is a mapping with this key, or the text that the key has.
+        if let Expr::Attr(base, key) = e
+            && crate::uses::stands_for(e, "default", args)
+        {
+            let element = self.expr(base, None, line)?;
+            match &element.ty {
+                Ty::Str => return element.present(),
+                Ty::Record(_) => {
+                    self.note(line, format!(
+                        "write each element as a mapping, such as {{{key}: ...}}: Ansible also accepts a text in its place"
+                    ));
+                    return self.expr(e, want, line)?.present();
+                }
+                _ => {}
             }
         }
         let empty = Expr::Str(String::new());

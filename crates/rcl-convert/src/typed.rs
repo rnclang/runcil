@@ -39,7 +39,13 @@ pub enum Ty {
     Family,
     /// The major version of the system: a string in Ansible, an `int` here.
     Major,
+    /// The program that starts the services. The code says whether it is
+    /// systemd.
+    ServiceManager,
 }
+
+/// The reason for a use of the fact `ansible_service_mgr`.
+pub const SERVICE_MANAGER: &str = "ansible_service_mgr is converted only in a comparison with systemd: read the manager with a step, such as exec.read";
 
 /// A field of a record.
 #[derive(Debug, Clone, PartialEq)]
@@ -534,6 +540,7 @@ impl Typed {
                 "Ansible writes the name of a system differently in a text: use {} with its own values",
                 t.code
             )),
+            Ty::ServiceManager => Err(SERVICE_MANAGER.into()),
             Ty::Result(_) | Ty::Stat | Ty::Mode | Ty::Encoded => {
                 Err("a whole result in a text is not converted: write its fields".into())
             }

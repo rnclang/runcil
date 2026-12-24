@@ -521,6 +521,10 @@ fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Us
             };
             walk(b, right.as_ref(), known, out);
         }
+        // The other value is the whole mapping, so the field is always read.
+        Expr::Filter(a, filter, args) if stands_for(a, filter, args) => {
+            walk(a, want.or(Some(&Ty::Str)), known, out);
+        }
         Expr::Filter(a, filter, args) => {
             let want = filter_type(filter, args, want);
             if matches!(filter.as_str(), "default" | "d")
@@ -589,9 +593,68 @@ fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Us
     }
 }
 
+/// Whether the filter is that of `item.name | default(item)`: an element of the
+/// list is a mapping with a name, or the name alone.
+pub fn stands_for(e: &Expr, filter: &str, args: &Args) -> bool {
+    matches!(filter, "default" | "d")
+        && matches!((e, args.list.as_slice()), (Expr::Attr(base, _), [other]) if **base == *other)
+        && args.named.is_empty()
+}
+
+/// The list that a filter for the elements of a list needs before it, where
+/// `want` is the type that is needed after it.
+fn list_type(filter: &str, args: &Args, want: Option<&Ty>) -> Ty {
+    let of = |name: &str, ty: Ty, optional: bool| {
+        let name = name.to_owned();
+        Ty::List(Box::new(Ty::Record(vec![Field { name, ty, optional }])))
+    };
+    let first = args.list.first();
+    let plain = |s: &&String| !s.contains('.');
+    let field = match (filter, first) {
+        ("map", None) => {
+            let named = |name: &str| args.named.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+            let Some(Expr::Str(name)) = named("attribute") else {
+                return Ty::strings();
+            };
+            let ty = named("default").and_then(literal).unwrap_or(Ty::Str);
+            return if plain(&name) {
+                of(name, ty, named("default").is_some())
+            } else {
+                Ty::strings()
+            };
+        }
+        ("map", _) => return Ty::strings(),
+        ("selectattr" | "rejectattr", Some(Expr::Str(name))) if plain(&name) => {
+            let (ty, optional) = match args.list.get(1..).unwrap_or_default() {
+                [] => (Ty::Bool, false),
+                [Expr::Str(test), ..] if matches!(test.as_str(), "defined" | "undefined") => {
+                    (Ty::Str, true)
+                }
+                [_, other] => match literal(other) {
+                    Some(Ty::List(ty)) => (*ty, false),
+                    ty => (ty.unwrap_or(Ty::Str), false),
+                },
+                _ => (Ty::Str, false),
+            };
+            Some(of(name, ty, optional))
+        }
+        _ => None,
+    };
+    let after = want.filter(|t| matches!(t, Ty::List(_)));
+    match (field, after) {
+        (Some(field), Some(after)) => joined(&field, after),
+        (Some(ty), None) => ty,
+        (None, Some(ty)) => ty.clone(),
+        (None, None) => Ty::strings(),
+    }
+}
+
 /// The type that a filter needs before it.
-fn filter_type(filter: &str, _args: &Args, want: Option<&Ty>) -> Option<Ty> {
+fn filter_type(filter: &str, args: &Args, want: Option<&Ty>) -> Option<Ty> {
     match filter {
+        "dict2items" => None,
+        "ternary" => Some(Ty::Bool),
+        filter if crate::lists::FILTERS.contains(&filter) => Some(list_type(filter, args, want)),
         "int" => Some(Ty::Int),
         "bool" => Some(Ty::Bool),
         "list" => match want {

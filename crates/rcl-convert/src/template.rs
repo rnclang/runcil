@@ -532,14 +532,18 @@ impl Play<'_> {
 
     /// Runs `f` where the name of a loop is bound, and gives the name that it
     /// has in the converted template.
-    fn with_local<T>(
+    pub(crate) fn with_local<T>(
         &mut self,
         name: &str,
         (ty, given): (Ty, Given),
         f: impl FnOnce(&mut Self, &str) -> Result<T, Reason>,
     ) -> Result<T, Reason> {
         let render = self.st.render.as_mut().ok_or("no template")?;
-        let base = ident(name);
+        let base = if name == crate::lists::ELEMENT {
+            "x".to_owned()
+        } else {
+            ident(name)
+        };
         let mut own = base.clone();
         let mut n = 1;
         while render.names.contains(&own) || crate::play::RESERVED.contains(&own.as_str()) {
@@ -615,24 +619,26 @@ impl Play<'_> {
             return Ok(choice_code(Typed::joined(self.inline(body, line)?)));
         };
         let test = self.truth(test, line)?;
+        // The other branches never stand in the text.
+        match test.constant() {
+            Some(true) => return Ok(choice_code(Typed::joined(self.inline(body, line)?))),
+            Some(false) => return self.choice(rest, line),
+            None => {}
+        }
         let then = self.under(&test.yes, |p| p.inline(body, line))?;
         let then = Typed::joined(then);
         let other = self.under(&test.no, |p| p.choice(rest, line))?;
-        Ok(match test.constant() {
-            Some(true) => choice_code(then),
-            Some(false) => other,
-            None => Code {
-                given: then.given.clone().or(other.given),
-                ..string_code(
-                    format!(
-                        "{} if {} else {}",
-                        then.at(level::ELSE),
-                        test.at(level::ELSE),
-                        other.code
-                    ),
-                    level::IF,
-                )
-            },
+        Ok(Code {
+            given: then.given.clone().or(other.given),
+            ..string_code(
+                format!(
+                    "{} if {} else {}",
+                    then.at(level::ELSE),
+                    test.at(level::ELSE),
+                    other.code
+                ),
+                level::IF,
+            )
         })
     }
 

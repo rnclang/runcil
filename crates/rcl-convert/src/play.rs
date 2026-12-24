@@ -151,6 +151,10 @@ pub struct State {
     computed: Vec<String>,
     /// The name of the step `facts` that the play needs.
     pub(crate) facts: Option<String>,
+    /// A comparison had the name of a system on which Runcil does not run.
+    pub(crate) foreign: bool,
+    /// The name of the step that finds systemd.
+    pub(crate) systemd: Option<String>,
     /// The text that is converted holds a secret.
     pub(crate) sensitive: bool,
     /// The environment of the task has a secret.
@@ -946,6 +950,7 @@ impl<'a> Play<'a> {
             Ty::Distribution | Ty::Family => {
                 Err(format!("{} is converted only in a comparison", t.code))
             }
+            Ty::ServiceManager => Err(crate::typed::SERVICE_MANAGER.into()),
             Ty::Result(_) | Ty::Stat | Ty::Mode | Ty::Encoded => {
                 Err("a copy of a whole result is not converted".into())
             }
@@ -1200,6 +1205,22 @@ impl<'a> Play<'a> {
         inh.tags = own;
     }
 
+    /// Whether the condition of a task or a block is false on every system
+    /// where Runcil runs, because it names another one.
+    fn for_others(&mut self, node: &Node, inh: &Inherit) -> bool {
+        let Some(when) = node.get("when") else {
+            return false;
+        };
+        let before = self.st.clone();
+        self.st.vars.clone_from(&inh.vars);
+        self.st.known.clone_from(&inh.known);
+        self.st.foreign = false;
+        let test = self.cond(&Arg::of(when), node.line);
+        let never = self.st.foreign && test.is_ok_and(|t| t.constant() == Some(false));
+        self.st = before;
+        never
+    }
+
     pub(crate) fn task(
         &mut self,
         node: &Node,
@@ -1219,6 +1240,14 @@ impl<'a> Play<'a> {
         let Some(entries) = node.entries() else {
             return Err("the task is not a mapping".into());
         };
+        if self.for_others(node, inh) {
+            self.note(
+                node.line,
+                "the task is left out: Runcil does not run on the systems that its condition names"
+                    .into(),
+            );
+            return Ok(Vec::new());
+        }
         if node.get("block").is_some() {
             return self.block(node, end, inh);
         }
@@ -2412,9 +2441,17 @@ impl<'a> Play<'a> {
         start: usize,
         handlers: Vec<Handler>,
     ) {
-        if let Some(ident) = &self.st.facts {
-            let mut step = Step::new("facts", None);
-            step.alias = Some(ident.clone());
+        let systemd = || {
+            let step = Step::new("fs.stat", Some(source::string("/run/systemd/system")));
+            (step, self.st.systemd.clone())
+        };
+        // Each one goes before the last one.
+        let reads = [systemd(), (Step::new("facts", None), self.st.facts.clone())];
+        for (mut step, ident) in reads {
+            if ident.is_none() {
+                continue;
+            }
+            step.alias = ident;
             // Ansible reads the facts in a run of any tags.
             if (self.st.tagged || !self.st.tags.is_empty())
                 && !file.tags.iter().any(|t| t == "always")
@@ -2543,7 +2580,11 @@ impl<'a> Play<'a> {
                 });
                 if t.secret {
                     self.secret_default(line, name, arg, (value, t), out);
-                } else if computed || read(&self.st.facts) || read(&self.st.host) {
+                } else if computed
+                    || [&self.st.facts, &self.st.systemd, &self.st.host]
+                        .into_iter()
+                        .any(read)
+                {
                     if let Err(reason) = self.computed_default(line, name, arg, t, out) {
                         self.unread_value(line, name, shown_type(arg), &reason);
                     }

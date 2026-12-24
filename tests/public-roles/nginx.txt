@@ -4,8 +4,8 @@ nginx/tasks/main.yml:3: note: the variable __nginx_user is named nginx_user_2
 nginx/tasks/main.yml:6: note: the variable nginx_user became the parameter nginx_user
 nginx/tasks/main.yml:6: note: the variable nginx_user is named nginx_user_3
 nginx/tasks/main.yml:12: not converted: Rocky is no name that the converter knows: compare system.os.family with its value on that system, in ansible_facts.os_family == 'RedHat' or ansible_facts.os_fami...
-nginx/tasks/main.yml:21: not converted: FreeBSD is no name that the converter knows: compare system.os.family with its value on that system, in ansible_facts.os_family == 'FreeBSD'
-nginx/tasks/main.yml:24: not converted: OpenBSD is no name that the converter knows: compare system.os.family with its value on that system, in ansible_facts.os_family == 'OpenBSD'
+nginx/tasks/main.yml:21: note: the task is left out: Runcil does not run on the systems that its condition names
+nginx/tasks/main.yml:24: note: the task is left out: Runcil does not run on the systems that its condition names
 nginx/tasks/main.yml:37: not converted: the tag block of Jinja2 at line 6 of the template is not converted, in the template nginx.conf.j2
 nginx/tasks/setup-Archlinux.yml:2: not converted: the module pacman is not in the basic subset
 nginx/tasks/setup-Debian.yml:6: not converted: the option default_release of apt is not converted

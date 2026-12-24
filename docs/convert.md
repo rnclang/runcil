@@ -183,7 +183,7 @@ where an item of a loop or the default of a parameter holds it.
 | `apt`, `dnf`, `yum`, `package` | `package` | `name` (a list, a string with commas, or `name=version` for `apt`), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` as `refresh`. `cache_valid_time` other than 0 gives `refresh: true` too, as in Ansible. The time itself is left out, because `package` refreshes the index only before a change. A version in a list of names, a pattern, a file, a URL and a group of packages are reported. `apt` with only `update_cache` becomes `exec "apt-get update"`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf` and `yum` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` |
 | `service`, `systemd` | `service`, `service.restart`, `service.reload` | `name`, `state` (`started`, `stopped`, `restarted`, `reloaded`), `enabled`. `daemon_reload` adds `systemd.reload` of `std/systemd` before. `scope` other than `system`, `masked` (also `masked: no`, which unmasks the unit) and `daemon_reexec` are reported. `no_block: yes` is left out with a note |
 | `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`, also for a symbolic link. `lstrip_blocks: yes` and `trim_blocks: no` are reported, and so is a template with options in a first line `#jinja2:` |
-| `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result and declared as a resource), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak`), `follow`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. `remote_src` and `force: no` are reported |
+| `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result and declared as a resource), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak`), `follow`. A `validate` whose `%s` is not the last word becomes a command of `sh`, such as `["sh", "-c", 'exec haproxy -f "$1" -c', "sh"]`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. `remote_src` and `force: no` are reported |
 | `file` | `file`, `directory`, `link` | `path`, `state` (`file`, `directory`, `link`, `absent`), `owner`, `group`, `mode`, `src` of a link. `recurse`, `touch` and `hard` are reported. The converter cannot see what the path names: without `state` it writes `file`, and for `absent` a `file` with `state: "absent"`. Both fail on a directory, and then the step is a `directory`. `directory` gives the owner and the mode to the last directory only, Ansible also to the ones that it makes on the way |
 | `lineinfile` | `file.line` | `path`, `line`, `regexp` as `pattern`, `search_string` (escaped into `pattern`), `state`, `create`, `owner`, `group`, `mode`, `validate`, `insertafter: EOF`. Other places, `backrefs` and `backup` are reported |
 | `blockinfile` | `file.block` | `path`, `block` (an empty one is reported), `marker` (Ansible's marker is written out, so the blocks that Ansible wrote are found), `state`, `create`, `owner`, `group`, `mode`, `validate` |
@@ -555,6 +555,12 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `split`, `x.split(...)`, `x.strip()`, `x.lower()`, `x.upper()`, `x.replace(a, b)`, `x.startswith(a)`, `x.endswith(a)` | `split`, or `regex.split` without a separator; `trim`, `lower`, `upper`, `replace`, `startsWith`, `endsWith`. Other methods of Python are reported |
 | `x[2] \| default(d)` | `at(x, 2) ?? d` for a list |
 | `ternary(a, b)` | `a if x else b` |
+| `map('trim')`, `map(attribute='name')`, `map(attribute='uid', default=0)` | `[trim(x) for x in list]`, `[x.name for x in list]`, `[x.uid ?? 0 for x in list]`, for each filter that is converted alone |
+| `select`, `reject`, `selectattr`, `rejectattr` | `[x for x in list when x.admin]`, for each test that is converted alone and for `equalto`, `in`, `>` and the other comparisons |
+| `flatten`, `flatten(levels=1)` | `flatten`, once for each level. Ansible also leaves out the texts `null` and `None` |
+| `union`, `intersect`, `difference` | `unique` of `concat`, or of a list expression. Ansible gives the elements in any order, and a note says so |
+| `dict2items` | A list of `{key: ..., value: ...}`, for a mapping whose keys the input gives and whose values have one type |
+| `item.name \| default(item)` | `item.name`: an element is a mapping, and a note says that a text is not accepted. For a list of texts it is `item` |
 | `basename`, `dirname` | `regex.replace` with a pattern |
 | `unique`, `sort` | `unique`, `sort`. `sort` puts capital letters first, where Jinja2 ignores the case; a note says so |
 | `comment` | The text with the signs of a comment, for a text that the input gives, such as `ansible_managed`. The styles and the arguments of Ansible, except `newline` and the counts |
@@ -608,6 +614,11 @@ for each command that failed.
 **Facts.** A play that reads a fact gets the step `facts as system` at its
 start.
 
+Runcil does not run on FreeBSD, OpenBSD, NetBSD, Solaris and AIX, and Ansible
+calls no system `Red Hat Enterprise Linux`. A comparison with such a name is
+false, with a note, and a task whose condition is false for that reason is left
+out.
+
 | Fact | Runcil |
 |---|---|
 | `ansible_distribution`, compared with a name | `system.os.id`: `RedHat` is `rhel`, `Ubuntu` is `ubuntu` |
@@ -618,6 +629,7 @@ start.
 | `ansible_hostname`, `ansible_nodename` | `split(system.hostname, ".")[0]`, `system.hostname` |
 | `ansible_check_mode` | `false`, with a note: no value says that a run is a dry run. A dry run leaves out the steps that change the machine |
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
+| `ansible_service_mgr`, compared with `systemd` | `systemd.output != null` of a step `fs.stat "/run/systemd/system" as systemd` at the start, with a note |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |
 

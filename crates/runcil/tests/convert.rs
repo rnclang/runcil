@@ -4396,6 +4396,106 @@ const ROWS: &[Row] = &[
         lacks: &["\r"],
     },
     Row {
+        name: "a task for systemd",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      when: ansible_service_mgr == 'systemd'\n    - command: b\n      when: ansible_facts.service_mgr != 'systemd' and ansible_os_family == 'Debian'\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "facts as system\n",
+            "fs.stat \"/run/systemd/system\" as systemd\n",
+            "exec \"a\":\n    when: systemd.output != null\n",
+            "exec \"b\":\n    when: systemd.output == null and system.os.family == \"debian\"\n",
+            "a.yml:3: note: systemd manages the services if /run/systemd/system exists",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "other managers of services",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      when: ansible_service_mgr == 'openrc'\n    - debug: {msg: \"{{ ansible_service_mgr }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: ansible_service_mgr is converted only in a comparison with systemd",
+            "a.yml:5: not converted: ansible_service_mgr is converted only in a comparison with systemd",
+        ],
+        lacks: &["fs.stat"],
+    },
+    Row {
+        name: "the forms of validate",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - copy: {dest: /etc/a, content: a, validate: 'visudo -cf %s'}\n    - copy: {dest: /etc/b, content: b, validate: 'haproxy -f %s -c \"a b\"'}\n    - copy: {dest: /etc/c, content: c, validate: 'check --file=%s'}\n    - copy: {dest: /etc/d, content: d, validate: 'check %s %s'}\n    - copy: {dest: /etc/e, content: e, validate: 'check'}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "    validate: [\"visudo\", \"-cf\"]\n",
+            "    validate: [\"sh\", \"-c\", 'exec haproxy -f \"$1\" -c ''a b''', \"sh\"]\n",
+            "    validate: [\"sh\", \"-c\", 'exec check --file=\"$1\"', \"sh\"]\n",
+            "a.yml:6: not converted: validate is converted only with one %s and no other %",
+            "a.yml:7: not converted: validate is converted only with one %s and no other %",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "tasks for systems on which Runcil does not run",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - pkgng: {name: a}\n      when: ansible_os_family == 'FreeBSD'\n    - command: b\n      when: ansible_distribution in ['Red Hat Enterprise Linux', 'RedHat', 'FreeBSD']\n    - command: c\n      when: ansible_distribution != 'Solaris'\n    - when: ansible_os_family == 'OpenBSD' and a is defined\n      block:\n        - pkgng: {name: d}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:3: note: the task is left out: Runcil does not run on the systems that its condition names",
+            "a.yml:9: note: the task is left out",
+            "exec \"b\":\n    when: system.os.id in [\"rhel\"]\n",
+            "exec \"c\"\n",
+            "a.yml:5: note: Runcil runs on no system that Ansible calls FreeBSD",
+        ],
+        lacks: &["param a"],
+    },
+    Row {
+        name: "filters for the elements of a list",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    users: [{name: ann, admin: true}, {name: bob, admin: false, uid: 7}]\n    paths: {a: /x, b: /y}\n  tasks:\n    - debug: {msg: \"{{ users | selectattr('admin') | map(attribute='name') | join(',') }}\"}\n    - debug: {msg: \"{{ users | map(attribute='uid', default=0) | list | length }}\"}\n    - debug: {msg: \"{{ item }}\"}\n      loop: \"{{ words | map('trim') | reject('equalto', '') | list }}\"\n    - debug: {msg: \"{{ item.key }}\"}\n      loop: \"{{ paths | dict2items }}\"\n    - debug: {msg: \"{{ users | map(attribute='uid') | join(',') }}\"}\n    - debug: {msg: \"{{ item }}\"}\n      loop: \"{{ hosts2 | selectattr('up') | map(attribute='name') }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "join([x.name for x in [x for x in users when x.admin]], \",\")",
+            "len([x.uid ?? 0 for x in users])",
+            "    each: item in [x for x in [trim(x) for x in words] when x != \"\"]\n",
+            "    each: item in [{key: \"a\", value: paths.a}, {key: \"b\", value: paths.b}]\n",
+            "param words: list[string]\n",
+            "    up: bool\n    name: string\n",
+            "a.yml:12: not converted: the key uid can be undefined there",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "an element that is a mapping or its name",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - user: {name: \"{{ item.name | default(item) }}\", uid: \"{{ item.uid | default(omit) }}\"}\n      loop: \"{{ people }}\"\n    - group: {name: \"{{ item.name | default(item) }}\"}\n      loop: [a, b]\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "type People:\n    name: string\n    uid?: int\n",
+            "user item.name:\n    each: item in people\n",
+            "user.group item:\n",
+            "a.yml:3: note: write each element as a mapping, such as {name: ...}",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "the escapes of Python in a template",
         files: &[
             (
@@ -5062,6 +5162,26 @@ const TEXTS: &[(&str, &str)] = &[
     ("app['port']", "\"$(app.port)\""),
     ("hosts[0]", "hosts[0]"),
     ("hosts[5] | default('x')", "at(hosts, 5) ?? \"x\""),
+    (
+        "hosts | map('upper') | list | join",
+        "join([upper(x) for x in hosts], \"\")",
+    ),
+    (
+        "hosts | select('match', 'w') | first",
+        "[x for x in hosts when regex.matches(x, \"^w\")][0]",
+    ),
+    (
+        "hosts | union(['b']) | join",
+        "join(unique(concat(hosts, [\"b\"])), \"\")",
+    ),
+    (
+        "hosts | difference(['b']) | join",
+        "join(unique([x for x in hosts when x not in [\"b\"]]), \"\")",
+    ),
+    (
+        "[hosts, ['b']] | flatten | join",
+        "join(flatten([hosts, [\"b\"]]), \"\")",
+    ),
     ("path.split('/')[1]", "split(path, \"/\")[1]"),
     (
         "(name | split) | join('+')",
@@ -5308,9 +5428,14 @@ const REPORTED: &[(&str, &str)] = &[
         "the filter to_nice_json is not converted",
     ),
     (
-        "hosts | map('upper') | list",
-        "the filter map is not converted",
+        "hosts | map('batch', 2)",
+        "the filter batch is not converted",
     ),
+    (
+        "hosts | map(attribute='name')",
+        "the field name of a value that has no fields",
+    ),
+    ("hosts | select('odd')", "the test odd is not converted"),
     (
         "name is match('w', multiline=true)",
         "multiline of the test match is not converted",

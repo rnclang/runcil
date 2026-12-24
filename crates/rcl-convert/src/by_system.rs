@@ -61,8 +61,38 @@ impl Fact {
 #[derive(Debug, Clone, PartialEq)]
 enum Part {
     Text(String),
-    /// A fact, with the filter `lower` or without it.
-    Fact(Fact, bool),
+    /// A fact and the filter behind it.
+    Fact(Fact, Case),
+}
+
+/// A filter that changes the letters of a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Case {
+    Kept,
+    Lower,
+    /// A capital letter only at the start of each word.
+    Title,
+}
+
+impl Case {
+    fn of(self, name: &str) -> String {
+        match self {
+            Case::Kept => name.to_owned(),
+            Case::Lower => name.to_ascii_lowercase(),
+            Case::Title => {
+                let mut start = true;
+                let letter = |c: char| {
+                    let first = std::mem::replace(&mut start, matches!(c, ' ' | '-'));
+                    if first {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c.to_ascii_lowercase()
+                    }
+                };
+                name.chars().map(letter).collect()
+            }
+        }
+    }
 }
 
 /// The name of a file.
@@ -110,22 +140,7 @@ impl Pattern {
 
     /// Whether `file` looks like a name for some system.
     fn like(&self, file: &str) -> bool {
-        let (before, rest) = match self.0.split_first() {
-            Some((Part::Text(text), rest)) => (text.as_str(), rest),
-            _ => ("", self.0.as_slice()),
-        };
-        let after = match rest.last() {
-            Some(Part::Text(text)) => text.as_str(),
-            _ => "",
-        };
-        // The names of Ansible start with a capital letter, mostly.
-        let capital = matches!(
-            rest.first(),
-            Some(Part::Fact(Fact::Family | Fact::Distribution, false))
-        );
-        file.strip_prefix(before)
-            .filter(|_| !rest.is_empty())
-            .is_some_and(|f| f.ends_with(after) && (!capital || f.starts_with(char::is_uppercase)))
+        self.0.iter().any(|p| matches!(p, Part::Fact(..))) && can_name(&self.0, file)
     }
 }
 
@@ -137,8 +152,13 @@ fn parts(e: &Expr, out: &mut Vec<Part>) -> Option<()> {
             parts(a, out)?;
             parts(b, out)?;
         }
-        Expr::Filter(e, filter, _) if filter == "lower" => {
-            out.push(Part::Fact(Fact::of(&crate::uses::name(e)?)?, true));
+        Expr::Filter(e, filter, _) if matches!(filter.as_str(), "lower" | "title") => {
+            let case = if filter == "lower" {
+                Case::Lower
+            } else {
+                Case::Title
+            };
+            out.push(Part::Fact(Fact::of(&crate::uses::name(e)?)?, case));
         }
         // The part of the version before the first point.
         Expr::Index(e, first) if **first == Expr::Int(0) => match e.as_ref() {
@@ -148,13 +168,13 @@ fn parts(e: &Expr, out: &mut Vec<Part>) -> Option<()> {
                     if fact != Fact::Version {
                         return None;
                     }
-                    out.push(Part::Fact(Fact::Major, false));
+                    out.push(Part::Fact(Fact::Major, Case::Kept));
                 }
                 _ => return None,
             },
             _ => return None,
         },
-        e => out.push(Part::Fact(Fact::of(&crate::uses::name(e)?)?, false)),
+        e => out.push(Part::Fact(Fact::of(&crate::uses::name(e)?)?, Case::Kept)),
     }
     Some(())
 }
@@ -170,11 +190,11 @@ fn fits(parts: &[Part], file: &str, out: &mut Tests) -> bool {
     let Some((first, rest)) = parts.split_first() else {
         return file.is_empty();
     };
-    let (fact, lower) = match first {
+    let (fact, case) = match first {
         Part::Text(text) => {
             return file.strip_prefix(text).is_some_and(|f| fits(rest, f, out));
         }
-        Part::Fact(fact, lower) => (*fact, *lower),
+        Part::Fact(fact, case) => (*fact, *case),
     };
     // A fact has one value at all of its places.
     let mut is = |value: &str, file: &str| {
@@ -208,11 +228,7 @@ fn fits(parts: &[Part], file: &str, out: &mut Tests) -> bool {
         }
     };
     for name in names {
-        let shown = if lower {
-            name.to_ascii_lowercase()
-        } else {
-            name.to_owned()
-        };
+        let shown = case.of(name);
         if let Some(file) = file.strip_prefix(&shown)
             && is(name, file)
         {
@@ -552,7 +568,7 @@ fn can_name(parts: &[Part], key: &str) -> bool {
         Some((Part::Text(text), rest)) => {
             return key.strip_prefix(text).is_some_and(|k| can_name(rest, k));
         }
-        Some((Part::Fact(fact, lower), rest)) => ((*fact, *lower), rest),
+        Some((Part::Fact(fact, case), rest)) => ((*fact, *case), rest),
     };
     let system = matches!(first.0, Fact::Family | Fact::Distribution);
     let more = |value: &str| {
@@ -566,10 +582,9 @@ fn can_name(parts: &[Part], key: &str) -> bool {
     ends.into_iter().any(|end| {
         let value = &key[..end];
         // The names of Ansible start with a capital letter, mostly.
-        let fits = if first.1 {
-            !value.contains(char::is_uppercase)
-        } else {
-            !system || !value.starts_with(char::is_lowercase)
+        let fits = match first.1 {
+            Case::Lower => !value.contains(char::is_uppercase),
+            Case::Kept | Case::Title => !system || value.starts_with(char::is_uppercase),
         };
         fits && !(system && more(value)) && can_name(rest, &key[end..])
     })
@@ -927,6 +942,11 @@ mod tests {
                 "setup-{{ ansible_os_family | lower }}.yml",
                 "setup-redhat.yml",
                 "ansible_os_family == 'RedHat'",
+            ),
+            (
+                "{{ ansible_distribution | title }}.yml",
+                "Opensuse Leap.yml",
+                "ansible_distribution == 'openSUSE Leap'",
             ),
             (
                 "{{ ansible_distribution }}-{{ ansible_distribution_major_version }}.yml",
