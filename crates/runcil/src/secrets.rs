@@ -4,8 +4,8 @@
 //! A program reads no manifest. So `run` gives it `--secret-env`,
 //! `--secret-file` or `--secret-fd` for each secret of the entry scenario
 //! that the manifest names and no option of the command line gives. The
-//! value of a command goes through a pipe, so no argument, no variable and
-//! no file holds it.
+//! value of a command and of Vault goes through a pipe, so no argument, no
+//! variable and no file holds it.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -16,11 +16,12 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use rcl_plan::{Plan, Scenario, Type, Variable};
-use rcl_project::{Manifest, SecretSource};
+use rcl_project::{Manifest, SecretSource, VaultField};
 
 use crate::Failure;
+use crate::vault::Vault;
 
-/// The largest output of a command. The pipe has to take it at once, because
+/// The largest output of a command and the largest field of Vault. The pipe has to take it at once, because
 /// the program that reads it does not run yet. A new pipe takes this much on
 /// macOS and Linux, unless the system is short of memory for pipes. Then
 /// [`held`] fails.
@@ -39,8 +40,8 @@ pub struct Sources {
 }
 
 impl Sources {
-    /// Runs the commands of the manifest and gives the options for the
-    /// secrets of `plan`. `args` is the command line of the program. The
+    /// Runs the commands of the manifest, asks Vault, and gives the options
+    /// for the secrets of `plan`. `args` is the command line of the program. The
     /// errors are reported together, in the order of the declarations.
     ///
     /// A command can ask for a touch of a key. So `check` looks at the
@@ -60,6 +61,8 @@ impl Sources {
         }
         let mut check = (!line.once).then_some(check);
         let mut failed = HashMap::new();
+        let environment = |name: &str| std::env::var_os(name);
+        let mut vault = Vault::new(&environment);
         let secrets = scenario.secrets.iter();
         let names: Vec<&str> = secrets
             .map(|secret| variables[secret.var as usize].name.as_str())
@@ -73,11 +76,16 @@ impl Sources {
                 Some(SecretSource::File(path)) => {
                     sources.add("--secret-file", name, root.join(path));
                 }
-                Some(SecretSource::Command(words)) => {
+                Some(source @ (SecretSource::Command(_) | SecretSource::Vault(_))) => {
                     if let Some(check) = check.take() {
                         check()?;
                     }
-                    match output(words, root) {
+                    let pipe = match source {
+                        SecretSource::Command(words) => output(words, root),
+                        SecretSource::Vault(source) => field(&mut vault, source),
+                        _ => unreachable!("the pattern above has two sources"),
+                    };
+                    match pipe {
                         Ok(pipe) => {
                             sources.add("--secret-fd", name, pipe.as_raw_fd().to_string());
                             sources.pipes.push(pipe);
@@ -101,7 +109,9 @@ impl Sources {
                 (Some(&(option, value)), _) => missing(option, value),
                 (None, Some(SecretSource::Env(variable))) => missing("secret-env", variable),
                 (None, Some(SecretSource::File(path))) => unreadable(&root.join(path)),
-                (None, Some(SecretSource::Command(_))) => failed.remove(name),
+                (None, Some(SecretSource::Command(_) | SecretSource::Vault(_))) => {
+                    failed.remove(name)
+                }
                 (None, None) => without_source(name),
             };
             if let Some(error) = error {
@@ -231,6 +241,19 @@ fn output(words: &[String], root: &Path) -> Result<PipeReader, String> {
         return Err(format!("the command {name} failed: {status}"));
     }
     held(&value).map_err(|e| format!("a pipe cannot hold the value: {e}"))
+}
+
+/// Gives a pipe that holds a field of Vault.
+fn field(vault: &mut Vault<'_>, source: &VaultField) -> Result<PipeReader, String> {
+    let value = vault.field(source)?;
+    if value.len() > LARGEST {
+        let field = &source.field;
+        let limit = LARGEST >> 10;
+        return Err(format!(
+            "the field {field} of Vault is larger than {limit} KiB"
+        ));
+    }
+    held(value.as_bytes()).map_err(|e| format!("a pipe cannot hold the value: {e}"))
 }
 
 /// A pipe that holds `value` and has no writer.

@@ -111,8 +111,12 @@ secrets:
     env: REGISTRY_TOKEN
   deployKey:
     file: keys/deploy
-  vaultToken:
-    command: ["pass", "show", "infrastructure/vault"]
+  signingKey:
+    command: ["pass", "show", "infrastructure/signing"]
+  dbPassword:
+    vault: {mount: secret, path: app/db, field: password}
+  apiToken:
+    command: ["sops", "decrypt", "--extract", '["api"]["token"]', "secrets.yaml"]
 ```
 
 A program that `build` wrote reads no manifest, so it has only the other
@@ -124,6 +128,7 @@ program:
 | `env` | `--secret-env` | |
 | `file` | `--secret-file` | A path is relative to the root of the project |
 | `command` | `--secret-fd` | `run` starts the command after the build, reads its output and hands it to the program through a pipe |
+| `vault` | `--secret-fd` | `run` asks the server after the build and hands the field to the program through a pipe |
 
 A command runs in the root of the project with an empty input. A program
 with a slash in its name is a path relative to the root. Its standard error
@@ -137,14 +142,32 @@ and root can write, or that is in a directory that such a user can write,
 such as `/tmp`. Its commands would run as you. The status is 2. Behind `sudo`,
 you are the user who called `sudo`.
 
-`run` starts no command for a secret that an option gives, for a name that
-the scenario does not declare, and for `--help`, `--version` and
-`--list-tags`.
+`vault` reads a field of a secret from an engine `kv` of HashiCorp Vault. It
+needs no other program. `mount` is the path of the engine, and `path` that of
+the secret in it, without `data/`. An engine of version 1 needs `kv: 1`.
+
+| Variable | Meaning |
+|---|---|
+| `VAULT_ADDR` | The address of the server, such as `https://vault.example.com:8200` |
+| `VAULT_TOKEN` | The token. Without it, `run` reads `~/.vault-token`, where `vault login` keeps it |
+| `VAULT_NAMESPACE` | The namespace, if the server has them |
+| `VAULT_CACERT` | A file with the certificate of your authority, in PEM. Without it, `run` trusts the certificate store of the machine: the file that `SSL_CERT_FILE` names or the one of the system |
+
+On macOS, an authority that is only in the keychain is not in that store.
+Name its file with `VAULT_CACERT`. A token is the only way to log in, so a job
+of CI logs in before it starts `run`. A lease is not renewed, and an engine
+that makes a new secret for every request, such as the one for databases, is
+no source. The message of an error names the secret, its path and the status,
+and holds neither the token nor a value.
+
+`run` starts no command and asks no server for a secret that an option gives,
+for a name that the scenario does not declare, and for `--help`, `--version`
+and `--list-tags`.
 
 A command can ask you to touch a key or to unlock a password store. So `run`
 first starts the program once to check its command line. If an option is
-unknown, an argument is missing or a tag does not exist, `run` reports it and
-starts no command. It leaves this check out if the argument file or the
+unknown, an argument is missing or a tag does not exist, `run` reports it,
+starts no command and connects to no server. It leaves this check out if the argument file or the
 inventory is standard input or a pipe, which can be read only once.
 
 ## Supplied arguments and parameter values

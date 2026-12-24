@@ -28,7 +28,9 @@ use rcl_plan::{Resource, ResourceStore};
 use rcl_syntax::ast::Decl;
 
 pub use ansible::{Remark, is_ansible, is_role};
-pub use manifest::{Accepted, LOCK, MANIFEST, Manifest, ManifestError, SecretSource, parse_size};
+pub use manifest::{
+    Accepted, LOCK, MANIFEST, Manifest, ManifestError, SecretSource, VaultField, parse_size,
+};
 pub use rcl_convert::{Given, Hosts, Inventory, Line, Sudo, Why};
 pub use wrapper::{Login, WRAPPER, Wrapper};
 
