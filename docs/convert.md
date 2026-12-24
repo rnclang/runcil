@@ -56,7 +56,7 @@ Nothing of the result stays then, so the command can run again.
 |---|---|
 | `name` of a task | `title` |
 | `when` | `when`; a list joins its conditions with `and` |
-| `loop`, `with_items`, `with_list` | `each: item in ...`; `with_items` flattens one level. A loop over `users` with `when: users is defined` becomes `each: item in users ?? []`: Ansible asks the condition first |
+| `loop`, `with_items`, `with_list` | `each: item in ...`; `with_items` flattens one level. A loop over `users` with `when: users is defined` becomes `each: item in users ?? []`: Ansible asks the condition first. A loop ends at the first item that fails, and in Ansible the other items run before the task fails. A note says so once; `maxFailures` lets more items run |
 | `loop_control` | `loop_var` names the variable of `each`. `label` is left out, because it only changes what Ansible prints. The other keys are reported |
 | `register: r` | the step is bound to `r` with `as`; a name that is set again becomes `r_2` |
 | `notify` | `notify`, with the handlers found by `name` and by `listen`. A loop with `ignore_errors` gets a note: a changed item notifies them, and in Ansible only a loop without a failed item does |
@@ -187,7 +187,7 @@ where an item of a loop or the default of a parameter holds it.
 | `lineinfile` | `file.line` | `path`, `line`, `regexp` as `pattern`, `search_string` (escaped into `pattern`), `state`, `create`, `owner`, `group`, `mode`, `validate`, `insertafter: EOF`. Other places, `backrefs` and `backup` are reported |
 | `blockinfile` | `file.block` | `path`, `block` (an empty one is reported), `marker` (Ansible's marker is written out, so the blocks that Ansible wrote are found), `state`, `create`, `owner`, `group`, `mode`, `validate` |
 | `command` | `exec` | the command line, `cmd`, `argv`, `chdir` as `workdir`, `creates`, `removes` (a pattern such as `app-*` is reported), `stdin`. A word that a line would have to escape makes the command a list of words. See "Values in commands" for the insertions |
-| `shell` | `sh` | the script, `cmd`, `chdir`, `executable` as `shell`. `sh` stops a script at the first command that fails, and Ansible goes on: a script of several commands without `set -e` gets the line `set +e`. With `creates` or `removes`, and for some values, it becomes `exec ["/bin/sh", "-c", script]`: see "Values in commands" |
+| `shell` | `sh` | the script, `cmd`, `chdir`, `executable` as `shell`. `sh` stops a script at the first command that fails, and Ansible goes on: a script of several commands without `set -e` gets the line `set +e`, also where they stand in `$(...)` inside of quotes. With `creates` or `removes`, and for some values, it becomes `exec ["/bin/sh", "-c", script]`: see "Values in commands" |
 | `user` | `user` | `name`, `uid`, `group`, `groups`, `append`, `shell`, `home`, `system`, `state`. The home directory of a system account is made by Ansible and not by `user`: a note says so, unless the task has `create_home: no`. For another account `create_home: no` is reported, and so are the password options |
 | `group` | `user.group` | `name`, `gid`, `system`, `state` |
 | `authorized_key` | `openssh.authorizedKey` of `std/openssh` | `user`, `key` (one key; a URL is reported), `state`. `exclusive` and `manage_dir: no` are reported |
@@ -367,7 +367,8 @@ defaults that stay inside. A variable that the role reads and does not define
 gets its type from the play; if nothing defines it, it becomes a parameter of
 the module and of the scenario. The default of a parameter reads only other
 parameters, so a default that reads a fact or a value of `vars/main.yml` is
-reported, and so is one that reads a variable which a task sets again.
+reported, and so is one that reads a variable which a task sets again. A default
+that reads a secret becomes a value of the module, with a note.
 
 An empty list as the default does not say what it holds. The loops over it do:
 `item.name` gives its elements a field `name`, and `item.state |
@@ -512,7 +513,9 @@ A step with a condition, with `ignore_errors`, `creates` or `removes` can have
 no result. The converter writes a value in its place, such as `r.text ?? ""` and
 `r.exitCode ?? -1`; Ansible stops at an undefined variable there. The results of
 a loop are reported. In `until`, `failed_when` and `changed_when`, the
-registered name becomes `result`. `until` becomes `failedWhen` with the opposite
+registered name becomes `result`. `changed` of a command is always true in
+Ansible, or what `changed_when` gives, so `r is changed` becomes `true` or that
+condition there. `until` becomes `failedWhen` with the opposite
 condition, or nothing where it asks whether the command succeeded. A command
 that failed still fails the task in Ansible when the condition is true:
 `failedWhen` starts with `result.failed or` then, unless the condition is false

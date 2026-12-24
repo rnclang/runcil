@@ -415,7 +415,7 @@ const ROWS: &[Row] = &[
             "exec \"ls $item\":",
             "exec \"ls $([w for w in regex.split(item, '\\s+') when w != \"\"]) end\":",
         ],
-        lacks: &["note"],
+        lacks: &["one word"],
     },
     Row {
         name: "items of a loop that Ansible reads or expands in command",
@@ -449,7 +449,7 @@ const ROWS: &[Row] = &[
             "sh \"ls $item\":\n    each: item in [\"/srv/a\", \"b.txt\"]",
             "exec [\"/bin/sh\", \"-c\", \"ls $(join(item, \" \"))\"]:",
         ],
-        lacks: &["note"],
+        lacks: &["one word"],
     },
     Row {
         name: "empty variables and variables with several words in a command",
@@ -4022,7 +4022,7 @@ const ROWS: &[Row] = &[
             "a.yml:13: not converted: the pattern /srv/a*",
             "directory \"/srv/$item/c\":",
         ],
-        lacks: &["a.yml:15:"],
+        lacks: &["a.yml:15: not converted"],
     },
     Row {
         name: "a secret of the inventory in a line of a file",
@@ -4052,6 +4052,153 @@ const ROWS: &[Row] = &[
         paths: &["web"],
         status: 2,
         has: &["web: the directory holds no role"],
+        lacks: &[],
+    },
+    Row {
+        name: "a condition that a variable is defined on a file of tasks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - import_tasks: b.yml\n      when: port is defined\n    - include_tasks: c.yml\n      when: name is defined and port is defined\n  handlers:\n    - name: restart\n      service: {name: a, state: restarted}\n",
+            ),
+            (
+                "b.yml",
+                "- copy: {dest: /etc/b, content: \"{{ port }}\"}\n  notify: restart\n",
+            ),
+            (
+                "c.yml",
+                "- copy: {dest: /etc/c, content: \"{{ name }} {{ port }}\"}\n  notify: restart\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "file \"/etc/b\":\n    when: port has value\n",
+            "file \"/etc/c\":\n    when: name has value and port has value\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "conditions after a try that ask whether a command changed something",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  tasks:\n    - command: a1\n      register: r\n      until: r is changed and r.rc == 0\n    - command: a2\n      register: r\n      failed_when: r.changed\n    - command: a3\n      register: r\n      changed_when: r.stdout != ''\n      failed_when: r is changed and r.rc == 3\n    - command: a4\n      register: r\n      changed_when: r is changed and r.rc == 0\n    - command: a5\n      register: r\n      until: r is changed\n    - command: a6\n      register: r\n      until: r is not changed\n    - copy: {dest: /etc/b, content: b}\n      register: r\n      failed_when: r is changed\n    - copy: {dest: /etc/c, content: c}\n      register: r\n      changed_when: false\n      failed_when: r is changed\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"a1\" as r:\n    policy:\n        attempts: 4\n        delay: 5s\n        changedWhen: true\n",
+            "exec \"a2\" as r_2:\n    policy:\n        failedWhen: true\n        changedWhen: true\n",
+            "exec \"a3\" as r_3:\n    policy:\n        failedWhen: result.text != \"\" and result.exitCode == 3\n        changedWhen: result.text != \"\"\n\n",
+            "exec \"a4\" as r_4:\n    policy:\n        changedWhen: result.exitCode == 0\n\n",
+            "exec \"a5\" as r_5:\n    policy:\n        attempts: 4\n        delay: 5s\n        changedWhen: true\n",
+            "exec \"a6\" as r_6:\n    policy:\n        attempts: 4\n        delay: 5s\n        failedWhen: true\n        changedWhen: true\n",
+            "file \"/etc/b\" as r_7:\n    content: \"b\"\n    policy:\n        failedWhen: result.changed == true\n\n",
+            "file \"/etc/c\" as r_8:\n    content: \"c\"\n    policy:\n        failedWhen: false\n        changedWhen: false\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "scripts with several commands in a substitution and after a comment",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  tasks:\n    - shell: 'echo \"$(false; echo a1)\"'\n    - shell: 'echo \"`false; echo a2`\"'\n    - shell: 'echo \"$(echo a3)\" \"b; c\"'\n    - shell: 'sh -c \"false; echo a4\"'\n    - shell:\n        cmd: |\n          # don't stop here\n          false\n          echo a5\n    - shell: 'set -x; false; echo -e a6'\n    - shell: 'set -- -e a7; false; echo $1'\n    - shell: 'set -eu; false; echo a8'\n    - shell: 'set -o errexit; false; echo a9'\n    - shell: 'set -uo pipefail -e; false; echo b1'\n    - shell: 'set -o pipefail; false; echo b2 errexit'\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "set +e\n        echo \"$(false; echo a1)\"",
+            "set +e\n        echo \"`false; echo a2`\"",
+            "sh 'echo \"$(echo a3)\" \"b; c\"'",
+            "sh 'sh -c \"false; echo a4\"'",
+            "set +e\n        # don't stop here",
+            "set +e\n        set -x; false; echo -e a6",
+            "set +e\n        set -- -e a7; false; echo $1",
+            "'set -eu; false; echo a8'",
+            "'set -o errexit; false; echo a9'",
+            "'set -uo pipefail -e; false; echo b1'",
+            "set +e\n        set -o pipefail; false; echo b2 errexit",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a loop with an item that fails",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  tasks:\n    - debug: {msg: \"{{ item }}\"}\n      loop: [a, b]\n    - command: ls {{ item }}\n      loop: [a, b]\n      ignore_errors: yes\n    - command: ls {{ item }}\n      loop: [a, b]\n    - command: rm {{ item }}\n      loop: [a, b]\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["a.yml:9: note: a loop ends at the first item that fails"],
+        lacks: &["a.yml:4: note", "a.yml:6: note", "a.yml:11: note"],
+    },
+    Row {
+        name: "a default of a role that reads a secret",
+        files: &[
+            (
+                "site.yml",
+                "- hosts: all\n  gather_facts: no\n  roles: [r1]\n",
+            ),
+            ("hosts", "web1\n"),
+            (
+                "group_vars/all/vault.yml",
+                "vault_pw: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  6162\n",
+            ),
+            (
+                "roles/r1/defaults/main.yml",
+                "pw: \"{{ vault_pw }}\"\nport: 80\nboth: \"{{ port }}-{{ pw }}\"\n",
+            ),
+            (
+                "roles/r1/tasks/main.yml",
+                "- copy: {dest: /etc/b, content: \"{{ pw }} {{ both }}\"}\n- debug: {msg: \"{{ pw }}\"}\n",
+            ),
+        ],
+        paths: &["site.yml", "hosts"],
+        status: 1,
+        has: &[
+            "secret vault_pw: string\nparam port: int = 80\n",
+            "values:\n    pw: vault_pw\n    both: \"$port-$pw\"\n",
+            "content: \"$pw $both\"",
+            "roles/r1/defaults/main.yml:1: note: the default pw reads a secret: it is a value here",
+            "roles/r1/tasks/main.yml:2: not converted: a secret in a message",
+        ],
+        lacks: &["param pw", "param both"],
+    },
+    Row {
+        name: "a default that reads a secret, and other values for it",
+        files: &[
+            (
+                "site.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - include_role: {name: r1}\n    - include_role: {name: r1}\n      vars: {pw: other}\n    - include_role: {name: r2}\n      vars: {pw: other}\n",
+            ),
+            ("hosts", "web1 pw3=x\n"),
+            (
+                "group_vars/all/vault.yml",
+                "vault_pw: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  6162\n",
+            ),
+            ("roles/r1/defaults/main.yml", "pw: \"{{ vault_pw }}\"\n"),
+            (
+                "roles/r1/tasks/main.yml",
+                "- copy: {dest: /etc/b, content: \"{{ pw }}\"}\n",
+            ),
+            (
+                "roles/r2/defaults/main.yml",
+                "pw: \"{{ vault_pw }}\"\npw3: \"{{ vault_pw }}\"\n",
+            ),
+            (
+                "roles/r2/tasks/main.yml",
+                "- copy: {dest: /etc/c, content: \"{{ pw }} {{ pw3 }}\"}\n",
+            ),
+        ],
+        paths: &["site.yml", "hosts"],
+        status: 1,
+        has: &[
+            "values:\n    pw: vault_pw\n",
+            "site.yml:5: not converted: pw has a value here, and the module r1 computes it from a secret",
+            "param pw: string\n",
+            "pw: \"other\"",
+            "roles/r2/defaults/main.yml:2: not converted: the value of pw3 is not converted (it reads a secret",
+        ],
         lacks: &[],
     },
 ];
