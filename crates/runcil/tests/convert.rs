@@ -3425,23 +3425,24 @@ const ROWS: &[Row] = &[
         files: &[
             (
                 "site.yml",
-                "- hosts: all\n  vars: {fast: true}\n  roles:\n    - {role: r, dist: other}\n",
+                "- hosts: all\n  vars: {fast: true}\n  roles:\n    - {role: r, dist: other, hosts2: [{name: a, alias: b}]}\n",
             ),
             (
                 "roles/r/defaults/main.yml",
-                "base: http://a\n# The name of the system.\ndist: \"{{ ansible_os_family | lower }}\"\nurl: \"{{ base }}/{{ dist }}\"\nfast: \"{{ ansible_distribution == 'Alpine' }}\"\nplain: \"{{ base }}/x\"\n",
+                "base: http://a\n# The name of the system.\ndist: \"{{ ansible_os_family | lower }}\"\nurl: \"{{ base }}/{{ dist }}\"\nhosts2: \"{{ [{'name': ansible_hostname}] }}\"\nfast: \"{{ ansible_distribution == 'Alpine' }}\"\nplain: \"{{ base }}/x\"\n",
             ),
             (
                 "roles/r/tasks/main.yml",
-                "- debug: {msg: \"{{ url }} {{ plain }}\"}\n  when: fast\n",
+                "- debug: {msg: \"{{ item.alias | default('') }}\"}\n  loop: \"{{ hosts2 }}\"\n- debug: {msg: \"{{ url }} {{ plain }}\"}\n  when: fast\n",
             ),
         ],
         paths: &["site.yml"],
         status: 0,
         has: &[
-            "## The name of the system.\nparam dist: string? = null\nparam url: string? = null\nparam fast: bool? = null\nparam plain: string = \"$base/x\"\n",
-            "    dist_2: dist ?? system.os.family\n    url_2: url ?? \"$base/$dist_2\"\n    fast_2: fast ?? system.os.id == \"alpine\"\n",
-            "    dist: \"other\"\n    fast: fast\n",
+            "## The name of the system.\nparam dist: string? = null\nparam url: string? = null\nparam hosts2: list[Hosts2]? = null\nparam fast: bool? = null\nparam plain: string = \"$base/x\"\n",
+            "    dist_2: dist ?? system.os.family\n    url_2: url ?? \"$base/$dist_2\"\n    hosts2_2: hosts2 ?? [{name: split(system.hostname, \".\")[0]}]\n    fast_2: fast ?? system.os.id == \"alpine\"\n",
+            "    name: string\n    alias?: string\n",
+            "    dist: \"other\"\n    hosts2: [{name: \"a\", alias: \"b\"}]\n    fast: fast\n",
         ],
         lacks: &[],
     },
@@ -4362,6 +4363,37 @@ const ROWS: &[Row] = &[
             "a.yml:8: note: the file",
             "a.yml:9: note: the file",
         ],
+    },
+    Row {
+        name: "a fact twice in an index",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    a: {'1212': two, '1211': no}\n  tasks:\n    - debug: {msg: \"{{ a[ansible_distribution_major_version ~ ansible_distribution_major_version] | default('other') }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["message a[\"1212\"] if (system.os.major ?? 0) == 12 else \"other\"\n"],
+        lacks: &["1211\"]"],
+    },
+    Row {
+        name: "a carriage return in a template",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - debug: {msg: \"{{ 'x' | comment(decoration='#\\x1c') }}\"}\n",
+            ),
+            (
+                "templates/a.j2",
+                "x{{ '\\15' }}y{{ '\\U0000000d' }}{{ '\\r' }}\nend\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "x$(\"\\r\")y$(\"\\r\")$(\"\\r\")\nend",
+            "\"#\\n#\\u001Cx\\n#\"",
+        ],
+        lacks: &["\r"],
     },
     Row {
         name: "the escapes of Python in a template",

@@ -13,6 +13,12 @@ const STYLES: [(&str, [&str; 3]); 5] = [
     ("xml", ["<!--", " - ", "-->"]),
 ];
 
+/// Whether Python counts a character as a space: also four separators that
+/// Unicode does not count.
+fn space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
 /// `text` as a comment. The arguments have to be literal.
 pub(crate) fn comment(text: &str, args: &Args) -> Result<String, Reason> {
     let literal = |e: &Expr| match e {
@@ -45,7 +51,7 @@ pub(crate) fn comment(text: &str, args: &Args) -> Result<String, Reason> {
         own.map_or(other.to_owned(), |(_, value)| value.clone())
     };
     let decoration = get("decoration", decoration);
-    let bare = decoration.trim_end();
+    let bare = decoration.trim_end_matches(space);
     let mut out = String::new();
     let beginning = get("beginning", beginning);
     if !beginning.is_empty() {

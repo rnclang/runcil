@@ -2658,15 +2658,20 @@ impl<'a> Play<'a> {
         self.bind(name, Binding::new(ident, ty));
     }
 
-    /// Declares a parameter for a default of a role. The type is that of the
-    /// default and, for a list of mappings, also of what the caller has.
+    /// The type of a parameter with a default of the type `ty`: also with what
+    /// the caller has and with the optional fields that the role reads.
+    fn default_type(&self, name: &str, ty: &Ty) -> Ty {
+        let hint = self.hint(name).and_then(|hint| ty.common(&hint));
+        let ty = hint.unwrap_or_else(|| ty.clone());
+        match self.uses.get(name).and_then(|u| u.ty.as_ref()) {
+            Some(used) => uses::with_optional(&ty, used),
+            None => ty,
+        }
+    }
+
+    /// Declares a parameter for a default of a role.
     fn default_of(&mut self, line: usize, name: &str, arg: &Arg, t: Typed) -> Result<(), Reason> {
-        let ty = match self.hint(name) {
-            Some(hint) => t.ty.common(&hint).unwrap_or_else(|| t.ty.clone()),
-            None => t.ty.clone(),
-        };
-        let used = self.uses.get(name).and_then(|u| u.ty.as_ref());
-        let ty = used.map_or(ty.clone(), |used| uses::with_optional(&ty, used));
+        let ty = self.default_type(name, &t.ty);
         let constant = names_read(arg).is_empty()
             && match &t.ty {
                 Ty::List(item) => item.is_scalar(),
@@ -2692,14 +2697,15 @@ impl<'a> Play<'a> {
         out: &mut Vec<(String, Value)>,
     ) -> Result<(), Reason> {
         let t = t.present()?;
-        let param = self.declare(name, t.ty.clone(), None, true, line)?;
+        let ty = self.default_type(name, &t.ty);
+        let param = self.declare(name, ty.clone(), None, true, line)?;
         self.document(&param.ident, line);
         let ident = self.fresh(name, line, "variable");
         self.remember(&ident, arg, true);
         let code = format!("{} ?? {}", param.ident, t.at(level::ELSE));
         let binding = Binding {
             given: t.given.open(),
-            ..Binding::new(ident.clone(), t.ty)
+            ..Binding::new(ident.clone(), ty)
         };
         self.st.scopes[0].insert(name.to_owned(), binding);
         self.st.computed.push(ident.clone());

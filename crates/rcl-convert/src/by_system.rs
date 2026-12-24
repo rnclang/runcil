@@ -159,6 +159,13 @@ fn parts(e: &Expr, out: &mut Vec<Part>) -> Option<()> {
     Some(())
 }
 
+/// Whether an expression gives a text with facts in it.
+pub(crate) fn has_facts(e: &Expr) -> bool {
+    let mut out = Vec::new();
+    parts(e, &mut out).is_some() && out.iter().any(|p| matches!(p, Part::Fact(..)))
+}
+
+/// Whether the parts can give `file`. Adds what the facts are then to `out`.
 fn fits(parts: &[Part], file: &str, out: &mut Tests) -> bool {
     let Some((first, rest)) = parts.split_first() else {
         return file.is_empty();
@@ -168,6 +175,19 @@ fn fits(parts: &[Part], file: &str, out: &mut Tests) -> bool {
             return file.strip_prefix(text).is_some_and(|f| fits(rest, f, out));
         }
         Part::Fact(fact, lower) => (*fact, *lower),
+    };
+    // A fact has one value at all of its places.
+    let mut is = |value: &str, file: &str| {
+        let known = out.iter().find(|(f, _)| *f == fact);
+        if let Some((_, known)) = known {
+            return known == value && fits(rest, file, out);
+        }
+        out.push((fact, value.to_owned()));
+        let fits = fits(rest, file, out);
+        if !fits {
+            out.pop();
+        }
+        fits
     };
     let names: Vec<&str> = match fact {
         Fact::Family => FAMILIES.iter().map(|(name, _)| *name).collect(),
@@ -181,14 +201,10 @@ fn fits(parts: &[Part], file: &str, out: &mut Tests) -> bool {
             // All these characters have one byte. The text after the fact can
             // start with one of them, so a shorter value can fit.
             let end = file.find(|c| !part(c)).unwrap_or(file.len());
-            for end in (1..=end).rev() {
+            return (1..=end).rev().any(|end| {
                 let value = &file[..end];
-                if !value.ends_with('.') && fits(rest, &file[end..], out) {
-                    out.insert(0, (fact, value.to_owned()));
-                    return true;
-                }
-            }
-            return false;
+                !value.ends_with('.') && is(value, &file[end..])
+            });
         }
     };
     for name in names {
@@ -198,9 +214,8 @@ fn fits(parts: &[Part], file: &str, out: &mut Tests) -> bool {
             name.to_owned()
         };
         if let Some(file) = file.strip_prefix(&shown)
-            && fits(rest, file, out)
+            && is(name, file)
         {
-            out.insert(0, (fact, name.to_owned()));
             return true;
         }
     }

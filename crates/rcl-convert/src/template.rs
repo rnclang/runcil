@@ -99,7 +99,11 @@ impl Body {
     /// `indent` spaces of its lines.
     fn block(&self, indent: usize) -> Result<String, Reason> {
         let line = |parts: &[Part]| {
-            let text = inserted(&cut_indent(parts, indent), |t| t.replace('$', "$$"));
+            let text = inserted(&cut_indent(parts, indent), |t| {
+                // A source file has no carriage return.
+                let end = format!("$({})", source::string("\r"));
+                t.replace('$', "$$").replace('\r', &end)
+            });
             if text.contains('\n') {
                 return Err("an expression of the template has several lines".to_owned());
             }

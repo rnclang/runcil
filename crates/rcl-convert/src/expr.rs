@@ -950,6 +950,9 @@ impl Play<'_> {
         other: Typed,
         line: usize,
     ) -> Result<Option<Typed>, Reason> {
+        if !by_system::has_facts(index) {
+            return Ok(None);
+        }
         let b = self.expr(base, None, line)?;
         let Ty::Record(fields) = &b.ty else {
             return Ok(None);
@@ -993,7 +996,7 @@ impl Play<'_> {
     fn element(&mut self, base: &Expr, index: &Expr, line: usize) -> Result<Typed, Reason> {
         let list = self.expr(base, None, line)?;
         let (Ty::List(t), Absent::Never, Expr::Int(n)) = (&list.ty, &list.absent, index) else {
-            return self.index(base, index, line);
+            return element_at(list, index);
         };
         Ok(Typed {
             absent: Absent::Undefined(format!("the element {n}")),
@@ -1011,29 +1014,7 @@ impl Play<'_> {
         if let Some(t) = self.by_fact(base, index, missing, line)? {
             return Ok(t);
         }
-        let b = self.expr(base, None, line)?;
-        match (b.ty.clone(), index) {
-            (Ty::List(t), Expr::Int(n)) => {
-                let b = b.present()?;
-                let code = if *n < 0 {
-                    if !is_name(&b.code) {
-                        return Err("an index from the end is converted only for a name".into());
-                    }
-                    format!("{0}[len({0}) - {1}]", b.code, -n)
-                } else {
-                    format!("{}[{n}]", b.at(level::ATOM))
-                };
-                Ok(Typed {
-                    given: b.given.element(),
-                    ..Typed::new(code, *t, level::ATOM)
-                })
-            }
-            (Ty::Any, Expr::Int(n)) if *n >= 0 => Ok(Typed {
-                absent: Absent::Skipped("\"\""),
-                ..Typed::new(format!("{}[{n}]", b.at(level::ATOM)), Ty::Any, level::ATOM)
-            }),
-            _ => Err("a computed index is not converted".into()),
-        }
+        element_at(self.expr(base, None, line)?, index)
     }
 
     fn operator(
@@ -2120,6 +2101,32 @@ impl Play<'_> {
             },
             Arg::Map(_) => Err("a condition is a mapping".into()),
         }
+    }
+}
+
+/// The element of a list at a literal index.
+fn element_at(b: Typed, index: &Expr) -> Result<Typed, Reason> {
+    match (b.ty.clone(), index) {
+        (Ty::List(t), Expr::Int(n)) => {
+            let b = b.present()?;
+            let code = if *n < 0 {
+                if !is_name(&b.code) {
+                    return Err("an index from the end is converted only for a name".into());
+                }
+                format!("{0}[len({0}) - {1}]", b.code, -n)
+            } else {
+                format!("{}[{n}]", b.at(level::ATOM))
+            };
+            Ok(Typed {
+                given: b.given.element(),
+                ..Typed::new(code, *t, level::ATOM)
+            })
+        }
+        (Ty::Any, Expr::Int(n)) if *n >= 0 => Ok(Typed {
+            absent: Absent::Skipped("\"\""),
+            ..Typed::new(format!("{}[{n}]", b.at(level::ATOM)), Ty::Any, level::ATOM)
+        }),
+        _ => Err("a computed index is not converted".into()),
     }
 }
 
