@@ -4994,6 +4994,23 @@ const ROWS: &[Row] = &[
         lacks: &["leaf_2", "root_2"],
     },
     Row {
+        name: "a file of tasks takes the types of the playbook that includes it",
+        files: &[
+            (
+                "leaf.yml",
+                "- command: \"echo {{ word }}\"\n- debug: {msg: \"{{ more }}\"}\n  when: more is defined\n",
+            ),
+            (
+                "site.yml",
+                "- hosts: all\n  vars: {word: 5, more: [1, 2]}\n  tasks:\n    - include_tasks: leaf.yml\n      when: word > 1\n",
+            ),
+        ],
+        paths: &["leaf.yml", "site.yml"],
+        status: 0,
+        has: &["param word: int\n", "param more: list[int]\n"],
+        lacks: &["leaf_2", "fail "],
+    },
+    Row {
         name: "an include of a file of tasks is a task",
         files: &[
             (

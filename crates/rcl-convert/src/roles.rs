@@ -739,6 +739,10 @@ pub fn convert_tasks(project: &Project, path: &Path) -> Result<(), Error> {
         ..Outer::default()
     };
     let key = key(path);
+    // A playbook or another file of tasks in the same command has it.
+    if project.module(&key).is_some() {
+        return Ok(());
+    }
     project.open(&key);
     p.make_tasks(&key, &files, outer);
     project.close();

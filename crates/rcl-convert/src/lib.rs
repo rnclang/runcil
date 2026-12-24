@@ -153,20 +153,21 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
         };
         roles::convert_role(&project, path, &out)?;
     }
-    // A file that another one includes goes first, so that both have one module.
-    while !tasks.is_empty() {
-        let free = |path: &&PathBuf| {
-            let mut others = tasks.iter().filter(|other| *other != path);
-            !others.any(|other| roles::includes_file(&project, path, other))
-        };
-        let next = tasks.iter().position(free).unwrap_or(0);
-        roles::convert_tasks(&project, tasks.remove(next))?;
-    }
     for (path, text) in &playbooks {
         if inventories.is_empty() {
             variable_files(&project, path);
         }
         playbook(&project, path, text, false)?;
+    }
+    // One module serves a file and all that include it. The types of its
+    // parameters come from the values there, so these go first.
+    while !tasks.is_empty() {
+        let free = |path: &&PathBuf| {
+            let mut others = tasks.iter().filter(|other| *other != path);
+            !others.any(|other| roles::includes_file(&project, other, path))
+        };
+        let next = tasks.iter().position(free).unwrap_or(0);
+        roles::convert_tasks(&project, tasks.remove(next))?;
     }
     project.finish()
 }
