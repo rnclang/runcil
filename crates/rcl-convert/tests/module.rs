@@ -4,7 +4,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rcl_convert::{Module, module};
+use rcl_convert::{Kind, Limits, Module, module};
+
+const LIMITS: Limits = Limits {
+    file: 1 << 20,
+    project: 1 << 20,
+};
 
 fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
@@ -67,7 +72,7 @@ fn lines_have_origins() {
         ("roles/web/templates/page.j2", "in {{ dir }}\nend\n"),
     ];
     let root = project("origins", &files);
-    let web = module(&root, "roles/web", 1 << 20).unwrap();
+    let web = module(&root, "roles/web", LIMITS).unwrap();
     assert_eq!(web.files[0].0, Path::new("web.rcl"));
     for (text, want) in [
         ("param dir: ", "defaults/main.yml:2"),
@@ -128,7 +133,7 @@ end {{ word | int + 1 }}
         ("web/templates/page.j2", page),
     ];
     let root = project("templates", &files);
-    let web = module(&root, "web", 1 << 20).unwrap();
+    let web = module(&root, "web", LIMITS).unwrap();
     for (file, text, line) in [
         ("templates/page.rclt", "a $", 4),
         ("templates/page.rclt", "$[list_lines]", 11),
@@ -154,10 +159,114 @@ fn an_error_has_its_place() {
         ("play.yml", "- hosts: all\n"),
     ];
     let root = project("errors", &files);
-    let error = module(&root, "a", 1 << 20).unwrap_err();
+    let error = module(&root, "a", LIMITS).unwrap_err();
     assert_eq!(error.place, Some(("a/tasks/b.yml".into(), 3)));
-    let error = module(&root, "play.yml", 1 << 20).unwrap_err();
+    let error = module(&root, "play.yml", LIMITS).unwrap_err();
     assert_eq!(error.place, None);
     assert_eq!(error.text, "the file is no list of tasks");
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// Two files of tasks have a template with the same name and text, each next to
+/// it. Each module keeps the places of its own.
+#[test]
+fn equal_templates_of_two_directories() {
+    let page = "# head\n{{ word }}\n";
+    let task = "- template: {src: page.j2, dest: /srv/page}\n";
+    let files = [
+        ("web/defaults/main.yml", "word: a\n"),
+        (
+            "web/tasks/main.yml",
+            "- include_tasks: one/a.yml\n- include_tasks: two/b.yml\n",
+        ),
+        ("web/tasks/one/a.yml", task),
+        ("web/tasks/two/b.yml", task),
+        ("web/tasks/one/templates/page.j2", page),
+        ("web/tasks/two/templates/page.j2", page),
+    ];
+    let root = project("equal", &files);
+    let web = module(&root, "web", LIMITS).unwrap();
+    let templates = web.origins.iter();
+    let templates = templates.filter(|(p, _)| p.extension().is_some_and(|e| e == "rclt"));
+    let mut from: Vec<&str> = templates.map(|(_, origins)| &*origins[0].file).collect();
+    from.sort_unstable();
+    let want = ["one", "two"].map(|dir| format!("web/tasks/{dir}/templates/page.j2"));
+    assert_eq!(from, want);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// The name of a file can have white space and the sign that encodes it.
+#[test]
+fn a_path_with_white_space() {
+    let files = [
+        ("we\nb %41;/defaults/main.yml", "word: a\n"),
+        (
+            "we\nb %41;/tasks/main.yml",
+            "- debug: {msg: \"{{ word }}\"}\n",
+        ),
+    ];
+    let root = project("space", &files);
+    let web = module(&root, "we\nb %41;", LIMITS).unwrap();
+    let main = web.files[0].0.to_str().unwrap();
+    assert_eq!(
+        place(&web, main, "param word"),
+        "we\nb %41;/defaults/main.yml:1"
+    );
+    assert_eq!(place(&web, main, "message "), "we\nb %41;/tasks/main.yml:1");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// All files together are no larger than the project.
+#[test]
+fn the_files_are_below_the_limit_of_the_project() {
+    let tasks = "- copy: {src: a, dest: /srv/a}\n- copy: {src: b, dest: /srv/b}\n";
+    let page = "a".repeat(100);
+    let files = [
+        ("web/tasks/main.yml", tasks),
+        ("web/files/a", &page),
+        ("web/files/b", &page),
+    ];
+    let root = project("budget", &files);
+    let read = |project| {
+        let limits = Limits { file: 150, project };
+        let web = module(&root, "web", limits).unwrap();
+        web.read.iter().map(|(_, bytes)| bytes.len()).sum::<usize>()
+    };
+    let all = tasks.len() + 200;
+    assert_eq!(read(all as u64), all);
+    // The project reports the file that has no bytes here.
+    assert_eq!(read(all as u64 - 1), all - 100);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// An expression of a template that is not converted has its line there.
+#[test]
+fn an_error_in_a_template_names_its_line() {
+    let task = "- template: {src: page.j2, dest: /srv/page}\n";
+    for (page, line) in [
+        ("a\n\nb {{ word | unknown }}\n", 3),
+        ("a\n{% if word | unknown %}\nb\n{% endif %}\n", 2),
+        (
+            "a\n{% if word == 'a' %}\nb\n{% elif word | unknown %}\nc\n{% endif %}\n",
+            4,
+        ),
+        (
+            "{{ word }}\n{% for x in word | unknown %}\n{{ x }}\n{% endfor %}\n",
+            2,
+        ),
+        ("a {% if word | unknown %}b{% endif %}\n", 1),
+    ] {
+        let files = [
+            ("web/defaults/main.yml", "word: a\n"),
+            ("web/tasks/main.yml", task),
+            ("web/templates/page.j2", page),
+        ];
+        let root = project("unknown", &files);
+        let web = module(&root, "web", LIMITS).unwrap();
+        let gap = web.report.iter().find(|l| l.kind == Kind::NotConverted);
+        let gap = &gap.unwrap_or_else(|| panic!("no report: {page}")).text;
+        let end = format!("in the template page.j2, line {line}");
+        assert!(gap.ends_with(&end), "{gap}: {end}");
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

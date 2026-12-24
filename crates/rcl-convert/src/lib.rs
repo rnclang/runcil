@@ -265,11 +265,20 @@ pub struct Module {
     pub outside: Vec<PathBuf>,
 }
 
+/// Limits on the bytes that a conversion for an import reads.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Limits {
+    /// The largest size of one file.
+    pub file: u64,
+    /// The largest size of all files together.
+    pub project: u64,
+}
+
 /// Converts the role or the file of tasks `path` for an import. All paths are
 /// relative to `root`, the directory of the project without links in its path.
-/// No file above `limit` bytes is read.
-pub fn module(root: &Path, path: &str, limit: u64) -> Result<Module, Error> {
-    let (out, root) = disk::below(root, limit, || {
+/// A file above the limits is not read.
+pub fn module(root: &Path, path: &str, limits: Limits) -> Result<Module, Error> {
+    let (out, root) = disk::below(root, limits, || {
         let project = Project::traced();
         let path = Path::new(path);
         if disk::is_dir(path) {

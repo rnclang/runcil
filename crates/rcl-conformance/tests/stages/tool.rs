@@ -276,6 +276,10 @@ fn compare_errors(status: i32, errors: &[String], output: &std::process::Output)
         .lines()
         .filter_map(|line| {
             let (at, rest) = line.split_once(": error ")?;
+            // A line of the source below an error can hold these words too.
+            let mut numbers = at.rsplit(':').take(2);
+            let place = numbers.all(|n| n.parse::<u32>().is_ok());
+            place.then_some(())?;
             Some(format!("{} {at}", rest.split_once(':')?.0))
         })
         .collect();

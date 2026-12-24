@@ -191,9 +191,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The largest size of one file that can still be read.
-    pub fn file_limit(&self) -> u64 {
-        self.limits.file.min(u64::from(u32::MAX))
+    /// The limits for the files that the converter reads for one module.
+    pub fn limits(&self) -> rcl_convert::Limits {
+        rcl_convert::Limits {
+            file: self.limits.file.min(u64::from(u32::MAX)),
+            project: self.limits.project,
+        }
     }
 
     /// Adds a file that the converter made.

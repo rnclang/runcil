@@ -218,7 +218,20 @@ fn together(task: &Registered, code: &str, name: &str) -> Typed {
             join(&|n| format!("{n}.changed != true"), " and "),
             level::AND,
         ),
-        // The task is skipped if all its steps are.
+        // The task is skipped if all its steps are. Ansible skips a loop
+        // without items.
+        "skipped" if task.looped => Typed::test(
+            format!(
+                "{} or len({code}.iterations) == 0",
+                join(&|n| format!("{n}.skipped"), " and ")
+            ),
+            level::OR,
+            format!(
+                "({}) and len({code}.iterations) > 0",
+                join(&|n| format!("not {n}.skipped"), " or ")
+            ),
+            level::AND,
+        ),
         "skipped" => Typed::test(
             join(&|n| format!("{n}.skipped"), " and "),
             level::AND,

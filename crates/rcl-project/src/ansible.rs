@@ -105,8 +105,7 @@ impl Converted {
             // The rules for paths come before what is in the file.
             reader.read(&name)?;
         }
-        let limit = reader.file_limit();
-        let module = match rcl_convert::module(&root, &name.path, limit) {
+        let module = match rcl_convert::module(&root, &name.path, reader.limits()) {
             Ok(module) => module,
             Err(error) => {
                 let place = match error.place {

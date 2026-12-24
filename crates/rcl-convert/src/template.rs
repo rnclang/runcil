@@ -627,7 +627,8 @@ impl Play<'_> {
         for node in nodes {
             match node {
                 Node::Text(t, _) => out.push(Part::Text(t.clone())),
-                Node::Insert(e, _) => {
+                Node::Insert(e, at) => {
+                    self.at(*at);
                     let t = self.expr(e, Some(&Ty::Str), line)?;
                     if let Some(render) = self.st.render.as_mut() {
                         render.numbers |= matches!(t.ty, Ty::Int | Ty::Float | Ty::Bool);
@@ -635,6 +636,7 @@ impl Play<'_> {
                     out.extend(t.into_parts()?);
                 }
                 Node::If(branches, _) => {
+                    self.at(node.at());
                     let text = self.choice(branches, line)?;
                     out.push(Part::Code(text));
                 }
@@ -643,8 +645,9 @@ impl Play<'_> {
                     list,
                     test,
                     body,
-                    ..
+                    at,
                 } => {
+                    self.at(*at);
                     let items = self.comprehension(name, list, test.as_ref(), body, line)?;
                     out.push(Part::Code(string_code(
                         format!("join({items}, \"\")"),
@@ -792,6 +795,7 @@ impl Play<'_> {
         let mut before: Option<Typed> = None;
         for ((test, body), tag) in branches.iter().zip(tags) {
             let known = before.as_ref().map(|b| b.yes.clone()).unwrap_or_default();
+            self.at(*tag);
             let own = match test {
                 Some(test) => self.under(&known, |p| p.truth(test, line))?,
                 None => Typed::bool(true),
@@ -985,7 +989,10 @@ impl Play<'_> {
             .lines(&nodes, None, line)
             .and_then(|body| self.end_of_text(body, &nodes, &text));
         let render = std::mem::replace(&mut self.st.render, before).unwrap_or_default();
-        let (body, sure) = body.map_err(of)?;
+        let (body, sure) = body.map_err(|reason| match render.at {
+            0 => of(reason),
+            at => format!("{}, line {at}", of(reason)),
+        })?;
         if pieces.iter().all(|(p, _)| matches!(p, Piece::Text(_))) {
             let text = known(&body.parts(0).unwrap_or_default()).unwrap_or_default();
             return self.text_resource(stem, &text, &found);
@@ -1117,7 +1124,9 @@ impl Play<'_> {
             let written = self.st.resources.iter().find(|(p, _)| *p == file);
             let same = known.is_none_or(|t| *t == template)
                 && written.is_none_or(|(_, b)| b == body.as_bytes())
-                && self.project.claim(&self.out.join(&file), body.as_bytes());
+                && self
+                    .project
+                    .claim(&self.out.join(&file), body.as_bytes(), Some(from));
             if same {
                 self.project.origin(self.out.join(&file), from, &lines);
                 if known.is_none() {

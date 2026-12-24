@@ -5867,6 +5867,43 @@ const ROWS: &[Row] = &[
         ],
         lacks: &["not converted"],
     },
+    Row {
+        name: "a field of a variable is no fact",
+        files: &[(
+            "play.yml",
+            "- hosts: all\n  vars: {mysystem: {os: {version: \"7\"}}}\n  tasks:\n    - {command: a, when: mysystem.os.version | int > 6}\n    - {command: b, when: ansible_distribution_version | int > 6}\n    - {command: c, when: \"ansible_facts['distribution_version'] | int > 6\"}\n",
+        )],
+        paths: &["play.yml"],
+        status: 0,
+        has: &[
+            "exec \"a\":\n    when: parse[int](mysystem.os.version) > 6",
+            "exec \"b\":\n    when: (system.os.major ?? 0) > 6",
+            "exec \"c\":\n    when: (system.os.major ?? 0) > 6",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a loop without items over a task of several steps",
+        files: &[(
+            "play.yml",
+            "- hosts: all\n  vars: {names: [vm.swappiness]}\n  tasks:\n    - sysctl: {name: \"{{ item }}\", value: \"1\", reload: true}\n      loop: \"{{ names }}\"\n      register: r\n    - {command: skipped, when: r is skipped}\n    - {command: not skipped, when: r is not skipped}\n",
+        )],
+        paths: &["play.yml"],
+        status: 0,
+        has: &[".iterations) == 0", ".iterations) > 0"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a condition inside a string is no part of the condition",
+        files: &[(
+            "play.yml",
+            "- hosts: all\n  vars: {flag: true, load: false, toggle: false, actual: prefix}\n  tasks:\n    - sysctl: {name: vm.swappiness, value: \"1\", reload: \"{{ load }}\"}\n      when: flag and actual == ('prefix' ~ (' and load and ' if toggle else ''))\n",
+        )],
+        paths: &["play.yml"],
+        status: 0,
+        has: &["else \"\")\" and load\n"],
+        lacks: &["not converted"],
+    },
 ];
 
 #[test]

@@ -16,7 +16,7 @@ fail "Not converted: the tag macro of Jinja2 at line 1 of the template is not co
 #   template:
 #     src: index.conf.j2
 #     dest: /etc/index.conf
-fail "Not converted: the variable loop of Jinja2 is not converted, in the template index.conf.j2 (reported.yml:13)"
+fail "Not converted: the variable loop of Jinja2 is not converted, in the template index.conf.j2, line 2 (reported.yml:13)"
 
 # - name: The items of a mapping
 #   template:
@@ -28,7 +28,7 @@ fail "Not converted: the for at line 1 has several names, which is not converted
 #   template:
 #     src: peers.conf.j2
 #     dest: /etc/peers.conf
-fail "Not converted: hostvars is not converted: a scenario that reads other hosts has a parameter of the type Inventory, in the template peers.conf.j2 (reported.yml:23)"
+fail "Not converted: hostvars is not converted: a scenario that reads other hosts has a parameter of the type Inventory, in the template peers.conf.j2, line 2 (reported.yml:23)"
 
 # - name: Another file
 #   template:

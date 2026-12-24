@@ -412,7 +412,8 @@ impl Typed {
         if self.code == part {
             return true;
         }
-        if self.level != level::AND {
+        // An expression inside a string can have strings of its own.
+        if self.level != level::AND || self.code.contains("$(") {
             return false;
         }
         // The words in brackets and in strings are no parts.

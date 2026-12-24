@@ -220,13 +220,33 @@ pub type Names = HashMap<String, (String, usize)>;
 
 /// Stands in front of a mark: a comment line `LINE,... FILE` with the places of
 /// the input that the next lines come from. The last number holds for the rest.
-///  The lines of the input have the
+/// White space in the name of the file is encoded. The lines of the input have the
 /// character only escaped, and so does every string.
 pub const MARK: char = '\u{1}';
 
 /// The line that says that the next ones come from `line` of `file`.
 pub fn mark(file: &str, line: usize) -> String {
-    format!("{MARK}{line} {file}")
+    let mut name = String::new();
+    for c in file.chars() {
+        if c == '%' || c.is_whitespace() || c.is_control() {
+            let _ = write!(name, "%{:x};", u32::from(c));
+        } else {
+            name.push(c);
+        }
+    }
+    format!("{MARK}{line} {name}")
+}
+
+/// The file that [`mark`] encoded.
+fn marked_file(name: &str) -> String {
+    let mut parts = name.split('%');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (code, rest) = part.split_once(';').unwrap_or_default();
+        out.extend(u32::from_str_radix(code, 16).ok().and_then(char::from_u32));
+        out.push_str(rest);
+    }
+    out
 }
 
 impl Item {
@@ -258,7 +278,7 @@ pub fn without_marks(text: &str, mark: &str, from: &str) -> (String, Vec<Origin>
         };
         let (lines, file) = place.split_once(' ').unwrap_or(("0", ""));
         origins.retain(|o| o.line != line);
-        let file: std::sync::Arc<str> = file.into();
+        let file: std::sync::Arc<str> = marked_file(file).into();
         origins.extend((line..).zip(lines.split(',')).map(|(line, at)| Origin {
             line,
             file: file.clone(),

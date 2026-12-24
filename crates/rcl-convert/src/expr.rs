@@ -1951,12 +1951,19 @@ impl Play<'_> {
                         return Ok(Typed::new(code, Ty::Int, level::PRODUCT));
                     }
                 }
-                let mut t = self.expr(e, Some(&Ty::Int), line)?.present()?;
+                let version = match e {
+                    Expr::Name(name) => name == "ansible_distribution_version",
+                    Expr::Attr(facts, name) => {
+                        matches!(facts.as_ref(), Expr::Name(n) if n == "ansible_facts")
+                            && name.trim_start_matches("ansible_") == "distribution_version"
+                    }
+                    _ => false,
+                };
                 // Python reads 24.04 as 24.
-                if t.code.ends_with("system.os.version") {
-                    let major = Expr::Name("ansible_distribution_major_version".into());
-                    t = self.expr(&major, None, line)?;
-                }
+                let major = Expr::Name("ansible_distribution_major_version".into());
+                let fact = version && self.lookup("ansible_distribution_version").is_none();
+                let e = if fact { &major } else { e };
+                let t = self.expr(e, Some(&Ty::Int), line)?.present()?;
                 match t.ty {
                     Ty::Int => Ok(t),
                     Ty::Major => Ok(Typed { ty: Ty::Int, ..t }),

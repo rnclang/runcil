@@ -38,8 +38,9 @@ struct Shared {
     /// The files of the input in the order in which they were read.
     inputs: Vec<String>,
     /// The templates and the resources of the result by their paths, also
-    /// those of a file that is not finished.
-    claims: HashMap<PathBuf, Vec<u8>>,
+    /// those of a file that is not finished: the bytes, and the file of the
+    /// input if the lines keep their origins.
+    claims: HashMap<PathBuf, (Vec<u8>, Option<PathBuf>)>,
     /// The scenarios and the modules of the result.
     sources: HashSet<PathBuf>,
     /// The modules by the role or the file of tasks that they come from.
@@ -211,13 +212,16 @@ impl Project {
     }
 
     /// Whether the result can have the file `path` with these bytes, and no
-    /// other file takes the name later.
-    pub fn claim(&self, path: &Path, bytes: &[u8]) -> bool {
+    /// other file takes the name later. `from` is the file of the input for a
+    /// template: if the lines keep their origins, each of these needs a file.
+    pub fn claim(&self, path: &Path, bytes: &[u8], from: Option<&Path>) -> bool {
         let mut shared = self.shared.borrow_mut();
+        let from = from.filter(|_| shared.traced).map(key);
         match shared.claims.get(path) {
-            Some(same) => same == bytes,
+            Some((same, source)) => same == bytes && *source == from,
             None => {
-                shared.claims.insert(path.to_owned(), bytes.to_vec());
+                let claim = (bytes.to_vec(), from);
+                shared.claims.insert(path.to_owned(), claim);
                 true
             }
         }

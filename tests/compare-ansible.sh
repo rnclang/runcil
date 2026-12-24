@@ -113,6 +113,8 @@ for name; do
                 fail "$label: the playbook does not convert as a whole"
             }
             scenario=$out/${file%.yml}.rcl
+        elif [ -e "$case/systems" ]; then
+            fail "$label: a case with a scenario of its own has no systems"
         fi
         if [ -e "$case/systems" ]; then
             echo "$systems" >"$work/systems"

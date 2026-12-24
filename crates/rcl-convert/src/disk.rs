@@ -5,16 +5,17 @@
 
 use std::cell::RefCell;
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
+
+use crate::Limits;
 
 /// The root of a project and what was read below it.
 #[derive(Debug, Default)]
 pub(crate) struct Root {
     /// The directory, without links in its path.
     dir: PathBuf,
-    /// The largest size of a file, in bytes.
-    limit: u64,
+    limits: Limits,
     /// The files that were read, in their order.
     pub read: Vec<(PathBuf, Vec<u8>)>,
     /// The files outside of the root that the input names.
@@ -27,7 +28,7 @@ thread_local! {
 }
 
 /// Runs `f` with every path relative to `dir`, and gives what was read.
-pub(crate) fn below<T>(dir: &Path, limit: u64, f: impl FnOnce() -> T) -> (T, Root) {
+pub(crate) fn below<T>(dir: &Path, limits: Limits, f: impl FnOnce() -> T) -> (T, Root) {
     /// Ends the scope also when the conversion panics.
     struct Scope;
     impl Drop for Scope {
@@ -37,7 +38,7 @@ pub(crate) fn below<T>(dir: &Path, limit: u64, f: impl FnOnce() -> T) -> (T, Roo
     }
     ROOT.set(Some(Root {
         dir: dir.to_owned(),
-        limit,
+        limits,
         ..Root::default()
     }));
     let scope = Scope;
@@ -100,13 +101,30 @@ pub(crate) fn relative(path: &Path) -> PathBuf {
     })
 }
 
-fn fits(path: &Path) -> bool {
+/// How many bytes the file can have: no more than one file, and all files of
+/// the import together no more than the project. `None` without a limit.
+fn limit(path: &Path) -> Option<u64> {
     ROOT.with_borrow(|root| {
-        root.as_ref().is_none_or(|root| {
-            let meta = root.dir.join(path).metadata();
-            meta.is_ok_and(|m| m.len() <= root.limit)
-        })
+        let root = root.as_ref()?;
+        let others = root.read.iter().filter(|(p, _)| p != path);
+        let others: u64 = others.map(|(_, bytes)| bytes.len() as u64).sum();
+        let left = root.limits.project.saturating_sub(others);
+        Some(root.limits.file.min(left))
     })
+}
+
+/// The bytes of a file up to its limit. The file can grow while it is read.
+fn bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let Some(limit) = limit(path) else {
+        return fs::read(full(path));
+    };
+    let mut bytes = Vec::new();
+    let file = fs::File::open(full(path))?;
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::other("the file is larger than the limit"));
+    }
+    Ok(bytes)
 }
 
 /// The bytes of a file that the result depends on.
@@ -121,11 +139,7 @@ pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("the file is outside of the project"));
     }
     // Who asked for the module reports a file that is too large.
-    let bytes = if fits(path) {
-        fs::read(full(path))
-    } else {
-        Err(io::Error::other("the file is larger than the limit"))
-    };
+    let bytes = bytes(path);
     ROOT.with_borrow_mut(|root| {
         if let Some(root) = root
             && !root.read.iter().any(|(p, _)| p == path)

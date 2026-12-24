@@ -3057,7 +3057,7 @@ impl<'a> Play<'a> {
 
     fn add_resource(&mut self, rel: &Path, bytes: Vec<u8>, from: &Path) -> Result<String, Reason> {
         let out = PathBuf::from("files").join(rel);
-        if !self.project.claim(&self.out.join(&out), &bytes) {
+        if !self.project.claim(&self.out.join(&out), &bytes, None) {
             return Err(format!(
                 "two different files have the name {}",
                 out.display()
