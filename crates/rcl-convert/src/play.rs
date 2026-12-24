@@ -766,6 +766,11 @@ impl<'a> Play<'a> {
         key
     }
 
+    /// Whether the task that is converted has a loop.
+    pub(crate) fn task_loops(&self) -> bool {
+        self.st.item.is_some()
+    }
+
     /// A new identifier of the file, without a note about its name.
     pub(crate) fn free_ident(&mut self, base: &str) -> String {
         let mut candidate = base.to_owned();
@@ -1743,6 +1748,21 @@ impl<'a> Play<'a> {
         delegate: bool,
     ) -> Result<Vec<Item>, Reason> {
         let line = node.line;
+        // A step that looks for something belongs to one item, so a group
+        // goes over the list. It keeps the names of its steps.
+        let grouped = each.is_some() && ops.iter().any(|op| op.looks);
+        if grouped && node.get("register").is_some() {
+            return Err(
+                "register of a loop that needs more than one step for an item is not converted"
+                    .into(),
+            );
+        }
+        if grouped && inh.hidden {
+            return Err(
+                "no_log of a loop that needs more than one step for an item is not converted"
+                    .into(),
+            );
+        }
         let notify = match node.get("notify") {
             Some(n) => self.notify(n)?,
             None => Vec::new(),
@@ -1801,6 +1821,19 @@ impl<'a> Play<'a> {
         };
         if changed_when.is_some() {
             self.st.result_changed.clone_from(&changed_when);
+        }
+        // Behind a step that looks, the only step of such a task runs where it
+        // has something to do. Ansible judges the task in any case.
+        let looked = match &ops[..] {
+            [first, _] if first.looks => first.step.alias.clone(),
+            _ => None,
+        };
+        let judged = |c: &Typed| c.constant() != Some(false);
+        if looked.is_some()
+            && (changed_when.as_ref().is_some_and(judged)
+                || node.get("failed_when").is_some() && !never_fails)
+        {
+            return Err("changed_when and failed_when of a task that leaves an existing file as it is are not converted".into());
         }
         if let Some(u) = &until {
             if node.get("failed_when").is_some() {
@@ -1869,6 +1902,7 @@ impl<'a> Play<'a> {
                 when: own,
                 changed: own_changed,
                 counts,
+                looks,
             } = op;
             let when = match own {
                 // The task has the same condition.
@@ -1880,13 +1914,13 @@ impl<'a> Play<'a> {
                 step.session.clone_from(&session);
             }
             let mut props = Vec::new();
-            if let Some(t) = &title {
+            if let Some(t) = title.as_ref().filter(|_| !grouped) {
                 props.push(Prop::expr("title", t.clone()));
             }
             if when.constant() != Some(true) {
                 props.push(Prop::expr("when", when.code.clone()));
             }
-            if let Some(e) = &each {
+            if let Some(e) = each.as_ref().filter(|_| !grouped) {
                 props.push(Prop::expr("each", e.clone()));
             }
             props.append(&mut step.props);
@@ -1937,7 +1971,7 @@ impl<'a> Play<'a> {
             let read_only = props.iter().any(|p| p.key == "readOnly");
             if host || process {
                 // A step that only reads has changed nothing.
-                if let Some(c) = changed.filter(|_| !read_only) {
+                if let Some(c) = changed.filter(|_| !read_only && !looks) {
                     policy.push(Prop::expr("changedWhen", c));
                 }
             } else if changed_when.as_ref().is_some_and(|c| c != "false") || !policy.is_empty() {
@@ -1950,7 +1984,7 @@ impl<'a> Play<'a> {
                     value: Value::Block(policy),
                 });
             }
-            if !notify.is_empty() {
+            if !notify.is_empty() && !looks {
                 self.out_of_order(&notify, line);
                 self.st.notified.extend(notify.iter().cloned());
                 if !host {
@@ -1964,7 +1998,7 @@ impl<'a> Play<'a> {
                 props.push(Prop::expr("notify", list));
             }
             step.props = props;
-            if !inh.hook {
+            if !inh.hook && !grouped {
                 step.tags = inh.own_tags();
             }
             if i + 1 < count
@@ -1993,6 +2027,7 @@ impl<'a> Play<'a> {
                 };
                 let mut task = Registered::of(node, kind, each.is_some(), tolerated);
                 task.others = std::mem::take(&mut others);
+                task.looked.clone_from(&looked);
                 self.st.registered.insert(alias.clone(), task);
                 let kind = if each.is_some() {
                     typed::Kind::Loop
@@ -2014,6 +2049,16 @@ impl<'a> Play<'a> {
                 step.alias = Some(alias);
             }
             items.push(Item::Step(step));
+        }
+        if let Some(each) = each.filter(|_| grouped) {
+            let place = format!("Loop at {}:{line}", self.input.path);
+            return Ok(vec![Item::Group(Group {
+                title: title.unwrap_or_else(|| source::string(&place)),
+                props: vec![Prop::expr("each", each)],
+                tags: if inh.hook { Vec::new() } else { inh.own_tags() },
+                steps: items,
+                ..Group::default()
+            })]);
         }
         Ok(items)
     }
@@ -3311,9 +3356,52 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// Adds the words of every value in `node`, at any depth.
+/// The texts in quotes in an expression of Jinja2, with an unfinished one.
+fn quoted(code: &str) -> Vec<String> {
+    let mut texts = Vec::new();
+    let mut open: Option<(char, String)> = None;
+    let mut chars = code.chars();
+    while let Some(c) = chars.next() {
+        match &mut open {
+            None if matches!(c, '\'' | '"') => open = Some((c, String::new())),
+            None => {}
+            Some((_, text)) if c == '\\' => {
+                text.push(c);
+                text.extend(chars.next());
+            }
+            Some((quote, _)) if c == *quote => texts.extend(open.take().map(|(_, text)| text)),
+            Some((_, text)) => text.push(c),
+        }
+    }
+    texts.extend(open.map(|(_, text)| text));
+    texts
+}
+
+/// Adds the words of every value in `node`, at any depth. A switch such as
+/// `force: no` is no secret, and its word stands in many texts. Neither is the
+/// name of a variable: of an expression only the texts in quotes count.
 fn words_of(node: &Node, out: &mut HashSet<String>) {
-    out.extend(words(node.text().unwrap_or_default()).map(str::to_owned));
+    const SWITCHES: [&str; 6] = ["yes", "no", "true", "false", "on", "off"];
+    let text = node.text().unwrap_or_default();
+    if !SWITCHES.contains(&text.to_ascii_lowercase().as_str()) {
+        for (i, part) in text.split("{{").enumerate() {
+            let (code, plain) = match part.split_once("}}") {
+                Some((code, plain)) if i > 0 => (code, plain),
+                _ => ("", part),
+            };
+            out.extend(words(plain).map(str::to_owned));
+            for text in quoted(code) {
+                out.extend(words(&text).map(str::to_owned));
+                // The same with the character of an escape such as \n left out.
+                let parts = text.split('\\').enumerate();
+                let rest = parts.map(|(i, part)| match part.chars().next() {
+                    Some(c) if i > 0 => &part[c.len_utf8()..],
+                    _ => part,
+                });
+                out.extend(rest.flat_map(words).map(str::to_owned));
+            }
+        }
+    }
     for item in node.items().unwrap_or_default() {
         words_of(item, out);
     }

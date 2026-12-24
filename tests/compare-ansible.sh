@@ -48,11 +48,14 @@ fail() {
     exit 1
 }
 
-# The paths below a directory, with the modes and the targets of links.
+# The paths below a directory, with the modes and the targets of links. A
+# target below the directory is written as "$OUT/...".
 list() {
     (cd "$1" && find . -mindepth 1 | sort | while read -r path; do
         if [ -L "$path" ]; then
-            echo "link $path $(readlink "$path")"
+            to=$(readlink "$path")
+            case $to in "$1"/*) to="\$OUT${to#"$1"}" ;; esac
+            echo "link $path $to"
         else
             echo "$(stat -c %a "$path" 2>/dev/null || stat -f %Lp "$path") $path"
         fi

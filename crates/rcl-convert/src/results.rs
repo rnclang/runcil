@@ -25,6 +25,9 @@ pub(crate) struct Registered {
     failure: Changed,
     /// The names of the other steps of the task whose results count.
     pub others: Vec<String>,
+    /// The step that looks whether the task has something to do. Where it has
+    /// not, the step of the result is skipped and the task is not.
+    pub looked: Option<String>,
 }
 
 /// `changed` of a task that failed.
@@ -49,6 +52,7 @@ impl Registered {
             gap: false,
             failure: Changed::No,
             others: Vec::new(),
+            looked: None,
         }
     }
 
@@ -80,6 +84,7 @@ impl Registered {
             gap: false,
             failure,
             others: Vec::new(),
+            looked: None,
         }
     }
 }
@@ -285,6 +290,16 @@ impl Play<'_> {
             return Err(format!(
                 "the task that registers the result is not converted, so {name} has no value"
             ));
+        }
+        if name == "skipped"
+            && let Some(looked) = &task.looked
+        {
+            return Ok(Some(Typed::test(
+                format!("{looked}.skipped"),
+                level::ATOM,
+                format!("not {looked}.skipped"),
+                level::NOT,
+            )));
         }
         if !task.others.is_empty() && matches!(name, "changed" | "failed" | "skipped") {
             return Ok(Some(together(&task, code, name)));

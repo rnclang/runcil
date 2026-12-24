@@ -1,0 +1,53 @@
+# Files that touch and force: no leave as they are.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    # Files that exist, with a time long ago.
+    - shell: |
+        for f in old stamp kept; do
+          echo "$f" > "{{ out }}/$f"
+          touch -t 202001010000 "{{ out }}/$f"
+        done
+
+    - name: Keeps the content and both times
+      file: {path: "{{ out }}/old", state: touch, mode: "0640", modification_time: preserve, access_time: preserve}
+      register: old
+      notify: handled
+    - name: Has nothing to do
+      file: {path: "{{ out }}/old", state: touch, mode: "0640", modification_time: preserve, access_time: preserve}
+      register: old_again
+    - name: Sets the time
+      file: {path: "{{ out }}/stamp", state: touch}
+      register: stamp
+    - name: Makes the file
+      file: {path: "{{ out }}/new", state: touch, mode: "0600"}
+      register: new
+    - name: Is skipped
+      file: {path: "{{ out }}/none", state: touch}
+      when: not again | bool
+      register: left
+    - shell: |
+        for f in old stamp; do
+          if [ -n "$(find "{{ out }}/$f" -mtime +30)" ]; then echo "$f is old"; else echo "$f is new"; fi
+        done > "{{ out }}/times"
+    - copy:
+        dest: "{{ out }}/changed"
+        content: "{{ old is changed }} {{ old_again is changed }} {{ stamp is changed }} {{ new is changed }} {{ left is changed }}\n"
+
+    - name: Stays, with its mode
+      copy: {content: "other\n", dest: "{{ out }}/kept", force: no, mode: "0600"}
+      register: kept
+    - name: Is written
+      copy: {content: "first\n", dest: "{{ out }}/first", force: no, mode: "0600"}
+      register: first
+    - name: Is written where the variable says so
+      copy: {content: "again\n", dest: "{{ out }}/first", force: "{{ again }}"}
+      register: second
+      notify: handled
+    - copy:
+        dest: "{{ out }}/copied"
+        content: "{{ kept is changed }} {{ first is changed }} {{ second is changed }}\n"
+  handlers:
+    - name: handled
+      copy: {content: "handled\n", dest: "{{ out }}/handled"}

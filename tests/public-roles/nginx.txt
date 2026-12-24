@@ -15,7 +15,7 @@ nginx/tasks/setup-Debian.yml:6: not converted: the option default_release of apt
 nginx/tasks/setup-Suse.yml:2: not converted: the module zypper_repository is not in the basic subset
 nginx/tasks/setup-Suse.yml:2: note: the variable nginx_zypper_repo_enabled became the parameter nginx_zypper_repo_enabled
 nginx/tasks/setup-Suse.yml:11: note: the variable nginx_package_name became the parameter nginx_package_name
-nginx/tasks/setup-Ubuntu.yml:7: not converted: a repo that is not literal is not converted
+nginx/tasks/setup-Ubuntu.yml:7: not converted: a repo that a variable gives is not converted
 nginx/tasks/setup-Ubuntu.yml:7: note: the variable nginx_ppa_use became the parameter nginx_ppa_use
 nginx/tasks/setup-Ubuntu.yml:15: note: the variable nginx_package_name became the parameter nginx_package_name
 nginx/tasks/vhosts.yml:16: not converted: the key server_name can be undefined there: give it a default, or test it in the when of the task, in {{ nginx_vhost_path }}/{{ item.filename|default(item.server_...

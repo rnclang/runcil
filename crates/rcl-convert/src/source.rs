@@ -78,7 +78,11 @@ impl Step {
 
     /// Adds a property.
     pub fn prop(&mut self, key: &str, value: impl Into<String>) {
-        self.props.push(Prop::expr(key, value));
+        let value = value.into();
+        // A property that is null is one that the step does not have.
+        if value != "null" {
+            self.props.push(Prop::expr(key, value));
+        }
     }
 
     /// The value of the property `key`, if it is an expression.

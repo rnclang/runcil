@@ -1,0 +1,19 @@
+#!/bin/sh
+# Stands in for crontab: the table of a user is the file $OUT/table-USER.
+user=me
+if [ "$1" = -u ]; then
+    user=$2
+    shift 2
+fi
+table=$OUT/table-$user
+case $1 in
+-l)
+    [ -e "$table" ] || {
+        echo "no crontab for $user" >&2
+        exit 1
+    }
+    cat "$table"
+    ;;
+-) cat >"$table" ;;
+*) cat "$1" >"$table" ;;
+esac

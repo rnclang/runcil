@@ -1,0 +1,37 @@
+# Tasks that need several steps for each item of a loop, and the mode of what
+# a link points to.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    mods: [ssl, rewrite, missing]
+  tasks:
+    - file: {path: "{{ out }}/{{ item }}", state: directory, mode: "0755"}
+      loop: [available, enabled, app-1]
+    - copy: {dest: "{{ out }}/available/{{ item }}", content: "{{ item }}\n", mode: "0600"}
+      loop: [ssl, rewrite]
+    - name: Enable {{ item }}
+      file: {src: "{{ out }}/available/{{ item }}", dest: "{{ out }}/enabled/{{ item }}", state: link, mode: "0644"}
+      loop: "{{ mods }}"
+      when: item != 'missing'
+    - file: {src: "{{ out }}/app-1", dest: "{{ out }}/app", state: link, mode: "0700"}
+      register: first
+    - file: {src: "{{ out }}/app-1", dest: "{{ out }}/app", state: link, mode: "0700"}
+      register: second
+    # The second item finds the file of the first one.
+    - copy: {dest: "{{ out }}/{{ item.name }}", content: "{{ item.text }}", force: no, mode: "0640"}
+      loop:
+        - {name: kept, text: one}
+        - {name: kept, text: two}
+        - {name: other, text: three}
+      notify: said
+    - name: Touch
+      file: {path: "{{ out }}/{{ item }}", state: touch, mode: "0600", modification_time: preserve, access_time: preserve}
+      loop: [kept, new]
+      when: item != 'x'
+    - copy:
+        dest: "{{ out }}/changed"
+        content: "{{ first is changed }} {{ second is changed }}\n"
+  handlers:
+    - name: said
+      copy: {dest: "{{ out }}/said", content: "yes\n"}

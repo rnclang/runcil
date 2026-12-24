@@ -1600,6 +1600,37 @@ impl Play<'_> {
         })
     }
 
+    /// A division of integers, or several in a row, cut to an integer. To cut
+    /// each result gives the same as to cut the last one. Above 2^53 a float
+    /// of Python has no longer every integer, and the result here is the exact
+    /// one.
+    fn whole_division(&mut self, e: &Expr, line: usize) -> Result<Option<Typed>, Reason> {
+        let Expr::Op(Op::Div, a, b) = e else {
+            return Ok(None);
+        };
+        let a = match self.whole_division(a, line)? {
+            Some(a) => a,
+            None => self.expr(a, Some(&Ty::Int), line)?.present()?,
+        };
+        let b = self.expr(b, Some(&Ty::Int), line)?.present()?;
+        if a.ty != Ty::Int || b.ty != Ty::Int {
+            return Ok(None);
+        }
+        let code = format!("{} / {}", a.at(level::PRODUCT), b.at(level::PRODUCT + 1));
+        Ok(Some(Typed::new(code, Ty::Int, level::PRODUCT)))
+    }
+
+    /// `is sameas true` and `is sameas false`: a Boolean with this value.
+    fn same_as(&mut self, a: &Expr, want: bool, line: usize) -> Result<Typed, Reason> {
+        let t = self.expr(a, None, line)?.present()?;
+        match t.ty {
+            Ty::Bool if want => Ok(t),
+            Ty::Bool => Ok(t.negated()),
+            Ty::Str | Ty::Int => Ok(Typed::bool(false)),
+            _ => Err(unknown("the test sameas of this value".to_owned())),
+        }
+    }
+
     pub(crate) fn is(
         &mut self,
         a: &Expr,
@@ -1619,6 +1650,9 @@ impl Play<'_> {
             }
             if name == "contains" {
                 return self.operator(Op::In, b, a, None, line);
+            }
+            if let ("sameas", Expr::Bool(want)) = (name, b) {
+                return self.same_as(a, *want, line);
             }
         }
         if !args.list.is_empty() || !args.named.is_empty() {
@@ -1969,14 +2003,8 @@ impl Play<'_> {
             ("int", 0) => {
                 // The division of Python, cut to an integer, is the one of
                 // Runcil.
-                if let Expr::Op(Op::Div, a, b) = e {
-                    let a = self.expr(a, Some(&Ty::Int), line)?.present()?;
-                    let b = self.expr(b, Some(&Ty::Int), line)?.present()?;
-                    if a.ty == Ty::Int && b.ty == Ty::Int {
-                        let code =
-                            format!("{} / {}", a.at(level::PRODUCT), b.at(level::PRODUCT + 1));
-                        return Ok(Typed::new(code, Ty::Int, level::PRODUCT));
-                    }
+                if let Some(t) = self.whole_division(e, line)? {
+                    return Ok(t);
                 }
                 let version = match e {
                     Expr::Name(name) => name == "ansible_distribution_version",
