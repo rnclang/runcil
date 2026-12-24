@@ -1,5 +1,5 @@
 # The same Rust release as rnclang/runtime. The kits of runcil come from this
 # release, so it must match the release that built the packs.
 [toolchain]
-channel = "1.100.1"
+channel = "1.101.0"
 components = ["rustfmt", "clippy", "llvm-tools"]
