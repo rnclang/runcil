@@ -5658,14 +5658,31 @@ const ROWS: &[Row] = &[
         lacks: &[],
     },
     Row {
+        name: "a text under !unsafe that loses its ends",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  vars: {x: value}\n  tasks:\n    - ini_file: {path: /etc/a.ini, section: s, option: o, value: !unsafe \" {{ x }} \"}\n    - mount: {path: !unsafe \"/srv/{{ x }}/\", src: a, fstype: b, state: present}\n    - ini_file: {path: /etc/a.ini, section: s, option: p, value: \" {{ x }} \"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "value: \"{{ x }}\"\n",
+            "mount.point \"/srv/{{ x }}\":\n",
+            "name: \"p\"\n    value: x\n",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "the module mount",
         files: &[(
             "a.yml",
-            "- hosts: all\n  gather_facts: no\n  vars: {dev: /dev/sdb1, opts: \"ro,noexec\"}\n  tasks:\n    - ansible.posix.mount: {path: /srv/a/, src: \"{{ dev }}\", fstype: ext4, opts: \"noatime,nofail\", passno: \"2\", state: mounted}\n    - mount: {name: /srv/b, src: tmpfs, fstype: tmpfs, opts: \"{{ opts }}\", state: present, fstab: /etc/tab}\n    - mount: {path: /srv/c, src: x, fstype: ext4, opts: defaults, state: absent}\n    - mount: {path: /srv/d, state: absent_from_fstab}\n    - mount: {path: /srv/e, state: unmounted}\n    - mount: {path: /srv/e, src: a, fstype: b, state: mounted, boot: no}\n    - mount: {path: none, src: /swap.1, fstype: swap, opts: sw, state: present}\n    - mount: {path: none, src: \"{{ dev }}\", fstype: swap, state: absent, fstab: /etc/tab}\n    - mount: {path: none, src: a, fstype: swap, state: mounted}\n",
+            "- hosts: all\n  gather_facts: no\n  vars: {dev: /dev/sdb1, opts: \"ro,noexec\"}\n  tasks:\n    - ansible.posix.mount: {path: /srv/a/, src: \"{{ dev }}\", fstype: ext4, opts: \"noatime,nofail\", passno: \"2\", state: mounted}\n    - mount: {name: /srv/b, src: tmpfs, fstype: tmpfs, opts: \"{{ opts }}\", state: present, fstab: /etc/tab}\n    - mount: {path: /srv/c, src: x, fstype: ext4, opts: defaults, state: absent}\n    - mount: {path: /srv/d, state: absent_from_fstab}\n    - mount: {path: /srv/e, state: unmounted}\n    - mount: {path: /srv/e, src: a, fstype: b, state: mounted, boot: no}\n    - mount: {path: none, src: /swap.1, fstype: swap, opts: sw, state: present}\n    - mount: {path: none, src: \"{{ dev }}\", fstype: swap, state: absent, fstab: /etc/tab}\n    - mount: {path: none, src: a, fstype: swap, state: mounted}\n    - mount: {path: /srv/f, src: a, fstype: b, state: mounted, opts_no_log: yes}\n    - mount: {path: none, src: !unsafe \"{{ dev }}\", fstype: swap, state: absent}\n",
         )],
         paths: &["a.yml"],
         status: 1,
         has: &[
+            "a.yml:14: not converted: opts_no_log of mount is not converted: write no_log",
+            "a.yml:15: not converted: braces in src of swap space",
             "mount.point \"/srv/a\":\n    source: dev\n    type: \"ext4\"\n    options: [\"noatime\", \"nofail\"]\n    pass: 2\n",
             "mount.point \"/srv/b\":\n    source: \"tmpfs\"\n    type: \"tmpfs\"\n    options: split(opts, \",\")\n    apply: false\n    table: \"/etc/tab\"\n",
             "mount.point \"/srv/c\":\n    state: \"absent\"\n\n",

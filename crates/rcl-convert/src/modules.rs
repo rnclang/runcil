@@ -1887,7 +1887,7 @@ fn sysctl(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Rea
 /// A text without the white space around it.
 fn trimmed(a: Arg) -> Arg {
     match &a {
-        Arg::Scalar { raw, .. } if raw.trim() != raw => Arg::string(raw.trim()),
+        Arg::Scalar { raw, .. } if raw.trim() != raw => a.reshaped(|raw| raw.trim().to_owned()),
         _ => a,
     }
 }
@@ -2022,7 +2022,7 @@ fn cron(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
     if !removes {
         step.prop("schedule", schedule);
         let job = match job.ok_or("cron needs job")? {
-            Arg::Scalar { raw, .. } => Arg::string(raw.trim_matches(['\r', '\n'])),
+            a @ Arg::Scalar { .. } => a.reshaped(|raw| raw.trim_matches(['\r', '\n']).to_owned()),
             _ => return Err("the job of cron is no text".into()),
         };
         step.prop("command", p.string(&job, line)?);
@@ -2168,6 +2168,14 @@ fn swap_line(
     }
     let mut text = |name: &str, default: Option<&str>| {
         let a = args.get(&[name]);
+        // The parts become one line, and there these braces would insert
+        // something.
+        if a.as_ref()
+            .and_then(Arg::literal_text)
+            .is_some_and(|text| ["{{", "{%", "{#"].iter().any(|m| text.contains(m)))
+        {
+            return Err(format!("braces in {name} of swap space are not converted"));
+        }
         let text = a.as_ref().map_or(default, Arg::raw).map(str::trim);
         let text = text.filter(|t| !t.is_empty());
         let text = text.ok_or_else(|| format!("mount of swap space needs {name}"))?;
@@ -2213,7 +2221,11 @@ fn mount(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
     if opt_bool(p, args, &["boot"], line)? == Some(false) {
         return Err("boot: no of mount is not converted: write noauto into opts".into());
     }
-    args.ignore(&["opts_no_log"]);
+    if opt_bool(p, args, &["opts_no_log"], line)? == Some(true) {
+        return Err(
+            "opts_no_log of mount is not converted: write no_log: true for the task".into(),
+        );
+    }
     let state = args.get(&["state"]).ok_or("mount needs state")?;
     let (present, apply) = match state.literal_text() {
         Some("mounted") => (true, true),
@@ -2225,7 +2237,9 @@ fn mount(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
     };
     let path = args.get(&["path", "name"]).ok_or("mount needs path")?;
     let path = match path.literal_text() {
-        Some(text) if text.len() > 1 => Arg::string(text.trim_end_matches('/')),
+        Some(text) if text.len() > 1 && text.ends_with('/') => {
+            path.reshaped(|raw| raw.trim_end_matches('/').to_owned())
+        }
         _ => path,
     };
     if matches!(path.literal_text(), Some("none" | "swap")) {

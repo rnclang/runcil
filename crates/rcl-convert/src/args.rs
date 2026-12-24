@@ -75,6 +75,22 @@ impl Arg {
         Arg::new(value::text(raw), raw)
     }
 
+    /// The argument with a part of its text left out or added. A text that
+    /// Ansible takes as it is, such as one under `!unsafe`, stays one, also
+    /// with braces in it.
+    #[must_use]
+    pub fn reshaped(self, change: impl Fn(&str) -> String) -> Arg {
+        match &self {
+            Arg::Scalar {
+                value: Scalar::Str(text),
+                raw,
+                ..
+            } => Arg::new(Scalar::Str(change(text)), &change(raw)),
+            Arg::Scalar { raw, .. } => Arg::string(&change(raw)),
+            _ => self,
+        }
+    }
+
     /// The scalar, if the argument is one.
     pub fn scalar(&self) -> Option<&Scalar> {
         match self {
