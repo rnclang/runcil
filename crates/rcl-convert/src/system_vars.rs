@@ -219,7 +219,7 @@ impl Play<'_> {
                 Some(_) => selected.then(|| {
                     format!("the task has a tag and sets {name} again, and values has no tags")
                 }),
-                None => self.foreign(name).cloned(),
+                None => self.foreign(name),
             };
             if let Some(reason) = before {
                 return Err(format!("include_vars sets {name}: {reason}"));

@@ -1,8 +1,9 @@
 hosts.ini:22: note: ansible_python_interpreter is left out: Runcil needs no Python
 site.yml:10: note: the variable admins became the parameter admins
+site.yml:11: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
 site.yml:11: note: the variable ntp_servers became the parameter ntp_servers
 site.yml:11: note: the variable domain became the parameter domain
-group_vars/db/vars.yml:2: not converted: the value of db_url is not converted: an inventory holds no expression such as "postgres://{{ domain }}:{{ db_port }}/shop"; write the value
-group_vars/db/vars.yml:3: not converted: the value of db_password is not converted: an inventory holds no expression such as "{{ vault_db_password }}"; write the value
-group_vars/db/vault.yml:1: not converted: a file under a vault is not converted: give its values as secrets
+group_vars/db/vars.yml:2: not converted: the value of db_url is not converted: an inventory holds no expression such as "postgres://{{ domain }}:{{ db_port }}/shop"; write the value, or give it as a secret if it reads a value under a vault
+group_vars/db/vars.yml:3: not converted: the value of db_password is not converted: it reads a value under a vault; give it as a secret
+group_vars/db/vault.yml:1: not converted: the file is under a vault, and nothing decrypts it here: declare each variable that it sets as a secret, and give its value
 host_vars/old01.yml:1: note: the file is left out: no host of hosts.ini has the name old01

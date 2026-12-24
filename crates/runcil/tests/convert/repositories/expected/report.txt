@@ -1,1 +1,2 @@
 repositories.yml:5: not converted: apt_key is not converted: give the key to apt.repository as key
+repositories.yml:21: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes

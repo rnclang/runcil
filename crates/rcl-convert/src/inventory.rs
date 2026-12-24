@@ -6,7 +6,7 @@
 //! groups, and Runcil by their names. Where the two orders give another
 //! value, the host gets the value of Ansible itself.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::args::{Arg, plain_words};
@@ -15,6 +15,7 @@ use crate::roles::Project;
 use crate::source;
 use crate::typed::Ty;
 use crate::value::{Scalar, is_name};
+use crate::vaults::{SEALED, is_sealed, vaulted};
 use crate::yaml::{self, Node};
 use crate::{Error, Kind, Line};
 
@@ -47,10 +48,18 @@ struct Inventory {
     shown: String,
     /// The variables that the result holds, with the types of their values.
     names: Vec<(String, Option<Ty>)>,
+    /// The variables that need a value under a vault.
+    secrets: HashSet<String>,
+    /// A file of variables is under a vault as a whole.
+    sealed: bool,
 }
 
 /// The variables of `group_vars/` or `host_vars/` of one directory.
 type Files = BTreeMap<String, Vars>;
+
+/// The endings of a file of variables, in the order in which Ansible tries
+/// them.
+const ENDINGS: [&str; 3] = [".yml", ".yaml", ".json"];
 
 /// Converts the inventory `text` of the file `path`. `playbooks` are the
 /// directories of the playbooks, whose variable files count too.
@@ -81,14 +90,20 @@ pub fn convert(
     dirs.extend(playbooks.iter().filter(|d| *d != own).cloned());
     let mut group_files = Vec::new();
     let mut host_files = Vec::new();
+    let groups: HashSet<String> = inv.groups.keys().cloned().collect();
+    let hosts: HashSet<String> = inv.hosts.keys().cloned().collect();
     for dir in &dirs {
-        group_files.push(inv.files(project, &dir.join("group_vars"))?);
-        host_files.push(inv.files(project, &dir.join("host_vars"))?);
+        let known = |n: &str| groups.contains(n) || n == "ungrouped";
+        group_files.push(inv.files(project, &dir.join("group_vars"), "group", known)?);
+        let known = |n: &str| hosts.contains(n);
+        host_files.push(inv.files(project, &dir.join("host_vars"), "host", known)?);
     }
-    inv.unused(&group_files, "group", |i, n| {
-        i.groups.contains_key(n) || n == "ungrouped"
-    });
-    inv.unused(&host_files, "host", |i, n| i.hosts.contains_key(n));
+    for (name, part) in inv.vaulted(&group_files, &host_files) {
+        if part.is_none() {
+            inv.secrets.insert(name.clone());
+        }
+        project.set_by_vault(&name, part);
+    }
     let text = inv.write(&group_files, &host_files);
     for (name, ty) in inv.names.drain(..) {
         project.set_by_inventory(&name, ty);
@@ -311,72 +326,120 @@ impl Inventory {
     }
 
     /// The variable files of a directory, by the names of their groups or
-    /// hosts. A name can have a file or a directory of files.
-    fn files(&mut self, project: &Project, dir: &Path) -> Result<Files, Error> {
-        let mut out = Files::new();
+    /// hosts. `known` says which names the inventory has.
+    fn files(
+        &mut self,
+        project: &Project,
+        dir: &Path,
+        what: &str,
+        known: impl Fn(&str) -> bool,
+    ) -> Result<Files, Error> {
+        // Ansible looks for the name alone, which can be a directory, and then
+        // with each ending, and takes the first that is there.
+        let mut found: BTreeMap<String, (usize, PathBuf)> = BTreeMap::new();
         for path in sorted(dir) {
-            let name = path
+            let file = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let name = ["yml", "yaml", "json"]
-                .iter()
-                .find_map(|e| name.strip_suffix(&format!(".{e}")))
-                .unwrap_or(&name)
-                .to_owned();
+            let ending = ENDINGS.iter().enumerate().find_map(|(i, e)| {
+                let name = file.strip_suffix(e)?;
+                Some((i + 1, name.to_owned()))
+            });
+            let (rank, name) = ending.unwrap_or((0, file));
+            let left = match found.get(&name) {
+                _ if !known(&name) => Some((
+                    path,
+                    format!("no {what} of {} has the name {name}", self.shown),
+                )),
+                Some((before, _)) if *before < rank => {
+                    let used = found[&name].1.display();
+                    Some((path, format!("Ansible reads {used} for {name}")))
+                }
+                Some(_) => {
+                    let used = path.display().to_string();
+                    let (_, before) = found.insert(name.clone(), (rank, path)).expect("a file");
+                    Some((before, format!("Ansible reads {used} for {name}")))
+                }
+                None => {
+                    found.insert(name, (rank, path));
+                    None
+                }
+            };
+            if let Some((path, reason)) = left {
+                // A directory stands in the report with its first file.
+                let first = files_below(&path).into_iter().next();
+                let shown = first.unwrap_or(path).to_string_lossy().into_owned();
+                project.read(&shown);
+                let place = Var {
+                    value: Arg::string(""),
+                    file: shown,
+                    line: 1,
+                };
+                self.say(
+                    &place,
+                    Kind::Note,
+                    format!("the file is left out: {reason}"),
+                );
+            }
+        }
+        let mut out = Files::new();
+        for (name, (_, path)) in found {
             let files = if path.is_dir() {
-                sorted(&path)
+                files_below(&path)
             } else {
                 vec![path]
             };
             let vars = out.entry(name).or_default();
-            for file in files.iter().filter(|f| f.is_file()) {
-                let shown = file.to_string_lossy().into_owned();
-                project.read(&shown);
-                let text =
-                    std::fs::read_to_string(file).map_err(|e| Error(format!("{shown}: {e}")))?;
-                if text.starts_with("$ANSIBLE_VAULT") {
-                    let var = Var {
-                        value: Arg::string(""),
-                        file: shown,
-                        line: 1,
-                    };
-                    let text = "a file under a vault is not converted: give its values as secrets";
-                    self.say(&var, Kind::NotConverted, text.into());
-                    continue;
-                }
-                let doc = yaml::parse(&text)
-                    .map_err(|e| Error(format!("{shown}:{}: {}", e.line, e.message)))?;
-                for (k, v) in doc.entries().unwrap_or_default() {
-                    let var = Var {
-                        value: Arg::of(v),
-                        file: shown.clone(),
-                        line: k.line,
-                    };
-                    vars.insert(k.text().unwrap_or_default().to_owned(), var);
-                }
+            for file in &files {
+                self.file(project, file, vars)?;
             }
         }
         Ok(out)
     }
 
-    /// Notes the variable files of names that the inventory does not have.
-    fn unused(&mut self, files: &[Files], what: &str, known: impl Fn(&Self, &str) -> bool) {
-        for (name, vars) in files.iter().flatten() {
-            if let Some(first) = vars.values().min_by_key(|v| (&v.file, v.line))
-                && !known(self, name)
-            {
-                let first = Var {
-                    line: 1,
-                    ..first.clone()
-                };
-                let text = format!(
-                    "the file is left out: no {what} of {} has the name {name}",
-                    self.shown
-                );
-                self.say(&first, Kind::Note, text);
-            }
+    /// Reads a file of variables into `vars`.
+    fn file(&mut self, project: &Project, file: &Path, vars: &mut Vars) -> Result<(), Error> {
+        let shown = file.to_string_lossy().into_owned();
+        project.read(&shown);
+        let text = std::fs::read_to_string(file).map_err(|e| Error(format!("{shown}: {e}")))?;
+        if is_sealed(&text) {
+            self.sealed = true;
+            project.seal(&shown);
+            let var = Var {
+                value: Arg::string(""),
+                file: shown,
+                line: 1,
+            };
+            self.say(&var, Kind::NotConverted, SEALED.into());
+            return Ok(());
         }
+        let doc =
+            yaml::parse(&text).map_err(|e| Error(format!("{shown}:{}: {}", e.line, e.message)))?;
+        for (k, v) in doc.entries().unwrap_or_default() {
+            let var = Var {
+                value: Arg::of(v),
+                file: shown.clone(),
+                line: k.line,
+            };
+            vars.insert(k.text().unwrap_or_default().to_owned(), var);
+        }
+        Ok(())
+    }
+
+    /// The variables of the inventory and of its files that need a value under
+    /// a vault.
+    fn vaulted(
+        &self,
+        group_files: &[Files],
+        host_files: &[Files],
+    ) -> HashMap<String, Option<String>> {
+        let groups = self.groups.values().map(|g| &g.vars);
+        let hosts = self.hosts.values().map(|(vars, _)| vars);
+        let files = group_files.iter().chain(host_files);
+        let all = groups.chain(hosts).chain(files.flat_map(BTreeMap::values));
+        let values = all.flat_map(|vars| vars.iter().map(|(n, v)| (n.as_str(), &v.value)));
+        vaulted(values, self.sealed)
     }
 
     /// The distance of every group from `all`, over its longest way.
@@ -593,7 +656,26 @@ impl Inventory {
                 self.connection_note(name, var);
                 continue;
             }
-            let reason = not_data(&var.value).or_else(|| {
+            let secret = self
+                .secrets
+                .contains(name)
+                .then(|| match var.value.scalar() {
+                    Some(Scalar::Vault) => "it is under !vault; give it as a secret".to_owned(),
+                    Some(Scalar::Template(_)) => {
+                        "it reads a value under a vault; give it as a secret".to_owned()
+                    }
+                    _ => "another value of it is under a vault, so it is a secret".to_owned(),
+                });
+            let data = || {
+                let reason = not_data(&var.value)?;
+                let vault = self.sealed && matches!(var.value.scalar(), Some(Scalar::Template(_)));
+                Some(if vault {
+                    format!("{reason}, or give it as a secret if it reads a value under a vault")
+                } else {
+                    reason
+                })
+            };
+            let reason = secret.or_else(data).or_else(|| {
                 (!is_name(name)).then(|| "no expression can read a variable with this name".into())
             });
             if let Some(reason) = reason {
@@ -724,6 +806,26 @@ fn sorted(dir: &Path) -> Vec<PathBuf> {
         })
         .collect();
     out.sort();
+    out
+}
+
+/// The files that Ansible reads in a directory of variables, in its order:
+/// those with an ending of `ENDINGS` or without one, also in the directories
+/// below whose names have no ending.
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for path in sorted(dir) {
+        let ending = path
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()));
+        if path.is_dir() {
+            if ending.is_none() {
+                out.extend(files_below(&path));
+            }
+        } else if ending.is_none_or(|e| ENDINGS.contains(&e.as_str())) {
+            out.push(path);
+        }
+    }
     out
 }
 

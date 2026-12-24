@@ -39,7 +39,7 @@ while read -r name repository commit; do
         diff "$dir/$name.txt" "$work/$name.txt" || fail "$name: another report than expected"
     fi
     find "$work/out/$name" -name '*.rcl' -exec \
-        "$runcil" check --os linux --project-root "$work/out/$name" {} + ||
+        "$runcil" check --os linux {} + ||
         fail "$name: the modules do not pass the check"
     echo "$name: converted, $(grep -c ': not converted: ' "$work/$name.txt" || true) places are left"
     count=$((count + 1))

@@ -11,10 +11,12 @@ use std::rc::Rc;
 use crate::args::{Arg, Args};
 use crate::become_user::{Ask, Elevation};
 use crate::listeners::{Call, Listener, lost};
+use crate::modules::THROUGH_LINKS;
 use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in};
 use crate::source::{File, Item, Param, Prop, Step, Value};
 use crate::typed::{Absent, Given, Ty, Typed};
 use crate::value::Scalar;
+use crate::vaults::{PREFIX, SEALED, is_sealed};
 use crate::yaml::{self, Kind, Node};
 use crate::{Conversion, Error, Line};
 
@@ -23,6 +25,10 @@ use crate::{Conversion, Error, Line};
 pub struct Project {
     shared: RefCell<Shared>,
 }
+
+/// The file that makes the output directory a project.
+const PROJECT: &str =
+    "# The modules of the roles import each other, so this directory is a project.\nlanguage: 1\n";
 
 #[derive(Default)]
 struct Shared {
@@ -45,6 +51,11 @@ struct Shared {
     /// The variables that the inventories of the input set. The type is that
     /// of all their values, if they have one.
     known: HashMap<String, Option<Ty>>,
+    /// The variables that the inventories set and that hold a value under
+    /// `!vault`: those that are one, or why a part of a value cannot be given.
+    vaulted: HashMap<String, Option<Reason>>,
+    /// The files that are under a vault as a whole.
+    sealed: Vec<String>,
     /// The first file that is not YAML.
     error: Option<Error>,
 }
@@ -64,6 +75,22 @@ impl Project {
         let place = |file: &str| inputs.iter().position(|i| i == file);
         out.report
             .sort_by_key(|l| (place(&l.file).unwrap_or(usize::MAX), l.line));
+        // This one holds for every such task, so the first place is enough.
+        let mut links = false;
+        out.report
+            .retain(|l| l.text != THROUGH_LINKS || !std::mem::replace(&mut links, true));
+        // The module of a role that runs another role imports a file above its
+        // own directory, which only a project may do.
+        let name = PathBuf::from("runcil.yaml");
+        let above = |bytes: &[u8]| {
+            let mut lines = bytes.split(|b| *b == b'\n');
+            lines.any(|l| l.starts_with(b"import \"../"))
+        };
+        if out.files.iter().any(|(_, bytes)| above(bytes))
+            && out.files.iter().all(|(path, _)| *path != name)
+        {
+            out.files.push((name, PROJECT.into()));
+        }
         Ok(out)
     }
 
@@ -134,6 +161,14 @@ impl Project {
         let shown = path.to_string_lossy().into_owned();
         let text = std::fs::read_to_string(path).ok()?;
         self.read(&shown);
+        if is_sealed(&text) && self.seal(&shown) {
+            self.report(&mut vec![Line {
+                file: shown.clone(),
+                line: 1,
+                kind: crate::Kind::NotConverted,
+                text: SEALED.into(),
+            }]);
+        }
         match yaml::parse(&text) {
             Ok(node) => Some((Input::new(&shown, &text), node)),
             Err(e) => {
@@ -154,13 +189,57 @@ impl Project {
         known.insert(name.to_owned(), ty);
     }
 
+    /// Notes a variable of an inventory with a value under `!vault`.
+    pub fn set_by_vault(&self, name: &str, part: Option<Reason>) {
+        let vaulted = &mut self.shared.borrow_mut().vaulted;
+        vaulted.insert(name.to_owned(), part);
+    }
+
+    /// Notes a file that is under a vault as a whole. The names of its
+    /// variables are not known. Says whether the file is a new one.
+    pub fn seal(&self, shown: &str) -> bool {
+        let sealed = &mut self.shared.borrow_mut().sealed;
+        let new = !sealed.iter().any(|s| s == shown);
+        if new {
+            sealed.push(shown.to_owned());
+        }
+        new
+    }
+
+    /// Whether the value of a variable that the input does not show is a
+    /// secret: an inventory has it under `!vault`, or a file is under a vault
+    /// and the name starts with `vault_`.
+    pub fn is_vaulted(&self, name: &str) -> bool {
+        let shared = self.shared.borrow();
+        match shared.vaulted.get(name) {
+            Some(part) => part.is_none(),
+            None => {
+                !shared.sealed.is_empty()
+                    && name.starts_with(PREFIX)
+                    && !shared.known.contains_key(name)
+            }
+        }
+    }
+
+    /// Why the inventories have a variable that no parameter can take.
+    fn vaulted_part(&self, name: &str) -> Option<Reason> {
+        self.shared.borrow().vaulted.get(name).cloned().flatten()
+    }
+
+    /// The files under a vault that can set a variable, as a hint for the
+    /// report.
+    pub fn sealed(&self) -> Option<String> {
+        let sealed = &self.shared.borrow().sealed;
+        (!sealed.is_empty()).then(|| sealed.join(" or "))
+    }
+
     /// The type of the values that the inventories have for a variable.
     pub fn inventory_type(&self, name: &str) -> Option<Ty> {
         self.shared.borrow().known.get(name).cloned().flatten()
     }
 
     /// Whether an inventory of the input sets the variable.
-    fn in_inventory(&self, name: &str) -> bool {
+    pub fn in_inventory(&self, name: &str) -> bool {
         self.shared.borrow().known.contains_key(name)
     }
 
@@ -832,6 +911,11 @@ impl Play<'_> {
                 ));
             }
         }
+        if inh.local && !self.only_asserts(node) {
+            return Err(format!(
+                "delegate_to of the block around {module} is not converted: write it on the tasks"
+            ));
+        }
         let role = module.ends_with("_role");
         let dynamic = module.starts_with("include");
         if !dynamic && each.is_some() {
@@ -1014,6 +1098,8 @@ impl Play<'_> {
                         "the vars of the role set {name} too, and win: the default is left out"
                     ),
                 );
+            } else if read.contains(name) && self.project.is_vaulted(name) {
+                self.vaulted(name, k.line);
             } else if read.contains(name) {
                 wanted.push((k.clone(), v.clone()));
             } else {
@@ -1072,7 +1158,10 @@ impl Play<'_> {
     /// What the caller of this module knows about `name`, where the module
     /// itself does not define it.
     pub(crate) fn hinted(&mut self, name: &str, line: usize) -> Option<Result<Binding, Reason>> {
-        let hint = self.outer.hints.get(name)?.clone();
+        let Some(hint) = self.outer.hints.get(name).cloned() else {
+            let vaulted = self.project.is_vaulted(name);
+            return vaulted.then(|| Ok(self.vaulted(name, line)));
+        };
         if !hint.secret {
             let b = self.parameter(name, hint.ty, None, hint.nullable, line);
             self.gives(name, hint.given.clone());
@@ -1084,9 +1173,31 @@ impl Play<'_> {
         Some(Ok(self.secret(name, line)))
     }
 
-    /// The reason if the caller of this module cannot give `name`.
-    pub(crate) fn foreign(&self, name: &str) -> Option<&Reason> {
-        self.outer.foreign.get(name)
+    /// The reason if the caller of this module or an inventory cannot give
+    /// `name`.
+    pub(crate) fn foreign(&self, name: &str) -> Option<Reason> {
+        let outer = self.outer.foreign.get(name).cloned();
+        outer.or_else(|| {
+            let given = self.outer.hints.contains_key(name);
+            (!given).then(|| self.project.vaulted_part(name)).flatten()
+        })
+    }
+
+    /// Declares a secret for a variable that the inventory has under `!vault`.
+    fn vaulted(&mut self, name: &str, line: usize) -> Binding {
+        let b = self.secret(name, line);
+        let seen = self.project.shared.borrow().vaulted.contains_key(name);
+        let why = match self.project.sealed() {
+            Some(files) if !seen => {
+                format!("it can be a value of {files}, which is under a vault")
+            }
+            _ => "the inventory has it under a vault".to_owned(),
+        };
+        self.note(
+            line,
+            format!("the variable {name} became the secret {}: {why}", b.ident),
+        );
+        b
     }
 
     /// The type that the caller of this module or an inventory has for

@@ -22,7 +22,7 @@ fail "Not converted: run_once is not converted: a run over an inventory runs eve
 # - name: Tell the load balancer
 #   command: /usr/local/bin/lb-drain {{ inventory_hostname }}
 #   delegate_to: lb01
-fail "Not converted: delegate_to another host than localhost is not converted: declare an ssh session for that host and write the step on it (unsupported.yml:21)"
+fail "Not converted: delegate_to is converted only with localhost, on a task or a block: for another host declare an ssh session and write the step on it (unsupported.yml:21)"
 
 # - name: Add a host
 #   add_host:
