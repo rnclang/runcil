@@ -97,9 +97,6 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
     };
     let path = Path::new(options.path);
     let hosts = &options.hosts;
-    if options.remote.is_some() {
-        hosts.without_terminal()?;
-    }
     // run builds for the machine that runs the program, and has no option for
     // another target (tool.md, section "The build target").
     let target = match &options.remote {
