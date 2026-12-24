@@ -29,18 +29,50 @@ impl Play<'_> {
         })
     }
 
+    /// The value of an option that shows it. `t` is computed from `a`.
+    fn open(&self, a: &Arg, t: Typed) -> Result<Typed, Reason> {
+        if !t.secret {
+            return Ok(t);
+        }
+        let reason = "a secret in this option is not converted: a run shows the option";
+        Err(match a {
+            Arg::Scalar { raw, .. } => self.about(raw, reason.into()),
+            _ => reason.into(),
+        })
+    }
+
+    /// The value of an option that is no secret.
+    pub fn open_arg(&mut self, a: &Arg, want: Option<&Ty>, line: usize) -> Result<Typed, Reason> {
+        let t = self.arg(a, want, line)?;
+        self.open(a, t)
+    }
+
+    /// [`Play::text_of`] for an option that is no secret.
+    fn open_text(&mut self, a: &Arg, line: usize) -> Result<Typed, Reason> {
+        let t = self.text_of(a, line)?;
+        self.open(a, t)
+    }
+
     /// An expression of the type `string`.
     pub fn string(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
+        self.open_text(a, line).map(|t| t.code)
+    }
+
+    /// An expression of the type `string` for an option that Runcil protects,
+    /// such as a password.
+    pub fn protected(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
         self.text_of(a, line).map(|t| t.code)
     }
 
-    /// A value for text: a block literal for a text of several lines.
+    /// The content of a file, which can be a secret: a block literal for a
+    /// text of several lines.
+    pub fn content(&mut self, a: &Arg, line: usize) -> Result<Value, Reason> {
+        self.text_of(a, line).map(literal)
+    }
+
+    /// The text of a block in a file, like [`Play::content`] without secrets.
     pub fn text(&mut self, a: &Arg, line: usize) -> Result<Value, Reason> {
-        let t = self.text_of(a, line)?;
-        Ok(match &t.parts {
-            Some(parts) => text_value(parts),
-            None => Value::Expr(t.code),
-        })
+        self.open_text(a, line).map(literal)
     }
 
     /// The value of an option that is left out where `default(omit)` says so,
@@ -52,45 +84,53 @@ impl Play<'_> {
         line: usize,
         value: fn(&mut Self, &Arg, usize) -> Result<String, Reason>,
     ) -> Result<String, Reason> {
-        if let Some(Scalar::Template(_)) = a.scalar() {
-            let t = self.arg(a, Some(want), line)?;
-            if t.absent == Absent::Omit {
-                if t.ty != *want {
-                    return Err(
-                        "default(omit) of a value with another type is not converted".into(),
-                    );
-                }
-                return Ok(t.code);
-            }
+        match self.left_out(a, want, line)? {
+            Some(t) => self.open(a, t).map(|t| t.code),
+            None => value(self, a, line),
         }
-        value(self, a, line)
+    }
+
+    /// The value of an option with `default(omit)`, and `None` for another.
+    pub fn left_out(&mut self, a: &Arg, want: &Ty, line: usize) -> Result<Option<Typed>, Reason> {
+        let Some(Scalar::Template(_)) = a.scalar() else {
+            return Ok(None);
+        };
+        let t = self.arg(a, Some(want), line)?;
+        if t.absent != Absent::Omit {
+            return Ok(None);
+        }
+        if t.ty != *want {
+            return Err("default(omit) of a value with another type is not converted".into());
+        }
+        Ok(Some(t))
     }
 
     /// The path of a file or a directory. Ansible puts the home directory in
     /// for `~` and the environment for `$NAME`, and reads a relative path
     /// from the directory where the module runs.
     pub fn path(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
-        let t = self.text_of(a, line)?;
-        let text = shown_of(&t);
-        if let Some(reason) = expanded(&text) {
-            return Err(format!(
-                "the path {} is not converted: {reason}",
-                printed(&text)
-            ));
-        }
-        if !text.starts_with(['/', '\0']) && !text.is_empty() {
-            return Err(format!(
-                "the relative path {} is not converted: write the whole path",
-                printed(&text)
-            ));
+        let t = self.open_text(a, line)?;
+        for text in shown_texts(&t) {
+            if let Some(reason) = expanded(&text) {
+                return Err(format!(
+                    "the path {} is not converted: {reason}",
+                    printed(&text)
+                ));
+            }
+            if !text.starts_with(['/', '\0']) && !text.is_empty() {
+                return Err(format!(
+                    "the relative path {} is not converted: write the whole path",
+                    printed(&text)
+                ));
+            }
         }
         Ok(t.code)
     }
 
     /// What a link points to. A relative path stays as it is.
     pub fn link_target(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
-        let t = self.text_of(a, line)?;
-        if let Some(reason) = expanded(&shown_of(&t)) {
+        let t = self.open_text(a, line)?;
+        if let Some(reason) = shown_texts(&t).iter().find_map(|text| expanded(text)) {
             return Err(format!("the source of the link is not converted: {reason}"));
         }
         Ok(t.code)
@@ -99,11 +139,11 @@ impl Play<'_> {
     /// The path of `creates` or `removes`, which is a pattern in Ansible.
     pub fn plain_path(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
         let t = self.text_of(a, line)?;
-        let text = shown_of(&t);
-        if text.contains(['*', '?', '[']) {
+        let texts = shown_texts(&t);
+        if let Some(text) = texts.iter().find(|t| t.contains(['*', '?', '['])) {
             return Err(format!(
                 "the pattern {} is not converted: name one file, or test the pattern in a script of sh",
-                printed(&text)
+                printed(text)
             ));
         }
         self.path(a, line)
@@ -111,7 +151,7 @@ impl Play<'_> {
 
     /// An expression of the type `bool` for an option of a module.
     pub fn boolean(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
-        let t = self.arg(a, Some(&Ty::Bool), line)?.present()?;
+        let t = self.open_arg(a, Some(&Ty::Bool), line)?.present()?;
         match (&t.ty, &t.known) {
             (Ty::Bool, _) => Ok(t.code),
             (Ty::Int, _) if t.code == "1" => Ok("true".into()),
@@ -127,7 +167,7 @@ impl Play<'_> {
 
     /// An expression of the type `int`.
     pub fn int(&mut self, a: &Arg, line: usize) -> Result<String, Reason> {
-        let t = self.arg(a, Some(&Ty::Int), line)?.present()?;
+        let t = self.open_arg(a, Some(&Ty::Int), line)?.present()?;
         match (&t.ty, &t.known) {
             (Ty::Int | Ty::Major, _) => Ok(t.code),
             (Ty::Str, Some(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
@@ -154,7 +194,7 @@ impl Play<'_> {
             }
             return Ok(format!("0o{n:o}"));
         }
-        let t = self.arg(a, Some(&Ty::Int), line)?.present()?;
+        let t = self.open_arg(a, Some(&Ty::Int), line)?.present()?;
         match (&t.ty, &t.known) {
             // The name of a value of the play, or a parameter.
             (Ty::Int, _) => Ok(t.code),
@@ -183,7 +223,7 @@ impl Play<'_> {
             }
             return Ok(format!("[{}]", parts.join(", ")));
         }
-        let t = self.arg(a, Some(&Ty::strings()), line)?.present()?;
+        let t = self.open_arg(a, Some(&Ty::strings()), line)?.present()?;
         if t.ty == Ty::strings() || t.ty == Ty::Empty {
             return Ok(t.code);
         }
@@ -245,6 +285,14 @@ impl Play<'_> {
     }
 }
 
+/// A value for text: a block literal for a text of several lines.
+fn literal(t: Typed) -> Value {
+    match &t.parts {
+        Some(parts) => text_value(parts),
+        None => Value::Expr(t.code),
+    }
+}
+
 /// A word in the text of a command line inside a literal in double quotes,
 /// or `None` if it needs an escape there.
 fn line_word(word: &[Part]) -> Option<String> {
@@ -288,17 +336,34 @@ fn wrapped(words: &[String]) -> String {
     out
 }
 
-/// The text of a value with U+0000 in the place of what the input does not
-/// give.
-fn shown_of(t: &Typed) -> String {
-    match (&t.parts, &t.known) {
-        (_, Some(known)) => known.clone(),
-        (Some(parts), None) => shown(parts),
-        (None, None) => "\0".into(),
+/// The texts of a value that the input gives, with U+0000 in the place of
+/// what it does not give. A value with several parts has each text of a part
+/// in its place, one part at a time.
+fn shown_texts(t: &Typed) -> Vec<String> {
+    if let Some(known) = &t.known {
+        return vec![known.clone()];
     }
+    let Some(parts) = &t.parts else {
+        let mut texts = t.given.texts.clone();
+        if texts.is_empty() || !t.given.all {
+            texts.push("\0".into());
+        }
+        return texts;
+    };
+    let mut out = vec![shown(parts)];
+    for (i, part) in parts.iter().enumerate() {
+        if let Part::Code(c) = part {
+            for text in &c.given.texts {
+                let mut parts = parts.clone();
+                parts[i] = Part::Text(text.clone());
+                out.push(shown(&parts));
+            }
+        }
+    }
+    out
 }
 
-/// The text of [`shown_of`] for a message: an ellipsis, U+2026, stands for what
+/// The text of [`shown_texts`] for a message: an ellipsis, U+2026, stands for what
 /// the input does not give.
 fn printed(text: &str) -> String {
     text.replace('\0', "\u{2026}")

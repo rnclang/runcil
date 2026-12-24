@@ -3811,6 +3811,210 @@ const ROWS: &[Row] = &[
         lacks: &[],
     },
     Row {
+        name: "the comments of a template without other marks",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n",
+            ),
+            (
+                "templates/a.j2",
+                "{# The password is in the wiki. #}\n[main]\nport = 80 {# usual #}# http\n{# several\nlines #}\nend\n{# last #}\n",
+            ),
+            ("templates/b.j2", "no line break {# at the end #}"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "[main]\nport = 80 # http\nend\n",
+            "text \"./files/b\"",
+            "no line break ",
+        ],
+        lacks: &[
+            "wiki",
+            "usual",
+            "several",
+            "last",
+            "at the end",
+            "\nend\n\n",
+        ],
+    },
+    Row {
+        name: "the options of a template in its first line",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {port: 80}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n    - copy: {dest: /etc/c, content: \"#jinja2: lstrip_blocks: True\\ntext\\n\"}\n",
+            ),
+            (
+                "templates/a.j2",
+                "#jinja2: trim_blocks: False\n{% if true %}\nA\n{% endif %}\nB\n",
+            ),
+            (
+                "templates/b.j2",
+                "#jinja2: variable_start_string: '[%', variable_end_string: '%]'\nport = [% port %]\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: the template a.j2 is not converted: the options of the line #jinja2: are not converted",
+            "a.yml:6: not converted: the template b.j2",
+            "a.yml:7: not converted: ",
+        ],
+        lacks: &["file \"/etc"],
+    },
+    Row {
+        name: "a backslash in a string of an expression",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {file: site.conf, text: \"a\\nb\"}\n  tasks:\n    - debug:\n        msg: 1 {{ file | regex_replace('\\\\.conf$', '') }}\n    - debug:\n        msg: '2 {{ file | regex_replace(\"\\.conf$\", \"\") }}{{ \"a\\tb\" }}'\n    - debug:\n        msg: \"3 {{ file | regex_replace('\\\\.conf$', '') }}{{ 'a\\tb' }}\"\n    - debug:\n        msg: |-\n          4 {{ text | replace('\\n', '-') }}\n    - debug:\n        msg: five\n      when: text != 'a\\nb'\n    - template: {src: a.j2, dest: /etc/a}\n",
+            ),
+            ("templates/a.j2", "{{ text | replace('\\n', '-') }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "1 $(regex.replace(file, '\\\\.conf$', \"\"))",
+            "2 $(regex.replace(file, '\\.conf$', \"\"))a\\\\tb",
+            "3 $(regex.replace(file, '\\.conf$', \"\"))a\\tb",
+            "4 $(replace(text, '\\n', \"-\"))",
+            "when: text != \"a\\nb\"",
+            "$(replace(text, \"\\n\", \"-\"))",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "blocks of a template that end with an empty line or are empty",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {names: [x, y], fast: true}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - copy: {dest: /etc/b, content: \"b\\nc\\n\\n\"}\n    - command: d\n",
+            ),
+            (
+                "templates/a.j2",
+                "{% for n in names %}\nserver {{ n }}\n\n{% endfor %}\n{% for n in names %}\n{% endfor %}\n{% for n in names %}\n{% if n == 'x' %}\nonly {{ n }}\n{% endif %}\n{% endfor %}\n{% if fast %}\n{% for n in names %}\nfast {{ n }}\n{% endfor %}\n{% endif %}\nend\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "        text: f|+\n            server $n\n\n    section names_lines_2:\n        each: n in names\n        when: n == \"x\"\n",
+            "    content: |+\n        b\n        c\n\nexec \"d\"",
+            "when: fast and len(names) > 0\n        text: f|\n            $[names_lines_3]\n",
+        ],
+        lacks: &["names_lines_4"],
+    },
+    Row {
+        name: "the major version of a system is compared as a number",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      when: ansible_distribution_major_version >= '8'\n    - command: b\n      when: \"'7' > ansible_facts['distribution_major_version']\"\n    - command: c\n      when: ansible_distribution_major_version == '8' or ansible_distribution_major_version | int > 8\n    - command: d\n      when: ansible_distribution < 'Debian'\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "when: (system.os.major ?? 0) >= 8",
+            "a.yml:3: note: the major version is compared as a number",
+            "a.yml:5: note: the major version",
+            "when: (system.os.major ?? 0) == 8 or (system.os.major ?? 0) > 8",
+            "a.yml:9: not converted: ",
+        ],
+        lacks: &["a.yml:7:"],
+    },
+    Row {
+        name: "numbers that Python writes with an exponent",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  vars: {x: 5}\n  tasks:\n    - debug: {msg: \"{{ x * 0.00001 }}\"}\n    - debug: {msg: \"{{ 100000000000000000000.0 }}\"}\n    - debug: {msg: \"{{ x * 0.0001 }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: the number ",
+            "a.yml:6: not converted: the number ",
+            "convert[float](x) * 0.0001",
+        ],
+        lacks: &["a.yml:7:"],
+    },
+    Row {
+        name: "a template and a file with the name of a reserved word",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {names: [x, y]}\n  tasks:\n    - template: {src: for.j2, dest: /etc/a}\n    - copy: {src: if, dest: /etc/b}\n",
+            ),
+            ("templates/for.j2", "{{ names[0] }}\n"),
+            ("files/if", "text\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "template for_var:",
+            "render(for_var, ",
+            "if_var: text \"./files/if\"",
+            "content: resources.if_var",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "the output of a command that got a secret",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  vars:\n    pw: !vault |\n      $ANSIBLE_VAULT;1.1;AES256\n      00\n  tasks:\n    - command: env\n      environment: {PASSWORD: \"{{ pw }}\"}\n      register: r\n    - debug: {msg: \"{{ r.stdout }}\"}\n    - debug: {var: r}\n    - debug: {var: r.rc}\n    - command: echo a\n      when: pw == 'b'\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:11: not converted: a secret in a message",
+            "a.yml:12: not converted: a secret in a message",
+            "r.rc: $",
+            "exec \"echo a\":\n    when: pw == \"b\"",
+        ],
+        lacks: &["a.yml:13:", "a.yml:14:"],
+    },
+    Row {
+        name: "paths that the items of a loop give",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  vars: {names: [/a, $HOME/b]}\n  tasks:\n    - file: {path: \"{{ item }}\", state: directory}\n      loop: [~/a, /b]\n    - file: {path: \"{{ item }}\", state: directory}\n      loop: \"{{ names }}\"\n    - file: {path: \"{{ item.path }}/c\", state: directory}\n      loop: [{path: a}, {path: /b}]\n    - file: {path: /srv/c, state: link, src: \"{{ item }}\"}\n      loop: [~/a, /b]\n    - command: {cmd: make, creates: \"{{ item }}\"}\n      loop: [/srv/a*, /b]\n    - file: {path: \"/srv/{{ item }}/c\", state: directory}\n      loop: [a, b]\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: the path ~/a",
+            "a.yml:7: not converted: the path $HOME/b",
+            "a.yml:9: not converted: the relative path a/c",
+            "a.yml:11: not converted: the source of the link",
+            "a.yml:13: not converted: the pattern /srv/a*",
+            "directory \"/srv/$item/c\":",
+        ],
+        lacks: &["a.yml:15:"],
+    },
+    Row {
+        name: "a secret of the inventory in a line of a file",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - lineinfile: {path: /etc/a, line: \"pw={{ pw }}\"}\n    - copy: {dest: /etc/b, content: \"pw={{ pw }}\"}\n",
+            ),
+            ("hosts", "[web]\nweb01\n"),
+            (
+                "group_vars/web.yml",
+                "pw: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  00\n",
+            ),
+        ],
+        paths: &["a.yml", "hosts"],
+        status: 1,
+        has: &[
+            "secret pw: string",
+            "a.yml:4: not converted: a secret in this option",
+            "content: \"pw=$pw\"",
+        ],
+        lacks: &["a.yml:5: not converted"],
+    },
+    Row {
         name: "a directory that is no role",
         files: &[("web/readme", "text\n")],
         paths: &["web"],
@@ -3837,9 +4041,8 @@ fn small_playbooks() {
         args.extend(["-o", "out"]);
         let (status, report) = runcil(&dir, &args);
         let mut all: String = tree(&dir.join("out"))
-            .into_iter()
-            .filter(|(p, _)| p.ends_with(".rcl") || p.ends_with(".yaml"))
-            .map(|(_, b)| String::from_utf8(b).expect("UTF-8"))
+            .into_values()
+            .map(|b| String::from_utf8(b).expect("UTF-8"))
             .collect();
         all.push_str(&report);
         let mut wrong = Vec::new();
@@ -3870,6 +4073,86 @@ fn small_playbooks() {
         let _ = fs::remove_dir_all(&dir);
     }
     assert!(problems.is_empty(), "{}", problems.join("\n----\n"));
+}
+
+/// Options of modules with `{}` for a value, and whether a run protects the
+/// option.
+const OPTIONS: &[(&str, bool)] = &[
+    ("copy: {dest: /etc/a, content: \"{}\"}", true),
+    ("uri: {url: \"http://a/{}\"}", true),
+    (
+        "uri: {url: \"http://a/\", method: POST, body: \"{}\"}",
+        true,
+    ),
+    (
+        "uri: {url: \"http://a/\", url_username: a, url_password: \"{}\"}",
+        true,
+    ),
+    ("get_url: {url: \"http://a/{}\", dest: /etc/b}", true),
+    ("command: env\n      environment: {A: \"{}\"}", true),
+    ("command: \"echo {}\"", false),
+    ("command: {argv: [echo, \"{}\"]}", false),
+    ("shell: \"echo {} | cat\"", false),
+    ("copy: {dest: \"/etc/{}\", content: a}", false),
+    ("copy: {dest: /etc/a, content: a, owner: \"{}\"}", false),
+    ("lineinfile: {path: /etc/a, line: \"{}\"}", false),
+    ("blockinfile: {path: /etc/a, block: \"{}\"}", false),
+    ("file: {path: /etc/a, state: link, src: \"{}\"}", false),
+    ("user: {name: a, shell: \"{}\"}", false),
+    ("package: {name: \"{}\"}", false),
+    ("service: {name: \"{}\", state: started}", false),
+    ("debug: {msg: \"{}\"}", false),
+    ("fail: {msg: \"{}\"}", false),
+];
+
+/// Values that a secret gives.
+const SECRETS: &[&str] = &[
+    "{{ pw }}",
+    "x{{ pw }}",
+    "{{ pw | length }}",
+    "{{ pw | upper }}",
+    "{{ pw | default('a', true) }}",
+    "{{ pw | default(omit) }}",
+    "{{ pw or 'a' }}",
+    "{{ [pw, 'b'] | join(',') }}",
+    "{{ {'a': pw} | to_json }}",
+    "{{ 'a' if pw == 'b' else 'c' }}",
+];
+
+#[test]
+fn a_secret_stands_only_where_a_run_protects_it() {
+    let mut play = String::from(
+        "- hosts: all\n  gather_facts: no\n  vars:\n    pw: !vault |\n      $ANSIBLE_VAULT;1.1;AES256\n      00\n  tasks:\n",
+    );
+    let mut tasks = Vec::new();
+    for (option, protected) in OPTIONS {
+        for value in SECRETS {
+            tasks.push((play.lines().count() + 1, option, value, protected));
+            play.push_str(&format!("    - {}\n", option.replace("{}", value)));
+        }
+    }
+    let (dir, status, scenario, report) = convert_text("secrets", &play);
+    let mut wrong = Vec::new();
+    if status != 1 {
+        wrong.push(format!("status {status}"));
+    }
+    for (line, option, value, protected) in tasks {
+        let start = format!("a.yml:{line}: not converted: ");
+        let found = report.lines().find(|l| l.starts_with(&start));
+        let right = match found {
+            Some(reason) => !protected && reason.contains(": a secret in "),
+            None => *protected,
+        };
+        if !right {
+            wrong.push(format!("{option} with {value}: {found:?}"));
+        }
+    }
+    let (status, text) = runcil(&dir.join("out"), &["check", "--os", "linux", "a.rcl"]);
+    if status != 0 {
+        wrong.push(format!("check {status}:\n{text}\n{scenario}"));
+    }
+    let _ = fs::remove_dir_all(&dir);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

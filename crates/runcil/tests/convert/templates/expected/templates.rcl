@@ -52,7 +52,8 @@ template app_service:
 
     section app_environment_lines:
         each: line in app_environment
-        text: "Environment=$line"
+        text: f|
+            Environment=$line
 
     source: "./templates/app.service.rclt"
 
@@ -66,7 +67,8 @@ template chrony_conf:
 
     section chrony_allow_lines:
         when: chrony_allow has value
-        text: "allow $chrony_allow"
+        text: f|
+            allow $chrony_allow
 
     source: "./templates/chrony.conf.rclt"
 
@@ -80,7 +82,8 @@ template app_env:
 
     section region_lines:
         when: region has value and region != "eu"
-        text: "REGION=$region"
+        text: f|
+            REGION=$region
 
     section region_lines_2:
         when: (region is null or region == "eu") and region has value

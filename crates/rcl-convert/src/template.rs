@@ -156,13 +156,68 @@ fn indent_of(line: &[Part]) -> Option<String> {
     }
 }
 
-/// The nodes of a block that writes whole lines, or `None`. The spaces
-/// `before` its first tag belong to its first line, and the spaces `after`
-/// its last line, which stand before the next tag, to what follows it.
-fn whole_lines(nodes: &[Node], before: &str, after: &str) -> Option<Vec<Node>> {
-    let mut out = nodes.to_vec();
+/// A template that has text and comments only, without the comments. Jinja2
+/// drops the last line break of a template, and Ansible adds line breaks
+/// until the result ends with as many as the template, unless the result is
+/// empty.
+fn uncommented(text: &str) -> Result<String, Reason> {
+    let written = |text: &str| -> Result<String, Reason> {
+        let pieces = jinja::file_pieces(text).map_err(|e| e.to_string())?;
+        Ok(pieces.iter().map(Piece::text).collect())
+    };
+    if written(text)? == text {
+        return Ok(text.to_owned());
+    }
+    let mut out = written(text.strip_suffix('\n').unwrap_or(text))?;
+    let breaks = |t: &str| t.len() - t.trim_end_matches('\n').len();
+    if !out.is_empty() {
+        out.push_str(&"\n".repeat(breaks(text).saturating_sub(breaks(&out))));
+    }
+    Ok(out)
+}
+
+/// Whether nodes write something, whatever the values are.
+fn always(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Text(t) => !t.is_empty(),
+        Node::Insert(_) => true,
+        Node::If(branches) => {
+            branches.last().is_some_and(|(test, _)| test.is_none())
+                && branches.iter().all(|(_, body)| always(body))
+        }
+        Node::For { .. } => false,
+    })
+}
+
+/// Whether nodes write nothing, whatever the values are.
+fn never(nodes: &[Node]) -> bool {
+    nodes.iter().all(|node| match node {
+        Node::Text(t) => t.is_empty(),
+        Node::Insert(_) => false,
+        Node::If(branches) => branches.iter().all(|(_, body)| never(body)),
+        Node::For { body, .. } => never(body),
+    })
+}
+
+/// A block that writes whole lines.
+struct Whole {
+    nodes: Vec<Node>,
+    /// The block writes lines only where this is true.
+    when: Option<Expr>,
+}
+
+/// A block as whole lines, or `None`. The spaces `before` its first tag belong
+/// to its first line, and the spaces `after` its last line, which stand before
+/// the next tag, to what follows it.
+fn whole_lines(nodes: &[Node], before: &str, after: &str) -> Option<Whole> {
+    let mut out: Vec<Node> = nodes.to_vec();
     match out.last_mut() {
-        None => return Some(out),
+        None => {
+            return Some(Whole {
+                nodes: out,
+                when: None,
+            });
+        }
         Some(Node::Text(t)) => {
             let body = t.strip_suffix(after)?;
             let only_spaces = body.is_empty() && nodes.len() > 1;
@@ -177,10 +232,48 @@ fn whole_lines(nodes: &[Node], before: &str, after: &str) -> Option<Vec<Node>> {
             }
         }
     }
+    out.retain(|n| !matches!(n, Node::Text(t) if t.is_empty()));
+    if never(&out) {
+        out.clear();
+    } else if !always(&out) {
+        // Where the lines are missing, the spaces around them are not.
+        if !before.is_empty() || !after.is_empty() {
+            return None;
+        }
+        return match out.as_slice() {
+            // The condition of the only thing in a block is one of the block.
+            [Node::If(branches)] if let [(Some(test), body)] = branches.as_slice() => {
+                let inner = whole_lines(body, "", "")?;
+                let when = match inner.when {
+                    Some(e) => Expr::And(Box::new(test.clone()), Box::new(e)),
+                    None => test.clone(),
+                };
+                Some(Whole {
+                    nodes: inner.nodes,
+                    when: Some(when),
+                })
+            }
+            [
+                Node::For {
+                    list,
+                    test: None,
+                    body,
+                    ..
+                },
+            ] if always(body) => {
+                let when = Some(list.clone());
+                Some(Whole { nodes: out, when })
+            }
+            _ => None,
+        };
+    }
     if !before.is_empty() {
         out.insert(0, Node::Text(before.to_owned()));
     }
-    Some(out)
+    Some(Whole {
+        nodes: out,
+        when: None,
+    })
 }
 
 /// The spaces after the last line break of the nodes.
@@ -219,7 +312,7 @@ fn whole_branches<'a>(
     Some((whole, after.to_owned()))
 }
 
-type Branch<'a> = (&'a Option<Expr>, Vec<Node>);
+type Branch<'a> = (&'a Option<Expr>, Whole);
 
 /// Whether the text of the nodes ends with a line break wherever it is not
 /// empty.
@@ -497,12 +590,17 @@ impl Play<'_> {
                 } => {
                     let whole = indent_of(&current).and_then(|i| whole_lines(body, &i, &i));
                     match whole {
+                        Some(body) if body.nodes.is_empty() => {}
                         Some(body) => {
+                            let test = match (test.clone(), body.when) {
+                                (Some(a), Some(b)) => Some(Expr::And(Box::new(a), Box::new(b))),
+                                (a, b) => a.or(b),
+                            };
                             self.for_section(
                                 name,
                                 list,
                                 test.as_ref(),
-                                &body,
+                                &body.nodes,
                                 guard,
                                 line,
                                 &mut out,
@@ -530,11 +628,14 @@ impl Play<'_> {
 
     fn if_sections(
         &mut self,
-        branches: &[(&Option<Expr>, Vec<Node>)],
+        branches: &[Branch<'_>],
         guard: Option<&Typed>,
         line: usize,
         out: &mut Vec<Line>,
     ) -> Result<(), Reason> {
+        if branches.iter().all(|(_, body)| body.nodes.is_empty()) {
+            return Ok(());
+        }
         // What the branches before this one tell.
         let mut before: Option<Typed> = None;
         for (test, body) in branches {
@@ -552,6 +653,16 @@ impl Play<'_> {
                 Some(b) => crate::expr::both(b, not),
                 None => not,
             });
+            // A block without lines is no empty line.
+            let chosen = when.clone();
+            let when = match &body.when {
+                Some(e) if when.constant() != Some(false) => {
+                    let filled = self.under(&when.yes, |p| p.truth(e, line))?;
+                    crate::expr::both(when, filled)
+                }
+                _ => when,
+            };
+            let body = &body.nodes;
             if body.is_empty() || when.constant() == Some(false) {
                 continue;
             }
@@ -569,11 +680,12 @@ impl Play<'_> {
                 ));
                 continue;
             }
-            let when = match guard {
-                Some(g) => crate::expr::both(g.clone(), when),
-                None => when,
+            let guarded = |t: Typed| match guard {
+                Some(g) => crate::expr::both(g.clone(), t),
+                None => t,
             };
-            let lines = self.under(&known, |p| p.lines(body, Some(&when), line))?;
+            let (when, inner) = (guarded(when), guarded(chosen));
+            let lines = self.under(&known, |p| p.lines(body, Some(&inner), line))?;
             let hint = match test {
                 Some(test) => section_name(test),
                 None => "other_lines".into(),
@@ -641,7 +753,9 @@ impl Play<'_> {
         let block = block_text(&lines, indent)?;
         let fragments = lines.iter().any(|l| matches!(l, Line::Fragment(..)));
         let text = match lines.as_slice() {
-            [Line::Parts(parts)] => Value::Expr(Typed::joined(cut_indent(parts, indent)).code),
+            [Line::Parts(parts)] if !ends_open(parts) => {
+                Value::Expr(Typed::joined(cut_indent(parts, indent)).code)
+            }
             _ if source::fits_block(&block) => Value::Insert(block),
             _ if !fragments => {
                 let mut parts = Vec::new();
@@ -693,10 +807,10 @@ impl Play<'_> {
         }
         let stem = src.strip_suffix(".j2").unwrap_or(src);
         let of = |reason: String| format!("{reason}, in the template {src}");
-        let pieces = jinja::pieces(&text)
+        let pieces = jinja::file_pieces(&text)
             .map_err(|e| format!("the template {src} is not converted: {e}"))?;
         if pieces.iter().all(|p| matches!(p, Piece::Text(_))) {
-            return self.text_resource(stem, &text);
+            return self.text_resource(stem, &uncommented(&text).map_err(of)?);
         }
         let nodes = tree(&pieces).map_err(of)?;
         let before = self.st.render.replace(Render::default());
@@ -751,7 +865,7 @@ impl Play<'_> {
             .iter()
             .map(|(name, _, value)| (name.clone(), value.clone()))
             .collect();
-        let base = ident(
+        let base = crate::play::param_ident(
             &PathBuf::from(stem)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -891,14 +1005,30 @@ fn block_text(lines: &[Line], indent: usize) -> Result<String, Reason> {
     Ok(out)
 }
 
+/// Whether a value that can bring a line break ends the parts.
+fn ends_open(parts: &[Part]) -> bool {
+    let Some(Part::Code(c)) = parts.last() else {
+        return false;
+    };
+    c.string
+        && match &c.known {
+            Some(text) => text.ends_with('\n'),
+            None => !c.given.all || c.given.texts.iter().any(|t| t.ends_with('\n')),
+        }
+}
+
 /// The text of a `$[...]` in a loop: the indentation of its lines and a
-/// string literal, without the line break at its end.
+/// string literal. An insertion removes one line break at the end, so the
+/// literal has none, unless another one stands before it.
 fn fragment_text(parts: Vec<Part>) -> (usize, String) {
     let mut parts = parts;
+    let open = parts.len() > 1 && ends_open(&parts[..parts.len() - 1]);
     if let Some(Part::Text(t)) = parts.last_mut()
-        && t.ends_with('\n')
+        && let Some(text) = t.strip_suffix('\n')
+        && !text.ends_with('\n')
+        && !(open && text.is_empty())
     {
-        t.pop();
+        *t = text.to_owned();
     }
     // The indentation of a text of one line stands before the insertion.
     let single = !parts

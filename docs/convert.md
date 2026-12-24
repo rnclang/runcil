@@ -144,6 +144,9 @@ Python does. The converter follows both:
   they are `420` and `80`. `8080:80` and `08` are texts.
 - `1.10` is the number 1.1. A number with an exponent needs a point and a
   sign: `1.0e+3` is a number, `1.0e3` and `1e3` are texts.
+- A number with a fraction below `0.0001` or from `1e16` on is reported, also
+  in an expression: Python writes it with an exponent, and Runcil with all its
+  digits.
 - A date with a time of day and without quotes is reported.
 - `!!int`, `!!float`, `!!bool`, `!!str` and `!!null` decide the type. `!unsafe`
   makes a text of `{{ }}`, also in a list and a mapping below it. A value
@@ -154,6 +157,10 @@ Python does. The converter follows both:
 - `set_fact` with the text `yes`, `no`, `true` or `false` is reported: it is a
   Boolean before ansible-core 2.19 and a text since.
 - A condition that reads a text is reported: for Jinja2, `"no"` is true.
+- A backslash in a string of `{{ }}` is a backslash, because Ansible doubles it
+  before Jinja2 reads the value: `'{{ "a\tb" }}'` has a backslash and a `t`.
+  Double quotes of YAML read their own escapes before. In a condition and in a
+  template file Jinja2 reads the escapes.
 - `"{{ x }}\n"` ends with one line break in Ansible, also if the value of `x`
   ends with one. The converter knows this only for a value of the input: it
   writes `"$(x)\n"` for a parameter.
@@ -167,13 +174,14 @@ does not name is reported.
 A path must be a whole one. Ansible puts a home directory in the place of `~`
 and the environment in the place of `$HOME` in a path and in the words of
 `command`, and reads a relative path from the directory where the module
-runs. Runcil does none of this, so such a path or word is reported.
+runs. Runcil does none of this, so such a path or word is reported, also
+where an item of a loop or the default of a parameter holds it.
 
 | Module | Runcil | Options |
 |---|---|---|
 | `apt`, `dnf`, `yum`, `package` | `package` | `name` (a list, a string with commas, or `name=version` for `apt`), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` as `refresh`. `cache_valid_time` other than 0 gives `refresh: true` too, as in Ansible. The time itself is left out, because `package` refreshes the index only before a change. A version in a list of names, a pattern, a file, a URL and a group of packages are reported. So is `state: latest` with `notify`: `package` cannot tell whether it upgraded something. `apt` with only `update_cache` becomes `exec "apt-get update"`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf` and `yum` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` |
 | `service`, `systemd` | `service`, `service.restart`, `service.reload` | `name`, `state` (`started`, `stopped`, `restarted`, `reloaded`), `enabled`. `daemon_reload` adds `systemd.reload` of `std/systemd` before. `scope` other than `system`, `masked` (also `masked: no`, which unmasks the unit) and `daemon_reexec` are reported. `no_block: yes` is left out with a note |
-| `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`, also for a symbolic link. `lstrip_blocks: yes` and `trim_blocks: no` are reported |
+| `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`, also for a symbolic link. `lstrip_blocks: yes` and `trim_blocks: no` are reported, and so is a template with options in a first line `#jinja2:` |
 | `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result and declared as a resource), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak`), `follow`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. `remote_src` and `force: no` are reported |
 | `file` | `file`, `directory`, `link` | `path`, `state` (`file`, `directory`, `link`, `absent`), `owner`, `group`, `mode`, `src` of a link. `recurse`, `touch` and `hard` are reported. The converter cannot see what the path names: without `state` it writes `file`, and for `absent` a `file` with `state: "absent"`. Both fail on a directory, and then the step is a `directory`. `directory` gives the owner and the mode to the last directory only, Ansible also to the ones that it makes on the way |
 | `lineinfile` | `file.line` | `path`, `line`, `regexp` as `pattern`, `search_string` (escaped into `pattern`), `state`, `create`, `owner`, `group`, `mode`, `validate`, `insertafter: EOF`. Other places, `backrefs` and `backup` are reported |
@@ -200,6 +208,17 @@ runs. Runcil does none of this, so such a path or word is reported.
 | `reboot` | `reboot` | without options |
 
 `apt_key` is reported: give the key to `apt.repository`.
+
+### Secrets
+
+What the converter computes from a secret is a secret too, such as
+`{{ token | length }}`, a text with `{{ token }}`, and `stdout` and `stderr` of
+a command that has the token in its `environment`. Runcil protects a secret in
+the `content` of a file, in a template, in `env`, and in the address, the body
+and the password of a request. A task with a secret in any other option is
+reported, because a run shows the option. That holds for the `line` of
+`lineinfile` and the `block` of `blockinfile`: write such a file as a whole,
+with `copy` or `template`.
 
 ### Values in commands
 
@@ -506,7 +525,7 @@ start.
 |---|---|
 | `ansible_distribution`, compared with a name | `system.os.id`: `RedHat` is `rhel`, `Ubuntu` is `ubuntu` |
 | `ansible_os_family`, compared with a name | `system.os.family` |
-| `ansible_distribution_major_version` | `system.os.major ?? 0` |
+| `ansible_distribution_major_version` | `system.os.major ?? 0`, a number. Ansible has a text, and there `'10' >= '8'` is false. So a comparison with `<`, `<=`, `>` or `>=` and a text gets a note; one after `\| int` compares numbers in Ansible too |
 | `ansible_distribution_version` | `system.os.version`. CentOS 7 gives `7`, and Ansible `7.9` |
 | `ansible_distribution_release` | `system.os.codename ?? ""`. Red Hat has none |
 | `ansible_hostname`, `ansible_nodename` | `split(system.hostname, ".")[0]`, `system.hostname` |
@@ -522,7 +541,9 @@ A file of `templates/` that has only expressions, `{% if %}` and `{% for %}`
 becomes a file `templates/<name>.rclt` and a `template` of the scenario. The
 template gets every value that it reads as a parameter. A block that holds
 whole lines becomes a section, and a block inside a line an expression. A
-file without marks of Jinja2 becomes a resource.
+section gives no line where the block of Ansible writes nothing. A file without
+marks of Jinja2 becomes a resource, and so does one that has only comments
+`{# #}`: these go, as in every template.
 
 - The module `template` removes the line break after a tag, and the
   converted template does the same. So a line that ends with a tag is joined
