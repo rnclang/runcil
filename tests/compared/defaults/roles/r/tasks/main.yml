@@ -1,0 +1,5 @@
+- copy:
+    dest: "{{ dest }}"
+    content: "{{ repo }} {{ gpg }} {{ dist }} {{ prt }} {{ fast }} {{ pk | join(',') }}\n"
+- copy: {dest: "{{ dest }}-fast", content: "f\n"}
+  when: fast

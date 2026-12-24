@@ -212,6 +212,8 @@ where an item of a loop or the default of a parameter holds it.
 | `meta` | a `group` with handlers | `flush_handlers`, `noop`. See "Handlers" |
 | `setup` | `facts` | without options |
 | `reboot` | `reboot` | without options |
+| `sysctl` | `file.line` and `exec` | `name`, `value`, `sysctl_file`, `reload`, `sysctl_set`. The process loads the file if the kernel has another value, and only then the step has changed something. The other lines of the file stay as they are, and Ansible removes the spaces around their `=`. `state: absent` and `ignoreerrors` are reported |
+| `timezone` | `exec` | `name`. The process calls `timedatectl` if the system has another zone, so it needs systemd. Before systemd 239 `timedatectl` does not name the zone, and the step reports a change in every run. `hwclock` is reported |
 
 `apt_key` is reported: give the key to `apt.repository`.
 
@@ -290,8 +292,9 @@ values:
 The converter reads the files in `vars/` for the families and distributions that
 it knows, and a note names the others. On a system without a file the scenario
 fails at the `values` block, as Ansible does at the task. A variable that a file
-does not have keeps the value from before; without one it is reported. So are a
-variable with another type for each system, and a mapping that differs.
+does not have keeps the value from before, and without one it is null on that
+system. A variable with another type for each system is reported, and so is a
+mapping that differs.
 
 The variables win over the `vars` of the play, the role and the task, and
 `set_fact` wins over them. Ansible evaluates them where they are used: a
@@ -398,7 +401,11 @@ handler, or notify the first one earlier.
 with success: put the tasks after it into a group with the opposite condition.
 Every other value except `noop` is reported too.
 
-`unarchive` is reported: the standard library has no package for archives yet.
+`unarchive` is converted only for a tar archive that the machine already has
+(`remote_src: true`), with `creates`: a step `exec` calls `tar`, and gives a
+`mode` to all files of the archive. Without `creates` it is reported, because
+Ansible then compares the archive with the directory in each run. So are a URL
+as `src` and a zip archive.
 
 ## Roles
 
@@ -500,7 +507,9 @@ with tags, and for a task with a tag in an import with `never`. An include with
 
 Ansible evaluates the condition of `include_tasks` and `include_role` once, so a
 task of the file can set a variable that the condition reads. The condition of
-`import_tasks` stands on every task, and such a task is reported.
+`import_tasks` stands on every task, and such a task is reported. The old
+`include` with a literal file and without a loop is read as `import_tasks`, and
+a note says so.
 
 An include whose file the system chooses, such as
 `setup-{{ ansible_os_family }}.yml` or a list with `first_found`, becomes one
@@ -647,6 +656,7 @@ out.
 | `ansible_hostname`, `ansible_nodename` | `split(system.hostname, ".")[0]`, `system.hostname` |
 | `ansible_check_mode` | `false`, with a note: no value says that a run is a dry run. A dry run leaves out the steps that change the machine |
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
+| `ansible_connection`, compared with other connections than `ssh` and `local` | nothing: Runcil works over ssh or on the machine itself, so the answer is known, and a note says so |
 | `ansible_service_mgr`, compared with `systemd` | `systemd.output != null` of a step `fs.stat "/run/systemd/system" as systemd` at the start, with a note |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |

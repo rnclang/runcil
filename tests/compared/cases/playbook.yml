@@ -1,0 +1,30 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {b: web, p: 80, u: "e1"}
+  tasks:
+    - include_vars: "{{ item }}"
+      with_first_found: ["{{ ansible_os_family }}/main.yml", default.yml]
+    - include_vars: "{{ item }}"
+      with_first_found:
+        - files: "{{ ansible_distribution }}.yml,{{ ansible_os_family }}.yml;other.yml"
+          skip: true
+    - copy: {dest: "{{ out }}/values", content: "{{ n }} {{ m }} x\n"}
+    - include_tasks: "os/{{ ansible_os_family }}/{{ ansible_distribution_major_version }}.yml"
+      when: ansible_os_family == 'Debian' and ansible_distribution_major_version in ['11', '12']
+    - template: {src: "{{ lookup('first_found', t) }}", dest: "{{ out }}/tpl"}
+      vars: {t: {files: ["{{ ansible_os_family | title }}/a.j2", "{{ ansible_distribution | title }}.j2", b.j2]}}
+    - copy: {src: "{{ item.s }}", dest: "{{ out }}/{{ item.v }}"}
+      loop: [{s: x.txt, v: yes}, {s: x.txt, v: 0644}, {s: x.txt, v: 8.10}, {s: x.txt, v: 1_000}, {s: x.txt, v: 1:20}, {s: x.txt, v: 0x10}, {s: x.txt, v: '0755'}]
+    - copy: {dest: "{{ out }}/flags1", content: x}
+      when: b is match('(?i)WEB')
+    - copy: {dest: "{{ out }}/flags2", content: x}
+      when: b is search('(?i)EB', ignorecase=true)
+    - copy: {dest: "{{ out }}/flags3", content: x}
+      when: b is match('(?i)EB')
+    - copy: {dest: "{{ out }}/word", content: x}
+      when: u is match('\w1')
+    - copy:
+        dest: "{{ out }}/valid"
+        content: "a b\n"
+        validate: "grep -c 'a b' %s /dev/null"

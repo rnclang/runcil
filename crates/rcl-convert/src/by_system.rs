@@ -793,6 +793,41 @@ pub(crate) fn spread(node: &mut Node, dirs: &[PathBuf], notes: &mut Vec<(usize, 
     }
 }
 
+/// Writes `import_tasks` in the place of `include`, which Ansible before 2.16
+/// has: with a literal file and without a loop it is the same. `node` is a
+/// playbook or a list of tasks, and `lines` gets the lines of these tasks.
+pub(crate) fn rename_include(node: &mut Node, lines: &mut Vec<usize>) {
+    let Kind::Seq(items) = &mut node.kind else {
+        return;
+    };
+    for item in items {
+        let looped = |(k, _): &(Node, Node)| {
+            let key = k.text().unwrap_or_default();
+            key == "loop" || key.starts_with("with_")
+        };
+        let looped = item.entries().unwrap_or_default().iter().any(looped);
+        let line = item.line;
+        let Kind::Map(entries) = &mut item.kind else {
+            continue;
+        };
+        for (key, value) in entries {
+            let name = key.text().unwrap_or_default();
+            if BLOCKS.contains(&name) || LISTS.contains(&name) {
+                rename_include(value, lines);
+            }
+            // A value behind the name is a variable of the file.
+            let literal = value
+                .text()
+                .is_some_and(|t| !t.contains("{{") && !t.contains('='));
+            let include = matches!(key.text(), Some("include" | "ansible.builtin.include"));
+            if include && literal && !looped {
+                *key = scalar(key, "import_tasks");
+                lines.push(line);
+            }
+        }
+    }
+}
+
 /// The tasks for the files of `node`, and what the report says about them.
 /// `None` if it is another task.
 fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {

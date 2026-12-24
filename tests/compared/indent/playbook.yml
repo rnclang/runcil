@@ -1,0 +1,14 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    long: "a\nbb\n\nc\n"
+    one: "x"
+    vh:
+      - {n: a}
+      - {n: b, extra: "E1\nE2\n\nE3", al: ""}
+  tasks:
+    - template: {src: t.j2, dest: "{{ out }}/t"}
+    - copy: {dest: "{{ out }}/x", content: "[{{ long | indent }}] [{{ long | indent(2, true) }}] [{{ long | indent(3, blank=true) }}] [{{ one | indent(width=1, first=True) }}] {{ vh[0].extra | default('none') }}"}
+    - copy: {dest: "{{ out }}/never", content: "x"}
+      when: vh[0].extra is defined

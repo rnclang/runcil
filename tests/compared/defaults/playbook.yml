@@ -1,0 +1,7 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  roles:
+    - {role: r, dest: "{{ out }}/plain"}
+    - {role: r, dest: "{{ out }}/given", repo: "http://mine", prt: 0, fast: true, pk: []}
+    - {role: r, dest: "{{ out }}/dist", dist: other}

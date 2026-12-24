@@ -1170,6 +1170,9 @@ impl Play<'_> {
         };
         let equality = matches!(op, Op::Eq | Op::Ne);
         for (value, other) in [(a, b), (b, a)] {
+            if equality && self.other_connection(value, std::slice::from_ref(other), line) {
+                return Ok(Typed::bool(op == Op::Ne));
+            }
             if *value == Expr::None {
                 if !equality {
                     return Err("none is converted only with == and !=".into());
@@ -1275,6 +1278,30 @@ impl Play<'_> {
         })
     }
 
+    /// Whether `e` is `ansible_connection` and the names are those of other
+    /// connections than `ssh` and `local`. A note says so.
+    fn other_connection(&mut self, e: &Expr, names: &[Expr], line: usize) -> bool {
+        let own = |name: &str| {
+            let short = name.rsplit('.').next().unwrap_or(name);
+            matches!(
+                short,
+                "local" | "ssh" | "smart" | "paramiko" | "paramiko_ssh"
+            )
+        };
+        let other = |e: &Expr| matches!(e, Expr::Str(name) if !own(name));
+        let connection = matches!(e, Expr::Name(n) if n == "ansible_connection");
+        if !connection
+            || names.is_empty()
+            || !names.iter().all(other)
+            || self.lookup("ansible_connection").is_some()
+        {
+            return false;
+        }
+        self.st.foreign = true;
+        self.note(line, "Runcil works over ssh or on the machine itself, so a comparison of ansible_connection with another connection is left out".into());
+        true
+    }
+
     /// Whether `other` is a name that `fact` has on no system where Runcil
     /// runs. A note says so.
     fn unsupported(&mut self, fact: &Typed, other: &Typed, line: usize) -> bool {
@@ -1334,6 +1361,11 @@ impl Play<'_> {
     }
 
     fn contains(&mut self, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
+        if let Expr::List(names) = b
+            && self.other_connection(a, names, line)
+        {
+            return Ok(Typed::bool(false));
+        }
         // inventory_hostname in groups['web'] asks for a group of the host.
         if let (Expr::Name(n), Expr::Attr(groups, group)) = (a, b)
             && n == "inventory_hostname"

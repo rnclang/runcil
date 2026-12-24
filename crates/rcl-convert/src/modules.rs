@@ -23,6 +23,8 @@ pub struct Op {
     pub env: bool,
     /// A condition of its own, beside that of the task.
     pub when: Option<Typed>,
+    /// Whether it has changed something, if the task does not say it.
+    pub changed: Option<String>,
 }
 
 impl Op {
@@ -33,6 +35,7 @@ impl Op {
             process: false,
             env: false,
             when: None,
+            changed: None,
         }
     }
 
@@ -43,6 +46,7 @@ impl Op {
             process: true,
             env: true,
             when: None,
+            changed: None,
         }
     }
 
@@ -53,6 +57,7 @@ impl Op {
             process: false,
             env: false,
             when: None,
+            changed: None,
         }
     }
 }
@@ -68,7 +73,7 @@ pub enum Out {
 }
 
 /// The modules of the subset, by their short names.
-const MODULES: [&str; 29] = [
+const MODULES: [&str; 32] = [
     "apt",
     "dnf",
     "yum",
@@ -98,6 +103,9 @@ const MODULES: [&str; 29] = [
     "yum_repository",
     "setup",
     "reboot",
+    "sysctl",
+    "timezone",
+    "unarchive",
 ];
 
 /// The short name of a module of the subset, or `None` for any other
@@ -107,8 +115,11 @@ pub fn short_name(module: &str) -> Option<&'static str> {
         .strip_prefix("ansible.builtin.")
         .or_else(|| module.strip_prefix("ansible.legacy."))
         .or_else(|| module.strip_prefix("ansible.posix."))
+        .or_else(|| module.strip_prefix("community.general."))
         .unwrap_or(module);
-    if module.starts_with("ansible.posix.") && short != "authorized_key" {
+    if module.starts_with("ansible.posix.") && !matches!(short, "authorized_key" | "sysctl")
+        || module.starts_with("community.general.") && short != "timezone"
+    {
         return None;
     }
     let short = match short {
@@ -146,9 +157,6 @@ pub fn unknown(module: &str) -> Reason {
             format!(
                 "{short} is not converted: write the hosts and their groups into the inventory of the run"
             )
-        }
-        "unarchive" => {
-            "unarchive is not converted: the standard library has no package for archives yet, so write exec with tar and creates".into()
         }
         _ => format!("the module {module} is not in the basic subset"),
     }
@@ -237,6 +245,9 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
             return Err("apt_key is not converted: give the key to apt.repository as key".into());
         }
         "yum_repository" => yum_repository(p, args, line)?,
+        "sysctl" => sysctl(p, args, line)?,
+        "timezone" => timezone(p, args, line)?,
+        "unarchive" => unarchive(p, args, line)?,
         "setup" => {
             if !args.entries.is_empty() {
                 return Err("setup with options is not converted".into());
@@ -459,7 +470,10 @@ fn package(
     line: usize,
 ) -> Result<Vec<Op>, Reason> {
     let names = match module {
-        "apt" => args.get(&["name", "package", "pkg"]),
+        // An empty name is none for apt.
+        "apt" => args
+            .get(&["name", "package", "pkg"])
+            .filter(|a| a.scalar() != Some(&Scalar::Null)),
         "package" => args.get(&["name"]),
         _ => args.get(&["name", "pkg"]),
     };
@@ -532,6 +546,8 @@ fn package(
     }
     let Some(names) = names else {
         if refresh == "true" && module == "apt" {
+            // The state of no package.
+            args.ignore(&["state"]);
             return Ok(vec![Op::command(Step::new(
                 "exec",
                 Some(source::string("apt-get update")),
@@ -1399,6 +1415,167 @@ fn authorized_key(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
     Ok(vec![Op::host(step)])
 }
 
+/// Gives the kernel a value that it does not have yet. White space between the
+/// words of a value does not count.
+const SYSCTL: &str = r#"set -f; [ "$(echo $(sysctl -e -n "$1"))" = "$(echo $2)" ] || { sysctl "$3" "$4" >&2 && echo changed; }"#;
+
+/// Sets another time zone than the system has.
+const TIMEZONE: &str = r#"[ "$(timedatectl show -p Timezone --value)" = "$1" ] || { timedatectl set-timezone "$1" && echo changed; }"#;
+
+/// `sysctl`: the line in the file, and a process that loads the file if the
+/// kernel has another value.
+fn sysctl(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let name = args.get(&["name", "key"]).ok_or("sysctl needs name")?;
+    match args.get(&["state"]).as_ref().map(Arg::literal_text) {
+        None | Some(Some("present")) => {}
+        _ => return Err("sysctl is converted only with state: present".into()),
+    }
+    if opt_bool(p, args, &["ignoreerrors"], line)? == Some(true) {
+        return Err("ignoreerrors is not converted".into());
+    }
+    let value = args.get(&["value", "val"]).ok_or("sysctl needs value")?;
+    let raw = |a: &Arg| match a {
+        Arg::Scalar {
+            value: Scalar::Template(text),
+            ..
+        } => Some(text.trim().to_owned()),
+        a => a.literal_text().map(|t| t.trim().to_owned()),
+    };
+    let (Some(key), Some(mut text)) = (raw(&name), raw(&value)) else {
+        return Err("sysctl with this name or value is not converted".into());
+    };
+    if value.literal_text().is_none() {
+        p.note(
+            line,
+            "sysctl of Ansible writes 1 for a value such as yes and true, and the scenario writes the value as it is".into(),
+        );
+    } else if matches!(
+        text.to_ascii_lowercase().as_str(),
+        "y" | "yes" | "on" | "true" | "t"
+    ) {
+        text = "1".into();
+    } else if matches!(
+        text.to_ascii_lowercase().as_str(),
+        "n" | "no" | "off" | "false" | "f"
+    ) {
+        text = "0".into();
+    }
+    let file = match args.get(&["sysctl_file"]) {
+        Some(a) => p.path(&a, line)?,
+        None => source::string("/etc/sysctl.conf"),
+    };
+    let key_code = p.string(&Arg::string(&key), line)?;
+    let text_code = p.string(&Arg::string(&text), line)?;
+    let pattern = if name.literal_text().is_some() {
+        source::string(&format!("^\\s*{}\\s*=", escape_regex(&key)))
+    } else {
+        format!("\"^\\\\s*$(regex.escape({key_code}))\\\\s*=\"")
+    };
+    let mut entry = Step::new("file.line", Some(file.clone()));
+    let both = p.string(&Arg::string(&format!("{key}={text}")), line)?;
+    entry.prop("line", both.clone());
+    entry.prop("pattern", pattern);
+    entry.prop("create", "true");
+    let mut out = vec![Op::host(entry)];
+    let mut run = |option: &str, last: &str, when: Typed| {
+        let words = [
+            source::string("sh"),
+            source::string("-c"),
+            source::string(SYSCTL),
+            source::string("sh"),
+            key_code.clone(),
+            text_code.clone(),
+            source::string(option),
+            last.to_owned(),
+        ];
+        let step = Step::new("exec", Some(format!("[{}]", words.join(", "))));
+        if when.constant() != Some(false) {
+            out.push(Op {
+                when: Some(when),
+                changed: Some("result.text != \"\"".into()),
+                ..Op::command(step)
+            });
+        }
+    };
+    let mut on = |names: &[&str], default: bool| match args.get(names) {
+        Some(a) => p.condition(&a, line),
+        None => Ok(Typed::bool(default)),
+    };
+    let set = on(&["sysctl_set"], false)?;
+    let load = on(&["reload"], true)?;
+    // The file has the value too, so loading it is enough.
+    if load.constant() != Some(true) {
+        run("-w", &both, set);
+    }
+    run("-p", &file, load);
+    Ok(out)
+}
+
+/// Unpacks an archive and gives a mode to all that it holds.
+const UNPACK: &str = r#"tar -xf "$1" -C "$2" && tar -tf "$1" | while IFS= read -r f; do [ -L "$2/$f" ] || chmod "$3" "$2/$f" || exit 1; done"#;
+
+/// `unarchive` of an archive that the machine has: `tar`, unless what it
+/// creates exists.
+fn unarchive(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let remote = opt_bool(p, args, &["remote_src"], line)?;
+    let copy = opt_bool(p, args, &["copy"], line)?;
+    if remote != Some(true) && copy != Some(false) {
+        return Err("unarchive is converted only with remote_src: yes: a file of the playbook has to be on the machine first".into());
+    }
+    let src = args.get(&["src"]).ok_or("unarchive needs src")?;
+    let text = match &src {
+        Arg::Scalar { raw, .. } => raw.trim(),
+        _ => return Err("unarchive needs one src".into()),
+    };
+    let tar = [
+        ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2",
+    ];
+    if !tar.iter().any(|end| text.ends_with(end)) {
+        return Err("unarchive is converted only for a src that ends with the name of a tar archive, such as .tar.gz".into());
+    }
+    if text.contains("://") {
+        return Err("a URL as src of unarchive is not converted: write get_url before it".into());
+    }
+    let Some(creates) = args.get(&["creates"]) else {
+        return Err("unarchive without creates is not converted: Ansible compares the archive with the directory in each run, so name a file that it creates".into());
+    };
+    let from = p.path(&src, line)?;
+    let to = required_path(p, args, &["dest"], line)?;
+    let words = |list: &[&str]| list.iter().map(|w| source::string(w)).collect::<Vec<_>>();
+    let words = match args.get(&["mode"]) {
+        None => [words(&["tar", "-xf"]), vec![from], words(&["-C"]), vec![to]].concat(),
+        Some(a) => {
+            let mode = p.mode(&a, line)?;
+            let digits = mode
+                .strip_prefix("0o")
+                .ok_or("a computed mode of unarchive is not converted")?;
+            let script = words(&["sh", "-c", UNPACK, "sh"]);
+            [script, vec![from, to, source::string(digits)]].concat()
+        }
+    };
+    let mut step = Step::new("exec", Some(format!("[{}]", words.join(", "))));
+    step.prop("creates", p.path(&creates, line)?);
+    Ok(vec![Op::command(step)])
+}
+
+/// `timezone`: `timedatectl`, if the system has another zone.
+fn timezone(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    if args.has(&["hwclock", "rtc"]) {
+        return Err("hwclock of timezone is not converted".into());
+    }
+    let name = required(p, args, &["name"], line)?;
+    p.note(
+        line,
+        "the step calls timedatectl, so it needs systemd: without it Ansible writes /etc/localtime itself".into(),
+    );
+    let words = ["sh", "-c", TIMEZONE, "sh"].map(source::string);
+    let step = Step::new("exec", Some(format!("[{}, {name}]", words.join(", "))));
+    Ok(vec![Op {
+        changed: Some("result.text != \"\"".into()),
+        ..Op::command(step)
+    }])
+}
+
 /// `assert`: a step `fail` with the opposite condition. A text of the task
 /// stands for all conditions, and without one each condition has a step that
 /// names it. A condition that the types and the values of the scenario make
@@ -1466,6 +1643,7 @@ fn assert(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Rea
         .into_iter()
         .map(|(text, when)| Op {
             when: Some(when),
+            changed: None,
             ..Op::plain(Step::new("fail", Some(text)))
         })
         .collect())

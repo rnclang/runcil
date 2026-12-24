@@ -1,0 +1,10 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    kex: []
+    mac: [a, b]
+    x: "{{ 'a\n\nb  \n' | comment }}"
+  tasks:
+    - template: {src: t.j2, dest: "{{ out }}/t"}
+    - copy: {dest: "{{ out }}/x", content: "{{ x }}"}

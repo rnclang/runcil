@@ -1,0 +1,32 @@
+#!/bin/sh
+# Stands in for sysctl of Linux: the values of the kernel are the lines of
+# $OUT/kernel.
+kernel=$OUT/kernel
+
+put() {
+    name=$(echo "${1%%=*}" | tr -d ' ')
+    value=$(echo "${1#*=}" | sed 's/^ *//')
+    if ! grep -q "^$name = " "$kernel"; then
+        echo "sysctl: cannot stat /proc/sys/$name: No such file or directory" >&2
+        return 1
+    fi
+    value=$(echo "$value" | tr -s ' ')
+    sed "s|^$name = .*|$name = $value|" "$kernel" >"$kernel.new"
+    cat "$kernel.new" >"$kernel"
+    rm "$kernel.new"
+    echo "$name = $value"
+}
+
+while [ "$1" = -e ] || [ "$1" = -n ]; do shift; done
+case $1 in
+-w) put "$2" ;;
+-p)
+    while read -r line; do
+        case $line in
+        '' | '#'*) ;;
+        *) put "$line" || exit 1 ;;
+        esac
+    done <"$2"
+    ;;
+*) sed -n "s|^$1 = ||p" "$kernel" ;;
+esac

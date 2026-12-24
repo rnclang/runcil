@@ -1,0 +1,9 @@
+base: https://example.org
+# The name of the system in the URL.
+dist: "{{ 'ubuntu' if ansible_distribution == 'Ubuntu' else ansible_os_family | lower }}"
+repo: "{{ base }}/{{ dist }}"
+gpg: "{{ repo }}/gpg"
+prt: "{{ 80 if ansible_os_family == 'Debian' else 8080 }}"
+fast: "{{ ansible_distribution == 'Alpine' }}"
+pk: "{{ ['a'] if ansible_os_family == 'Debian' else ['b', 'c'] }}"
+dest: /nowhere

@@ -1,0 +1,7 @@
+{% for u in users | selectattr('admin') %}
+{{ u.name }} {{ ports | select('>', u.uid) | list | length }} {{ dirty | map('trim') | reject('equalto', u.name) | join('|') }}
+{% endfor %}
+{% for e in exports | map('split') | map('last') %}
+- {{ e }}
+{% endfor %}
+{{ ports | map('string') | join(' ') }}

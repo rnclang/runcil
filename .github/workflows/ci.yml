@@ -153,6 +153,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          # The step that looks for changes of the converter needs the base.
+          fetch-depth: 2
 
       - name: Checkout the runtime
         uses: actions/checkout@v7
@@ -283,6 +286,26 @@ jobs:
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           sh tests/run-converted.sh "$PWD/target/debug/runcil" linux/amd64
+
+      # The first parent of HEAD is the base of the pull request, or the
+      # commit before the push.
+      - name: Did the converter change?
+        id: converter
+        if: runner.os == 'Linux'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- crates/rcl-convert \
+            tests/compare-ansible.sh tests/compared .github/workflows/ci.yml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compare converted playbooks with Ansible
+        if: steps.converter.outputs.changed == 'true'
+        run: |
+          pipx install --force --include-deps ansible==15.0.0
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/compare-ansible.sh "$PWD/target/debug/runcil"
 
       - name: Convert public Ansible roles
         if: runner.os == 'Linux'

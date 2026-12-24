@@ -560,14 +560,15 @@ impl Play<'_> {
                         reads.extend(self.reads_of(&b.ident));
                         self.bound(&b)
                     }
-                    _ => return Err(format!("{} does not have it", case.input.path)),
+                    // Ansible fails only a task that reads it.
+                    _ => Typed::nothing(name),
                 },
             };
             values.push((case.system.unwrap_or_default(), t));
         }
-        let first = values[0].1.ty.clone();
-        let ty = values
-            .iter()
+        let mut types = values.iter().filter(|(_, t)| !t.is_nothing());
+        let first = types.next().map_or(Ty::Empty, |(_, t)| t.ty.clone());
+        let ty = types
             .try_fold(first, |ty, (_, t)| ty.common(&t.ty))
             .ok_or("its values have different types in the files of the systems")?;
         match &ty {

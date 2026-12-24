@@ -1,0 +1,7 @@
+- set_fact: {macs: a53}
+  when: ver is version('5.3', '>=')
+- set_fact: {macs: a59}
+  when: ver is version('5.9', '>=')
+- set_fact: {macs: "{{ macs }}-more"}
+- set_fact: {macs: never}
+  when: ver is version('9.1', '>=')

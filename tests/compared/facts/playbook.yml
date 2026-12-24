@@ -1,0 +1,29 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    _pk:
+      default: base
+      Alpine: alp
+      Debian: deb
+      Debian-12: deb12
+      Debian-24: ubu24
+      RedHat-7: el7
+      RedHat: el
+    pk: "{{ _pk[ansible_os_family ~ '-' ~ ansible_distribution_major_version] | default(_pk[ansible_os_family] | default(_pk['default'])) }}"
+    _di: {default: any, Ubuntu: u, Rocky: r, ubuntu: low}
+    di: "{{ _di[ansible_distribution] | default(_di.default) }}"
+    lo: "{{ _di[ansible_distribution | lower] | default('nolow') }}"
+    _nu: {7: seven, '8': eight, "12": twelve}
+    nu: "{{ _nu[ansible_distribution_major_version] | default('none') }}"
+    _ne: {default: [d], Debian: {"12": [x, y], "11": [z]}, RedHat: {"9": [q]}}
+    ne: "{{ _ne['Debian'][ansible_distribution_major_version] | default(_ne['default']) }}"
+    _em: {default: crond, Alpine: "", Debian: cron}
+    em: "{{ _em[ansible_os_family] | default(_em['default']) }}"
+    et: "{{ _em[ansible_os_family] | default(_em['default'], true) }}"
+    _bo: {default: false, Debian: true}
+    bo: "{{ _bo[ansible_os_family] | default(_bo['default']) }}"
+  tasks:
+    - copy:
+        dest: "{{ out }}/values"
+        content: "{{ pk }} {{ di }} {{ lo }} {{ nu }} {{ ne | join(',') }} [{{ em }}] [{{ et }}] {{ bo }}\n"

@@ -1,0 +1,14 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    word: b
+  tasks:
+    - set_fact: {tool: hammer, items_: [a, b], n: 5}
+      when: flag | bool
+    - copy: {dest: "{{ out }}/1", content: "start"}
+    - copy: {dest: "{{ out }}/2", content: "{{ tool }}"}
+      when: word == 'a'
+    - set_fact: {other: "{{ tool }}y"}
+    - copy: {dest: "{{ out }}/3", content: "{{ other }}"}
+    - copy: {dest: "{{ out }}/9", content: "end"}

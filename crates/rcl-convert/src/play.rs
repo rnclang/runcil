@@ -157,7 +157,8 @@ pub struct State {
     computed: Vec<String>,
     /// The name of the step `facts` that the play needs.
     pub(crate) facts: Option<String>,
-    /// A comparison had the name of a system on which Runcil does not run.
+    /// A comparison had the name of a system or of a connection that Runcil
+    /// does not have.
     pub(crate) foreign: bool,
     /// The name of the step that finds systemd.
     pub(crate) systemd: Option<String>,
@@ -1673,6 +1674,7 @@ impl<'a> Play<'a> {
                 process,
                 env,
                 when: own,
+                changed: own_changed,
             } = op;
             let when = match own {
                 Some(own) => both(when.clone(), own),
@@ -1711,9 +1713,11 @@ impl<'a> Play<'a> {
             // command and shell always change something in Ansible.
             let changes = process
                 && changed_when.is_none()
+                && own_changed.is_none()
                 && (!notify.is_empty() || register.is_some() && self.reads_changed());
             let changed = changed_when
                 .clone()
+                .or(own_changed)
                 .or_else(|| changes.then(|| "true".to_owned()));
             if (host || process) && node.get("check_mode").is_some() {
                 // A step with readOnly has never changed something, whatever
