@@ -1,0 +1,86 @@
+name: Real systems
+
+# Runs the state operations on real systems: packages, users and groups in
+# containers, services with OpenRC and systemd. The test needs the mirrors of
+# the distributions, so it is not a part of CI. It runs every night, by hand,
+# and for a pull request that changes the operations, the packs or the test:
+# spec.lock pins the operations, and ci.yml the runtime.
+on:
+  schedule:
+    - cron: "53 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - spec.lock
+      - tests/run-state.sh
+      - tests/state/**
+      - .github/workflows/ci.yml
+      - .github/workflows/real-systems.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-systems-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  state:
+    name: State operations
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      HOST: x86_64-unknown-linux-gnu
+      TARGET: x86_64-unknown-linux-musl
+      # The C compiler for ring in the runtime, as in ci.yml.
+      CC_x86_64_unknown_linux_musl: clang -ffreestanding -nostdlibinc -DRING_CORE_NOSTDLIBINC=1
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # ci.yml holds the only copy of the revision.
+      - name: Read the revision of the runtime
+        id: runtime
+        run: |
+          revision=$(sed -n 's/^ *RUNTIME_REVISION: *//p' .github/workflows/ci.yml)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the runtime
+        uses: actions/checkout@v7
+        with:
+          repository: rnclang/runtime
+          ref: ${{ steps.runtime.outputs.revision }}
+          path: runtime
+
+      - name: Install the pinned toolchains
+        run: |
+          rustup toolchain install
+          cd runtime && rustup toolchain install
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            runtime -> target
+
+      - name: Build the pack
+        working-directory: runtime
+        run: |
+          cargo xtask spec
+          cargo xtask pack --target "$TARGET" > /dev/null
+
+      - name: Build the kit and runcil
+        run: |
+          cargo xtask spec
+          cargo xtask kit --host "$HOST" > /dev/null
+          cargo build --locked -p runcil
+
+      - name: Run the state operations
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          SYSTEMD=1 bash tests/run-state.sh "$PWD/target/debug/runcil" linux/amd64

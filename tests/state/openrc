@@ -1,0 +1,7 @@
+#!/sbin/openrc-run
+# The service of service.rcl for OpenRC.
+extra_started_commands="reload"
+
+start() { echo start >>/run/runcil-state.log; }
+stop() { echo stop >>/run/runcil-state.log; }
+reload() { echo reload >>/run/runcil-state.log; }

@@ -1,0 +1,15 @@
+# One step of package, with the arguments of the command line.
+param name: string
+param state: string = "present"
+param exact: string? = null
+param refresh: bool = false
+
+package name as step:
+    state: state
+    version: exact
+    refresh: refresh
+
+outputs:
+    changed: step.changed
+    installed: step.output.installed
+    removed: step.output.removed

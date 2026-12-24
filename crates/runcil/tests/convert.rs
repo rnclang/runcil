@@ -1666,9 +1666,9 @@ const ROWS: &[Row] = &[
             "- hosts: all\n  tasks:\n    - apt:\n        name: openssl\n        state: latest\n      notify: restart\n  handlers:\n    - name: restart\n      command: /bin/true\n",
         )],
         paths: &["a.yml"],
-        status: 1,
-        has: &["a.yml:3: not converted: state: latest with notify"],
-        lacks: &["sudo.package"],
+        status: 0,
+        has: &["package \"openssl\":\n    state: \"latest\"\n    notify: restart\n"],
+        lacks: &["not converted"],
     },
     Row {
         name: "a relative path with an unknown part",

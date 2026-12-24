@@ -1620,11 +1620,6 @@ impl<'a> Play<'a> {
             if !notify.is_empty() {
                 self.out_of_order(&notify, line);
                 self.st.notified.extend(notify.iter().cloned());
-                // changed is null after an upgrade, which notifies nothing.
-                let latest = Prop::expr("state", source::string("latest"));
-                if step.head == "package" && props.contains(&latest) {
-                    return Err("state: latest with notify is not converted: package cannot tell whether it upgraded something, and then notifies nothing; package.upgrade can tell".into());
-                }
                 if !host {
                     return Err(format!("{} cannot notify a handler", step.head));
                 }
