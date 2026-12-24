@@ -209,7 +209,7 @@ fn keys(
             && let Some(src) = v.get("src").and_then(Node::text)
             && let Some(template) = (files.template)(src)
         {
-            text(&template, None, files.known, out);
+            file_text(&template, None, files.known, out);
         }
         // A file that no loop reaches is read for itself.
         if (looped || depth > 0)
@@ -228,7 +228,7 @@ fn conditions(node: &Node, known: &Known, out: &mut HashMap<String, Uses>) {
         items.iter().for_each(|n| conditions(n, known, out));
     } else if let Some(t) = node.text() {
         if t.contains("{{") {
-            text(t, Some(&Ty::Bool), known, out);
+            file_text(t, Some(&Ty::Bool), known, out);
         } else if let Ok(e) = jinja::parse(t) {
             walk(&e, Some(&Ty::Bool), known, out);
         }
@@ -267,7 +267,7 @@ fn assertions(node: &Node, known: &Known, out: &mut HashMap<String, Uses>) {
     if let Some(items) = node.items() {
         items.iter().for_each(|n| assertions(n, known, out));
     } else if let Some(t) = node.text() {
-        let e = match jinja::pieces(t).as_deref() {
+        let e = match jinja::file_pieces(t).as_deref() {
             Ok([Piece::Insert(e)]) => Some(e.clone()),
             _ => jinja::parse(t).ok(),
         };
@@ -277,15 +277,26 @@ fn assertions(node: &Node, known: &Known, out: &mut HashMap<String, Uses>) {
     }
 }
 
-/// The uses in a template or a string.
+/// The uses in a string of a playbook.
 fn text(text: &str, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
-    let Ok(pieces) = jinja::pieces(text) else {
-        return;
-    };
+    if let Ok(pieces) = jinja::pieces(text) {
+        in_pieces(&pieces, want, known, out);
+    }
+}
+
+/// The uses in a template file or a condition, where a string reads its
+/// escapes.
+fn file_text(text: &str, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
+    if let Ok(pieces) = jinja::file_pieces(text) {
+        in_pieces(&pieces, want, known, out);
+    }
+}
+
+fn in_pieces(pieces: &[Piece], want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
     let alone = pieces.len() == 1;
     // The loops that are open: the variable, the list, and the uses around.
     let mut loops: Vec<(String, Expr, HashMap<String, Uses>)> = Vec::new();
-    for piece in &pieces {
+    for piece in pieces {
         match piece {
             Piece::Text(_) => {}
             Piece::Insert(e) => walk(e, want.filter(|_| alone), known, out),

@@ -1697,15 +1697,17 @@ impl<'a> Play<'a> {
     }
 
     fn env(&mut self, entries: &[(String, Arg)], node: &Node) -> Result<Vec<Prop>, Reason> {
-        let mut out: Vec<Prop> = Vec::new();
+        // A later entry takes the place of an earlier one with its name, and
+        // the process gets only that one.
+        let mut out: Vec<(Prop, bool)> = Vec::new();
         for (k, v) in entries {
             let value = self.text_of(v, node.line)?;
-            self.st.fed |= value.secret;
             let key = source::string(k);
-            out.retain(|p| p.key != key);
-            out.push(Prop::expr(&key, value.code));
+            out.retain(|(p, _)| p.key != key);
+            out.push((Prop::expr(&key, value.code), value.secret));
         }
-        Ok(out)
+        self.st.fed |= out.iter().any(|(_, secret)| *secret);
+        Ok(out.into_iter().map(|(p, _)| p).collect())
     }
 
     /// The handlers that `notify` names. It is an error if Ansible runs one

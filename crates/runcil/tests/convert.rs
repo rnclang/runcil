@@ -3975,6 +3975,38 @@ const ROWS: &[Row] = &[
         lacks: &["a.yml:13:", "a.yml:14:"],
     },
     Row {
+        name: "a backslash in the default of a parameter",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - command: b\n      when: \"{{ y | default('c\\\\nd') != 'e' }}\"\n    - debug: {msg: \"{{ z | default('e\\\\nf') }}\"}\n",
+            ),
+            ("templates/a.j2", "{{ x | default('a\\nb') }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "param x: string = \"a\\nb\"",
+            "param y: string = \"c\\nd\"",
+            "param z: string = 'e\\nf'",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a public value in the place of a secret of the environment",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  vars:\n    pw: !vault |\n      $ANSIBLE_VAULT;1.1;AES256\n      00\n  environment: {TOKEN: \"{{ pw }}\"}\n  tasks:\n    - command: env\n      environment: {TOKEN: public}\n      register: r\n    - debug: {msg: \"{{ r.stdout }}\"}\n    - command: env\n      environment: {OTHER: public}\n      register: s\n    - debug: {msg: \"{{ s.stdout }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "message r.text",
+            "a.yml:16: not converted: a secret in a message",
+        ],
+        lacks: &["a.yml:12: not converted"],
+    },
+    Row {
         name: "paths that the items of a loop give",
         files: &[(
             "a.yml",
