@@ -161,6 +161,10 @@ fn call(event: &Value) -> Option<Value> {
     }
 }
 
+/// The fields that name the frame of a step (events.md, section 2): events
+/// with the same values belong to one execution of one step.
+const FRAME: [&str; 4] = ["path", "at", "index", "key"];
+
 /// The entries of `calls` that the events of a dry run stand for
 /// (dry-run.md, section 10). The end of a step says what the dry run did
 /// with it, so it adds to the entry of its start. A step in the state
@@ -170,7 +174,7 @@ fn dry_run_calls(events: &[Value]) -> Vec<Value> {
     // The steps that started and did not end, with their places in `calls`.
     let mut open: Vec<([&Value; 4], usize)> = Vec::new();
     for event in events {
-        let step = ["at", "index", "key", "depth"].map(|key| &event[key]);
+        let step = FRAME.map(|key| &event[key]);
         if event["event"] != "finished" {
             if let Some(entry) = call(event) {
                 if event["event"] == "started" {
@@ -313,7 +317,7 @@ fn named_events(want: &[Value], events: &[Value]) -> Vec<Value> {
             continue;
         }
         let stream = usize::from(event["stream"] == "stderr");
-        let id = ["at", "index", "key", "attempt"].map(|key| &event[key]);
+        let id = (FRAME.map(|key| &event[key]), &event["attempt"]);
         let places = tries.entry(json!(id).to_string()).or_default();
         if let Some(place) = places[stream] {
             let text = [&named[place]["text"], &event["text"]]
