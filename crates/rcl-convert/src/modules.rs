@@ -90,10 +90,11 @@ pub enum Out {
 }
 
 /// The modules of the subset, by their short names.
-const MODULES: [&str; 36] = [
+const MODULES: [&str; 37] = [
     "apt",
     "dnf",
     "yum",
+    "pacman",
     "package",
     "service",
     "systemd",
@@ -140,7 +141,8 @@ pub fn short_name(module: &str) -> Option<&'static str> {
         .unwrap_or(module);
     if module.starts_with("ansible.posix.")
         && !matches!(short, "authorized_key" | "sysctl" | "mount")
-        || module.starts_with("community.general.") && !matches!(short, "timezone" | "ini_file")
+        || module.starts_with("community.general.")
+            && !matches!(short, "timezone" | "ini_file" | "pacman")
     {
         return None;
     }
@@ -196,7 +198,7 @@ pub fn form(module: &str) -> Form {
 /// Converts the call of `module`.
 pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<Out, Reason> {
     let ops = match module {
-        "apt" | "dnf" | "yum" | "package" => package(p, module, args, line)?,
+        "apt" | "dnf" | "yum" | "pacman" | "package" => package(p, module, args, line)?,
         "service" | "systemd" => service(p, module, args, line)?,
         "copy" | "template" => copy(p, module, args, line)?,
         "file" => file(p, args, line)?,
@@ -314,10 +316,11 @@ fn only_off(p: &mut Play<'_>, args: &mut Args, names: &[&str], line: usize) -> R
     Ok(())
 }
 
-/// Whether the task has `state: absent`.
+/// Whether the task has `state: absent`, or `removed` as a package manager
+/// says.
 fn removes(args: &Args) -> bool {
     let mut entries = args.entries.iter();
-    entries.any(|(k, v)| k == "state" && v.literal_text() == Some("absent"))
+    entries.any(|(k, v)| k == "state" && matches!(v.literal_text(), Some("absent" | "removed")))
 }
 
 /// The literal Boolean of the option `names`, if the call has it.
@@ -540,7 +543,7 @@ fn package(
 ) -> Result<Vec<Op>, Reason> {
     let names = match module {
         // An empty name is none for apt.
-        "apt" => args
+        "apt" | "pacman" => args
             .get(&["name", "package", "pkg"])
             .filter(|a| a.scalar() != Some(&Scalar::Null)),
         "package" => args.get(&["name"]),
@@ -569,9 +572,15 @@ fn package(
         }
         _ => update,
     };
-    let every = matches!(&names, Some(Arg::Scalar { value: Scalar::Str(s), .. }) if s == "*");
+    let every = module != "pacman"
+        && matches!(&names, Some(Arg::Scalar { value: Scalar::Str(s), .. }) if s == "*");
+    if module == "pacman" {
+        only_off(p, args, &["force", "remove_nosave"], line)?;
+    }
     // upgrade of apt: full and dist may remove packages, as allowRemove.
-    let (upgrade, allow_remove) = if module == "apt" {
+    let (upgrade, allow_remove) = if module == "pacman" {
+        (opt_bool(p, args, &["upgrade"], line)? == Some(true), false)
+    } else if module == "apt" {
         match args.get(&["upgrade"]) {
             None => (false, false),
             Some(a) => match a.literal_text().map(str::to_ascii_lowercase).as_deref() {
@@ -614,17 +623,27 @@ fn package(
         return Ok(vec![Op::host(step)]);
     }
     let Some(names) = names else {
-        if refresh == "true" && module == "apt" {
+        let command = match module {
+            "apt" => "apt-get update",
+            "pacman" => "pacman --sync --refresh",
+            _ => "",
+        };
+        if refresh == "true" && !command.is_empty() {
             // The state of no package.
             args.ignore(&["state"]);
-            return Ok(vec![Op::command(Step::new(
-                "exec",
-                Some(source::string("apt-get update")),
-            ))]);
+            let command = Some(source::string(command));
+            return Ok(vec![Op::command(Step::new("exec", command))]);
         }
         return Err(format!("{module} without name is not converted"));
     };
     package_names(module, &names)?;
+    if module == "pacman" && removes(args) {
+        p.note(
+            line,
+            "a group is not removed: pacman of Ansible removes the packages of a group with the name, and package only a package with it"
+                .into(),
+        );
+    }
     let mut version = None;
     let mut guard = None;
     let primary = match &names {
@@ -703,7 +722,7 @@ fn package(
     } else if refresh != "false" {
         step.prop("refresh", refresh);
     }
-    if module != "apt"
+    if !matches!(module, "apt" | "pacman")
         && let Some(a) = args.get(&["enablerepo"])
         && let Some(names) = repositories(p, &a, line)?
     {
@@ -1895,47 +1914,191 @@ fn trimmed(a: Arg) -> Arg {
 /// Unpacks an archive and gives a mode to all that it holds.
 const UNPACK: &str = r#"tar -xf "$1" -C "$2" && tar -tf "$1" | while IFS= read -r f; do [ -L "$2/$f" ] || chmod "$3" "$2/$f" || exit 1; done"#;
 
-/// `unarchive` of an archive that the machine has: `tar`, unless what it
-/// creates exists.
+/// `unarchive` of an archive that the machine has: `archive.extract`.
 fn unarchive(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let remote = opt_bool(p, args, &["remote_src"], line)?;
     let copy = opt_bool(p, args, &["copy"], line)?;
     if remote != Some(true) && copy != Some(false) {
         return Err("unarchive is converted only with remote_src: yes: a file of the playbook has to be on the machine first".into());
     }
+    args.ignore(&["list_files", "decrypt", "validate_certs", "io_buffer_size"]);
     let src = args.get(&["src"]).ok_or("unarchive needs src")?;
-    let text = match &src {
-        Arg::Scalar { raw, .. } => raw.trim(),
-        _ => return Err("unarchive needs one src".into()),
-    };
-    let tar = [
-        ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2",
-    ];
-    if !tar.iter().any(|end| text.ends_with(end)) {
-        return Err("unarchive is converted only for a src that ends with the name of a tar archive, such as .tar.gz".into());
-    }
+    let text = src.raw().ok_or("unarchive needs one src")?.trim();
     if text.contains("://") {
         return Err("a URL as src of unarchive is not converted: write get_url before it".into());
     }
-    let Some(creates) = args.get(&["creates"]) else {
-        return Err("unarchive without creates is not converted: Ansible compares the archive with the directory in each run, so name a file that it creates".into());
-    };
+    let format = archive_format(text)?;
     let from = p.path(&src, line)?;
-    let to = required_path(p, args, &["dest"], line)?;
-    let words = |list: &[&str]| list.iter().map(|w| source::string(w)).collect::<Vec<_>>();
-    let words = match args.get(&["mode"]) {
-        None => [words(&["tar", "-xf"]), vec![from], words(&["-C"]), vec![to]].concat(),
-        Some(a) => {
-            let mode = p.mode(&a, line)?;
-            let digits = mode
-                .strip_prefix("0o")
-                .ok_or("a computed mode of unarchive is not converted")?;
-            let script = words(&["sh", "-c", UNPACK, "sh"]);
-            [script, vec![from, to, source::string(digits)]].concat()
-        }
+    let dest = args.get(&["dest"]).ok_or("unarchive needs dest")?;
+    let below = dest
+        .raw()
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .to_owned();
+    let to = if below.is_empty() {
+        p.path(&dest, line)?
+    } else {
+        p.path(&Arg::string(&below), line)?
     };
+    let creates = args.get(&["creates"]);
+    if let Some(a) = args.get(&["mode"]) {
+        return unpack_with_mode(p, &a, creates.as_ref(), format, from, to, line);
+    }
+
+    let alias = p.import("std/archive");
+    let mut step = Step::new(&format!("{alias}.extract"), Some(from));
+    step.prop("to", to);
+    // The operation takes only a path that the archive brings, and Ansible
+    // any path.
+    let mut before = None;
+    if let Some(a) = &creates {
+        let path = p.path(a, line)?;
+        let inside = a
+            .raw()
+            .and_then(|c| c.strip_prefix(&below))
+            .is_some_and(|c| {
+                c.len() > 1 && c.starts_with('/') && !c.ends_with('/') && !c.contains("/.")
+            });
+        if inside {
+            step.prop("creates", path);
+        } else {
+            let (first, none, _) = look(p, &path);
+            before = Some((first, none));
+        }
+    }
+    if let Some(a) = args.get(&["extra_opts"])
+        && let Some(strip) = strip(&a)?
+    {
+        step.prop("strip", strip.to_string());
+    }
+    match format {
+        Format::Tar | Format::Zip => {}
+        Format::OtherZip => step.prop("format", source::string("zip")),
+        Format::Unknown => p.note(
+            line,
+            "the name of the archive has to say its format, as in .tar.gz or .zip: Ansible tries the programs one after the other".into(),
+        ),
+    }
+    let owned = args.has(&["owner", "group"]);
+    optional_string(p, args, &["owner"], "owner", &mut step, line)?;
+    optional_string(p, args, &["group"], "group", &mut step, line)?;
+    if !owned && matches!(format, Format::Tar | Format::Unknown) {
+        p.note(
+            line,
+            "the files belong to the user of the step: Ansible as root keeps the owners that a tar archive names".into(),
+        );
+    }
+    let step = Op::host(step);
+    Ok(match before {
+        None => vec![step],
+        Some((first, none)) => vec![
+            first,
+            Op {
+                when: Some(none),
+                counts: true,
+                ..step
+            },
+        ],
+    })
+}
+
+/// What the name of an archive says about its format.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    /// A tar, also a compressed one.
+    Tar,
+    /// A zip.
+    Zip,
+    /// A zip whose name `archive.extract` does not know.
+    OtherZip,
+    /// A variable has the end of the name.
+    Unknown,
+}
+
+fn archive_format(name: &str) -> Result<Format, Reason> {
+    let name = name.to_lowercase();
+    let tar = [".tar", ".tgz", ".tbz", ".tbz2", ".txz", ".tzst"];
+    let packed = name
+        .rsplit_once(".tar.")
+        .is_some_and(|(_, end)| !end.is_empty() && end.bytes().all(|b| b.is_ascii_alphanumeric()));
+    if packed || tar.iter().any(|end| name.ends_with(end)) {
+        Ok(Format::Tar)
+    } else if name.ends_with(".zip") {
+        Ok(Format::Zip)
+    } else if [".jar", ".war", ".ear"]
+        .iter()
+        .any(|end| name.ends_with(end))
+    {
+        Ok(Format::OtherZip)
+    } else if name.ends_with("}}") {
+        Ok(Format::Unknown)
+    } else {
+        Err("unarchive is converted only for a src with the name of a tar or a zip archive, such as .tar.gz".into())
+    }
+}
+
+/// The number of directories that `extra_opts` leaves out. Any other option
+/// is one of a program.
+fn strip(options: &Arg) -> Result<Option<u32>, Reason> {
+    let one = std::slice::from_ref(options);
+    let list = match options {
+        Arg::List(items) => items.as_slice(),
+        _ => one,
+    };
+    let mut words = Vec::new();
+    for item in list {
+        let text = item
+            .literal_text()
+            .ok_or("extra_opts of unarchive is converted only if it is literal")?;
+        words.extend(plain_words(text).ok_or("extra_opts of unarchive has an open quote")?);
+    }
+    let mut strip = None;
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        let (name, value) = match word.split_once('=') {
+            Some((name, value)) => (name.to_owned(), Some(value.to_owned())),
+            None => (word, None),
+        };
+        // GNU tar takes the start of a long option for the option.
+        if name.len() < "--strip".len() || !"--strip-components".starts_with(&name) {
+            return Err(format!(
+                "the option {name} in extra_opts of unarchive is not converted"
+            ));
+        }
+        let value = value.or_else(|| words.next()).unwrap_or_default();
+        let count = value
+            .parse()
+            .map_err(|_| "the number of --strip-components is not converted".to_owned())?;
+        strip = Some(count);
+    }
+    Ok(strip.filter(|n| *n > 0))
+}
+
+/// `unarchive` with `mode`, which holds for all files of the archive. The
+/// operation of the package keeps the modes of the archive, so `tar` and
+/// `chmod` do it.
+fn unpack_with_mode(
+    p: &mut Play<'_>,
+    mode: &Arg,
+    creates: Option<&Arg>,
+    format: Format,
+    from: String,
+    to: String,
+    line: usize,
+) -> Result<Vec<Op>, Reason> {
+    let (Some(creates), Format::Tar) = (creates, format) else {
+        return Err(
+            "mode of unarchive is converted only for a tar archive, and with creates".into(),
+        );
+    };
+    let mode = p.mode(mode, line)?;
+    let digits = mode
+        .strip_prefix("0o")
+        .ok_or("a computed mode of unarchive is not converted")?;
+    let mut words: Vec<_> = ["sh", "-c", UNPACK, "sh"].map(source::string).into();
+    words.extend([from, to, source::string(digits)]);
     let mut step = Step::new("exec", Some(format!("[{}]", words.join(", "))));
-    step.prop("creates", p.path(&creates, line)?);
+    step.prop("creates", p.path(creates, line)?);
     Ok(vec![Op::command(step)])
 }
 

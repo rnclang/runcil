@@ -583,7 +583,7 @@ fn operation_for(program: &str, first: Option<&str>) -> Option<&'static str> {
         ("systemctl", Some("reload")) => "service.reload",
         ("systemctl", Some("daemon-reload")) => "systemd.reload of std/systemd",
         ("systemctl", _) => "service",
-        ("apt" | "apt-get" | "dnf" | "yum" | "apk" | "zypper", _) => "package",
+        ("apt" | "apt-get" | "dnf" | "yum" | "apk" | "zypper" | "pacman", _) => "package",
         ("mkdir", _) => "directory",
         ("chown" | "chmod", _) => "file or directory, with owner, group and mode",
         ("ln", _) => "link",

@@ -14,4 +14,15 @@
     - unarchive: {src: "{{ out }}/tool.tar.gz", dest: "{{ out }}/modes", copy: false, mode: 0755, creates: "{{ out }}/modes/tool-{{ version }}/run"}
     - copy: {dest: "{{ out }}/plain/tool-1.2/run", content: "changed\n"}
     - unarchive: {src: "{{ out }}/tool.tar.gz", dest: "{{ out }}/plain", remote_src: true, creates: "{{ out }}/plain/tool-{{ version }}/run"}
+    - file: {path: "{{ out }}/{{ item }}", state: directory}
+      loop: [stripped, compared]
+    - unarchive: {src: "{{ out }}/tool.tar.gz", dest: "{{ out }}/stripped/", remote_src: true, extra_opts: [--strip-components=1], creates: "{{ out }}/stripped/run"}
+    - unarchive: {src: "{{ out }}/tool.tar.gz", dest: "{{ out }}/compared", remote_src: true}
+      register: first
+    - unarchive: {src: "{{ out }}/tool.tar.gz", dest: "{{ out }}/compared", remote_src: true}
+      register: second
+    - copy: {dest: "{{ out }}/compared/tool-1.2/run", content: "changed\n"}
+    - unarchive: {src: "{{ out }}/tool.tar.gz", dest: "{{ out }}/compared", remote_src: true}
+      register: third
+    - copy: {dest: "{{ out }}/changed", content: "{{ first is changed }} {{ second is changed }} {{ third is changed }}\n"}
     - file: {path: "{{ out }}/tool.tar.gz", state: absent}

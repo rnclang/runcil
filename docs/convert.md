@@ -197,7 +197,7 @@ where an item of a loop or the default of a parameter holds it.
 
 | Module | Runcil | Options |
 |---|---|---|
-| `apt`, `dnf`, `yum`, `package` | `package` | `name` (a list, a string with commas, or `name=version` for `apt`), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` as `refresh`, `enablerepo` of `dnf`, `yum` and `package` as `enableRepositories`. `cache_valid_time` other than 0 gives `refresh: true` too, as in Ansible. The time itself is left out, because `package` refreshes the index only before a change. A state from a variable can be `installed` or `removed` too, if the input has this value; a run that gives it in the place of another one fails. A list from a variable that is empty by default gets the condition `len(...) > 0`, because Ansible does nothing for an empty list and `package` needs a name. A run that gives an empty list in the place of another one fails. A version in a list of names, a pattern, a file, a URL and a group of packages are reported, and so is an empty list in the task. `apt` with only `update_cache` becomes `exec "apt-get update"`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf` and `yum` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` |
+| `apt`, `dnf`, `yum`, `pacman`, `package` | `package` | `name` (a list, a string with commas, or `name=version` for `apt`), `state` (`present`, `installed`, `latest`, `absent`, `removed`), `update_cache` as `refresh`, `enablerepo` of `dnf`, `yum` and `package` as `enableRepositories`. `cache_valid_time` other than 0 gives `refresh: true` too, as in Ansible. The time itself is left out, because `package` refreshes the index only before a change. A state from a variable can be `installed` or `removed` too, if the input has this value; a run that gives it in the place of another one fails. A list from a variable that is empty by default gets the condition `len(...) > 0`, because Ansible does nothing for an empty list and `package` needs a name. A run that gives an empty list in the place of another one fails. A version in a list of names, a pattern, a file, a URL and a group of packages are reported, and so is an empty list in the task. `apt` with only `update_cache` becomes `exec "apt-get update"`, and that of `pacman` `exec "pacman --sync --refresh"`. `name: "*"` with `state: latest`, and `upgrade: yes` or `safe` of `apt` and `upgrade: true` of `pacman`, become `package.upgrade`; `upgrade: full` and `dist` become `package.upgrade` with `allowRemove: true`. Without `allowRemove` the operation stops if the upgrade would remove a package, also one that a package with another name replaces; `dnf`, `yum` and `pacman` of Ansible make that replacement, so the converter writes a note for `name: "*"` of `dnf`, `yum` and `package` and for `upgrade` of `pacman`. A name of `pacman` can be a group of packages. The converter cannot see that: `package` installs the packages of the group and says `changed` in every run, and it removes none of them, so a removal gets a note. `force`, `remove_nosave`, `extra_args`, `reason` and the other options of `pacman` are reported |
 | `service`, `systemd` | `service`, `service.restart`, `service.reload` | `name`, `state` (`started`, `stopped`, `restarted`, `reloaded`), `enabled`. A state from a variable that can be `restarted` or `reloaded` becomes three steps, `service`, `service.restart` and `service.reload`, each with its condition. For another variable the step takes only `started` and `stopped`, and a note says so where the caller of a role can give a value. `daemon_reload` adds `systemd.reload` of `std/systemd` before. `scope` other than `system`, `masked` (also `masked: no`, which unmasks the unit) and `daemon_reexec` are reported. `no_block: yes` is left out with a note |
 | `template` | `file` | `src` (a file of `templates/`), `dest` and the options of `copy`, also for a symbolic link. `lstrip_blocks: yes` and `trim_blocks: no` are reported, and so is a template with options in a first line `#jinja2:`. A `dest` that ends with `/` gets the name of `src`, with its `.j2`, as in Ansible |
 | `copy` | `file` | `dest`, `content`, `src` (a file of `files/` next to the playbook, copied to `files/` of the result and declared as a resource), `owner`, `group`, `mode`, `validate`, `backup` (as `<dest>.bak`), `follow`. A `validate` whose `%s` is not the last word becomes a command of `sh`, such as `["sh", "-c", 'exec haproxy -f "$1" -c', "sh"]`. Where `dest` is a symbolic link, `file` writes the file behind it, which is `follow: yes`; without that Ansible puts a file in the place of the link. The first `copy`, `template` or `get_url` with this difference gets a note. A `dest` that ends with `/` gets the name of `src`. This directory has to exist, and Ansible creates it: a note says so once. Without the `/` the converter cannot see that `dest` is a directory, and the step fails there. With `force: no`, or a `force` that a variable decides, a step `fs.stat` looks for the file first. Where `force` is false, a file that exists stays as it is. Such a task with `changed_when` or `failed_when` is reported, because the step that writes does not run for a file that exists. `remote_src` is reported |
@@ -417,11 +417,23 @@ handler, or notify the first one earlier.
 with success: put the tasks after it into a group with the opposite condition.
 Every other value except `noop` is reported too.
 
-`unarchive` is converted only for a tar archive that the machine already has
-(`remote_src: true`), with `creates`: a step `exec` calls `tar`, and gives a
-`mode` to all files of the archive. Without `creates` it is reported, because
-Ansible then compares the archive with the directory in each run. So are a URL
-as `src` and a zip archive.
+`unarchive` becomes `archive.extract` of `std/archive`, if the machine already
+has the archive (`remote_src: true`). A URL as `src` and a file of the playbook
+are reported.
+
+- With `creates` below `dest` the operation does nothing if the path exists. It
+  fails if the archive does not bring that path. For a path somewhere else, a
+  step `fs.stat` looks for it first.
+- Without `creates` both compare the files with the archive in each run.
+- `--strip-components` in `extra_opts` becomes `strip`. Every other option of a
+  program is reported, and so are `include`, `exclude` and `keep_newer`.
+- The files belong to `owner` and `group`, or to the user of the step. Ansible
+  as root keeps the owners that a tar archive names, and a note says so.
+- The name of the archive decides about its format. Ansible tries one program
+  after the other.
+- `mode` holds for all files of the archive, which the operation does not do. A
+  task with `mode` becomes an `exec` with `tar` and `chmod`, and needs a tar
+  archive and `creates`.
 
 ## Roles
 
