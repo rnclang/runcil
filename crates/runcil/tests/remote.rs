@@ -391,14 +391,17 @@ fn an_error_before_the_start_ends_the_command() {
         assert_eq!(far.home("starts"), "start\n");
     }
 
-    // Others can enter the directory.
+    // Others can enter the directory, or it only has the bits that let nobody
+    // in, as in a home directory of Alpine.
     let dir = far.dir.join("home/open");
     fs::create_dir(&dir).unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).unwrap();
-    let output = far.runcil(&["run", "--remote=far", "--remote-dir=open", "hello.rcl"]);
-    let all = report(&output);
-    assert!(all.contains("its mode must be 0700"), "{all}");
-    assert_eq!(output.status.code(), Some(2));
+    for (mode, status) in [(0o750, 2), (0o701, 2), (0o2710, 2), (0o3700, 0)] {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        let output = far.runcil(&["run", "--remote=far", "--remote-dir=open", "hello.rcl"]);
+        let all = report(&output);
+        assert_eq!(output.status.code(), Some(status), "{mode:o}: {all}");
+        assert_eq!(all.contains("its mode must be 0700"), status == 2, "{all}");
+    }
 }
 
 /// A start removes what nobody needs any more, and nothing else.

@@ -35,8 +35,10 @@ rr_base() {
 	[ -d "$rr_dir" ] || return 1
 	rr_dir=$(cd "$rr_dir" && pwd -P) && cd "$rr_dir" || rr_fail "the directory $rr_dir cannot be entered"
 	set -- $(ls -ldn .)
+	# S and T are bits of the directory that let nobody in. A home directory of
+	# Alpine has the first one, and every directory in it gets it.
 	case $1 in
-	drwx------*) ;;
+	drwx--[-S]--[-T]*) ;;
 	*) rr_fail "others can enter the directory $rr_dir: its mode must be 0700" ;;
 	esac
 	[ "$3" = "$(id -u)" ] || rr_fail "the directory $rr_dir belongs to another user"
