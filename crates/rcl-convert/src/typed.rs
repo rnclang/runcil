@@ -548,6 +548,18 @@ impl Typed {
         }
     }
 
+    /// The value in a text, for a place where a test says that it is there.
+    pub fn there(self) -> Vec<Part> {
+        let string = self.ty == Ty::Str;
+        vec![Part::Code(Code {
+            code: self.code,
+            level: self.level,
+            string,
+            known: None,
+            given: Given::default(),
+        })]
+    }
+
     /// The parts of the text that Ansible writes for the value.
     pub fn into_parts(self) -> Result<Vec<Part>, String> {
         let t = self.present()?;

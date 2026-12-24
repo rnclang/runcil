@@ -4,7 +4,7 @@
 use crate::args::Arg;
 use crate::play::{Play, Reason};
 use crate::source::{self, Value};
-use crate::typed::{Absent, Part, Ty, Typed, inserted, shown, text_value};
+use crate::typed::{Absent, Part, Ty, Typed, inserted, level, shown, text_value};
 use crate::value::{Scalar, is_name};
 
 /// The longest command that stands on the line of its step.
@@ -90,6 +90,41 @@ impl Play<'_> {
         }
     }
 
+    /// The parts of the text of an option, with `usual` where the task or
+    /// `default(omit)` leaves it out.
+    pub fn parts_or(
+        &mut self,
+        a: Option<&Arg>,
+        usual: &str,
+        line: usize,
+    ) -> Result<Vec<Part>, Reason> {
+        let Some(a) = a else {
+            return Ok(vec![Part::Text(usual.to_owned())]);
+        };
+        let t = match a {
+            Arg::Scalar { text: Some(s), .. } => Typed::text(s),
+            _ => self.open_arg(a, Some(&Ty::Str), line)?,
+        };
+        if t.absent != Absent::Omit {
+            return t.into_parts();
+        }
+        if t.code == "null" {
+            return Ok(vec![Part::Text(usual.to_owned())]);
+        }
+        let usual = source::string(usual);
+        let code = if t.ty == Ty::Str {
+            format!("{} ?? {usual}", t.at(level::OR))
+        } else {
+            let there = Typed::joined(t.clone().there());
+            format!(
+                "{} if {} has value else {usual}",
+                there.code,
+                t.at(level::SUM)
+            )
+        };
+        Typed::new(code, Ty::Str, level::IF).into_parts()
+    }
+
     /// The value of an option with `default(omit)`, and `None` for another.
     pub fn left_out(&mut self, a: &Arg, want: &Ty, line: usize) -> Result<Option<Typed>, Reason> {
         let Some(Scalar::Template(_)) = a.scalar() else {
@@ -98,6 +133,27 @@ impl Play<'_> {
         let t = self.arg(a, Some(want), line)?;
         if t.absent != Absent::Omit {
             return Ok(None);
+        }
+        if t.ty == Ty::Str && *want == Ty::strings() {
+            // A module reads a text as names with commas between them.
+            let code = format!(
+                "[trim(g) for g in split({}, \",\") when trim(g) != \"\"] if {} has value else null",
+                t.code,
+                t.at(level::SUM)
+            );
+            return Ok(Some(Typed {
+                ty: want.clone(),
+                code,
+                level: level::ELSE,
+                ..t
+            }));
+        }
+        // No element of the loop has the field.
+        if t.ty == Ty::Empty {
+            return Ok(Some(Typed {
+                ty: want.clone(),
+                ..t
+            }));
         }
         if t.ty != *want {
             return Err("default(omit) of a value with another type is not converted".into());

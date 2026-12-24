@@ -1,0 +1,37 @@
+# Jobs in the tables of cron, which a program in bin/ keeps in files.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    hour: 4
+    jobs:
+      - {name: first, minute: "5", job: /bin/first, user: other}
+      - {name: second, special_time: daily, job: /bin/second}
+      - {name: gone, job: /bin/gone, state: absent}
+  tasks:
+    # A table with an entry of a person, a job of Ansible and one that is old.
+    - copy:
+        dest: "{{ out }}/table-me"
+        content: |
+          MAILTO=ops
+          1 2 3 4 5 /bin/own
+
+          #Ansible: old
+          0 1 * * * /bin/old
+          #Ansible: same
+          0 3 * * * /bin/same
+          #Ansible: gone
+          0 5 * * * /bin/gone
+    - cron: {name: old, minute: "30", hour: "{{ hour }}", job: "/bin/old > /dev/null 2>&1"}
+      register: old
+    - cron: {name: same, minute: "0", hour: "3", job: /bin/same}
+      register: same
+    - cron: {name: a new job, weekday: "1-5", minute: "*/10", hour: "8,20", day: "1", month: jan, job: "echo 50\\% > /dev/null"}
+      register: new
+    - cron: {name: none, state: absent}
+      register: none_of_it
+    - cron: {name: "{{ item.name }}", minute: "{{ item.minute | default(omit) }}", special_time: "{{ item.special_time | default(omit) }}", job: "{{ item.job }}", user: "{{ item.user | default(omit) }}", state: "{{ item.state | default('present') }}"}
+      loop: "{{ jobs }}"
+    - copy:
+        dest: "{{ out }}/changed"
+        content: "{{ old is changed }} {{ same is changed }} {{ new is changed }} {{ none_of_it is changed }}\n"

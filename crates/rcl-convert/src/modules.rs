@@ -7,7 +7,7 @@ use rcl_value::func::regex;
 use rcl_value::value::Value as Data;
 
 use crate::args::{Arg, Args, Form, plain_words, shell_words};
-use crate::expr::{checked_pattern, either};
+use crate::expr::{both, checked_pattern, either};
 use crate::jinja;
 use crate::line::unexpanded;
 use crate::options::expanded;
@@ -34,6 +34,8 @@ pub struct Op {
     /// The result of the task is that of this step and of the last one
     /// together.
     pub counts: bool,
+    /// It only looks at the machine for the steps after it.
+    pub looks: bool,
 }
 
 impl Op {
@@ -46,6 +48,7 @@ impl Op {
             when: None,
             changed: None,
             counts: false,
+            looks: false,
         }
     }
 
@@ -58,6 +61,7 @@ impl Op {
             when: None,
             changed: None,
             counts: false,
+            looks: false,
         }
     }
 
@@ -70,6 +74,7 @@ impl Op {
             when: None,
             changed: None,
             counts: false,
+            looks: false,
         }
     }
 }
@@ -85,7 +90,7 @@ pub enum Out {
 }
 
 /// The modules of the subset, by their short names.
-const MODULES: [&str; 32] = [
+const MODULES: [&str; 33] = [
     "apt",
     "dnf",
     "yum",
@@ -118,6 +123,7 @@ const MODULES: [&str; 32] = [
     "sysctl",
     "timezone",
     "unarchive",
+    "cron",
 ];
 
 /// The short name of a module of the subset, or `None` for any other
@@ -259,6 +265,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         "yum_repository" => yum_repository(p, args, line)?,
         "sysctl" => sysctl(p, args, line)?,
         "timezone" => timezone(p, args, line)?,
+        "cron" => cron(p, args, line)?,
         "unarchive" => unarchive(p, args, line)?,
         "setup" => {
             if !args.entries.is_empty() {
@@ -990,9 +997,11 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
     if opt_bool(p, args, &["follow"], line)? != Some(true) {
         p.note(line, THROUGH_LINKS.into());
     }
-    if opt_bool(p, args, &["force"], line)? == Some(false) {
-        return Err("force: no is not converted: file always writes the content".into());
-    }
+    // Without force, a file that exists stays as it is, with its attributes.
+    let force = match args.get(&["force"]) {
+        Some(a) => Some(p.cond(&a, line)?).filter(|f| f.constant() != Some(true)),
+        None => None,
+    };
     // Ansible removes the line break after a tag and keeps the spaces before
     // it, unless these options say otherwise.
     for (key, usual) in [("trim_blocks", true), ("lstrip_blocks", false)] {
@@ -1000,7 +1009,7 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
             return Err(format!("{key}: {} is not converted", !usual));
         }
     }
-    let mut step = Step::new("file", Some(dest));
+    let mut step = Step::new("file", Some(dest.clone()));
     match (args.get(&["content"]), src) {
         (Some(_), Some(_)) => return Err("copy with content and src is not converted".into()),
         (Some(c), None) => {
@@ -1031,7 +1040,80 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
         let path = dest_text.ok_or("backup with a computed dest is not converted")?;
         step.prop("backup", source::string(&format!("{path}.bak")));
     }
-    Ok(vec![Op::host(step)])
+    let Some(force) = force else {
+        return Ok(vec![Op::host(step)]);
+    };
+    let (first, none, _) = look(p, &dest);
+    let write = Op {
+        when: Some(either(force, none)),
+        ..Op::host(step)
+    };
+    Ok(vec![first, write])
+}
+
+/// A step that looks for `path`, with the tests that nothing and that
+/// something is there.
+fn look(p: &mut Play<'_>, path: &str) -> (Op, Typed, Typed) {
+    let alias = p.free_ident("found");
+    let none = format!("{alias}.output == null");
+    let some = format!("{alias}.output != null");
+    let mut step = Step::new("fs.stat", Some(path.to_owned()));
+    step.alias = Some(alias);
+    let test = |yes: &str, no: &str| Typed::test(yes.into(), level::TEST, no.into(), level::TEST);
+    let op = Op {
+        looks: true,
+        ..Op::host(step)
+    };
+    (op, test(&none, &some), test(&some, &none))
+}
+
+/// `state: touch`: an empty file if there is none. A file that exists gets
+/// the time of now, unless both times are kept, and the attributes.
+fn touch(p: &mut Play<'_>, args: &mut Args, path: String, line: usize) -> Result<Vec<Op>, Reason> {
+    let mut kept = 0;
+    for key in ["modification_time", "access_time"] {
+        match args.get(&[key]).as_ref().map(Arg::literal_text) {
+            None | Some(Some("now")) => {}
+            Some(Some("preserve")) => kept += 1,
+            Some(_) => return Err(format!("this {key} is not converted")),
+        }
+    }
+    if kept == 1 {
+        return Err("a touch that keeps one of the two times is not converted".into());
+    }
+    let (first, none, some) = look(p, &path);
+    let mut same = Step::new("file", Some(path.clone()));
+    attributes(p, args, &mut same, line)?;
+    let mut new = Step::new("file", Some(path.clone()));
+    new.prop("content", source::string(""));
+    new.props.extend(same.props.iter().cloned());
+    let mut ops = vec![
+        first,
+        Op {
+            when: Some(none),
+            ..Op::host(new)
+        },
+    ];
+    if kept == 0 {
+        let words = [source::string("touch"), source::string("-c"), path];
+        let step = Step::new("exec", Some(format!("[{}]", words.join(", "))));
+        ops.push(Op {
+            when: Some(some.clone()),
+            changed: Some("true".into()),
+            ..Op::command(step)
+        });
+    }
+    if !same.props.is_empty() {
+        ops.push(Op {
+            when: Some(some),
+            ..Op::host(same)
+        });
+    }
+    let last = ops.len() - 1;
+    for op in &mut ops[1..last] {
+        op.counts = true;
+    }
+    Ok(ops)
 }
 
 fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
@@ -1053,17 +1135,11 @@ fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
         return Err("follow: no is not converted".into());
     }
     let step = match state.as_str() {
+        "touch" => return touch(p, args, path, line),
         "directory" => {
             let mut step = Step::new("directory", Some(path));
             attributes(p, args, &mut step, line)?;
-            if let Some(m) = step.get("mode")
-                && let Some(n) = m
-                    .strip_prefix("0o")
-                    .and_then(|o| i64::from_str_radix(o, 8).ok())
-                && n > 0o777
-            {
-                return Err(format!("the mode {m} of a directory is not converted"));
-            }
+            fits_directory(&step)?;
             step
         }
         "link" => {
@@ -1071,7 +1147,7 @@ fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
             let to = args.get(&["src"]).ok_or("file needs src for a link")?;
             step.prop("to", p.link_target(&to, line)?);
             if args.has(&["owner", "group", "mode"]) {
-                return Err("owner, group and mode of a link are not converted".into());
+                return attributes_behind(p, args, step, &to, line);
             }
             step
         }
@@ -1088,6 +1164,67 @@ fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
         s => return Err(format!("the state {s} of file is not converted")),
     };
     Ok(vec![Op::host(step)])
+}
+
+/// The mode of a step `directory` has no bits beside the permissions.
+fn fits_directory(step: &Step) -> Result<(), Reason> {
+    if let Some(m) = step.get("mode")
+        && let Some(n) = m
+            .strip_prefix("0o")
+            .and_then(|o| i64::from_str_radix(o, 8).ok())
+        && n > 0o777
+    {
+        return Err(format!("the mode {m} of a directory is not converted"));
+    }
+    Ok(())
+}
+
+/// The owner, the group and the mode of a link. Ansible sets them on what the
+/// link points to, and leaves them out if nothing is there.
+fn attributes_behind(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    link: Step,
+    to: &Arg,
+    line: usize,
+) -> Result<Vec<Op>, Reason> {
+    let target = p.path(to, line).map_err(|_| {
+        "owner, group and mode of a link are converted only with a whole path as src".to_owned()
+    })?;
+    let (first, _, some) = look(p, &target);
+    let kind = format!(
+        "{}.output.kind",
+        first.step.alias.as_deref().unwrap_or_default()
+    );
+    let is = |yes: &str, no: &str| {
+        Typed::test(
+            format!("{kind} {yes} \"directory\""),
+            level::TEST,
+            format!("{kind} {no} \"directory\""),
+            level::TEST,
+        )
+    };
+    let mut file = Step::new("file", Some(target.clone()));
+    attributes(p, args, &mut file, line)?;
+    let mut directory = Step::new("directory", Some(target));
+    directory.props.extend(file.props.iter().cloned());
+    fits_directory(&directory)?;
+    Ok(vec![
+        Op {
+            counts: true,
+            ..Op::host(link)
+        },
+        first,
+        Op {
+            when: Some(both(some.clone(), is("!=", "=="))),
+            counts: true,
+            ..Op::host(file)
+        },
+        Op {
+            when: Some(both(some, is("==", "!="))),
+            ..Op::host(directory)
+        },
+    ])
 }
 
 /// `insertafter` and `insertbefore` are converted only where they say what
@@ -1846,6 +1983,84 @@ fn timezone(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, R
     }])
 }
 
+/// `cron`: `cron.job`, which finds the entries of Ansible by their comment
+/// line.
+fn cron(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    if opt_bool(p, args, &["env"], line)? == Some(true) {
+        return Err("a variable of a table of cron is not converted".into());
+    }
+    if opt_bool(p, args, &["disabled"], line)? == Some(true) {
+        return Err("a job that is disabled is not converted".into());
+    }
+    if opt_bool(p, args, &["backup"], line)? == Some(true) {
+        return Err("backup of cron is not converted".into());
+    }
+    if let Some(a) = args.get(&["cron_file"])
+        && p.left_out(&a, &Ty::Str, line)?
+            .is_none_or(|t| t.code != "null")
+    {
+        return Err(
+            "cron_file is not converted: write the file in /etc/cron.d with a step file".into(),
+        );
+    }
+    let name = required(p, args, &["name"], line)?;
+    let alias = p.import("std/cron");
+    let mut step = Step::new(&format!("{alias}.job"), Some(name));
+    let words = [("present", "present"), ("absent", "absent")];
+    state(p, args, "present", &words, &mut step, line)?;
+    let removes = args
+        .entries
+        .iter()
+        .any(|(k, v)| k == "state" && v.literal_text() == Some("absent"));
+    let mut fields = Vec::new();
+    for names in [
+        ["minute", ""],
+        ["hour", ""],
+        ["day", "dom"],
+        ["month", ""],
+        ["weekday", "dow"],
+    ] {
+        if !fields.is_empty() {
+            fields.push(Part::Text(" ".into()));
+        }
+        fields.append(&mut p.parts_or(args.get(&names).as_ref(), "*", line)?);
+    }
+    let fields = Typed::joined(fields);
+    let schedule = match args.get(&["special_time"]) {
+        None => fields.code,
+        Some(a) => match p.left_out(&a, &Ty::Str, line)? {
+            // No element of the loop has the field.
+            Some(t) if t.code == "null" => fields.code,
+            Some(t) => {
+                let word =
+                    Typed::joined([vec![Part::Text("@".into())], t.clone().there()].concat());
+                format!(
+                    "{} if {} has value else {}",
+                    word.code,
+                    t.at(level::SUM),
+                    fields.code
+                )
+            }
+            None => {
+                let word = p.open_text(&a, line)?.into_parts()?;
+                Typed::joined([vec![Part::Text("@".into())], word].concat()).code
+            }
+        },
+    };
+    let job = args.get(&["job", "value"]);
+    if !removes {
+        step.prop("schedule", schedule);
+        let job = match job.ok_or("cron needs job")? {
+            Arg::Scalar { raw, .. } => Arg::string(raw.trim_matches(['\r', '\n'])),
+            _ => return Err("the job of cron is no text".into()),
+        };
+        step.prop("command", p.string(&job, line)?);
+    }
+    optional_string(p, args, &["user"], "user", &mut step, line)?;
+    step.prop("marker", source::string("#Ansible: "));
+    Ok(vec![Op::host(step)])
+}
+
 /// `assert`: a step `fail` with the opposite condition. A text of the task
 /// stands for all conditions, and without one each condition has a step that
 /// names it. A condition that the types and the values of the scenario make
@@ -2016,7 +2231,28 @@ fn pause(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
     ))])
 }
 
-/// The parts of a line of sources.list: `deb [options] url suite parts`.
+/// The words of a text. An insertion belongs to the word that has it.
+fn words_of(text: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let (mut depth, mut start) = (0, None);
+    for (at, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        if c.is_whitespace() && depth <= 0 {
+            words.extend(start.take().map(|s: usize| &text[s..at]));
+        } else {
+            start.get_or_insert(at);
+        }
+    }
+    words.extend(start.map(|s| &text[s..]));
+    words
+}
+
+/// The parts of a line of sources.list: `deb [options] url suite parts`, each
+/// as the playbook writes it.
 fn deb_line(line: &str) -> Result<(String, String, Vec<String>, Option<String>), Reason> {
     let rest = line
         .trim()
@@ -2028,7 +2264,7 @@ fn deb_line(line: &str) -> Result<(String, String, Vec<String>, Option<String>),
         let (options, tail) = after
             .split_once(']')
             .ok_or("the options of the repository are not closed")?;
-        for option in options.split_whitespace() {
+        for option in words_of(options) {
             match option.split_once('=') {
                 Some(("arch", a)) if !a.contains(',') => arch = Some(a.to_owned()),
                 _ => {
@@ -2040,7 +2276,7 @@ fn deb_line(line: &str) -> Result<(String, String, Vec<String>, Option<String>),
         }
         rest = tail.trim();
     }
-    let mut words = rest.split_whitespace();
+    let mut words = words_of(rest).into_iter();
     let url = words.next().ok_or("the repository has no URL")?.to_owned();
     let suite = words
         .next()
@@ -2065,12 +2301,22 @@ fn repository_name(words: &[&str]) -> String {
         .join("_")
 }
 
+/// Whether the playbook shows the parts of the line, which can have
+/// insertions but no statements.
+fn is_plain_line(raw: &str) -> bool {
+    raw.trim().starts_with("deb ") && !raw.contains("{%") && !raw.contains("{#")
+}
+
 fn apt_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let repo = args.get(&["repo"]).ok_or("apt_repository needs repo")?;
-    let repo = repo
-        .literal_text()
-        .ok_or("a repo that is not literal is not converted")?
-        .to_owned();
+    let computed = repo.literal_text().is_none();
+    let repo = match &repo {
+        Arg::Scalar { raw, .. } if !computed || is_plain_line(raw) => raw.trim().to_owned(),
+        _ => return Err("a repo that a variable gives is not converted".into()),
+    };
+    if computed && p.task_loops() {
+        return Err("a repo that is not literal is not converted in a loop".into());
+    }
     if let Some(a) = args.get(&["state"])
         && a.literal_text() != Some("present")
     {
@@ -2078,7 +2324,12 @@ fn apt_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
     }
     let (url, suite, components, arch) = deb_line(&repo)?;
     let alias = p.import("std/apt");
-    let mut step = Step::new(&format!("{alias}.repository"), Some(source::string(&url)));
+    let mut part = |text: &str| p.string(&Arg::string(text), line);
+    let (url_code, suite_code) = (part(&url)?, part(&suite)?);
+    let parts = components.iter().map(|c| part(c));
+    let parts: Vec<String> = parts.collect::<Result<_, _>>()?;
+    let arch_code = arch.as_deref().map(part).transpose()?;
+    let mut step = Step::new(&format!("{alias}.repository"), Some(url_code));
     if args.has(&["filename"]) {
         if let Some(name) = args.get(&["filename"]).as_ref().and_then(Arg::literal_text)
             && p.project.repository(name, &repo)
@@ -2104,13 +2355,12 @@ fn apt_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
         }
         step.prop("name", source::string(&name));
     }
-    step.prop("suite", source::string(&suite));
+    step.prop("suite", suite_code);
     if components != ["main"] {
-        let parts: Vec<String> = components.iter().map(|c| source::string(c)).collect();
         step.prop("components", format!("[{}]", parts.join(", ")));
     }
-    if let Some(a) = arch {
-        step.prop("arch", source::string(&a));
+    if let Some(a) = arch_code {
+        step.prop("arch", a);
     }
     if opt_bool(p, args, &["update_cache", "update-cache"], line)? != Some(false) {
         p.st.stale_index = true;
@@ -2188,7 +2438,7 @@ fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Re
     let dest = p.path(&dest, line)?;
     p.note(line, THROUGH_LINKS.into());
     let mut step = Step::new("net.download", Some(url));
-    step.prop("to", dest);
+    step.prop("to", dest.clone());
     if let Some(a) = args.get(&["mode"]) {
         let v = p.mode(&a, line)?;
         step.prop("mode", v);
@@ -2215,7 +2465,17 @@ fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Re
     if opt_bool(p, args, &["validate_certs"], line)? == Some(false) {
         return Err("validate_certs: no is not converted".into());
     }
-    Ok(vec![Op::host(step)])
+    if !args.has(&["owner", "group"]) {
+        return Ok(vec![Op::host(step)]);
+    }
+    let mut own = Step::new("file", Some(dest));
+    optional_string(p, args, &["owner"], "owner", &mut own, line)?;
+    optional_string(p, args, &["group"], "group", &mut own, line)?;
+    let load = Op {
+        counts: true,
+        ..Op::host(step)
+    };
+    Ok(vec![load, Op::host(own)])
 }
 
 fn uri(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
