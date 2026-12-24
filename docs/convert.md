@@ -1,18 +1,23 @@
 # Converting Ansible playbooks
 
-`runcil convert` turns Ansible playbooks, roles and inventories into Runcil
-scenarios, modules and inventory files. You run it once, read the result and then own it. It follows
-`spec/tool.md`, section "convert", of the specification.
+`runcil convert` turns Ansible playbooks, roles, files of tasks and
+inventories into Runcil scenarios, modules and inventory files. You run it once,
+read the result and then own it. It follows `spec/tool.md`, section "convert",
+of the specification.
 
 ```sh
 runcil convert site.yml -o converted
 runcil convert web.yml db.yml -o converted
 runcil convert roles/webserver -o modules/webserver
+runcil convert tasks/setup.yml -o modules/setup
 runcil convert site.yml inventories/production/hosts -o converted
 ```
 
 A playbook brings the roles, the files of tasks and the playbooks that it
-names, so they need no path of their own.
+names, so they need no path of their own. A file of tasks can also be the input
+itself: it becomes a module, and the variables that it reads and does not set
+become parameters. It finds templates and other files next to itself, because
+nothing says to which role it belongs.
 
 The command reads the input as data. It evaluates no expression, runs no
 program, connects to no machine and needs neither Ansible nor Python. It

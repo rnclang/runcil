@@ -367,9 +367,10 @@ Both remove what a download left that was interrupted a day ago or earlier.
         "convert",
         "usage: runcil convert path... -o dir
 
-Converts Ansible playbooks into Runcil source below dir, which it creates.
-A play becomes a scenario file: book.yml gives book.rcl, or book-1.rcl,
-book-2.rcl and so on for several plays. The files that copy reads from
+Converts Ansible playbooks, roles, files of tasks and inventories into Runcil
+source below dir, which it creates. A play becomes a scenario file: book.yml
+gives book.rcl, or book-1.rcl, book-2.rcl and so on for several plays. A role
+and a file of tasks become a module. The files that copy reads from
 files/ are copied to dir/files. convert reads the input as data: it runs
 nothing, connects to no machine and replaces no file.
 

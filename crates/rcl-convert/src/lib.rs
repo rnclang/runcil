@@ -99,10 +99,12 @@ impl Conversion {
     }
 }
 
-/// Converts the playbooks, the roles and the inventories that `paths` name.
+/// Converts the playbooks, the roles, the files of tasks and the inventories
+/// that `paths` name.
 pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
     let project = Project::default();
     let mut playbooks = Vec::new();
+    let mut tasks = Vec::new();
     let mut inventories = Vec::new();
     for path in paths {
         let shown = path.to_string_lossy().into_owned();
@@ -123,6 +125,8 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
         }
         if is_inventory(path, &text) {
             inventories.push((path, text));
+        } else if holds_tasks(path, &text, 0)? {
+            tasks.push(path);
         } else {
             playbooks.push((path, text));
         }
@@ -154,6 +158,16 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
             variable_files(&project, path);
         }
         playbook(&project, path, text, false)?;
+    }
+    // One module serves a file and all that include it. The types of its
+    // parameters come from the values there, so these go first.
+    while !tasks.is_empty() {
+        let free = |path: &&PathBuf| {
+            let mut others = tasks.iter().filter(|other| *other != path);
+            !others.any(|other| roles::includes_file(&project, other, path))
+        };
+        let next = tasks.iter().position(free).unwrap_or(0);
+        roles::convert_tasks(&project, tasks.remove(next))?;
     }
     project.finish()
 }
@@ -189,6 +203,70 @@ fn is_inventory(path: &Path, text: &str) -> bool {
             plays.iter().any(|p| p.entries().is_some())
         }),
         Some(_) => true,
+    }
+}
+
+/// Whether the file `path` with this text is a list of tasks and not of plays.
+/// A list that has both, or neither, is an error.
+fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
+    const PLAY: [&str; 7] = [
+        "hosts",
+        "import_playbook",
+        "tasks",
+        "pre_tasks",
+        "post_tasks",
+        "roles",
+        "handlers",
+    ];
+    // The conversion of a playbook reports an error of the syntax, and a file
+    // that is no list of mappings.
+    let Ok(doc) = yaml::parse(text) else {
+        return Ok(false);
+    };
+    let Some(entries) = doc.items() else {
+        return Ok(false);
+    };
+    if entries.iter().any(|node| node.entries().is_none()) {
+        return Ok(false);
+    }
+    let value = |node: &yaml::Node, names: &[&str]| {
+        let mut entries = node.entries().unwrap_or_default().iter();
+        let found = entries.find(|(key, _)| {
+            let key = key.text().unwrap_or_default();
+            names.contains(&key.strip_prefix("ansible.builtin.").unwrap_or(key))
+        });
+        found.map(|(_, value)| value.clone())
+    };
+    let play = |node: &&yaml::Node| value(node, &PLAY).is_some();
+    let include = |node: &yaml::Node| value(node, &["include"]);
+    let task = |node: &&yaml::Node| {
+        let empty = node.entries().is_none_or(<[_]>::is_empty);
+        !empty && !play(node) && include(node).is_none()
+    };
+    let error = |line: usize, text: String| Error(format!("{}:{line}: {text}", path.display()));
+    match (entries.iter().find(task), entries.iter().find(play)) {
+        (Some(task), Some(play)) => Err(error(
+            task.line,
+            format!(
+                "the file has a task here and a play in line {}: a file holds plays or tasks",
+                play.line
+            ),
+        )),
+        (Some(_), None) => Ok(true),
+        (None, Some(_)) => Ok(false),
+        (None, None) => {
+            // Before Ansible 2.16, include names a playbook or a file of tasks.
+            let Some(name) = entries.iter().find_map(include) else {
+                let text = "the list has neither plays nor tasks";
+                return Err(error(doc.line, text.into()));
+            };
+            let name = name.text().unwrap_or_default();
+            let name = name.split_whitespace().next().unwrap_or_default();
+            let file = path.parent().unwrap_or(Path::new("")).join(name);
+            // A file can include itself.
+            let text = std::fs::read_to_string(&file).ok().filter(|_| depth < 16);
+            Ok(text.is_some_and(|text| holds_tasks(&file, &text, depth + 1).unwrap_or(false)))
+        }
     }
 }
 
