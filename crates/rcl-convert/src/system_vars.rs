@@ -1,11 +1,13 @@
 //! The files of variables that `include_vars` reads. The name of the file is
 //! literal, or holds the family or the distribution of the system: then each
-//! variable becomes a `match` over the fact.
+//! variable becomes a `match` over the fact. With a condition, or where the
+//! version of the system or a list of names decides, it becomes an `if`.
 
 use std::path::Path;
 
 use crate::args::{Arg, Args};
-use crate::expr::{DISTRIBUTIONS, FAMILIES};
+use crate::by_system::{self, Names, Rule, guard};
+use crate::expr::{DISTRIBUTIONS, FAMILIES, replaced};
 use crate::jinja::{self, Expr, Piece};
 use crate::modules;
 use crate::play::{
@@ -14,7 +16,7 @@ use crate::play::{
 };
 use crate::roles::Give;
 use crate::source::{self, Item, Value};
-use crate::typed::{Given, Ty, Typed, level};
+use crate::typed::{Absent, Given, Ty, Typed, level};
 use crate::value::{self, Scalar};
 use crate::yaml::Node;
 
@@ -34,6 +36,27 @@ enum Name {
         lower: bool,
         /// The text after it.
         after: String,
+    },
+}
+
+const FACT_IS_SET: &str = "a variable of the playbook has the name of the fact in include_vars, so the file does not depend on the system: write its name";
+
+/// How the system chooses one of the files.
+enum Choice {
+    /// There is one file for every system.
+    One,
+    /// A `match` over the fact.
+    Match(String),
+    /// The first file whose condition is true.
+    Rules {
+        /// The conditions of the files.
+        rules: Vec<Rule>,
+        /// The last file is the one for every other system.
+        whole: bool,
+        /// What has a value where the condition of the task is false.
+        outside: Vec<String>,
+        /// The condition of the task.
+        when: Box<Typed>,
     },
 }
 
@@ -155,9 +178,15 @@ impl Play<'_> {
                 if module == Some("include_vars")
                     && let Ok(mut args) = Args::of("include_vars", v, modules::form("include_vars"))
                     && n.get("args").is_none_or(|a| args.extend(a).is_ok())
-                    && let Some(Ok(name)) = file_in(&mut args).map(|a| Name::of(&a))
+                    && let Some(file) = file_in(&mut args)
                 {
-                    out.extend(self.cases(&name).into_iter().map(|c| (c.input, c.vars)));
+                    let cases = match Name::of(&file) {
+                        Ok(name) => self.cases(&name),
+                        Err(_) => self
+                            .rules(n, &file)
+                            .map_or_else(|_| Vec::new(), |(_, rules, _)| self.files_of(&rules)),
+                    };
+                    out.extend(cases.into_iter().map(|c| (c.input, c.vars)));
                 }
                 todo.push(v);
             }
@@ -180,18 +209,19 @@ impl Play<'_> {
         node: &Node,
         file: &Arg,
         inh: &Inherit,
+        when: &Typed,
         looped: bool,
     ) -> Result<Vec<Item>, Reason> {
-        if node.get("when").is_some() || !inh.when.is_empty() {
-            return Err("include_vars with a condition is not converted: write each value as an expression with if and else".into());
-        }
         let selected = self.settable(node, inh, looped, "include_vars")?;
         if inh.ignore_errors {
             return Err("include_vars with ignore_errors is not converted: a scenario ends where a system has no variables".into());
         }
+        if when.constant() != Some(true) || Name::of(file).is_err() {
+            return self.chosen_vars(node, file, inh, when, selected);
+        }
         let name = Name::of(file)?;
         let cases = self.cases(&name);
-        let subject = match &name {
+        let choice = match &name {
             Name::Literal(file) if cases.is_empty() => {
                 return Err(format!("include_vars names {file}, which is not in vars/"));
             }
@@ -201,17 +231,114 @@ impl Play<'_> {
                         .into(),
                 );
             }
-            Name::Literal(_) => None,
+            Name::Literal(_) => Choice::One,
             Name::System { fact, .. } => {
                 let t = self.expr(fact, None, node.line)?;
                 if !matches!(t.ty, Ty::Family | Ty::Distribution) {
-                    return Err("a variable of the playbook has the name of the fact in include_vars, so the file does not depend on the system: write its name".into());
+                    return Err(FACT_IS_SET.into());
                 }
-                Some(t.code)
+                Choice::Match(t.code)
             }
         };
         self.unused(&name, &cases, node.line);
-        let mut waiting = self.included_names(&cases)?;
+        self.block_of(node, inh, &cases, &choice, selected)
+    }
+
+    /// Whether the task includes variables from the first file that exists.
+    pub(crate) fn chooses_vars(&self, node: &Node) -> bool {
+        let entries = node.entries().unwrap_or_default().iter();
+        let mut vars =
+            entries.filter(|(k, _)| k.text().and_then(modules::short_name) == Some("include_vars"));
+        vars.any(|(_, v)| by_system::loops(node, &Arg::of(v.get("file").unwrap_or(v))))
+    }
+
+    /// The files that the task `node` chooses from.
+    fn rules(&self, node: &Node, file: &Arg) -> Result<(bool, Vec<Rule>, Vec<String>), Reason> {
+        if let Some(name) = file.literal_text() {
+            let rule = Rule::always(name.trim());
+            return Ok((false, vec![rule], Vec::new()));
+        }
+        let names = Names::of(node, file).ok_or("include_vars is converted only for files that facts of the system choose: write the other variables into vars or give them as parameters")??;
+        let dirs = self.search();
+        let dirs: Vec<_> = dirs
+            .iter()
+            .flat_map(|d| [d.join("vars"), d.clone()])
+            .collect();
+        let (rules, unknown) = names.rules(&dirs, node.get("when"))?;
+        Ok((names.skip, rules, unknown))
+    }
+
+    fn files_of(&self, rules: &[Rule]) -> Vec<Case> {
+        let load = |rule: &Rule| {
+            let path = source_file(&self.search(), "vars", &rule.file)?;
+            let (input, vars) = self.project.load(&path)?;
+            Some(Case {
+                system: None,
+                input,
+                vars,
+            })
+        };
+        rules.iter().filter_map(load).collect()
+    }
+
+    /// `include_vars` with a condition, or with a file that more than one
+    /// fact chooses.
+    fn chosen_vars(
+        &mut self,
+        node: &Node,
+        file: &Arg,
+        inh: &Inherit,
+        when: &Typed,
+        selected: bool,
+    ) -> Result<Vec<Item>, Reason> {
+        if by_system::FACTS.iter().any(|f| self.lookup(f).is_some()) {
+            return Err(FACT_IS_SET.into());
+        }
+        let (skip, rules, unknown) = self.rules(node, file)?;
+        let cases = self.files_of(&rules);
+        if rules.is_empty() && skip {
+            if !unknown.is_empty() {
+                self.unknown_files(node.line, &unknown);
+            }
+            return Ok(Vec::new());
+        }
+        if cases.is_empty() || cases.len() != rules.len() {
+            return Err(
+                "include_vars finds no file in vars/ for a system that the converter knows".into(),
+            );
+        }
+        let mut out = Vec::new();
+        let guard = guard(node, &rules, "include_vars").filter(|_| !skip);
+        let whole = guard.is_some() || rules.last().is_some_and(Rule::whole);
+        if let Some(guard) = guard {
+            let (known, vars) = (self.st.known.clone(), self.st.vars.clone());
+            out = self.task(&guard, node.line + 1, inh)?;
+            self.st.known = known;
+            self.st.vars = vars;
+        }
+        if !unknown.is_empty() {
+            self.unknown_files(node.line, &unknown);
+        }
+        let choice = Choice::Rules {
+            rules,
+            whole,
+            outside: [inh.known.as_slice(), when.no.as_slice()].concat(),
+            when: Box::new(when.clone()),
+        };
+        out.extend(self.block_of(node, inh, &cases, &choice, selected)?);
+        Ok(out)
+    }
+
+    /// The `values` block with the variables of the files.
+    fn block_of(
+        &mut self,
+        node: &Node,
+        inh: &Inherit,
+        cases: &[Case],
+        choice: &Choice,
+        selected: bool,
+    ) -> Result<Vec<Item>, Reason> {
+        let mut waiting = self.included_names(cases)?;
         if waiting.is_empty() {
             return Err("the files of include_vars have no variables".into());
         }
@@ -240,12 +367,12 @@ impl Play<'_> {
             }
             !wins
         });
-        if waiting.is_empty() && subject.is_some() {
+        if waiting.is_empty() && matches!(choice, Choice::Match(_)) {
             return Err("a task set every variable of include_vars before, and those values win: what is left is the error on a system without a file, so write fail with a condition for it".into());
         }
         let names = waiting.clone();
         let taken = self.st.takes.len();
-        let out = self.included_values(node, waiting, &cases, subject.as_deref());
+        let out = self.included_values(node, waiting, cases, choice);
         // The role sets them itself, whatever its caller has.
         for take in &mut self.st.takes[taken..] {
             if names.contains(&take.name) && take.give == Give::Value {
@@ -292,7 +419,7 @@ impl Play<'_> {
         node: &Node,
         mut waiting: Vec<String>,
         cases: &[Case],
-        subject: Option<&str>,
+        choice: &Choice,
     ) -> Vec<(String, Value)> {
         let mut out = Vec::new();
         self.st.pending = waiting.iter().cloned().collect();
@@ -301,7 +428,7 @@ impl Play<'_> {
             let mut rest = Vec::new();
             for name in waiting {
                 let before = self.st.clone();
-                match self.included_value(&name, cases, subject) {
+                match self.included_value(&name, cases, choice) {
                     // The names that still wait read each other in a cycle.
                     Err(reason) if reason == WAIT && !self.st.pending.is_empty() => {
                         self.st = before;
@@ -315,7 +442,10 @@ impl Play<'_> {
                     Ok((value, t, reads)) => {
                         self.st.pending.remove(&name);
                         let ident = self.fresh(&name, node.line, "variable");
-                        self.bind(&name, Binding::fact(ident.clone(), t));
+                        let absent = t.absent.clone();
+                        let mut binding = Binding::fact(ident.clone(), t);
+                        binding.absent = absent;
+                        self.bind(&name, binding);
                         self.st.included.insert(ident.clone());
                         self.reads_later(&ident, reads);
                         out.push((ident, value));
@@ -369,16 +499,23 @@ impl Play<'_> {
         &mut self,
         name: &str,
         cases: &[Case],
-        subject: Option<&str>,
+        choice: &Choice,
     ) -> Result<(Value, Typed, Reads), Reason> {
         let mut reads = Vec::new();
-        let Some(subject) = subject else {
-            let case = &cases[0];
-            let node = case.vars.get(name).ok_or("the file does not have it")?;
-            let arg = Arg::of(node);
-            let (value, t) = self.reading(&case.input, |p| p.value(name, &arg, node.line))?;
-            self.fixed_reads(&arg, &mut reads)?;
-            return Ok((value, t, reads));
+        let subject = match choice {
+            Choice::One => {
+                let case = &cases[0];
+                let node = case.vars.get(name).ok_or("the file does not have it")?;
+                let arg = Arg::of(node);
+                let (value, t) = self.reading(&case.input, |p| p.value(name, &arg, node.line))?;
+                self.fixed_reads(&arg, &mut reads)?;
+                return Ok((value, t, reads));
+            }
+            Choice::Match(subject) => subject,
+            Choice::Rules { .. } => {
+                let t = self.first_value(name, cases, choice, &mut reads)?;
+                return Ok((t.to_value(), t, reads));
+            }
         };
         let mut values: Vec<(&'static str, Typed)> = Vec::new();
         for case in cases {
@@ -444,6 +581,91 @@ impl Play<'_> {
         Ok((Value::Match(subject.to_owned(), groups), t, reads))
     }
 
+    /// The value of one variable from the first file whose condition is true.
+    fn first_value(
+        &mut self,
+        name: &str,
+        cases: &[Case],
+        choice: &Choice,
+        reads: &mut Reads,
+    ) -> Result<Typed, Reason> {
+        let Choice::Rules {
+            rules,
+            whole,
+            outside,
+            when,
+        } = choice
+        else {
+            return Err("the file does not have it".into());
+        };
+        let line = cases[0].vars.line;
+        // The value from before, where the condition of the task is true, and
+        // where it is false. The condition can say that there is one.
+        let (before, elsewhere) = match self.lookup(name) {
+            Some(Found::Bound(b)) => {
+                reads.extend(self.reads_of(&b.ident));
+                let inside = std::mem::replace(&mut self.st.known, outside.clone());
+                let elsewhere = self.bound(&b);
+                self.st.known = inside;
+                (self.bound(&b), elsewhere)
+            }
+            Some(Found::Value(_)) => {
+                return Err("it has another value in other tasks".into());
+            }
+            Some(Found::Hidden(reason)) => return Err(reason),
+            None => (Typed::nothing(name), Typed::nothing(name)),
+        };
+        // Files with the same value share a condition. Those from one place of
+        // the list can move in front of each other, because a system has only
+        // one of them.
+        let mut groups: Vec<(Vec<&Rule>, Typed)> = Vec::new();
+        for (case, rule) in cases.iter().zip(rules) {
+            let t = match case.vars.get(name) {
+                Some(node) => {
+                    let arg = Arg::of(node);
+                    let t = self
+                        .reading(&case.input, |p| p.plain_value(name, &arg, node.line))
+                        .map_err(|r| at_case(r, case))?;
+                    self.fixed_reads(&arg, reads)?;
+                    t
+                }
+                None => before.clone(),
+            };
+            let last = groups.len().saturating_sub(1);
+            let same = |(at, (all, v)): &(usize, &mut (Vec<&Rule>, Typed))| {
+                v.code == t.code && (*at == last || all.iter().any(|r| r.place == rule.place))
+            };
+            match groups.iter_mut().enumerate().find(same) {
+                Some((_, (all, _))) => all.push(rule),
+                None => groups.push((vec![rule], t)),
+            }
+        }
+        let differ = "its values have different types in the files of the systems";
+        let last = if *whole { groups.pop() } else { None };
+        let mut out = last.map_or_else(|| before.clone(), |(_, t)| t);
+        for (rules, t) in groups.into_iter().rev() {
+            if t.code != out.code {
+                let test = self.cond(&Arg::string(&by_system::condition(&rules)), line)?;
+                out = chosen(&test, t, out).ok_or(differ)?;
+            }
+        }
+        if when.constant() != Some(true) {
+            out = if out.code == elsewhere.code {
+                elsewhere
+            } else {
+                chosen(when, out, elsewhere).ok_or(differ)?
+            };
+        }
+        match &out.ty {
+            Ty::Empty => Err("an empty list is not converted: its elements have no type".into()),
+            Ty::List(t) if t.is_scalar() => Ok(out),
+            t if t.is_scalar() => Ok(out),
+            _ => Err(
+                "only texts, numbers, Booleans and lists of them can differ by the system".into(),
+            ),
+        }
+    }
+
     /// Adds what the value reads. Ansible evaluates it where it is used, so
     /// it cannot read what only this task has.
     fn fixed_reads(&self, arg: &Arg, reads: &mut Reads) -> Result<(), Reason> {
@@ -483,13 +705,40 @@ impl Play<'_> {
             .collect();
         names.sort();
         if !names.is_empty() {
-            self.note(
-                line,
-                format!(
-                    "these files are for no system that the converter knows, and are left out: {}",
-                    names.join(", ")
-                ),
-            );
+            self.unknown_files(line, &names);
         }
     }
+
+    fn unknown_files(&mut self, line: usize, names: &[String]) {
+        self.note(line, by_system::left_out(names));
+    }
+}
+
+/// `then` where `test` is true, and else `other`. Both can be a variable that
+/// no file gives a value.
+fn chosen(test: &Typed, then: Typed, other: Typed) -> Option<Typed> {
+    if matches!(then.absent, Absent::Undefined(_)) {
+        // The value stands behind the `if`, which can be null.
+        let opposite = test.negated();
+        if matches!(other.absent, Absent::Undefined(_)) {
+            let ty = if then.code == "null" {
+                other.ty.clone()
+            } else {
+                then.ty.common(&other.ty)?
+            };
+            let code = format!(
+                "{} if {} else {}",
+                then.at(level::ELSE),
+                test.at(level::ELSE),
+                other.at(level::IF)
+            );
+            return Some(Typed {
+                absent: then.absent,
+                secret: test.secret || then.secret || other.secret,
+                ..Typed::new(code, ty, level::IF)
+            });
+        }
+        return replaced(&opposite, other, then);
+    }
+    replaced(test, then, other)
 }

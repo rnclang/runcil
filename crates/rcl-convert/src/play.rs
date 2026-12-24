@@ -1055,7 +1055,9 @@ impl<'a> Play<'a> {
         let outside = self.st.notified.len();
         let mut segment: Option<Segment> = None;
         for (i, node) in items.iter().enumerate() {
-            let next = items.get(i + 1).map_or(end, |n| n.line);
+            // Several tasks can stand for one of the source.
+            let mut after = items[i + 1..].iter().map(|n| n.line);
+            let next = after.find(|l| *l > node.line).unwrap_or(end);
             let mut inh = inh.clone();
             inh.last &= i + 1 == items.len();
             self.tags(node, &mut inh);
@@ -1190,7 +1192,12 @@ impl<'a> Play<'a> {
         inh.tags = own;
     }
 
-    fn task(&mut self, node: &Node, end: usize, inh: &Inherit) -> Result<Vec<Item>, Reason> {
+    pub(crate) fn task(
+        &mut self,
+        node: &Node,
+        end: usize,
+        inh: &Inherit,
+    ) -> Result<Vec<Item>, Reason> {
         self.st.expansions = 0;
         self.st.depth = 0;
         self.st.sensitive = false;
@@ -1218,6 +1225,9 @@ impl<'a> Play<'a> {
                     k.line,
                     "run_once of an assertion is left out: every host of a run checks it".into(),
                 );
+                continue;
+            }
+            if key == "with_first_found" && self.chooses_vars(node) {
                 continue;
             }
             if OTHER_KEYS.contains(&key)
@@ -1296,7 +1306,7 @@ impl<'a> Play<'a> {
                 return self.set_fact(node, entries, &inh, &when, each.is_some());
             }
             modules::Out::File(file) => {
-                return self.include_vars(node, &file, &inh, each.is_some());
+                return self.include_vars(node, &file, &inh, &when, each.is_some());
             }
             modules::Out::Ops(ops) => ops,
         };

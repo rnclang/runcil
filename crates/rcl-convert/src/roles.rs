@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use crate::args::{Arg, Args};
 use crate::become_user::{Ask, Elevation};
+use crate::by_system;
 use crate::listeners::{Call, Listener, lost};
 use crate::modules::{ENDS_EARLY, THROUGH_LINKS};
 use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in};
@@ -94,6 +95,36 @@ impl Project {
             out.files.push((name, PROJECT.into()));
         }
         Ok(out)
+    }
+
+    /// Puts one task for each file in the place of an include whose file the
+    /// system chooses.
+    pub fn spread(&self, node: &mut Node, path: &Path, dirs: &[PathBuf]) {
+        let mut notes = Vec::new();
+        let here = path.parent().unwrap_or(Path::new("")).to_owned();
+        let dirs = [&[here], dirs].concat();
+        by_system::spread(node, &dirs, &mut notes);
+        let report = &mut self.shared.borrow_mut().out.report;
+        for (line, names) in notes {
+            let note = Line {
+                file: path.to_string_lossy().into_owned(),
+                line,
+                kind: crate::Kind::Note,
+                text: by_system::left_out(&names),
+            };
+            // A file can be read more than once.
+            if !report.contains(&note) {
+                report.push(note);
+            }
+        }
+    }
+
+    /// A file of tasks. `dirs` are the directories where its includes look for
+    /// files, after the directory of the file.
+    pub fn load_tasks(&self, path: &Path, dirs: &[PathBuf]) -> Option<(Input, Node)> {
+        let (input, mut node) = self.load(path)?;
+        self.spread(&mut node, path, dirs);
+        Some((input, node))
     }
 
     /// Adds the lines of a file to the report.
@@ -422,23 +453,27 @@ pub(crate) struct Role {
     meta: Option<(Input, Node)>,
 }
 
+/// The directories where the tasks of the role in `dir` look for files.
+fn task_dirs(dir: &Path) -> [PathBuf; 2] {
+    [dir.join("tasks"), dir.to_owned()]
+}
+
 impl Role {
     /// Reads the role in `dir`, or `None` if the directory holds no role.
     pub fn load(project: &Project, name: &str, dir: &Path) -> Option<Role> {
-        let main = |part: &str| {
-            ["main.yml", "main.yaml", "main"]
-                .iter()
-                .map(|f| dir.join(part).join(f))
-                .find(|p| p.is_file())
-                .and_then(|p| project.load(&p))
+        let find = |part: &str| {
+            let names = ["main.yml", "main.yaml", "main"];
+            let mut paths = names.iter().map(|f| dir.join(part).join(f));
+            paths.find(|p| p.is_file())
         };
+        let main = |part: &str| project.load(&find(part)?);
         let role = Role {
             name: name.to_owned(),
             dir: dir.to_owned(),
             defaults: main("defaults"),
             vars: main("vars"),
             handlers: main("handlers"),
-            tasks: main("tasks"),
+            tasks: find("tasks").and_then(|p| project.load_tasks(&p, &task_dirs(dir))),
             meta: main("meta"),
         };
         let parts = ["defaults", "vars", "handlers", "tasks", "meta"];
@@ -705,7 +740,7 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
         .iter()
         .flat_map(|part| files_below(&role.dir.join(part)))
         .filter(|path| is_yaml(path))
-        .filter_map(|path| project.load(&path));
+        .filter_map(|path| project.load_tasks(&path, &task_dirs(&role.dir)));
     let values = [&role.defaults, &role.vars, &role.meta];
     for (input, node) in tasks.chain(values.into_iter().flatten().cloned()) {
         let words = p.reading(&input, |p| {
@@ -841,7 +876,7 @@ impl Play<'_> {
         let files = crate::uses::Files {
             template: &|src| template_text(&dirs, src),
             tasks: &|name| {
-                let (_, node) = self.project.load(&self.find_tasks(name)?)?;
+                let (_, node) = self.load_tasks(&self.find_tasks(name)?)?;
                 Some(node)
             },
             known: &self.literals,
@@ -882,7 +917,7 @@ impl Play<'_> {
                 if self.words.contains_key(&*path.to_string_lossy()) {
                     continue;
                 }
-                if let Some((input, node)) = self.project.load(&path) {
+                if let Some((input, node)) = self.load_tasks(&path) {
                     self.reading(&input, |p| {
                         p.read_uses(&node);
                         p.read_words(&node);
@@ -1603,7 +1638,7 @@ impl Play<'_> {
         let path = self
             .find_tasks(file)
             .ok_or_else(|| format!("the file {file} is not next to {}", self.input.path))?;
-        let Some((input, list)) = self.project.load(&path) else {
+        let Some((input, list)) = self.load_tasks(&path) else {
             return Err(format!("the file {file} cannot be read"));
         };
         if list.items().is_none() {
@@ -1646,7 +1681,7 @@ impl Play<'_> {
             .text()
             .or(import.get("file").and_then(Node::text))
             .and_then(|name| self.find_tasks(name.trim()))
-            .and_then(|path| self.project.load(&path))
+            .and_then(|path| self.load_tasks(&path))
             .is_some_and(|(_, list)| {
                 let tasks = list.items().unwrap_or_default();
                 !tasks.is_empty() && tasks.iter().all(|t| module(t, "assert").is_some())
@@ -1667,10 +1702,17 @@ impl Play<'_> {
                 if out.iter().any(|(i, _)| Path::new(&*i.path) == path) {
                     continue;
                 }
-                out.extend(self.project.load(&path));
+                out.extend(self.load_tasks(&path));
             }
         }
         out
+    }
+
+    /// A file of tasks. Its includes look for files where `find_tasks` does.
+    fn load_tasks(&self, path: &Path) -> Option<(Input, Node)> {
+        let mut dirs: Vec<PathBuf> = self.tasks_dir.iter().cloned().collect();
+        dirs.push(self.dir.clone());
+        self.project.load_tasks(path, &dirs)
     }
 
     /// The file of tasks `name`: next to the file that includes it, among the

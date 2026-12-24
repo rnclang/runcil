@@ -1,0 +1,916 @@
+//! Files that the system chooses: a name with facts in it, such as
+//! `{{ ansible_os_family }}.yml`, or a list of names of which Ansible takes
+//! the first file that exists. The files are in the input, so each of them
+//! gets a condition on the facts instead.
+
+use std::path::{Path, PathBuf};
+
+use crate::args::Arg;
+use crate::expr::{DISTRIBUTIONS, FAMILIES};
+use crate::jinja::{self, Expr, Op, Piece};
+use crate::play::{Reason, names_in};
+use crate::value::Scalar;
+use crate::yaml::{self, Kind, Node};
+
+/// A fact that can stand in the name of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fact {
+    Family,
+    Distribution,
+    Major,
+    Version,
+    Release,
+}
+
+/// The variables with these facts.
+pub(crate) const FACTS: [&str; 5] = [
+    "ansible_os_family",
+    "ansible_distribution",
+    "ansible_distribution_major_version",
+    "ansible_distribution_version",
+    "ansible_distribution_release",
+];
+
+impl Fact {
+    fn of(name: &str) -> Option<Fact> {
+        let name = name
+            .strip_prefix("ansible_facts.")
+            .or(name.strip_prefix("ansible_"))?;
+        Some(match name {
+            "os_family" => Fact::Family,
+            "distribution" => Fact::Distribution,
+            "distribution_major_version" => Fact::Major,
+            "distribution_version" => Fact::Version,
+            "distribution_release" => Fact::Release,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Fact::Family => "ansible_os_family",
+            Fact::Distribution => "ansible_distribution",
+            Fact::Major => "ansible_distribution_major_version",
+            Fact::Version => "ansible_distribution_version",
+            Fact::Release => "ansible_distribution_release",
+        }
+    }
+}
+
+/// A part of the name of a file.
+#[derive(Debug, Clone, PartialEq)]
+enum Part {
+    Text(String),
+    /// A fact, with the filter `lower` or without it.
+    Fact(Fact, bool),
+}
+
+/// The name of a file.
+#[derive(Debug, Clone, PartialEq)]
+struct Pattern(Vec<Part>);
+
+/// What a fact is for a file.
+type Test = (Fact, String);
+
+/// What the facts are where the name is that of an existing file.
+type Tests = Vec<Test>;
+
+impl Pattern {
+    fn of(name: &Arg) -> Option<Pattern> {
+        if let Some(text) = name.literal_text() {
+            return Some(Pattern(vec![Part::Text(text.trim().to_owned())]));
+        }
+        let Some(Scalar::Template(text)) = name.scalar() else {
+            return None;
+        };
+        let mut out = Vec::new();
+        for piece in jinja::pieces(text.trim()).ok()? {
+            match piece {
+                Piece::Text(text) => out.push(Part::Text(text)),
+                Piece::Insert(e) => parts(&e, &mut out)?,
+                _ => return None,
+            }
+        }
+        Some(Pattern(out))
+    }
+
+    /// The directories in front of the name.
+    fn dir(&self) -> &str {
+        match self.0.first() {
+            Some(Part::Text(text)) => text.rfind('/').map_or("", |at| &text[..at]),
+            _ => "",
+        }
+    }
+
+    /// What the facts are where the name is `file`.
+    fn tests(&self, file: &str) -> Option<Tests> {
+        let mut out = Vec::new();
+        fits(&self.0, file, &mut out).then_some(out)
+    }
+
+    /// Whether `file` looks like a name for some system.
+    fn like(&self, file: &str) -> bool {
+        let (before, rest) = match self.0.split_first() {
+            Some((Part::Text(text), rest)) => (text.as_str(), rest),
+            _ => ("", self.0.as_slice()),
+        };
+        let after = match rest.last() {
+            Some(Part::Text(text)) => text.as_str(),
+            _ => "",
+        };
+        // The names of Ansible start with a capital letter, mostly.
+        let capital = matches!(
+            rest.first(),
+            Some(Part::Fact(Fact::Family | Fact::Distribution, false))
+        );
+        file.strip_prefix(before)
+            .filter(|_| !rest.is_empty())
+            .is_some_and(|f| f.ends_with(after) && (!capital || f.starts_with(char::is_uppercase)))
+    }
+}
+
+/// Adds the parts of an expression that gives a text of facts.
+fn parts(e: &Expr, out: &mut Vec<Part>) -> Option<()> {
+    match e {
+        Expr::Str(text) => out.push(Part::Text(text.clone())),
+        Expr::Op(Op::Add | Op::Concat, a, b) => {
+            parts(a, out)?;
+            parts(b, out)?;
+        }
+        Expr::Filter(e, filter, _) if filter == "lower" => {
+            out.push(Part::Fact(Fact::of(&crate::uses::name(e)?)?, true));
+        }
+        // The part of the version before the first point.
+        Expr::Index(e, first) if **first == Expr::Int(0) => match e.as_ref() {
+            Expr::Call(f, args) if args.list == [Expr::Str(".".into())] => match f.as_ref() {
+                Expr::Attr(version, method) if method == "split" => {
+                    let fact = Fact::of(&crate::uses::name(version)?)?;
+                    if fact != Fact::Version {
+                        return None;
+                    }
+                    out.push(Part::Fact(Fact::Major, false));
+                }
+                _ => return None,
+            },
+            _ => return None,
+        },
+        e => out.push(Part::Fact(Fact::of(&crate::uses::name(e)?)?, false)),
+    }
+    Some(())
+}
+
+fn fits(parts: &[Part], file: &str, out: &mut Tests) -> bool {
+    let Some((first, rest)) = parts.split_first() else {
+        return file.is_empty();
+    };
+    let (fact, lower) = match first {
+        Part::Text(text) => {
+            return file.strip_prefix(text).is_some_and(|f| fits(rest, f, out));
+        }
+        Part::Fact(fact, lower) => (*fact, *lower),
+    };
+    let names: Vec<&str> = match fact {
+        Fact::Family => FAMILIES.iter().map(|(name, _)| *name).collect(),
+        Fact::Distribution => DISTRIBUTIONS.iter().map(|(name, _)| *name).collect(),
+        Fact::Major | Fact::Version | Fact::Release => {
+            let part = |c: char| match fact {
+                Fact::Release => c.is_ascii_lowercase(),
+                Fact::Major => c.is_ascii_digit(),
+                _ => c.is_ascii_digit() || c == '.',
+            };
+            // All these characters have one byte. The text after the fact can
+            // start with one of them, so a shorter value can fit.
+            let end = file.find(|c| !part(c)).unwrap_or(file.len());
+            for end in (1..=end).rev() {
+                let value = &file[..end];
+                if !value.ends_with('.') && fits(rest, &file[end..], out) {
+                    out.insert(0, (fact, value.to_owned()));
+                    return true;
+                }
+            }
+            return false;
+        }
+    };
+    for name in names {
+        let shown = if lower {
+            name.to_ascii_lowercase()
+        } else {
+            name.to_owned()
+        };
+        if let Some(file) = file.strip_prefix(&shown)
+            && fits(rest, file, out)
+        {
+            out.insert(0, (fact, name.to_owned()));
+            return true;
+        }
+    }
+    false
+}
+
+/// A distribution of Ansible and its family. The name is empty for a system
+/// of the family that the converter does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct System {
+    distribution: &'static str,
+    family: &'static str,
+}
+
+/// The systems that have a file.
+fn systems() -> impl Iterator<Item = System> {
+    let known = DISTRIBUTIONS.iter().map(|(name, _)| System {
+        distribution: name,
+        family: family(name),
+    });
+    known.chain(FAMILIES.iter().map(|(family, _)| System {
+        distribution: "",
+        family,
+    }))
+}
+
+/// The family of a distribution.
+fn family(name: &str) -> &'static str {
+    match name {
+        "Debian" | "Ubuntu" | "Raspbian" => "Debian",
+        "SLES" | "openSUSE Leap" => "Suse",
+        "Alpine" => "Alpine",
+        "Archlinux" => "Archlinux",
+        _ => "RedHat",
+    }
+}
+
+/// Whether the condition holds on the system. `None` if it reads
+/// something else too.
+fn holds(e: &Expr, system: System) -> Option<bool> {
+    let value = |e: &Expr| match Fact::of(&crate::uses::name(e)?)? {
+        Fact::Family => Some(system.family),
+        Fact::Distribution => Some(system.distribution),
+        _ => None,
+    };
+    match e {
+        Expr::Bool(b) => Some(*b),
+        Expr::Not(a) => holds(a, system).map(|b| !b),
+        Expr::And(a, b) => match (holds(a, system), holds(b, system)) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), other) | (other, Some(true)) => other,
+            _ => None,
+        },
+        Expr::Or(a, b) => match (holds(a, system), holds(b, system)) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), other) | (other, Some(false)) => other,
+            _ => None,
+        },
+        Expr::Op(op @ (Op::Eq | Op::Ne), a, b) => {
+            let (fact, text) = match (a.as_ref(), b.as_ref()) {
+                (fact, Expr::Str(text)) | (Expr::Str(text), fact) => (fact, text),
+                _ => return None,
+            };
+            Some((value(fact)? == text) == (*op == Op::Eq))
+        }
+        Expr::Op(op @ (Op::In | Op::NotIn), a, list) => {
+            let Expr::List(items) = list.as_ref() else {
+                return None;
+            };
+            let is = value(a)?;
+            let mut found = false;
+            for item in items {
+                let Expr::Str(text) = item else { return None };
+                found |= text == is;
+            }
+            Some(found == (*op == Op::In))
+        }
+        _ => None,
+    }
+}
+
+/// The systems for which the conditions of a task can hold.
+fn possible(when: Option<&Node>) -> Vec<System> {
+    let conditions: Vec<Expr> = match when.map(|w| (w.items(), w.text())) {
+        Some((Some(items), _)) => items.iter().filter_map(Node::text).collect(),
+        Some((None, Some(text))) => vec![text],
+        _ => Vec::new(),
+    }
+    .into_iter()
+    .filter_map(|text| jinja::parse(text).ok())
+    .collect();
+    let fits = |s: &System| conditions.iter().all(|c| holds(c, *s) != Some(false));
+    systems().filter(fits).collect()
+}
+
+/// A file with the condition for it. The condition is empty where the file
+/// is the one for every other system.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Rule {
+    /// The name of the file, as the task could write it.
+    pub file: String,
+    tests: Tests,
+    /// The place of its name in the list.
+    pub place: usize,
+}
+
+impl Rule {
+    /// The rule for a file that every system has.
+    pub fn always(file: &str) -> Rule {
+        Rule {
+            file: file.to_owned(),
+            tests: Vec::new(),
+            place: 0,
+        }
+    }
+
+    /// The systems that the names in the tests allow.
+    fn systems(&self) -> Vec<System> {
+        let fits = |s: &System| {
+            self.tests.iter().all(|(fact, value)| match fact {
+                Fact::Family => s.family == value,
+                Fact::Distribution => s.distribution == value,
+                _ => true,
+            })
+        };
+        systems().filter(fits).collect()
+    }
+
+    /// Whether each system with the file of `other` has this one too.
+    fn covers(&self, other: &Rule) -> bool {
+        let mut versions = self.tests.iter();
+        versions
+            .all(|t| matches!(t.0, Fact::Family | Fact::Distribution) || other.tests.contains(t))
+            && other.systems().iter().all(|s| self.systems().contains(s))
+    }
+
+    /// Whether the file is the one for every other system.
+    pub fn whole(&self) -> bool {
+        self.tests.is_empty()
+    }
+
+    /// The condition in the language of Ansible.
+    pub fn condition(&self) -> String {
+        condition(&[self])
+    }
+}
+
+/// The condition under which the system has one of the files, in the language
+/// of Ansible. It is empty if every system has one.
+pub(crate) fn condition(rules: &[&Rule]) -> String {
+    if rules.iter().any(|r| r.whole()) {
+        return String::new();
+    }
+    // A file for a family makes one for a distribution of it superfluous.
+    let left = |(i, rule): &(usize, &&Rule)| {
+        let mut others = rules.iter().enumerate();
+        !others.any(|(j, o)| *i != j && o.covers(rule) && (!rule.covers(o) || j < *i))
+    };
+    let rules = rules.iter().enumerate().filter(left).map(|(_, rule)| rule);
+    // Files that differ only in the value of the last fact share a list.
+    let mut groups: Vec<(&[Test], Fact, Vec<&str>)> = Vec::new();
+    for rule in rules {
+        let Some(((fact, value), before)) = rule.tests.split_last() else {
+            continue;
+        };
+        match groups
+            .iter_mut()
+            .find(|(b, f, _)| b == &before && f == fact)
+        {
+            Some((_, _, values)) if values.contains(&value.as_str()) => {}
+            Some((_, _, values)) => values.push(value),
+            None => groups.push((before, *fact, vec![value])),
+        }
+    }
+    let test = |fact: Fact, values: &[&str]| match values {
+        [value] => format!("{} == '{value}'", fact.name()),
+        _ => format!("{} in ['{}']", fact.name(), values.join("', '")),
+    };
+    let groups = groups.iter().map(|(before, fact, values)| {
+        let mut values = values.clone();
+        // 9 stands before 10.
+        if *fact == Fact::Major {
+            values.sort_by_key(|v| v.parse::<u64>().unwrap_or(u64::MAX));
+        }
+        let before = before.iter().map(|(f, v)| test(*f, &[v]));
+        let tests: Vec<String> = before.chain([test(*fact, &values)]).collect();
+        tests.join(" and ")
+    });
+    groups.collect::<Vec<_>>().join(" or ")
+}
+
+/// The names of the files that a task chooses from.
+pub(crate) struct Names {
+    patterns: Vec<Pattern>,
+    /// The task does nothing where no file exists.
+    pub skip: bool,
+}
+
+impl Names {
+    /// The names in the task `node`, whose module has the argument `file`.
+    /// `None` if the task names one file, or no fact decides which one.
+    pub fn of(node: &Node, file: &Arg) -> Option<Result<Names, Reason>> {
+        let list = match first_found(node, file) {
+            Some(Ok(list)) => list,
+            Some(Err(reason)) => return Some(Err(reason)),
+            None => {
+                let pattern = Pattern::of(file)?;
+                let one = matches!(pattern.0.as_slice(), [Part::Text(_)]);
+                return (!one).then_some(Ok(Names {
+                    patterns: vec![pattern],
+                    skip: false,
+                }));
+            }
+        };
+        Some(Names::listed(&list))
+    }
+
+    fn listed(list: &Node) -> Result<Names, Reason> {
+        let other = "the list of first_found is converted only with names of files that have facts of the system in them";
+        let mut out = Names {
+            patterns: Vec::new(),
+            skip: false,
+        };
+        let one = [list.clone()];
+        for item in list.items().unwrap_or(&one) {
+            let files = match item.entries() {
+                None => item.clone(),
+                Some(entries) => {
+                    let mut files = None;
+                    for (k, v) in entries {
+                        let vars = |n: &Node| {
+                            let dir = n.text().unwrap_or_default().trim_end_matches('/');
+                            matches!(dir, "vars" | "../vars" | "{{ role_path }}/vars")
+                        };
+                        match k.text().unwrap_or_default() {
+                            "files" => files = Some(v.clone()),
+                            "skip" if v.text().is_some_and(truth) => out.skip = true,
+                            "skip" => {}
+                            "paths"
+                                if v.items().map_or_else(|| vars(v), |l| l.iter().all(vars)) => {}
+                            key => {
+                                return Err(format!("{key} of first_found is not converted"));
+                            }
+                        }
+                    }
+                    files.ok_or("first_found without files is not converted")?
+                }
+            };
+            let one = [files.clone()];
+            for name in files.items().unwrap_or(&one) {
+                out.patterns.push(Pattern::of(&Arg::of(name)).ok_or(other)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The files that exist, in the order in which Ansible looks for them,
+    /// and those that are for no system that Runcil knows. `dirs` are the
+    /// directories where the names start.
+    pub fn rules(
+        &self,
+        dirs: &[PathBuf],
+        when: Option<&Node>,
+    ) -> Result<(Vec<Rule>, Vec<String>), Reason> {
+        let possible = possible(when);
+        let mut out: Vec<Rule> = Vec::new();
+        let mut unknown: Vec<String> = Vec::new();
+        'names: for (place, pattern) in self.patterns.iter().enumerate() {
+            for file in files(dirs, pattern.dir()) {
+                let Some(mut tests) = pattern.tests(&file) else {
+                    if pattern.like(&file) {
+                        unknown.push(file);
+                    }
+                    continue;
+                };
+                if !reachable(&tests, &file)? {
+                    unknown.push(file);
+                    continue;
+                }
+                let mut rule = Rule {
+                    file,
+                    tests: tests.clone(),
+                    place,
+                };
+                let systems = rule.systems();
+                if !possible.iter().any(|d| systems.contains(d)) {
+                    continue;
+                }
+                // The condition of the task says it already.
+                if when.is_some() && possible.iter().all(|d| systems.contains(d)) {
+                    tests.retain(|(fact, _)| !matches!(fact, Fact::Family | Fact::Distribution));
+                    rule.tests = tests;
+                }
+                let whole = rule.whole();
+                out.push(rule);
+                if whole {
+                    break 'names;
+                }
+            }
+        }
+        unknown.sort();
+        unknown.dedup();
+        unknown.retain(|f| out.iter().all(|r| r.file != *f));
+        Ok((out, unknown))
+    }
+}
+
+/// Whether a system can have these facts. It is an error if Ansible and
+/// Runcil can write the version of the system in different ways.
+fn reachable(tests: &Tests, file: &str) -> Result<bool, Reason> {
+    let find = |fact: Fact| tests.iter().find(|(f, _)| *f == fact).map(|(_, v)| v);
+    let Some(version) = find(Fact::Version) else {
+        return Ok(true);
+    };
+    let differs = Err(format!(
+        "Ansible and Runcil can have different versions for {file}: Ansible reads the minor version of some systems, such as Debian 12.5, and os-release does not have it. Write the name with ansible_distribution_major_version"
+    ));
+    let major: Option<u64> = version.parse().ok();
+    match (find(Fact::Distribution).map(String::as_str), major) {
+        (Some("Debian" | "Raspbian"), Some(_)) => Ok(false),
+        // CentOS Linux has a minor version, and CentOS Stream has none.
+        (Some("CentOS"), Some(major)) if major != 8 => Ok(major > 8),
+        (None | Some("Debian" | "Raspbian" | "CentOS"), _) => differs,
+        _ => Ok(true),
+    }
+}
+
+/// The note about files for other systems.
+pub(crate) fn left_out(names: &[String]) -> String {
+    format!(
+        "these files are for no system that the converter knows, and are left out: {}",
+        names.join(", ")
+    )
+}
+
+fn truth(text: &str) -> bool {
+    matches!(text.to_ascii_lowercase().as_str(), "true" | "yes" | "on")
+}
+
+/// The files below the directory `sub` of `dirs`, with `sub` in front.
+fn files(dirs: &[PathBuf], sub: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for dir in dirs {
+        let dir = Path::new(".").join(dir).join(sub);
+        let entries = std::fs::read_dir(dir).into_iter().flatten();
+        for entry in entries.flatten().filter(|e| e.path().is_file()) {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let name = if sub.is_empty() {
+                name
+            } else {
+                format!("{sub}/{name}")
+            };
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The name that a task gives the variable of its loop.
+fn loop_name(node: &Node) -> Option<&str> {
+    node.get("loop_control")?.get("loop_var")?.text()
+}
+
+/// Whether `file` is what the loop `with_first_found` of the task finds.
+pub(crate) fn loops(node: &Node, file: &Arg) -> bool {
+    let found = node.get("with_first_found").is_some();
+    let lookup = |text: &str| text.contains("first_found");
+    let text = file.scalar().and_then(|s| match s {
+        Scalar::Template(text) => Some(text.as_str()),
+        _ => None,
+    });
+    found && !text.is_some_and(lookup) && first_found(node, file).is_some()
+}
+
+/// The list of `first_found` in a task: that of `with_first_found`, or the
+/// one that the lookup names.
+fn first_found(node: &Node, file: &Arg) -> Option<Result<Node, Reason>> {
+    let Some(Scalar::Template(text)) = file.scalar() else {
+        return None;
+    };
+    let pieces = jinja::pieces(text.trim()).ok()?;
+    let [Piece::Insert(e)] = pieces.as_slice() else {
+        return None;
+    };
+    match e {
+        Expr::Name(name) => {
+            let list = node.get("with_first_found")?;
+            (name == loop_name(node).unwrap_or("item")).then(|| Ok(list.clone()))
+        }
+        Expr::Call(f, args) if matches!(f.as_ref(), Expr::Name(n) if n == "lookup") => {
+            match args.list.as_slice() {
+                [Expr::Str(plugin), Expr::Name(list)] if plugin.ends_with("first_found") => {
+                    let list = node.get("vars").and_then(|v| v.get(list));
+                    Some(list.cloned().ok_or_else(|| {
+                        "first_found is converted only with a list in the vars of the task"
+                            .to_owned()
+                    }))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The lists of tasks in a play. A handler keeps its one name, so an include
+/// among the handlers is not spread.
+const LISTS: [&str; 3] = ["pre_tasks", "tasks", "post_tasks"];
+
+/// The lists of tasks in a block.
+const BLOCKS: [&str; 3] = ["block", "rescue", "always"];
+
+/// Puts a task for each file in the place of a task that includes the tasks
+/// of a file which the system chooses. `node` is a playbook or a file of
+/// tasks, and `dirs` are the directories where Ansible looks for the files.
+/// `notes` gets the line of a task and the files that are for no known system.
+pub(crate) fn spread(node: &mut Node, dirs: &[PathBuf], notes: &mut Vec<(usize, Vec<String>)>) {
+    let Kind::Seq(items) = &mut node.kind else {
+        return;
+    };
+    for mut item in std::mem::take(items) {
+        if let Some((new, unknown)) = tasks(&item, dirs) {
+            if !unknown.is_empty() {
+                notes.push((item.line, unknown));
+            }
+            items.extend(new);
+            continue;
+        }
+        let inner: &[&str] = if item.get("hosts").is_some() {
+            &LISTS
+        } else {
+            &BLOCKS
+        };
+        if let Kind::Map(entries) = &mut item.kind {
+            for (key, value) in entries {
+                if key.text().is_some_and(|k| inner.contains(&k)) {
+                    spread(value, dirs, notes);
+                }
+            }
+        }
+        items.push(item);
+    }
+}
+
+/// The tasks for the files of `node`, and the files for no known system.
+/// `None` if it is another task.
+fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {
+    let (key, value) = node.entries()?.iter().find(|(k, _)| {
+        let key = k.text().unwrap_or_default();
+        key.strip_prefix("ansible.builtin.").unwrap_or(key) == "include_tasks"
+    })?;
+    let name = value.get("file").unwrap_or(value);
+    let file = Arg::of(name);
+    // Another loop than the one over the names is not converted.
+    if node.get("with_first_found").is_some() && !loops(node, &file) {
+        return None;
+    }
+    let names = Names::of(node, &file)?.ok()?;
+    let (rules, unknown) = names.rules(dirs, node.get("when")).ok()?;
+    if rules.is_empty() {
+        return names.skip.then_some((Vec::new(), unknown));
+    }
+    // The tasks of the file can read the name of the file.
+    if let Some(chosen) = loop_name(node).filter(|_| loops(node, &file)) {
+        let reads = |rule: &Rule| {
+            let paths = dirs.iter().map(|d| d.join(&rule.file));
+            let text = paths.filter_map(|p| std::fs::read_to_string(p).ok()).next();
+            let mut words = Vec::new();
+            names_in(&text.unwrap_or_default(), &mut words);
+            words.iter().any(|w| w == chosen)
+        };
+        if rules.iter().any(reads) {
+            return None;
+        }
+    }
+    let mut out = Vec::new();
+    for (i, rule) in rules.iter().enumerate() {
+        let mut conditions: Vec<String> = Vec::new();
+        if !rule.whole() {
+            conditions.push(rule.condition());
+        }
+        // A name before this one in the list wins.
+        let systems = rule.systems();
+        let mut earlier: Vec<&Rule> = rules[..i].iter().collect();
+        earlier.retain(|r| r.place < rule.place && r.systems().iter().any(|s| systems.contains(s)));
+        if !earlier.is_empty() {
+            conditions.push(format!("not ({})", condition(&earlier)));
+        }
+        let mut task = under(node, &conditions);
+        let mut file = scalar(name, &rule.file);
+        if value.entries().is_some() {
+            let mut with = value.clone();
+            set(&mut with, "file", file);
+            file = with;
+        }
+        set(&mut task, key.text()?, file);
+        out.push(task);
+    }
+    if !names.skip
+        && let Some(guard) = guard(node, &rules, "include_tasks")
+    {
+        out.push(guard);
+    }
+    Some((out, unknown))
+}
+
+/// The task that ends the run on a system for which no file exists, as
+/// Ansible does. `None` if each system has one.
+pub(crate) fn guard(node: &Node, rules: &[Rule], module: &str) -> Option<Node> {
+    if rules.iter().any(Rule::whole) {
+        return None;
+    }
+    let some = condition(&rules.iter().collect::<Vec<_>>());
+    let mut out = under(node, &[format!("not ({some})")]);
+    let Kind::Map(entries) = &mut out.kind else {
+        return None;
+    };
+    entries.retain(|(k, _)| matches!(k.text(), Some("when" | "tags" | "vars")));
+    let text = format!("{module} has no file for this system");
+    set(&mut out, "fail", {
+        let msg = (scalar(node, "msg"), scalar(node, &text));
+        Node {
+            kind: Kind::Map(vec![msg]),
+            ..node.clone()
+        }
+    });
+    Some(out)
+}
+
+/// The task with more conditions, and without what chooses the file.
+fn under(node: &Node, conditions: &[String]) -> Node {
+    let mut out = node.clone();
+    if let Kind::Map(entries) = &mut out.kind
+        && node.get("with_first_found").is_some()
+    {
+        entries.retain(|(k, _)| !matches!(k.text(), Some("with_first_found" | "loop_control")));
+    }
+    if conditions.is_empty() {
+        return out;
+    }
+    let mut when: Vec<Node> = match node.get("when") {
+        Some(w) => w.items().map_or_else(|| vec![w.clone()], <[Node]>::to_vec),
+        None => Vec::new(),
+    };
+    when.extend(conditions.iter().map(|c| scalar(node, c)));
+    let when = Node {
+        kind: Kind::Seq(when),
+        ..node.clone()
+    };
+    set(&mut out, "when", when);
+    out
+}
+
+/// Gives `key` a value in the mapping `node`.
+fn set(node: &mut Node, key: &str, value: Node) {
+    let name = scalar(node, key);
+    if let Kind::Map(entries) = &mut node.kind {
+        match entries.iter_mut().find(|(k, _)| k.text() == Some(key)) {
+            Some((_, old)) => *old = value,
+            None => entries.push((name, value)),
+        }
+    }
+}
+
+/// A scalar without quotes at the place of `node`.
+fn scalar(node: &Node, text: &str) -> Node {
+    Node {
+        kind: Kind::Scalar(yaml::Scalar {
+            text: text.to_owned(),
+            plain: true,
+            tag: None,
+            quiet: false,
+        }),
+        ..node.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tests(name: &str, file: &str) -> Option<String> {
+        let pattern = Pattern::of(&Arg::string(name))?;
+        let tests = pattern.tests(file)?;
+        let rule = Rule {
+            file: file.into(),
+            tests,
+            place: 0,
+        };
+        Some(rule.condition())
+    }
+
+    #[test]
+    fn a_file_tells_what_the_facts_are() {
+        let rows = [
+            (
+                "{{ ansible_os_family }}.yml",
+                "Debian.yml",
+                "ansible_os_family == 'Debian'",
+            ),
+            (
+                "{{ ansible_facts['distribution'] }}.yml",
+                "openSUSE Leap.yml",
+                "ansible_distribution == 'openSUSE Leap'",
+            ),
+            (
+                "setup-{{ ansible_os_family | lower }}.yml",
+                "setup-redhat.yml",
+                "ansible_os_family == 'RedHat'",
+            ),
+            (
+                "{{ ansible_distribution }}-{{ ansible_distribution_major_version }}.yml",
+                "Debian-12.yml",
+                "ansible_distribution == 'Debian' and ansible_distribution_major_version == '12'",
+            ),
+            (
+                "{{ ansible_distribution }}-{{ ansible_distribution_version.split('.')[0] }}.yml",
+                "Rocky-9.yml",
+                "ansible_distribution == 'Rocky' and ansible_distribution_major_version == '9'",
+            ),
+            (
+                "{{ ansible_distribution + '-' + ansible_distribution_version }}.yml",
+                "Ubuntu-24.04.yml",
+                "ansible_distribution == 'Ubuntu' and ansible_distribution_version == '24.04'",
+            ),
+            (
+                "{{ ansible_distribution }}-{{ ansible_distribution_major_version }}1.yml",
+                "Debian-121.yml",
+                "ansible_distribution == 'Debian' and ansible_distribution_major_version == '12'",
+            ),
+            (
+                "{{ ansible_distribution }}-{{ ansible_distribution_release }}.yml",
+                "Ubuntu-noble.yml",
+                "ansible_distribution == 'Ubuntu' and ansible_distribution_release == 'noble'",
+            ),
+        ];
+        for (name, file, want) in rows {
+            assert_eq!(tests(name, file).as_deref(), Some(want), "{name} {file}");
+        }
+        for (name, file) in [
+            ("{{ ansible_os_family }}.yml", "FreeBSD.yml"),
+            ("{{ ansible_os_family }}.yml", "Debian-12.yml"),
+            (
+                "{{ ansible_distribution }}-{{ ansible_distribution_major_version }}.yml",
+                "Ubuntu-24.04.yml",
+            ),
+            ("{{ other }}.yml", "Debian.yml"),
+        ] {
+            assert_eq!(tests(name, file), None, "{name} {file}");
+        }
+    }
+
+    #[test]
+    fn files_with_the_same_value_share_a_condition() {
+        let name = "{{ ansible_os_family }}-{{ ansible_distribution_major_version }}.yml";
+        let pattern = Pattern::of(&Arg::string(name)).expect("a pattern");
+        let rules: Vec<Rule> = ["Debian-13.yml", "RedHat-9.yml", "Debian-9.yml"]
+            .iter()
+            .map(|file| Rule {
+                file: (*file).to_owned(),
+                tests: pattern.tests(file).expect("a file for a system"),
+                place: 0,
+            })
+            .collect();
+        assert_eq!(
+            condition(&rules.iter().collect::<Vec<_>>()),
+            "ansible_os_family == 'Debian' and ansible_distribution_major_version in ['9', '13'] \
+             or ansible_os_family == 'RedHat' and ansible_distribution_major_version == '9'"
+        );
+        assert_eq!(condition(&[&rules[0], &Rule::always("a.yml")]), "");
+        let rule = |fact: Fact, value: &str| Rule {
+            file: "a.yml".into(),
+            tests: vec![(fact, value.to_owned())],
+            place: 1,
+        };
+        let debian = rule(Fact::Family, "Debian");
+        let ubuntu = rule(Fact::Distribution, "Ubuntu");
+        for rules in [[&rules[0], &debian], [&debian, &ubuntu], [&debian, &debian]] {
+            assert_eq!(condition(&rules), "ansible_os_family == 'Debian'");
+        }
+    }
+
+    #[test]
+    fn a_condition_tells_which_systems_are_possible() {
+        let when = |text: &str| {
+            let node = yaml::parse(text).expect("yaml");
+            let names = possible(Some(&node))
+                .into_iter()
+                .map(|s| match s.distribution {
+                    "" => format!("({})", s.family),
+                    name => name.to_owned(),
+                });
+            names.collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(when("ansible_distribution == 'Ubuntu'"), "Ubuntu");
+        assert_eq!(
+            when("[ansible_os_family == 'Debian', x is defined]"),
+            "Debian Ubuntu Raspbian (Debian)"
+        );
+        assert_eq!(
+            when(
+                "ansible_distribution in ['Rocky', 'AlmaLinux'] or ansible_facts.os_family == 'Suse'"
+            ),
+            "Rocky AlmaLinux SLES openSUSE Leap (Suse)"
+        );
+        assert_eq!(possible(None).len(), 19);
+    }
+}
