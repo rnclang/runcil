@@ -482,6 +482,22 @@ because Ansible does not give them to the tasks of the file.
 note says at which place of the order they run. `when`, `vars` and `tags` on it
 are reported.
 
+## Sources with a computed name
+
+A template and a resource of a scenario have a fixed path. So a `src` of
+`template` and `copy` that is not one literal name becomes a step for each file
+that the input has for it:
+
+- A loop over literal items, as in `src: "{{ item }}.j2"`, becomes a step for
+  each item. With `register` it is reported, because several steps have no
+  common result.
+- A name with a fact of the system, as in `{{ ansible_os_family }}.conf.j2`,
+  becomes a step with a condition for each file, as for an include.
+- A name that one variable gives, such as the default of a role, becomes a step
+  for each value that the input has for the variable. Before it a step `fail`
+  ends the run if the variable has another value: the scenario does not have
+  that file.
+
 ## Expressions
 
 The converter reads the expressions of Jinja2 in strings, in conditions and

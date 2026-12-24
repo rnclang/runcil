@@ -23,6 +23,7 @@ mod play;
 mod results;
 mod roles;
 mod source;
+mod sources;
 mod system_vars;
 mod template;
 mod typed;

@@ -1251,6 +1251,7 @@ impl<'a> Play<'a> {
             return Err("the task has no module".into());
         };
         let short = modules::short_name(module).ok_or_else(|| modules::unknown(module))?;
+        let outer = inh;
         let mut inh = inh.clone();
         if let Some(v) = node.get("vars") {
             inh.vars.extend(own_vars(v, &inh.reads)?);
@@ -1262,6 +1263,15 @@ impl<'a> Play<'a> {
         self.st.known.clone_from(&inh.known);
         self.keywords(node, &mut inh)?;
         self.check_mode(node, short)?;
+        if matches!(short, "template" | "copy")
+            && let Some(tasks) = self.by_source(node, module, short)?
+        {
+            let mut out = Vec::new();
+            for task in &tasks {
+                out.extend(self.task(task, end, outer)?);
+            }
+            return Ok(out);
+        }
         let delegate = inh.local;
         let mut args = Args::of(
             short,

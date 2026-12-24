@@ -3361,6 +3361,44 @@ const ROWS: &[Row] = &[
         ],
     },
     Row {
+        name: "sources with a computed name",
+        files: &[
+            (
+                "roles/web/tasks/main.yml",
+                "- template: {src: \"{{ web_template }}\", dest: /etc/web.conf, mode: \"0644\"}\n  register: written\n- template: {src: \"{{ item }}.j2\", dest: \"/etc/{{ item }}\", mode: \"0644\"}\n  with_items: [one, two]\n  when: item != skipped\n- copy: {src: \"sub/{{ part.src }}\", dest: \"/etc/{{ part.dest | upper }}\", mode: \"{{ part.mode }}\"}\n  loop:\n    - {src: a.txt, dest: a, mode: \"0600\"}\n    - {src: b.txt, dest: b, mode: \"0644\"}\n  loop_control: {loop_var: part}\n- template: {src: \"for-{{ ansible_os_family }}.j2\", dest: /etc/family, mode: \"0644\"}\n- template: {src: \"{{ item }}.j2\", dest: \"/etc/{{ item }}\", mode: \"0644\"}\n  with_items: [one, two]\n  register: both\n- template: {src: \"{{ web_other }}\", dest: /etc/other, mode: \"0644\"}\n",
+            ),
+            (
+                "roles/web/defaults/main.yml",
+                "web_template: web.conf.j2\nweb_name: site\nweb_port: 80\n",
+            ),
+            ("roles/web/templates/web.conf.j2", "name {{ web_name }}\n"),
+            (
+                "roles/web/templates/one.j2",
+                "{% if web_port > 80 %}\nhigh\n{% endif %}\n",
+            ),
+            ("roles/web/templates/two.j2", "two\n"),
+            ("roles/web/templates/for-Debian.j2", "deb\n"),
+            ("roles/web/files/sub/a.txt", "a\n"),
+            ("roles/web/files/sub/b.txt", "b\n"),
+        ],
+        paths: &["roles/web"],
+        status: 1,
+        has: &[
+            "fail \"web_template names a file that the converted playbook does not have\":\n    when: web_template != \"web.conf.j2\"\n",
+            "file \"/etc/web.conf\" as written:\n    content: render(web_conf, web_name: web_name)\n",
+            "file \"/etc/one\":\n    when: \"one\" != skipped\n    content: render(one, web_port: web_port)\n",
+            "file \"/etc/two\":\n    when: \"two\" != skipped\n",
+            "file \"/etc/$(upper(\"a\"))\":\n    content: resources.a_txt\n    mode: 0o600\n",
+            "content: resources.b_txt\n    mode: 0o644\n",
+            "file \"/etc/family\":\n    when: system.os.family == \"debian\"\n",
+            "fail \"template has no file for this system\":\n    when: system.os.family != \"debian\"\n",
+            "main.yml:3: note: a loop ends at the first item that fails",
+            "main.yml:12: not converted: a src that is not literal is not converted",
+            "main.yml:15: not converted: a src that is not literal is not converted",
+        ],
+        lacks: &["param item", "param part", ".dest"],
+    },
+    Row {
         name: "tasks that check mode performs too",
         files: &[(
             "a.yml",

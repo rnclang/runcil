@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use crate::jinja::{self, Args, Expr, Op, Piece};
+use crate::sources::each_item;
 use crate::typed::{Field, Ty};
 use crate::yaml::{Kind, Node};
 
@@ -108,8 +109,8 @@ fn element(name: &str, out: &mut HashMap<String, Uses>) -> Ty {
 
 /// The files that a playbook or a role names.
 pub struct Files<'a> {
-    /// The text of a template by the value of its `src`.
-    pub template: &'a dyn Fn(&str) -> Option<String>,
+    /// The texts of the templates that the value of `src` can name.
+    pub template: &'a dyn Fn(&str) -> Vec<String>,
     /// The tasks of a file by the name in `include_tasks`.
     pub tasks: &'a dyn Fn(&str) -> Option<Node>,
     /// The types of the variables that the playbook or the role sets.
@@ -160,6 +161,13 @@ fn below(
                 keys(entries, files, depth, false, out);
                 return;
             };
+            // Each literal item can name a template of its own.
+            let src = |k: &str| node.get(k).and_then(|o| o.get("src")).and_then(Node::text);
+            let src = src("template").or_else(|| src("ansible.builtin.template"));
+            if let Some(tasks) = src.and_then(|src| each_item(node, src)) {
+                tasks.iter().for_each(|t| below(t, None, files, depth, out));
+                return;
+            }
             // What the task does with an element tells what the list holds.
             let mut inner = HashMap::new();
             keys(entries, files, depth, true, &mut inner);
@@ -207,9 +215,10 @@ fn keys(
         }
         if short == "template"
             && let Some(src) = v.get("src").and_then(Node::text)
-            && let Some(template) = (files.template)(src)
         {
-            file_text(&template, None, files.known, out);
+            for template in (files.template)(src) {
+                file_text(&template, None, files.known, out);
+            }
         }
         // A file that no loop reaches is read for itself.
         if (looped || depth > 0)
@@ -590,7 +599,7 @@ mod tests {
             when: user.login | default(shells)\n";
         let known = Known::from([("shells".to_owned(), Ty::Bool)]);
         let files = Files {
-            template: &|_| Some(template.into()),
+            template: &|_| vec![template.into()],
             tasks: &|_| crate::yaml::parse(user).ok(),
             known: &known,
         };
