@@ -25,6 +25,7 @@ use rcl_check::Notes;
 use rcl_contract::Contract;
 use rcl_diag::{Code, Position};
 use rcl_syntax::Parsed;
+use rcl_syntax::ast::{Decl, File};
 
 pub use nolint::{Kind, Owner, locate, owners, suppress, validate};
 pub use rules::{Level, Needs, RULES, Rule, rule, runs};
@@ -40,6 +41,9 @@ pub struct Unit<'a> {
     /// The primary parameters of the modules that the file imports, by the
     /// aliases of the imports.
     primaries: HashMap<&'a str, &'a str>,
+    /// Those of the operations that these modules declare, by the alias and
+    /// the name of the operation.
+    exported: HashMap<(&'a str, &'a str), &'a str>,
     notes: Option<&'a Notes>,
 }
 
@@ -51,6 +55,7 @@ impl<'a> Unit<'a> {
             parsed,
             contracts,
             primaries: HashMap::new(),
+            exported: HashMap::new(),
             notes: None,
         }
     }
@@ -58,11 +63,23 @@ impl<'a> Unit<'a> {
     /// Adds the files that the file imports, by the aliases of the imports.
     #[must_use]
     pub fn imports(mut self, files: impl IntoIterator<Item = (&'a str, &'a Parsed)>) -> Self {
-        self.primaries
-            .extend(files.into_iter().filter_map(|(alias, parsed)| {
-                let primary = parsed.file.params().find(|p| p.primary.is_some())?;
-                Some((alias, primary.name.name.as_str()))
-            }));
+        let primary = |file: &'a File| {
+            let param = file.params().find(|p| p.primary.is_some())?;
+            Some(param.name.name.as_str())
+        };
+        for (alias, parsed) in files {
+            if let Some(name) = primary(&parsed.file) {
+                self.primaries.insert(alias, name);
+            }
+            for decl in &parsed.file.declarations {
+                if let Decl::Operation(operation) = decl
+                    && let Some(name) = primary(&operation.body)
+                {
+                    let key = (alias, operation.name.name.as_str());
+                    self.exported.insert(key, name);
+                }
+            }
+        }
         self
     }
 
@@ -149,7 +166,9 @@ pub fn lint(
     let mut findings = more;
     let tree = tree::Tree::new(unit);
     for rule in RULES.iter().filter(|rule| runs(rule.name())) {
-        rule.find(&tree, &mut findings);
+        for tree in tree.all() {
+            rule.find(tree, &mut findings);
+        }
     }
     suppress(&owners, &failed, &findings, runs, source)
 }

@@ -29,6 +29,10 @@ pub(super) fn render(document: &Document) -> String {
     let mut page = String::from(include_str!("header.html"));
     for entry in &document.entries {
         link(&mut page, &entry.id, &entry.path);
+        for operation in &entry.operations {
+            let title = format!("{} / {}", entry.path, operation.name);
+            link(&mut page, &operation.id, &title);
+        }
     }
     if !document.templates.is_empty() {
         page.push_str("</ul>\n<p class=\"label\">Templates</p>\n<ul>\n");
@@ -89,6 +93,17 @@ pub(super) fn render(document: &Document) -> String {
             page.push_str("</p>\n");
         }
         page.push_str("</section>\n");
+        for operation in &entry.operations {
+            heading(
+                &mut page,
+                "Operation",
+                &operation.id,
+                &format!("{} / {}", entry.path, operation.name),
+                operation.doc.as_deref(),
+            );
+            signature(&mut page, &operation.params, operation.output.as_ref());
+            page.push_str("</section>\n");
+        }
     }
     for t in &document.templates {
         heading(

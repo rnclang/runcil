@@ -49,7 +49,8 @@ impl Names<'_, '_, '_> {
         }
     }
 
-    /// An alias or a session, which hides operations and sessions.
+    /// An alias, a declared operation or a session, which hides operations
+    /// and sessions.
     fn head(&mut self, name: &Ident, owner: Option<u32>) {
         if self.operations.contains(&name.name) {
             let message = format!(
@@ -115,6 +116,9 @@ pub(crate) fn hides_prelude_name(tree: &Tree<'_>, out: &mut Vec<Finding>) {
     for decl in &tree.file.declarations {
         match decl {
             Decl::Import(import) => names.head(&import.alias, Some(import.span.start)),
+            Decl::Operation(operation) => {
+                names.head(&operation.name, Some(operation.header.start));
+            }
             Decl::Record(record) => {
                 let owner = record.header.start;
                 names.record(&record.name, owner);

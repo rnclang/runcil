@@ -35,8 +35,10 @@ pub(crate) fn symbols(directives: &[Directive]) -> impl Iterator<Item = &Symbol>
 fn lists(file: &ast::File) -> Vec<(&Directive, bool)> {
     let mut out: Vec<(&Directive, bool)> = file.directives.iter().map(|d| (d, false)).collect();
     for decl in &file.declarations {
-        if let ast::Decl::Handler(handler) = decl {
-            items(&handler.body.items, true, &mut out);
+        match decl {
+            ast::Decl::Handler(handler) => items(&handler.body.items, true, &mut out),
+            ast::Decl::Operation(operation) => out.extend(lists(&operation.body)),
+            _ => {}
         }
     }
     items(&file.items, false, &mut out);

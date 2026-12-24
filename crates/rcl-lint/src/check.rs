@@ -88,17 +88,20 @@ fn module_changes(
     let tree = Tree::new(&Unit::new(&parsed, contracts));
     let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
     let mut found = false;
-    tree.walk(&mut |node, scope| {
-        let Node::Invoke(invoke) = node else { return };
-        found |= self::changing(&tree, invoke, scope).is_some()
-            || tree
-                .standard(invoke)
-                .is_some_and(|op| changing.contains(op.file.as_str()))
-            || tree.imported(invoke).is_some_and(|path| {
-                let path = path.trim_start_matches("./");
-                changing.contains(format!("{folder}/{path}").as_str())
-            });
-    });
+    // The steps of the operations that the module declares count for it.
+    for tree in tree.all() {
+        tree.walk(&mut |node, scope| {
+            let Node::Invoke(invoke) = node else { return };
+            found |= self::changing(tree, invoke, scope).is_some()
+                || tree
+                    .standard(invoke)
+                    .is_some_and(|op| changing.contains(op.file.as_str()))
+                || tree.imported(invoke).is_some_and(|path| {
+                    let path = path.trim_start_matches("./");
+                    changing.contains(format!("{folder}/{path}").as_str())
+                });
+        });
+    }
     found
 }
 
@@ -168,8 +171,11 @@ pub(crate) fn unconditional_process(tree: &Tree<'_>, out: &mut Vec<Finding>) {
 
 /// `RCL7005`: nothing in the file uses a binding, a result or an import.
 pub(crate) fn unused(tree: &Tree<'_>, out: &mut Vec<Finding>) {
-    let used = uses(tree);
+    let own = uses(tree);
+    // The operations of the file use its imports as well.
+    let all: HashSet<&str> = tree.all().flat_map(uses).collect();
     let mut report = |name: &str, what: &str, at: u32, owner: u32| {
+        let used = if what == "import" { &all } else { &own };
         if !used.contains(name) {
             out.push(tree.finding(
                 Code::UnusedName,

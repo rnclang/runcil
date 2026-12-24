@@ -153,7 +153,7 @@ impl<'a> Checker<'a> {
         let code = if RESERVED.contains(&key) || PREDECLARED.contains(&key) {
             Some(self.clash(0))
         } else if self.alias(key) {
-            Some(Code::DuplicateDeclaration)
+            Some(self.alias_clash())
         } else if let Some(other) = self.sessions.get(key) {
             Some(self.clash(other.level))
         } else {
@@ -562,7 +562,18 @@ impl<'a> Checker<'a> {
             .session_type(&id.name)
             .filter(|_| !self.hidden(&id.name));
         let Some((contract, ty)) = given else {
-            if self.hidden_sessions.contains(&id.name) && !self.names.contains_key(&id.name) {
+            if self.outer.contains(&id.name) && !self.names.contains_key(&id.name) {
+                self.error(
+                    Code::NotVisible,
+                    id.span,
+                    format!(
+                        "{} belongs to the scenario of the file: an operation requires its \
+                         own sessions",
+                        id.name
+                    ),
+                );
+            } else if self.hidden_sessions.contains(&id.name) && !self.names.contains_key(&id.name)
+            {
                 self.error(
                     Code::NotVisible,
                     id.span,
@@ -690,11 +701,24 @@ impl<'a> Checker<'a> {
                 && (first.name == "target" || self.session_type(&first.name).is_some()))
     }
 
-    /// Whether the name is the alias of an import.
+    /// Whether the name is the alias of an import or an operation that the
+    /// file declares.
     pub(crate) fn alias(&self, name: &str) -> bool {
         self.imports.contains_key(name)
             || self.packages.contains_key(name)
             || self.prelude_aliases.contains(name)
+            || self.operations.contains(name)
+    }
+
+    /// The code of a declaration with the name of an alias or of an operation
+    /// of the file. In the block of an operation, the name of the file is
+    /// visible from an outer scope (language.md, section 13.17).
+    pub(crate) fn alias_clash(&self) -> Code {
+        if self.operation.is_some() {
+            Code::Shadowing
+        } else {
+            Code::DuplicateDeclaration
+        }
     }
 
     /// Whether a value, a result, a parameter or an alias of the file hides

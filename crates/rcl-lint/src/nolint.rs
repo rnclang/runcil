@@ -29,7 +29,8 @@ pub enum Kind {
     Import,
     /// A parameter, also of a `params` block.
     Param,
-    /// A secret, a record type or a session.
+    /// A secret, a record type, a session or an operation that the file
+    /// declares.
     Declaration,
     /// A binding of a `values` block.
     Binding,
@@ -81,10 +82,20 @@ impl Owner {
 /// hook, of a handler or of a case is an owner of its own. The elements of
 /// list blocks come last, and only those with a `@nolint`.
 pub fn owners(unit: &Unit<'_>) -> Vec<Owner> {
-    let file = &unit.parsed.file;
     let tree = Tree::new(unit);
+    let mut owners: Vec<Owner> = tree.all().flat_map(owners_of).collect();
+    for tree in tree.all() {
+        elements_of(tree, &mut owners);
+    }
+    owners
+}
+
+/// The owners of a file or of the block of an operation, without the
+/// elements of list blocks.
+fn owners_of(tree: &Tree<'_>) -> Vec<Owner> {
+    let file = tree.file;
     let mut walk = Walk {
-        tree: &tree,
+        tree,
         owners: Vec::new(),
     };
     for decl in &file.declarations {
@@ -110,6 +121,9 @@ pub fn owners(unit: &Unit<'_>) -> Vec<Owner> {
             }
             Decl::Record(record) => walk.declaration(record.header, &record.directives),
             Decl::Session(session) => walk.declaration(session.header, &session.directives),
+            Decl::Operation(operation) => {
+                walk.declaration(operation.header, &operation.directives);
+            }
             Decl::Sessions(_, sessions) => walk.sessions(sessions),
             Decl::Handler(handler) => walk.items(&handler.body.items),
             Decl::Template(template) => {
@@ -124,8 +138,12 @@ pub fn owners(unit: &Unit<'_>) -> Vec<Owner> {
     }
     walk.items(&file.items);
     walk.output(file.output.as_ref());
-    let mut owners = walk.owners;
-    roots(&tree, &mut |root, _| {
+    walk.owners
+}
+
+/// Adds the elements of list blocks that have a directive.
+fn elements_of(tree: &Tree<'_>, owners: &mut Vec<Owner>) {
+    roots(tree, &mut |root, _| {
         let Part::Expr(root) = root else { return };
         each(root, &mut |part| {
             let Part::Expr(expr) = part else { return };
@@ -138,7 +156,6 @@ pub fn owners(unit: &Unit<'_>) -> Vec<Owner> {
             }
         });
     });
-    owners
 }
 
 struct Walk<'t, 'a> {

@@ -1,0 +1,30 @@
+## Unpacks an archive.
+@nolint(missing-title): "The caller has the title."
+operation unpack:
+    primary param archive: string
+    params:
+        folder: string = "/opt/app"
+    secret key: string
+    session source: ssh
+
+    defaults for file: mode: 0o640
+
+    handler unpacked:
+        message "unpacked $archive"
+
+    values: name: "$folder/app.conf"
+
+    source.exec "tar -xzf $archive" as done:
+        notify: unpacked
+
+    group "Settings":
+        steps:
+            file name, content: "a"
+
+    outputs:
+        name
+        changed: done.changed
+
+unpack "app.tar.gz":
+    using:
+        source: web

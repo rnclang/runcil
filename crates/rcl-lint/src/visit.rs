@@ -144,7 +144,8 @@ pub(crate) fn roots<'a>(tree: &Tree<'a>, f: &mut dyn FnMut(Part<'a>, &Place)) {
             }
             Decl::Sessions(_, sessions) => settings(sessions, f),
             Decl::Handler(handler) => items(tree, &handler.body.items, f),
-            Decl::Import(_) | Decl::Resources(_) | Decl::Secret(_) => {}
+            // The block of an operation is a tree of its own.
+            Decl::Import(_) | Decl::Resources(_) | Decl::Secret(_) | Decl::Operation(_) => {}
         }
     }
     items(tree, &tree.file.items, f);
@@ -469,7 +470,7 @@ pub(crate) fn uses<'a>(tree: &Tree<'a>) -> HashSet<&'a str> {
                     types(&session.ty, &mut names);
                 }
             }
-            Decl::Import(_) | Decl::Resources(_) | Decl::Handler(_) => {}
+            Decl::Import(_) | Decl::Resources(_) | Decl::Handler(_) | Decl::Operation(_) => {}
         }
     }
     tree.walk(&mut |node, _| match node {

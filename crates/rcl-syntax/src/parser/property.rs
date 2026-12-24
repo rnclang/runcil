@@ -1,5 +1,5 @@
 use super::dotted::nest;
-use super::{Invoke, Kind, Parser, Place, Property, R, Token, merge_keys};
+use super::{Holder, Invoke, Kind, Parser, Place, Property, R, Token, merge_keys};
 use crate::ast::{Expr, Handler, Hook, Ident, Suite};
 use rcl_diag::Code;
 
@@ -97,7 +97,7 @@ impl Parser<'_> {
         self.expect(Kind::Newline, "a line break before the first step")?;
         self.enter()?;
         let items = if self.open_block(header.end).is_some() {
-            let (_, items, output) = self.statements(false);
+            let (_, items, output) = self.statements(Holder::Suite);
             if let Some(output) = output {
                 self.issue(
                     Code::UnexpectedToken,

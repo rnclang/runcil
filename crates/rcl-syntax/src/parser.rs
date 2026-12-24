@@ -22,8 +22,8 @@ use rcl_diag::{Code, Diagnostic, Position, Source, Span};
 
 use crate::ast::{
     ArgValue, BinOp, Binding, Body, Construct, Decl, Directive, Element, Elements, Expr, Field,
-    Fields, File, Forward, Ident, Invoke, Item, Key, Marker, MarkerKind, Output, Param, ParamEntry,
-    Params, Piece, Prefix, Property, Str, TypeRef, Values,
+    Fields, File, Forward, Ident, Invoke, Item, Key, Marker, MarkerKind, Operation, Output, Param,
+    ParamEntry, Params, Piece, Prefix, Property, Str, TypeRef, Values,
 };
 use crate::lexer::{Lexed, lex, lex_template};
 use crate::token::{Comment, Kind, StrLit, StrPart, Token};
@@ -57,7 +57,7 @@ const VAR_WORDS: [&str; 19] = [
 ];
 
 /// Words that cannot start the head of an invocation (`RootWord`).
-const ROOT_WORDS: [&str; 24] = [
+const ROOT_WORDS: [&str; 25] = [
     "import",
     "primary",
     "param",
@@ -72,6 +72,7 @@ const ROOT_WORDS: [&str; 24] = [
     "handler",
     "template",
     "test",
+    "operation",
     "group",
     "embed",
     "match",
@@ -169,6 +170,29 @@ impl Place {
     /// The place after a key: inside a line or in a block.
     fn after_key(line: bool) -> Self {
         if line { Place::Line } else { Place::Block }
+    }
+}
+
+/// What holds a sequence of statements, which decides the declarations that
+/// can stand before the steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    /// A file: every declaration.
+    File,
+    /// A declared operation: what the scenario of a file declares, but none
+    /// of the declarations that a file exports (language.md, section 13.17).
+    Operation,
+    /// The steps of a group, a hook, a handler or a case: no declaration.
+    Suite,
+}
+
+impl Holder {
+    /// What can follow the output.
+    fn end(self) -> &'static str {
+        match self {
+            Holder::Operation => "the end of the operation",
+            Holder::File | Holder::Suite => "the end of the file",
+        }
     }
 }
 
@@ -475,7 +499,7 @@ impl<'a> Parser<'a> {
 
     /// `File = UnitDirective* Import* Decl* Item* Output? EOF`.
     fn file(&mut self) -> File {
-        let (declarations, items, output) = self.statements(true);
+        let (declarations, items, output) = self.statements(Holder::File);
         let directives = std::mem::take(&mut self.unit_directives);
         self.unique_tags(&directives);
         File {
@@ -491,14 +515,62 @@ impl<'a> Parser<'a> {
         token.kind == Kind::Ident && head_word(self.text(token.span))
     }
 
-    /// The top level and case bodies share the rules for the final
-    /// output. Only a file can start with declarations.
-    fn statements(&mut self, top_level: bool) -> (Vec<Decl>, Vec<Item>, Option<Output>) {
+    /// `Operation = "operation" ID ":" NL IN OperationDecl* Item* OwnOutput? OUT`.
+    fn operation(&mut self) -> R<Operation> {
+        let start = self.bump().span;
+        let name = self.expect_ident("the name of the operation")?;
+        self.declared(&name);
+        let header = start.to(self
+            .expect(Kind::Colon, "\":\" after the name of the operation")?
+            .span);
+        self.expect(
+            Kind::Newline,
+            "a line break before the block of the operation",
+        )?;
+        self.enter()?;
+        let (declarations, items, output) = if self.open_block(header.end).is_some() {
+            let before = self.diagnostics.len();
+            let body = self.statements(Holder::Operation);
+            let steps = body.1.iter().any(|item| !matches!(item, Item::Values(_)));
+            // A statement with an error can be the step.
+            if !steps && body.2.is_none() && self.diagnostics.len() == before {
+                self.issue(
+                    Code::MissingPart,
+                    name.span,
+                    "an operation needs a step or an output",
+                );
+            }
+            body
+        } else {
+            (Vec::new(), Vec::new(), None)
+        };
+        self.depth -= 1;
+        let span = Span::new(start.start, self.last_end);
+        Ok(Operation {
+            directives: Vec::new(),
+            name,
+            header,
+            body: File {
+                directives: Vec::new(),
+                declarations,
+                items,
+                output,
+                span,
+            },
+            span,
+        })
+    }
+
+    /// The top level, the block of an operation and case bodies share the
+    /// rules for the final output. Only the first two can start with
+    /// declarations.
+    fn statements(&mut self, holder: Holder) -> (Vec<Decl>, Vec<Item>, Option<Output>) {
+        let top_level = holder == Holder::File;
         let mut declarations = Vec::new();
         let mut items = Vec::new();
         let mut output = None;
         // 0: declarations may follow; 1: steps; 2: after the output.
-        let mut phase = if top_level { 0 } else { 1 };
+        let mut phase = if holder == Holder::Suite { 1 } else { 0 };
         let mut has_primary = false;
         // The directives and prefix properties before the next statement.
         let mut pending: Option<Chain> = None;
@@ -512,7 +584,7 @@ impl<'a> Parser<'a> {
             let statement = if phase < 2 {
                 "a statement"
             } else {
-                "the end of the file"
+                holder.end()
             };
             match &token.kind {
                 Kind::Eof => break,
@@ -557,7 +629,9 @@ impl<'a> Parser<'a> {
                 Kind::Ident => {
                     let word = self.text(token.span);
                     let owner = match word {
-                        "import" | "param" | "primary" | "secret" | "type" => Owner::Directives,
+                        "import" | "param" | "primary" | "secret" | "type" | "operation" => {
+                            Owner::Directives
+                        }
                         "params" | "defaults" | "resources" | "template" | "test" | "handler" => {
                             Owner::Build
                         }
@@ -580,6 +654,17 @@ impl<'a> Parser<'a> {
                         prefixes,
                     } = chain;
                     let result = match word {
+                        // An operation holds none of the declarations that a
+                        // file exports (language.md, section 13.17).
+                        "import" | "type" | "resources" | "template" | "test" | "operation"
+                            if holder == Holder::Operation =>
+                        {
+                            Err(self.unexpected(token, "a statement of the operation"))
+                        }
+                        "operation" if phase == 0 => self.operation().map(|mut o| {
+                            o.directives = directives;
+                            declarations.push(Decl::Operation(Box::new(o)));
+                        }),
                         "import"
                             if phase == 0
                                 && declarations

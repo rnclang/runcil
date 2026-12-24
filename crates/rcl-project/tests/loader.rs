@@ -1105,6 +1105,128 @@ b:
     );
 }
 
+/// An operation that a file declares is a module of the plan with the file
+/// of the declaration, before the scenario of that file (language.md,
+/// section 13.17).
+#[test]
+fn a_declared_operation_is_a_module_of_the_plan() {
+    let entry = r#"import "./tools.rcl" as tools
+
+operation last:
+    param job: tools.first.Args
+    tools.first:
+        forward job
+
+last job: {name: "a"}
+tools.first "b"
+"#;
+    let tools = r#"operation second:
+    first "c"
+
+operation first:
+    primary param name: string
+    message name
+    output: name
+"#;
+    let checked = check(entry, &[("tools.rcl", tools)]).unwrap();
+    let plan = &checked.plan;
+    plan.validate().unwrap();
+    assert_eq!(rcl_plan::Plan::from_json(&plan.to_json()).unwrap(), *plan);
+    // An operation comes after those that it invokes. The file tools.rcl
+    // has no scenario, so it is no module of the plan itself.
+    let modules: Vec<_> = plan
+        .modules
+        .iter()
+        .map(|m| (m.id, &*m.scenario.file, m.scenario.params.len()))
+        .collect();
+    assert_eq!(
+        modules,
+        [(0, "tools.rcl", 1), (1, "tools.rcl", 0), (2, "main.rcl", 1)]
+    );
+    let invoked: Vec<_> = plan
+        .scenario
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            rcl_plan::Step::Operation(op) => {
+                let module = op.module.as_ref()?;
+                Some((module.module, module.name.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(invoked, [(2, "last"), (0, "tools.first")]);
+    // The operations of the entry file, for `doc`, and no options.
+    assert!(plan.command_line.is_empty());
+    let declared: Vec<_> = checked.operations.iter().map(|op| op.module).collect();
+    assert_eq!(declared, [2]);
+}
+
+#[test]
+fn selection_reaches_the_blocks_of_declared_operations() {
+    let selected = r#"@build(os): "darwin"
+operation install:
+    message "darwin"
+
+@build(os): "linux"
+operation install:
+    @build(os): "darwin"
+    param name: string = "a"
+    @build(os): "linux"
+    param name: string = "b"
+    @build(os): "darwin"
+    message "darwin"
+    message name
+
+install
+"#;
+    let active = r#"# The operation is removed.
+# The operation is removed.
+# The operation is removed.
+
+# The operation is kept.
+operation install:
+    # The parameter is removed.
+    # The parameter is removed.
+    # The parameter is kept.
+    param name: string = "b"
+    # The step is removed.
+    # The step is removed.
+    message name
+
+install
+"#;
+    assert_eq!(plan(selected), plan(active));
+    // Nothing is left of the operation.
+    let empty =
+        "operation install:\n    @build(os): \"darwin\"\n    message \"a\"\n\nmessage \"b\"\n";
+    let errors = check(empty, &[]).unwrap_err();
+    let found: Vec<_> = errors.iter().map(|d| (d.code, d.position.line)).collect();
+    assert_eq!(found, [(rcl_diag::Code::MissingPart, 1)]);
+}
+
+/// An error in an operation is reported in the file that declares it, once,
+/// also when files name the operation.
+#[test]
+fn an_error_in_a_declared_operation_is_reported_once_at_its_place() {
+    use rcl_diag::Code;
+    let entry = "import \"./tools.rcl\" as tools\n\ntools.NAME \"a\"\ntools.NAME \"b\"\n";
+    let tools = "operation NAME:\n    primary param name: string\n    message nme\n\nNAME \"c\"\n";
+    // The name `run` is one of the language.
+    for (name, code, line, column) in [
+        ("start", Code::UnknownName, 3, 13),
+        ("run", Code::DuplicateDeclaration, 1, 11),
+    ] {
+        let tools = tools.replace("NAME", name);
+        let errors = check(&entry.replace("NAME", name), &[("tools.rcl", &tools)]).unwrap_err();
+        let found: Vec<_> = errors
+            .iter()
+            .map(|d| (d.code, d.position.to_string()))
+            .collect();
+        assert_eq!(found, [(code, format!("tools.rcl:{line}:{column}"))]);
+    }
+}
+
 #[test]
 fn a_record_type_can_hold_the_arguments_of_its_module() {
     let entry = "type T:\n    all: Args\n\nparam a: int = 3\n\noutput: T = {all: args}\n";
