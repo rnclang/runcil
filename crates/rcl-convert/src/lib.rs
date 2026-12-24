@@ -43,7 +43,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use over::{Given, Inventory, Selected, Sudo, Without};
+use become_user::Elevation;
+pub use over::{Given, Inventory, Selected, Sudo, Why, Without};
 use roles::Project;
 
 /// The kind of a line of the report.
@@ -350,13 +351,15 @@ pub fn module(root: &Path, path: &str, limits: Limits, use_: Use<'_>) -> Result<
     let (out, root) = disk::below(root, limits, || {
         let path = Path::new(path);
         if disk::is_dir(path) {
-            sudo = become_user::sudo(&roles::convert_role(&project, path, Path::new(""))?);
+            let asks = roles::convert_role(&project, path, Path::new(""))?;
+            sudo = become_user::sudo(&asks, &Elevation::default());
             return project.finish();
         }
         let text = disk::text(path).map_err(|e| Error::new(e.to_string()))?;
         // Such a list is no file of tasks, so the error stands at the import.
         if holds_tasks(path, &text, 0).map_err(|e| Error::new(e.to_string()))? {
-            sudo = become_user::sudo(&roles::convert_tasks(&project, path)?);
+            let asks = roles::convert_tasks(&project, path)?;
+            sudo = become_user::sudo(&asks, &Elevation::default());
             return project.finish();
         }
         let doc = yaml::parse(&text)
@@ -372,7 +375,7 @@ pub fn module(root: &Path, path: &str, limits: Limits, use_: Use<'_>) -> Result<
         }
         if let Some((play, asks)) = only_play(&project, path, &text, use_, &mut refused)? {
             hosts = Some(play);
-            sudo = become_user::sudo(&asks);
+            sudo = become_user::sudo(&asks, &Elevation::outside());
         }
         project.finish()
     });

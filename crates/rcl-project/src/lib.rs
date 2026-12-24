@@ -29,7 +29,7 @@ use rcl_syntax::ast::Decl;
 
 pub use ansible::{Remark, is_ansible, is_role};
 pub use manifest::{Accepted, LOCK, MANIFEST, Manifest, ManifestError, SecretSource, parse_size};
-pub use rcl_convert::{Given, Hosts, Inventory, Sudo};
+pub use rcl_convert::{Given, Hosts, Inventory, Line, Sudo, Why};
 pub use wrapper::{Login, WRAPPER, Wrapper};
 
 /// Limits on the bytes read from a project (values.md, section 18).
@@ -604,6 +604,20 @@ impl Project {
         let accepted = self.manifest.accept.iter();
         let mut paths = accepted.map(|a| self.root.join(&a.path).canonicalize().ok());
         real.is_some() && paths.any(|path| path == real)
+    }
+
+    /// The entry of `ansible.accept` for a file of the inventory that has
+    /// nothing to accept.
+    pub fn idle_inventory(&self, inventory: &Inventory) -> Option<&Accepted> {
+        let real = |file: &Path| file.canonicalize().ok();
+        let gaps = inventory.report.iter().filter(|line| line.is_gap());
+        let gaps: HashSet<_> = gaps.map(|line| real(Path::new(&line.file))).collect();
+        let files = inventory.files.iter().map(|file| real(file));
+        let idle: HashSet<_> = files.filter(|file| !gaps.contains(file)).collect();
+        self.manifest.accept.iter().find(|entry| {
+            let path = real(&self.root.join(&entry.path));
+            path.is_some() && idle.contains(&path)
+        })
     }
 
     /// Whether the entry file has a parameter of the type `Inventory`,

@@ -17,6 +17,9 @@ pub struct Given {
     pub path: PathBuf,
     /// Its text.
     pub text: String,
+    /// The program only shows its options or its tags. The inventory is not
+    /// read then, and has no hosts.
+    pub shows: bool,
     /// `--become`.
     pub sudo: bool,
     /// `--become-user`.
@@ -43,6 +46,10 @@ pub struct Inventory {
     pub groups: BTreeSet<String>,
     /// What the converter says about it.
     pub report: Vec<Line>,
+    /// The files of Ansible that it comes from.
+    pub files: Vec<PathBuf>,
+    /// The file and the line of an `ansible_become_user` that the run takes.
+    pub user: Option<(String, usize)>,
 }
 
 /// Which steps of an entry work through `sudo`.
@@ -52,6 +59,9 @@ pub struct Sudo {
     pub used: bool,
     /// Tasks that do not, the first one for each combination of keywords.
     pub without: Vec<Without>,
+    /// The first task with `become: true` that works as another user than
+    /// root.
+    pub other: Option<Without>,
 }
 
 /// A task that works as the user of the login.
@@ -61,8 +71,21 @@ pub struct Without {
     pub file: String,
     /// The line in it.
     pub line: usize,
+    /// What the task says about it.
+    pub why: Why,
+}
+
+/// What a task that does not work through `sudo` says about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// Nothing.
+    Silent,
     /// `become: false` stands there or around it.
-    pub written: bool,
+    Written,
+    /// `become_user` with this name.
+    User(String),
+    /// It has `delegate_to: localhost`, and nothing says `become`.
+    Local,
 }
 
 impl Given {
@@ -83,6 +106,9 @@ impl Given {
 
     /// The inventory for a run of the playbooks in the directories `dirs`.
     pub(crate) fn read(&self, project: &Project, dirs: &[PathBuf]) -> Result<Inventory, Error> {
+        if self.shows {
+            return Ok(Inventory::default());
+        }
         let shown = self.path.to_string_lossy();
         if is_sealed(&self.text) {
             return Err(Error::new(format!(
@@ -171,6 +197,13 @@ impl Inventory {
         let mut unknown = Vec::new();
         for entry in entries {
             let name = entry.trim_start_matches(['!', '&']);
+            // Ansible splits such an entry too, but only if the list has no
+            // comma and no colon.
+            if name.contains(char::is_whitespace) {
+                return Err(format!(
+                    "hosts has {entry:?}: write a comma between two entries"
+                ));
+            }
             let found: BTreeSet<&str> = match name {
                 "all" | "*" => every.clone(),
                 _ if self.hosts.contains_key(name) => [name].into(),

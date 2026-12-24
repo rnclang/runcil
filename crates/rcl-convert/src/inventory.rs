@@ -7,11 +7,11 @@
 //! value, the host gets the value of Ansible itself.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use crate::args::{Arg, Key, plain_words};
 use crate::over::{self, Given};
-use crate::play::param_ident;
 use crate::roles::Project;
 use crate::source;
 use crate::typed::Ty;
@@ -53,6 +53,14 @@ struct Inventory<'a> {
     secrets: HashSet<String>,
     /// A file of variables is under a vault as a whole.
     sealed: bool,
+    /// The keys of the variables in the result.
+    keys: BTreeMap<String, String>,
+    /// The hosts that the result does not have.
+    left_out: BTreeSet<String>,
+    /// The files with the variables.
+    files: Vec<PathBuf>,
+    /// The place of an `ansible_become_user` that the run takes.
+    user: Option<(String, usize)>,
     /// The run that gets the result. Without one, the result is a file.
     run: Option<&'a Given>,
 }
@@ -142,19 +150,21 @@ pub fn for_run(
 ) -> Result<over::Inventory, Error> {
     let (inv, out) = read(project, &given.path, &given.text, playbooks, Some(given))?;
     let groups = inv.groups.keys().cloned().collect();
-    let hosts = inv.hosts.keys().map(|host| {
-        let mut groups = inv.groups_of(host);
-        if groups.is_empty() {
-            groups.insert("ungrouped".into());
-        }
-        (host.clone(), groups)
-    });
+    let kept = inv
+        .hosts
+        .keys()
+        .filter(|host| !inv.left_out.contains(*host));
+    let hosts = kept.map(|host| (host.clone(), inv.or_ungrouped(host)));
+    let mut files = vec![given.path.clone()];
+    files.extend(inv.files.iter().cloned());
     Ok(over::Inventory {
         hosts: hosts.collect(),
         text: out.text,
         places: out.places,
         groups,
         report: inv.lines,
+        files,
+        user: inv.user,
     })
 }
 
@@ -170,7 +180,10 @@ fn read<'a>(
         run,
         ..Inventory::default()
     };
-    inv.groups.entry("all".into()).or_default();
+    // Ansible has these two groups in every inventory.
+    for name in ["all", "ungrouped"] {
+        inv.groups.entry(name.into()).or_default();
+    }
     // Ansible tries YAML first where the name has no ending.
     let yaml = match path.extension().and_then(|e| e.to_str()) {
         Some("yml" | "yaml" | "json") => true,
@@ -201,7 +214,7 @@ fn read<'a>(
     let groups: HashSet<String> = inv.groups.keys().cloned().collect();
     let hosts: HashSet<String> = inv.hosts.keys().cloned().collect();
     for dir in &dirs {
-        let known = |n: &str| groups.contains(n) || n == "ungrouped";
+        let known = |n: &str| groups.contains(n);
         group_files.push(inv.files(project, &dir.join("group_vars"), "group", known)?);
         let known = |n: &str| hosts.contains(n);
         host_files.push(inv.files(project, &dir.join("host_vars"), "host", known)?);
@@ -212,7 +225,10 @@ fn read<'a>(
         }
         project.set_by_vault(&name, part);
     }
-    let out = inv.write(&group_files, &host_files);
+    let vars = inv.all_vars(&group_files, &host_files);
+    let names = vars.flat_map(|vars| vars.keys().map(String::as_str));
+    inv.keys = project.set_keys(names.filter(|n| is_name(n) && !n.starts_with("ansible_")));
+    let out = inv.write(project, &group_files, &host_files);
     for (name, ty) in inv.names.drain(..) {
         project.set_by_inventory(&name, ty);
     }
@@ -271,7 +287,7 @@ impl Inventory<'_> {
         &mut self,
         group: &str,
         pattern: &str,
-        vars: Vec<(String, Arg)>,
+        vars: Vec<(String, Arg, usize)>,
         line: usize,
     ) -> Result<(), Error> {
         let (names, port) = match pattern.rsplit_once(':') {
@@ -288,7 +304,7 @@ impl Inventory<'_> {
         for name in ranges(names, 0).map_err(|e| self.error(line, e))? {
             let mut own: Vec<(String, Var)> = vars
                 .iter()
-                .map(|(k, v)| (k.clone(), self.var(v.clone(), line)))
+                .map(|(k, v, line)| (k.clone(), self.var(v.clone(), *line)))
                 .collect();
             if let Some(port) = port {
                 own.insert(0, ("ansible_port".into(), self.var(python(port), line)));
@@ -353,7 +369,7 @@ impl Inventory<'_> {
                         let (key, value) = word.split_once('=').ok_or_else(|| {
                             self.error(at, format!("{word:?} has not the form key=value"))
                         })?;
-                        vars.push((key.to_owned(), python(value)));
+                        vars.push((key.to_owned(), python(value), at));
                     }
                     self.add_hosts(&group, host, vars, at)?;
                 }
@@ -411,7 +427,10 @@ impl Inventory<'_> {
                         let vars = value.and_then(Node::entries).unwrap_or_default();
                         let vars = vars
                             .iter()
-                            .map(|(k, v)| (k.text().unwrap_or_default().to_owned(), Arg::of(v)))
+                            .map(|(k, v)| {
+                                let name = k.text().unwrap_or_default().to_owned();
+                                (name, Arg::of(v), k.line)
+                            })
                             .collect();
                         self.add_hosts(name, &entry, vars, line)?;
                     }
@@ -439,7 +458,7 @@ impl Inventory<'_> {
         // Ansible looks for the name alone, which can be a directory, and then
         // with each ending, and takes the first that is there.
         let mut found: BTreeMap<String, (usize, PathBuf)> = BTreeMap::new();
-        for path in sorted(dir) {
+        for path in sorted(dir)? {
             let file = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -470,7 +489,11 @@ impl Inventory<'_> {
             };
             if let Some((path, reason)) = left {
                 // A directory stands in the report with its first file.
-                let first = files_below(&path).into_iter().next();
+                let first = if disk::is_dir(&path) {
+                    files_below(&path)?.into_iter().next()
+                } else {
+                    None
+                };
                 let shown = first.unwrap_or(path).to_string_lossy().into_owned();
                 project.read(&shown);
                 let place = Var {
@@ -488,7 +511,7 @@ impl Inventory<'_> {
         let mut out = Files::new();
         for (name, (_, path)) in found {
             let files = if disk::is_dir(&path) {
-                files_below(&path)
+                files_below(&path)?
             } else {
                 vec![path]
             };
@@ -504,6 +527,7 @@ impl Inventory<'_> {
     fn file(&mut self, project: &Project, file: &Path, vars: &mut Vars) -> Result<(), Error> {
         let shown = file.to_string_lossy().into_owned();
         project.read(&shown);
+        self.files.push(file.to_owned());
         let text = disk::text(file).map_err(|e| Error::new(format!("{shown}: {e}")))?;
         if is_sealed(&text) {
             self.sealed = true;
@@ -528,6 +552,18 @@ impl Inventory<'_> {
         Ok(())
     }
 
+    /// The variables of all groups, hosts and files.
+    fn all_vars<'v>(
+        &'v self,
+        group_files: &'v [Files],
+        host_files: &'v [Files],
+    ) -> impl Iterator<Item = &'v Vars> {
+        let groups = self.groups.values().map(|g| &g.vars);
+        let hosts = self.hosts.values().map(|(vars, _)| vars);
+        let files = group_files.iter().chain(host_files);
+        groups.chain(hosts).chain(files.flat_map(BTreeMap::values))
+    }
+
     /// The variables of the inventory and of its files that need a value under
     /// a vault.
     fn vaulted(
@@ -535,10 +571,7 @@ impl Inventory<'_> {
         group_files: &[Files],
         host_files: &[Files],
     ) -> HashMap<String, Option<String>> {
-        let groups = self.groups.values().map(|g| &g.vars);
-        let hosts = self.hosts.values().map(|(vars, _)| vars);
-        let files = group_files.iter().chain(host_files);
-        let all = groups.chain(hosts).chain(files.flat_map(BTreeMap::values));
+        let all = self.all_vars(group_files, host_files);
         let values = all.flat_map(|vars| vars.iter().map(|(n, v)| (n.as_str(), &v.value)));
         vaulted(values, self.sealed)
     }
@@ -589,7 +622,16 @@ impl Inventory<'_> {
         out
     }
 
-    fn write(&mut self, group_files: &[Files], host_files: &[Files]) -> Out {
+    /// The groups of a host without `all`, as Ansible names them.
+    fn or_ungrouped(&self, host: &str) -> BTreeSet<String> {
+        let mut groups = self.groups_of(host);
+        if groups.is_empty() {
+            groups.insert("ungrouped".into());
+        }
+        groups
+    }
+
+    fn write(&mut self, project: &Project, group_files: &[Files], host_files: &[Files]) -> Out {
         let depths = self.depths();
         // Ansible reads it in the inventory only, and not in group_vars.
         let priority = |vars: &Vars| match vars.get("ansible_group_priority").map(|v| &v.value) {
@@ -620,19 +662,21 @@ impl Inventory<'_> {
                     "the host {host} is not converted: a name holds only letters, digits, \".\", \"-\" and \"_\""
                 );
                 self.say(&place, Kind::NotConverted, text);
+                self.left_out.insert(host);
                 continue;
             }
             if self.groups.contains_key(&host) {
                 let text = format!("the host {host} is not converted: a group has the same name");
                 self.say(&place, Kind::NotConverted, text);
+                self.left_out.insert(host);
                 continue;
             }
             let groups = self.groups_of(&host);
             let mut order: Vec<&String> = groups.iter().collect();
-            // The hosts without another group are in this one. Runcil has no
+            // The hosts without another group are in this one. A file has no
             // such group, so the host gets its variables.
             let ungrouped = "ungrouped".to_owned();
-            if order.is_empty() && self.groups.contains_key(&ungrouped) {
+            if order.is_empty() {
                 order.push(&ungrouped);
             }
             order.sort_by_key(|g| (depths[*g], priority(&self.groups[*g].vars), (*g).clone()));
@@ -668,17 +712,22 @@ impl Inventory<'_> {
             }
             hosts.push((host, own, groups, ansible));
         }
-        self.text(&merged, hosts)
+        self.text(project, &merged, hosts)
     }
 
     fn text(
         &mut self,
+        project: &Project,
         merged: &BTreeMap<String, Vars>,
         hosts: Vec<(String, Vars, BTreeSet<String>, Vars)>,
     ) -> Out {
         let mut groups: BTreeMap<String, Vec<Shown>> = BTreeMap::new();
         for (name, vars) in merged {
             if name == "ungrouped" {
+                // Each of its hosts has the variables already.
+                if self.run.is_some() {
+                    groups.insert(name.clone(), Vec::new());
+                }
                 continue;
             }
             if !valid_name(name) {
@@ -727,6 +776,9 @@ impl Inventory<'_> {
         );
         // --limit of a run can name every group.
         let with_all = self.run.is_some() || !groups.get("all").is_none_or(Vec::is_empty);
+        if with_all {
+            project.set_all_group();
+        }
         for (host, own, mut names, all) in hosts {
             let mut fields = Vec::new();
             if let Some(v) = connection(&all, &ADDRESS)
@@ -738,6 +790,9 @@ impl Inventory<'_> {
                 if let Some(v) = connection(&all, names).filter(|_| default.is_none()) {
                     fields.push(format!("{key}: {}", inline(&v, key == "user")));
                 }
+            }
+            if self.run.is_some() {
+                names = self.or_ungrouped(&host);
             }
             if with_all {
                 names.insert("all".into());
@@ -803,7 +858,7 @@ impl Inventory<'_> {
                 self.say(var, Kind::NotConverted, text);
                 continue;
             }
-            let key = param_ident(name);
+            let key = self.keys[name].clone();
             if key != *name && self.run.is_none() {
                 self.say(
                     var,
@@ -825,6 +880,9 @@ impl Inventory<'_> {
         {
             if let Err(text) = answer {
                 self.say(var, Kind::NotConverted, text);
+            } else if short == "become_user" {
+                let place = (var.file.clone(), var.line);
+                self.user.get_or_insert(place);
             }
             return;
         }
@@ -881,18 +939,17 @@ impl Inventory<'_> {
 /// variables win over the keywords of a play in Ansible, and a run has one
 /// answer for all hosts.
 fn for_a_run(given: &Given, name: &str, short: &str, value: &Arg) -> Option<Result<(), String>> {
-    let on = match value.scalar() {
-        Some(Scalar::Bool(on)) => Some(*on),
-        _ => match value.literal_text()?.to_ascii_lowercase().as_str() {
-            "yes" | "true" | "on" | "1" => Some(true),
-            "no" | "false" | "off" | "0" => Some(false),
-            _ => None,
-        },
+    let on = || match value.scalar() {
+        Some(Scalar::Bool(on)) => *on,
+        _ => {
+            let text = value.literal_text().unwrap_or_default();
+            matches!(&*text.to_ascii_lowercase(), "yes" | "true" | "on" | "1")
+        }
     };
     let user = given.sudo_user.as_deref();
     let (fits, advice) = match short {
         "become" => (
-            on == Some(true) && given.sudo,
+            on() && given.sudo,
             "give the run --become if it is true for every host, or write become in the playbook",
         ),
         "become_user" => (
@@ -918,9 +975,10 @@ fn for_a_run(given: &Given, name: &str, short: &str, value: &Arg) -> Option<Resu
     })
 }
 
-const ADDRESS: [&str; 2] = ["ansible_host", "ansible_ssh_host"];
-const PORT: [&str; 2] = ["ansible_port", "ansible_ssh_port"];
-const USER: [&str; 2] = ["ansible_user", "ansible_ssh_user"];
+// The first one wins, as in the connection `ssh` of Ansible.
+const ADDRESS: [&str; 2] = ["ansible_ssh_host", "ansible_host"];
+const PORT: [&str; 2] = ["ansible_ssh_port", "ansible_port"];
+const USER: [&str; 2] = ["ansible_ssh_user", "ansible_user"];
 
 /// The value of the first of `names`, if it is data.
 fn connection(vars: &Vars, names: &[&str]) -> Option<Arg> {
@@ -948,53 +1006,79 @@ fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
 }
 
-pub(crate) fn sorted(dir: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = disk::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok())
-        .map(|e| dir.join(e.file_name()))
-        .filter(|p| {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
-            name.is_some_and(|n| !n.starts_with('.') && !n.ends_with('~'))
+/// The files and directories that Ansible sees in `dir`, or none if there is
+/// no such directory.
+pub(crate) fn sorted(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let entries = match disk::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.and_then(Iterator::collect::<io::Result<Vec<_>>>),
+    };
+    let entries = entries.map_err(|e| Error::new(format!("{}: {e}", dir.display())))?;
+    let names = entries.iter().map(|e| e.file_name());
+    let mut out: Vec<PathBuf> = names
+        .filter(|name| {
+            let name = name.to_string_lossy();
+            !name.starts_with('.') && !name.ends_with('~')
         })
+        .map(|name| dir.join(name))
         .collect();
     out.sort();
-    out
+    Ok(out)
 }
 
 /// The files with the variables of the host or the group `name` in `dir`, in
 /// the order in which Ansible reads them. It looks for the name alone, which
 /// can be a directory, and then with each ending, and takes the first that is
 /// there.
-pub(crate) fn variable_files(dir: &Path, name: &str) -> Vec<PathBuf> {
+pub(crate) fn variable_files(dir: &Path, name: &str) -> Result<Vec<PathBuf>, Error> {
     let endings = std::iter::once("").chain(ENDINGS);
     let mut paths = endings.map(|ending| dir.join(format!("{name}{ending}")));
     match paths.find(|p| disk::is_dir(p) || disk::is_file(p)) {
         Some(path) if disk::is_dir(&path) => files_below(&path),
-        Some(path) => vec![path],
-        None => Vec::new(),
+        Some(path) => Ok(vec![path]),
+        None => Ok(Vec::new()),
     }
 }
 
 /// The files that Ansible reads in a directory of variables, in its order:
 /// those with an ending of `ENDINGS` or without one, also in the directories
 /// below whose names have no ending.
-fn files_below(dir: &Path) -> Vec<PathBuf> {
+fn files_below(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut out = Vec::new();
-    for path in sorted(dir) {
+    add_files_below(dir, &mut Vec::new(), &mut out)?;
+    Ok(out)
+}
+
+/// Adds the files below `dir` to `out`. `around` are the directories on the
+/// way to it, without links.
+fn add_files_below(
+    dir: &Path,
+    around: &mut Vec<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), Error> {
+    let real = disk::canonicalize(dir);
+    let real = real.map_err(|e| Error::new(format!("{}: {e}", dir.display())))?;
+    if around.contains(&real) {
+        return Err(Error::new(format!(
+            "{}: the link leads to a directory that it is in",
+            dir.display()
+        )));
+    }
+    around.push(real);
+    for path in sorted(dir)? {
         let ending = path
             .extension()
             .map(|e| format!(".{}", e.to_string_lossy()));
         if disk::is_dir(&path) {
             if ending.is_none() {
-                out.extend(files_below(&path));
+                add_files_below(&path, around, out)?;
             }
         } else if ending.is_none_or(|e| ENDINGS.contains(&e.as_str())) {
             out.push(path);
         }
     }
-    out
+    around.pop();
+    Ok(())
 }
 
 /// The line without a comment: a `#` at the start of a word, outside quotes.

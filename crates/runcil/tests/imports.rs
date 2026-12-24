@@ -708,7 +708,7 @@ const HOSTS: &str = "[web]\nweb1 port=80\n";
 fn a_run_over_an_inventory_that_starts_nothing() {
     let play = |hosts: &str| PLAY.replace("web", hosts);
     let root = "the task has no become: true, and it would work as root: with --ask-become-password, the whole session of a host works through sudo";
-    let rows: [(&str, &str, &[&str], &str); 11] = [
+    let rows: [(&str, &str, &[&str], &str); 18] = [
         (
             PLAY,
             HOSTS,
@@ -770,6 +770,48 @@ fn a_run_over_an_inventory_that_starts_nothing() {
             &["--inventory=hosts", "--become", "--become-user=app"],
             "a task has become: true, and with --become-user its sudo would start from that user",
         ),
+        (
+            &play("\"web db\""),
+            HOSTS,
+            &["--inventory=hosts"],
+            "runcil: site.yml:1: hosts has \"web db\": write a comma between two entries",
+        ),
+        (
+            &PLAY.replace("become: true", "become_user: app"),
+            HOSTS,
+            &["--inventory=hosts", "--become"],
+            "runcil: site.yml:3: the task has become_user: app, and it would work as root: with --become, ",
+        ),
+        (
+            &(PLAY.to_owned() + "    - command: b\n      become_user: app\n"),
+            HOSTS,
+            &["--inventory=hosts", "--ask-become-password"],
+            "runcil: site.yml:6: the task has no become: true, and it would work as root",
+        ),
+        (
+            &PLAY.replace("become: true", "delegate_to: localhost"),
+            HOSTS,
+            &["--inventory=hosts", "--become"],
+            "runcil: site.yml:3: the task has delegate_to: localhost, and with --become ",
+        ),
+        (
+            &PLAY.replace("become: true", "become: true\n      become_user: app"),
+            "[web]\nweb1 port=80 ansible_become_user=root\n",
+            &["--inventory=hosts"],
+            "runcil: hosts:2: ansible_become_user is not converted: it wins over become_user of the task at site.yml:3",
+        ),
+        (
+            PLAY,
+            "[web]\nweb1 port=80 ansible_become=\"{{ x }}\"\n",
+            &["--inventory=hosts", "--become"],
+            "runcil: hosts:2: not converted: ansible_become is not converted",
+        ),
+        (
+            PLAY,
+            "[web]\nweb1 port=80\n[web:vars]\nansible_become_method=\"{{ x }}\"\n",
+            &["--inventory=hosts"],
+            "runcil: hosts:4: not converted: ansible_become_method is not converted",
+        ),
     ];
     for (play, hosts, options, message) in rows {
         let files = [
@@ -795,7 +837,12 @@ fn a_run_over_an_inventory_that_starts() {
     let accept = "language: 1\nansible:\n  accept: [hosts]\n";
     let rows: [(&str, &str, &str, &str); 4] = [
         ("hosts", HOSTS, "language: 1\n", ""),
-        ("hosts", &local, accept, ""),
+        (
+            "hosts",
+            &local,
+            accept,
+            "hosts:3: not converted: ansible_connection is not converted",
+        ),
         ("hosts.yaml", own, "language: 1\n", ""),
         (
             "hosts",
@@ -811,4 +858,40 @@ fn a_run_over_an_inventory_that_starts() {
         assert_eq!(status, 1, "{name}: {err}");
         assert!(err.contains(missing) && err.contains(note), "{name}: {err}");
     }
+    // The tasks of the module say themselves that they have become: true.
+    let files = [
+        (
+            "site.yml",
+            "- hosts: web\n  roles: [r]\n  tasks: [{import_tasks: more.yml}]\n",
+        ),
+        ("roles/r/tasks/main.yml", "- command: a\n  become: true\n"),
+        ("more.yml", "- command: b\n  become: true\n"),
+        ("hosts", HOSTS),
+        ("runcil.yaml", "language: 1\n"),
+    ];
+    let dir = Temp::new("starts-modules", &files);
+    let run = |options: &[&str]| {
+        let (status, err) = runcil(&dir.0, &[&["run"], options, &["site.yml"]].concat());
+        assert!(status == 1 && err.contains(missing), "{options:?}: {err}");
+    };
+    run(&["--inventory=hosts", "--ask-become-password"]);
+    // Nothing reads the inventory for the tags.
+    run(&["--inventory=none", "--list-tags"]);
+}
+
+/// An entry of ansible.accept for an inventory without a place to accept.
+#[test]
+fn an_idle_entry_for_an_inventory() {
+    let manifest = "language: 1\nansible:\n  accept: [hosts]\n";
+    let files = [
+        ("site.yml", PLAY),
+        ("hosts", HOSTS),
+        ("runcil.yaml", manifest),
+    ];
+    let dir = Temp::new("idle-inventory", &files);
+    let (status, err) = runcil(&dir.0, &["run", "--inventory=hosts", "site.yml"]);
+    assert_eq!(status, 2, "{err}");
+    let message =
+        "runcil: runcil.yaml:3:12: ansible.accept: nothing of hosts needs it, so remove the entry";
+    assert!(err.contains(message), "{err}");
 }

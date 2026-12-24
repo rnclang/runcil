@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rcl_convert::{Given, Kind, Limits, Module, Use, module};
+use rcl_convert::{Given, Kind, Limits, Module, Use, Why, module};
 
 const LIMITS: Limits = Limits {
     file: 1 << 20,
@@ -607,6 +607,125 @@ fn a_run_over_an_inventory_of_ansible() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// The parameter for a variable of the inventory has the name that the
+/// inventory uses for it, also where something else has this name.
+#[test]
+fn names_of_the_variables_of_an_inventory() {
+    let files = [
+        (
+            "site.yml",
+            "- hosts: all\n  roles: [users]\n  tasks:\n    - command: \"echo {{ inventory_hostname }} {{ host }} {{ tags }} {{ tags_var }} {{ apt }} {{ i }}\"\n      register: out\n    - debug: {msg: \"{{ out.stdout }}\"}\n    - apt: {name: git}\n",
+        ),
+        ("roles/users/defaults/main.yml", "users: [nobody]\n"),
+        (
+            "roles/users/tasks/main.yml",
+            "- user: {name: \"{{ item }}\"}\n  loop: \"{{ users }}\"\n",
+        ),
+        (
+            "group_vars/all.yml",
+            "users: [ann, bob]\nhost: h\ntags: t\ntags_var: v\napt: a\ni: x\nout: o\n",
+        ),
+        ("hosts", "a\n"),
+    ];
+    let root = project("over-names", &files);
+    let given = given(&root, "hosts");
+    let made = module(&root, "site.yml", LIMITS, Use::Over(&given)).unwrap();
+    let inventory = made.inventory.unwrap().unwrap();
+    for (key, value) in [
+        ("users", "[ann, bob]"),
+        ("host", "h"),
+        ("tags_var", "v"),
+        ("tags_var_2", "t"),
+        ("apt", "a"),
+        ("i", "x"),
+    ] {
+        let line = format!("{key}: {value}\n");
+        assert!(inventory.text.contains(&line), "{line}{}", inventory.text);
+    }
+    let text = |name: &str| {
+        let mut files = made.files.iter();
+        let file = files.find(|(path, _)| path.ends_with(name)).unwrap();
+        String::from_utf8(file.1.clone()).unwrap()
+    };
+    let site = text("site.rcl");
+    for param in [
+        "host: string",
+        "tags_var: string",
+        "tags_var_2: string",
+        "apt: string",
+    ] {
+        assert!(
+            site.contains(&format!("\nparam {param}")),
+            "{param}\n{site}"
+        );
+    }
+    assert!(
+        !site.contains(" as users\n") && !site.contains("host_2: string"),
+        "{site}"
+    );
+    let role = text("users.rcl");
+    assert!(role.contains("param users: list[string]"), "{role}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// The groups of a host are those that Ansible gives it, and a value keeps its
+/// own line.
+#[test]
+fn groups_and_lines_of_a_run_over_an_inventory() {
+    let files = [
+        (
+            "site.yml",
+            "- hosts: all\n  tasks:\n    - debug: {msg: \"{{ group_names | join(',') }} {{ a }}\"}\n    - debug: {msg: x}\n      when: \"'ungrouped' in group_names\"\n",
+        ),
+        (
+            "hosts.yml",
+            "all:\n  hosts:\n    lone:\n      ansible_host: 192.0.2.1\n      ansible_ssh_host: 192.0.2.2\n      b: 1\n  children:\n    web:\n      hosts:\n        w1:\n",
+        ),
+        ("group_vars/ungrouped.yml", "a: lone\n"),
+        ("group_vars/web.yml", "a: web\n"),
+    ];
+    let root = project("over-groups", &files);
+    let given = given(&root, "hosts.yml");
+    let made = module(&root, "site.yml", LIMITS, Use::Over(&given)).unwrap();
+    let inventory = made.inventory.unwrap().unwrap();
+    let text = &inventory.text;
+    assert!(text.contains("groups: [all, ungrouped]"), "{text}");
+    assert!(text.contains("groups: [all, web]"), "{text}");
+    assert!(
+        text.contains("a: lone") && text.contains("192.0.2.2"),
+        "{text}"
+    );
+    let site = String::from_utf8(made.files[0].1.clone()).unwrap();
+    assert!(
+        site.contains("in host.groups when") && site.contains("!= \"all\""),
+        "{site}"
+    );
+    assert!(site.contains("\"ungrouped\" in host.groups"), "{site}");
+    let line = text.lines().position(|l| l.trim() == "b: 1").unwrap() as u32 + 1;
+    let place = inventory.places.iter().rfind(|o| o.line <= line).unwrap();
+    assert_eq!(place.at, 6, "{text}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A link that leads back is an error and no endless reading.
+#[test]
+fn a_directory_of_variables_that_leads_back_to_itself() {
+    let files = [
+        ("site.yml", "- hosts: all\n  tasks: [{command: a}]\n"),
+        ("hosts", "a\n"),
+        ("group_vars/all/one.yml", "a: 1\n"),
+    ];
+    let root = project("over-links", &files);
+    let dir = root.join("group_vars/all");
+    std::os::unix::fs::symlink(".", dir.join("left")).unwrap();
+    std::os::unix::fs::symlink(".", dir.join("right")).unwrap();
+    let given = given(&root, "hosts");
+    let made = module(&root, "site.yml", LIMITS, Use::Over(&given)).unwrap();
+    let error = made.inventory.unwrap().unwrap_err().to_string();
+    assert!(error.contains("left: the link leads to"), "{error}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
 /// A run has one answer for all hosts about `sudo` and passwords.
 #[test]
 fn connection_variables_in_a_run_over_an_inventory() {
@@ -685,8 +804,8 @@ fn become_of_the_tasks_of_an_entry() {
     let sudo = |path: &str| module(&root, path, LIMITS, Use::Entry).unwrap().sudo;
     let site = sudo("site.yml");
     assert!(site.used);
-    let without: Vec<_> = site.without.iter().map(|w| (w.line, w.written)).collect();
-    assert_eq!(without, [(3, false), (6, true)]);
+    let without: Vec<_> = site.without.iter().map(|w| (w.line, &w.why)).collect();
+    assert_eq!(without, [(3, &Why::Silent), (6, &Why::Written)]);
     assert_eq!(
         (sudo("play.yml").used, sudo("play.yml").without.len()),
         (true, 0)

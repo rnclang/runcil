@@ -83,28 +83,38 @@ those of the playbook after it.
   value names the file and the line where it stands. An inventory file of Runcil
   has all its variables in itself, so a playbook with one of these directories
   next to it does not run with it.
+- **Text or number.** On the line of a host in an INI file, Ansible reads
+  `port="8080"` as the number 8080. If the parameter is a text, write
+  `port='"8080"'`.
+- **User.** `--user` wins over `ansible_user` of a host. With Ansible, the
+  variable wins over `-u`.
 - **Hosts.** `hosts` of the play can have names of hosts and groups, `all`,
-  `!name` and `&name`. `--limit` selects from the hosts of the play. A pattern
-  such as `web*` or `web[0]` is an error. A name that the inventory does not have
-  gives a message, and the run goes on.
+  `!name` and `&name`, with a comma or a colon between them. `--limit` selects
+  from the hosts of the play. A pattern such as `web*` or `web[0]` is an error. A
+  name that the inventory does not have gives a message, and the run goes on.
 - **Vault.** Nothing decrypts a value under `!vault`. It is a secret of the
   scenario, with one value for all hosts: give it with `--secret-file` or another
   option of [Run](run.md). For a file that is under a vault as a whole, name a
   copy in plain text.
 - **What the inventory cannot say.** `ansible_connection` and other variables
   without a form in Runcil are errors with their line. Accept the inventory in
-  `runcil.yaml` if they do not matter, as in the next section.
+  `runcil.yaml` if they do not matter, as in the next section. Every run then
+  prints what it leaves out.
 - A program that writes an inventory, and a directory of inventories, are errors.
 
 A task with `become: true` works through `sudo` in the session of its host, and
 the run needs no `--become` for it. If `sudo` asks for a password, use
 `--ask-become-password`. The whole session of a host then works through `sudo`,
 so every task has to have `become: true`, its own or that of the play. The run
-names the first task without it and starts nothing.
+names the tasks without it and starts nothing. With `--become`, it refuses a task
+that would work as another user than with Ansible: one with `become: false`, with
+only `become_user`, or with `delegate_to: localhost` and no `become`.
 
 `ansible_become`, `ansible_become_user` and passwords in an inventory are errors,
 unless the options say the same for all hosts: `--become`, `--become-user`,
 `--ask-password`, `--ask-become-password` and `--identity-file`.
+`ansible_become_user` is also an error if a task has `become_user` with another
+user, because the variable wins with Ansible.
 
 ## What cannot be converted
 

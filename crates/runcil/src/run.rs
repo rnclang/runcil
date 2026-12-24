@@ -342,6 +342,21 @@ fn only_shows(program: &[&str], scenario: &[&str]) -> bool {
     args.peek().is_some() && args.all(|arg| matches!(*arg, "--help" | "-h" | "--list-tags"))
 }
 
+/// Whether an argument before a `--` lets the program only show its options or
+/// its tags. An argument after an option of the scenario can be its value.
+pub fn shows(args: &[&str]) -> bool {
+    let args = args.iter().take_while(|a| **a != "--");
+    let mut value = false;
+    for arg in args {
+        if !value && matches!(*arg, "--help" | "-h" | "--list-tags") {
+            return true;
+        }
+        value =
+            !value && arg.starts_with("--") && !arg.contains('=') && !FLAG_OPTIONS.contains(arg);
+    }
+    false
+}
+
 /// Whether the arguments ask for events as JSON, before a `--`.
 fn events_json(args: &[&str]) -> bool {
     let mut args = args.iter().take_while(|a| **a != "--");

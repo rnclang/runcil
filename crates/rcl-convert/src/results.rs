@@ -300,13 +300,19 @@ impl Play<'_> {
         })
     }
 
-    /// Whether the test holds for an iteration of the result `code`.
-    fn some_iteration(&mut self, code: &str, test: &str) -> Typed {
+    /// The name of an element in a list that the converter computes.
+    pub(crate) fn iteration(&mut self) -> String {
         let i = match &self.st.iteration {
             Some(name) => name.clone(),
             None => self.free_ident("i"),
         };
         self.st.iteration = Some(i.clone());
+        i
+    }
+
+    /// Whether the test holds for an iteration of the result `code`.
+    fn some_iteration(&mut self, code: &str, test: &str) -> Typed {
+        let i = self.iteration();
         let count = format!("len([{i} for {i} in {code}.iterations when {i}.{test}])");
         Typed::test(
             format!("{count} > 0"),

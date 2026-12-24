@@ -6,6 +6,7 @@
 //! scenario without one runs through the wrapper of section 5, which takes
 //! the options of section 6 before the path.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::ops::Range;
@@ -13,7 +14,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use rcl_project::{Given, Login, Project};
+use rcl_project::{Given, Inventory, Line, Login, Project, Why};
 
 use crate::Failure;
 use crate::print::message;
@@ -138,7 +139,11 @@ impl Options {
     /// Ansible.
     pub fn given(&self, args: &[&str]) -> Result<Given, Failure> {
         let path = find(args)?.map_or("", |(_, path)| path);
+        let shows = crate::run::shows(args);
         let read = || {
+            if shows {
+                return Ok(String::new());
+            }
             if path == "-" {
                 let mut text = String::new();
                 std::io::stdin().lock().read_to_string(&mut text)?;
@@ -157,6 +162,7 @@ impl Options {
         Ok(Given {
             path: PathBuf::from(path),
             text,
+            shows,
             sudo: login.sudo,
             sudo_user: login.sudo_user.clone(),
             sudo_password: login.sudo_password,
@@ -216,12 +222,29 @@ pub fn select(login: &mut Login, project: &Project) -> Result<Option<String>, Fa
         return Ok(None);
     };
     let inventory = inventory.map_err(|e| Failure::Input(e.to_string()))?;
+    if project.given().is_some_and(|given| given.shows) {
+        return Ok(Some(program_text(project, inventory, &BTreeSet::new())));
+    }
     elevate(login, project)?;
     let (gaps, notes): (Vec<_>, Vec<_>) = (inventory.report.iter()).partition(|l| l.is_gap());
-    let gaps = gaps.iter().filter(|l| !project.accepts(Path::new(&l.file)));
-    let gaps: Vec<String> = gaps.map(|l| format!("runcil: {l}")).collect();
+    let accepted = |l: &&Line| project.accepts(Path::new(&l.file));
+    let (accepted, gaps): (Vec<&Line>, Vec<&Line>) = gaps.into_iter().partition(accepted);
+    let gaps: Vec<String> = gaps.iter().map(|l| format!("runcil: {l}")).collect();
     if !gaps.is_empty() {
         return Err(Failure::Refused(gaps.join("\n")));
+    }
+    if let Some(entry) = project.idle_inventory(inventory) {
+        return Err(Failure::Refused(format!(
+            "runcil: {}:{}:{}: ansible.accept: nothing of {} needs it, so remove the entry",
+            relative(&project.root().join(rcl_project::MANIFEST)).display(),
+            entry.line,
+            entry.column,
+            entry.path
+        )));
+    }
+    // Each run leaves these hosts and values out.
+    for gap in accepted {
+        message(&format!("{gap} (accepted by ansible.accept)"));
     }
     for note in notes {
         message(&note.to_string());
@@ -236,6 +259,11 @@ pub fn select(login: &mut Login, project: &Project) -> Result<Option<String>, Fa
             "runcil: {place}: the inventory has no host and no group {name}"
         ));
     }
+    Ok(Some(program_text(project, inventory, &selected.hosts)))
+}
+
+/// The inventory for the program, with the hosts of the play.
+fn program_text(project: &Project, inventory: &Inventory, hosts: &BTreeSet<String>) -> String {
     let given = project.given().map(|given| given.path.to_string_lossy());
     let places = inventory.places.iter();
     let places: Vec<_> = places.map(|o| (o.line, &*o.file, o.at)).collect();
@@ -243,9 +271,9 @@ pub fn select(login: &mut Login, project: &Project) -> Result<Option<String>, Fa
         "path": given,
         "text": inventory.text,
         "places": places,
-        "hosts": selected.hosts,
+        "hosts": hosts,
     });
-    Ok(Some(text.to_string()))
+    text.to_string()
 }
 
 /// A line of a file of the project, for a message.
@@ -264,6 +292,15 @@ fn elevate(login: &mut Login, project: &Project) -> Result<(), Failure> {
             "a task has become: true, and with --become-user its sudo would start from that user: leave the option out".into(),
         ));
     }
+    // Another user than root of a task, and a variable that wins over it.
+    let user = project.inventory().and_then(Result::ok);
+    let user = user.and_then(|inventory| inventory.user.as_ref());
+    if let Some(((file, line), task)) = user.zip(sudo.other.as_ref()) {
+        let at = place(project, &task.file, task.line);
+        return Err(Failure::Refused(format!(
+            "runcil: {file}:{line}: ansible_become_user is not converted: it wins over become_user of the task at {at}"
+        )));
+    }
     let whole = login.sudo;
     if login.sudo_password && !whole {
         if !sudo.used {
@@ -276,20 +313,31 @@ fn elevate(login: &mut Login, project: &Project) -> Result<(), Failure> {
     if !login.sudo {
         return Ok(());
     }
-    let wrong = sudo.without.iter().filter(|task| task.written || !whole);
-    let wrong: Vec<String> = wrong
-        .map(|task| {
-            let place = place(project, &task.file, task.line);
-            let (option, about) = match (whole, task.written) {
-                (true, _) => ("--become", "has become: false"),
-                (false, true) => ("--ask-become-password", "has become: false"),
-                (false, false) => ("--ask-become-password", "has no become: true"),
-            };
-            format!(
-                "runcil: {place}: the task {about}, and it would work as root: with {option}, the whole session of a host works through sudo"
-            )
-        })
-        .collect();
+    let root = login.sudo_user.as_deref().unwrap_or("root");
+    let option = match whole {
+        true => "--become",
+        false => "--ask-become-password",
+    };
+    let wrong = sudo.without.iter().filter_map(|task| {
+        let about = match &task.why {
+            Why::Local if whole => {
+                let place = place(project, &task.file, task.line);
+                return Some(format!(
+                    "runcil: {place}: the task has delegate_to: localhost, and with --become Ansible works through sudo on this machine too: write become: false on the task"
+                ));
+            }
+            Why::Local => return None,
+            Why::Written => "has become: false".to_owned(),
+            _ if !whole => "has no become: true".to_owned(),
+            Why::User(user) if user != root => format!("has become_user: {user}"),
+            Why::User(_) | Why::Silent => return None,
+        };
+        let place = place(project, &task.file, task.line);
+        Some(format!(
+            "runcil: {place}: the task {about}, and it would work as {root}: with {option}, the whole session of a host works through sudo"
+        ))
+    });
+    let wrong: Vec<String> = wrong.collect();
     match wrong.is_empty() {
         true => Ok(()),
         false => Err(Failure::Refused(wrong.join("\n"))),

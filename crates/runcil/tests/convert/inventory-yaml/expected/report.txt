@@ -1,4 +1,4 @@
 production.yml:10: note: the variable version is named version_var, as the parameter of a scenario
-production.yml:15: note: ansible_become is left out: the scenario works through sudo, or the run with --become
-production.yml:23: not converted: ansible_connection is not converted: an inventory has no field for it
-production.yml:29: not converted: the value of motd is not converted: an inventory holds no expression such as "Region {{ region }}"; write the value
+production.yml:16: note: ansible_become is left out: the scenario works through sudo, or the run with --become
+production.yml:25: not converted: ansible_connection is not converted: an inventory has no field for it
+production.yml:32: not converted: the value of motd is not converted: an inventory holds no expression such as "Region {{ region }}"; write the value

@@ -6,7 +6,7 @@
 use crate::args::Arg;
 use crate::play::{Inherit, Play, Reason};
 use crate::roles::Module;
-use crate::{Sudo, Without};
+use crate::{Sudo, Why, Without};
 
 /// The keywords `become` and `become_user` of a place of the input.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -106,23 +106,39 @@ pub(crate) struct Ask {
     at: (String, usize),
 }
 
-/// Which steps of an entry work through `sudo`.
-pub(crate) fn sudo(asks: &[Ask]) -> Sudo {
+/// Which steps of an entry work through `sudo`, where `outside` holds around
+/// the entry.
+pub(crate) fn sudo(asks: &[Ask], outside: &Elevation) -> Sudo {
     let mut out = Sudo::default();
-    for ask in asks.iter().filter(|ask| !ask.local) {
-        let outside = Elevation::default();
+    for ask in asks {
         let here = ask
             .way
             .iter()
-            .fold(outside, |outer, own| own.within(&outer));
-        if here.on == Some(true) {
+            .fold(outside.clone(), |outer, own| own.within(&outer));
+        let user = here.user.as_ref().map(|user| match user {
+            Arg::Scalar { raw, .. } => raw.clone(),
+            _ => String::new(),
+        });
+        let at = |why| Without {
+            file: ask.at.0.clone(),
+            line: ask.at.1,
+            why,
+        };
+        let written = ask.way.iter().any(|own| own.on.is_some());
+        if ask.local {
+            // Without --become both work as the user of the tool.
+            if !written {
+                out.without.push(at(Why::Local));
+            }
+        } else if here.on == Some(true) {
             out.used = true;
+            if let Some(user) = user.filter(|user| user != "root") {
+                out.other.get_or_insert(at(Why::User(user)));
+            }
+        } else if written {
+            out.without.push(at(Why::Written));
         } else {
-            out.without.push(Without {
-                file: ask.at.0.clone(),
-                line: ask.at.1,
-                written: here.on.is_some(),
-            });
+            out.without.push(at(user.map_or(Why::Silent, Why::User)));
         }
     }
     out
@@ -185,15 +201,21 @@ impl Module {
 }
 
 impl Play<'_> {
-    /// The session of the steps of `inh` on a host: `sudo`, a declared
-    /// `sudo` session for another user, or none.
+    /// The session of the task `inh` on a host: `sudo`, a declared `sudo`
+    /// session for another user, or none.
     pub(crate) fn session(&mut self, inh: &Inherit, line: usize) -> Result<Option<String>, Reason> {
-        let own = &inh.elevation.clone();
         self.ask(Ask {
-            way: vec![own.clone()],
+            way: vec![inh.elevation.clone()],
             local: false,
             at: (self.input.path.to_string(), line),
         });
+        self.seat(inh, line)
+    }
+
+    /// The session of a step, a task or the invocation of a module. What the
+    /// steps of the module need is in [`Play::ask_for`].
+    pub(crate) fn seat(&mut self, inh: &Inherit, line: usize) -> Result<Option<String>, Reason> {
+        let own = &inh.elevation.clone();
         let outer = self.outer.run.clone();
         let user = match seat(own, &outer)? {
             Seat::Own | Seat::Login => return Ok(None),
