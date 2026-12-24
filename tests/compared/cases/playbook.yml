@@ -28,3 +28,8 @@
         dest: "{{ out }}/valid"
         content: "a b\n"
         validate: "grep -c 'a b' %s /dev/null"
+    - copy: {dest: "{{ out }}/number", content: "{{ ansible_distribution_version | int }}"}
+    - copy: {dest: "{{ out }}/lower", content: x}
+      when: ansible_os_family | lower in ['redhat', 'archlinux', 'freebsd']
+    - copy: {dest: "{{ out }}/one", content: x}
+      when: ansible_os_family | lower == 'alpine'

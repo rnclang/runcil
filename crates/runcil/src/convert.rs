@@ -42,7 +42,7 @@ pub fn convert(args: &[&str]) -> Result<u8, Failure> {
             )));
         }
     }
-    let conversion = rcl_convert::convert(&paths).map_err(|e| Failure::Input(e.0))?;
+    let conversion = rcl_convert::convert(&paths).map_err(|e| Failure::Input(e.to_string()))?;
     // Nothing is written if a file of the result exists already, also as a
     // link that points nowhere.
     if let Some((path, _)) = conversion

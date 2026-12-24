@@ -1239,6 +1239,8 @@ impl<'a> Gen<'a> {
             None => Word::Null,
         };
         let file = &module.scenario.file;
+        let origins = self.plan.origins.get(&**file);
+        let file = origins.and_then(|o| o.first()).map_or(file, |o| &o.file);
         let mut row = vec![
             ("name", Word::Ptr(self.strings.get(&invoked.name))),
             ("name_len", Word::Int(len(&invoked.name))),

@@ -12,6 +12,7 @@ mod args;
 mod become_user;
 mod by_system;
 mod comment;
+mod disk;
 mod expr;
 mod flush;
 mod inventory;
@@ -35,8 +36,10 @@ mod value;
 mod vaults;
 pub mod yaml;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use roles::Project;
 
@@ -74,11 +77,35 @@ impl fmt::Display for Line {
 
 /// An error of the input: the command converts nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Error(pub String);
+pub struct Error {
+    /// The file and the line, if the error has a place in the input.
+    pub place: Option<(String, usize)>,
+    /// What is wrong.
+    pub text: String,
+}
+
+impl Error {
+    fn new(text: impl Into<String>) -> Error {
+        Error {
+            place: None,
+            text: text.into(),
+        }
+    }
+
+    fn at(file: &str, line: usize, text: impl Into<String>) -> Error {
+        Error {
+            place: Some((file.to_owned(), line)),
+            text: text.into(),
+        }
+    }
+}
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        if let Some((file, line)) = &self.place {
+            write!(f, "{file}:{line}: ")?;
+        }
+        f.write_str(&self.text)
     }
 }
 
@@ -90,6 +117,21 @@ pub struct Conversion {
     pub files: Vec<(PathBuf, Vec<u8>)>,
     /// The lines of the report, in the order of the inputs and their lines.
     pub report: Vec<Line>,
+    /// Where the lines of the files come from, for a conversion by
+    /// [`module`].
+    pub origins: HashMap<PathBuf, Vec<Origin>>,
+}
+
+/// The place of the input from which the lines of a file come, from a line up
+/// to that of the next origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// The first of the lines, counted from 1.
+    pub line: u32,
+    /// The file of the input.
+    pub file: Arc<str>,
+    /// The line in that file.
+    pub at: u32,
 }
 
 impl Conversion {
@@ -112,14 +154,15 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
         if path.is_dir() {
             continue;
         }
-        let text = std::fs::read_to_string(path).map_err(|e| Error(format!("{shown}: {e}")))?;
+        let text =
+            std::fs::read_to_string(path).map_err(|e| Error::new(format!("{shown}: {e}")))?;
         if vaults::is_sealed(&text) {
-            return Err(Error(format!(
+            return Err(Error::new(format!(
                 "{shown}: the file is under a vault, and nothing decrypts it here: convert a copy of it in plain text"
             )));
         }
         if text.starts_with("#!") {
-            return Err(Error(format!(
+            return Err(Error::new(format!(
                 "{shown}: a program that writes an inventory is not run: convert its output"
             )));
         }
@@ -206,6 +249,74 @@ fn is_inventory(path: &Path, text: &str) -> bool {
     }
 }
 
+/// A role or a file of tasks as a module in memory.
+#[derive(Debug)]
+pub struct Module {
+    /// The files. The first is the module itself.
+    pub files: Vec<(PathBuf, Vec<u8>)>,
+    /// Where the lines of the files come from.
+    pub origins: HashMap<PathBuf, Vec<Origin>>,
+    /// The report.
+    pub report: Vec<Line>,
+    /// The files of the project from which the module was made. One that could
+    /// not be read is empty here.
+    pub read: Vec<(PathBuf, Vec<u8>)>,
+    /// The files outside of the project that the input names.
+    pub outside: Vec<PathBuf>,
+}
+
+/// Limits on the bytes that a conversion for an import reads.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Limits {
+    /// The largest size of one file.
+    pub file: u64,
+    /// The largest size of all files together.
+    pub project: u64,
+}
+
+/// Converts the role or the file of tasks `path` for an import. All paths are
+/// relative to `root`, the directory of the project without links in its path.
+/// A file above the limits is not read.
+pub fn module(root: &Path, path: &str, limits: Limits) -> Result<Module, Error> {
+    let (out, root) = disk::below(root, limits, || {
+        let project = Project::traced();
+        let path = Path::new(path);
+        if disk::is_dir(path) {
+            roles::convert_role(&project, path, Path::new(""))?;
+        } else {
+            let text = disk::text(path).map_err(|e| Error::new(e.to_string()))?;
+            // Such a list is no file of tasks, so the error stands at the import.
+            if !holds_tasks(path, &text, 0).map_err(|e| Error::new(e.to_string()))? {
+                yaml::parse(&text)
+                    .map_err(|e| Error::at(&path.to_string_lossy(), e.line, e.message))?;
+                return Err(Error::new("the file is no list of tasks"));
+            }
+            roles::convert_tasks(&project, path)?;
+        }
+        project.finish()
+    });
+    let Conversion {
+        mut files,
+        report,
+        origins,
+    } = out?;
+    // The module itself is written after the modules that it imports, and it
+    // stands at the top.
+    let top = |(p, _): &(PathBuf, Vec<u8>)| {
+        p.parent() == Some(Path::new("")) && p.extension().is_some_and(|e| e == "rcl")
+    };
+    let entry = files.iter().rposition(top);
+    let entry = files.remove(entry.ok_or_else(|| Error::new("the input gives no module"))?);
+    files.insert(0, entry);
+    Ok(Module {
+        files,
+        origins,
+        report,
+        read: root.read,
+        outside: root.outside,
+    })
+}
+
 /// Whether the file `path` with this text is a list of tasks and not of plays.
 /// A list that has both, or neither, is an error.
 fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
@@ -243,7 +354,7 @@ fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
         let empty = node.entries().is_none_or(<[_]>::is_empty);
         !empty && !play(node) && include(node).is_none()
     };
-    let error = |line: usize, text: String| Error(format!("{}:{line}: {text}", path.display()));
+    let error = |line, text| Error::at(&path.to_string_lossy(), line, text);
     match (entries.iter().find(task), entries.iter().find(play)) {
         (Some(task), Some(play)) => Err(error(
             task.line,
@@ -264,7 +375,7 @@ fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
             let name = name.split_whitespace().next().unwrap_or_default();
             let file = path.parent().unwrap_or(Path::new("")).join(name);
             // A file can include itself.
-            let text = std::fs::read_to_string(&file).ok().filter(|_| depth < 16);
+            let text = disk::text(&file).ok().filter(|_| depth < 16);
             Ok(text.is_some_and(|text| holds_tasks(&file, &text, depth + 1).unwrap_or(false)))
         }
     }
@@ -272,12 +383,12 @@ fn holds_tasks(path: &Path, text: &str, depth: usize) -> Result<bool, Error> {
 
 /// Whether an entry of a playbook imports another playbook.
 fn imports(node: &yaml::Node) -> bool {
-    node.get("import_playbook").is_some() || node.get("include").is_some()
+    node.get("import_playbook").is_some()
 }
 
 /// Converts the playbook that `node` imports into scenarios of its own.
 fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Result<(), Error> {
-    let value = node.get("import_playbook").or(node.get("include"));
+    let value = node.get("import_playbook");
     let name = value.and_then(yaml::Node::text).unwrap_or_default();
     let mut line = Line {
         file: shown.to_owned(),
@@ -287,7 +398,7 @@ fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Resu
     };
     let other = node.entries().unwrap_or_default().iter().find(|(k, _)| {
         let key = k.text().unwrap_or_default();
-        !matches!(key, "import_playbook" | "include" | "name")
+        !matches!(key, "import_playbook" | "name")
     });
     let path = dir.join(name);
     if let Some((key, _)) = other {
@@ -306,7 +417,8 @@ fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Resu
         );
         project.report(&mut vec![line]);
         let shown = path.to_string_lossy().into_owned();
-        let text = std::fs::read_to_string(&path).map_err(|e| Error(format!("{shown}: {e}")))?;
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| Error::new(format!("{shown}: {e}")))?;
         return playbook(project, &path, &text, true);
     }
     project.report(&mut vec![line]);
@@ -326,17 +438,14 @@ fn playbook(project: &Project, path: &Path, text: &str, imported: bool) -> Resul
     };
     let dir = path.parent().unwrap_or(Path::new("."));
     project.read(&shown);
-    let mut doc =
-        yaml::parse(text).map_err(|e| Error(format!("{shown}:{}: {}", e.line, e.message)))?;
+    let mut doc = yaml::parse(text).map_err(|e| Error::at(&shown, e.line, e.message))?;
+    by_system::rename_imports(&mut doc);
     project.spread(&mut doc, path, &[]);
     let Some(plays) = doc.items() else {
-        return Err(Error(format!(
-            "{shown}:{}: a playbook is a list of plays",
-            doc.line
-        )));
+        return Err(Error::at(&shown, doc.line, "a playbook is a list of plays"));
     };
     if let Some(bad) = plays.iter().find(|p| p.entries().is_none()) {
-        return Err(Error(format!("{shown}:{}: a play is a mapping", bad.line)));
+        return Err(Error::at(&shown, bad.line, "a play is a mapping"));
     }
     let input = play::Input::new(&shown, text);
     let total = input.lines.len() + 1;

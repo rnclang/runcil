@@ -406,6 +406,44 @@ impl Typed {
         }
     }
 
+    /// Whether the condition is true only where the one with the source `part`
+    /// is: it is that one, or a part of it between the words `and`.
+    pub fn holds(&self, part: &str) -> bool {
+        if self.code == part {
+            return true;
+        }
+        // An expression inside a string can have strings of its own.
+        if self.level != level::AND || self.code.contains("$(") {
+            return false;
+        }
+        // The words in brackets and in strings are no parts.
+        let mut depth = 0;
+        let mut quote = None;
+        let mut escaped = false;
+        let mut start = 0;
+        let mut parts = Vec::new();
+        for (i, c) in self.code.char_indices() {
+            match quote {
+                Some(_) if escaped => escaped = false,
+                Some('"') if c == '\\' => escaped = true,
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None => match c {
+                    '"' | '\'' => quote = Some(c),
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    ' ' if depth == 0 && self.code[i..].starts_with(" and ") => {
+                        parts.push(&self.code[start..i]);
+                        start = i + 5;
+                    }
+                    _ => {}
+                },
+            }
+        }
+        parts.push(&self.code[start..]);
+        parts.contains(&part)
+    }
+
     /// A value whose text is always one plain word.
     pub fn word(code: impl Into<String>, ty: Ty, level: u8) -> Typed {
         Typed {

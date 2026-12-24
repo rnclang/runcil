@@ -124,6 +124,46 @@ pub struct Plan {
     /// of the names (`tool.md`, section "Tags").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Where the lines of the files that the tool made come from, by the names
+    /// of these files: the modules for the files of Ansible in an import
+    /// (`tool.md`, section "Files of Ansible in an import"). A program names
+    /// the origins and never the files.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub origins: BTreeMap<Arc<str>, Vec<LineOrigin>>,
+}
+
+/// Where the lines of a file come from, from a line up to that of the next
+/// origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineOrigin {
+    /// The first of the lines.
+    pub line: u32,
+    /// The name of the file that they come from.
+    pub file: Arc<str>,
+    /// The line in that file.
+    pub at: u32,
+}
+
+impl LineOrigin {
+    /// The origin of `line` among those of its file, which are in the order of
+    /// their lines.
+    pub fn of(origins: &[LineOrigin], line: u32) -> Option<&LineOrigin> {
+        let after = origins.partition_point(|o| o.line <= line);
+        origins[..after].last()
+    }
+}
+
+impl Plan {
+    /// The position that a program names for `at`: another one for a file
+    /// with [`Plan::origins`].
+    pub fn place(&self, at: &Pos) -> Option<Pos> {
+        let origin = LineOrigin::of(self.origins.get(&at.file)?, at.line)?;
+        Some(Pos {
+            file: origin.file.clone(),
+            line: origin.at,
+            column: 1,
+        })
+    }
 }
 
 /// The scenario that the wrapper of a run over an inventory runs on each

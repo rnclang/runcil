@@ -5,6 +5,7 @@
 //! (language.md, section 40.5), so an import that the target removes is
 //! never read and a file that the target excludes loads no import.
 
+mod ansible;
 mod manifest;
 mod owner;
 mod path;
@@ -18,6 +19,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ansible::{Converted, generated};
 use path::{Files, Name, Problem, Reader};
 use rcl_check::{Checked, Module};
 use rcl_contract::{Contract, Profile, Profiles, Target};
@@ -25,7 +27,8 @@ use rcl_diag::{Code, Diagnostic, Source};
 use rcl_plan::{Resource, ResourceStore};
 use rcl_syntax::ast::Decl;
 
-pub use manifest::{LOCK, MANIFEST, Manifest, ManifestError, SecretSource, parse_size};
+pub use ansible::Remark;
+pub use manifest::{Accepted, LOCK, MANIFEST, Manifest, ManifestError, SecretSource, parse_size};
 pub use wrapper::{Login, WRAPPER, Wrapper};
 
 /// Limits on the bytes read from a project (values.md, section 18).
@@ -140,6 +143,8 @@ pub struct Project {
     assets: HashMap<Name, Resource>,
     store: ResourceStore,
     problems: Vec<Diagnostic>,
+    /// The files of Ansible that the imports name.
+    converted: Converted,
 }
 
 impl Project {
@@ -180,7 +185,15 @@ impl Project {
             Some(wrapper) => (WRAPPER.into(), Some(wrapper.source.as_str())),
             None => (name, None),
         };
-        let project = Self::read(root, name, source, reader, target).map_err(LoadError::Entry)?;
+        let mut project =
+            Self::read(root, name, source, reader, target).map_err(LoadError::Entry)?;
+        let accept = &manifest.accept;
+        let failed = !project.problems.is_empty();
+        let idle = project.converted.idle(&project.root, accept, failed);
+        if !idle.is_empty() {
+            return Err(LoadError::Manifest(project.root.join(MANIFEST), idle));
+        }
+        project.problems.extend(project.converted.errors(accept));
         Ok(Self {
             manifest,
             ..project
@@ -273,6 +286,7 @@ impl Project {
         let mut names = HashMap::from([(entry, 0)]);
         let mut loaded = HashMap::new();
         let mut store = ResourceStore::default();
+        let mut converted = Converted::default();
         let mut current = 0;
         while current < modules.len() {
             if matches!(kept[current], Selected::Excluded(_) | Selected::Failed) {
@@ -376,13 +390,14 @@ impl Project {
                     continue;
                 }
                 let index = path::resolve(&modules[current], &path).and_then(|name| {
+                    let name = converted.module(name, &mut reader)?;
                     if let Some(&known) = names.get(&name) {
                         return Ok(known);
                     }
                     let data = reader.read(&name)?;
                     let index = modules.len() + next.len();
                     let (imported, selected) = module(&name, &data, target, &mut problems);
-                    if !name.standard {
+                    if !name.standard && !generated(&name.path) {
                         files.push(Resource::new(name.path.clone(), &data));
                     }
                     next.push(imported);
@@ -427,7 +442,20 @@ impl Project {
             assets: loaded,
             store,
             problems,
+            converted,
         })
+    }
+
+    /// The name of a module for a person: the file of Ansible for a module that
+    /// the converter made.
+    pub fn shown(&self, name: &str) -> String {
+        self.converted.named(name)
+    }
+
+    /// The notes of the converter about the files of Ansible that the imports
+    /// name.
+    pub fn notes(&self) -> &[Remark] {
+        &self.converted.notes
     }
 
     /// Bytes of a static resource or an external template, keyed by its
@@ -448,8 +476,10 @@ impl Project {
     /// The files of the project without those of `std/` and the wrapper.
     fn own_files(&self) -> impl Iterator<Item = &Resource> {
         let modules = self.files.iter().filter(|file| file.path != WRAPPER);
-        let assets = self.assets.iter().filter(|(name, _)| !name.standard);
-        modules.chain(assets.map(|(_, file)| file))
+        let assets = self.assets.iter();
+        let assets = assets.filter(|(name, _)| !name.standard && !generated(&name.path));
+        let ansible = &self.converted.files;
+        modules.chain(assets.map(|(_, file)| file)).chain(ansible)
     }
 
     /// Transfer the resources to a backend without rereading the file system.
@@ -470,11 +500,13 @@ impl Project {
     /// of `std/`. A file of the project can have the same path.
     pub fn source(&self, file: &Arc<str>) -> Option<(&Source, bool)> {
         let sources = || {
-            self.modules.iter().flat_map(|m| {
+            let modules = self.modules.iter().flat_map(|m| {
                 let external = m.external.values().map(|f| &f.source);
                 let sources = std::iter::once(&m.parsed.source).chain(external);
                 sources.map(|source| (source, m.standard))
-            })
+            });
+            let ansible = self.converted.sources.values();
+            modules.chain(ansible.map(|source| (source, false)))
         };
         sources()
             .find(|(source, _)| source.holds(file))
@@ -606,6 +638,40 @@ impl Project {
         profiles: &Profiles,
         registry: &rcl_lint::Registry,
     ) -> Result<Checked, Vec<Diagnostic>> {
+        self.check_modules(contracts, profiles, registry)
+            .map_err(|diagnostics| self.placed(diagnostics))
+    }
+
+    /// The diagnostics with the places in the files of Ansible instead of
+    /// those in the modules that the converter made.
+    fn placed(&self, mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+        if self.converted.origins.is_empty() {
+            return diagnostics;
+        }
+        let change = |at: &mut rcl_diag::Position, message: &mut String| {
+            *message = self.converted.named(message);
+            if let Some(place) = self.converted.place(at) {
+                *at = place;
+                message.push_str(", in the source that runcil convert writes for this file");
+            }
+        };
+        for diagnostic in &mut diagnostics {
+            change(&mut diagnostic.position, &mut diagnostic.message);
+            if let Some(note) = &mut diagnostic.second {
+                change(&mut note.position, &mut note.message);
+            }
+        }
+        rcl_diag::sort(&mut diagnostics);
+        diagnostics.dedup();
+        diagnostics
+    }
+
+    fn check_modules(
+        &self,
+        contracts: &[Contract],
+        profiles: &Profiles,
+        registry: &rcl_lint::Registry,
+    ) -> Result<Checked, Vec<Diagnostic>> {
         if self
             .modules
             .iter()
@@ -627,6 +693,7 @@ impl Project {
         let mut result = rcl_check::check_project_with(&self.modules, contracts, profiles);
         if let Ok(checked) = &mut result {
             checked.plan.sources = self.sources();
+            checked.plan.origins = self.converted.origins.clone();
         }
         if directives.is_empty() {
             return result;
@@ -767,6 +834,12 @@ impl Problem {
             ),
             Self::TooLarge => (Code::FileTooLarge, "file or project exceeds its size limit"),
             Self::Read(_) => (Code::ModuleNotFound, "cannot read file"),
+            Self::NotConverted(place, reason) => {
+                let at = place.unwrap_or(at);
+                let message = format!("{path:?} gives no module: {reason}");
+                return Diagnostic::new(Code::NotConverted, at, message);
+            }
+            Self::File(file, problem) => return problem.diagnostic(at, &file),
         };
         Diagnostic::new(code, at, format!("{message}: {path:?}"))
     }

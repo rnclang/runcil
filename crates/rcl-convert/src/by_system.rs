@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::args::Arg;
+use crate::disk;
 use crate::expr::{DISTRIBUTIONS, FAMILIES, foreign_name};
 use crate::jinja::{self, Expr, Op, Piece};
 use crate::play::{Reason, names_in};
@@ -580,6 +581,16 @@ fn reachable(tests: &Tests, file: &str) -> Result<bool, Reason> {
     }
 }
 
+/// Whether `value` is the name of a system that the converter knows, alone or
+/// with something behind it as in `Debian-12`.
+pub(crate) fn known_system(value: &str) -> bool {
+    FAMILIES.iter().chain(&DISTRIBUTIONS).any(|(name, _)| {
+        value.is_char_boundary(name.len())
+            && value[..name.len()].eq_ignore_ascii_case(name)
+            && (value.len() == name.len() || value[name.len()..].starts_with(['-', '_', '.']))
+    })
+}
+
 /// Whether the facts in `parts` can be `key` for some system. The name of a
 /// system that the converter knows, with something behind it as in
 /// `Debian-12`, is not the name of another system.
@@ -592,12 +603,15 @@ fn can_name(parts: &[Part], key: &str) -> bool {
         Some((Part::Fact(fact, case), rest)) => ((*fact, *case), rest),
     };
     let system = matches!(first.0, Fact::Family | Fact::Distribution);
-    let more = |value: &str| {
-        FAMILIES.iter().chain(&DISTRIBUTIONS).any(|(name, _)| {
-            value.is_char_boundary(name.len())
-                && value[..name.len()].eq_ignore_ascii_case(name)
-                && value[name.len()..].starts_with(['-', '_'])
-        })
+    // Debian alone can be followed by the next part.
+    let own = |value: &str| {
+        let names = match first.0 {
+            Fact::Family => &FAMILIES[..],
+            _ => &DISTRIBUTIONS[..],
+        };
+        names
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(value))
     };
     let ends = key.char_indices().map(|(at, c)| at + c.len_utf8());
     ends.into_iter().any(|end| {
@@ -607,7 +621,7 @@ fn can_name(parts: &[Part], key: &str) -> bool {
             Case::Lower => !system || foreign_name(value),
             Case::Kept | Case::Title => !system || value.starts_with(char::is_uppercase),
         };
-        fits && !(system && more(value)) && can_name(rest, &key[end..])
+        fits && !(system && known_system(value) && !own(value)) && can_name(rest, &key[end..])
     })
 }
 
@@ -687,7 +701,7 @@ fn files(dirs: &[PathBuf], sub: &str, depth: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for dir in dirs {
         let dir = Path::new(".").join(dir).join(sub);
-        let entries = std::fs::read_dir(dir).into_iter().flatten();
+        let entries = disk::read_dir(dir).into_iter().flatten();
         for entry in entries.flatten() {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
@@ -793,6 +807,26 @@ pub(crate) fn spread(node: &mut Node, dirs: &[PathBuf], notes: &mut Vec<(usize, 
     }
 }
 
+/// Writes `import_playbook` in the place of its other names between the plays
+/// of a playbook. `include` is the one of old versions.
+pub(crate) fn rename_imports(node: &mut Node) {
+    let Kind::Seq(items) = &mut node.kind else {
+        return;
+    };
+    for item in items {
+        let Kind::Map(entries) = &mut item.kind else {
+            continue;
+        };
+        for (key, _) in entries {
+            let name = key.text().unwrap_or_default();
+            let name = name.strip_prefix("ansible.builtin.").unwrap_or(name);
+            if matches!(name, "include" | "import_playbook") {
+                *key = scalar(key, "import_playbook");
+            }
+        }
+    }
+}
+
 /// Writes `import_tasks` in the place of `include`, which Ansible before 2.16
 /// has: with a literal file and without a loop it is the same. `node` is a
 /// playbook or a list of tasks, and `lines` gets the lines of these tasks.
@@ -860,7 +894,7 @@ fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {
     let role = |d: &PathBuf| d.parent().map(|p| p.join("files"));
     let first = |rule: &Rule| {
         let mut files = dirs.iter().filter_map(role).map(|d| d.join(&rule.file));
-        files.any(|f| f.is_file())
+        files.any(disk::is_file)
     };
     if loops(node, &file) && rules.iter().any(first) {
         return None;
@@ -869,7 +903,7 @@ fn tasks(node: &Node, dirs: &[PathBuf]) -> Option<(Vec<Node>, Vec<String>)> {
     if let Some(chosen) = loop_name(node).filter(|_| loops(node, &file)) {
         let reads = |rule: &Rule| {
             let paths = dirs.iter().map(|d| d.join(&rule.file));
-            let text = paths.filter_map(|p| std::fs::read_to_string(p).ok()).next();
+            let text = paths.filter_map(disk::words).next();
             let mut words = Vec::new();
             names_in(&text.unwrap_or_default(), &mut words);
             words.iter().any(|w| w == chosen)

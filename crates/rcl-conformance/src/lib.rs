@@ -12,7 +12,7 @@ pub mod yaml;
 
 pub use run::{RunCase, RunEnd, RunError, run_cases};
 pub use tests::{
-    ConvertCase, DocCase, FailedTest, HistoryCase, TestCase, convert_cases, doc_cases,
+    ConvertAct, ConvertCase, DocCase, FailedTest, HistoryCase, TestCase, convert_cases, doc_cases,
     history_cases, test_cases,
 };
 

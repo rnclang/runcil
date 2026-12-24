@@ -648,21 +648,30 @@ pub const HEADER: &str = "#jinja2:";
 /// The pieces of a string of a playbook. The line break after a tag and a
 /// comment goes, as in a template file.
 pub fn pieces(text: &str) -> Result<Vec<Piece>, Error> {
-    pieces_with(text, Escapes::Kept)
+    Ok(plain(pieces_with(text, Escapes::Kept)?))
 }
 
 /// The pieces of a template file, and of a condition with `{{ }}`.
 pub fn file_pieces(text: &str) -> Result<Vec<Piece>, Error> {
+    Ok(plain(lined_pieces(text)?))
+}
+
+/// [`file_pieces`], each with the line where it starts, counted from 1.
+pub fn lined_pieces(text: &str) -> Result<Vec<(Piece, usize)>, Error> {
     pieces_with(text, Escapes::Read)
 }
 
-fn pieces_with(text: &str, escapes: Escapes) -> Result<Vec<Piece>, Error> {
+fn plain(pieces: Vec<(Piece, usize)>) -> Vec<Piece> {
+    pieces.into_iter().map(|(piece, _)| piece).collect()
+}
+
+fn pieces_with(text: &str, escapes: Escapes) -> Result<Vec<(Piece, usize)>, Error> {
     if text.starts_with(HEADER) {
         return Err(Error(format!(
             "the options of the line {HEADER} are not converted: write the text for the usual options of Ansible and remove the line"
         )));
     }
-    let mut out: Vec<Piece> = Vec::new();
+    let mut out: Vec<(Piece, usize)> = Vec::new();
     let mut rest = text;
     let mut strip = false;
     let line_of = |rest: &str| text[..text.len() - rest.len()].matches('\n').count() + 1;
@@ -678,9 +687,12 @@ fn pieces_with(text: &str, escapes: Escapes) -> Result<Vec<Piece>, Error> {
         if strip {
             before = before.trim_start();
         }
+        // `before` is a part of `text`, and `trim_start` moved its start.
+        let start = text.len() - rest.len() + (found.map_or(rest.len(), |f| f.0) - before.len());
+        let start = text[..start].matches('\n').count() + 1;
         let Some((at, open, close)) = found else {
             if !before.is_empty() {
-                out.push(Piece::Text(before.to_owned()));
+                out.push((Piece::Text(before.to_owned()), start));
             }
             return Ok(out);
         };
@@ -693,7 +705,7 @@ fn pieces_with(text: &str, escapes: Escapes) -> Result<Vec<Piece>, Error> {
             inside = after;
         }
         if !before.is_empty() {
-            out.push(Piece::Text(before.to_owned()));
+            out.push((Piece::Text(before.to_owned()), start));
         }
         let end = match open {
             "{#" => inside.find(close),
@@ -712,13 +724,13 @@ fn pieces_with(text: &str, escapes: Escapes) -> Result<Vec<Piece>, Error> {
             rest = rest.strip_prefix('\n').unwrap_or(rest);
         }
         match open {
-            "{{" => out.push(Piece::Insert(parse_with(body, escapes)?)),
+            "{{" => out.push((Piece::Insert(parse_with(body, escapes)?), line)),
             "{%" => {
                 let tag = body.trim();
                 if tag == "raw" {
                     return Err(Error("the tag raw".into()));
                 }
-                out.push(Piece::Tag(tag.to_owned(), line));
+                out.push((Piece::Tag(tag.to_owned(), line), line));
             }
             _ => {}
         }

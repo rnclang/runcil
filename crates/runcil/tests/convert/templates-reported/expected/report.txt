@@ -1,7 +1,7 @@
 reported.yml:8: not converted: the tag macro of Jinja2 at line 1 of the template is not converted, in the template macro.conf.j2
-reported.yml:13: not converted: the variable loop of Jinja2 is not converted, in the template index.conf.j2
+reported.yml:13: not converted: the variable loop of Jinja2 is not converted, in the template index.conf.j2, line 2
 reported.yml:18: not converted: the for at line 1 has several names, which is not converted, in the template items.conf.j2
-reported.yml:23: not converted: hostvars is not converted: a scenario that reads other hosts has a parameter of the type Inventory, in the template peers.conf.j2
+reported.yml:23: not converted: hostvars is not converted: a scenario that reads other hosts has a parameter of the type Inventory, in the template peers.conf.j2, line 2
 reported.yml:28: not converted: the tag include of Jinja2 at line 1 of the template is not converted, in the template include.conf.j2
 reported.yml:33: not converted: the template missing.conf.j2 is not in templates/ next to the playbook
 reported.yml:38: not converted: a src that is not literal is not converted

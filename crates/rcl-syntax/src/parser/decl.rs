@@ -12,7 +12,10 @@ use rcl_diag::{Code, Span};
 
 fn alias_for(path: &str) -> Option<&str> {
     let last = path.rsplit('/').next()?;
-    let name = last.strip_suffix(".rcl").unwrap_or(last);
+    // A file of tasks of Ansible (language.md, section 13.2) has another end.
+    let ends = [".rcl", ".yml", ".yaml"];
+    let name = ends.iter().find_map(|end| last.strip_suffix(end));
+    let name = name.unwrap_or(last);
     let mut bytes = name.bytes();
     let first = bytes.next()?;
     (matches!(first, b'a'..=b'z' | b'A'..=b'Z' | b'_')

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::args::{Arg, Args};
 use crate::by_system::{self, Names, Rule, guard};
+use crate::disk;
 use crate::expr::{DISTRIBUTIONS, FAMILIES, replaced};
 use crate::jinja::{self, Expr, Piece};
 use crate::modules;
@@ -117,6 +118,15 @@ fn at_case(reason: Reason, case: &Case) -> Reason {
     } else {
         format!("in {}: {reason}", case.input.path)
     }
+}
+
+/// The first file that has the variable `name`, with the line and the value.
+fn place_of<'a>(name: &str, cases: &'a [Case]) -> Option<(Input, usize, &'a Node)> {
+    cases.iter().find_map(|case| {
+        let mut entries = case.vars.entries()?.iter();
+        let (k, v) = entries.find(|(k, _)| k.text() == Some(name))?;
+        Some((case.input.clone(), k.line, v))
+    })
 }
 
 /// The name of the file in the arguments of `include_vars`.
@@ -400,7 +410,7 @@ impl Play<'_> {
         }
         let names = waiting.clone();
         let taken = self.st.takes.len();
-        let out = self.included_values(node, waiting, cases, choice);
+        let out = self.included_values(waiting, cases, choice);
         // The role sets them itself, whatever its caller has.
         for take in &mut self.st.takes[taken..] {
             if names.contains(&take.name) && take.give == Give::Value {
@@ -442,7 +452,6 @@ impl Play<'_> {
     /// waits for another one that it reads.
     fn included_values(
         &mut self,
-        node: &Node,
         mut waiting: Vec<String>,
         cases: &[Case],
         choice: &Choice,
@@ -467,7 +476,12 @@ impl Play<'_> {
                     }
                     Ok((value, t, reads)) => {
                         self.st.pending.remove(&name);
-                        let ident = self.fresh(&name, node.line, "variable");
+                        let ident = match place_of(&name, cases) {
+                            Some((input, line, _)) => {
+                                self.reading(&input, |p| p.fresh(&name, line, "variable"))
+                            }
+                            None => self.free_ident(&name),
+                        };
                         let absent = t.absent.clone();
                         let mut binding = Binding::fact(ident.clone(), t);
                         binding.absent = absent;
@@ -501,12 +515,7 @@ impl Play<'_> {
 
     /// Reports a variable at its place in the first file that has it.
     fn unread_included(&mut self, name: &str, cases: &[Case], reason: &str) {
-        let place = cases.iter().find_map(|case| {
-            let mut entries = case.vars.entries()?.iter();
-            let (k, v) = entries.find(|(k, _)| k.text() == Some(name))?;
-            Some((case.input.clone(), k.line, v))
-        });
-        let Some((input, line, value)) = place else {
+        let Some((input, line, value)) = place_of(name, cases) else {
             return;
         };
         self.reading(&input, |p| {
@@ -733,7 +742,7 @@ impl Play<'_> {
         };
         let start = before.rsplit('/').next().unwrap_or_default();
         let dir = Path::new(&*first.input.path).parent();
-        let entries = dir.and_then(|d| std::fs::read_dir(d).ok());
+        let entries = dir.and_then(|d| disk::read_dir(d).ok());
         let mut names: Vec<String> = entries
             .into_iter()
             .flatten()
@@ -742,6 +751,8 @@ impl Play<'_> {
             .filter(|n| !matches!(n.as_str(), "main.yml" | "main.yaml"))
             // The names of Ansible start with a capital letter, mostly.
             .filter(|n| *lower || n[start.len()..].starts_with(char::is_uppercase))
+            // Another task can have the file of a system that is known.
+            .filter(|n| !by_system::known_system(&n[start.len()..]))
             .filter(|n| {
                 cases
                     .iter()

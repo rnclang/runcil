@@ -120,6 +120,7 @@ fn arg(name: &str, value: Expr) -> Arg {
 fn plan(types: Vec<RecordType>, variables: Vec<Variable>, scenario: Scenario) -> Plan {
     Plan {
         tags: Vec::new(),
+        origins: Default::default(),
         version: rcl_plan::VERSION,
         files: vec!["main.rcl".into()],
         sources: Vec::new(),

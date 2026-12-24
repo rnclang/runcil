@@ -2,13 +2,19 @@
 //! the fixed mapping of their options to Runcil operations. docs/convert.md
 //! lists the same mapping for people.
 
+use rcl_value::diag::Pos;
+use rcl_value::func::regex;
+use rcl_value::value::Value as Data;
+
 use crate::args::{Arg, Args, Form, plain_words, shell_words};
 use crate::expr::{checked_pattern, either};
 use crate::jinja;
 use crate::line::unexpanded;
+use crate::options::expanded;
 use crate::play::{Play, Reason};
 use crate::source::{self, Prop, Step, Value};
-use crate::typed::{Part, Ty, Typed, inserted, shown};
+use crate::template::string_code;
+use crate::typed::{Part, Ty, Typed, inserted, level, shown};
 use crate::value::Scalar;
 
 /// A step that a module call gives.
@@ -25,6 +31,9 @@ pub struct Op {
     pub when: Option<Typed>,
     /// Whether it has changed something, if the task does not say it.
     pub changed: Option<String>,
+    /// The result of the task is that of this step and of the last one
+    /// together.
+    pub counts: bool,
 }
 
 impl Op {
@@ -36,6 +45,7 @@ impl Op {
             env: false,
             when: None,
             changed: None,
+            counts: false,
         }
     }
 
@@ -47,6 +57,7 @@ impl Op {
             env: true,
             when: None,
             changed: None,
+            counts: false,
         }
     }
 
@@ -58,6 +69,7 @@ impl Op {
             env: false,
             when: None,
             changed: None,
+            counts: false,
         }
     }
 }
@@ -379,8 +391,26 @@ fn state(
         return Ok(());
     };
     let Some(text) = a.literal_text() else {
-        let v = p.string(&a, line)?;
-        step.prop("state", v);
+        let t = p.open_text(&a, line)?;
+        // The words of the input that the operation has under another name.
+        let other = |(ansible, own): &&(&str, &str)| {
+            ansible != own && t.given.texts.iter().any(|t| t == ansible)
+        };
+        let mut code = t.code.clone();
+        for (ansible, own) in words.iter().filter(other) {
+            let rest = if code == t.code {
+                t.at(level::ELSE)
+            } else {
+                format!("({code})")
+            };
+            code = format!(
+                "{} if {} == {} else {rest}",
+                source::string(own),
+                t.at(level::SUM),
+                source::string(ansible)
+            );
+        }
+        step.prop("state", code);
         return Ok(());
     };
     match words.iter().find(|(ansible, _)| *ansible == text) {
@@ -434,6 +464,14 @@ fn validate(args: &mut Args, step: &mut Step) -> Result<(), Reason> {
     let words = plain_words(text).ok_or("the command of validate has an open quote")?;
     if text.matches("%s").count() != 1 || text.matches('%').count() != 1 {
         return Err("validate is converted only with one %s and no other %".into());
+    }
+    // A shell expands the words of its script itself.
+    let script = matches!(
+        words.first().map(String::as_str),
+        Some("sh" | "bash" | "/bin/sh" | "/bin/bash")
+    );
+    if !script && let Some(reason) = words.iter().find_map(|w| expanded(w)) {
+        return Err(format!("this validate is not converted: {reason}"));
     }
     let parts: Vec<String> = match words.split_last() {
         Some((last, words)) if last == "%s" => words.iter().map(|w| source::string(w)).collect(),
@@ -557,6 +595,7 @@ fn package(
     };
     package_names(module, &names)?;
     let mut version = None;
+    let mut guard = None;
     let primary = match &names {
         Arg::Scalar {
             value: Scalar::Str(s),
@@ -573,6 +612,10 @@ fn package(
             ..
         } => match p.open_arg(&names, Some(&Ty::strings()), line)? {
             t if t.ty == Ty::Str => match (module, versioned(&t)?) {
+                (_, None) => {
+                    given_names(&t.given.texts)?;
+                    t.present()?.code
+                }
                 ("apt", Some((name, v))) => {
                     version = Some(v);
                     source::string(&name)
@@ -582,10 +625,28 @@ fn package(
                         "a version of the package that a variable gives is not converted".into(),
                     );
                 }
-                (_, None) => t.present()?.code,
             },
-            _ => p.list(&names, line, true)?,
+            t => {
+                let known = t.given.element().texts;
+                given_names(&known)?;
+                let list = p.list(&names, line, true)?;
+                // Ansible does nothing for an empty list.
+                if known.is_empty() && matches!(t.ty, Ty::List(_)) {
+                    guard = Some(Typed::test(
+                        format!("len({list}) > 0"),
+                        level::TEST,
+                        format!("len({list}) == 0"),
+                        level::TEST,
+                    ));
+                }
+                list
+            }
         },
+        Arg::List(items) if items.is_empty() => {
+            return Err(format!(
+                "{module} with an empty list of names does nothing: leave the task out"
+            ));
+        }
         other => p.list(other, line, true)?,
     };
     let mut step = Step::new("package", Some(primary));
@@ -611,7 +672,26 @@ fn package(
     } else if refresh != "false" {
         step.prop("refresh", refresh);
     }
-    Ok(vec![Op::host(step)])
+    Ok(vec![Op {
+        when: guard,
+        ..Op::host(step)
+    }])
+}
+
+/// An error for a name in the value of a variable that is more than the name
+/// of a package.
+fn given_names(texts: &[String]) -> Result<(), Reason> {
+    let more = |t: &&String| {
+        let name = t.trim_matches('\0');
+        name.contains(['=', '<', '>', '*', '?', '[', '/', '@', ' ', ','])
+    };
+    match texts.iter().find(more) {
+        Some(t) => Err(format!(
+            "the package {} of a variable is not converted: write a step for it, with the name alone and version for a version",
+            t.replace('\0', "...")
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The name and the version of `name=version`, where a variable gives the
@@ -730,10 +810,16 @@ fn service(
     let state = match args.get(&["state"]) {
         Some(a) => match a.literal_text() {
             Some(text) => Some(text.to_owned()),
-            // service knows started and stopped, and fails for another word.
             None => {
-                computed = Some(p.string(&a, line)?);
-                None
+                let t = p.open_text(&a, line)?;
+                match t.given.texts.as_slice() {
+                    // Nobody can give another word.
+                    [text] if t.given.all && !text.contains('\0') => Some(text.clone()),
+                    _ => {
+                        computed = Some(t);
+                        None
+                    }
+                }
             }
         },
         None => None,
@@ -743,8 +829,55 @@ fn service(
         None => None,
     };
     let mut first = Step::new("service", Some(name.clone()));
+    // service knows started and stopped, so each of the other words of Ansible
+    // has a step of its own.
+    let mut others = Vec::new();
+    let mut when = None;
     if let Some(state) = computed {
-        first.prop("state", state);
+        let words = &state.given.texts;
+        let state_code = state.at(level::SUM);
+        let is = |word: &str| {
+            let word = source::string(word);
+            Typed::test(
+                format!("{state_code} == {word}"),
+                level::TEST,
+                format!("{state_code} != {word}"),
+                level::TEST,
+            )
+        };
+        if !words.is_empty() && words.iter().all(|w| w == "started" || w == "stopped") {
+            first.prop("state", state.code.clone());
+            if !state.given.all {
+                p.note(line, format!("the state {} is started or stopped here, and a run that gives restarted or reloaded fails: write service.restart for it", state.code));
+            }
+        } else {
+            for (word, head) in [
+                ("restarted", "service.restart"),
+                ("reloaded", "service.reload"),
+            ] {
+                others.push(Op {
+                    when: Some(is(word)),
+                    counts: true,
+                    ..Op::host(Step::new(head, Some(name.clone())))
+                });
+            }
+            let list = "[\"restarted\", \"reloaded\"]";
+            if enabled.is_some() {
+                let own = format!(
+                    "{} if {state_code} not in {list} else null",
+                    state.at(level::OR)
+                );
+                first.prop("state", own);
+            } else {
+                first.prop("state", state.code.clone());
+                when = Some(Typed::test(
+                    format!("{state_code} not in {list}"),
+                    level::TEST,
+                    format!("{state_code} in {list}"),
+                    level::TEST,
+                ));
+            }
+        }
     }
     let mut after = None;
     match state.as_deref() {
@@ -759,8 +892,13 @@ fn service(
         first.prop("enabled", e);
     }
     if !first.props.is_empty() {
-        ops.push(Op::host(first));
+        ops.push(Op {
+            when,
+            counts: !others.is_empty(),
+            ..Op::host(first)
+        });
     }
+    ops.append(&mut others);
     if let Some(step) = after {
         ops.push(Op::host(step));
     }
@@ -779,11 +917,33 @@ pub(crate) const THROUGH_LINKS: &str = "if dest is a symbolic link, the step wri
 /// The note about a loop with an item that fails, once in a report too.
 pub(crate) const ENDS_EARLY: &str = "a loop ends at the first item that fails, and in Ansible the other items run before the task fails: this holds for every loop. maxFailures lets more items run";
 
+/// The note about a directory that does not exist, once in a report too.
+pub(crate) const CREATES_NOTHING: &str = "the directory of a dest with a slash at its end has to exist here, and Ansible creates it: this holds for every copy and template";
+
+/// The path of the file `name` for a `dest` that names a directory with a
+/// slash at its end.
+fn into_directory(dest: Arg, name: Option<&str>) -> Arg {
+    match (&dest, name) {
+        (Arg::Scalar { raw, .. }, Some(name)) if raw.trim().ends_with('/') && !name.is_empty() => {
+            Arg::string(&format!("{}{name}", raw.trim()))
+        }
+        _ => dest,
+    }
+}
+
 /// `copy` and `template`: a file with a content.
 fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let dest = args
         .get(&["dest", "path"])
         .ok_or_else(|| format!("{module} needs dest"))?;
+    let src = args.get(&["src"]);
+    let name = src.as_ref().and_then(Arg::literal_text);
+    let name = name.map(|s| s.rsplit('/').next().unwrap_or(s).to_owned());
+    let slash = dest.clone();
+    let dest = into_directory(dest, name.as_deref());
+    if dest != slash {
+        p.note(line, CREATES_NOTHING.to_owned());
+    }
     let dest_text = dest.literal_text().map(str::to_owned);
     let dest = p.path(&dest, line)?;
     if dest_text.as_deref().is_some_and(|d| d.ends_with('/')) {
@@ -808,7 +968,7 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
         }
     }
     let mut step = Step::new("file", Some(dest));
-    match (args.get(&["content"]), args.get(&["src"])) {
+    match (args.get(&["content"]), src) {
         (Some(_), Some(_)) => return Err("copy with content and src is not converted".into()),
         (Some(c), None) => {
             let v = p.content(&c, line)?;
@@ -911,37 +1071,80 @@ fn insert_at_end(args: &mut Args) -> Result<(), Reason> {
     Ok(())
 }
 
+/// The flags at the start of a pattern, such as `(?i)`, and the rest.
+fn flags_of(pattern: &str) -> (&str, &str) {
+    let end = pattern.strip_prefix("(?").and_then(|rest| {
+        let end = rest.find(')')?;
+        let flags = end > 0 && rest[..end].bytes().all(|b| b.is_ascii_alphabetic());
+        flags.then_some(end + 3)
+    });
+    pattern.split_at(end.unwrap_or(0))
+}
+
 fn lineinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let path = required_path(p, args, &["path", "dest", "destfile", "name"], line)?;
     let mut step = Step::new("file.line", Some(path));
     let text = args.get(&["line", "value"]);
+    let mut literal = None;
     let pattern = match (args.get(&["regexp", "regex"]), args.get(&["search_string"])) {
         (Some(_), Some(_)) => return Err("regexp with search_string is not converted".into()),
         (Some(r), None) => {
             if let Some(text) = r.literal_text() {
                 checked_pattern(text)?;
+                literal = Some(text.to_owned());
             }
+            p.note(line, SEVERAL_LINES.into());
             Some(p.string(&r, line)?)
         }
         (None, Some(s)) => {
             let s = s
                 .literal_text()
                 .ok_or("a search_string that is not literal is not converted")?;
+            literal = Some(escape_regex(s));
             Some(source::string(&escape_regex(s)))
         }
         (None, None) => None,
     };
+    let removes = |args: &Args| {
+        let mut entries = args.entries.iter();
+        entries.any(|(k, v)| k == "state" && v.literal_text() == Some("absent"))
+    };
+    let mut pattern = pattern;
     let text = match text {
-        Some(t) => p.string(&t, line)?,
-        // state: absent with a pattern removes the lines that it finds.
-        None if pattern.is_some()
-            && args
-                .entries
-                .iter()
-                .any(|(k, v)| k == "state" && v.literal_text() == Some("absent")) =>
-        {
-            "\"\"".to_owned()
+        Some(t) => {
+            let t = p.open_text(&t, line)?;
+            if t.given.texts.iter().any(|t| t.contains('\n')) {
+                return Err("a line of lineinfile with a line break is not converted: write blockinfile, or a step for each line".into());
+            }
+            // file.line wants a pattern that finds the new line too, so that a
+            // second run does not add it again.
+            if let Some(old) = &literal
+                && !removes(args)
+                && !finds(old, &t)
+            {
+                let new = match &t.known {
+                    Some(known) => Part::Text(escape_regex(known)),
+                    None => Part::Code(string_code(
+                        format!("regex.escape({})", t.code),
+                        level::ATOM,
+                    )),
+                };
+                // Flags stand only at the start of a pattern.
+                let (flags, old) = flags_of(old);
+                if flags.contains('i') {
+                    p.note(line, "the flag i of regexp holds for line too: a line of the file that differs from it only in the case of its letters is replaced, and Ansible adds one".into());
+                }
+                let parts = [
+                    Part::Text(format!("{flags}(?:{old})|^")),
+                    new,
+                    Part::Text("$".into()),
+                ];
+                pattern = Some(Typed::joined(parts.to_vec()).code);
+            }
+            t.code
         }
+        // state: absent with a pattern removes the lines that it finds.
+        None if pattern.is_some() && removes(args) => "\"\"".to_owned(),
         None => return Err("lineinfile without line is not converted".into()),
     };
     step.prop("line", text);
@@ -965,6 +1168,23 @@ fn lineinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>,
         }
     }
     Ok(vec![Op::host(step)])
+}
+
+/// The note about a pattern of `lineinfile`, once in a report.
+pub(crate) const SEVERAL_LINES: &str = "if regexp of lineinfile finds several lines of the file, the step fails, and Ansible replaces the last of them";
+
+/// Whether `pattern` finds the text `t`, as far as the input gives it.
+fn finds(pattern: &str, t: &Typed) -> bool {
+    let known = t.known.iter().chain(&t.given.texts);
+    let texts: Vec<String> = known.map(|t| t.replace('\0', "x")).collect();
+    texts.iter().all(|text| found(pattern, text))
+}
+
+/// Whether the regular expression `pattern` finds something in `text`.
+pub(crate) fn found(pattern: &str, text: &str) -> bool {
+    let (text, pattern) = (Data::str(text), Data::str(pattern));
+    let found = regex::matches(Pos(0), &text, &pattern);
+    found.is_ok_and(|v| v == Data::bool(true))
 }
 
 /// A regular expression that finds `s` as it is.
@@ -1302,7 +1522,14 @@ fn script(parts: &[Part]) -> Result<Value, Reason> {
         }
     }
     let texts = parts.iter().any(|p| matches!(p, Part::Code(c) if c.string));
-    if let Some(word) = EVALUATED.iter().find(|w| text.contains(**w))
+    // A word such as local, and not the end of another one.
+    let stands = |word: &str| {
+        text.match_indices(word).any(|(at, _)| {
+            let inner = |c: char| c.is_ascii_alphanumeric() || "_-./".contains(c);
+            !(word.starts_with(char::is_alphabetic) && text[..at].ends_with(inner))
+        })
+    };
+    if let Some(word) = EVALUATED.iter().find(|w| stands(w))
         && (texts || *word == "<<")
     {
         return Err(format!(
@@ -1476,7 +1703,10 @@ fn sysctl(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Rea
     entry.prop("line", both.clone());
     entry.prop("pattern", pattern);
     entry.prop("create", "true");
-    let mut out = vec![Op::host(entry)];
+    let mut out = vec![Op {
+        counts: true,
+        ..Op::host(entry)
+    }];
     let mut run = |option: &str, last: &str, when: Typed| {
         let words = [
             source::string("sh"),
@@ -1493,12 +1723,19 @@ fn sysctl(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Rea
             out.push(Op {
                 when: Some(when),
                 changed: Some("result.text != \"\"".into()),
+                counts: true,
                 ..Op::command(step)
             });
         }
     };
     let mut on = |names: &[&str], default: bool| match args.get(names) {
-        Some(a) => p.condition(&a, line),
+        Some(a)
+            if a.literal_text().is_none()
+                && a.scalar().is_some_and(|s| matches!(s, Scalar::Template(_))) =>
+        {
+            p.condition(&a, line)
+        }
+        Some(a) => literal_bool(p, &a, names[0], line).map(Typed::bool),
         None => Ok(Typed::bool(default)),
     };
     let set = on(&["sysctl_set"], false)?;
@@ -1780,6 +2017,21 @@ fn deb_line(line: &str) -> Result<(String, String, Vec<String>, Option<String>),
     Ok((url, suite, components, arch))
 }
 
+/// The name of the file of a repository: the letters and digits of its URL
+/// without the scheme and the user, as in Ansible, and of its suite, its
+/// components and its architecture.
+fn repository_name(words: &[&str]) -> String {
+    let all = words.join(" ");
+    let address = all.split_once("://").map_or(all.as_str(), |(_, rest)| rest);
+    let host = address.find(['/', ' ']).unwrap_or(address.len());
+    let start = address[..host].rfind('@').map_or(0, |at| at + 1);
+    let parts = address[start..].split(|c: char| !c.is_ascii_alphanumeric());
+    parts
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
 fn apt_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     let repo = args.get(&["repo"]).ok_or("apt_repository needs repo")?;
     let repo = repo
@@ -1794,7 +2046,22 @@ fn apt_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
     let (url, suite, components, arch) = deb_line(&repo)?;
     let alias = p.import("std/apt");
     let mut step = Step::new(&format!("{alias}.repository"), Some(source::string(&url)));
-    optional_string(p, args, &["filename"], "name", &mut step, line)?;
+    if args.has(&["filename"]) {
+        if let Some(name) = args.get(&["filename"]).as_ref().and_then(Arg::literal_text)
+            && p.project.repository(name, &repo)
+        {
+            p.note(line, format!("another task writes the repository file {name} too: the file has one repository, and Ansible adds a second one to it"));
+        }
+        optional_string(p, args, &["filename"], "name", &mut step, line)?;
+    } else {
+        // The host is not enough: it can have several repositories.
+        let words: Vec<&str> = [url.as_str(), suite.as_str()]
+            .into_iter()
+            .chain(components.iter().map(String::as_str))
+            .chain(arch.as_deref())
+            .collect();
+        step.prop("name", source::string(&repository_name(&words)));
+    }
     step.prop("suite", source::string(&suite));
     if components != ["main"] {
         let parts: Vec<String> = components.iter().map(|c| source::string(c)).collect();
@@ -1835,9 +2102,48 @@ fn yum_repository(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
     Ok(vec![Op::host(step)])
 }
 
+/// The last part of the path of a URL, which can have insertions.
+fn file_of_url(url: &Arg) -> Option<String> {
+    let Arg::Scalar { raw, .. } = url else {
+        return None;
+    };
+    let (mut depth, mut start, mut end) = (0, None, raw.len());
+    for (at, c) in raw.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            '/' if depth == 0 => start = Some(at + 1),
+            '?' | '#' if depth == 0 => {
+                end = at;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let name = raw.get(start?..end)?.trim();
+    // An insertion alone can hold a slash.
+    let plain = !name.is_empty() && !(name.starts_with("{{") && name.ends_with("}}"));
+    // The host is no file.
+    let path = raw
+        .split_once("://")
+        .is_none_or(|(_, rest)| rest.contains('/'));
+    (plain && path).then(|| name.to_owned())
+}
+
 fn get_url(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let from = args.get(&["url"]);
     let url = address(p, args, line)?;
-    let dest = required_path(p, args, &["dest"], line)?;
+    let dest = args.get(&["dest"]).ok_or("get_url needs dest")?;
+    let directory = matches!(&dest, Arg::Scalar { raw, .. } if raw.trim().ends_with('/'));
+    let dest = if directory {
+        let name = from.as_ref().and_then(file_of_url);
+        let name = name.ok_or("get_url into a directory is not converted where the name of the file is not at the end of the URL: give the path of the file")?;
+        p.note(line, format!("the file gets the name {name} from the URL, and Ansible takes the name that the server gives, if there is one"));
+        into_directory(dest, Some(&name))
+    } else {
+        dest
+    };
+    let dest = p.path(&dest, line)?;
     p.note(line, THROUGH_LINKS.into());
     let mut step = Step::new("net.download", Some(url));
     step.prop("to", dest);

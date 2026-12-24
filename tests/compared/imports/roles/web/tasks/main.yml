@@ -1,0 +1,15 @@
+- name: Make the directory
+  file:
+    path: "{{ web_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Write the configuration
+  template:
+    src: site.conf.j2
+    dest: "{{ web_dir }}/site.conf"
+    mode: "0644"
+  notify: Reload
+
+- include_tasks: extra.yml
+  when: web_port > 1024

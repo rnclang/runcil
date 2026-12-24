@@ -7,13 +7,14 @@ use std::rc::Rc;
 
 use crate::args::{Arg, Args};
 use crate::become_user::{Ask, Elevation};
+use crate::disk;
 use crate::expr::both;
 use crate::flush::{Known, Segment, distinct, meta_of};
 use crate::jinja::{self, Expr, Piece};
 use crate::listeners::{Call, lost, topics};
 use crate::modules::{self, Op};
 use crate::options::joined_and;
-use crate::results::{Registered, implies_success};
+use crate::results::{Registered, fails_without_program, implies_success, never_fails};
 use crate::roles::{Give, Outer, Project, Take};
 use crate::source::{self, File, Group, Handler, Item, Param, Prop, Step, Value};
 use crate::typed::{self, Absent, Given, Part, Ty, Typed, level};
@@ -155,6 +156,8 @@ pub struct State {
     pub(crate) host: Option<String>,
     /// The values that stand for defaults of parameters.
     computed: Vec<String>,
+    /// The places of the names of the file.
+    pub(crate) names: source::Names,
     /// The name of the step `facts` that the play needs.
     pub(crate) facts: Option<String>,
     /// A comparison had the name of a system or of a connection that Runcil
@@ -209,6 +212,10 @@ pub struct State {
     /// `apt_repository` refreshes the index itself, and `apt.repository`
     /// leaves that to `package`.
     pub stale_index: bool,
+    /// How many tasks of the file and of its modules are not converted.
+    pub gaps: usize,
+    /// The parameters of roles whose defaults only the role computes.
+    pub(crate) inside: HashSet<String>,
     /// The variables without which a step in front of the task fails.
     pub(crate) required: Vec<String>,
     /// How often the task has put in the value of a variable: a cycle of
@@ -526,7 +533,10 @@ impl Input {
     pub fn new(path: &str, text: &str) -> Input {
         Input {
             path: path.into(),
-            lines: text.lines().map(str::to_owned).collect(),
+            lines: text
+                .lines()
+                .map(|line| line.replace(source::MARK, "\\u{1}"))
+                .collect(),
         }
     }
 }
@@ -677,6 +687,8 @@ impl<'a> Play<'a> {
             };
         }
         self.st.used.insert(candidate.clone());
+        let place = (self.input.path.to_string(), line);
+        self.st.names.insert(candidate.clone(), place);
         if candidate != name {
             self.note(line, format!("the {what} {name} is named {candidate}"));
         }
@@ -785,6 +797,7 @@ impl<'a> Play<'a> {
             default,
             nullable,
             constant: false,
+            computed: false,
             give: Give::Value,
             given: Given::default(),
         });
@@ -1021,10 +1034,11 @@ impl<'a> Play<'a> {
     /// comments above it.
     pub(crate) fn not_converted(&mut self, node: &Node, end: usize, reason: Reason) -> Item {
         self.report(node.line, reason.clone());
+        self.st.gaps += 1;
         let mut step = Step::new(
             "fail",
             Some(source::string(&format!(
-                "Not converted: {reason} ({}:{})",
+                "{GAP}{reason} ({}:{})",
                 self.input.path, node.line
             ))),
         );
@@ -1085,6 +1099,9 @@ impl<'a> Play<'a> {
         let outside = self.st.notified.len();
         let mut segment: Option<Segment> = None;
         for (i, node) in items.iter().enumerate() {
+            if let Some(before) = i.checked_sub(1) {
+                self.come_from(&mut out, items[before].line);
+            }
             // Several tasks can stand for one of the source.
             let mut after = items[i + 1..].iter().map(|n| n.line);
             let next = after.find(|l| *l > node.line).unwrap_or(end);
@@ -1124,8 +1141,18 @@ impl<'a> Play<'a> {
                 segment.get_or_insert(start);
             }
         }
+        if let Some(last) = items.last() {
+            self.come_from(&mut out, last.line);
+        }
         self.segment = segment;
         out
+    }
+
+    /// Notes the line of this file for the steps that have no place yet.
+    pub(crate) fn come_from(&self, items: &mut [Item], line: usize) {
+        for item in items {
+            item.come_from(&self.input.path, line);
+        }
     }
 
     /// Adds the tags of a task, a block or a play to those around it, and
@@ -1238,6 +1265,28 @@ impl<'a> Play<'a> {
         never
     }
 
+    /// Binds what the tasks of `node`, which are left out, register: in Ansible
+    /// each of them has the result of a skipped task.
+    fn skipped_results(&mut self, node: &Node) {
+        if let Some(name) = node.get("register").and_then(Node::text) {
+            let alias = self.free_ident(&ident(name));
+            self.st
+                .registered
+                .insert(alias.clone(), Registered::left_out());
+            let binding = Binding {
+                absent: Absent::Skipped("-1"),
+                fact: true,
+                ..Binding::new(alias, Ty::Result(typed::Kind::Other))
+            };
+            self.bind(name, binding);
+        }
+        for key in ["block", "rescue", "always"] {
+            for task in node.get(key).and_then(Node::items).unwrap_or_default() {
+                self.skipped_results(task);
+            }
+        }
+    }
+
     pub(crate) fn task(
         &mut self,
         node: &Node,
@@ -1263,6 +1312,7 @@ impl<'a> Play<'a> {
                 "the task is left out: Runcil does not run on the systems that its condition names"
                     .into(),
             );
+            self.skipped_results(node);
             return Ok(Vec::new());
         }
         if node.get("block").is_some() {
@@ -1590,7 +1640,11 @@ impl<'a> Play<'a> {
             self.session(inh, line)?
         };
         let mut policy = Vec::new();
-        if inh.ignore_errors {
+        // failedWhen judges only what the operation did, and Ansible goes on
+        // after every failure then, such as a program that is not installed.
+        let never_fails = never_fails(node);
+        let tolerated = inh.ignore_errors || never_fails;
+        if tolerated {
             policy.push(Prop::expr("allowFail", "true"));
         }
         let until = node.get("until").map(Arg::of);
@@ -1650,13 +1704,33 @@ impl<'a> Play<'a> {
                 policy.push(Prop::expr("failedWhen", failed));
             }
         }
-        if let Some(f) = node.get("failed_when") {
-            let c = self.result_cond(&Arg::of(f), register.as_deref(), kind, line)?;
+        if let Some(f) = node.get("failed_when").filter(|_| !never_fails) {
+            let f = Arg::of(f);
+            let c = self.result_cond(&f, register.as_deref(), kind, line)?;
             policy.push(Prop::expr("failedWhen", c.code));
+            let exec = ops.last().is_some_and(|op| op.step.head == "exec");
+            if exec && !fails_without_program(&f, register.as_deref().unwrap_or_default()) {
+                let text = if tolerated {
+                    FAILED_WITHOUT_PROGRAM
+                } else {
+                    NOT_INSTALLED
+                };
+                self.note(line, text.to_owned());
+            }
         }
         self.st.result_changed = None;
+        let exec = ops.last().is_some_and(|op| op.step.head == "exec");
+        if exec
+            && tolerated
+            && (register.is_some() || !notify.is_empty())
+            && changed_when
+                .as_ref()
+                .is_some_and(|c| c.constant() != Some(false))
+        {
+            self.note(line, CHANGED_WITHOUT_PROGRAM.to_owned());
+        }
         let changed_when = changed_when.map(|c| c.code);
-        if each.is_some() && !inh.ignore_errors && ops.iter().any(|op| op.host || op.process) {
+        if each.is_some() && !tolerated && ops.iter().any(|op| op.host || op.process) {
             self.note(line, crate::modules::ENDS_EARLY.to_owned());
         }
         if !notify.is_empty() && each.is_some() && inh.ignore_errors {
@@ -1666,6 +1740,10 @@ impl<'a> Play<'a> {
             );
         }
         let count = ops.len();
+        let mut others = Vec::new();
+        let last_alias = register
+            .as_ref()
+            .map(|name| self.fresh(name, line, "result"));
         let mut items = Vec::new();
         for (i, op) in ops.into_iter().enumerate() {
             let Op {
@@ -1675,8 +1753,11 @@ impl<'a> Play<'a> {
                 env,
                 when: own,
                 changed: own_changed,
+                counts,
             } = op;
             let when = match own {
+                // The task has the same condition.
+                Some(own) if when.holds(&own.code) => when.clone(),
                 Some(own) => both(when.clone(), own),
                 None => when.clone(),
             };
@@ -1710,6 +1791,10 @@ impl<'a> Play<'a> {
             }
             let mut policy = policy.clone();
             let head = step.head.as_str();
+            // The output of a program that failed can be read then.
+            if never_fails && matches!(kind_of(head), typed::Kind::Process | typed::Kind::Http) {
+                policy.push(Prop::expr("failedWhen", "false"));
+            }
             // command and shell always change something in Ansible.
             let changes = process
                 && changed_when.is_none()
@@ -1764,20 +1849,32 @@ impl<'a> Play<'a> {
             if !inh.hook {
                 step.tags = inh.own_tags();
             }
-            if i + 1 == count
+            if i + 1 < count
+                && counts
                 && let Some(name) = &register
             {
-                let alias = self.fresh(name, line, "result");
+                let alias = self.free_ident(&ident(name));
+                others.push(alias.clone());
+                step.alias = Some(alias);
+            }
+            if i + 1 == count
+                && let Some(name) = &register
+                && let Some(alias) = last_alias.clone()
+            {
                 let skips = |key: &str| step.props.iter().any(|p| p.key == key);
                 let absent = if skips("creates") || skips("removes") {
                     // Ansible gives such a command the code 0.
                     Absent::Skipped("0")
-                } else if when.constant() != Some(true) || inh.ignore_errors {
+                } else if tolerated && step.head == "exec" {
+                    // A program that is not installed.
+                    Absent::Skipped("2")
+                } else if when.constant() != Some(true) || tolerated {
                     Absent::Skipped("-1")
                 } else {
                     Absent::Never
                 };
-                let task = Registered::of(node, kind, each.is_some(), inh.ignore_errors);
+                let mut task = Registered::of(node, kind, each.is_some(), tolerated);
+                task.others = std::mem::take(&mut others);
                 self.st.registered.insert(alias.clone(), task);
                 let kind = if each.is_some() {
                     typed::Kind::Loop
@@ -2156,10 +2253,16 @@ impl<'a> Play<'a> {
                 inner.hook = true;
                 inner.tags.clear();
             }
+            let gaps = self.st.gaps;
             let items = self.tasks(list, part_end, &inner);
             match part {
-                0 => group.steps = items,
-                1 => group.on_failure = items,
+                0 => {
+                    group.steps = items;
+                    if rescue.is_some() && self.st.gaps > gaps {
+                        group.on_failure.push(self.no_rescue(node.line));
+                    }
+                }
+                1 => group.on_failure.extend(items),
                 _ => group.always = items,
             }
             let scope = self.st.scopes.pop().unwrap_or_default();
@@ -2172,6 +2275,22 @@ impl<'a> Play<'a> {
             return Err("the block has no tasks".into());
         }
         Ok(vec![Item::Group(group)])
+    }
+
+    /// The first step of a rescue that a task without a form in the language
+    /// could reach: it ends the run with the reason, as the task would without
+    /// the block.
+    fn no_rescue(&self, line: usize) -> Item {
+        let message = "result.error.message";
+        let mut step = Step::new("fail", Some(message.to_owned()));
+        let gap = source::string(GAP);
+        step.prop(
+            "when",
+            format!("result.error != null and startsWith({message}, {gap})"),
+        );
+        let mut item = Item::Step(step);
+        item.come_from(&self.input.path, line);
+        item
     }
 
     /// Whether nothing outside of the block reads a name that a task in it
@@ -2450,7 +2569,14 @@ impl<'a> Play<'a> {
                     let reason = kept(&name, h.line);
                     self.st.hidden.insert(name, reason);
                 }
-                items
+                if items.is_empty() {
+                    // A task for a system on which Runcil does not run.
+                    let text = format!("The handler {} has nothing to do", handler.name);
+                    let step = Step::new("message", Some(source::string(&text)));
+                    vec![Item::Step(step)]
+                } else {
+                    items
+                }
             }
             Err(reason) => {
                 self.st = before;
@@ -2458,8 +2584,10 @@ impl<'a> Play<'a> {
                 vec![self.guarded(item, &task, &inh)]
             }
         };
+        let mut steps = steps;
+        self.come_from(&mut steps, h.line);
         Handler {
-            comments: Vec::new(),
+            comments: vec![source::mark(&self.input.path, h.line)],
             name: handler.ident.clone(),
             steps,
         }
@@ -2505,12 +2633,16 @@ impl<'a> Play<'a> {
         }
         let names: HashSet<String> = handlers.iter().map(|h| h.name.clone()).collect();
         distinct(&mut steps, &names);
+        // Such as the step that reads the facts.
+        self.come_from(&mut steps, 1);
         let own = std::mem::take(&mut self.st.file);
         *file = File {
             doc: std::mem::take(&mut file.doc),
             tags: std::mem::take(&mut file.tags),
             handlers,
             steps,
+            names: std::mem::take(&mut self.st.names),
+            from: self.input.path.to_string(),
             ..own
         };
     }
@@ -2736,6 +2868,7 @@ impl<'a> Play<'a> {
             default: None,
             nullable: false,
             constant: false,
+            computed: false,
             give: Give::Value,
             given: Given::default(),
         });
@@ -2793,6 +2926,9 @@ impl<'a> Play<'a> {
         };
         self.st.scopes[0].insert(name.to_owned(), binding);
         self.st.computed.push(ident.clone());
+        if let Some(take) = self.st.takes.iter_mut().find(|t| t.ident == param.ident) {
+            take.computed = true;
+        }
         out.push((ident, Value::Expr(code)));
         Ok(())
     }
@@ -2905,23 +3041,29 @@ impl<'a> Play<'a> {
         let found = source_file(&self.search(), "files", src)
             .ok_or_else(|| format!("the file {src} is not in files/ next to the playbook"))?;
         let bytes =
-            std::fs::read(&found).map_err(|e| format!("the file {src} cannot be read: {e}"))?;
-        self.add_resource(rel, bytes)
+            disk::read(&found).map_err(|e| format!("the file {src} cannot be read: {e}"))?;
+        self.add_resource(rel, bytes, &found)
     }
 
     /// The resource for a template without marks of Jinja2.
-    pub(crate) fn text_resource(&mut self, src: &str, text: &str) -> Result<String, Reason> {
-        self.add_resource(Path::new(src), text.as_bytes().to_vec())
+    pub(crate) fn text_resource(
+        &mut self,
+        src: &str,
+        text: &str,
+        from: &Path,
+    ) -> Result<String, Reason> {
+        self.add_resource(Path::new(src), text.as_bytes().to_vec(), from)
     }
 
-    fn add_resource(&mut self, rel: &Path, bytes: Vec<u8>) -> Result<String, Reason> {
+    fn add_resource(&mut self, rel: &Path, bytes: Vec<u8>, from: &Path) -> Result<String, Reason> {
         let out = PathBuf::from("files").join(rel);
-        if !self.project.claim(&self.out.join(&out), &bytes) {
+        if !self.project.claim(&self.out.join(&out), &bytes, None) {
             return Err(format!(
                 "two different files have the name {}",
                 out.display()
             ));
         }
+        self.project.origin(self.out.join(&out), from, &[1]);
         let path = format!("./{}", out.to_string_lossy().replace('\\', "/"));
         if let Some((name, _, _)) = self.st.file.resources.iter().find(|(_, _, p)| *p == path) {
             return Ok(format!("resources.{name}"));
@@ -2995,6 +3137,18 @@ fn kind_of(head: &str) -> typed::Kind {
     }
 }
 
+/// The start of the text of a step `fail` for a task that is not converted.
+const GAP: &str = "Not converted: ";
+
+/// The note about `failed_when` and a program that is not installed.
+const NOT_INSTALLED: &str = "if the program is not installed, the run ends here, and Ansible evaluates failed_when with the status 2 and no output";
+
+/// The same where the scenario goes on after a failure.
+const FAILED_WITHOUT_PROGRAM: &str = "if the program is not installed, the result counts as failed here, and Ansible evaluates failed_when with the status 2 and no output";
+
+/// The note about `changed_when` and a program that is not installed.
+const CHANGED_WITHOUT_PROGRAM: &str = "if the program is not installed, the task has changed nothing here and notifies nothing, and Ansible evaluates changed_when with the status 2 and no output";
+
 /// The condition `failedWhen` for the condition of `until`, or `None` where
 /// it is the judgment of the operation itself. Ansible tries again until the
 /// condition is true, and then the task still fails if the module failed.
@@ -3034,7 +3188,7 @@ pub(crate) fn source_file(dirs: &[PathBuf], kind: &str, src: &str) -> Option<Pat
     }
     dirs.iter()
         .flat_map(|dir| [dir.join(kind).join(rel), dir.join(rel)])
-        .find(|p| p.is_file())
+        .find(|p| disk::is_file(p))
 }
 
 /// An error for a keyword that reads the result of `assert` or changes what a

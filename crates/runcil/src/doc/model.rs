@@ -225,7 +225,7 @@ impl Selection {
             };
             imports.push(Import {
                 alias: alias.to_owned(),
-                path: file.source.name().to_owned(),
+                path: project.shown(file.source.name()),
                 refs,
             });
         }

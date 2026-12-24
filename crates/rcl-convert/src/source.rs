@@ -2,7 +2,10 @@
 //! steps, groups and properties, and its text. The text goes through the
 //! formatter afterwards, so this module only has to write valid source.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
+
+use crate::Origin;
 
 /// The value of a property.
 #[derive(Debug, Clone, PartialEq)]
@@ -160,6 +163,11 @@ pub struct Section {
     pub when: Option<String>,
     /// The text.
     pub text: Value,
+    /// The line of the input with the tag of the section.
+    pub at: usize,
+    /// The lines of the input for the key of the text and for the lines of
+    /// its literal.
+    pub lines: Vec<usize>,
 }
 
 /// A handler.
@@ -201,11 +209,185 @@ pub struct File {
     pub handlers: Vec<Handler>,
     /// The steps.
     pub steps: Vec<Item>,
+    /// The places of the input where the names of the file come from.
+    pub names: Names,
+    /// The file of the input that stands for everything without a place.
+    pub from: String,
+}
+
+/// Names with a file of the input and a line.
+pub type Names = HashMap<String, (String, usize)>;
+
+/// Stands in front of a mark: a comment line `LINE,... FILE` with the places of
+/// the input that the next lines come from. The last number holds for the rest.
+/// White space in the name of the file is encoded. The lines of the input have the
+/// character only escaped, and so does every string.
+pub const MARK: char = '\u{1}';
+
+/// The line that says that the next ones come from `line` of `file`.
+pub fn mark(file: &str, line: usize) -> String {
+    let mut name = String::new();
+    for c in file.chars() {
+        if c == '%' || c.is_whitespace() || c.is_control() {
+            let _ = write!(name, "%{:x};", u32::from(c));
+        } else {
+            name.push(c);
+        }
+    }
+    format!("{MARK}{line} {name}")
+}
+
+/// The file that [`mark`] encoded.
+fn marked_file(name: &str) -> String {
+    let mut parts = name.split('%');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (code, rest) = part.split_once(';').unwrap_or_default();
+        out.extend(u32::from_str_radix(code, 16).ok().and_then(char::from_u32));
+        out.push_str(rest);
+    }
+    out
+}
+
+impl Item {
+    /// Notes the place of the input, if none is noted yet.
+    pub fn come_from(&mut self, file: &str, line: usize) {
+        let comments = match self {
+            Item::Step(step) => &mut step.comments,
+            Item::Group(group) => &mut group.comments,
+            Item::Values(comments, _) => comments,
+            Item::Comment(_) => return,
+        };
+        if !comments.first().is_some_and(|c| c.starts_with(MARK)) {
+            comments.insert(0, mark(file, line));
+        }
+    }
+}
+
+/// Takes the lines out of `text` that start with `mark`, and gives the origins
+/// of the others. The first lines come from the file `from`.
+pub fn without_marks(text: &str, mark: &str, from: &str) -> (String, Vec<Origin>) {
+    let mut out = String::with_capacity(text.len());
+    let mut origins: Vec<Origin> = Vec::new();
+    let mut line = 1;
+    for whole in text.split_inclusive('\n') {
+        let Some(place) = whole.trim().strip_prefix(mark) else {
+            out.push_str(whole);
+            line += 1;
+            continue;
+        };
+        let (lines, file) = place.split_once(' ').unwrap_or(("0", ""));
+        origins.retain(|o| o.line != line);
+        let file: std::sync::Arc<str> = marked_file(file).into();
+        origins.extend((line..).zip(lines.split(',')).map(|(line, at)| Origin {
+            line,
+            file: file.clone(),
+            at: at.parse().unwrap_or(1),
+        }));
+    }
+    if origins.first().is_none_or(|o| o.line != 1) {
+        let first = Origin {
+            line: 1,
+            file: from.into(),
+            at: 1,
+        };
+        origins.insert(0, first);
+    }
+    (out, origins)
 }
 
 impl File {
-    /// The text of the file, before the formatter.
-    pub fn text(&self) -> String {
+    /// The mark for the declaration of `name`.
+    fn mark(&self, out: &mut String, level: usize, name: &str) {
+        let (file, line) = match self.names.get(name) {
+            Some((file, line)) => (file, *line),
+            None => (&self.from, 1),
+        };
+        indent(out, level);
+        let _ = writeln!(out, "{}", mark(file, line));
+    }
+
+    fn items(&self, out: &mut String, level: usize, list: &[Item]) {
+        for (i, item) in list.iter().enumerate() {
+            // The formatter puts an empty line around a step with a block. One
+            // with tags gets it too.
+            let tagged = |item: &Item| matches!(item, Item::Step(s) if !s.tags.is_empty());
+            if i > 0
+                && (level == 0
+                    || tagged(item) && !matches!(list[i - 1], Item::Comment(_))
+                    || tagged(&list[i - 1]))
+            {
+                out.push('\n');
+            }
+            match item {
+                Item::Step(step) => write_step(out, level, step),
+                Item::Group(group) => self.write_group(out, level, group),
+                Item::Values(notes, entries) => {
+                    comments(out, level, notes);
+                    indent(out, level);
+                    out.push_str("values:\n");
+                    for (key, value) in entries {
+                        self.mark(out, level + 1, key);
+                        let entry = Prop {
+                            key: key.clone(),
+                            value: value.clone(),
+                        };
+                        props(out, level + 1, std::slice::from_ref(&entry));
+                    }
+                }
+                Item::Comment(lines) => comments(out, level, lines),
+            }
+        }
+    }
+
+    fn write_group(&self, out: &mut String, level: usize, group: &Group) {
+        comments(out, level, &group.comments);
+        tags(out, level, &group.tags);
+        indent(out, level);
+        let _ = writeln!(out, "group {}:", group.title);
+        props(out, level + 1, &group.props);
+        for h in &group.handlers {
+            comments(out, level + 1, &h.comments);
+            indent(out, level + 1);
+            let _ = writeln!(out, "handler {}:", h.name);
+            self.items(out, level + 2, &h.steps);
+            out.push('\n');
+        }
+        for (key, list) in [
+            ("steps", &group.steps),
+            ("on failure", &group.on_failure),
+            ("always", &group.always),
+        ] {
+            if list.is_empty() && key != "steps" {
+                continue;
+            }
+            indent(out, level + 1);
+            let _ = writeln!(out, "{key}:");
+            self.items(out, level + 2, list);
+        }
+    }
+
+    /// The text of the file, before the formatter. With `mark`, comments that
+    /// start with it name the places of the input.
+    pub fn text(&self, mark: Option<&str>) -> String {
+        let text = self.marked();
+        let mut out = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            match (line.trim_start().strip_prefix(MARK), mark) {
+                (None, _) => out.push_str(line),
+                (Some(place), Some(mark)) => {
+                    let level = line.len() - line.trim_start().len();
+                    out.push_str(&line[..level]);
+                    out.push_str(mark);
+                    out.push_str(place);
+                }
+                (Some(_), None) => {}
+            }
+        }
+        out
+    }
+
+    fn marked(&self) -> String {
         let mut out = String::new();
         for line in &self.doc {
             doc_line(&mut out, 0, line);
@@ -239,6 +421,7 @@ impl File {
         if !self.params.is_empty() {
             let mut s = String::new();
             for p in &self.params {
+                self.mark(&mut s, 0, &p.name);
                 for line in &p.doc {
                     doc_line(&mut s, 0, line);
                 }
@@ -252,19 +435,26 @@ impl File {
             sections.push(s);
         }
         if !self.resources.is_empty() {
-            let mut s = String::from("resources:\n");
+            let mut s = String::new();
+            self.mark(&mut s, 0, "");
+            s.push_str("resources:\n");
             for (name, kind, path) in &self.resources {
                 let _ = writeln!(s, "    {name}: {kind} {}", string(path));
             }
             sections.push(s);
         }
         for t in &self.templates {
-            let mut s = format!("template {}:\n", t.name);
+            let mut s = String::new();
+            self.mark(&mut s, 0, &t.name);
+            let _ = writeln!(s, "template {}:", t.name);
             for (name, ty) in &t.params {
                 let _ = writeln!(s, "    param {name}: {ty}");
             }
+            let from = self.names.get(&t.name).map_or(&self.from, |(file, _)| file);
             for section in &t.sections {
-                let _ = writeln!(s, "\n    section {}:", section.name);
+                s.push('\n');
+                let _ = writeln!(s, "    {}", mark(from, section.at));
+                let _ = writeln!(s, "    section {}:", section.name);
                 let mut entries = Vec::new();
                 if let Some(each) = &section.each {
                     entries.push(Prop::expr("each", each.clone()));
@@ -272,20 +462,26 @@ impl File {
                 if let Some(when) = &section.when {
                     entries.push(Prop::expr("when", when.clone()));
                 }
-                entries.push(Prop {
+                props(&mut s, 2, &entries);
+                let lines: Vec<String> = section.lines.iter().map(usize::to_string).collect();
+                let _ = writeln!(s, "        {MARK}{} {from}", lines.join(","));
+                let text = Prop {
                     key: "text".into(),
                     value: section.text.clone(),
-                });
-                props(&mut s, 2, &entries);
+                };
+                props(&mut s, 2, &[text]);
             }
             if !t.params.is_empty() || !t.sections.is_empty() {
                 s.push('\n');
             }
+            self.mark(&mut s, 1, &t.name);
             let _ = writeln!(s, "    source: {}", string(&t.source));
             sections.push(s);
         }
         if !self.sessions.is_empty() {
-            let mut s = String::from("sessions:\n");
+            let mut s = String::new();
+            self.mark(&mut s, 0, "");
+            s.push_str("sessions:\n");
             for (name, user) in &self.sessions {
                 let _ = writeln!(s, "    {name}: sudo:\n        user: {}", string(user));
             }
@@ -295,12 +491,12 @@ impl File {
             let mut s = String::new();
             comments(&mut s, 0, &h.comments);
             let _ = writeln!(s, "handler {}:", h.name);
-            items(&mut s, 1, &h.steps);
+            self.items(&mut s, 1, &h.steps);
             sections.push(s);
         }
         for item in &self.steps {
             let mut s = String::new();
-            items(&mut s, 0, std::slice::from_ref(item));
+            self.items(&mut s, 0, std::slice::from_ref(item));
             sections.push(s);
         }
         if !self.doc.is_empty() && !sections.is_empty() {
@@ -367,46 +563,12 @@ fn doc_line(out: &mut String, level: usize, text: &str) {
 fn comments(out: &mut String, level: usize, lines: &[String]) {
     for line in lines.iter().flat_map(|l| l.split('\n')) {
         indent(out, level);
-        if line.trim().is_empty() {
+        if line.starts_with(MARK) {
+            let _ = writeln!(out, "{line}");
+        } else if line.trim().is_empty() {
             out.push_str("#\n");
         } else {
             let _ = writeln!(out, "# {}", visible(line.trim_end()));
-        }
-    }
-}
-
-fn items(out: &mut String, level: usize, list: &[Item]) {
-    for (i, item) in list.iter().enumerate() {
-        // The formatter puts an empty line around a step with a block. One
-        // with tags gets it too.
-        let tagged = |item: &Item| matches!(item, Item::Step(s) if !s.tags.is_empty());
-        if i > 0
-            && (level == 0
-                || tagged(item) && !matches!(list[i - 1], Item::Comment(_))
-                || tagged(&list[i - 1]))
-        {
-            out.push('\n');
-        }
-        match item {
-            Item::Step(step) => write_step(out, level, step),
-            Item::Group(group) => write_group(out, level, group),
-            Item::Values(notes, entries) => {
-                comments(out, level, notes);
-                indent(out, level);
-                out.push_str("values:\n");
-                props(
-                    out,
-                    level + 1,
-                    &entries
-                        .iter()
-                        .map(|(k, v)| Prop {
-                            key: k.clone(),
-                            value: v.clone(),
-                        })
-                        .collect::<Vec<_>>(),
-                );
-            }
-            Item::Comment(lines) => comments(out, level, lines),
         }
     }
 }
@@ -439,33 +601,6 @@ fn write_step(out: &mut String, level: usize, step: &Step) {
     }
     out.push_str(":\n");
     props(out, level + 1, &step.props);
-}
-
-fn write_group(out: &mut String, level: usize, group: &Group) {
-    comments(out, level, &group.comments);
-    tags(out, level, &group.tags);
-    indent(out, level);
-    let _ = writeln!(out, "group {}:", group.title);
-    props(out, level + 1, &group.props);
-    for h in &group.handlers {
-        comments(out, level + 1, &h.comments);
-        indent(out, level + 1);
-        let _ = writeln!(out, "handler {}:", h.name);
-        items(out, level + 2, &h.steps);
-        out.push('\n');
-    }
-    for (key, list) in [
-        ("steps", &group.steps),
-        ("on failure", &group.on_failure),
-        ("always", &group.always),
-    ] {
-        if list.is_empty() && key != "steps" {
-            continue;
-        }
-        indent(out, level + 1);
-        let _ = writeln!(out, "{key}:");
-        items(out, level + 2, list);
-    }
 }
 
 fn props(out: &mut String, level: usize, list: &[Prop]) {

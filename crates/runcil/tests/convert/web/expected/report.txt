@@ -1,1 +1,2 @@
 web.yml:31: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
+web.yml:38: note: if regexp of lineinfile finds several lines of the file, the step fails, and Ansible replaces the last of them

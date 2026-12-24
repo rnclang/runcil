@@ -15,8 +15,14 @@ pub(crate) struct Registered {
     looped: bool,
     /// A failure is tolerated.
     tolerated: bool,
+    /// `failed_when` says that the task never fails.
+    never_fails: bool,
+    /// The task is for a system on which Runcil does not run.
+    left_out: bool,
     /// What `changed` is after a failure.
     failure: Changed,
+    /// The names of the other steps of the task whose results count.
+    pub others: Vec<String>,
 }
 
 /// `changed` of a task that failed.
@@ -31,6 +37,18 @@ enum Changed {
 }
 
 impl Registered {
+    /// A task that is skipped on every system.
+    pub fn left_out() -> Registered {
+        Registered {
+            looped: false,
+            tolerated: false,
+            never_fails: true,
+            left_out: true,
+            failure: Changed::No,
+            others: Vec::new(),
+        }
+    }
+
     /// The task `node` with a step of this kind.
     pub fn of(node: &Node, kind: typed::Kind, looped: bool, tolerated: bool) -> Registered {
         let process = kind == typed::Kind::Process;
@@ -44,9 +62,103 @@ impl Registered {
         Registered {
             looped,
             tolerated,
+            never_fails: never_fails(node),
+            left_out: false,
             failure,
+            others: Vec::new(),
         }
     }
+}
+
+/// Whether `failed_when` of a task is false for every result.
+pub(crate) fn never_fails(node: &Node) -> bool {
+    let condition = node.get("failed_when").map(Arg::of);
+    condition.is_some_and(|a| match a.scalar() {
+        Some(Scalar::Bool(on)) => !on,
+        Some(Scalar::Str(s)) => matches!(s.trim(), "false" | "False"),
+        _ => false,
+    })
+}
+
+/// Whether `condition` is true for a program that is not installed. Ansible
+/// gives such a task the status 2 and no output.
+pub(crate) fn fails_without_program(condition: &Arg, register: &str) -> bool {
+    match condition {
+        // A list joins its conditions with `and`.
+        Arg::List(items) => items.iter().all(|i| fails_without_program(i, register)),
+        a => a
+            .literal_text()
+            .and_then(|text| jinja::parse(text).ok())
+            .and_then(|e| not_started(&e, register))
+            .is_some_and(|v| v == Known::Bool(true)),
+    }
+}
+
+/// A value of the result of a program that did not start.
+#[derive(Debug, PartialEq)]
+enum Known {
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    List(Vec<Known>),
+}
+
+/// The value of `e` for the result `register` of a program that did not
+/// start, or `None` where this is not clear.
+fn not_started(e: &Expr, register: &str) -> Option<Known> {
+    let of = |e: &Expr| not_started(e, register);
+    let truth = |e: &Expr| match not_started(e, register)? {
+        Known::Bool(b) => Some(b),
+        _ => None,
+    };
+    let result = |e: &Expr| matches!(e, Expr::Name(n) if n == register);
+    Some(match e {
+        Expr::Int(n) => Known::Int(*n),
+        Expr::Str(s) => Known::Text(s.clone()),
+        Expr::Bool(b) => Known::Bool(*b),
+        Expr::List(items) => Known::List(items.iter().map(of).collect::<Option<_>>()?),
+        Expr::Attr(r, field) if result(r) => match field.as_str() {
+            "rc" => Known::Int(2),
+            "stdout" | "stderr" => Known::Text(String::new()),
+            "failed" => Known::Bool(true),
+            "changed" => Known::Bool(false),
+            _ => return None,
+        },
+        Expr::Test(r, name, _) if result(r) => match name.as_str() {
+            "failed" | "failure" => Known::Bool(true),
+            "succeeded" | "success" | "successful" | "changed" | "skipped" => Known::Bool(false),
+            _ => return None,
+        },
+        Expr::Not(e) => Known::Bool(!truth(e)?),
+        Expr::And(a, b) => match (truth(a), truth(b)) {
+            (Some(false), _) | (_, Some(false)) => Known::Bool(false),
+            (a, b) => Known::Bool(a? && b?),
+        },
+        Expr::Or(a, b) => match (truth(a), truth(b)) {
+            (Some(true), _) | (_, Some(true)) => Known::Bool(true),
+            (a, b) => Known::Bool(a? || b?),
+        },
+        Expr::Op(op, a, b) => {
+            let within = |a: &Known, b: &Known| match (a, b) {
+                (a, Known::List(items)) => Some(items.contains(a)),
+                (Known::Text(a), Known::Text(b)) => Some(b.contains(a.as_str())),
+                _ => None,
+            };
+            let (a, b) = (of(a)?, of(b)?);
+            Known::Bool(match (op, &a, &b) {
+                (Op::Eq, a, b) => a == b,
+                (Op::Ne, a, b) => a != b,
+                (Op::Lt, Known::Int(a), Known::Int(b)) => a < b,
+                (Op::Le, Known::Int(a), Known::Int(b)) => a <= b,
+                (Op::Gt, Known::Int(a), Known::Int(b)) => a > b,
+                (Op::Ge, Known::Int(a), Known::Int(b)) => a >= b,
+                (Op::In, a, b) => within(a, b)?,
+                (Op::NotIn, a, b) => !within(a, b)?,
+                _ => return None,
+            })
+        }
+        _ => return None,
+    })
 }
 
 /// Whether the condition of `until` is false for every module that failed.
@@ -89,6 +201,52 @@ fn succeeded(e: &Expr, register: &str, status: Option<&str>) -> bool {
     }
 }
 
+/// The field `name` of a task with several steps, of which `code` is the last.
+fn together(task: &Registered, code: &str, name: &str) -> Typed {
+    if name == "failed" && task.never_fails {
+        return Typed::bool(false);
+    }
+    let names = || task.others.iter().map(String::as_str).chain([code]);
+    let join = |form: &dyn Fn(&str) -> String, by: &str| {
+        let parts: Vec<String> = names().map(form).collect();
+        parts.join(by)
+    };
+    match name {
+        "changed" => Typed::test(
+            join(&|n| format!("{n}.changed == true"), " or "),
+            level::OR,
+            join(&|n| format!("{n}.changed != true"), " and "),
+            level::AND,
+        ),
+        // The task is skipped if all its steps are. Ansible skips a loop
+        // without items.
+        "skipped" if task.looped => Typed::test(
+            format!(
+                "{} or len({code}.iterations) == 0",
+                join(&|n| format!("{n}.skipped"), " and ")
+            ),
+            level::OR,
+            format!(
+                "({}) and len({code}.iterations) > 0",
+                join(&|n| format!("not {n}.skipped"), " or ")
+            ),
+            level::AND,
+        ),
+        "skipped" => Typed::test(
+            join(&|n| format!("{n}.skipped"), " and "),
+            level::AND,
+            join(&|n| format!("not {n}.skipped"), " or "),
+            level::OR,
+        ),
+        _ => Typed::test(
+            join(&|n| format!("{n}.failed"), " or "),
+            level::OR,
+            join(&|n| format!("not {n}.failed"), " and "),
+            level::AND,
+        ),
+    }
+}
+
 impl Play<'_> {
     /// The field `name` of the result `r` where it is not the field of Runcil
     /// with that name.
@@ -100,7 +258,20 @@ impl Play<'_> {
             return Ok(None);
         };
         let code = &r.code;
+        if task.left_out {
+            return match name {
+                "changed" | "failed" => Ok(Some(Typed::bool(false))),
+                "skipped" => Ok(Some(Typed::bool(true))),
+                _ => Err(format!(
+                    "the task that registers the result is left out, because Runcil does not run on its systems, so {name} has no value"
+                )),
+            };
+        }
+        if !task.others.is_empty() && matches!(name, "changed" | "failed" | "skipped") {
+            return Ok(Some(together(&task, code, name)));
+        }
         Ok(match name {
+            "failed" if task.never_fails => Some(Typed::bool(false)),
             // A loop fails with one of its items, also with ignore_errors.
             "failed" if task.looped && task.tolerated => Some(self.some_iteration(code, "failed")),
             // Ansible skips a loop without items.
@@ -110,7 +281,7 @@ impl Play<'_> {
                 format!("not {code}.skipped and len({code}.iterations) > 0"),
                 level::AND,
             )),
-            "changed" if task.tolerated => match task.failure {
+            "changed" if task.tolerated && !task.never_fails => match task.failure {
                 Changed::No => None,
                 Changed::Ran if task.looped => {
                     Some(self.some_iteration(code, "exitCode has value"))

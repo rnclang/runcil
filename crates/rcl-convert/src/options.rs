@@ -48,7 +48,7 @@ impl Play<'_> {
     }
 
     /// [`Play::text_of`] for an option that is no secret.
-    fn open_text(&mut self, a: &Arg, line: usize) -> Result<Typed, Reason> {
+    pub(crate) fn open_text(&mut self, a: &Arg, line: usize) -> Result<Typed, Reason> {
         let t = self.text_of(a, line)?;
         self.open(a, t)
     }

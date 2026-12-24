@@ -8,6 +8,8 @@
 #   runs     one variable for each run, such as flag=true
 #   systems  if it exists, a run for each system of the list below, whose names
 #            both tools get in place of the facts of this machine
+#   NAME.rcl if it exists, the scenario to run for the playbook NAME.yml. It
+#            imports the files of Ansible, and nothing is converted before
 #   bin/     programs that stand in for those of the system. OUT is the
 #            directory out
 #
@@ -85,7 +87,7 @@ pretend() {
     find "$1" -name '*.rcl' | while read -r file; do
         awk -v names="{os: {id: \"$2\", family: \"$3\", version: \"$4\", major: $5}}" '
             /^facts as system$/ { print "values:\n    system: " names; next }
-            { gsub(/\(system\.os\.major \?\? 0\)/, "system.os.major"); print }
+            { gsub(/\(system\.os\.major \?\? 0\)/, "(system.os.major)"); print }
         ' "$file" >"$file.new"
         mv "$file.new" "$file"
     done
@@ -104,11 +106,16 @@ for name; do
         label=$name/${file%.yml}
         out=$work/out
         rm -rf "$out"
-        (cd "$case" && "$runcil" convert "$file" -o "$out") 2>"$work/report" || {
-            cat "$work/report" >&2
-            fail "$label: the playbook does not convert as a whole"
-        }
-        scenario=$out/${file%.yml}.rcl
+        scenario=${playbook%.yml}.rcl
+        if [ ! -e "$scenario" ]; then
+            (cd "$case" && "$runcil" convert "$file" -o "$out") 2>"$work/report" || {
+                cat "$work/report" >&2
+                fail "$label: the playbook does not convert as a whole"
+            }
+            scenario=$out/${file%.yml}.rcl
+        elif [ -e "$case/systems" ]; then
+            fail "$label: a case with a scenario of its own has no systems"
+        fi
         if [ -e "$case/systems" ]; then
             echo "$systems" >"$work/systems"
             while read -r distribution family version major id short; do

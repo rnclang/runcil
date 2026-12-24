@@ -14,6 +14,7 @@ workspace = true
 libc = "0.2.191"
 rcl-check.workspace = true
 rcl-contract.workspace = true
+rcl-convert.workspace = true
 rcl-diag.workspace = true
 rcl-lint.workspace = true
 rcl-plan.workspace = true

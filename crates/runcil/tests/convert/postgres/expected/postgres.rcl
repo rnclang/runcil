@@ -34,6 +34,7 @@ group "Create the role and the database":
         become_postgres.exec "createuser --no-superuser $app_user" as role:
             title: "Create the role"
             policy:
+                allowFail: true
                 failedWhen: false
                 changedWhen: false
 

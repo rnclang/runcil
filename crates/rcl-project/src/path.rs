@@ -7,12 +7,19 @@ use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use rcl_diag::Position;
+
 use crate::{Limits, LoadError};
 
 pub(super) enum Problem {
     Outside,
     TooLarge,
     Read(io::Error),
+    /// A file of Ansible gives no module: the place in it, if there is one,
+    /// and the reason.
+    NotConverted(Option<Position>, String),
+    /// The problem of another file than the one that the import names.
+    File(String, Box<Problem>),
 }
 
 impl From<io::Error> for Problem {
@@ -27,6 +34,8 @@ impl Problem {
             Self::TooLarge => io::Error::other("entry exceeds the file or project size limit"),
             Self::Outside => io::Error::other("entry is outside the project root"),
             Self::Read(e) => e,
+            Self::NotConverted(_, reason) => io::Error::other(reason),
+            Self::File(_, problem) => problem.entry(),
         }
     }
 }
@@ -158,6 +167,9 @@ pub(super) struct Reader<'a> {
     limits: Limits,
     seen: HashSet<Id>,
     remaining: u64,
+    /// The files that the converter made, by their names. The files that they
+    /// come from count toward the limits.
+    made: HashMap<String, Vec<u8>>,
 }
 
 impl<'a> Reader<'a> {
@@ -167,7 +179,29 @@ impl<'a> Reader<'a> {
             limits,
             seen: HashSet::new(),
             remaining: limits.project,
+            made: HashMap::new(),
         }
+    }
+
+    /// The root of a project on the disk.
+    pub fn root(&self) -> Option<PathBuf> {
+        match &self.files {
+            Files::Disk(root) => Some(root.clone()),
+            Files::Memory(_) => None,
+        }
+    }
+
+    /// The limits for the files that the converter reads for one module.
+    pub fn limits(&self) -> rcl_convert::Limits {
+        rcl_convert::Limits {
+            file: self.limits.file.min(u64::from(u32::MAX)),
+            project: self.limits.project,
+        }
+    }
+
+    /// Adds a file that the converter made.
+    pub fn add(&mut self, name: String, bytes: Vec<u8>) {
+        self.made.insert(name, bytes);
     }
 
     pub fn read(&mut self, file: &Name) -> Result<Vec<u8>, Problem> {
@@ -185,6 +219,9 @@ impl<'a> Reader<'a> {
                 .map(|text| text.as_bytes().to_vec())
                 .or(more)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound).into());
+        }
+        if let Some(bytes) = self.made.get(name) {
+            return Ok(bytes.clone());
         }
         match &self.files {
             Files::Disk(root) => {
@@ -245,6 +282,18 @@ fn has(dir: &Path, name: &str) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Whether every part of the name of a file has the letters of the disk.
+pub fn spelled(root: &Path, name: &str) -> io::Result<bool> {
+    let mut dir = root.to_path_buf();
+    for component in name.split('/') {
+        if !has(&dir, component)? {
+            return Ok(false);
+        }
+        dir.push(component);
+    }
+    Ok(true)
+}
+
 fn open(root: &Path, name: &str) -> Result<(File, Id, u64), Problem> {
     let path = root.join(name);
     let canonical = path.canonicalize()?;
@@ -253,13 +302,8 @@ fn open(root: &Path, name: &str) -> Result<(File, Id, u64), Problem> {
     }
     // A case-insensitive volume must not turn a misspelled import into
     // another name of the same file.
-    let mut dir = root.to_path_buf();
-    for component in name.split('/') {
-        let found = has(&dir, component)?;
-        dir.push(component);
-        if !found {
-            return Err(io::Error::from(io::ErrorKind::NotFound).into());
-        }
+    if !spelled(root, name)? {
+        return Err(io::Error::from(io::ErrorKind::NotFound).into());
     }
     let before = canonical.metadata()?;
     if !before.is_file() {

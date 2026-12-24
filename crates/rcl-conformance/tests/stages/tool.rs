@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::{env, fs};
 
 use rcl_conformance::{
-    ConvertCase, DocCase, HistoryCase, TestCase, ToolCase, ToolResult, yaml::Node,
+    ConvertAct, ConvertCase, DocCase, HistoryCase, TestCase, ToolCase, ToolResult, yaml::Node,
 };
 use serde_json::Value;
 
@@ -163,37 +163,43 @@ impl Runner {
 
     /// Converts the input of a case, compares the status and the places that
     /// are reported, and checks what the command wrote with `check
-    /// --os=linux`. An error of the command line writes nothing.
+    /// --os=linux`. An error of the command line writes nothing. A case of an
+    /// import checks its scenario and compares the errors.
     pub fn convert(&self, case: &ConvertCase) -> Option<String> {
         let root = self.write_project("convert", &case.files);
-        let output = self
-            .command(&root)
-            .arg("convert")
-            .args(&case.paths)
-            .args(["-o", "out"])
-            .output()
-            .expect("runcil convert");
-        let mismatch = self.compare_convert(case, &root, &output);
+        let mut command = self.command(&root);
+        let mismatch = match &case.act {
+            ConvertAct::Convert { paths, reported } => {
+                command.arg("convert").args(paths).args(["-o", "out"]);
+                let output = command.output().expect("runcil convert");
+                self.compare_convert(case.status, reported.as_deref(), &root, &output)
+            }
+            ConvertAct::Check { entry, errors } => {
+                command.args(["check", "--os=linux", entry]);
+                let output = command.output().expect("runcil check");
+                compare_errors(case.status, errors, &output)
+            }
+        };
         fs::remove_dir_all(root).unwrap();
         mismatch
     }
 
     fn compare_convert(
         &self,
-        case: &ConvertCase,
+        want: i32,
+        reported: Option<&[String]>,
         root: &Path,
         output: &std::process::Output,
     ) -> Option<String> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let status = output.status.code();
-        if status != Some(case.status) {
+        if status != Some(want) {
             return Some(format!(
-                "expected the status {}, got {status:?}: {stderr}",
-                case.status
+                "expected the status {want}, got {status:?}: {stderr}"
             ));
         }
         let out = root.join("out");
-        let Some(want) = &case.reported else {
+        let Some(want) = reported else {
             return out
                 .exists()
                 .then(|| "an error of the command line wrote files".into());
@@ -258,6 +264,30 @@ impl Runner {
             .env("RUNCIL_HISTORY", "off");
         command
     }
+}
+
+/// The status and the errors of a check, in any order.
+fn compare_errors(status: i32, errors: &[String], output: &std::process::Output) -> Option<String> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.code() != Some(status) {
+        return Some(format!("expected the status {status}, got {output:?}"));
+    }
+    let mut got: Vec<String> = stderr
+        .lines()
+        .filter_map(|line| {
+            let (at, rest) = line.split_once(": error ")?;
+            // A line of the source below an error can hold these words too.
+            let mut numbers = at.rsplit(':').take(2);
+            let place = numbers.all(|n| n.parse::<u32>().is_ok());
+            place.then_some(())?;
+            Some(format!("{} {at}", rest.split_once(':')?.0))
+        })
+        .collect();
+    let mut want = errors.to_vec();
+    got.sort();
+    want.sort();
+    // A status 2 has the error of the project, and no case gives its text.
+    (status == 3 && got != want).then(|| format!("expected the errors {want:?}, got {got:?}"))
 }
 
 /// Compare the complete project, including newly created files.

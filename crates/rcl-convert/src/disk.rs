@@ -1,0 +1,159 @@
+//! The files of the input. `runcil convert` reads them at the paths of the
+//! command line. An import reads them below the root of a project: then every
+//! path is relative to the root, nothing outside of it is read, and the files
+//! that were read are known afterwards.
+
+use std::cell::RefCell;
+use std::fs;
+use std::io::{self, Read as _};
+use std::path::{Path, PathBuf};
+
+use crate::Limits;
+
+/// The root of a project and what was read below it.
+#[derive(Debug, Default)]
+pub(crate) struct Root {
+    /// The directory, without links in its path.
+    dir: PathBuf,
+    limits: Limits,
+    /// The files that were read, in their order.
+    pub read: Vec<(PathBuf, Vec<u8>)>,
+    /// The files outside of the root that the input names.
+    pub outside: Vec<PathBuf>,
+}
+
+thread_local! {
+    /// The root of the import that this thread converts.
+    static ROOT: RefCell<Option<Root>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with every path relative to `dir`, and gives what was read.
+pub(crate) fn below<T>(dir: &Path, limits: Limits, f: impl FnOnce() -> T) -> (T, Root) {
+    /// Ends the scope also when the conversion panics.
+    struct Scope;
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            ROOT.take();
+        }
+    }
+    ROOT.set(Some(Root {
+        dir: dir.to_owned(),
+        limits,
+        ..Root::default()
+    }));
+    let scope = Scope;
+    let out = f();
+    let root = ROOT.take().unwrap_or_default();
+    drop(scope);
+    (out, root)
+}
+
+/// The path for the system.
+fn full(path: &Path) -> PathBuf {
+    ROOT.with_borrow(|root| match root {
+        Some(root) => root.dir.join(path),
+        None => path.to_owned(),
+    })
+}
+
+/// Whether the path is below the root, also after its links.
+fn inside(path: &Path) -> bool {
+    ROOT.with_borrow(|root| {
+        root.as_ref().is_none_or(|root| {
+            let real = root.dir.join(path).canonicalize();
+            real.is_ok_and(|p| p.starts_with(&root.dir))
+        })
+    })
+}
+
+pub(crate) fn is_file(path: impl AsRef<Path>) -> bool {
+    full(path.as_ref()).is_file()
+}
+
+pub(crate) fn is_dir(path: impl AsRef<Path>) -> bool {
+    full(path.as_ref()).is_dir()
+}
+
+pub(crate) fn canonicalize(path: &Path) -> io::Result<PathBuf> {
+    full(path).canonicalize()
+}
+
+pub(crate) fn read_dir(path: impl AsRef<Path>) -> io::Result<fs::ReadDir> {
+    if !inside(path.as_ref()) {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    fs::read_dir(full(path.as_ref()))
+}
+
+/// The text of a file of which only the words count, or `None`.
+pub(crate) fn words(path: impl AsRef<Path>) -> Option<String> {
+    let path = path.as_ref();
+    // Nothing needs a file outside of the project here.
+    let bytes = inside(path).then(|| read(path).ok()).flatten()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// The path of an import for the one of [`canonicalize`].
+pub(crate) fn relative(path: &Path) -> PathBuf {
+    ROOT.with_borrow(|root| {
+        let below = root.as_ref().and_then(|r| path.strip_prefix(&r.dir).ok());
+        below.unwrap_or(path).to_owned()
+    })
+}
+
+/// How many bytes the file can have: no more than one file, and all files of
+/// the import together no more than the project. `None` without a limit.
+fn limit(path: &Path) -> Option<u64> {
+    ROOT.with_borrow(|root| {
+        let root = root.as_ref()?;
+        let others = root.read.iter().filter(|(p, _)| p != path);
+        let others: u64 = others.map(|(_, bytes)| bytes.len() as u64).sum();
+        let left = root.limits.project.saturating_sub(others);
+        Some(root.limits.file.min(left))
+    })
+}
+
+/// The bytes of a file up to its limit. The file can grow while it is read.
+fn bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let Some(limit) = limit(path) else {
+        return fs::read(full(path));
+    };
+    let mut bytes = Vec::new();
+    let file = fs::File::open(full(path))?;
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::other("the file is larger than the limit"));
+    }
+    Ok(bytes)
+}
+
+/// The bytes of a file that the result depends on.
+pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
+    if !inside(path) {
+        canonicalize(path)?;
+        ROOT.with_borrow_mut(|root| {
+            if let Some(root) = root {
+                root.outside.push(path.to_owned());
+            }
+        });
+        return Err(io::Error::other("the file is outside of the project"));
+    }
+    // Who asked for the module reports a file that is too large.
+    let bytes = bytes(path);
+    ROOT.with_borrow_mut(|root| {
+        if let Some(root) = root
+            && !root.read.iter().any(|(p, _)| p == path)
+        {
+            let bytes = bytes.as_deref().unwrap_or_default();
+            root.read.push((path.to_owned(), bytes.to_owned()));
+        }
+    });
+    bytes
+}
+
+/// The text of a file that the result depends on.
+pub(crate) fn text(path: &Path) -> io::Result<String> {
+    let bytes = read(path)?;
+    String::from_utf8(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the file is not UTF-8"))
+}

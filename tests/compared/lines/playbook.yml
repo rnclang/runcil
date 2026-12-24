@@ -1,0 +1,30 @@
+# Lines that the old pattern does not find, and destinations that are
+# directories.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {port: 8080, dir: "{{ out }}/conf", word: "a.b"}
+  tasks:
+    - copy: {dest: "{{ out }}/locale.gen", content: "# en_US.UTF-8 UTF-8\n# de_DE.UTF-8 UTF-8\n"}
+    - lineinfile: {path: "{{ out }}/locale.gen", regexp: '^# en_US.UTF-8 UTF-8$', line: "en_US.UTF-8 UTF-8"}
+      register: first
+    - lineinfile: {path: "{{ out }}/locale.gen", regexp: '^# en_US.UTF-8 UTF-8$', line: "en_US.UTF-8 UTF-8"}
+      register: second
+    - copy: {dest: "{{ out }}/conf.ini", content: "#Port 1\nListen x\nname = a+b\n"}
+    - lineinfile: {path: "{{ out }}/conf.ini", regexp: '^#Port', line: "Port {{ port }}"}
+    - lineinfile: {path: "{{ out }}/conf.ini", regexp: '^#Port', line: "Port {{ port }}"}
+      register: third
+    - lineinfile: {path: "{{ out }}/conf.ini", regexp: '^Listen', line: "# {{ word }}"}
+    - lineinfile: {path: "{{ out }}/conf.ini", search_string: "a+b", line: "name = c"}
+    - lineinfile: {path: "{{ out }}/conf.ini", regexp: '(?i)^#?user root', line: "User web"}
+    - lineinfile: {path: "{{ out }}/conf.ini", regexp: '(?i)^#?user root', line: "User web"}
+      register: fourth
+    - copy:
+        dest: "{{ out }}/changed"
+        content: "{{ first is changed }} {{ second is changed }} {{ third is changed }} {{ fourth is changed }}"
+    - file: {path: "{{ dir }}", state: directory}
+    - template: {src: t.conf.j2, dest: "{{ dir }}/"}
+    - copy: {src: files/plain.txt, dest: "{{ dir }}/"}
+    - copy:
+        dest: "{{ out }}/replaced"
+        content: "{{ 'a/b/' | regex_replace('/*$', '') }} {{ 'abc' | regex_replace('^(.*)$', 'x\\1') }}"

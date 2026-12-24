@@ -15,7 +15,7 @@ use rcl_toolchain::Target;
 use crate::build::{Toolset, cache_dir, link_mode, llvm, open_cache, parse_link};
 use crate::inventory;
 use crate::secrets::Sources;
-use crate::source::checked_plan;
+use crate::source::{checked_plan, count_notes};
 use crate::{Failure, status};
 
 /// The options of a program that take a value (`spec/tool.md`, section
@@ -112,6 +112,9 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
     };
 
     let show = !events_json(&options.program) && !events_json(options.scenario);
+    if show {
+        count_notes(options.path, input.notes);
+    }
     let args: Vec<&str> = (added.iter().map(String::as_str))
         .chain(options.program.iter().copied())
         .chain(options.scenario.iter().copied())

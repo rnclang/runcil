@@ -1,0 +1,15 @@
+# playbook.rcl does the same with imports of the role and of the file.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    port: 80
+  roles:
+    - role: web
+      web_dir: "{{ out }}/web"
+      web_port: "{{ port | int }}"
+  tasks:
+    - import_tasks: tasks/note.yml
+      vars:
+        note: "port {{ port }}"
+        note_dir: "{{ out }}"

@@ -119,7 +119,11 @@ pub fn check(args: &[&str]) -> Result<u8, Failure> {
     for file in files {
         let result = file.and_then(|file| {
             let named = named.contains(&file);
-            entry(&file, &target, named, &options, &contracts, &profiles)
+            let checked = entry(&file, &target, named, &options, &contracts, &profiles)?;
+            if let Entry::Valid(valid) = &checked {
+                count_notes(&file.to_string_lossy(), valid.0.notes().len());
+            }
+            Ok(checked)
         });
         code = code.max(match result {
             Ok(Entry::Invalid) => status::INVALID,
@@ -128,6 +132,19 @@ pub fn check(args: &[&str]) -> Result<u8, Failure> {
         });
     }
     Ok(code)
+}
+
+/// Says how many notes the converter has about the files of Ansible that the
+/// imports of `entry` name (tool.md, section "Files of Ansible in an import").
+pub fn count_notes(entry: &str, count: usize) {
+    let notes = match count {
+        0 => return,
+        1 => "1 note".to_owned(),
+        n => format!("{n} notes"),
+    };
+    message(&format!(
+        "runcil: {notes} about the files of Ansible that {entry} imports: runcil lint shows them"
+    ));
 }
 
 /// The errors of single files, for a command that goes on with the next one.
@@ -370,6 +387,8 @@ pub struct Input {
     /// `checked` then.
     pub wrapper: Option<Wrapper>,
     pub manifest: rcl_project::Manifest,
+    /// The number of the notes about files of Ansible.
+    pub notes: usize,
 }
 
 /// Check an entry with its imports for `target`, with its profile. `login`
@@ -439,6 +458,7 @@ impl From<(rcl_project::Project, rcl_check::Checked)> for Input {
             checked,
             root: project.root().to_path_buf(),
             manifest: project.manifest().clone(),
+            notes: project.notes().len(),
             files: project.files().map(str::to_owned).collect(),
             store: project.into_resources(),
             wrapper: None,
