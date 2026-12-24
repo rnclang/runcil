@@ -182,6 +182,9 @@ impl Play<'_> {
         inh: &Inherit,
         looped: bool,
     ) -> Result<Vec<Item>, Reason> {
+        if node.get("when").is_some() || !inh.when.is_empty() {
+            return Err("include_vars with a condition is not converted: write each value as an expression with if and else".into());
+        }
         let selected = self.settable(node, inh, looped, "include_vars")?;
         if inh.ignore_errors {
             return Err("include_vars with ignore_errors is not converted: a scenario ends where a system has no variables".into());

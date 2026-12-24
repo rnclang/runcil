@@ -201,7 +201,7 @@ where an item of a loop or the default of a parameter holds it.
 | `fail` | `fail` | `msg` |
 | `assert` | `fail` with the opposite condition | `that`, `fail_msg`. See "Assertions" |
 | `pause` | `sleep` | `seconds`, `minutes`. A prompt is reported |
-| `set_fact` | `values` | the variables; with a condition, a loop or `cacheable` it is reported |
+| `set_fact` | `values` | the variables; with a loop or `cacheable` it is reported. With a condition the value is `x if condition else y`, where `y` is the value from before, or null. `when: x is not defined` becomes `x ?? value` |
 | `include_vars` | `values` | one file. See "Variables of the system" |
 | `meta` | a `group` with handlers | `flush_handlers`, `noop`. See "Handlers" |
 | `setup` | `facts` | without options |
@@ -384,7 +384,8 @@ because Ansible shares the names of a role with the whole play:
 - a task of the play reads the default of a role, and the play does not define
   the variable. After the role, a default that the scenario took over is a
   parameter like any other;
-- a variable is given to a role that also sets it;
+- a variable is given to a role that also sets it, unless the role sets it only
+  where it is not defined;
 - a role and the play, or two roles, have different handlers with one name:
   Ansible runs only the last one;
 - a task notifies a topic or a name, and a handler of another role or of the
@@ -466,6 +467,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `default(d)` | the default of the parameter, else `x ?? d`. `default(d, true)` becomes `x if x != "" else d` |
 | `default(omit)` | the option gets a value that can be missing, such as `item.mode`, or `args.mode` for a parameter |
 | `lower`, `upper`, `trim`, `replace`, `join`, `split`, `length` | `lower`, `upper`, `trim`, `replace`, `join`, `split`, `len`. `split` needs its separator |
+| `list` | the list itself. A text or a mapping is reported |
 | `first`, `last` | `x[0]` and `x[len(x) - 1]`, or `last(...) ?? ""` |
 | `int` | `parse[int](x)`. It fails for a text that is no number, where Jinja2 gives 0 |
 | `string` | an insertion |

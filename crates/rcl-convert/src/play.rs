@@ -9,7 +9,7 @@ use crate::args::{Arg, Args};
 use crate::become_user::{Ask, Elevation};
 use crate::expr::both;
 use crate::flush::{Known, Segment, distinct, meta_of};
-use crate::jinja::{self, Piece};
+use crate::jinja::{self, Expr, Piece};
 use crate::listeners::{Call, lost, topics};
 use crate::modules::{self, Op};
 use crate::options::joined_and;
@@ -184,6 +184,9 @@ pub struct State {
     pub(crate) result_changed: Option<Typed>,
     /// The defaults of the role that are values, because they read a secret.
     pub(crate) fixed: Vec<String>,
+    /// The variables that a `set_fact` leaves as they are where they have a
+    /// value, with the file and the line of the task.
+    pub(crate) left: HashSet<(String, String, usize)>,
     /// The names of the scenario that `include_vars` gave.
     pub(crate) included: HashSet<String>,
     /// Variables of the play that are not converted yet: a value that reads
@@ -1252,6 +1255,10 @@ impl<'a> Play<'a> {
             args.extend(extra)?;
         }
 
+        if short == "set_fact" && (node.get("when").is_some() || !inh.when.is_empty()) {
+            self.types_of(node.get(module).unwrap_or(node), node.line);
+        }
+
         // The loop binds item while the arguments are converted.
         let each = match node
             .get("loop")
@@ -1286,7 +1293,7 @@ impl<'a> Play<'a> {
         args.finish()?;
         let ops = match out {
             modules::Out::Values(entries) => {
-                return self.set_fact(node, entries, &inh, each.is_some());
+                return self.set_fact(node, entries, &inh, &when, each.is_some());
             }
             modules::Out::File(file) => {
                 return self.include_vars(node, &file, &inh, each.is_some());
@@ -1774,10 +1781,9 @@ impl<'a> Play<'a> {
         looped: bool,
         module: &str,
     ) -> Result<bool, Reason> {
-        if looped || node.get("when").is_some() || !inh.when.is_empty() {
+        if looped {
             return Err(format!(
-                "{module} with a condition or a loop is not converted: write the \
-                 value as an expression with if and else"
+                "{module} with a loop is not converted: write the value as an expression"
             ));
         }
         if inh.on_request() {
@@ -1817,9 +1823,16 @@ impl<'a> Play<'a> {
         node: &Node,
         entries: Vec<(String, Arg)>,
         inh: &Inherit,
+        when: &Typed,
         looped: bool,
     ) -> Result<Vec<Item>, Reason> {
         let selected = self.settable(node, inh, looped, "set_fact")?;
+        if when.constant() == Some(false) {
+            for (k, _) in &entries {
+                self.leaves(k, node.line);
+            }
+            return Ok(Vec::new());
+        }
         let mut out = Vec::new();
         let mut converted = Vec::new();
         for (k, v) in &entries {
@@ -1834,12 +1847,21 @@ impl<'a> Play<'a> {
                     "set_fact with a tag sets {k} again, and values has no tags: give it another name"
                 ));
             }
-            let (value, t) = self.value(k, v, node.line)?;
+            let (value, t) = if when.constant() == Some(true) {
+                self.value(k, v, node.line)?
+            } else {
+                self.value_where(k, v, when, inh, node.line)?
+            };
             converted.push((k.clone(), value, t));
         }
         for (k, value, t) in converted {
             let ident = self.fresh(&k, node.line, "variable");
-            self.bind(&k, Binding::fact(ident.clone(), t));
+            let absent = t.absent.clone();
+            let binding = Binding {
+                absent,
+                ..Binding::fact(ident.clone(), t)
+            };
+            self.bind(&k, binding);
             out.push((ident, value));
         }
         if selected {
@@ -1851,6 +1873,69 @@ impl<'a> Play<'a> {
             .map(|n| vec![n.to_owned()])
             .unwrap_or_default();
         Ok(vec![Item::Values(comments, out)])
+    }
+
+    /// Remembers that the task at `line` keeps a value that `name` has.
+    fn leaves(&mut self, name: &str, line: usize) {
+        let file = self.input.path.to_string();
+        self.st.left.insert((name.to_owned(), file, line));
+    }
+
+    /// Remembers the types of the values in `facts`. A condition that tests
+    /// whether such a variable is defined declares a parameter for it.
+    fn types_of(&mut self, facts: &Node, line: usize) {
+        for (k, v) in facts.entries().unwrap_or_default() {
+            let name = k.text().unwrap_or_default();
+            if self.lookup(name).is_some() {
+                continue;
+            }
+            let before = self.st.clone();
+            let value = self.plain_value(name, &Arg::of(v), line);
+            self.st = before;
+            if let Ok(t) = value
+                && !matches!(t.ty, Ty::Empty | Ty::Any)
+            {
+                self.uses.entry(name.to_owned()).or_default().ty = Some(t.ty);
+            }
+        }
+    }
+
+    /// The value of a variable that a task sets only where `when` is true:
+    /// elsewhere it is the one from before, or none.
+    fn value_where(
+        &mut self,
+        name: &str,
+        arg: &Arg,
+        when: &Typed,
+        inh: &Inherit,
+        line: usize,
+    ) -> Result<(Value, Typed), Reason> {
+        let then = self.plain_value(name, arg, line)?;
+        let then = self.closed(then, name)?;
+        let elsewhere = self.lookup(name).is_some()
+            || self.hint(name).is_some()
+            || self.project.in_inventory(name);
+        let out = if elsewhere {
+            let inside = std::mem::replace(&mut self.st.known, inh.known.clone());
+            self.st.known.extend_from_slice(&when.no);
+            let old = self.expr(&Expr::Name(name.to_owned()), Some(&then.ty), line);
+            self.st.known = inside;
+            crate::expr::replaced(when, then, old?)
+        } else {
+            crate::expr::replaced(when, then, Typed::nothing(name))
+        };
+        let out = out.ok_or_else(|| {
+            format!("{name} has a value of another type where the condition is false")
+        })?;
+        if let Some(Found::Bound(b)) = self.lookup(name)
+            && when.no == [b.ident]
+        {
+            self.leaves(name, line);
+        }
+        if out.ty == Ty::Empty {
+            return Err("an empty list is not converted: its elements have no type".into());
+        }
+        Ok((out.to_value(), out))
     }
 
     fn block(&mut self, node: &Node, end: usize, inh: &Inherit) -> Result<Vec<Item>, Reason> {
