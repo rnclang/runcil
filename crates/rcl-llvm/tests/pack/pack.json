@@ -3,7 +3,7 @@
   "datalayout": "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32",
   "files": {
     "abi.json": "50d37c98d2206bc05ced25ee64056b82e812045617a7e3ce977ead43ef9609d9",
-    "abi.ll": "b85399692c11972998245d3fa084cd4e2beb351e5750a8d948d847c29459e891",
+    "abi.ll": "1f37024b70879febf95ec93f29f6a5d9000483277482b6e6afca49df4baf366e",
     "libSystem.tbd": "4da8fc616212ed5406d9dbe4d793abf1433c5613d85e9ec3731e6ef42fc1437c",
     "libcompiler_builtins.a": "ef80168cdf3e421eaee8588da926a441bcba36758c8d7c1257e91a14d800730e",
     "licenses/LICENSE": "469cff1137e29d019f3057647c5a51c4df2ec5e2cef3571bc9340582f067d025",
@@ -254,9 +254,9 @@
     "licenses/rust/licenses/NCSA.txt": "39cb0234065c92b9e6cee3830cbb52b1aa289aa8fe9ba2e66730fec5cf05c630",
     "licenses/rust/licenses/OFL-1.1.txt": "8eea8287e5876b539670cadb82e99f9a7afddec6f6730811be1daf25d2e9bcfd",
     "licenses/rust/licenses/Unicode-3.0.txt": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
-    "rt-native.a": "f1d912338dee3047ae7344c0cb54c5466a797e56b43236926483fdab72c58c4c",
-    "rt.a": "65eb80fd68cac4c9830e7ef88b0b0ce73e5d41845f0f4cdd9d4e482ae44bce4d",
-    "rt.bc": "e08b9a046ed4a50c94535ca65dbdef96fcab8d16e06296dcb699aba490fc4de1"
+    "rt-native.a": "d384a192941de461eb38a5647a0237cfb17efed61bb911bade4feaba2ab17656",
+    "rt.a": "647a2cf8ea40430530634a7b26de6b119857818a5a3e0420de5b0ec6486f6d6f",
+    "rt.bc": "f12cbb5cdd5ac7750b8efd47b71b8f8cc815a973f7a8ffab6c72fbbd537280ee"
   },
   "link": {
     "flavor": "darwin",
@@ -304,7 +304,7 @@
   "llvm": "23.1.5",
   "rust": "1.100.1",
   "spec": {
-    "commit": "cea78c470465f7cc18bd76209e953197bff176ea",
+    "commit": "370f11b92eb81b882a006b6670b82c46e737a2b0",
     "contracts": {
       "spec/contracts/README.md": "2c2e80ad0b0a42b368b121d0da47e5d0a33b16cbf4c1203133f7565a520f7ae5",
       "spec/contracts/core.yaml": "ee9ec4f3c4b363f2f9afb19156817b22904401fc94ce06ab64d1596a2624feec",
