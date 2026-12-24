@@ -18,7 +18,7 @@ RCL_TEST_SSH_PREFIX=${RCL_TEST_SSH_PREFIX:-runcil-ssh-$$}
 RCL_TEST_SSH_PASSWORD=$(head -c 12 /dev/urandom | base64 | tr -d '/+=')
 export RCL_TEST_SSH_PREFIX RCL_TEST_SSH_PASSWORD
 cleanup() {
-    for name in target jump; do
+    for name in target jump alpine; do
         $docker rm -f "$RCL_TEST_SSH_PREFIX-$name" >/dev/null 2>&1 || true
     done
     $docker network rm "$RCL_TEST_SSH_PREFIX" >/dev/null 2>&1 || true
@@ -170,4 +170,82 @@ names=$($docker exec "$RCL_TEST_SSH_PREFIX-jump" sh -c "$simulate" |
     >"$work/out" 2>"$work/err" || fail "the dry run failed"
 cat "$work/out" "$work/err" | grep -qxF "will upgrade: $names" ||
     fail "the dry run does not name the packages: $names"
+
+# A scenario runs on the server itself. Its connection is lost twice, and the
+# run goes on: the report has every step once, and attach shows it again.
+mkdir "$work/bin"
+cat >"$work/ssh_config" <<EOF
+Host jump
+    Port $RCL_TEST_SSH_PORT
+Host alpine
+    Port $RCL_TEST_SSH_ALPINE_PORT
+Host *
+    HostName 127.0.0.1
+    User rcl
+    IdentityFile $RCL_TEST_SSH_KEYS/id_ed25519
+    IdentitiesOnly yes
+    StrictHostKeyChecking no
+    UserKnownHostsFile $work/known-remote
+EOF
+printf '#!/bin/sh\nexec "%s" -F "%s" "$@"\n' "$(command -v ssh)" "$work/ssh_config" >"$work/bin/ssh"
+chmod +x "$work/bin/ssh"
+# The machine gets a copy of the program, so its pattern is not the secret
+# itself.
+cat >"$work/remote.rcl" <<'EOF'
+param name: string
+secret token: string
+
+exec.read ["hostname"] as host
+exec ["grep", "-qx", "not-a-[r]eal-token"], stdin: token, readOnly: true
+exec ["sleep", "3"]:
+    each: n in ["1", "2", "3", "4"]
+    title: "Step $n"
+    readOnly: true
+
+output: "$name of $(host.text)"
+EOF
+# Ends every process of the server that holds a connection of the user.
+cut_off() {
+    $docker exec "$RCL_TEST_SSH_PREFIX-$1" sh -c '
+        for p in /proc/[0-9]*; do
+            grep -q "^sshd[^ ]*: rcl" "$p/cmdline" 2>/dev/null && kill -9 "${p#/proc/}"
+        done
+        true'
+}
+wait_for() {
+    tries=0
+    until grep -q "$1" "$work/err"; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 600 ] || fail "the report has no line with: $1"
+        sleep 0.1
+    done
+}
+steps() {
+    for n in 1 2 3 4; do
+        [ "$(grep -c "Step $n" "$1")" = 1 ] || fail "the report does not have step $n once"
+    done
+}
+PATH="$work/bin:$PATH"
+for server in jump alpine; do
+    status=0
+    RUNCIL_SECRET_token=not-a-real-token "$runcil" run --remote "$server" \
+        "$work/remote.rcl" --name "a b" >"$work/out" 2>"$work/err" &
+    run=$!
+    wait_for "Step 1"
+    cut_off "$server"
+    wait_for "connected to $server again"
+    wait_for "Step 2"
+    cut_off "$server"
+    wait "$run" || status=$?
+    [ "$status" = 0 ] || fail "the run on $server ended with the status $status"
+    steps "$work/err"
+    host=$($docker exec "$RCL_TEST_SSH_PREFIX-$server" hostname)
+    [ "$(cat "$work/out")" = "\"a b of $host\"" ] || fail "the output of the run on $server is wrong"
+    grep -q "Success" "$work/err" || fail "the report of the run on $server has no end"
+    "$runcil" attach "$server" >"$work/out" 2>"$work/err" || fail "attach does not show the run on $server"
+    steps "$work/err"
+    if $docker exec "$RCL_TEST_SSH_PREFIX-$server" grep -r -q not-a-real-token /home /tmp /var; then
+        fail "a file on $server has the secret"
+    fi
+done
 echo "run-over-ssh.sh: the scenarios behave as expected"

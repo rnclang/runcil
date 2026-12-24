@@ -19,6 +19,8 @@ mod licenses;
 mod lint;
 mod output;
 mod print;
+mod prompt;
+mod remote;
 mod run;
 mod secrets;
 mod source;
@@ -49,6 +51,12 @@ Commands:
   run [options] scenario.rcl [arguments]
                         Build a scenario for this machine into the build
                         cache and run it
+  run --remote host [options] scenario.rcl [arguments]
+                        Run a scenario on another machine, where it goes on
+                        if the connection is lost, and show its report here
+  attach host [id]      Show a run on another machine: the newest one, or the
+                        one with the id
+  cancel host id        Ask a run on another machine to end
   build [options] scenario.rcl
                         Build a scenario into a program for this machine or
                         another target
@@ -106,7 +114,7 @@ pub mod status {
 }
 
 /// The help of each command.
-const HELP: [(&str, &str); 13] = [
+const HELP: [(&str, &str); 15] = [
     (
         "check",
         "usage: runcil check [options] path...
@@ -235,14 +243,21 @@ status of run. An unchanged scenario starts without a new build.
                      from there
   --offline          Never fetch a kit or a pack
 
+  --remote host      Run the program on this machine, which ssh reaches as
+                     [user@]host. The run goes on there if the connection is
+                     lost. runcil attach shows it again
+  --remote-dir dir   The directory for programs and reports on that machine
+                     (default ~/.local/state/runcil/remote)
+
   --project-root dir       Limit file references to this directory
   --max-file-size size     Limit each file (default 256MiB)
   --max-project-size size  Limit the project (default 1GiB)
 
 The options of a program can also stand before the path: --args-file,
---events, --verbose, --dry-run, --exit-code, --secret-env, --secret-file,
---secret-fd, --inventory, --limit, --reconnect-timeout, --run-handlers,
---tags, --skip-tags, --list-tags, --history and --no-history.
+--events, --progress, --verbose, --dry-run, --exit-code, --secret-env,
+--secret-file, --secret-fd, --secrets-fd, --inventory, --limit,
+--reconnect-timeout, --run-handlers, --tags, --skip-tags, --list-tags,
+--history and --no-history.
 
 A secret that no option gives comes from its entry under secrets in
 runcil.yaml at the root of the project: env, file or command. Then
@@ -263,6 +278,30 @@ path, such a run takes:
   --become                 Work through sudo
   --become-user name       The user of sudo (default root)
   --ask-become-password    Ask for the password of sudo
+",
+    ),
+    (
+        "attach",
+        "usage: runcil attach [--remote-dir dir] host [id]
+
+Shows a run that runcil run --remote started on the machine host, from its
+beginning until it ends, and ends with its status. Without an id it takes the
+run that started last. A run that has ended can be shown for 30 days.
+
+Ctrl+C ends attach and not the run.
+
+  --remote-dir dir   The directory that run --remote-dir named
+",
+    ),
+    (
+        "cancel",
+        "usage: runcil cancel [--remote-dir dir] host id
+
+Asks a run on the machine host to end, as Ctrl+C does for a run on this
+machine: the running step ends, and the cleanup of the scenario runs. The
+command does not wait for that. runcil attach shows it.
+
+  --remote-dir dir   The directory that run --remote-dir named
 ",
     ),
     (
@@ -455,6 +494,8 @@ fn start(args: &[&str]) -> Result<u8, Failure> {
                 "test" => test::test(rest),
                 "doc" => doc::doc(rest),
                 "run" => run::run(rest),
+                "attach" => remote::attach(rest),
+                "cancel" => remote::cancel(rest),
                 "build" => build::build(rest),
                 "history" => history::history(rest),
                 "convert" => convert::convert(rest),

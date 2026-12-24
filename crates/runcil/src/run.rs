@@ -16,6 +16,7 @@ use rcl_toolchain::Target;
 use crate::build::{Toolset, cache_dir, link_mode, llvm, open_cache, parse_link};
 use crate::inventory;
 use crate::print::message;
+use crate::remote;
 use crate::secrets::Sources;
 use crate::source::{self, checked_plan, count_notes};
 use crate::{Failure, status};
@@ -23,12 +24,14 @@ use crate::{Failure, status};
 /// The options of a program that take a value (`spec/tool.md`, section
 /// "Options of a program"). Before the path they mean the same as after
 /// it, so `run` passes them on.
-const VALUE_OPTIONS: [&str; 11] = [
+const VALUE_OPTIONS: [&str; 13] = [
     "--args-file",
     "--events",
+    "--progress",
     "--secret-env",
     "--secret-file",
     "--secret-fd",
+    "--secrets-fd",
     "--inventory",
     "--limit",
     "--reconnect-timeout",
@@ -71,6 +74,8 @@ struct Options<'a> {
     scenario: &'a [&'a str],
     /// The options of a run over an inventory before the path.
     hosts: inventory::Options,
+    /// `--remote` with `--remote-dir`: the machine that runs the program.
+    remote: Option<remote::Place>,
 }
 
 /// What the command line of `run` asks for.
@@ -90,15 +95,22 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         Request::Version => return crate::version(&[]),
     };
     let path = Path::new(options.path);
-    // run builds for this machine and has no option for another target
-    // (tool.md, section "The build target").
-    let language = rcl_contract::Target::host().ok_or_else(|| {
-        Failure::Usage(
-            "this machine is no build target of the language, so run cannot build for it".into(),
-        )
-    })?;
-    let target = Target::host()?;
     let hosts = &options.hosts;
+    if options.remote.is_some() {
+        hosts.without_terminal()?;
+    }
+    // run builds for the machine that runs the program, and has no option for
+    // another target (tool.md, section "The build target").
+    let target = match &options.remote {
+        Some(place) => place.target()?,
+        None => Target::host()?,
+    };
+    let language = rcl_contract::Target::parse(target.name()).ok_or_else(|| {
+        Failure::Usage(format!(
+            "{} is no build target of the language, so run cannot build for it",
+            target.name()
+        ))
+    })?;
     let inventory = [&options.program[..], options.scenario]
         .iter()
         .any(|args| inventory::has_option(args, "--inventory"));
@@ -125,6 +137,28 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
     if show {
         input.run_notes.iter().for_each(|note| message(note));
         count_notes(options.path, input.notes);
+    }
+    if let Some(place) = &options.remote {
+        let mut args: Vec<&str> = added.iter().map(String::as_str).collect();
+        args.extend(&given);
+        let build = Program {
+            target,
+            link: options.link,
+            offline: options.offline,
+            no_cache: options.no_cache,
+            progress: show,
+            file: None,
+        };
+        let program = build.bytes(show.then_some(path), |pack| {
+            rcl_llvm::generate_with_resources(&input.checked.plan, pack, &input.store)
+        })?;
+        let program = remote::Program {
+            bytes: &program,
+            args: remote::Args::new(&input.checked.plan, &args, input.inventory, show)?,
+        };
+        return place.run(&program, show, &|| {
+            crate::secrets::gather(&input.checked.plan, &input.manifest, &input.root, &args)
+        });
     }
     // The program gets the inventory that the tool read in the place of its
     // option.
@@ -184,6 +218,26 @@ pub struct Program {
 }
 
 impl Program {
+    /// Generate, link if needed and give the program, for another machine.
+    fn bytes(
+        &self,
+        show: Option<&Path>,
+        emit: impl FnOnce(&rcl_llvm::Pack) -> Result<String, rcl_llvm::Error>,
+    ) -> Result<Vec<u8>, Failure> {
+        let dir = cache_dir()?;
+        let cache = open_cache(&dir)?;
+        let toolchain = crate::toolchain::open(&dir, self.offline, self.progress)?;
+        let set = Toolset::resolve(&toolchain, self.target)?;
+        let ir = emit(&set.pack).map_err(llvm)?;
+        let build = |work: &Path| progress(show, || set.build(&ir, self.link, Stop::Program, work));
+        let read = |path: &Path| std::fs::read(path).map_err(|e| source::unreadable(path, &e));
+        if self.no_cache {
+            return cache.scratch(|work| read(&build(work)?));
+        }
+        let (program, _held) = cache.hold(&set.key(&ir, self.link), build)?;
+        read(&program)
+    }
+
     /// Generate, link if needed and replace the current process. `sources`
     /// gives the options for the secrets, right before the program starts. It
     /// gets a function that lets the program check its command line.
@@ -278,12 +332,26 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
     };
     let mut program = Vec::new();
     let mut hosts = inventory::Options::default();
+    let mut remote = None;
+    let mut remote_dir = None;
     let mut rest = args.iter().enumerate();
     while let Some((i, arg)) = rest.next() {
         if !arg.starts_with('-') || *arg == "-" {
             hosts.validate(rcl_project::is_ansible(Path::new(arg)))?;
+            // A program that goes over the network is better small.
+            let mode = match remote {
+                Some(_) => LinkMode::Merged,
+                None => LinkMode::Objects,
+            };
+            let remote = match (remote, remote_dir) {
+                (Some(host), dir) => Some(remote::Place::new(host, dir)?),
+                (None, None) => None,
+                (None, Some(_)) => {
+                    return Err(Failure::Usage("--remote-dir needs --remote".to_owned()));
+                }
+            };
             return Ok(Request::Run(Box::new(Options {
-                link: link_mode(link, LinkMode::Objects)?,
+                link: link_mode(link, mode)?,
                 offline,
                 no_cache,
                 project,
@@ -291,6 +359,7 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
                 program,
                 scenario: &args[i + 1..],
                 hosts,
+                remote,
             })));
         }
         let (name, inline) = match arg.split_once('=') {
@@ -308,6 +377,8 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
             "--no-cache" if inline.is_none() => no_cache = true,
             "--offline" if inline.is_none() => offline = true,
             "--link" => link = Some(parse_link(value()?)?),
+            "--remote" => remote = Some(value()?),
+            "--remote-dir" => remote_dir = Some(value()?),
             key if crate::source::PROJECT_OPTIONS.contains(&key) => {
                 crate::source::project_option(&mut project, key, value()?)?
             }

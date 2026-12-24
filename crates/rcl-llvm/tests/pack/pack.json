@@ -255,8 +255,8 @@
     "licenses/rust/licenses/OFL-1.1.txt": "8eea8287e5876b539670cadb82e99f9a7afddec6f6730811be1daf25d2e9bcfd",
     "licenses/rust/licenses/Unicode-3.0.txt": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
     "rt-native.a": "22772b6940f516a857d7c435c6f609e7b864da551846e4d5a53e24aea56b9e71",
-    "rt.a": "3b0e606649b4221903d97c4e9356fa228450d6aca1740ada891e1b1407559cb1",
-    "rt.bc": "c42b85efa716c81252900813c26c6c15d5007db6ffee9de903c5f5a495ebb152"
+    "rt.a": "b59c7cb01dabc708c836ce3177168d3e13031687d8f1f01092f84a7a20710a55",
+    "rt.bc": "7b0207e46d86ee5a1d325862ee07b6a327a5df85dea6258215e45cbae36eee69"
   },
   "link": {
     "flavor": "darwin",
@@ -304,7 +304,7 @@
   "llvm": "23.1.8",
   "rust": "1.101.0",
   "spec": {
-    "commit": "607049d896d8e30a67b24fd033a2bb0cdb937bd9",
+    "commit": "31e14899a60cf953ba02514f028c2a50a9d23b08",
     "contracts": {
       "spec/contracts/README.md": "2c2e80ad0b0a42b368b121d0da47e5d0a33b16cbf4c1203133f7565a520f7ae5",
       "spec/contracts/core.yaml": "ee9ec4f3c4b363f2f9afb19156817b22904401fc94ce06ab64d1596a2624feec",

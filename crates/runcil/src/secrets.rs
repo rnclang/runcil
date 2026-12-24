@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, PipeReader, Read, Write};
+use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -37,6 +38,11 @@ pub struct Sources {
     pub options: Vec<OsString>,
     /// The ends of the pipes that `--secret-fd` names.
     pipes: Vec<PipeReader>,
+    /// The values of the option `--secrets-fd` of the command line.
+    values: serde_json::Map<String, serde_json::Value>,
+    /// Its descriptor, and a pipe with the text that this tool has read from
+    /// there.
+    again: Option<(i32, PipeReader)>,
 }
 
 impl Sources {
@@ -67,8 +73,16 @@ impl Sources {
         let names: Vec<&str> = secrets
             .map(|secret| variables[secret.var as usize].name.as_str())
             .collect();
+        if let Some(fd) = line.more.and_then(|number| number.parse().ok()) {
+            // A value of an option comes before that of the manifest. So the
+            // names are read here, and the program reads them once more.
+            let (values, again) = several(fd, &names)
+                .map_err(|e| Failure::Refused(format!("runcil: the option --secrets-fd: {e}")))?;
+            sources.values = values;
+            sources.again = Some((fd, again));
+        }
         for &name in &names {
-            if line.secrets.contains_key(name) {
+            if line.secrets.contains_key(name) || sources.values.contains_key(name) {
                 continue;
             }
             match manifest.secrets.get(name) {
@@ -107,6 +121,7 @@ impl Sources {
         for name in names {
             let error = match (line.secrets.get(name), manifest.secrets.get(name)) {
                 (Some(&(option, value)), _) => missing(option, value),
+                (None, _) if sources.values.contains_key(name) => None,
                 (None, Some(SecretSource::Env(variable))) => missing("secret-env", variable),
                 (None, Some(SecretSource::File(path))) => unreadable(&root.join(path)),
                 (None, Some(SecretSource::Command(_) | SecretSource::Vault(_))) => {
@@ -133,6 +148,13 @@ impl Sources {
             // SAFETY: fcntl(2) with F_SETFD changes the flags of a
             // descriptor that `pipe` keeps open.
             if unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFD, 0) } == -1 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if let Some((fd, pipe)) = &self.again {
+            // SAFETY: dup2(2) replaces a descriptor that the caller of this
+            // tool opened for the program, and that nothing here owns.
+            if unsafe { libc::dup2(pipe.as_raw_fd(), *fd) } == -1 {
                 return Err(io::Error::last_os_error());
             }
         }
@@ -256,6 +278,27 @@ fn field(vault: &mut Vault<'_>, source: &VaultField) -> Result<PipeReader, Strin
     held(value.as_bytes()).map_err(|e| format!("a pipe cannot hold the value: {e}"))
 }
 
+/// The values in the JSON object that the descriptor `fd` gives, and a pipe
+/// with the same text. `names` are the secrets of the scenario.
+fn several(
+    fd: i32,
+    names: &[&str],
+) -> Result<(serde_json::Map<String, serde_json::Value>, PipeReader), String> {
+    let text = crate::descriptors::read(&fd.to_string())
+        .map_err(|e| format!("the file descriptor {fd} cannot be read: {e}"))?;
+    let values: serde_json::Map<_, _> =
+        serde_json::from_slice(&text).map_err(|_| "the text is not one complete JSON object")?;
+    if let Some(name) = values.keys().find(|name| !names.contains(&name.as_str())) {
+        return Err(format!("the scenario has no secret {name:?}"));
+    }
+    let limit = LARGEST >> 10;
+    if text.len() > LARGEST {
+        return Err(format!("the text is larger than {limit} KiB"));
+    }
+    let pipe = held(&text).map_err(|e| format!("a pipe cannot hold the values: {e}"))?;
+    Ok((values, pipe))
+}
+
 /// A pipe that holds `value` and has no writer.
 fn held(value: &[u8]) -> io::Result<PipeReader> {
     let (reader, mut writer) = io::pipe()?;
@@ -270,6 +313,168 @@ fn held(value: &[u8]) -> io::Result<PipeReader> {
     Ok(reader)
 }
 
+/// The values of the secrets of the entry scenario for a program on another
+/// machine: the JSON object that `--secrets-fd` takes. The sources and their
+/// order are those of a program on this machine (secrets.md, section 8), and
+/// so are the errors.
+pub fn gather(
+    plan: &Plan,
+    manifest: &Manifest,
+    root: &Path,
+    args: &[&str],
+) -> Result<String, Failure> {
+    let (scenario, variables) = entry(plan);
+    let sources = Sources::obtain(plan, manifest, root, args, &|| Ok(()))?;
+    let line = CommandLine::of(scenario, variables, args);
+    let mut values = serde_json::Map::new();
+    let mut errors = Vec::new();
+    for secret in &scenario.secrets {
+        let Variable { name, ty, .. } = &variables[secret.var as usize];
+        let given = line.secrets.get(name.as_str()).copied();
+        let added = sources.options.chunks(2).find_map(|option| {
+            let value = option[1].to_str()?.strip_prefix(name)?.strip_prefix('=')?;
+            Some((option[0].to_str()?.trim_start_matches('-'), value))
+        });
+        if let (None, Some(value)) = (given, sources.values.get(name)) {
+            values.insert(name.clone(), value.clone());
+            continue;
+        }
+        match value(name, given.or(added), is_bytes(ty)) {
+            Ok(value) => drop(values.insert(name.clone(), value)),
+            Err(error) => errors.push(format!("runcil: the secret {name}: {error}")),
+        }
+    }
+    match errors.is_empty() {
+        true => Ok(serde_json::Value::Object(values).to_string()),
+        false => Err(Failure::Refused(errors.join("\n"))),
+    }
+}
+
+fn is_bytes(ty: &Type) -> bool {
+    match ty {
+        Type::Nullable(inner) => is_bytes(inner),
+        ty => *ty == Type::Bytes,
+    }
+}
+
+/// The value of the secret `name` from the option `source`, or else from its
+/// variable or a person.
+fn value(
+    name: &str,
+    source: Option<(&str, &str)>,
+    bytes: bool,
+) -> Result<serde_json::Value, String> {
+    let of_variable = |variable: &str| {
+        let value = std::env::var_os(variable);
+        value.map(|value| value.into_encoded_bytes())
+    };
+    let raw = match source {
+        Some(("secret-env", variable)) => {
+            of_variable(variable).ok_or_else(|| format!("the variable {variable} is not set"))?
+        }
+        Some((option, place)) => {
+            let read = match option {
+                "secret-file" => std::fs::read(place),
+                _ => crate::descriptors::read(place),
+            };
+            let mut raw = read.map_err(|e| match option {
+                "secret-file" => format!("the file {place} cannot be read: {e}"),
+                _ => format!("the file descriptor {place} cannot be read: {e}"),
+            })?;
+            if !bytes && raw.last() == Some(&b'\n') {
+                raw.pop();
+                if raw.last() == Some(&b'\r') {
+                    raw.pop();
+                }
+            }
+            raw
+        }
+        None => match of_variable(&format!("{VARIABLE}{name}")) {
+            Some(raw) => raw,
+            None => crate::prompt::ask(&format!("Secret {name}"))
+                .map_err(|e| format!("the prompt failed: {e}"))?
+                .ok_or_else(|| without_source(name).unwrap_or_default())?,
+        },
+    };
+    if bytes {
+        return Ok(serde_json::json!({ "$bytes": base64(&raw) }));
+    }
+    let text = String::from_utf8(raw).map_err(|_| "the value is not valid UTF-8")?;
+    Ok(text.into())
+}
+
+/// `bytes` in base64 with padding.
+fn base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let at = |i: usize| u32::from(three.get(i).copied().unwrap_or(0));
+        let bits = at(0) << 16 | at(1) << 8 | at(2);
+        for i in 0..4 {
+            text.push(match i <= three.len() {
+                true => char::from(SIGNS[(bits >> (18 - 6 * i)) as usize & 63]),
+                false => '=',
+            });
+        }
+    }
+    text
+}
+
+/// What a program on another machine gets of a command line.
+pub struct Moved<'a> {
+    /// The arguments without the options that name secrets.
+    pub rest: Vec<Moving<'a>>,
+    /// The options that name secrets.
+    pub secrets: Vec<&'a str>,
+    /// Whether the program gets values of secrets.
+    pub asks: bool,
+    /// Whether an option chooses the form of the progress.
+    pub progress: bool,
+}
+
+/// An argument for another machine.
+pub enum Moving<'a> {
+    Text(&'a str),
+    /// The option `--args-file` or `--inventory` with a file of this
+    /// computer.
+    File(&'static str, &'a str),
+}
+
+/// Takes the command line `args` of the program of `plan` apart.
+pub fn moved<'a>(plan: &Plan, args: &[&'a str]) -> Moved<'a> {
+    let (scenario, variables) = entry(plan);
+    let line = CommandLine::of(scenario, variables, args);
+    let mut moved = Moved {
+        rest: Vec::new(),
+        secrets: Vec::new(),
+        asks: !line.prints && !scenario.secrets.is_empty(),
+        progress: false,
+    };
+    let mut at = 0;
+    for (place, name, value) in line.options {
+        moved
+            .rest
+            .extend(args[at..place.start].iter().map(|a| Moving::Text(a)));
+        at = place.end;
+        let words = &args[place];
+        match (name, value) {
+            ("args-file", Some(path)) => moved.rest.push(Moving::File("--args-file=", path)),
+            ("inventory", Some(path)) => moved.rest.push(Moving::File("--inventory=", path)),
+            ("secret-env" | "secret-file" | "secret-fd", _) => moved.secrets.extend(words),
+            // The program gets a descriptor of its own.
+            ("secrets-fd", _) => {}
+            _ => {
+                moved.progress |= name == "progress";
+                moved.rest.extend(words.iter().map(|a| Moving::Text(a)));
+            }
+        }
+    }
+    moved
+        .rest
+        .extend(args[at..].iter().map(|a| Moving::Text(a)));
+    moved
+}
+
 /// What the command line of a program says about its secrets, and about the
 /// time to obtain them.
 struct CommandLine<'a> {
@@ -281,6 +486,12 @@ struct CommandLine<'a> {
     /// Whether the arguments or the hosts come from something that can be
     /// read only once. Then the program cannot check them before its run.
     once: bool,
+    /// The descriptor of `--secrets-fd`.
+    more: Option<&'a str>,
+    /// The options that a program on another machine cannot take as they are,
+    /// and the one for the form of the progress: their places, their names and
+    /// their values.
+    options: Vec<(Range<usize>, &'a str, Option<&'a str>)>,
 }
 
 impl<'a> CommandLine<'a> {
@@ -291,6 +502,8 @@ impl<'a> CommandLine<'a> {
             secrets: HashMap::new(),
             prints: false,
             once: false,
+            more: None,
+            options: Vec::new(),
         };
         let flags: HashMap<String, bool> = scenario
             .params
@@ -304,8 +517,8 @@ impl<'a> CommandLine<'a> {
                 (rcl_check::option_name(&variable.name), *ty == Type::Bool)
             })
             .collect();
-        let mut args = args.iter().copied();
-        while let Some(arg) = args.next() {
+        let mut args = args.iter().copied().enumerate();
+        while let Some((at, arg)) = args.next() {
             let Some(body) = arg.strip_prefix("--") else {
                 if arg == "-h" {
                     line.prints = true;
@@ -325,9 +538,18 @@ impl<'a> CommandLine<'a> {
                 None => crate::run::takes_value(name),
             };
             let value = match inline {
-                None if takes_value => args.next(),
+                None if takes_value => args.next().map(|(_, value)| value),
                 inline => inline,
             };
+            let end = at + 1 + usize::from(inline.is_none() && value.is_some());
+            if name == "secrets-fd" {
+                line.more = value;
+            }
+            if let "secret-env" | "secret-file" | "secret-fd" | "secrets-fd" | "args-file"
+            | "inventory" | "progress" = name
+            {
+                line.options.push((at..end, name, value));
+            }
             match name {
                 "help" | "version" | "list-tags"
                     if inline.is_none() && !flags.contains_key(name) =>
