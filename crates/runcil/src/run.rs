@@ -23,7 +23,7 @@ use crate::{Failure, status};
 /// The options of a program that take a value (`spec/tool.md`, section
 /// "Options of a program"). Before the path they mean the same as after
 /// it, so `run` passes them on.
-const VALUE_OPTIONS: [&str; 10] = [
+const VALUE_OPTIONS: [&str; 11] = [
     "--args-file",
     "--events",
     "--secret-env",
@@ -31,6 +31,7 @@ const VALUE_OPTIONS: [&str; 10] = [
     "--secret-fd",
     "--inventory",
     "--limit",
+    "--reconnect-timeout",
     "--history",
     "--tags",
     "--skip-tags",

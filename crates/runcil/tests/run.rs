@@ -245,11 +245,14 @@ fn run_passes_the_arguments_and_ends_with_the_status_of_the_program() {
                 "--link",
                 "objects",
                 "--no-history",
+                "--reconnect-timeout",
+                "15m",
                 "hello.rcl",
                 "x",
             ],
             0,
-            "arg --verbose\narg --events\narg json\narg --args-file=f.yaml\narg --no-history\narg x\n",
+            "arg --verbose\narg --events\narg json\narg --args-file=f.yaml\narg --no-history\n\
+             arg --reconnect-timeout\narg 15m\narg x\n",
         ),
         (
             &["run", "hello.rcl", "--status", "7"],

@@ -1060,6 +1060,7 @@ const PROGRAM_OPTIONS: &[&str] = &[
     "limit",
     "forks",
     "max-failures",
+    "reconnect-timeout",
     "run-handlers",
     "tags",
     "skip-tags",
