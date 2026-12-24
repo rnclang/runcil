@@ -1822,6 +1822,19 @@ impl<'a> Play<'a> {
         if changed_when.is_some() {
             self.st.result_changed.clone_from(&changed_when);
         }
+        // Behind a step that looks, the only step of such a task runs where it
+        // has something to do. Ansible judges the task in any case.
+        let looked = match &ops[..] {
+            [first, _] if first.looks => first.step.alias.clone(),
+            _ => None,
+        };
+        let judged = |c: &Typed| c.constant() != Some(false);
+        if looked.is_some()
+            && (changed_when.as_ref().is_some_and(judged)
+                || node.get("failed_when").is_some() && !never_fails)
+        {
+            return Err("changed_when and failed_when of a task that leaves an existing file as it is are not converted".into());
+        }
         if let Some(u) = &until {
             if node.get("failed_when").is_some() {
                 return Err("until together with failed_when is not converted".into());
@@ -2014,6 +2027,7 @@ impl<'a> Play<'a> {
                 };
                 let mut task = Registered::of(node, kind, each.is_some(), tolerated);
                 task.others = std::mem::take(&mut others);
+                task.looked.clone_from(&looked);
                 self.st.registered.insert(alias.clone(), task);
                 let kind = if each.is_some() {
                     typed::Kind::Loop
@@ -3342,6 +3356,27 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
+/// The texts in quotes in an expression of Jinja2, with an unfinished one.
+fn quoted(code: &str) -> Vec<String> {
+    let mut texts = Vec::new();
+    let mut open: Option<(char, String)> = None;
+    let mut chars = code.chars();
+    while let Some(c) = chars.next() {
+        match &mut open {
+            None if matches!(c, '\'' | '"') => open = Some((c, String::new())),
+            None => {}
+            Some((_, text)) if c == '\\' => {
+                text.push(c);
+                text.extend(chars.next());
+            }
+            Some((quote, _)) if c == *quote => texts.extend(open.take().map(|(_, text)| text)),
+            Some((_, text)) => text.push(c),
+        }
+    }
+    texts.extend(open.map(|(_, text)| text));
+    texts
+}
+
 /// Adds the words of every value in `node`, at any depth. A switch such as
 /// `force: no` is no secret, and its word stands in many texts. Neither is the
 /// name of a variable: of an expression only the texts in quotes count.
@@ -3354,8 +3389,17 @@ fn words_of(node: &Node, out: &mut HashSet<String>) {
                 Some((code, plain)) if i > 0 => (code, plain),
                 _ => ("", part),
             };
-            let quoted = code.split(['\'', '"']).skip(1).step_by(2);
-            out.extend(quoted.chain([plain]).flat_map(words).map(str::to_owned));
+            out.extend(words(plain).map(str::to_owned));
+            for text in quoted(code) {
+                out.extend(words(&text).map(str::to_owned));
+                // The same with the character of an escape such as \n left out.
+                let parts = text.split('\\').enumerate();
+                let rest = parts.map(|(i, part)| match part.chars().next() {
+                    Some(c) if i > 0 => &part[c.len_utf8()..],
+                    _ => part,
+                });
+                out.extend(rest.flat_map(words).map(str::to_owned));
+            }
         }
     }
     for item in node.items().unwrap_or_default() {

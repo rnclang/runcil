@@ -6074,7 +6074,7 @@ const ROWS: &[Row] = &[
         files: &[
             (
                 "play.yml",
-                "- hosts: all\n  roles:\n    - {role: app, sensitive: no, no_log: yes}\n  tasks:\n    - command: echo $HOME/token-1\n      no_log: true\n    - ufw: {rule: allow, from: token-2}\n      no_log: true\n    - block:\n        - command: echo $HOME/token-3\n      no_log: true\n    - command: echo $HOME/token-4\n      no_log: false\n      notify: h\n    - ufw: {rule: \"{{ token | default('token-6') }}\"}\n      no_log: true\n  handlers:\n    - name: h\n      command: echo $HOME/token-5\n      no_log: true\n",
+                "- hosts: all\n  roles:\n    - {role: app, sensitive: no, no_log: yes}\n  tasks:\n    - command: echo $HOME/token-1\n      no_log: true\n    - ufw: {rule: allow, from: token-2}\n      no_log: true\n    - block:\n        - command: echo $HOME/token-3\n      no_log: true\n    - command: echo $HOME/token-4\n      no_log: false\n      notify: h\n    - ufw: {rule: \"{{ token | default('token-6') }}\"}\n      no_log: true\n    - {command: a, args: {chdir: \"{{ '\\\"token_7' }}\"}, no_log: true}\n    - {command: a, args: {chdir: \"{{ 'b\\\\ntoken_8' }}\"}, no_log: true}\n  handlers:\n    - name: h\n      command: echo $HOME/token-5\n      no_log: true\n",
             ),
             ("roles/app/defaults/main.yml", "sensitive: yes\n"),
             (
@@ -6091,6 +6091,8 @@ const ROWS: &[Row] = &[
             "play.yml:7: not converted: the module ufw is not in the basic subset",
             "play.yml:10: not converted: this text can name a value",
             "play.yml:12: not converted: the word $HOME/token-4 of the command is not converted",
+            "play.yml:20: not converted: this text can name a value",
+            "play.yml:17: not converted: this text can name a value",
             "play.yml:18: not converted: this text can name a value",
         ],
         lacks: &[
@@ -6141,18 +6143,22 @@ const ROWS: &[Row] = &[
         name: "a file that force: no keeps",
         files: &[(
             "a.yml",
-            "- hosts: all\n  tasks:\n    - copy: {content: x, dest: /etc/a, force: no}\n    - copy: {content: x, dest: /etc/b, force: \"{{ again }}\"}\n      notify: reload\n    - copy: {content: x, dest: /etc/c, force: yes}\n    - copy: {content: x, dest: \"/etc/{{ item }}\", force: no}\n      loop: [d, e]\n  handlers:\n    - name: reload\n      command: reload\n",
+            "- hosts: all\n  tasks:\n    - copy: {content: x, dest: /etc/a, force: no}\n    - copy: {content: x, dest: /etc/b, force: \"{{ again }}\"}\n      notify: reload\n    - copy: {content: x, dest: /etc/c, force: yes}\n    - copy: {content: x, dest: \"/etc/{{ item }}\", force: no}\n      loop: [d, e]\n    - copy: {content: x, dest: /etc/f, force: \"yes\"}\n    - copy: content=x dest=/etc/g force=no\n      register: g\n      when: again\n    - debug: {msg: left out}\n      when: g is skipped\n    - copy: {content: x, dest: /etc/h, force: no}\n      changed_when: true\n      notify: reload\n  handlers:\n    - name: reload\n      command: reload\n",
         )],
         paths: &["a.yml"],
-        status: 0,
+        status: 1,
         has: &[
             "file \"/etc/a\":\n    when: found.output == null\n    content: \"x\"\n",
             "fs.stat \"/etc/b\" as found_2\n",
             "file \"/etc/b\":\n    when: again or found_2.output == null\n    content: \"x\"\n    notify: reload\n",
             "file \"/etc/c\":\n    content: \"x\"\n",
             "group \"Loop at a.yml:7\":\n    each: item in [\"d\", \"e\"]\n    steps:\n        fs.stat \"/etc/$item\" as found_3\n        file \"/etc/$item\":\n            when: found_3.output == null\n            content: \"x\"\n",
+            "file \"/etc/f\":\n    content: \"x\"\n",
+            "fs.stat \"/etc/g\" as found_4:\n    when: again\n",
+            "message \"left out\":\n    when: found_4.skipped\n",
+            "a.yml:15: not converted: changed_when and failed_when of a task that leaves an existing file as it is are not converted",
         ],
-        lacks: &["fs.stat \"/etc/c\""],
+        lacks: &["fs.stat \"/etc/c\"", "fs.stat \"/etc/f\""],
     },
     Row {
         name: "a loop over a task of several steps is a group",

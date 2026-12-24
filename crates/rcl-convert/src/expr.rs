@@ -1601,7 +1601,9 @@ impl Play<'_> {
     }
 
     /// A division of integers, or several in a row, cut to an integer. To cut
-    /// each result gives the same as to cut the last one.
+    /// each result gives the same as to cut the last one. Above 2^53 a float
+    /// of Python has no longer every integer, and the result here is the exact
+    /// one.
     fn whole_division(&mut self, e: &Expr, line: usize) -> Result<Option<Typed>, Reason> {
         let Expr::Op(Op::Div, a, b) = e else {
             return Ok(None);

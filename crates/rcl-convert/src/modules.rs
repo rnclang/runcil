@@ -999,6 +999,10 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
     }
     // Without force, a file that exists stays as it is, with its attributes.
     let force = match args.get(&["force"]) {
+        // A literal is a switch such as "yes", and no name of a variable.
+        Some(a) if a.literal_text().is_some() => {
+            (!literal_bool(p, &a, "force", line)?).then(|| Typed::bool(false))
+        }
         Some(a) => Some(p.cond(&a, line)?).filter(|f| f.constant() != Some(true)),
         None => None,
     };
