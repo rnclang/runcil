@@ -41,11 +41,12 @@ const VALUE_OPTIONS: [&str; 13] = [
 ];
 
 /// The options of a program that take no value.
-const FLAG_OPTIONS: [&str; 6] = [
+const FLAG_OPTIONS: [&str; 7] = [
     "--verbose",
     "--dry-run",
     "--exit-code",
     "--run-handlers",
+    "--otlp",
     "--no-history",
     "--list-tags",
 ];
@@ -96,9 +97,6 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
     };
     let path = Path::new(options.path);
     let hosts = &options.hosts;
-    if options.remote.is_some() {
-        hosts.without_terminal()?;
-    }
     // run builds for the machine that runs the program, and has no option for
     // another target (tool.md, section "The build target").
     let target = match &options.remote {

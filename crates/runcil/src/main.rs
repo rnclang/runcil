@@ -257,7 +257,7 @@ The options of a program can also stand before the path: --args-file,
 --events, --progress, --verbose, --dry-run, --exit-code, --secret-env,
 --secret-file, --secret-fd, --secrets-fd, --inventory, --limit,
 --reconnect-timeout, --run-handlers, --tags, --skip-tags, --list-tags,
---history and --no-history.
+--history, --no-history and --otlp.
 
 A secret that no option gives comes from its entry under secrets in
 runcil.yaml at the root of the project: env, file or command. Then

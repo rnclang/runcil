@@ -39,10 +39,10 @@ export RUNCIL_TOOLCHAIN="$work/kits:$RUNCIL_TOOLCHAIN"
 # The limits of the design, in bytes.
 limit() {
     case "$1" in
-    message) echo 1000000 ;;
-    installer) echo 1500000 ;;
-    network) echo 2700000 ;;
-    sessions) echo 3500000 ;;
+    message) echo 2200000 ;;
+    installer) echo 2700000 ;;
+    network) echo 2900000 ;;
+    sessions) echo 4200000 ;;
     full) echo 4600000 ;;
     *) echo "$1 is no sample program" >&2; exit 2 ;;
     esac

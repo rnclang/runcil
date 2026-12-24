@@ -36,10 +36,13 @@ pub struct RunCase {
     pub cancel_at: Option<String>,
     /// The entries of the script, each a mapping.
     pub world: Vec<Node>,
-    /// The operations that the run performs, in their order.
-    pub calls: Vec<Node>,
+    /// The operations that the run performs, in their order. A case with a
+    /// collector can leave them out.
+    pub calls: Option<Vec<Node>>,
     /// The events that the run reports, if the case compares them.
     pub events: Option<Vec<Node>>,
+    /// What a collector of OpenTelemetry gets, a mapping.
+    pub collector: Option<Node>,
     /// The output of the scenario, if it declares one.
     pub output: Option<Node>,
     /// How the run ends.
@@ -95,6 +98,7 @@ pub fn run_cases(path: &Path) -> Result<Vec<RunCase>, String> {
                 "world",
                 "calls",
                 "events",
+                "collector",
                 "status",
                 "output",
                 "error",
@@ -134,8 +138,9 @@ pub fn run_cases(path: &Path) -> Result<Vec<RunCase>, String> {
             machines: entries(case, "machines")?.to_vec(),
             cancel_at,
             world: list(case, "world")?.unwrap_or_default().to_vec(),
-            calls: list(case, "calls")?.unwrap_or_default().to_vec(),
+            calls: list(case, "calls")?.map(<[Node]>::to_vec),
             events: list(case, "events")?.map(<[Node]>::to_vec),
+            collector: case.get("collector").cloned(),
             output: case.get("output").cloned(),
             end: end(case)?,
             dry_run: matches!(case.get("dryRun"), Some(Node::Scalar(s)) if s == "true"),

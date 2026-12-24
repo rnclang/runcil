@@ -13,6 +13,7 @@ use rcl_conformance::RunCase;
 use rcl_value::value::{base64, format_duration, parse_duration};
 use serde_json::{Value, json};
 
+use super::collector::Collector;
 use super::program::{Program, notation};
 
 /// A run waits only for the harness. A program that takes longer hangs.
@@ -247,7 +248,8 @@ pub fn same_args(want: &Value, got: &Value) -> bool {
 }
 
 /// Starts the case `index` of a program with its script and waits for its
-/// end. The second result says why the script failed the case, if it did.
+/// end. The second result says why the script or the collector failed the
+/// case, if one did.
 pub fn run(
     program: &Program,
     index: usize,
@@ -267,9 +269,12 @@ pub fn run(
     command
         .args(case.dry_run.then_some("--dry-run"))
         .args(options);
+    let collector = Collector::start(case, &mut command)?;
     let request = json!({"case": index, "args": notation(&case.args)});
-    let (output, served) = scripted(command, &request, |request| world.answer(request))?;
-    Ok((output, served.and_then(|()| world.end())))
+    let run = scripted(command, &request, |request| world.answer(request));
+    let collected = collector.map_or(Ok(()), Collector::end);
+    let (output, served) = run?;
+    Ok((output, served.and_then(|()| world.end()).and(collected)))
 }
 
 /// Starts a program of cases on the machines of the harness and waits for

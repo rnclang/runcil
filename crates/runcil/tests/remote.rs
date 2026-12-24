@@ -8,6 +8,7 @@
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
@@ -535,10 +536,6 @@ fn the_secrets_come_from_here() {
         assert_eq!(output.status.code(), Some(2), "{args:?}: {all}");
     }
 
-    let asks = far.runcil(&["run", "--remote=far", "--ask-password", "login.rcl"]);
-    assert!(report(&asks).contains("needs a terminal"));
-    assert_eq!(asks.status.code(), Some(2));
-
     let missing = far.runcil(&[
         "run",
         "--remote=far",
@@ -581,6 +578,30 @@ fn the_key_for_the_hosts_comes_from_here() {
     assert_eq!(far.home("secrets"), "{\"identity\":\"not a real key\"}\n");
     let out = text(&output.stdout);
     assert!(!out.contains("secret-file"), "{out}");
+
+    // The tool asks for a password on this computer, and only there.
+    let mut asks = far.command(&[
+        "run",
+        "--remote=far",
+        "--inventory=hosts.yaml",
+        "--ask-password",
+        "site.rcl",
+    ]);
+    asks.env("RUNCIL_SECRET_password", "from a variable");
+    // SAFETY: setsid(2) is async-signal-safe. The process has no terminal
+    // then, whatever started the test.
+    unsafe {
+        asks.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let asks = asks.output().unwrap();
+    let all = report(&asks);
+    let want = "Password for the login on the hosts: there is no terminal to ask on";
+    assert!(all.contains(want), "{all}");
+    assert_eq!(asks.status.code(), Some(2), "{all}");
+    assert_eq!(far.home("starts"), "start\n");
 }
 
 /// A computer that slept for a month connects again. The machine has removed

@@ -16,7 +16,7 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use rcl_plan::{Plan, Scenario, Type, Variable};
+use rcl_plan::{Origin, Plan, Scenario, Type, Variable};
 use rcl_project::{Manifest, SecretSource, VaultField};
 
 use crate::Failure;
@@ -349,6 +349,16 @@ pub fn gather(
     // and its own, such as the key of the login.
     for secret in &plan.scenario.secrets {
         let Variable { name, ty, .. } = &plan.variables[secret.var as usize];
+        // A question of the wrapper, such as the one of `--ask-password`, has
+        // no other source, and the program there has no terminal for it.
+        let hosts = plan.hosts.as_ref();
+        if let Some(Origin::Prompt(question)) = hosts.and_then(|h| h.origins.get(&secret.var)) {
+            match asked(question) {
+                Ok(value) => drop(values.insert(name.clone(), value.into())),
+                Err(error) => errors.push(format!("runcil: {question}: {error}")),
+            }
+            continue;
+        }
         let given = line.secrets.get(name.as_str()).copied();
         let added = sources.options.chunks(2).find_map(|option| {
             let value = option[1].to_str()?.strip_prefix(name)?.strip_prefix('=')?;
@@ -367,6 +377,14 @@ pub fn gather(
         true => Ok(serde_json::Value::Object(values).to_string()),
         false => Err(Failure::Refused(errors.join("\n"))),
     }
+}
+
+/// The answer of a person to `question`.
+fn asked(question: &str) -> Result<String, String> {
+    let answer = crate::prompt::ask(question)
+        .map_err(|e| format!("the prompt failed: {e}"))?
+        .ok_or("there is no terminal to ask on")?;
+    String::from_utf8(answer).map_err(|_| "the value is not valid UTF-8".into())
 }
 
 fn is_bytes(ty: &Type) -> bool {
