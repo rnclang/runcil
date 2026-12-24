@@ -71,6 +71,7 @@ Nothing of the result stays then, so the command can run again.
 | `tags` of a play | `@unit.tags(...)` at the start of the file |
 | `vars` of a task or a block | the values are put into the arguments |
 | `vars` of a play | a `values` block. Ansible evaluates a value where it is used: where a task sets a variable that the value reads, the converter puts the value in there |
+| `check_mode: false` | `readOnly: true` of `exec` and `sh`: a dry run performs the step too. Such a step always has `changed: false`. So a command whose change notifies a handler or is read later stays a plain step, and a note says that a dry run leaves it out. The same note stands at every other step that changes the machine. Any other value of `check_mode` is reported |
 | `environment` | `env` of `exec` and `sh`. Another module of a task or a block with an environment is reported; for that of a play the report has a note |
 | `delegate_to: localhost` | the session `local` before the step. With `become` it is reported, also where `become` stands on the play, the role or the import. On a `block` it holds for each task in it; a file of tasks or a role in such a block is reported |
 | `block` without `rescue` and `always` | a `group` with the name of the block. A block without a name, and one whose `register` or `set_fact` is read after it, becomes a comment and its tasks, with its keywords on each of them. Ansible evaluates the condition of a block for each of its tasks: a task that sets a variable that the condition reads, also through another variable, is reported |
@@ -87,10 +88,10 @@ This is every keyword of a play, a role, a block and a task:
 | | Keywords |
 |---|---|
 | Converted | `name`, `hosts` (named in the description), `vars`, `pre_tasks`, `roles`, `tasks`, `post_tasks`, `block`, `rescue`, `always`, `when`, `loop`, `args`, `register`, `failed_when`, `changed_when`, `retries`, `delay`, `until`, `become`, `gather_facts` (a scenario reads the facts that it uses) |
-| In part, as the table above says | `handlers`, `listen`, `notify`, `loop_control`, `with_items` and `with_list`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
+| In part, as the table above says | `check_mode` of a task (`false`), `handlers`, `listen`, `notify`, `loop_control`, `with_items` and `with_list`, `become_user`, `become_method` (`sudo`), `connection` of a play (`local`, `ssh`), `delegate_to` (`localhost`), `environment`, `ignore_errors`, `tags` |
 | Reported: nothing means the same | `any_errors_fatal`, `async`, `max_fail_percentage`, `order`, `poll`, `run_once` (left out on an assertion, with a note: every host checks it), `serial`, `strategy`, `throttle`: `--forks` and `--max-failures` of a run over an inventory choose how the hosts run |
 | Reported: the inventory and the sessions say it | `port`, `remote_user`, `become_exe`, `become_flags`, `fact_path`, `gather_subset`, `gather_timeout`, `connection` of a task, `delegate_facts`, `ignore_unreachable` |
-| Reported: write it by hand | `action`, `local_action`, `check_mode`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `no_log` (declare the values as secrets), `timeout`, `vars_files`, `vars_prompt`, and the other loops `with_*` |
+| Reported: write it by hand | `action`, `local_action`, `collections`, `debugger`, `diff`, `force_handlers`, `module_defaults`, `no_log` (declare the values as secrets), `timeout`, `vars_files`, `vars_prompt`, and the other loops `with_*` |
 
 A name that `register` or `set_fact` gave wins over the `vars` of a task and a
 block, and these win over the variables of the play, as in Ansible.
@@ -577,6 +578,7 @@ start.
 | `ansible_distribution_version` | `system.os.version`. CentOS 7 gives `7`, and Ansible `7.9` |
 | `ansible_distribution_release` | `system.os.codename ?? ""`. Red Hat has none |
 | `ansible_hostname`, `ansible_nodename` | `split(system.hostname, ".")[0]`, `system.hostname` |
+| `ansible_check_mode` | `false`, with a note: no value says that a run is a dry run. A dry run leaves out the steps that change the machine |
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |

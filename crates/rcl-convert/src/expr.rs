@@ -357,6 +357,10 @@ impl Play<'_> {
                 Found::Hidden(reason) => Err(reason),
             };
         }
+        if name == "ansible_check_mode" {
+            self.note(line, "ansible_check_mode is false: no value says that a run is a dry run, and a dry run leaves out what changes the machine".to_owned());
+            return Ok(Typed::bool(false));
+        }
         if let Some(fact) = name.strip_prefix("ansible_") {
             return self.fact(fact);
         }

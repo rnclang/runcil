@@ -3361,6 +3361,28 @@ const ROWS: &[Row] = &[
         ],
     },
     Row {
+        name: "tasks that check mode performs too",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: cat /etc/hostname\n      register: name\n      changed_when: false\n      check_mode: false\n    - shell: \"cat /etc/hosts | wc -l\"\n      register: lines\n      check_mode: no\n    - debug: {msg: \"{{ name.stdout }} {{ lines.stdout }}\"}\n      when: lines.changed\n      check_mode: false\n    - stat: {path: /etc/passwd}\n      check_mode: false\n    - file: {path: /srv/www, state: directory, mode: \"0755\"}\n      check_mode: false\n      ignore_errors: \"{{ ansible_check_mode }}\"\n    - command: real\n      when: not ansible_check_mode\n    - command: dry\n      when: ansible_check_mode\n    - command: never\n      check_mode: true\n    - command: asked\n      check_mode: \"{{ ask }}\"\n    - block:\n        - command: inside\n      check_mode: false\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "exec \"cat /etc/hostname\" as name:\n    readOnly: true\n\nsh",
+            "as lines:\n    policy:\n        changedWhen: true\n",
+            "a.yml:7: note: a dry run leaves sh out",
+            "a.yml:15: note: a dry run leaves directory out",
+            "a.yml:15: note: ansible_check_mode is false",
+            "exec \"real\"\n",
+            "exec \"dry\":\n    when: false\n",
+            "a.yml:22: not converted: check_mode is converted only with false",
+            "a.yml:24: not converted: check_mode is converted only with false",
+            "a.yml:26: not converted: the keyword check_mode is not converted",
+        ],
+        lacks: &["allowFail", "a.yml:13: note", "leaves message out"],
+    },
+    Row {
         name: "includes that are reported",
         files: &[
             (

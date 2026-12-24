@@ -278,7 +278,7 @@ impl Inherit {
 }
 
 /// The keywords of a task that are converted.
-const TASK_KEYS: [&str; 22] = [
+const TASK_KEYS: [&str; 23] = [
     "name",
     "when",
     "loop",
@@ -301,17 +301,17 @@ const TASK_KEYS: [&str; 22] = [
     "environment",
     "args",
     "delegate_to",
+    "check_mode",
 ];
 
 /// The other keywords of a task, block or play of Ansible: they are
 /// reported where they stand.
-const OTHER_KEYS: [&str; 32] = [
+const OTHER_KEYS: [&str; 31] = [
     "action",
     "any_errors_fatal",
     "async",
     "become_exe",
     "become_flags",
-    "check_mode",
     "collections",
     "connection",
     "debugger",
@@ -1261,6 +1261,7 @@ impl<'a> Play<'a> {
         self.st.vars = inh.vars.clone();
         self.st.known.clone_from(&inh.known);
         self.keywords(node, &mut inh)?;
+        self.check_mode(node, short)?;
         let delegate = inh.local;
         let mut args = Args::of(
             short,
@@ -1324,6 +1325,20 @@ impl<'a> Play<'a> {
         let items = self.finish_steps(node, ops, &inh, title, &when, each, delegate);
         self.st.item = None;
         items
+    }
+
+    /// Only `check_mode: false` is converted: check mode performs the task too.
+    fn check_mode(&mut self, node: &Node, module: &str) -> Result<(), Reason> {
+        let Some(c) = node.get("check_mode") else {
+            return Ok(());
+        };
+        if modules::is_include(module) {
+            return Err(keyword_reason("check_mode"));
+        }
+        if self.boolean(&Arg::of(c), c.line)? != "false" {
+            return Err("check_mode is converted only with false: a step that never changes the machine is one that a dry run performs".into());
+        }
+        Ok(())
     }
 
     /// Reads the keywords that a task or a block passes on.
@@ -1634,14 +1649,31 @@ impl<'a> Play<'a> {
                 ));
             }
             let mut policy = policy.clone();
+            let head = step.head.as_str();
+            // command and shell always change something in Ansible.
+            let changes = process
+                && changed_when.is_none()
+                && (!notify.is_empty() || register.is_some() && self.reads_changed());
+            let changed = changed_when
+                .clone()
+                .or_else(|| changes.then(|| "true".to_owned()));
+            if (host || process) && node.get("check_mode").is_some() {
+                // A step with readOnly has never changed something, whatever
+                // changedWhen says.
+                if matches!(head, "exec" | "sh") && changed.as_ref().is_none_or(|c| c == "false") {
+                    props.push(Prop::expr("readOnly", "true"));
+                } else if !matches!(head, "fs.stat" | "fs.read" | "http.get" | "http.head") {
+                    let text = format!(
+                        "a dry run leaves {head} out, and Ansible performs it in check mode too, because of check_mode: false"
+                    );
+                    self.note(line, text);
+                }
+            }
+            let read_only = props.iter().any(|p| p.key == "readOnly");
             if host || process {
-                if let Some(c) = &changed_when {
-                    policy.push(Prop::expr("changedWhen", c.clone()));
-                } else if process
-                    && (!notify.is_empty() || register.is_some() && self.reads_changed())
-                {
-                    // command and shell always change something in Ansible.
-                    policy.push(Prop::expr("changedWhen", "true"));
+                // A step that only reads has changed nothing.
+                if let Some(c) = changed.filter(|_| !read_only) {
+                    policy.push(Prop::expr("changedWhen", c));
                 }
             } else if changed_when.as_ref().is_some_and(|c| c != "false") || !policy.is_empty() {
                 // Such a step never changes something, in Ansible too.
