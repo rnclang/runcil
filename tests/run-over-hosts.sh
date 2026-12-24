@@ -192,4 +192,78 @@ has '--limit=db1$'
 content web1 five
 content web2 five
 
+# The same servers without db1, as an inventory of Ansible with a playbook.
+mkdir -p "$work/ansible/group_vars" "$work/ansible/host_vars" \
+    "$work/ansible/roles/page/tasks" "$work/ansible/roles/page/defaults"
+cat >"$work/ansible/site.yml" <<'EOF'
+- hosts: web:db:!web3
+  roles: [page]
+  tasks:
+    - command: id -un
+      register: login
+      changed_when: false
+    - copy:
+        content: "{{ login.stdout }} {{ rack }}\n"
+        dest: /etc/runcil-login
+      become: true
+EOF
+echo 'text: from the role' >"$work/ansible/roles/page/defaults/main.yml"
+cat >"$work/ansible/roles/page/tasks/main.yml" <<'EOF'
+- copy: {content: "{{ inventory_hostname }} {{ text }}\n", dest: /etc/runcil-host}
+  become: true
+EOF
+
+# servers [variable]: writes the inventory. The variable is one of web2.
+servers() {
+    cat >"$work/ansible/hosts" <<EOF
+[web]
+web1 ansible_port=$port_web1
+web2 ansible_port=$port_web2 ${1:-}
+web3 ansible_port=1 rack=none
+
+[web:vars]
+ansible_host=127.0.0.1
+ansible_user=rcl
+EOF
+}
+echo 'text: from the group' >"$work/ansible/group_vars/web.yml"
+echo 'rack: a1' >"$work/ansible/host_vars/web1.yml"
+
+# play status [option...]: runs the playbook over the hosts.
+play() {
+    want=$1
+    shift
+    status=0
+    HOME="$work/home" RUNCIL_CACHE="$work/cache" RUNCIL_HISTORY="$work/records" \
+        SSH_AUTH_SOCK='' \
+        "$runcil" run --inventory "$work/ansible/hosts" --verify new \
+        --identity-file "$work/keys/id_ed25519" "$@" \
+        "$work/ansible/site.yml" >"$work/out" 2>"$work/err" || status=$?
+    [ "$status" = "$want" ] || fail "the status is $status, not $want"
+}
+
+case="a playbook runs over the hosts of an inventory of Ansible"
+servers rack=b2
+play 0
+has 'site\.yml:1: the inventory has no host and no group db$'
+content web1 'from the group'
+content web2 'from the group'
+for host in 'web1 a1' 'web2 b2'; do
+    got=$($docker exec "$prefix-${host% *}" cat /etc/runcil-login)
+    [ "$got" = "rcl ${host#* }" ] || fail "the task without become gives '$got'"
+done
+if grep -q web3 "$work/err"; then fail "web3 is not excluded"; fi
+
+case="--limit selects from the hosts of the play"
+echo 'text: again' >"$work/ansible/group_vars/web.yml"
+play 0 --limit web2
+content web1 'from the group'
+content web2 again
+
+case="a missing value has its place in the inventory of Ansible"
+servers
+play 1
+has 'RCL6103 InvalidExternalData at .*ansible/hosts:3:1$'
+content web1 'from the group'
+
 echo "run-over-hosts.sh: every run behaves as expected"

@@ -27,9 +27,9 @@ use rcl_diag::{Code, Diagnostic, Source};
 use rcl_plan::{Resource, ResourceStore};
 use rcl_syntax::ast::Decl;
 
-pub use ansible::{Remark, is_role};
+pub use ansible::{Remark, is_ansible, is_role};
 pub use manifest::{Accepted, LOCK, MANIFEST, Manifest, ManifestError, SecretSource, parse_size};
-pub use rcl_convert::Hosts;
+pub use rcl_convert::{Given, Hosts, Inventory, Line, Sudo, Why};
 pub use wrapper::{Login, WRAPPER, Wrapper};
 
 /// Limits on the bytes read from a project (values.md, section 18).
@@ -67,6 +67,9 @@ pub struct Options {
     /// The entry runs on this machine right after the check, so a playbook
     /// gets the variables that Ansible gives to `localhost`.
     pub runs_here: bool,
+    /// The inventory of a run, for an entry that is a file of Ansible
+    /// (inventory.md, section 8). It wins over `runs_here`.
+    pub inventory: Option<Given>,
 }
 
 impl Options {
@@ -186,8 +189,11 @@ impl Project {
         let manifest = read_manifest(&root.join(MANIFEST), options.only_own_manifest)?;
         let reader = Reader::new(Files::Disk(root.clone()), options.limits(&manifest));
         let source = wrapper.map(|wrapper| wrapper.source.as_str());
-        let mut project = Self::read(root, name, source, reader, target, options.runs_here)
-            .map_err(LoadError::Entry)?;
+        let mut converted = Converted::default();
+        converted.runs_here = options.runs_here;
+        converted.given.clone_from(&options.inventory);
+        let mut project =
+            Self::read(root, name, source, reader, target, converted).map_err(LoadError::Entry)?;
         let accept = &manifest.accept;
         let failed = !project.problems.is_empty();
         let idle = project.converted.idle(&project.root, accept, failed);
@@ -249,28 +255,26 @@ impl Project {
             source,
             Reader::new(Files::Memory(files), limits),
             target,
-            false,
+            Converted::default(),
         )
     }
 
     /// Reads the project of the entry `name`, or of the wrapper `source`
-    /// around it. `runs_here` is the option of that name.
+    /// around it. `converted` has the options for a file of Ansible.
     fn read(
         root: PathBuf,
         name: String,
         source: Option<&str>,
         mut reader: Reader<'_>,
         target: &Target,
-        runs_here: bool,
+        mut converted: Converted,
     ) -> io::Result<Self> {
         let mut entry = Name::project(match source {
             Some(_) => WRAPPER.into(),
             None => name.clone(),
         });
         let mut problems = Vec::new();
-        let mut converted = Converted::default();
         converted.entry = Some(name);
-        converted.runs_here = runs_here;
         let bytes = match source {
             Some(text) => text.as_bytes().to_vec(),
             None => match converted.module(entry.clone(), &mut reader) {
@@ -575,6 +579,45 @@ impl Project {
     /// Where the play of the entry runs, if the entry is a playbook.
     pub fn hosts(&self) -> Option<&Hosts> {
         self.converted.hosts.as_ref()
+    }
+
+    /// Which tasks of the entry work through `sudo`, if it is a file of
+    /// Ansible.
+    pub fn sudo(&self) -> &Sudo {
+        &self.converted.sudo
+    }
+
+    /// The inventory of [`Options::inventory`] for the program, or why a run
+    /// cannot have it. `None` for an entry that is no file of Ansible.
+    pub fn inventory(&self) -> Option<Result<&Inventory, &rcl_convert::Error>> {
+        self.converted.inventory.as_ref().map(Result::as_ref)
+    }
+
+    /// The inventory as the options give it.
+    pub fn given(&self) -> Option<&Given> {
+        self.converted.given.as_ref()
+    }
+
+    /// Whether the manifest accepts the places without a form of this file.
+    pub fn accepts(&self, file: &Path) -> bool {
+        let real = file.canonicalize().ok();
+        let accepted = self.manifest.accept.iter();
+        let mut paths = accepted.map(|a| self.root.join(&a.path).canonicalize().ok());
+        real.is_some() && paths.any(|path| path == real)
+    }
+
+    /// The entry of `ansible.accept` for a file of the inventory that has
+    /// nothing to accept.
+    pub fn idle_inventory(&self, inventory: &Inventory) -> Option<&Accepted> {
+        let real = |file: &Path| file.canonicalize().ok();
+        let gaps = inventory.report.iter().filter(|line| line.is_gap());
+        let gaps: HashSet<_> = gaps.map(|line| real(Path::new(&line.file))).collect();
+        let files = inventory.files.iter().map(|file| real(file));
+        let idle: HashSet<_> = files.filter(|file| !gaps.contains(file)).collect();
+        self.manifest.accept.iter().find(|entry| {
+            let path = real(&self.root.join(&entry.path));
+            path.is_some() && idle.contains(&path)
+        })
     }
 
     /// Whether the entry file has a parameter of the type `Inventory`,

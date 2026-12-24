@@ -89,6 +89,7 @@ impl Play<'_> {
         let places = host.iter().map(|name| ("host_vars", name.as_str()));
         for (dir, name) in places.chain([("group_vars", "all")]) {
             let files = variable_files(&self.dir.join(dir), name);
+            let files = self.project.or_fail(files);
             let mut found: Vec<Var> = Vec::new();
             // The last file that sets a variable wins.
             for (input, node) in files.iter().rev().filter_map(|f| self.project.load(f)) {
@@ -148,7 +149,7 @@ impl Play<'_> {
         let names = hosts.entries.unwrap_or_default();
         let mut rest = Vec::new();
         for dir in ["group_vars", "host_vars"] {
-            for path in sorted(&self.dir.join(dir)) {
+            for path in self.project.or_fail(sorted(&self.dir.join(dir))) {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
                 let shown = path.strip_prefix(&self.dir).unwrap_or(&path);
                 let shown = shown.display().to_string();

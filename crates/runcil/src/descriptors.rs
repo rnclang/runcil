@@ -6,6 +6,11 @@
 //! gave: the secret of `--secret-fd=token=0` would be empty, and not an error
 //! (#524). A function that runs before the start code notes the closed ones.
 
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Whether the descriptors 0, 1 and 2 were closed at the start.
@@ -40,4 +45,20 @@ pub fn restore() {
             unsafe { libc::close(fd) };
         }
     }
+}
+
+/// Lets the program that `command` starts have `file`, under the number that it
+/// has here. No other program that this process starts gets it.
+pub fn inherit(command: &mut Command, file: &File) {
+    let fd = file.as_raw_fd();
+    let keep = move || {
+        // SAFETY: fcntl(2) changes the flags of a descriptor, and a signal
+        // handler can call it.
+        match unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    };
+    // SAFETY: `keep` allocates nothing and takes no lock.
+    unsafe { command.pre_exec(keep) };
 }

@@ -689,6 +689,7 @@ impl<'a> Play<'a> {
         let mut n = 1;
         while RESERVED.contains(&candidate.as_str())
             || self.st.used.contains(&candidate)
+            || self.project.is_key(&candidate)
             || taken && candidate == base
         {
             n += 1;
@@ -707,11 +708,30 @@ impl<'a> Play<'a> {
         candidate
     }
 
+    /// The name of the parameter for the variable `name`. An inventory gives
+    /// its value under a key, which is the name then.
+    pub(crate) fn param_name(&mut self, name: &str, line: usize) -> String {
+        let key = self.project.key(name);
+        let Some(key) = key.filter(|key| !self.st.used.contains(key)) else {
+            return self.fresh(name, line, "variable");
+        };
+        self.st.used.insert(key.clone());
+        let place = (self.input.path.to_string(), line);
+        self.st.names.insert(key.clone(), place);
+        if key != name {
+            self.note(line, format!("the variable {name} is named {key}"));
+        }
+        key
+    }
+
     /// A new identifier of the file, without a note about its name.
     pub(crate) fn free_ident(&mut self, base: &str) -> String {
         let mut candidate = base.to_owned();
         let mut n = 1;
-        while RESERVED.contains(&candidate.as_str()) || self.st.used.contains(&candidate) {
+        while RESERVED.contains(&candidate.as_str())
+            || self.st.used.contains(&candidate)
+            || self.project.is_key(&candidate)
+        {
             n += 1;
             candidate = format!("{base}_{n}");
         }
@@ -794,7 +814,7 @@ impl<'a> Play<'a> {
         line: usize,
     ) -> Result<Binding, Reason> {
         let text = self.type_text(&ty, name)?;
-        let ident = self.fresh(name, line, "variable");
+        let ident = self.param_name(name, line);
         self.st.file.params.push(Param {
             doc: Vec::new(),
             name: ident.clone(),
@@ -2845,7 +2865,7 @@ impl<'a> Play<'a> {
         (value, t): (Value, Typed),
         out: &mut Vec<(String, Value)>,
     ) {
-        let ident = self.fresh(name, line, "variable");
+        let ident = self.param_name(name, line);
         if let Some(parts) = t.parts
             && parts.len() > 1
         {
@@ -2897,7 +2917,7 @@ impl<'a> Play<'a> {
     /// Declares a parameter for a variable whose value is not converted. Its
     /// type is a text or a Boolean.
     pub(crate) fn unread_value(&mut self, line: usize, name: &str, ty: Ty, reason: &str) {
-        let ident = self.fresh(name, line, "variable");
+        let ident = self.param_name(name, line);
         self.report(
             line,
             format!(
@@ -3063,7 +3083,10 @@ impl<'a> Play<'a> {
         let base = package.trim_start_matches("std/");
         let mut alias = base.to_owned();
         let mut n = 1;
-        while self.st.used.contains(&alias) || RESERVED.contains(&alias.as_str()) {
+        while self.st.used.contains(&alias)
+            || RESERVED.contains(&alias.as_str())
+            || self.project.is_key(&alias)
+        {
             n += 1;
             alias = format!("{base}_{n}");
         }

@@ -4,7 +4,7 @@
 //! what its callers give.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -14,7 +14,7 @@ use crate::by_system;
 use crate::disk;
 use crate::listeners::{Call, Listener, lost};
 use crate::modules::{CREATES_NOTHING, ENDS_EARLY, SEVERAL_LINES, THROUGH_LINKS};
-use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in};
+use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in, param_ident};
 use crate::source::{File, Item, Param, Prop, Step, Value, without_marks};
 use crate::typed::{Absent, Given, Ty, Typed};
 use crate::value::Scalar;
@@ -54,6 +54,11 @@ struct Shared {
     /// The variables that the inventories of the input set. The type is that
     /// of all their values, if they have one.
     known: HashMap<String, Option<Ty>>,
+    /// The keys of the variables of the inventories, by the variables. A
+    /// parameter for one has this name, and nothing else of a file has it.
+    keys: BTreeMap<String, String>,
+    /// Whether the hosts of an inventory have the group `all`.
+    all_group: bool,
     /// The variables that the inventories set and that hold a value under
     /// `!vault`: those that are one, or why a part of a value cannot be given.
     vaulted: HashMap<String, Option<Reason>>,
@@ -320,6 +325,48 @@ impl Project {
         known.insert(name.to_owned(), ty);
     }
 
+    /// Gives each variable of an inventory a key that no other one has, and
+    /// says which one. A variable whose name is that of a parameter keeps it.
+    pub fn set_keys<'a>(&self, names: impl Iterator<Item = &'a str>) -> BTreeMap<String, String> {
+        let keys = &mut self.shared.borrow_mut().keys;
+        let mut names: Vec<&str> = names.collect();
+        names.sort_by_key(|name| (param_ident(name) != *name, name.to_owned()));
+        for name in names {
+            if keys.contains_key(name) {
+                continue;
+            }
+            let base = param_ident(name);
+            let mut key = base.clone();
+            let mut n = 1;
+            while keys.values().any(|k| *k == key) {
+                n += 1;
+                key = format!("{base}_{n}");
+            }
+            keys.insert(name.to_owned(), key);
+        }
+        keys.clone()
+    }
+
+    /// The key of the variable `name` in the inventories.
+    pub fn key(&self, name: &str) -> Option<String> {
+        self.shared.borrow().keys.get(name).cloned()
+    }
+
+    /// Whether a variable of an inventory has this key.
+    pub fn is_key(&self, key: &str) -> bool {
+        self.shared.borrow().keys.values().any(|k| k == key)
+    }
+
+    /// Notes that the hosts of an inventory have the group `all`, which is not
+    /// in `group_names`.
+    pub fn set_all_group(&self) {
+        self.shared.borrow_mut().all_group = true;
+    }
+
+    pub fn has_all_group(&self) -> bool {
+        self.shared.borrow().all_group
+    }
+
     /// Notes a variable of an inventory with a value under `!vault`.
     pub fn set_by_vault(&self, name: &str, part: Option<Reason>) {
         let vaulted = &mut self.shared.borrow_mut().vaulted;
@@ -420,8 +467,16 @@ impl Project {
         Some(out)
     }
 
-    fn fail(&self, error: Error) {
+    pub(crate) fn fail(&self, error: Error) {
         self.shared.borrow_mut().error.get_or_insert(error);
+    }
+
+    /// The files of a directory. An error ends the conversion.
+    pub(crate) fn or_fail(&self, files: Result<Vec<PathBuf>, Error>) -> Vec<PathBuf> {
+        files.unwrap_or_else(|error| {
+            self.fail(error);
+            Vec::new()
+        })
     }
 
     /// The first tag of the input that got the name `symbol`: `tag`, or one of
@@ -855,7 +910,7 @@ pub fn place(dir: &Path) -> PathBuf {
 
 /// Converts the role in `dir` as an input of the command line: its module
 /// stands in `out`.
-pub fn convert_role(project: &Project, dir: &Path, out: &Path) -> Result<(), Error> {
+pub(crate) fn convert_role(project: &Project, dir: &Path, out: &Path) -> Result<Vec<Ask>, Error> {
     let shown = dir.to_string_lossy().into_owned();
     // The name is that of the directory, also for the path `.`.
     let name = key(dir)
@@ -867,17 +922,18 @@ pub fn convert_role(project: &Project, dir: &Path, out: &Path) -> Result<(), Err
             "{shown}: the directory holds no role: it has no tasks, handlers, defaults, vars or meta. Name an inventory by its file"
         )));
     };
-    module_of(project, &role, Outer::default(), out);
-    Ok(())
+    Ok(module_of(project, &role, Outer::default(), out)
+        .asks
+        .clone())
 }
 
 /// Converts the file of tasks `path` as an input of the command line. Its
 /// module stands at the top of the result.
-pub fn convert_tasks(project: &Project, path: &Path) -> Result<(), Error> {
+pub(crate) fn convert_tasks(project: &Project, path: &Path) -> Result<Vec<Ask>, Error> {
     let dir = path.parent().unwrap_or(Path::new("."));
     // An error of the syntax ends the conversion.
     let Some((input, list)) = project.load_tasks(path, &[]) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let mut p = Play::new(project, input.clone(), dir, Path::new(""));
     p.read_play(&list);
@@ -888,13 +944,13 @@ pub fn convert_tasks(project: &Project, path: &Path) -> Result<(), Error> {
     };
     let key = key(path);
     // A playbook or another file of tasks in the same command has it.
-    if project.module(&key).is_some() {
-        return Ok(());
+    if let Some(module) = project.module(&key) {
+        return Ok(module.asks.clone());
     }
     project.open(&key);
-    p.make_tasks(&key, &files, outer);
+    let module = p.make_tasks(&key, &files, outer);
     project.close();
-    Ok(())
+    Ok(module.asks.clone())
 }
 
 /// Whether the file of tasks `path` includes the file `other`, also through
@@ -1501,7 +1557,7 @@ impl Play<'_> {
 
     /// Declares a secret of the file.
     pub(crate) fn secret(&mut self, name: &str, line: usize) -> Binding {
-        let ident = self.fresh(name, line, "variable");
+        let ident = self.param_name(name, line);
         self.st.file.params.push(Param {
             doc: Vec::new(),
             name: ident.clone(),
@@ -2454,7 +2510,7 @@ impl Play<'_> {
         }
         self.keeps(module);
         let mut step = Step::new(&alias, None);
-        step.session = self.session(inh, line)?;
+        step.session = self.seat(inh, line)?;
         self.ask_for(module, inh);
         self.st.gaps += usize::from(module.gaps);
         for call in &module.calls {
@@ -2708,7 +2764,10 @@ impl Play<'_> {
             return alias.clone();
         }
         let mut base = ident(&module.name);
-        if OPERATIONS.contains(&base.as_str()) || self.st.used.contains(&base) {
+        if OPERATIONS.contains(&base.as_str())
+            || self.st.used.contains(&base)
+            || self.project.is_key(&base)
+        {
             base = format!("{base}_{}", if module.role { "role" } else { "tasks" });
         }
         let alias = self.free_ident(&base);

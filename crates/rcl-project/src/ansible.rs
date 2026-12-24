@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path};
 use std::sync::Arc;
 
-use rcl_convert::{Hosts, Kind, Line, Use};
+use rcl_convert::{Given, Hosts, Inventory, Kind, Line, Sudo, Use};
 use rcl_diag::{Code, Diagnostic, Position, Source};
 use rcl_plan::{LineOrigin, Resource};
 
@@ -33,8 +33,14 @@ pub(super) struct Converted {
     pub entry: Option<String>,
     /// The entry runs on this machine right after the check.
     pub runs_here: bool,
+    /// The inventory of a run of the entry.
+    pub given: Option<Given>,
     /// Where the play of the entry runs.
     pub hosts: Option<Hosts>,
+    /// Which tasks of the entry work through `sudo`.
+    pub sudo: Sudo,
+    /// The inventory for the program, or why a run cannot have it.
+    pub inventory: Option<Result<Inventory, rcl_convert::Error>>,
     /// The entries of the playbook that a run cannot have.
     refused: Vec<Remark>,
     /// The names of the modules by those of the roles and files of tasks.
@@ -66,12 +72,11 @@ pub fn is_role(path: &Path) -> bool {
     main.iter().any(|file| tasks.join(file).is_file())
 }
 
-/// Whether the project has a role, a file of tasks or a playbook with this
-/// name.
-fn is_ansible(root: &Path, name: &str) -> bool {
-    let path = root.join(name);
+/// Whether `path` is that of a role, or can be that of a file of tasks or of a
+/// playbook.
+pub fn is_ansible(path: &Path) -> bool {
     if path.is_dir() {
-        return is_role(&path);
+        return is_role(path);
     }
     let ending = path.extension().and_then(|e| e.to_str());
     matches!(ending, Some("yml" | "yaml"))
@@ -120,17 +125,19 @@ impl Converted {
         if let Some(module) = self.modules.get(&name.path) {
             return Ok(module.clone());
         }
-        if !is_ansible(&root, &name.path) {
+        if !is_ansible(&root.join(&name.path)) {
             return Ok(name);
         }
         if !root.join(&name.path).is_dir() {
             // The rules for paths come before what is in the file.
             reader.read(&name)?;
         }
-        let use_ = match self.entry.as_ref() == Some(&name.path) {
-            true if self.runs_here => Use::Run,
-            true => Use::Entry,
-            false => Use::Import,
+        let entry = self.entry.as_ref() == Some(&name.path);
+        let use_ = match &self.given {
+            _ if !entry => Use::Import,
+            Some(given) => Use::Over(given),
+            None if self.runs_here => Use::Run,
+            None => Use::Entry,
         };
         let module = match rcl_convert::module(&root, &name.path, reader.limits(), use_) {
             Ok(module) => module,
@@ -169,11 +176,13 @@ impl Converted {
         }
         self.refused
             .extend(module.refused.iter().map(|line| remark(&root, line)));
-        if let Some(hosts) = module.hosts {
-            self.hosts = Some(hosts);
+        if entry {
+            self.hosts = module.hosts;
+            self.sudo = module.sudo;
+            self.inventory = module.inventory;
         }
         let own = |path: &Path| format!("{}//{}", name.path, path.to_string_lossy());
-        let entry = Name::project(own(&module.files[0].0));
+        let made = Name::project(own(&module.files[0].0));
         for (path, bytes) in module.files {
             reader.add(own(&path), bytes);
         }
@@ -185,8 +194,8 @@ impl Converted {
             });
             self.origins.insert(own(&path).into(), origins.collect());
         }
-        self.modules.insert(name.path, entry.clone());
-        Ok(entry)
+        self.modules.insert(name.path, made.clone());
+        Ok(made)
     }
 
     fn add(&mut self, file: &str, bytes: &[u8]) {

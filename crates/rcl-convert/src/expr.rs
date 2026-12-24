@@ -468,11 +468,16 @@ impl Play<'_> {
                 Ty::Str,
                 level::ATOM,
             )),
-            "group_names" => Ok(Typed::new(
-                format!("{}.groups", self.host(line)),
-                Ty::strings(),
-                level::ATOM,
-            )),
+            "group_names" => {
+                let host = self.host(line);
+                let code = if self.project.has_all_group() {
+                    let g = self.iteration();
+                    format!("[{g} for {g} in {host}.groups when {g} != \"all\"]")
+                } else {
+                    format!("{host}.groups")
+                };
+                Ok(Typed::new(code, Ty::strings(), level::ATOM))
+            }
             "hostvars" | "groups" | "play_hosts" => Err(format!(
                 "{name} is not converted: a scenario that reads other hosts has a parameter of the type Inventory"
             )),
@@ -1433,6 +1438,18 @@ impl Play<'_> {
                 return self.pass(&Expr::Name(format!("in_{group}")), test);
             }
             return Ok(test);
+        }
+        // Only the test for a group needs no list without `all`.
+        if let (Expr::Str(group), Expr::Name(n)) = (a, b)
+            && n == "group_names"
+            && self.project.has_all_group()
+        {
+            if group == "all" {
+                return Ok(Typed::bool(false));
+            }
+            let code = format!("{} in {}.groups", source::string(group), self.host(line));
+            let not = code.replacen(" in ", " not in ", 1);
+            return Ok(Typed::test(code, level::TEST, not, level::TEST));
         }
         let member = |x: String, list: String| {
             Typed::test(

@@ -397,6 +397,9 @@ pub struct Input {
     /// The wrapper of a run over an inventory, which is the scenario of
     /// `checked` then.
     pub wrapper: Option<Wrapper>,
+    /// The inventory for the program, if the tool read it for a file of
+    /// Ansible.
+    pub inventory: Option<String>,
     pub manifest: rcl_project::Manifest,
     /// The number of the notes about files of Ansible.
     pub notes: usize,
@@ -425,13 +428,17 @@ pub fn checked_plan(
 ) -> Result<Option<Input>, Failure> {
     let contracts = rcl_contract::spec();
     let project = load(path, target, options)?;
-    let login = run.and_then(|run| run.login);
+    let mut login = run.and_then(|run| run.login).cloned();
     if let Some((run, hosts)) = run.zip(project.hosts())
         && !run.shows
     {
         works_here(hosts, &project, login.is_some())?;
     }
-    let login = login.filter(|_| !project.takes_inventory());
+    let inventory = match &mut login {
+        Some(login) => crate::inventory::select(login, &project)?,
+        None => None,
+    };
+    let login = login.as_ref().filter(|_| !project.takes_inventory());
     // The steps of a scenario in the wrapper work on the hosts, and they
     // have one profile (inventory.md, section 5.5).
     let os = login.map(|l| l.os.clone().unwrap_or_else(|| "linux".to_owned()));
@@ -477,6 +484,7 @@ pub fn checked_plan(
     wrapper.complete(&entry, &mut checked.plan);
     let mut input = Input::from((project, checked));
     input.wrapper = Some(wrapper);
+    input.inventory = inventory;
     Ok(Some(input))
 }
 
@@ -490,11 +498,8 @@ fn works_here(
     let file = relative(&project.root().join(&hosts.file));
     let place = format!("{}:{}", file.display(), hosts.line);
     let reason = match (hosts.local, inventory) {
-        (true, false) => return Ok(()),
+        (true, false) | (false, true) => return Ok(()),
         (true, true) => "the play works on this machine, so the run takes no --inventory".into(),
-        (false, true) => "a run of a playbook over an inventory is not supported yet: \
-                          runcil convert writes a scenario that runs over one"
-            .into(),
         (false, false) => {
             let hosts = match &hosts.entries {
                 Some(entries) if !entries.is_empty() => format!("the hosts {}", entries.join(", ")),
@@ -521,6 +526,7 @@ impl From<(rcl_project::Project, rcl_check::Checked)> for Input {
             files: project.files().map(str::to_owned).collect(),
             store: project.into_resources(),
             wrapper: None,
+            inventory: None,
         }
     }
 }

@@ -2,6 +2,7 @@
 //! check the scenario with the profile of this machine, build the program
 //! into the build cache, and replace this process with it.
 
+use std::fs::File;
 use std::io::{IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -80,7 +81,7 @@ enum Request<'a> {
 
 /// `runcil run`. It returns only if the program did not start.
 pub fn run(args: &[&str]) -> Result<u8, Failure> {
-    let options = match options(args)? {
+    let mut options = match options(args)? {
         Request::Run(options) => options,
         Request::Help => {
             return crate::print(crate::help("run"));
@@ -100,6 +101,10 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
     let inventory = [&options.program[..], options.scenario]
         .iter()
         .any(|args| inventory::has_option(args, "--inventory"));
+    let given: Vec<&str> = [&options.program[..], options.scenario].concat();
+    if inventory && rcl_project::is_ansible(path) {
+        options.project.inventory = Some(hosts.given(&given)?);
+    }
     let run = source::Run {
         login: inventory.then_some(&hosts.login),
         shows: only_shows(&options.program, options.scenario),
@@ -120,16 +125,28 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         input.run_notes.iter().for_each(|note| message(note));
         count_notes(options.path, input.notes);
     }
-    let args: Vec<&str> = (added.iter().map(String::as_str))
-        .chain(options.program.iter().copied())
-        .chain(options.scenario.iter().copied())
-        .collect();
+    // The program gets the inventory that the tool read in the place of its
+    // option.
+    let file = input
+        .inventory
+        .as_deref()
+        .map(inventory::file)
+        .transpose()?;
+    let number = file.as_ref().map(inventory::option);
+    let mut args = given.clone();
+    if let Some(option) = &number
+        && let Some((place, _)) = inventory::find(&given)?
+    {
+        args.splice(place, [option.as_str()]);
+    }
+    args.splice(0..0, added.iter().map(String::as_str));
     Program {
         target,
         link: options.link,
         offline: options.offline,
         no_cache: options.no_cache,
         progress: show,
+        file,
     }
     .execute(
         &format!("runcil run {}", options.path),
@@ -161,6 +178,8 @@ pub struct Program {
     pub no_cache: bool,
     /// Show a download on a terminal.
     pub progress: bool,
+    /// A file that the program gets open, under the same number.
+    pub file: Option<File>,
 }
 
 impl Program {
@@ -189,10 +208,10 @@ impl Program {
         };
         let secrets = sources(&|| {
             if self.no_cache {
-                return check(&program, arg0, args);
+                return check(&program, arg0, args, self.file.as_ref());
             }
             let (program, _held) = cache.hold(&key, build)?;
-            check(&program, arg0, args)
+            check(&program, arg0, args, self.file.as_ref())
         })?;
         // A command that gives a secret can take minutes, and a removal of
         // the entry does not wait for it. So the lock comes after it.
@@ -204,19 +223,23 @@ impl Program {
             .pass()
             .map_err(|e| Failure::Error(format!("the pipe of a secret: {e}")))?;
         crate::descriptors::restore();
-        let error = Command::new(&program)
-            .arg0(arg0)
-            .args(&secrets.options)
-            .args(args)
-            .exec();
-        Err(not_started(&program, &error))
+        let mut command = Command::new(&program);
+        command.arg0(arg0).args(&secrets.options).args(args);
+        if let Some(file) = &self.file {
+            crate::descriptors::inherit(&mut command, file);
+        }
+        Err(not_started(&program, &command.exec()))
     }
 }
 
 /// Lets the program check its command line and do nothing else
 /// (design/architecture.md, section 3.3). The option is no option for users.
-fn check(program: &Path, arg0: &str, args: &[&str]) -> Result<(), Failure> {
-    let output = Command::new(program)
+fn check(program: &Path, arg0: &str, args: &[&str], file: Option<&File>) -> Result<(), Failure> {
+    let mut command = Command::new(program);
+    if let Some(file) = file {
+        crate::descriptors::inherit(&mut command, file);
+    }
+    let output = command
         .arg0(arg0)
         .arg("--runcil:check")
         .args(args)
@@ -257,7 +280,7 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
     let mut rest = args.iter().enumerate();
     while let Some((i, arg)) = rest.next() {
         if !arg.starts_with('-') || *arg == "-" {
-            hosts.validate()?;
+            hosts.validate(rcl_project::is_ansible(Path::new(arg)))?;
             return Ok(Request::Run(Box::new(Options {
                 link: link_mode(link, LinkMode::Objects)?,
                 offline,
@@ -317,6 +340,21 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
 fn only_shows(program: &[&str], scenario: &[&str]) -> bool {
     let mut args = program.iter().chain(scenario).peekable();
     args.peek().is_some() && args.all(|arg| matches!(*arg, "--help" | "-h" | "--list-tags"))
+}
+
+/// Whether an argument before a `--` lets the program only show its options or
+/// its tags. An argument after an option of the scenario can be its value.
+pub fn shows(args: &[&str]) -> bool {
+    let args = args.iter().take_while(|a| **a != "--");
+    let mut value = false;
+    for arg in args {
+        if !value && matches!(*arg, "--help" | "-h" | "--list-tags") {
+            return true;
+        }
+        value =
+            !value && arg.starts_with("--") && !arg.contains('=') && !FLAG_OPTIONS.contains(arg);
+    }
+    false
 }
 
 /// Whether the arguments ask for events as JSON, before a `--`.
