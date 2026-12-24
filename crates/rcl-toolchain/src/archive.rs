@@ -7,14 +7,15 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 use sha2::{Digest, Sha256};
 
-use crate::Error;
+use ureq::tls::RootCerts;
+
+use crate::{Error, http};
 
 /// The SHA-256 of a file, in lowercase hex.
 pub fn sha256_file(path: &Path) -> Result<String, Error> {
@@ -162,10 +163,15 @@ impl Network {
             let file = File::open(path).map_err(|e| Failed::Final(format!("{path}: {e}")))?;
             return self.receive(file, to, state);
         }
-        let response = agent(self.idle)
-            .get(url)
-            .call()
-            .map_err(|e| self.failed(e))?;
+        let response = http::agent(RootCerts::WebPki, |config| {
+            config
+                .timeout_resolve(Some(self.idle))
+                .timeout_connect(Some(Duration::from_secs(10)))
+                .timeout_per_read(Some(self.idle))
+        })
+        .get(url)
+        .call()
+        .map_err(|e| self.failed(e))?;
         state.total = response.body().content_length();
         if state.total.is_some_and(|n| n > self.limit) {
             return Err(self.too_large());
@@ -234,77 +240,6 @@ impl Network {
             }
             _ => Failed::Final(error.to_string()),
         }
-    }
-}
-
-/// The HTTP client: rustls on ring with the roots of webpki-roots. The
-/// default configuration of ureq takes the proxy from the variables
-/// `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.
-///
-/// ureq tries the addresses of a host one after the other and shares the
-/// time to connect among them, the first getting the most. A network
-/// without a route for IPv6 would spend all of it on the IPv6 addresses,
-/// which a resolver gives first, so [`Interleave`] alternates the families.
-fn agent(idle: Duration) -> ureq::Agent {
-    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-    use ureq::unversioned::transport::DefaultConnector;
-    // The design takes ring, the provider of the runtime. rustls marks it
-    // deprecated because ring has no post-quantum key exchange; a download
-    // is checked against its digest, so the connection protects no secret.
-    #[allow(deprecated)]
-    let crypto = Arc::new(rustls::crypto::ring::default_provider());
-    let config = ureq::Agent::config_builder()
-        .tls_config(
-            TlsConfig::builder()
-                .provider(TlsProvider::Rustls)
-                .unversioned_rustls_crypto_provider(crypto)
-                .root_certs(RootCerts::WebPki)
-                .build(),
-        )
-        .timeout_resolve(Some(idle))
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_per_read(Some(idle))
-        .build();
-    ureq::Agent::with_parts(config, DefaultConnector::new(), Interleave::default())
-}
-
-/// The resolver of ureq, with the addresses in the order IPv6, IPv4, IPv6
-/// and so on, starting with the family of the first address (RFC 8305,
-/// section 4).
-#[derive(Debug, Default)]
-struct Interleave(ureq::unversioned::resolver::DefaultResolver);
-
-impl ureq::unversioned::resolver::Resolver for Interleave {
-    fn resolve(
-        &self,
-        uri: &ureq::http::Uri,
-        config: &ureq::config::Config,
-        timeout: ureq::unversioned::transport::NextTimeout,
-    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
-        // The resolver of ureq reports a name without an address as an
-        // error of the connection, which another attempt could cure.
-        let addrs = self.0.resolve(uri, config, timeout).map_err(|e| match e {
-            ureq::Error::Io(_) => ureq::Error::HostNotFound,
-            e => e,
-        })?;
-        let Some(first) = addrs.first() else {
-            return Ok(addrs);
-        };
-        let (mut same, mut other): (Vec<_>, Vec<_>) =
-            addrs.iter().partition(|a| a.is_ipv6() == first.is_ipv6());
-        same.reverse();
-        other.reverse();
-        let mut out = self.empty();
-        while let Some(a) = same.pop() {
-            out.push(a);
-            if let Some(b) = other.pop() {
-                out.push(b);
-            }
-        }
-        while let Some(b) = other.pop() {
-            out.push(b);
-        }
-        Ok(out)
     }
 }
 

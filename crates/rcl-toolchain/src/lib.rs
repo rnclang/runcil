@@ -17,6 +17,7 @@
 //! variable.
 
 mod archive;
+pub mod http;
 mod lock;
 
 use std::collections::BTreeMap;

@@ -1,7 +1,7 @@
 //! `runcil.yaml`, the manifest of a project.
 
 use rcl_lint::Level;
-use rcl_project::{Manifest, SecretSource, parse_size};
+use rcl_project::{Manifest, SecretSource, VaultField, parse_size};
 
 /// The example of project.md, section 2, with more sources of secrets.
 const FULL: &str = r#"language: 1
@@ -69,6 +69,28 @@ fn only_the_language_is_required() {
             Manifest::parse(text.as_bytes()),
             Ok(Manifest::default()),
             "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_field_of_vault() {
+    for (more, kv) in [("", 2), (", kv: 1", 1), (", kv: 2", 2)] {
+        let text = format!(
+            "language: 1\nsecrets:\n  token:\n    \
+             vault: {{mount: team/secret, path: app/db, field: password{more}}}\n"
+        );
+        let manifest = Manifest::parse(text.as_bytes()).expect("a valid manifest");
+        let want = VaultField {
+            mount: "team/secret".into(),
+            path: "app/db".into(),
+            field: "password".into(),
+            kv,
+        };
+        assert_eq!(
+            manifest.secrets["token"],
+            SecretSource::Vault(want),
+            "{more}"
         );
     }
 }
@@ -168,11 +190,32 @@ fn errors_of_the_keys() {
 fn errors_of_secrets() {
     errors(&[
         (
-            "secrets:\n  a: {}\n  b: {env: B, file: b}\n  c: {vault: c}",
+            "secrets:\n  a: {}\n  b: {env: B, file: b}\n  c: {keychain: c}",
             &[
                 ("3:6: error: ", "one key"),
                 ("4:6: error: ", "one key"),
-                ("5:7: error RCL6103: ", "env, file and command"),
+                ("5:7: error RCL6103: ", "env, file, command and vault"),
+            ],
+        ),
+        (
+            "secrets:\n  a: {vault: c}\n  b: {vault: {mount: m, name: n}}",
+            &[
+                ("3:14: error RCL6103: ", "vault is a mapping"),
+                ("4:14: error RCL6103: ", "needs the key path"),
+                ("4:14: error RCL6103: ", "needs the key field"),
+                ("4:25: error RCL6103: ", "mount, path, field and kv"),
+            ],
+        ),
+        (
+            "secrets:\n  a: {vault: {mount: /m, path: a//b, field: \"\", kv: 3}}\n  b: {vault: {mount: .., path: a/, field: f, kv: \"2\"}}",
+            &[
+                ("3:22: error: ", "mount is a path of Vault"),
+                ("3:32: error: ", "path is a path of Vault"),
+                ("3:45: error: ", "field is empty"),
+                ("3:53: error RCL6103: ", "1 or 2"),
+                ("4:22: error: ", "mount is a path of Vault"),
+                ("4:32: error: ", "path is a path of Vault"),
+                ("4:50: error RCL6103: ", "1 or 2"),
             ],
         ),
         (

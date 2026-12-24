@@ -24,6 +24,7 @@ mod secrets;
 mod source;
 mod test;
 mod toolchain;
+mod vault;
 
 use std::process::ExitCode;
 

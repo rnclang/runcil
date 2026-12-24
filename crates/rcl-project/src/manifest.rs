@@ -64,6 +64,22 @@ pub enum SecretSource {
     /// The standard output of this program with its arguments. It has at
     /// least one element.
     Command(Vec<String>),
+    /// A field of a secret in a server of Vault.
+    Vault(VaultField),
+}
+
+/// A field of a secret that an engine of the type KV of a server of Vault
+/// keeps (secrets.md, section 8.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultField {
+    /// The path where the engine is mounted.
+    pub mount: String,
+    /// The path of the secret in the engine.
+    pub path: String,
+    /// The name of the field.
+    pub field: String,
+    /// The version of the engine, 1 or 2.
+    pub kv: u8,
 }
 
 /// An error of the manifest, at a line and a column of the file, both
@@ -360,7 +376,7 @@ impl Check {
                 continue;
             };
             if entries.len() != 1 {
-                let message = format!("{what} has one key: env, file or command");
+                let message = format!("{what} has one key: env, file, command or vault");
                 self.error(node.at, message);
             }
             for (key, value) in entries {
@@ -375,8 +391,13 @@ impl Check {
                         let words = words.into_iter().map(|(_, word)| word);
                         Some(SecretSource::Command(words.collect()))
                     }),
+                    "vault" => self.vault(value).map(SecretSource::Vault),
                     _ => {
-                        self.unknown(key, "the source of a secret", "env, file and command");
+                        self.unknown(
+                            key,
+                            "the source of a secret",
+                            "env, file, command and vault",
+                        );
                         None
                     }
                 };
@@ -385,6 +406,59 @@ impl Check {
                 }
             }
         }
+    }
+
+    fn vault(&mut self, node: &Node) -> Option<VaultField> {
+        let entries = self.map(node, "vault")?;
+        let (mut mount, mut path, mut field, mut kv) = (None, None, None, Some(2));
+        for (key, value) in entries {
+            match key.text.as_str() {
+                "mount" => mount = Some(self.vault_path(value, "mount")),
+                "path" => path = Some(self.vault_path(value, "path")),
+                "field" => field = Some(self.filled(value, "field")),
+                "kv" => kv = self.vault_version(value),
+                _ => self.unknown(key, "vault", "mount, path, field and kv"),
+            }
+        }
+        for (name, value) in [("mount", &mount), ("path", &path), ("field", &field)] {
+            if value.is_none() {
+                self.misfit(node.at, format!("vault needs the key {name}"));
+            }
+        }
+        Some(VaultField {
+            mount: mount??,
+            path: path??,
+            field: field??,
+            kv: kv?,
+        })
+    }
+
+    /// A path of Vault. A request would mean another one if a part were empty
+    /// or a step in the tree.
+    fn vault_path(&mut self, node: &Node, what: &str) -> Option<String> {
+        let path = self.filled(node, what)?;
+        if path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+            let message = format!(
+                "{what} is a path of Vault such as app/db: no / at an end, and no empty part, . or .."
+            );
+            self.error(node.at, message);
+            return None;
+        }
+        Some(path)
+    }
+
+    fn vault_version(&mut self, node: &Node) -> Option<u8> {
+        if let Value::Plain(text) = &*node.value {
+            match yaml::resolve(text) {
+                Plain::Int(Some(1)) => return Some(1),
+                Plain::Int(Some(2)) => return Some(2),
+                _ => {}
+            }
+        }
+        if !matches!(&*node.value, Value::Invalid) {
+            self.misfit(node.at, "kv is the version of the engine: 1 or 2");
+        }
+        None
     }
 
     fn limits(&mut self, node: &Node, manifest: &mut Manifest) {
