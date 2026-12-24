@@ -208,12 +208,14 @@ runcil: The run goes on at deploy@app1.example.com.
 - Secrets come from the sources of the next section, on this computer. Without
   a source `runcil` asks for the value. It sends the values through the
   connection, and no file and no command line there has them.
-- The program has no terminal there. So it cannot ask for anything, and
-  `--ask-password` is an error.
+- The file of `--identity-file` comes from this computer too, and `runcil` asks
+  here for the passwords of `--ask-password` and `--ask-become-password`.
 
 The machine needs `sh` with the usual tools, and x86-64 or ARM64 with Linux or
-macOS. Programs and reports are in `~/.local/state/runcil/remote`, for root in
-`/var/lib/runcil/remote`, and only that user can read them. `--remote-dir` names
+macOS. Programs and reports are in `~/.local/state/runcil/remote`, or below
+`$XDG_STATE_HOME` if the login there sets it. For root they are in
+`/var/lib/runcil/remote`, and on macOS in `/var/db/runcil/remote`. Only that user
+can read them. `--remote-dir` names
 another directory, for example if the home directory allows no programs.
 `attach` and `cancel` need the same option then. A program that was not used for
 a week and a run that ended more than 30 days ago are removed at the next

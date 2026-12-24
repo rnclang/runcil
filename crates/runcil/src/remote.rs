@@ -8,7 +8,7 @@
 
 mod call;
 mod screen;
-mod signals;
+pub mod signals;
 
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write as _};

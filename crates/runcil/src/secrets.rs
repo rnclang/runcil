@@ -66,6 +66,7 @@ impl Sources {
             return Ok(sources);
         }
         let mut check = (!line.once).then_some(check);
+        let mut ask = || check.take().map_or(Ok(()), |check| check());
         let mut failed = HashMap::new();
         let environment = |name: &str| std::env::var_os(name);
         let mut vault = Vault::new(&environment);
@@ -75,7 +76,9 @@ impl Sources {
             .collect();
         if let Some(fd) = line.more.and_then(|number| number.parse().ok()) {
             // A value of an option comes before that of the manifest. So the
-            // names are read here, and the program reads them once more.
+            // names are read here, and the program reads them once more. The
+            // text can take its time too.
+            ask()?;
             let (values, again) = several(fd, &names)
                 .map_err(|e| Failure::Refused(format!("runcil: the option --secrets-fd: {e}")))?;
             sources.values = values;
@@ -91,9 +94,7 @@ impl Sources {
                     sources.add("--secret-file", name, root.join(path));
                 }
                 Some(source @ (SecretSource::Command(_) | SecretSource::Vault(_))) => {
-                    if let Some(check) = check.take() {
-                        check()?;
-                    }
+                    ask()?;
                     let pipe = match source {
                         SecretSource::Command(words) => output(words, root),
                         SecretSource::Vault(source) => field(&mut vault, source),
@@ -324,12 +325,30 @@ pub fn gather(
     args: &[&str],
 ) -> Result<String, Failure> {
     let (scenario, variables) = entry(plan);
-    let sources = Sources::obtain(plan, manifest, root, args, &|| Ok(()))?;
     let line = CommandLine::of(scenario, variables, args);
+    // The program on the machine gets another descriptor, so it does not see
+    // these errors.
+    let wrong = |what: &str| Err(Failure::Refused(format!("runcil: --secrets-fd {what}")));
+    let mut given = line
+        .options
+        .iter()
+        .filter(|(_, name, _)| *name == "secrets-fd");
+    if let Some((_, _, number)) = given.next() {
+        let number = number.and_then(|number| number.parse::<i32>().ok());
+        if number.is_none_or(|number| number < 0) {
+            return wrong("needs the number of a file descriptor");
+        }
+        if given.next().is_some() {
+            return wrong("is given twice");
+        }
+    }
+    let sources = Sources::obtain(plan, manifest, root, args, &|| Ok(()))?;
     let mut values = serde_json::Map::new();
     let mut errors = Vec::new();
-    for secret in &scenario.secrets {
-        let Variable { name, ty, .. } = &variables[secret.var as usize];
+    // The wrapper of a run over an inventory has the secrets of the scenario
+    // and its own, such as the key of the login.
+    for secret in &plan.scenario.secrets {
+        let Variable { name, ty, .. } = &plan.variables[secret.var as usize];
         let given = line.secrets.get(name.as_str()).copied();
         let added = sources.options.chunks(2).find_map(|option| {
             let value = option[1].to_str()?.strip_prefix(name)?.strip_prefix('=')?;
@@ -447,7 +466,7 @@ pub fn moved<'a>(plan: &Plan, args: &[&'a str]) -> Moved<'a> {
     let mut moved = Moved {
         rest: Vec::new(),
         secrets: Vec::new(),
-        asks: !line.prints && !scenario.secrets.is_empty(),
+        asks: !line.prints && (!plan.scenario.secrets.is_empty() || line.more.is_some()),
         progress: false,
     };
     let mut at = 0;

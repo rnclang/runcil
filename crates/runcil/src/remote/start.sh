@@ -8,8 +8,11 @@ rr_base make
 rr_run=$rr_dir/runs/$rr_id
 printf 'dir %s\n' "$rr_run"
 if [ ! -e "$rr_run/report" ]; then
+	# A start on another connection removes old programs. The mark comes first,
+	# because the secrets can take a person some time.
+	rr_e=$( (printf x >"programs/$rr_digest.used") 2>&1) || rr_fail "$rr_e"
 	[ -x "programs/$rr_digest" ] || rr_fail "the program is not there any longer"
-	mkdir -p "$rr_run" 2>/dev/null
+	rr_e=$(mkdir -p "$rr_run" 2>&1) || rr_fail "$rr_e"
 	rr_files || rr_fail "the directory $rr_run cannot be written"
 	# rr_try ARGUMENT...: lets the program check its command line.
 	rr_try() {
@@ -33,10 +36,9 @@ if [ ! -e "$rr_run/report" ]; then
 	# complete.
 	IFS= read -r rr_line || exit 1
 	# Only one call can make the file. The program starts once.
-	if (set -C && : >"$rr_run/report") 2>/dev/null; then
+	if rr_e=$( (set -C && : >"$rr_run/report") 2>&1); then
 		# What nobody needs any more: programs, runs that ended or whose
 		# program is gone, and what a start left that was cut off.
-		printf x >"programs/$rr_digest.used"
 		find programs -type f ! -name '*.used' -mtime +6 2>/dev/null | while IFS= read -r rr_f; do
 			[ -n "$(find "$rr_f.used" -mtime -7 2>/dev/null)" ] || rm -f "$rr_f" "$rr_f.used"
 		done
@@ -71,6 +73,8 @@ $rr_begin"
 			printf '%s\n' $? >"$rr_run/status.new"
 			mv -f "$rr_run/status.new" "$rr_run/status"
 		) </dev/null >/dev/null 2>&1 &
+	elif [ ! -e "$rr_run/report" ]; then
+		rr_fail "$rr_e"
 	fi
 	rr_line=
 fi

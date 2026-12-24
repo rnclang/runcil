@@ -28,6 +28,7 @@ const HANG: Duration = Duration::from_secs(60);
 /// - `freeze N`: the same, but the machine does not notice it.
 /// - `drop N`: the connection is lost after N bytes of the input behind the
 ///   script.
+/// - `deaf`: nothing comes from this side, and nobody notices.
 const SSH: &str = r#"#!/bin/sh
 echo "$*" >>"$FAR/calls"
 while :; do
@@ -50,6 +51,7 @@ unset XDG_STATE_HOME RUNCIL_SECRET_token
 size=${1#*count=}
 size=${size%% *}
 case "$plan" in
+deaf) exec sleep 60 ;;
 refuse) echo "ssh: connect to host $FAR: Connection refused" >&2; exit 255 ;;
 cut | freeze)
     rm -f "$FAR/pipe"
@@ -374,6 +376,21 @@ fn an_error_before_the_start_ends_the_command() {
     let out = text(&output.stdout);
     assert!(out.contains("/files/0/good.yaml\n"), "{out}");
 
+    // The directory of the runs cannot be written. The tool does not try again
+    // and again.
+    let runs = far.dir.join("home/.local/state/runcil/remote/runs");
+    let mode = |mode| fs::set_permissions(&runs, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let output = far.runcil(&["run", "--remote=far", "hello.rcl"]);
+    mode(0o700);
+    // SAFETY: geteuid(2) cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        let all = report(&output);
+        assert!(all.contains("Permission denied"), "{all}");
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(far.home("starts"), "start\n");
+    }
+
     // Others can enter the directory.
     let dir = far.dir.join("home/open");
     fs::create_dir(&dir).unwrap();
@@ -500,6 +517,22 @@ fn the_secrets_come_from_here() {
     );
     assert_eq!(output.status.code(), Some(2));
 
+    // A number that is none is an error here too, although the program there
+    // gets a descriptor of its own.
+    for (args, want) in [
+        (&["login.rcl", "--secrets-fd=x"][..], "needs the number"),
+        (&["hello.rcl", "--secrets-fd", "-1"], "needs the number"),
+        (
+            &["login.rcl", "--secrets-fd=5", "--secrets-fd=5"],
+            "is given twice",
+        ),
+    ] {
+        let output = values("{}", &[&["--remote=far"], args].concat());
+        let all = report(&output);
+        assert!(all.contains(want), "{args:?}: {all}");
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {all}");
+    }
+
     let missing = far.runcil(&[
         "run",
         "--remote=far",
@@ -520,6 +553,28 @@ fn the_secrets_come_from_here() {
     let output = values(object, &["--no-cache", "login.rcl", "--secrets-fd=5"]);
     let want = format!("--secrets-fd=5\n{object}");
     assert_eq!(text(&output.stdout), want, "{}", report(&output));
+}
+
+/// The key of the login to the hosts of an inventory is a file of this
+/// computer, and a secret of the program.
+#[test]
+fn the_key_for_the_hosts_comes_from_here() {
+    let far = Far::new("key", &[]);
+    let write = |name: &str, text: &str| fs::write(far.world.dir.join(name), text).unwrap();
+    write("hosts.yaml", "hosts:\n  web1: {address: 10.0.0.11}\n");
+    write("key", "not a real key\n");
+    write("site.rcl", "file \"/etc/motd\", content: \"hi\\n\"\n");
+    let output = far.runcil(&[
+        "run",
+        "--remote=far",
+        "--inventory=hosts.yaml",
+        "--identity-file=key",
+        "site.rcl",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", report(&output));
+    assert_eq!(far.home("secrets"), "{\"identity\":\"not a real key\"}\n");
+    let out = text(&output.stdout);
+    assert!(!out.contains("secret-file"), "{out}");
 }
 
 /// The id that a message of `run` names.
@@ -578,6 +633,22 @@ fn a_run_outlives_the_tool() {
     assert!(report(&again).contains("has ended already"));
     assert_eq!(again.status.code(), Some(0));
 
+    // A run that has only its report is starting, or its start was cut off.
+    let starting = "0b8f3c52-6a51-4a0e-9d1b-2f6f0c9f1a78";
+    let run = far.dir.join("home/.local/state/runcil/remote/runs");
+    let run = run.join(starting);
+    fs::create_dir(&run).unwrap();
+    fs::write(run.join("report"), "").unwrap();
+    let early = far.runcil(&["cancel", "far", starting]);
+    assert!(report(&early).contains("still starting"));
+    assert_eq!(early.status.code(), Some(2));
+    let time = std::time::SystemTime::now() - Duration::from_secs(300);
+    let file = fs::File::open(run.join("report")).unwrap();
+    file.set_modified(time).unwrap();
+    let late = far.runcil(&["cancel", "far", starting]);
+    assert!(report(&late).contains("has ended already"));
+    fs::remove_dir_all(&run).unwrap();
+
     // The machine lost the program and everything that knew about it.
     let id = start();
     let run = far.runs().into_iter().find(|r| r.ends_with(&id)).unwrap();
@@ -608,6 +679,30 @@ fn a_run_outlives_the_tool() {
         assert!(all.contains(want), "{args:?}: {all}");
         assert_eq!(output.status.code(), Some(2), "{args:?}: {all}");
     }
+}
+
+/// A connection that takes nothing holds the tool no longer than until a
+/// signal, also if the tool has more to say than a pipe takes.
+#[test]
+fn a_signal_ends_a_call_that_takes_nothing() {
+    let ready = Far::new("deaf-ready", &[]).ready();
+    let cut = format!("cut {}", ready + 40);
+    let far = Far::new("deaf", &["pass", "pass", &cut, "deaf"]);
+    let large = "good\n".to_owned() + &"x".repeat(300_000);
+    fs::write(far.world.dir.join("large.yaml"), large).unwrap();
+    let args = ["run", "--remote=far", "hello.rcl", "--args-file=large.yaml"];
+    let mut command = far.command(&args);
+    let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+    until("the tool does not call again", || {
+        let calls = fs::read_to_string(far.dir.join("calls"));
+        calls.is_ok_and(|calls| calls.lines().count() == 4)
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let start = Instant::now();
+    // SAFETY: kill(2) touches no memory, and the child is not reaped.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert!(start.elapsed() < Duration::from_secs(20));
 }
 
 #[test]

@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
@@ -83,7 +83,7 @@ impl Host {
         let mut input = child.stdin.take();
         if let Some(input) = &mut input {
             // A connection that failed shows in the answer.
-            let _ = input.write_all(script.as_bytes());
+            let _ = write(input, script.as_bytes());
         }
         Ok(Call {
             output: child.stdout.take().expect("the output is a pipe"),
@@ -111,11 +111,11 @@ pub struct Call {
 }
 
 impl Call {
-    /// The input of the script. A write fails if the connection is gone, and
-    /// the next answer says why.
+    /// The input of the script. A write fails if the connection is gone or a
+    /// signal came, and the next answer says why.
     pub fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
         match &mut self.input {
-            Some(input) => input.write_all(bytes).and_then(|()| input.flush()),
+            Some(input) => write(input, bytes),
             None => Ok(()),
         }
     }
@@ -131,15 +131,7 @@ impl Call {
             if signals::came() {
                 return Err(Broken::Signal);
             }
-            let mut poll = libc::pollfd {
-                fd: self.output.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: `poll` is one entry, and `output` keeps its descriptor
-            // open.
-            let ready = unsafe { libc::poll(&raw mut poll, 1, SLICE.as_millis() as libc::c_int) };
-            if ready <= 0 {
+            if !ready(self.output.as_raw_fd(), libc::POLLIN) {
                 continue;
             }
             let mut piece = [0; 16 << 10];
@@ -228,6 +220,42 @@ impl Drop for Call {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Writes `bytes`, but not longer than until a signal asks this tool to end:
+/// an `ssh` without a connection takes nothing until it notices the loss.
+fn write(mut input: &ChildStdin, mut bytes: &[u8]) -> io::Result<()> {
+    // SAFETY: fcntl(2) with F_SETFL changes the flags of a descriptor that
+    // `input` keeps open. The other end of the pipe has flags of its own.
+    if unsafe { libc::fcntl(input.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    while !bytes.is_empty() {
+        if signals::came() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        match input.write(bytes) {
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                ready(input.as_raw_fd(), libc::POLLOUT);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Waits until the open descriptor `fd` is ready for `events`, or for a
+/// moment. Gives whether it is ready.
+fn ready(fd: RawFd, events: libc::c_short) -> bool {
+    let mut poll = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    // SAFETY: `poll` is one entry.
+    unsafe { libc::poll(&raw mut poll, 1, SLICE.as_millis() as libc::c_int) > 0 }
 }
 
 /// A word that no other call has.

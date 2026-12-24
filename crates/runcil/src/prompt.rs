@@ -4,6 +4,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 
+use crate::remote::signals::{self, Held};
+
 /// The terminal as it was. Dropping this restores it.
 struct Restore<'a>(&'a File, libc::termios);
 
@@ -14,9 +16,30 @@ impl Drop for Restore<'_> {
     }
 }
 
+/// Waits until the terminal has a key, or for a moment. Gives whether it has
+/// one. poll(2) of macOS does not know terminals, so this is select(2).
+fn typed(tty: &File) -> bool {
+    let fd = tty.as_raw_fd();
+    if usize::try_from(fd).is_ok_and(|fd| fd >= libc::FD_SETSIZE) {
+        return true;
+    }
+    let mut wait = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 200_000,
+    };
+    // SAFETY: zeros are an empty set, `fd` is open and below FD_SETSIZE, and
+    // select(2) writes only into the set and the time.
+    unsafe {
+        let mut set: libc::fd_set = std::mem::zeroed();
+        libc::FD_SET(fd, &raw mut set);
+        let none = std::ptr::null_mut();
+        libc::select(fd + 1, &raw mut set, none, none, &raw mut wait) > 0
+    }
+}
+
 /// Asks `question` on the terminal of this process and gives the line that was
-/// typed, without its end. `None` without a terminal. Ctrl+C ends the process
-/// as everywhere, with the terminal as it was.
+/// typed, without its end. `None` without a terminal. Ctrl+C and the signals
+/// that end a process do so as everywhere, with the terminal as it was.
 pub fn ask(question: &str) -> io::Result<Option<Vec<u8>>> {
     let tty = OpenOptions::new().read(true).write(true).open("/dev/tty");
     let Ok(tty) = tty else { return Ok(None) };
@@ -26,6 +49,7 @@ pub fn ask(question: &str) -> io::Result<Option<Vec<u8>>> {
     if unsafe { libc::tcgetattr(tty.as_raw_fd(), &raw mut modes) } == -1 {
         return Err(io::Error::last_os_error());
     }
+    let held = Held::new();
     let restore = Restore(&tty, modes);
     // The keys come one by one. Otherwise a signal could end this process
     // while the terminal shows nothing.
@@ -37,6 +61,12 @@ pub fn ask(question: &str) -> io::Result<Option<Vec<u8>>> {
     write!(&tty, "{question}: ")?;
     let mut line = Vec::new();
     let end = loop {
+        if signals::came() {
+            break Err(io::ErrorKind::Interrupted.into());
+        }
+        if !typed(&tty) {
+            continue;
+        }
         let mut key = [0];
         match (&tty).read(&mut key) {
             Ok(0) => break Err(io::ErrorKind::UnexpectedEof.into()),
@@ -58,6 +88,7 @@ pub fn ask(question: &str) -> io::Result<Option<Vec<u8>>> {
     };
     let _ = writeln!(&tty);
     drop(restore);
+    drop(held);
     if end? {
         // SAFETY: raise(3) sends the signal to this process.
         unsafe { libc::raise(libc::SIGINT) };
