@@ -403,6 +403,207 @@ const ROWS: &[Row] = &[
         lacks: &[],
     },
     Row {
+        name: "items of a loop that command splits",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: systemctl {{ item }}\n      loop: [\"enable web\", \"start web\"]\n    - command: ls {{ item.name }} {{ item.args }}\n      loop: [{name: a, args: \"x y\"}, {name: b, args: z}]\n    - command: ls \"{{ item }}\" {{ item }}\n      loop: [\"a*\", \"b;c\"]\n    - command: ls \"{{ item }}\"\n      loop: [\"a b\", \"\"]\n    - command: ls {{ item }} end\n      loop: [\"a\", \"\"]\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"systemctl $(split(item, \" \"))\":",
+            "exec \"ls $(item.name) $(split(item.args, \" \"))\":",
+            "exec \"ls $item $item\":",
+            "exec \"ls $item\":",
+            "exec \"ls $([w for w in regex.split(item, '\\s+') when w != \"\"]) end\":",
+        ],
+        lacks: &["note"],
+    },
+    Row {
+        name: "items of a loop that Ansible reads or expands in command",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: ls {{ item }}\n      loop: [\"a 'b c'\"]\n    - command: ls --x={{ item }}\n      loop: [\"a b\"]\n    - command: ls {{ item }}\n      loop: [a, \"~/b\"]\n    - command:\n        argv: [ls, \"{{ item }}\"]\n      loop: [\"$HOME/b\"]\n    - command: ls {{ item | join(' ') }}\n      loop: [[\"a b\"], [\"c\"]]\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: item can be \"a 'b c'\", and Ansible splits it and reads its quotes: make the value a list[string]",
+            "a.yml:5: not converted: item can be \"a b\", and Ansible splits it",
+            "a.yml:7: not converted: item can be \"~/b\", and Ansible puts a home directory in the place of ~",
+            "a.yml:9: not converted: item can be \"$HOME/b\", and Ansible puts the variable HOME of the environment",
+            "a.yml:12: not converted: an element of item can be \"a b\"",
+        ],
+        lacks: &["exec"],
+    },
+    Row {
+        name: "items of a loop in a script",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - shell: rm -rf {{ item }}\n      loop: [\"/srv/cache/*\", \"/srv/a /srv/b\"]\n    - shell: ls \"{{ item }}\"\n      loop: [\"a b\", \"*;\"]\n    - shell: ls \"{{ item }}\"\n      loop: [\"$HOME\"]\n    - shell: ls {{ item }}\n      loop: [\"/srv/a\", \"b.txt\"]\n    - shell: ls {{ item | join(' ') }}\n      loop: [[\"a b\"], [\"c\"]]\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec [\"/bin/sh\", \"-c\", \"rm -rf $item\"]:\n    each: item in [\"/srv/cache/*\", \"/srv/a /srv/b\"]",
+            "script: f|-\n        ls \"$item\"",
+            "exec [\"/bin/sh\", \"-c\", \"ls \\\"$item\\\"\"]:",
+            "sh \"ls $item\":\n    each: item in [\"/srv/a\", \"b.txt\"]",
+            "exec [\"/bin/sh\", \"-c\", \"ls $(join(item, \" \"))\"]:",
+        ],
+        lacks: &["note"],
+    },
+    Row {
+        name: "empty variables and variables with several words in a command",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    none1: \"\"\n    opts: \"-a -b\"\n    dir: /srv\n  tasks:\n    - command: ls {{ none1 }} {{ opts }} \"{{ none1 }}\" end\n    - shell: ls {{ none1 }} {{ opts }} end\n    - command: ls {{ dir }} \"{{ opts }}\"\n    - shell: ls {{ dir }}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"ls -a -b $none1 end\"",
+            "sh \"ls  -a -b end\"",
+            "exec \"ls $dir $opts\"",
+            "sh \"ls $dir\"",
+        ],
+        lacks: &["note"],
+    },
+    Row {
+        name: "defaults of parameters in a command",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: ls {{ a | default('') }} end\n    - command: ls {{ b | default('-x -y') }}\n    - command: ls {{ c | default('x') }}\n    - command: ls {{ d }} {{ n | int }}\n    - command: ls {{ c | default('x') }}\n    - shell: ls {{ a | default('') }}\n    - shell: ls {{ e }}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"ls $([w for w in regex.split(a, '\\s+') when w != \"\"]) end\"",
+            "exec \"ls $([w for w in regex.split(b, '\\s+') when w != \"\"])\"",
+            "exec \"ls $c\"",
+            "exec \"ls $d $n\"",
+            "exec [\"/bin/sh\", \"-c\", \"ls $a\"]",
+            "sh \"ls $e\"",
+            "a.yml:3: note: the value of a is split at white space, and Ansible also reads quotes in it",
+            "a.yml:5: note: the value of c is one word in a command: Ansible reads the spaces, quotes and other signs in it as a part of the command",
+            "a.yml:6: note: the value of d is one word",
+            "a.yml:9: note: the value of e is one word",
+        ],
+        lacks: &[
+            "a.yml:7: note",
+            "a.yml:8: note: the value of a is one word",
+            "value of n",
+        ],
+    },
+    Row {
+        name: "facts and names of hosts in a command",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: ls {{ ansible_architecture }} {{ inventory_hostname }}\n    - command: ls {{ ansible_distribution_release }}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "exec \"ls $(system.machine) $(host.name)\"",
+            "note: the value of system.os.codename ?? \"\" is one word",
+        ],
+        lacks: &["value of system.machine", "value of host.name"],
+    },
+    Row {
+        name: "a command that is only a variable",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: \"{{ line }}\"\n    - shell: \"{{ script }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:3: not converted: the whole command comes from line, whose text the input does not give",
+            "exec [\"/bin/sh\", \"-c\", script]",
+        ],
+        lacks: &["exec \"$line\""],
+    },
+    Row {
+        name: "the values of or and and",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    dir: \"\"\n    n: 0\n    on1: true\n  tasks:\n    - debug: {msg: \"{{ dir or '/srv' }}\"}\n    - debug: {msg: \"x{{ n or 5 }}\"}\n    - debug: {msg: \"{{ on1 and 'a' or 'b' }}\"}\n    - debug: {msg: \"{{ given or dir or 'c' }}\"}\n    - debug: {msg: \"{{ dir and 'x' }}|{{ n and 7 }}|{{ 'no' or 'x' }}\"}\n    - debug: {msg: \"{{ (dir or 'a') ~ 'b' }}\"}\n    - debug: {msg: \"{{ on1 and n == 0 }}\"}\n    - copy: {dest: /srv/a, content: \"{{ dir or 'c' }}\"}\n    - copy: {dest: /srv/b, content: \"{{ (names or ['d']) | join(',') }}\"}\n      when: dir or n and on1\n    - set_fact: {chosen: \"{{ dir or 'e' }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "message dir if dir != \"\" else \"/srv\"\n",
+            "message \"x$(n if n != 0 else 5)\"",
+            "message \"a\" if on1 else \"b\"\n",
+            "message given if given != \"\" else dir if dir != \"\" else \"c\"\n",
+            "message \"$(\"x\" if dir != \"\" else \"\")|$(7 if n != 0 else 0)|no\"",
+            "message \"$(dir if dir != \"\" else \"a\")b\"",
+            "message \"True\" if on1 and n == 0 else \"False\"",
+            "content: dir if dir != \"\" else \"c\"",
+            "when: dir != \"\" or n != 0 and on1",
+            "join(names if len(names) > 0 else [\"d\"], \",\")",
+            "chosen: dir if dir != \"\" else \"e\"",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "the values of or and and in a template",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {dir: \"\", n: 0, on1: true}\n  tasks:\n    - template: {src: a.j2, dest: /srv/a}\n",
+            ),
+            (
+                "templates/a.j2",
+                "{{ dir or '/srv' }}/data {{ on1 and 'a' or 'b' }}\n{% if dir or n %}\nx={{ n or 5 }}\n{% endif %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "when: dir != \"\" or n != 0",
+            "text: \"x=$(n if n != 0 else 5)\"",
+        ],
+        lacks: &["\"True\""],
+    },
+    Row {
+        name: "a default of a role that is empty or has several words",
+        files: &[
+            ("site.yml", "- hosts: all\n  roles: [app]\n"),
+            (
+                "roles/app/defaults/main.yml",
+                "extra_args: \"\"\nopts: \"-a -b\"\n",
+            ),
+            (
+                "roles/app/tasks/main.yml",
+                "- command: \"printf '<%s>' run {{ extra_args }} {{ opts }} end\"\n- shell: \"printf '<%s>' run {{ extra_args }} {{ opts }} end\"\n",
+            ),
+        ],
+        paths: &["site.yml"],
+        status: 0,
+        has: &[
+            "printf '<%s>' run $([w for w in regex.split(extra_args, '\\s+') when w != \"\"])\n        $([w for w in regex.split(opts, '\\s+') when w != \"\"]) end\n",
+            "exec [\"/bin/sh\", \"-c\", \"printf '<%s>' run $extra_args $opts end\"]",
+            "note: the value of extra_args is split at white space",
+            "note: the value of opts is split at white space",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "operands of or and and with different types",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    dir: \"\"\n    n: 0\n    on1: false\n  tasks:\n    - debug: {msg: \"{{ dir or n }}\"}\n    - debug: {msg: \"x{{ on1 and 'a' }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:7: not converted: or gives one of its operands in Jinja2, and these have different types: write the value with if and else",
+            "a.yml:8: not converted: and gives one of its operands in Jinja2",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "a word null in a command",
         files: &[(
             "a.yml",

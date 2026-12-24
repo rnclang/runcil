@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use crate::jinja::{self, Expr, Piece};
 use crate::play::{Play, Reason, ident, template_file};
 use crate::source::{self, Section, Template, Value};
-use crate::typed::{Absent, Code, Part, Ty, Typed, inserted, level};
+use crate::typed::{Absent, Code, Given, Part, Ty, Typed, inserted, level};
 
 /// What the template that is being converted takes from the scenario. A
 /// template sees only its parameters.
@@ -808,6 +808,7 @@ fn string_code(code: String, level: u8) -> Code {
         level,
         string: true,
         known: None,
+        given: Given::default(),
     }
 }
 

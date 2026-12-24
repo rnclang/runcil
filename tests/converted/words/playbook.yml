@@ -1,0 +1,83 @@
+# Writes the arguments that programs get from commands with values in them,
+# and the values of `or` and `and`.
+- name: Values in commands
+  hosts: all
+  vars:
+    words: /srv/words
+    empty: ""
+    options: "-a  -b"
+    directories: [/srv/a, "/srv/b c"]
+    quoted: 'x "y z" w'
+    count: 0
+    top: 5
+    fast: true
+    debug: false
+  tasks:
+    - name: Create the directory
+      file:
+        path: "{{ words }}"
+        state: directory
+
+    - name: Write a program that writes its arguments
+      copy:
+        dest: "{{ words }}/record"
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          file=/srv/words/$1
+          shift
+          for word; do printf '<%s>' "$word"; done >> "$file"
+          echo >> "$file"
+
+    - name: Split the variables of the play
+      command: "{{ words }}/record play {{ empty }} {{ options }} --x={{ options }} '{{ options }}' \"{{ empty }}\" {{ quoted }}"
+
+    - name: Split the items of a loop
+      command: "{{ words }}/record items {{ item }}"
+      loop: ["one two", three]
+
+    - name: Leave out an empty item
+      command: "{{ words }}/record empty {{ item }} end"
+      loop: [one, "", "two  three"]
+
+    - name: Split a field of an item
+      command: "{{ words }}/record fields {{ item.name }} {{ item.args }}"
+      loop:
+        - {name: one, args: "x y"}
+        - {name: two, args: z}
+
+    - name: Keep a quoted item and the signs of a shell
+      command: "{{ words }}/record signs {{ item }} \"{{ item }}\""
+      loop: ["*", "a;b", "a|b"]
+
+    - name: Split the elements of a list
+      command: "{{ words }}/record list {{ item }}"
+      loop: "{{ directories }}"
+
+    - name: Split the default of a parameter
+      command: "{{ words }}/record default {{ first | default('') }} {{ second | default('p q') }} end"
+
+    - name: Let the shell read the items
+      shell: "{{ words }}/record script {{ item }}"
+      loop: ["one two", "a; {{ words }}/record script b", "$((1+2))", "'q r'", ""]
+
+    - name: Let the shell read the items between quotes
+      shell: "{{ words }}/record between \"{{ item }}\""
+      loop: ["one two", "a;b", "*", "$((1+2))", ""]
+
+    - name: Let the shell read a list and a default
+      shell: "{{ words }}/record joined {{ directories | join(' ') }} {{ second | default('p q') }} {{ quoted }}"
+
+    - name: Choose a value
+      set_fact:
+        chosen: "{{ empty or 'c d' }}"
+
+    - name: Write the values
+      copy:
+        dest: "{{ words }}/values"
+        content: |
+          {{ empty or '/srv' }} {{ chosen }}
+          {{ count or 5 }} {{ top or 6 }} {{ count and top }} {{ top and 7 }}
+          {{ fast and 'a' or 'b' }} {{ debug and 'a' or 'b' }}
+          {{ empty or first | default('') or 'z' }}
+          {{ fast or debug }} {{ fast and debug }}

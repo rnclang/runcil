@@ -14,7 +14,7 @@ use crate::play::{
 };
 use crate::roles::Give;
 use crate::source::{self, Item, Value};
-use crate::typed::{Ty, Typed, level};
+use crate::typed::{Given, Ty, Typed, level};
 use crate::value::{self, Scalar};
 use crate::yaml::Node;
 
@@ -355,7 +355,7 @@ impl Play<'_> {
                 let b = p.vault(name, line);
                 p.bind(name, b);
             } else {
-                p.unread_value(line, name, reason);
+                p.unread_value(line, name, Ty::Str, reason);
             }
         });
     }
@@ -418,6 +418,8 @@ impl Play<'_> {
             }
         }
         let secret = values.iter().any(|(_, t)| t.secret);
+        let given = values.iter().map(|(_, t)| t.given.clone());
+        let given = given.reduce(Given::or).unwrap_or_default();
         let mut groups: Vec<(Vec<String>, Value)> = Vec::new();
         for (system, t) in values {
             let value = t.to_value();
@@ -433,6 +435,7 @@ impl Play<'_> {
             .collect();
         let t = Typed {
             secret,
+            given,
             ..Typed::new("", ty, level::ATOM)
         };
         Ok((Value::Match(subject.to_owned(), groups), t, reads))

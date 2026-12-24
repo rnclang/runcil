@@ -307,7 +307,7 @@ fn printed(text: &str) -> String {
 /// Why the text of a path or of a word of a command is not converted: Ansible
 /// puts a home directory in for `~` at its start, and the value of a variable
 /// of the environment for `$NAME`.
-fn expanded(text: &str) -> Option<String> {
+pub(crate) fn expanded(text: &str) -> Option<String> {
     if text.starts_with('~') {
         return Some(
             "Ansible puts a home directory in the place of ~; write that directory, or read it with facts.user"
@@ -341,7 +341,7 @@ pub fn joined_and(parts: &[Typed]) -> Typed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::typed::{Code, level};
+    use crate::typed::{Code, Given, level};
 
     #[test]
     fn words_are_quoted_for_a_command_line() {
@@ -352,6 +352,7 @@ mod tests {
                 level: level::ATOM,
                 string: true,
                 known: None,
+                given: Given::default(),
             })
         };
         let rows = [

@@ -1,0 +1,5 @@
+#!/bin/sh
+file=/srv/words/$1
+shift
+for word; do printf '<%s>' "$word"; done >> "$file"
+echo >> "$file"

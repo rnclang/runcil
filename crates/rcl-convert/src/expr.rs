@@ -9,7 +9,8 @@ use crate::jinja::{self, Args, Expr, Op, Piece};
 use crate::play::{Found, Play, Reason};
 use crate::roles::{Give, Take};
 use crate::source;
-use crate::typed::{Absent, Field, Kind, Part, Ty, Typed, level};
+use crate::typed::{Absent, Field, Given, Kind, Part, Ty, Typed, level};
+use crate::uses::operand_type;
 use crate::value::{Scalar, is_name};
 
 /// The names of distributions in Ansible, and their `ID` in os-release.
@@ -105,8 +106,8 @@ impl Play<'_> {
                 }
             }
             Expr::Not(a) => Ok(self.truth(a, line)?.negated()),
-            Expr::And(a, b) => self.and(a, b, line),
-            Expr::Or(a, b) => self.or(a, b, line),
+            Expr::And(a, b) => self.and_value(a, b, want, line),
+            Expr::Or(..) => self.or_value(&alternatives(e), want, line),
             Expr::If(a, test, b) => {
                 let Some(b) = b else {
                     return Err("an if without else is not converted: write the other value".into());
@@ -116,23 +117,8 @@ impl Play<'_> {
                     .under(&test.yes, |p| p.expr(a, want, line))?
                     .present()?;
                 let other = self.under(&test.no, |p| p.expr(b, want, line))?.present()?;
-                if let Some(constant) = test.constant() {
-                    return Ok(if constant { then } else { other });
-                }
-                let ty = then
-                    .ty
-                    .common(&other.ty)
-                    .ok_or("the two values of an if have different types")?;
-                let code = format!(
-                    "{} if {} else {}",
-                    then.at(level::ELSE),
-                    test.at(level::ELSE),
-                    other.at(level::IF)
-                );
-                Ok(Typed {
-                    secret: then.secret || other.secret,
-                    ..Typed::new(code, ty, level::IF)
-                })
+                choice(&test, then, other)
+                    .ok_or_else(|| "the two values of an if have different types".into())
             }
             Expr::Op(op, a, b) => self.operator(*op, a, b, want, line),
             Expr::Filter(a, name, args) => self.filter(a, name, args, want, line),
@@ -169,6 +155,90 @@ impl Play<'_> {
         self.st.known.iter().any(|k| k == code)
     }
 
+    /// The value of `a and b`, which is one of the operands: `b` where `a`
+    /// counts as true, and else `a`.
+    fn and_value(
+        &mut self,
+        a: &Expr,
+        b: &Expr,
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        let (left, right) = (operand_type(a), operand_type(b));
+        let first = self.expr(a, right.as_ref().or(want), line)?.present()?;
+        let test = self.truth_of_value(&first)?;
+        let second = self
+            .under(&test.yes, |p| p.expr(b, left.as_ref().or(want), line))?
+            .present()?;
+        if first.ty == Ty::Bool && second.ty == Ty::Bool {
+            return Ok(both(first, second));
+        }
+        // What does not count as true is the empty value of its type.
+        let empty = match &first.ty {
+            Ty::Str => Typed::text(""),
+            Ty::Int => Typed::new("0", Ty::Int, level::ATOM),
+            Ty::List(_) => Typed::word("[]", Ty::Empty, level::ATOM),
+            _ => first,
+        };
+        choice(&test, second, empty).ok_or_else(|| operands("and"))
+    }
+
+    /// The value of `a or b or c`: the first of them that counts as true, and
+    /// else the last one.
+    fn or_value(
+        &mut self,
+        list: &[&Expr],
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        let literal = list.iter().find_map(|e| operand_type(e));
+        let want = literal.as_ref().or(want);
+        match list {
+            [] => Err("an or without operands".into()),
+            [last] => self.expr(last, want, line)?.present(),
+            [first, rest @ ..] => {
+                let (test, value) = self.chosen(first, want, line)?;
+                let other = self.under(&test.no, |p| p.or_value(rest, want, line))?;
+                if value.ty == Ty::Bool && other.ty == Ty::Bool {
+                    return Ok(either(value, other));
+                }
+                choice(&test, nonempty(value), other).ok_or_else(|| operands("or"))
+            }
+        }
+    }
+
+    /// An operand of `or`: the condition that takes it, and its value there.
+    /// `c and x` gives `x`, as in `c and x or y`.
+    fn chosen(
+        &mut self,
+        e: &Expr,
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<(Typed, Typed), Reason> {
+        if let Expr::And(c, x) = e {
+            let c = self.truth(c, line)?;
+            let (test, value) = self.under(&c.yes, |p| p.chosen(x, want, line))?;
+            let test = both(c, test);
+            // A Boolean that is taken is true, and so is the condition.
+            let bool = value.ty == Ty::Bool;
+            return Ok((test.clone(), if bool { test } else { value }));
+        }
+        let value = self.expr(e, want, line)?.present()?;
+        Ok((self.truth_of_value(&value)?, value))
+    }
+
+    /// Whether Jinja2 counts a value as true. A literal says it itself.
+    fn truth_of_value(&mut self, t: &Typed) -> Result<Typed, Reason> {
+        match &t.known {
+            Some(text) if t.parts.is_some() => Ok(Typed::bool(!text.is_empty())),
+            _ => self.truth_of(Typed {
+                known: None,
+                parts: None,
+                ..t.clone()
+            }),
+        }
+    }
+
     fn and(&mut self, a: &Expr, b: &Expr, line: usize) -> Result<Typed, Reason> {
         let a = self.truth(a, line)?;
         let b = self.under(&a.yes, |p| p.truth(b, line))?;
@@ -183,8 +253,14 @@ impl Play<'_> {
 
     /// The condition that is true where Jinja2 counts the value as true.
     pub(crate) fn truth(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
-        let t = self.expr(e, Some(&Ty::Bool), line)?;
-        self.truth_of(t)
+        match e {
+            Expr::And(a, b) => self.and(a, b, line),
+            Expr::Or(a, b) => self.or(a, b, line),
+            _ => {
+                let t = self.expr(e, Some(&Ty::Bool), line)?;
+                self.truth_of(t)
+            }
+        }
     }
 
     fn truth_of(&mut self, t: Typed) -> Result<Typed, Reason> {
@@ -215,6 +291,7 @@ impl Play<'_> {
         let out = match ty {
             Ty::Str => one(t.at(level::SUM), "!=", "==", "\"\""),
             Ty::Int => one(t.at(level::SUM), "!=", "==", "0"),
+            Ty::Float => one(t.at(level::SUM), "!=", "==", "0.0"),
             Ty::List(_) => one(format!("len({})", t.code), ">", "==", "0"),
             Ty::Any => {
                 return Err("a condition on a value of a decoded document is not converted: compare it with a value".into());
@@ -261,12 +338,12 @@ impl Play<'_> {
             return self.fact(fact);
         }
         match name {
-            "inventory_hostname" => Ok(Typed::new(
+            "inventory_hostname" => Ok(Typed::word(
                 format!("{}.name", self.host(line)),
                 Ty::Str,
                 level::ATOM,
             )),
-            "inventory_hostname_short" => Ok(Typed::new(
+            "inventory_hostname_short" => Ok(Typed::word(
                 format!("split({}.name, \".\")[0]", self.host(line)),
                 Ty::Str,
                 level::ATOM,
@@ -304,8 +381,14 @@ impl Play<'_> {
                     Some(d) => d.ty.clone(),
                     None => ty,
                 };
+                let given = default.as_ref().map(|d| d.given.clone());
+                let given = given.unwrap_or_default().open();
                 let b = self.parameter(name, ty, default.map(|d| d.code), nullable, line)?;
-                Ok(self.bound(&b))
+                self.gives(name, given.clone());
+                Ok(Typed {
+                    given,
+                    ..self.bound(&b)
+                })
             }
         }
     }
@@ -330,6 +413,7 @@ impl Play<'_> {
             default: None,
             nullable: false,
             constant: false,
+            given: Given::word(),
             give: Give::Host,
         });
         self.note(
@@ -348,7 +432,7 @@ impl Play<'_> {
             "host" => {
                 let host = self.host(0);
                 let code = format!("{host}.address ?? {host}.name");
-                return Ok(Typed::new(code, Ty::Str, level::ELSE));
+                return Ok(Typed::word(code, Ty::Str, level::ELSE));
             }
             "env" | "user_id" | "user_dir" => {
                 return Err(format!(
@@ -362,14 +446,18 @@ impl Play<'_> {
             "os_family" => (".os.family", Ty::Family, level::ATOM),
             "distribution_major_version" => (".os.major ?? 0", Ty::Major, level::ELSE),
             "distribution_version" => (".os.version", Ty::Str, level::ATOM),
-            "distribution_release" => (".os.codename ?? \"\"", Ty::Str, level::ELSE),
             "nodename" => (".hostname", Ty::Str, level::ATOM),
             "architecture" | "machine" => (".machine", Ty::Str, level::ATOM),
             "system" => (".kernel", Ty::Str, level::ATOM),
+            // Some systems have no name of a release.
+            "distribution_release" => {
+                let code = format!("{}.os.codename ?? \"\"", self.facts());
+                return Ok(Typed::new(code, Ty::Str, level::ELSE));
+            }
             "hostname" => {
                 let facts = self.facts();
                 let code = format!("split({facts}.hostname, \".\")[0]");
-                return Ok(Typed::new(code, Ty::Str, level::ATOM));
+                return Ok(Typed::word(code, Ty::Str, level::ATOM));
             }
             _ => {
                 return Err(format!(
@@ -377,7 +465,7 @@ impl Play<'_> {
                 ));
             }
         };
-        Ok(Typed::new(format!("{}{code}", self.facts()), ty, level))
+        Ok(Typed::word(format!("{}{code}", self.facts()), ty, level))
     }
 
     /// The name of the step `facts`, which stands before every other step.
@@ -454,7 +542,11 @@ impl Play<'_> {
     }
 
     /// The parts of a text from its pieces.
-    fn text_parts(&mut self, pieces: &[Piece], line: usize) -> Result<Vec<Part>, Reason> {
+    pub(crate) fn text_parts(
+        &mut self,
+        pieces: &[Piece],
+        line: usize,
+    ) -> Result<Vec<Part>, Reason> {
         let mut out = Vec::new();
         for piece in pieces {
             match piece {
@@ -491,7 +583,7 @@ impl Play<'_> {
 
     /// The reason with the text that it is about, unless it waits for a
     /// variable.
-    fn about(&self, text: &str, reason: Reason) -> Reason {
+    pub(crate) fn about(&self, text: &str, reason: Reason) -> Reason {
         if reason == crate::play::WAIT || reason.contains("{{") {
             return reason;
         }
@@ -505,54 +597,6 @@ impl Play<'_> {
         format!("{reason}, in {shown}{more}")
     }
 
-    /// The parts of a command line or of a script, before it is split. A
-    /// known text that a shell would split or read stands in place, as in
-    /// Ansible, and the elements of a list that is joined with spaces are
-    /// words of their own.
-    pub(crate) fn line_parts(
-        &mut self,
-        text: &str,
-        active: fn(char) -> bool,
-        line: usize,
-    ) -> Result<Vec<Part>, Reason> {
-        let pieces = jinja::pieces(text).map_err(|e| unread(text, &e))?;
-        let mut out = Vec::new();
-        for piece in &pieces {
-            if let Piece::Insert(Expr::Filter(list, name, args)) = piece
-                && name == "join"
-                && args.list == [Expr::Str(" ".into())]
-                && let Ok(t) = self.expr(list, Some(&Ty::strings()), line)
-                && t.ty == Ty::strings()
-                && t.absent == Absent::Never
-            {
-                out.push(Part::Words(t.code));
-                continue;
-            }
-            let parts = self
-                .text_parts(std::slice::from_ref(piece), line)
-                .map_err(|r| self.about(text, r))?;
-            for part in parts {
-                match part {
-                    Part::Code(c) if c.known.as_ref().is_some_and(|k| k.contains(active)) => {
-                        out.push(Part::Text(c.known.unwrap_or_default()));
-                    }
-                    Part::Code(c) => match self.st.parts.get(&c.code) {
-                        Some(inner)
-                            if inner
-                                .iter()
-                                .any(|p| matches!(p, Part::Text(t) if t.contains(active))) =>
-                        {
-                            out.extend(inner.iter().cloned());
-                        }
-                        _ => out.push(Part::Code(c)),
-                    },
-                    part => out.push(part),
-                }
-            }
-        }
-        Ok(out)
-    }
-
     /// A list of values that have a common type. `hint` names the type of
     /// records whose fields differ.
     pub(crate) fn list_of(&mut self, items: Vec<Typed>, hint: &str) -> Result<Typed, Reason> {
@@ -561,7 +605,7 @@ impl Play<'_> {
             values.push(item.present()?);
         }
         let Some(first) = values.first() else {
-            return Ok(Typed::new("[]", Ty::Empty, level::ATOM));
+            return Ok(Typed::word("[]", Ty::Empty, level::ATOM));
         };
         let mut ty = first.ty.clone();
         for v in &values[1..] {
@@ -590,6 +634,7 @@ impl Play<'_> {
             ty = ty.closed();
         }
         let secret = values.iter().any(|v| v.secret);
+        let given = Given::list(values.iter().map(|v| &v.given));
         let long = codes.iter().map(|c| c.len() + 2).sum::<usize>() > 90;
         let several = codes.len() > 1 && matches!(ty, Ty::Record(_));
         let code = if long || several {
@@ -599,6 +644,7 @@ impl Play<'_> {
         };
         Ok(Typed {
             secret,
+            given,
             ..Typed::new(code, Ty::List(Box::new(ty)), level::ATOM)
         })
     }
@@ -713,6 +759,7 @@ impl Play<'_> {
                 Ok(Typed {
                     absent,
                     secret: b.secret,
+                    given: b.given.field(name),
                     ..Typed::new(code, field.ty.clone(), level::ATOM)
                 })
             }
@@ -867,7 +914,10 @@ impl Play<'_> {
                 } else {
                     format!("{}[{n}]", b.at(level::ATOM))
                 };
-                Ok(Typed::new(code, *t, level::ATOM))
+                Ok(Typed {
+                    given: b.given.element(),
+                    ..Typed::new(code, *t, level::ATOM)
+                })
             }
             (Ty::Any, Expr::Int(n)) if *n >= 0 => Ok(Typed {
                 absent: Absent::Skipped("\"\""),
@@ -934,11 +984,10 @@ impl Play<'_> {
                 let ty =
                     a.ty.common(&b.ty)
                         .ok_or("two lists with elements of different types are not joined")?;
-                Ok(Typed::new(
-                    format!("concat({}, {})", a.code, b.code),
-                    ty,
-                    level::ATOM,
-                ))
+                Ok(Typed {
+                    given: a.given.clone().or(b.given.clone()),
+                    ..Typed::new(format!("concat({}, {})", a.code, b.code), ty, level::ATOM)
+                })
             }
             (Ty::Int, Ty::Int) if op != Op::Div => join(a.at(level), b.at(level + 1), Ty::Int),
             // The division of Python gives a float.
@@ -1354,11 +1403,18 @@ impl Play<'_> {
                 let Ty::List(element) = t.ty.clone() else {
                     return Err(format!("{name} is converted only for a list"));
                 };
+                let given = t.given.element();
+                let of = |code: String, ty: Ty| {
+                    Ok(Typed {
+                        given: given.clone(),
+                        ..Typed::new(code, ty, level::ATOM)
+                    })
+                };
                 if name == "first" {
-                    return call(format!("{}[0]", t.at(level::ATOM)), *element);
+                    return of(format!("{}[0]", t.at(level::ATOM)), *element);
                 }
                 if is_name(&t.code) {
-                    return call(format!("{0}[len({0}) - 1]", t.code), *element);
+                    return of(format!("{0}[len({0}) - 1]", t.code), *element);
                 }
                 if *element != Ty::Str {
                     return Err("last is converted only for a list of texts".into());
@@ -1479,8 +1535,10 @@ impl Play<'_> {
                                 "sort puts capital letters before small ones, and Jinja2 ignores the case".into(),
                             );
                         }
-                        let ty = t.ty.clone();
-                        call(format!("{name}({})", t.code), ty)
+                        Ok(Typed {
+                            given: t.given.clone(),
+                            ..Typed::new(format!("{name}({})", t.code), t.ty.clone(), level::ATOM)
+                        })
                     }
                     _ => Err(format!(
                         "{name} is converted only for a list of texts or integers"
@@ -1584,6 +1642,7 @@ impl Play<'_> {
                         .ok_or("a default with another type than the value is not converted")?;
                 Typed {
                     secret: t.secret || d.secret,
+                    given: t.given.clone().or(d.given.clone()),
                     ..Typed::new(
                         format!("{} ?? {}", t.at(level::OR), d.at(level::ELSE)),
                         ty,
@@ -1606,26 +1665,13 @@ impl Play<'_> {
                 ),
             });
         }
-        let ty = out.ty.clone();
-        let value = out.clone();
         let test = self.truth_of(Typed {
             known: None,
             parts: None,
-            ..out
+            ..out.clone()
         })?;
-        let ty = ty
-            .common(&d.ty)
-            .ok_or("a default with another type than the value is not converted")?;
-        Ok(Typed::new(
-            format!(
-                "{} if {} else {}",
-                value.at(level::ELSE),
-                test.at(level::ELSE),
-                d.at(level::IF)
-            ),
-            ty,
-            level::IF,
-        ))
+        choice(&test, nonempty(out), d)
+            .ok_or_else(|| "a default with another type than the value is not converted".into())
     }
 
     /// `x | default(omit)`: the option is left out where `x` has no value.
@@ -1731,6 +1777,50 @@ const LISTED: [&str; 23] = [
     "regex_search",
 ];
 
+/// The operands of a chain of `or`.
+fn alternatives(e: &Expr) -> Vec<&Expr> {
+    match e {
+        Expr::Or(a, b) => {
+            let mut out = alternatives(a);
+            out.extend(alternatives(b));
+            out
+        }
+        e => vec![e],
+    }
+}
+
+/// The reason for operands of `or` and `and` that have no common type.
+fn operands(word: &str) -> Reason {
+    format!(
+        "{word} gives one of its operands in Jinja2, and these have different types: write the value with if and else"
+    )
+}
+
+/// A value where it counts as true: it is not empty there.
+fn nonempty(mut t: Typed) -> Typed {
+    t.given.texts.retain(|t| !t.is_empty());
+    t
+}
+
+/// `then if test else other`. `None` if the values have no common type.
+fn choice(test: &Typed, then: Typed, other: Typed) -> Option<Typed> {
+    if let Some(constant) = test.constant() {
+        return Some(if constant { then } else { other });
+    }
+    let ty = then.ty.common(&other.ty)?;
+    let code = format!(
+        "{} if {} else {}",
+        then.at(level::ELSE),
+        test.at(level::ELSE),
+        other.at(level::IF)
+    );
+    Some(Typed {
+        secret: test.secret || then.secret || other.secret,
+        given: then.given.or(other.given),
+        ..Typed::new(code, ty, level::IF)
+    })
+}
+
 /// `a and b`.
 pub(crate) fn both(a: Typed, b: Typed) -> Typed {
     let code = match (a.constant(), b.constant()) {
@@ -1804,9 +1894,11 @@ pub(crate) fn record_of(fields: Vec<(String, Typed)>) -> Result<Typed, Reason> {
     }
     let mut codes = Vec::new();
     let mut types = Vec::new();
+    let mut given = Vec::new();
     let mut secret = false;
     for (name, value) in fields {
         let value = value.present()?;
+        given.push((name.clone(), value.given.clone()));
         let key = if is_name(&name) {
             name.clone()
         } else {
@@ -1822,6 +1914,7 @@ pub(crate) fn record_of(fields: Vec<(String, Typed)>) -> Result<Typed, Reason> {
     }
     Ok(Typed {
         secret,
+        given: Given::record(given),
         ..Typed::new(
             format!("{{{}}}", codes.join(", ")),
             Ty::Record(types),
@@ -1830,7 +1923,7 @@ pub(crate) fn record_of(fields: Vec<(String, Typed)>) -> Result<Typed, Reason> {
     })
 }
 
-fn unread(text: &str, e: &jinja::Error) -> Reason {
+pub(crate) fn unread(text: &str, e: &jinja::Error) -> Reason {
     format!("the expression {text:?} is not converted: {e}")
 }
 
