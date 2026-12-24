@@ -202,7 +202,7 @@ where an item of a loop or the default of a parameter holds it.
 | `assert` | `fail` with the opposite condition | `that`, `fail_msg`. See "Assertions" |
 | `pause` | `sleep` | `seconds`, `minutes`. A prompt is reported |
 | `set_fact` | `values` | the variables; with a loop or `cacheable` it is reported. With a condition the value is `x if condition else y`, where `y` is the value from before, or null. `when: x is not defined` becomes `x ?? value` |
-| `include_vars` | `values` | one file. See "Variables of the system" |
+| `include_vars` | `values` | one file, or one that the system chooses. See "Variables of the system" |
 | `meta` | a `group` with handlers | `flush_handlers`, `noop`. See "Handlers" |
 | `setup` | `facts` | without options |
 | `reboot` | `reboot` | without options |
@@ -290,9 +290,34 @@ variable with another type for each system, and a mapping that differs.
 The variables win over the `vars` of the play, the role and the task, and
 `set_fact` wins over them. Ansible evaluates them where they are used: a
 variable that reads another one is reported where a task sets that one again.
-A condition, a loop, `ignore_errors`, `dir`, `name`, `first_found` and any other
-expression in the name are reported. With a tag, a note says that `values` has
-no tags.
+A loop, `ignore_errors`, `dir`, `name` and a name with other variables are
+reported. With a tag, a note says that `values` has no tags.
+
+Where the version of the system or a condition decides, a variable becomes an
+`if`. That is a name with `ansible_distribution_major_version`, the task
+keyword `when`, and `first_found`, as a loop or as a lookup:
+
+```yaml
+- include_vars: "{{ item }}"
+  with_first_found:
+    - "{{ ansible_distribution }}-{{ ansible_distribution_major_version }}.yml"
+    - "{{ ansible_os_family }}.yml"
+```
+
+```rcl
+facts as system
+
+fail "include_vars has no file for this system":
+    when: system.os.family != "debian"
+
+values:
+    php: "8.2" if system.os.id == "debian" and (system.os.major ?? 0) == 12 else "8.3"
+```
+
+`skip: true` leaves out the step `fail`. A variable without a value on some
+systems can be null, and a task that reads it without a test is reported.
+Ansible reads the minor version of Debian and CentOS, and `/etc/os-release` does
+not have it, so a file such as `Debian-12.5.yml` is reported.
 
 **Handlers.** A handler runs once, at the end of its scope. `meta:
 flush_handlers` runs the notified handlers before the next task, so the steps
@@ -429,8 +454,10 @@ session than the module has (`become: false` under `become`, or another
 with tags, and for a task with a tag in an import with `never`. An include with
 `loop` is reported then.
 
-An include with a computed name, such as `setup-{{ ansible_os_family }}.yml`,
-is reported: write one step with a condition for each file. On `include_tasks`
+An include whose file the system chooses, such as
+`setup-{{ ansible_os_family }}.yml` or a list with `first_found`, becomes one
+step with a condition for each file that exists. On a system without a file the
+step `fail` ends the run. Any other computed name is reported. On `include_tasks`
 and `include_role`, `become`, `environment` and `ignore_errors` are reported,
 because Ansible does not give them to the tasks of the file.
 

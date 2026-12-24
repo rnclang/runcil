@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use crate::args::{Arg, Args};
 use crate::become_user::{Ask, Elevation};
+use crate::by_system;
 use crate::listeners::{Call, Listener, lost};
 use crate::modules::{ENDS_EARLY, THROUGH_LINKS};
 use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in};
@@ -96,6 +97,26 @@ impl Project {
         Ok(out)
     }
 
+    /// Puts one task for each file in the place of an include whose file the
+    /// system chooses.
+    pub fn spread(&self, node: &mut Node, path: &Path) {
+        let mut notes = Vec::new();
+        by_system::spread(node, path, &mut notes);
+        let report = &mut self.shared.borrow_mut().out.report;
+        for (line, names) in notes {
+            let note = Line {
+                file: path.to_string_lossy().into_owned(),
+                line,
+                kind: crate::Kind::Note,
+                text: by_system::left_out(&names),
+            };
+            // A file can be read more than once.
+            if !report.contains(&note) {
+                report.push(note);
+            }
+        }
+    }
+
     /// Adds the lines of a file to the report.
     pub fn report(&self, lines: &mut Vec<Line>) {
         self.shared.borrow_mut().out.report.append(lines);
@@ -172,7 +193,10 @@ impl Project {
             }]);
         }
         match yaml::parse(&text) {
-            Ok(node) => Some((Input::new(&shown, &text), node)),
+            Ok(mut node) => {
+                self.spread(&mut node, path);
+                Some((Input::new(&shown, &text), node))
+            }
             Err(e) => {
                 let error = Error(format!("{shown}:{}: {}", e.line, e.message));
                 self.shared.borrow_mut().error.get_or_insert(error);

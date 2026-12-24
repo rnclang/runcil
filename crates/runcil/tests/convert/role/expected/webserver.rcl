@@ -30,9 +30,13 @@ fail "Not converted: the role firewall is not next to this role: put it there an
 #   include_vars: "{{ ansible_os_family }}.yml"
 fail "Not converted: include_vars finds no file in vars/ for a system that the converter knows (webserver/tasks/main.yml:2)"
 
-# - name: Install for the system
-#   include_tasks: "setup-{{ ansible_os_family }}.yml"
-fail "Not converted: include_tasks with a computed name is not converted: name each case in a task of its own (webserver/tasks/main.yml:5)"
+setup_Debian:
+    title: "Install for the system"
+    when: system.os.family == "debian"
+    forward params
+
+fail "include_tasks has no file for this system":
+    when: system.os.family != "debian"
 
 setup_Debian:
     title: "Install for Debian"

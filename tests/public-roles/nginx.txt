@@ -1,13 +1,13 @@
 nginx/defaults/main.yml:24: not converted: the value of nginx_worker_processes is not converted (the fact ansible_processor_count is not converted: read it with a step, such as exec.read, in "{{ ansible_facts.processor_vcpus | default(ansible_facts.pr...): give it as the parameter nginx_worker_processes
-nginx/tasks/main.yml:3: note: these files are for no system that the converter knows, and are left out: AlmaLinux.yml, Archlinux.yml, FreeBSD.yml, OpenBSD.yml, Rocky.yml
+nginx/tasks/main.yml:3: note: these files are for no system that the converter knows, and are left out: AlmaLinux.yml, FreeBSD.yml, OpenBSD.yml, Rocky.yml
 nginx/tasks/main.yml:3: note: the variable __nginx_user is named nginx_user_2
 nginx/tasks/main.yml:6: note: the variable nginx_user became the parameter nginx_user
 nginx/tasks/main.yml:6: note: the variable nginx_user is named nginx_user_3
 nginx/tasks/main.yml:12: not converted: Rocky is no name that the converter knows: compare system.os.family with its value on that system, in ansible_facts.os_family == 'RedHat' or ansible_facts.os_fami...
 nginx/tasks/main.yml:21: not converted: FreeBSD is no name that the converter knows: compare system.os.family with its value on that system, in ansible_facts.os_family == 'FreeBSD'
 nginx/tasks/main.yml:24: not converted: OpenBSD is no name that the converter knows: compare system.os.family with its value on that system, in ansible_facts.os_family == 'OpenBSD'
-nginx/tasks/main.yml:27: not converted: Archlinux is no name that the converter knows: compare system.os.family with its value on that system, in ansible_facts.os_family == 'Archlinux'
 nginx/tasks/main.yml:37: not converted: a src that is not literal is not converted
+nginx/tasks/setup-Archlinux.yml:2: not converted: the module pacman is not in the basic subset
 nginx/tasks/setup-Debian.yml:6: not converted: the option default_release of apt is not converted
 nginx/tasks/setup-Suse.yml:2: not converted: the module zypper_repository is not in the basic subset
 nginx/tasks/setup-Suse.yml:2: note: the variable nginx_zypper_repo_enabled became the parameter nginx_zypper_repo_enabled

@@ -32,11 +32,12 @@ pub(crate) const DISTRIBUTIONS: [(&str, &str); 14] = [
 ];
 
 /// The families of systems in Ansible, and those of `facts`.
-pub(crate) const FAMILIES: [(&str, &str); 4] = [
+pub(crate) const FAMILIES: [(&str, &str); 5] = [
     ("Debian", "debian"),
     ("RedHat", "redhat"),
     ("Suse", "suse"),
     ("Alpine", "alpine"),
+    ("Archlinux", "arch"),
 ];
 
 /// The reason for something of Jinja2 or Python that is not in the list.

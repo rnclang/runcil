@@ -10,6 +10,7 @@
 
 mod args;
 mod become_user;
+mod by_system;
 mod expr;
 mod flush;
 mod inventory;
@@ -243,7 +244,9 @@ fn playbook(project: &Project, path: &Path, text: &str, imported: bool) -> Resul
     };
     let dir = path.parent().unwrap_or(Path::new("."));
     project.read(&shown);
-    let doc = yaml::parse(text).map_err(|e| Error(format!("{shown}:{}: {}", e.line, e.message)))?;
+    let mut doc =
+        yaml::parse(text).map_err(|e| Error(format!("{shown}:{}: {}", e.line, e.message)))?;
+    project.spread(&mut doc, path);
     let Some(plays) = doc.items() else {
         return Err(Error(format!(
             "{shown}:{}: a playbook is a list of plays",
