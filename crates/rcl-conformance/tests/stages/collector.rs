@@ -305,8 +305,38 @@ fn same_span(want: &Value, got: &Value, spans: &[Value]) -> Result<(), String> {
     pairs.try_for_each(|(want, got)| same_span(want, got, spans))
 }
 
+/// Joins the pieces of each stream of a span into one record, at the place of
+/// the first piece of the span, with that of `stdout` before `stderr`.
+fn joined(logs: &[Value]) -> Vec<Value> {
+    let stream = |log: &Value| attributes(log).get("log.iostream").map(ToString::to_string);
+    let mut out: Vec<Value> = Vec::new();
+    for log in logs {
+        let Some(own) = stream(log) else {
+            out.push(log.clone());
+            continue;
+        };
+        let same = |other: &Value| other["spanId"] == log["spanId"];
+        let first = out.iter().position(|o| same(o) && stream(o).is_some());
+        let piece = out
+            .iter_mut()
+            .find(|o| same(o) && stream(o).as_ref() == Some(&own));
+        if let Some(piece) = piece {
+            let text = |log: &Value| log["body"]["stringValue"].as_str().map(str::to_owned);
+            let whole = text(piece).unwrap_or_default() + &text(log).unwrap_or_default();
+            piece["body"]["stringValue"] = json!(whole);
+        } else if let Some(first) = first {
+            let before = stream(&out[first]) > Some(own);
+            out.insert(first + usize::from(!before), log.clone());
+        } else {
+            out.push(log.clone());
+        }
+    }
+    out
+}
+
 fn same_logs(want: &Value, got: &[Value], spans: &[Value]) -> Result<(), String> {
     let want = want.as_array().ok_or("expected a list of logs")?;
+    let got = &joined(got);
     if want.len() != got.len() {
         return Err(format!("expected {} log records", want.len()));
     }
