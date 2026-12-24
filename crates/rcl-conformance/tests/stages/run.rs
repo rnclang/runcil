@@ -68,13 +68,15 @@ fn run(program: &Program, index: usize, case: &RunCase) -> Option<String> {
             end.map_or_else(|| stderr.trim_end().to_owned(), ToString::to_string)
         )),
     }
-    let want: Vec<_> = case.calls.iter().map(notation).collect();
+    let calls = case.calls.iter().flatten();
+    let want: Vec<_> = calls.map(notation).collect();
     let got = if case.dry_run {
         dry_run_calls(&events)
     } else {
         events.iter().filter_map(call).collect()
     };
-    if !same_calls(&want, &got) {
+    let compared = case.calls.is_some() || case.collector.is_none();
+    if compared && !same_calls(&want, &got) {
         problems.push(format!(
             "expected the calls {}, got {}",
             Value::from(want),

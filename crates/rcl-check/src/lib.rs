@@ -1069,6 +1069,7 @@ const PROGRAM_OPTIONS: &[&str] = &[
     "list-tags",
     "history",
     "no-history",
+    "otlp",
 ];
 
 /// The option of a parameter: its name in lower case with hyphens. A

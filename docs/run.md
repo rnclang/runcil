@@ -226,6 +226,33 @@ A restart of the machine ends the run, and `attach` says so. On a machine whose
 `systemd` ends all programs of a user at the logout (`KillUserProcesses=yes`),
 only root can start such a run.
 
+## Send a run to OpenTelemetry
+
+With `--otlp` a run also goes to a collector of OpenTelemetry. The run is a trace,
+and each step is a span with its title, its position, its machine and what it
+changed. The texts of `message`, warnings and errors are log records.
+
+```sh
+export OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.com:4318
+export OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer%20$TOKEN"
+runcil run --otlp deploy.rcl
+```
+
+- Without the option nothing is sent, also if the variables are set.
+- The protocol is OTLP over HTTP, as Protobuf, or as JSON with
+  `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`. There is no gRPC, whose usual port is
+  4317.
+- `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` describe the sender. A
+  pipeline that sets `TRACEPARENT` gets the run as a part of its own trace.
+- The arguments and the results of steps are not sent, and neither is any value
+  that the progress would not show. With `--verbose` the output of processes is
+  sent too.
+- A collector that is slow or away changes nothing in the run. The run waits for
+  it at its end, for at most 10 seconds, or for the milliseconds that
+  `OTEL_EXPORTER_OTLP_TIMEOUT` gives. Then a warning says what is lost.
+- With `--remote` the program sends from that machine, with the variables of that
+  machine.
+
 ## Secrets
 
 For each secret of the scenario, `run` uses the first source that applies:

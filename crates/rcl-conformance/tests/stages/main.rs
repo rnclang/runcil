@@ -2,6 +2,7 @@
 //! check, evaluate, run, lint, tool, test, doc, history and convert. Each stage owns
 //! its part of the list of expected failures.
 
+mod collector;
 mod evaluate;
 mod guarded;
 mod mutated;

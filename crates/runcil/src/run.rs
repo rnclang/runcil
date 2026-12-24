@@ -41,11 +41,12 @@ const VALUE_OPTIONS: [&str; 13] = [
 ];
 
 /// The options of a program that take no value.
-const FLAG_OPTIONS: [&str; 6] = [
+const FLAG_OPTIONS: [&str; 7] = [
     "--verbose",
     "--dry-run",
     "--exit-code",
     "--run-handlers",
+    "--otlp",
     "--no-history",
     "--list-tags",
 ];
