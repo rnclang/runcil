@@ -855,7 +855,7 @@ pub fn place(dir: &Path) -> PathBuf {
 
 /// Converts the role in `dir` as an input of the command line: its module
 /// stands in `out`.
-pub fn convert_role(project: &Project, dir: &Path, out: &Path) -> Result<(), Error> {
+pub(crate) fn convert_role(project: &Project, dir: &Path, out: &Path) -> Result<Vec<Ask>, Error> {
     let shown = dir.to_string_lossy().into_owned();
     // The name is that of the directory, also for the path `.`.
     let name = key(dir)
@@ -867,17 +867,18 @@ pub fn convert_role(project: &Project, dir: &Path, out: &Path) -> Result<(), Err
             "{shown}: the directory holds no role: it has no tasks, handlers, defaults, vars or meta. Name an inventory by its file"
         )));
     };
-    module_of(project, &role, Outer::default(), out);
-    Ok(())
+    Ok(module_of(project, &role, Outer::default(), out)
+        .asks
+        .clone())
 }
 
 /// Converts the file of tasks `path` as an input of the command line. Its
 /// module stands at the top of the result.
-pub fn convert_tasks(project: &Project, path: &Path) -> Result<(), Error> {
+pub(crate) fn convert_tasks(project: &Project, path: &Path) -> Result<Vec<Ask>, Error> {
     let dir = path.parent().unwrap_or(Path::new("."));
     // An error of the syntax ends the conversion.
     let Some((input, list)) = project.load_tasks(path, &[]) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let mut p = Play::new(project, input.clone(), dir, Path::new(""));
     p.read_play(&list);
@@ -888,13 +889,13 @@ pub fn convert_tasks(project: &Project, path: &Path) -> Result<(), Error> {
     };
     let key = key(path);
     // A playbook or another file of tasks in the same command has it.
-    if project.module(&key).is_some() {
-        return Ok(());
+    if let Some(module) = project.module(&key) {
+        return Ok(module.asks.clone());
     }
     project.open(&key);
-    p.make_tasks(&key, &files, outer);
+    let module = p.make_tasks(&key, &files, outer);
     project.close();
-    Ok(())
+    Ok(module.asks.clone())
 }
 
 /// Whether the file of tasks `path` includes the file `other`, also through

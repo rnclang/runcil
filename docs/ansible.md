@@ -47,11 +47,9 @@ doc site.yml` shows, and `web_port` is the option `--web-port`.
   run each playbook by itself.
 - **The machine.** Without `--inventory`, `run` performs only a play for
   `localhost` or with `connection: local`. It refuses a play for other hosts, so
-  that a playbook for servers does not change your own machine. A play for other
-  hosts together with `--inventory` is
-  [not supported yet](https://github.com/rnclang/runcil/issues/628). `check`,
-  `lint`, `doc` and `build` take every play. A built program works on the machine
-  where it runs.
+  that a playbook for servers does not change your own machine. `check`, `lint`,
+  `doc` and `build` take every play. A built program works on the machine where it
+  runs.
 - **Variables.** For a local play, `run` reads `host_vars/localhost` and
   `group_vars/all` next to the playbook, as Ansible does. With `hosts:
   127.0.0.1`, the file is `host_vars/127.0.0.1`. An option of the command line
@@ -60,10 +58,53 @@ doc site.yml` shows, and `web_port` is the option `--web-port`.
   variables of `group_vars/all`. If there is a file for a name in its `hosts`,
   the run is an error, because Ansible reads that file.
 - **Roles and files of tasks** name no hosts. They run on this machine, or with
-  `--inventory` on the hosts of an inventory file of Runcil.
+  `--inventory` on all hosts of the inventory.
 - A directory that is a role is one scenario. In every other directory the
   commands look only for files that end with `.rcl`.
 - `ansible.cfg` and the environment variables of Ansible have no effect.
+
+## Running over the hosts of an inventory
+
+```text
+runcil run --inventory hosts site.yml
+runcil run --inventory hosts --limit web1 --ask-become-password site.yml
+runcil run --inventory hosts.yaml --dry-run site.yml
+```
+
+`--inventory` takes an inventory of Ansible, in the INI or the YAML form, or an
+inventory file of Runcil. The options of a run over hosts stand before the path,
+those of the playbook after it.
+
+- **Which form it is.** A file is an inventory of Ansible if its name does not
+  end with `.yml`, `.yaml` or `.json`, or if it is a mapping of groups. A file
+  with the key `hosts` at its top, and standard input, are of Runcil.
+- **Variables.** With an inventory of Ansible, the run reads `group_vars` and
+  `host_vars` next to the inventory and next to the playbook. An error about a
+  value names the file and the line where it stands. An inventory file of Runcil
+  has all its variables in itself, so a playbook with one of these directories
+  next to it does not run with it.
+- **Hosts.** `hosts` of the play can have names of hosts and groups, `all`,
+  `!name` and `&name`. `--limit` selects from the hosts of the play. A pattern
+  such as `web*` or `web[0]` is an error. A name that the inventory does not have
+  gives a message, and the run goes on.
+- **Vault.** Nothing decrypts a value under `!vault`. It is a secret of the
+  scenario, with one value for all hosts: give it with `--secret-file` or another
+  option of [Run](run.md). For a file that is under a vault as a whole, name a
+  copy in plain text.
+- **What the inventory cannot say.** `ansible_connection` and other variables
+  without a form in Runcil are errors with their line. Accept the inventory in
+  `runcil.yaml` if they do not matter, as in the next section.
+- A program that writes an inventory, and a directory of inventories, are errors.
+
+A task with `become: true` works through `sudo` in the session of its host, and
+the run needs no `--become` for it. If `sudo` asks for a password, use
+`--ask-become-password`. The whole session of a host then works through `sudo`,
+so every task has to have `become: true`, its own or that of the play. The run
+names the first task without it and starts nothing.
+
+`ansible_become`, `ansible_become_user` and passwords in an inventory are errors,
+unless the options say the same for all hosts: `--become`, `--become-user`,
+`--ask-password`, `--ask-become-password` and `--identity-file`.
 
 ## What cannot be converted
 

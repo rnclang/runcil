@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rcl_convert::{Kind, Limits, Module, Use, module};
+use rcl_convert::{Given, Kind, Limits, Module, Use, module};
 
 const LIMITS: Limits = Limits {
     file: 1 << 20,
@@ -531,5 +531,166 @@ fn a_play_without_hosts() {
     assert_eq!(run.hosts, None);
     assert_eq!(run.refused.len(), 1);
     assert_eq!(run.refused[0].line, 1);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// The options of a run over the inventory `path` below `root`.
+fn given(root: &Path, path: &str) -> Given {
+    let path = root.join(path);
+    Given {
+        text: fs::read_to_string(&path).unwrap(),
+        path,
+        ..Given::default()
+    }
+}
+
+/// The variables of an inventory and of the directories next to it and to the
+/// playbook give the hosts their values, and every line has its place.
+#[test]
+fn a_run_over_an_inventory_of_ansible() {
+    let files = [
+        (
+            "plays/site.yml",
+            "- hosts: web:!web2\n  roles: [r]\n  tasks:\n    - copy: {content: \"{{ inventory_hostname }} {{ rack }} {{ pw }}\", dest: /srv/a}\n",
+        ),
+        ("plays/roles/r/defaults/main.yml", "port: 80\n"),
+        (
+            "plays/roles/r/tasks/main.yml",
+            "- debug: {msg: \"{{ port }}\"}\n",
+        ),
+        ("plays/group_vars/web.yml", "# The port.\nport: 8080\n"),
+        (
+            "plays/group_vars/all.yml",
+            "pw: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  00\n",
+        ),
+        ("stage/host_vars/web1.yml", "rack: a1\n"),
+        (
+            "stage/hosts",
+            "[web]\nweb1 ansible_host=192.0.2.1 ansible_user=deploy\nweb2 rack=b1\n\n[db]\ndb1 rack=c1\n",
+        ),
+    ];
+    let root = project("over", &files);
+    let given = given(&root, "stage/hosts");
+    let made = module(&root, "plays/site.yml", LIMITS, Use::Over(&given)).unwrap();
+    assert_eq!(gaps(&made), []);
+    for (name, part) in [
+        ("r.rcl", "param port: int = 80\n"),
+        ("site.rcl", "param rack: string\n"),
+        ("site.rcl", "secret pw: string\n"),
+    ] {
+        let file = made.files.iter().find(|(path, _)| path.ends_with(name));
+        let text = String::from_utf8(file.unwrap().1.clone()).unwrap();
+        assert!(text.contains(part), "{text}");
+    }
+    let inventory = made.inventory.unwrap().unwrap();
+    let gaps = inventory.report.iter().filter(|l| l.is_gap());
+    assert_eq!(gaps.count(), 0, "{:?}", inventory.report);
+    assert!(!inventory.text.contains("ANSIBLE_VAULT"));
+    let web1: Vec<&str> = inventory.hosts["web1"].iter().map(String::as_str).collect();
+    assert_eq!(web1, ["web"]);
+    let hosts = made.hosts.unwrap();
+    let selected = inventory.select(Some(&hosts)).unwrap();
+    assert_eq!(selected.hosts.iter().collect::<Vec<_>>(), ["web1"]);
+    let place = |text: &str| {
+        let line = inventory.text.lines().position(|l| l.trim() == text);
+        let line = line.unwrap_or_else(|| panic!("no {text} in {}", inventory.text)) + 1;
+        let line = u32::try_from(line).unwrap();
+        let place = inventory.places.iter().find(|p| p.line == line);
+        let place = place.unwrap_or_else(|| panic!("no place of {text}"));
+        let path = Path::new(&*place.file);
+        let file = path.strip_prefix(&root).unwrap_or(path);
+        (file.to_str().unwrap().to_owned(), place.at)
+    };
+    assert_eq!(place("web1:"), ("stage/hosts".into(), 2));
+    assert_eq!(place("rack: a1"), ("stage/host_vars/web1.yml".into(), 1));
+    assert_eq!(place("port: 8080"), ("plays/group_vars/web.yml".into(), 2));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A run has one answer for all hosts about `sudo` and passwords.
+#[test]
+fn connection_variables_in_a_run_over_an_inventory() {
+    let files = [
+        ("site.yml", "- hosts: all\n  tasks: [{command: a}]\n"),
+        (
+            "hosts",
+            "a ansible_become=true ansible_python_interpreter=python3\nb ansible_password=x\nc ansible_connection=local\n",
+        ),
+    ];
+    let root = project("over-connection", &files);
+    let lines = |given: &Given| {
+        let made = module(&root, "site.yml", LIMITS, Use::Over(given)).unwrap();
+        let inventory = made.inventory.unwrap().unwrap();
+        let gaps = inventory.report.iter().filter(|l| l.is_gap());
+        gaps.map(|l| l.line).collect::<Vec<_>>()
+    };
+    let mut given = given(&root, "hosts");
+    assert_eq!(lines(&given), [1, 2, 3]);
+    given.sudo = true;
+    assert_eq!(lines(&given), [2, 3]);
+    given.password = true;
+    assert_eq!(lines(&given), [3]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// An inventory file of Runcil stays as it is, and has no directories of
+/// variables.
+#[test]
+fn a_run_over_an_inventory_file_of_runcil() {
+    let text = "groups:\n  web: {}\nhosts:\n  a: {address: 192.0.2.1, groups: [web]}\n  b: {}\n";
+    let files = [
+        ("site.yml", "- hosts: web\n  tasks: [{command: a}]\n"),
+        ("hosts.yaml", text),
+        ("other/site.yml", "- hosts: web\n  tasks: [{command: a}]\n"),
+        ("other/group_vars/web.yml", "a: 1\n"),
+        ("program", "#!/bin/sh\n"),
+        ("sealed", "$ANSIBLE_VAULT;1.1;AES256\n00\n"),
+    ];
+    let root = project("over-own", &files);
+    let read = |play: &str, path: &str| {
+        let given = given(&root, path);
+        let made = module(&root, play, LIMITS, Use::Over(&given)).unwrap();
+        made.inventory.unwrap()
+    };
+    let inventory = read("site.yml", "hosts.yaml").unwrap();
+    assert_eq!((&*inventory.text, inventory.places.len()), (text, 0));
+    let names: Vec<&String> = inventory.hosts.keys().collect();
+    assert_eq!(names, ["a", "b"]);
+    for (play, path, part) in [
+        ("other/site.yml", "hosts.yaml", "has no group_vars"),
+        ("site.yml", "program", "is not run"),
+        ("site.yml", "sealed", "under a vault"),
+    ] {
+        let error = read(play, path).unwrap_err().to_string();
+        assert!(error.contains(part), "{error}");
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// The tasks that need `sudo`, and those that would be root with it.
+#[test]
+fn become_of_the_tasks_of_an_entry() {
+    let files = [
+        (
+            "site.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n    - command: b\n      become: true\n    - command: c\n      become: false\n",
+        ),
+        (
+            "play.yml",
+            "- hosts: all\n  become: true\n  tasks: [{command: a}]\n",
+        ),
+        ("none.yml", "- hosts: all\n  tasks: [{command: a}]\n"),
+    ];
+    let root = project("become", &files);
+    let sudo = |path: &str| module(&root, path, LIMITS, Use::Entry).unwrap().sudo;
+    let site = sudo("site.yml");
+    assert!(site.used);
+    let without: Vec<_> = site.without.iter().map(|w| (w.line, w.written)).collect();
+    assert_eq!(without, [(3, false), (6, true)]);
+    assert_eq!(
+        (sudo("play.yml").used, sudo("play.yml").without.len()),
+        (true, 0)
+    );
+    assert!(!sudo("none.yml").used);
     fs::remove_dir_all(&root).unwrap();
 }

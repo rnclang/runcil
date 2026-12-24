@@ -6,9 +6,19 @@
 //! scenario without one runs through the wrapper of section 5, which takes
 //! the options of section 6 before the path.
 
-use rcl_project::Login;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read as _, Write as _};
+use std::ops::Range;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use rcl_project::{Given, Login, Project};
 
 use crate::Failure;
+use crate::print::message;
+use crate::run::takes_value;
+use crate::source::relative;
 
 /// The options of section 6 before the path, but for `--forks` and
 /// `--max-failures`, which are options of a program too
@@ -91,10 +101,15 @@ impl Options {
     }
 
     /// Checks the options that need another, once the command line of
-    /// `run` is read.
-    pub fn validate(&self) -> Result<(), Failure> {
+    /// `run` is read. In a file of Ansible, `ansible`, a task can take the
+    /// place of `--become` for the password ([`elevate`]).
+    pub fn validate(&self, ansible: bool) -> Result<(), Failure> {
         let mut names = self.given.iter();
-        match names.find(|g| matches!(g.as_str(), "--become-user" | "--ask-become-password")) {
+        match names.find(|g| match g.as_str() {
+            "--become-user" => true,
+            "--ask-become-password" => !ansible,
+            _ => false,
+        }) {
             Some(name) if !self.login.sudo => Err(Failure::Usage(format!("{name} needs --become"))),
             _ => Ok(()),
         }
@@ -119,6 +134,37 @@ impl Options {
         Ok(())
     }
 
+    /// The inventory that `args` name, for a scenario that is a file of
+    /// Ansible.
+    pub fn given(&self, args: &[&str]) -> Result<Given, Failure> {
+        let path = find(args)?.map_or("", |(_, path)| path);
+        let read = || {
+            if path == "-" {
+                let mut text = String::new();
+                std::io::stdin().lock().read_to_string(&mut text)?;
+                return Ok(text);
+            }
+            if Path::new(path).is_dir() {
+                return Err(std::io::Error::other(
+                    "it is a directory, and a run takes one file",
+                ));
+            }
+            fs::read_to_string(path)
+        };
+        let text = read()
+            .map_err(|e| Failure::Input(format!("the inventory {path} cannot be read: {e}")))?;
+        let login = &self.login;
+        Ok(Given {
+            path: PathBuf::from(path),
+            text,
+            sudo: login.sudo,
+            sudo_user: login.sudo_user.clone(),
+            sudo_password: login.sudo_password,
+            password: login.password,
+            identity: login.identity,
+        })
+    }
+
     /// The options of the program of `wrapper` that no option of the
     /// command line gives: the source of the key.
     pub fn arguments(&self, wrapper: &rcl_project::Wrapper) -> Vec<String> {
@@ -134,4 +180,205 @@ pub fn has_option(args: &[&str], name: &str) -> bool {
     args.iter()
         .take_while(|a| **a != "--")
         .any(|a| *a == name || a.strip_prefix(name).is_some_and(|r| r.starts_with('=')))
+}
+
+/// The option `--inventory` in `args`, before a `--`: its place and its value.
+pub fn find<'a>(args: &[&'a str]) -> Result<Option<(Range<usize>, &'a str)>, Failure> {
+    const NAME: &str = "--inventory";
+    let mut found = None;
+    let mut at = 0;
+    while at < args.len() && args[at] != "--" {
+        let (name, inline) = match args[at].split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (args[at], None),
+        };
+        let next = inline.is_none() && name.strip_prefix("--").is_some_and(takes_value);
+        let end = at + 1 + usize::from(next);
+        if name == NAME {
+            if found.is_some() {
+                return Err(Failure::Usage(format!("{NAME} is given twice")));
+            }
+            let value = inline.or(args.get(at + 1).copied());
+            let value = value.ok_or_else(|| Failure::Usage(format!("{NAME} needs a value")))?;
+            found = Some((at..end, value));
+        }
+        at = end;
+    }
+    Ok(found)
+}
+
+/// What the program of a run of the file of Ansible `project` gets as its
+/// inventory: the hosts that the play selects, in the layout of `docs/abi.md`
+/// of rnclang/runtime. `None` if the entry is no file of Ansible. `login` gets
+/// what the tasks need (inventory.md, section 8).
+pub fn select(login: &mut Login, project: &Project) -> Result<Option<String>, Failure> {
+    let Some(inventory) = project.inventory() else {
+        return Ok(None);
+    };
+    let inventory = inventory.map_err(|e| Failure::Input(e.to_string()))?;
+    elevate(login, project)?;
+    let (gaps, notes): (Vec<_>, Vec<_>) = (inventory.report.iter()).partition(|l| l.is_gap());
+    let gaps = gaps.iter().filter(|l| !project.accepts(Path::new(&l.file)));
+    let gaps: Vec<String> = gaps.map(|l| format!("runcil: {l}")).collect();
+    if !gaps.is_empty() {
+        return Err(Failure::Refused(gaps.join("\n")));
+    }
+    for note in notes {
+        message(&note.to_string());
+    }
+    let hosts = project.hosts();
+    let place = hosts.map(|hosts| place(project, &hosts.file, hosts.line));
+    let place = place.unwrap_or_default();
+    let selected = inventory.select(hosts);
+    let selected = selected.map_err(|reason| Failure::Input(format!("{place}: {reason}")))?;
+    for name in &selected.unknown {
+        message(&format!(
+            "runcil: {place}: the inventory has no host and no group {name}"
+        ));
+    }
+    let given = project.given().map(|given| given.path.to_string_lossy());
+    let places = inventory.places.iter();
+    let places: Vec<_> = places.map(|o| (o.line, &*o.file, o.at)).collect();
+    let text = serde_json::json!({
+        "path": given,
+        "text": inventory.text,
+        "places": places,
+        "hosts": selected.hosts,
+    });
+    Ok(Some(text.to_string()))
+}
+
+/// A line of a file of the project, for a message.
+fn place(project: &Project, file: &str, line: usize) -> String {
+    let file = relative(&project.root().join(file));
+    format!("{}:{line}", file.display())
+}
+
+/// Opens the session of the hosts through `sudo` if the tasks need the
+/// password, and refuses the tasks that would then work as another user than
+/// with Ansible (inventory.md, section 8.3).
+fn elevate(login: &mut Login, project: &Project) -> Result<(), Failure> {
+    let sudo = project.sudo();
+    if login.sudo_user.is_some() && sudo.used {
+        return Err(Failure::Input(
+            "a task has become: true, and with --become-user its sudo would start from that user: leave the option out".into(),
+        ));
+    }
+    let whole = login.sudo;
+    if login.sudo_password && !whole {
+        if !sudo.used {
+            return Err(Failure::Usage(
+                "--ask-become-password needs --become".into(),
+            ));
+        }
+        login.sudo = true;
+    }
+    if !login.sudo {
+        return Ok(());
+    }
+    let wrong = sudo.without.iter().filter(|task| task.written || !whole);
+    let wrong: Vec<String> = wrong
+        .map(|task| {
+            let place = place(project, &task.file, task.line);
+            let (option, about) = match (whole, task.written) {
+                (true, _) => ("--become", "has become: false"),
+                (false, true) => ("--ask-become-password", "has become: false"),
+                (false, false) => ("--ask-become-password", "has no become: true"),
+            };
+            format!(
+                "runcil: {place}: the task {about}, and it would work as root: with {option}, the whole session of a host works through sudo"
+            )
+        })
+        .collect();
+    match wrong.is_empty() {
+        true => Ok(()),
+        false => Err(Failure::Refused(wrong.join("\n"))),
+    }
+}
+
+/// A file with this text that no other process can open: it has no name any
+/// more. The text can have values that are nobody else's business.
+pub fn file(text: &str) -> Result<File, Failure> {
+    let dir = crate::build::cache_dir()?;
+    rcl_cache::private_dir(&dir)?;
+    file_in(&dir, text)
+}
+
+fn file_in(dir: &Path, text: &str) -> Result<File, Failure> {
+    let path = dir.join(format!("inventory-{}", std::process::id()));
+    let open = || {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true).mode(0o600);
+        options.open(&path)
+    };
+    let write = || {
+        let mut file = match open() {
+            // A process with this number ended before it removed the file.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                fs::remove_file(&path)?;
+                open()?
+            }
+            file => file?,
+        };
+        fs::remove_file(&path)?;
+        file.write_all(text.as_bytes())?;
+        Ok(file)
+    };
+    write().map_err(|e: std::io::Error| Failure::Error(format!("{}: {e}", path.display())))
+}
+
+/// The option that gives the program the open file.
+pub fn option(file: &File) -> String {
+    format!("--runcil:inventory={}", file.as_raw_fd())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The value of another option can look like `--inventory`.
+    #[test]
+    fn the_place_of_the_inventory() {
+        let found = |args: &[&str]| match find(args) {
+            Ok(found) => Ok(found.map(|(place, value)| (place, value.to_owned()))),
+            Err(Failure::Usage(message)) => Err(message),
+            Err(_) => panic!("another failure"),
+        };
+        let some = |place, value: &str| Ok(Some((place, value.to_owned())));
+        assert_eq!(
+            found(&["--forks", "2", "--inventory", "a"]),
+            some(2..4, "a")
+        );
+        assert_eq!(found(&["--inventory=a", "--port", "1"]), some(0..1, "a"));
+        assert_eq!(found(&["--limit", "--inventory", "b"]), Ok(None));
+        assert_eq!(found(&["--", "--inventory", "b"]), Ok(None));
+        let twice = found(&["--inventory=a", "--inventory", "b"]);
+        assert_eq!(twice, Err("--inventory is given twice".into()));
+        let none = found(&["--inventory"]);
+        assert_eq!(none, Err("--inventory needs a value".into()));
+    }
+
+    /// The program starts with the file at its beginning, and no other program
+    /// gets it.
+    #[test]
+    fn the_file_of_the_inventory() {
+        let file = file_in(&std::env::temp_dir(), "hosts: {}\n");
+        let mut file = file.unwrap_or_else(|_| panic!("no file"));
+        let number = option(&file);
+        let fd = number.rsplit('=').next().expect("a number").to_owned();
+        let read = |inherit: bool| {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", &format!("test -e /dev/fd/{fd}")]);
+            if inherit {
+                crate::descriptors::inherit(&mut command, &file);
+            }
+            command.status().expect("start sh").success()
+        };
+        assert!(read(true));
+        assert!(!read(false));
+        let mut text = String::new();
+        std::io::Seek::rewind(&mut file).expect("rewind");
+        file.read_to_string(&mut text).expect("read");
+        assert_eq!(text, "hosts: {}\n");
+    }
 }

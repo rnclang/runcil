@@ -531,14 +531,9 @@ fn a_run_of_a_play_for_other_hosts() {
     let play = |head: &str| format!("- {head}\n  tasks:\n    - command: a\n");
     let hosts = "hosts: {web1: {}}\n";
     let other = "the play is for the hosts web, !db, and the run would change this machine: only a play with hosts: localhost or connection: local does that";
-    let rows: [(&str, &[&str], &str); 4] = [
+    let rows: [(&str, &[&str], &str); 3] = [
         ("hosts: web:!db", &["run", "site.yml"], other),
         ("hosts: web:!db", &["run", "--dry-run", "site.yml"], other),
-        (
-            "hosts: web",
-            &["run", "--inventory", "hosts.yaml", "site.yml"],
-            "a run of a playbook over an inventory is not supported yet: runcil convert writes a scenario that runs over one",
-        ),
         (
             "hosts: localhost",
             &["run", "--inventory", "hosts.yaml", "site.yml"],
@@ -701,4 +696,117 @@ fn build_takes_the_whole_name_of_a_role() {
     assert_eq!(made.len(), 1, "{made:?}");
     let name = made[0].to_string_lossy();
     assert!(name.starts_with("acme.web."), "{name}");
+}
+
+const PLAY: &str = "- hosts: web\n  tasks:\n    - command: a\n      become: true\n    - command: \"echo {{ port }}\"\n";
+const HOSTS: &str = "[web]\nweb1 port=80\n";
+
+/// Everything that a run over an inventory refuses before it builds a program.
+#[test]
+fn a_run_over_an_inventory_that_starts_nothing() {
+    let play = |hosts: &str| PLAY.replace("web", hosts);
+    let root = "the task has no become: true, and it would work as root: with --ask-become-password, the whole session of a host works through sudo";
+    let rows: [(&str, &str, &[&str], &str); 11] = [
+        (
+            PLAY,
+            HOSTS,
+            &["--inventory=none"],
+            "the inventory none cannot be read: ",
+        ),
+        (
+            PLAY,
+            HOSTS,
+            &["--inventory=vars"],
+            "it is a directory, and a run takes one file",
+        ),
+        (
+            PLAY,
+            HOSTS,
+            &["--inventory=hosts", "--inventory=hosts"],
+            "--inventory is given twice",
+        ),
+        (PLAY, "[web\n", &["--inventory=hosts"], "runcil: hosts:1: "),
+        (
+            PLAY,
+            "[web]\nweb1 port=80 ansible_connection=local\n",
+            &["--inventory=hosts"],
+            "runcil: hosts:2: not converted: ansible_connection is not converted",
+        ),
+        (
+            &play("web[0]"),
+            HOSTS,
+            &["--inventory=hosts"],
+            "runcil: site.yml:1: hosts has \"web[0]\"",
+        ),
+        (
+            &play("web:db"),
+            "[web]\nweb1 port=80\nweb2 port=80 ansible_become=true\n",
+            &["--inventory=hosts"],
+            "runcil: hosts:3: not converted: ansible_become is not converted",
+        ),
+        (
+            PLAY,
+            HOSTS,
+            &["--inventory=hosts", "--ask-become-password"],
+            root,
+        ),
+        (
+            &PLAY.replace("become: true", "become: false"),
+            HOSTS,
+            &["--inventory=hosts", "--become"],
+            "runcil: site.yml:3: the task has become: false, and it would work as root: with --become, ",
+        ),
+        (
+            &PLAY.replace("      become: true\n", ""),
+            HOSTS,
+            &["--inventory=hosts", "--ask-become-password"],
+            "--ask-become-password needs --become",
+        ),
+        (
+            PLAY,
+            HOSTS,
+            &["--inventory=hosts", "--become", "--become-user=app"],
+            "a task has become: true, and with --become-user its sudo would start from that user",
+        ),
+    ];
+    for (play, hosts, options, message) in rows {
+        let files = [
+            ("site.yml", play),
+            ("hosts", hosts),
+            ("vars/a.yml", "a: 1\n"),
+        ];
+        let dir = Temp::new("over", &files);
+        let args = [&["run"], options, &["site.yml"]].concat();
+        let (status, err) = runcil(&dir.0, &args);
+        assert_eq!(status, 2, "{args:?}: {err}");
+        assert!(err.contains(message), "{args:?}: {err}");
+    }
+}
+
+/// The other runs come to the program, which only a machine with a toolchain
+/// can build: tests/run-over-hosts.sh runs one.
+#[test]
+fn a_run_over_an_inventory_that_starts() {
+    let missing = "this runcil has no released toolchain";
+    let local = HOSTS.to_owned() + "web2 port=80 ansible_connection=local\n";
+    let own = "hosts:\n  web1: {groups: [web], vars: {port: 80}}\n";
+    let accept = "language: 1\nansible:\n  accept: [hosts]\n";
+    let rows: [(&str, &str, &str, &str); 4] = [
+        ("hosts", HOSTS, "language: 1\n", ""),
+        ("hosts", &local, accept, ""),
+        ("hosts.yaml", own, "language: 1\n", ""),
+        (
+            "hosts",
+            "[db]\ndb1 port=80\n",
+            "language: 1\n",
+            "runcil: site.yml:1: the inventory has no host and no group web\n",
+        ),
+    ];
+    for (name, hosts, manifest, note) in rows {
+        let files = [("site.yml", PLAY), (name, hosts), ("runcil.yaml", manifest)];
+        let dir = Temp::new("starts", &files);
+        let (status, err) = runcil(&dir.0, &["run", "--inventory", name, "site.yml"]);
+        assert_eq!(status, 1, "{name}: {err}");
+        assert!(err.contains(missing) && err.contains(note), "{name}: {err}");
+    }
 }

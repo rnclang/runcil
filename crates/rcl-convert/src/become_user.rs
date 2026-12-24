@@ -6,6 +6,7 @@
 use crate::args::Arg;
 use crate::play::{Inherit, Play, Reason};
 use crate::roles::Module;
+use crate::{Sudo, Without};
 
 /// The keywords `become` and `become_user` of a place of the input.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -96,11 +97,35 @@ fn seat(own: &Elevation, outer: &Elevation) -> Result<Seat, Reason> {
 
 /// A step of a file: the keywords of the invocations on the way to it, its own
 /// at the end.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct Ask {
     way: Vec<Elevation>,
     /// It has `delegate_to: localhost`.
     local: bool,
+    /// The file and the line of the first such step.
+    at: (String, usize),
+}
+
+/// Which steps of an entry work through `sudo`.
+pub(crate) fn sudo(asks: &[Ask]) -> Sudo {
+    let mut out = Sudo::default();
+    for ask in asks.iter().filter(|ask| !ask.local) {
+        let outside = Elevation::default();
+        let here = ask
+            .way
+            .iter()
+            .fold(outside, |outer, own| own.within(&outer));
+        if here.on == Some(true) {
+            out.used = true;
+        } else {
+            out.without.push(Without {
+                file: ask.at.0.clone(),
+                line: ask.at.1,
+                written: here.on.is_some(),
+            });
+        }
+    }
+    out
 }
 
 impl Ask {
@@ -167,6 +192,7 @@ impl Play<'_> {
         self.ask(Ask {
             way: vec![own.clone()],
             local: false,
+            at: (self.input.path.to_string(), line),
         });
         let outer = self.outer.run.clone();
         let user = match seat(own, &outer)? {
@@ -198,6 +224,7 @@ impl Play<'_> {
         self.ask(Ask {
             way: vec![inh.elevation.clone()],
             local: true,
+            at: (self.input.path.to_string(), line),
         });
         local(&inh.elevation, &self.outer.run)?;
         if inh.elevation.within(&self.outer.run).on.is_none() {
@@ -219,7 +246,8 @@ impl Play<'_> {
     }
 
     fn ask(&mut self, ask: Ask) {
-        if !self.asks.contains(&ask) {
+        let known = |a: &Ask| a.way == ask.way && a.local == ask.local;
+        if !self.asks.iter().any(known) {
             self.asks.push(ask);
         }
     }

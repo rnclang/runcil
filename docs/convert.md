@@ -721,6 +721,9 @@ runcil convert site.yml production.ini -o converted
 runcil run --inventory converted/production.yaml --limit web converted/site.rcl
 ```
 
+A run of the playbook itself takes the inventory as it is:
+[Running over the hosts of an inventory](ansible.md#running-over-the-hosts-of-an-inventory).
+
 | Ansible | Runcil |
 |---|---|
 | A host, a range such as `web[01:10]` | An entry of `hosts` for each host |

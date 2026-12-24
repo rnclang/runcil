@@ -503,7 +503,11 @@ impl Drop for KeyLock {
 }
 
 /// Makes `dir` and its missing parents, readable by their owner only.
-fn private_dir(dir: &Path) -> Result<(), Error> {
+///
+/// # Errors
+///
+/// A directory that cannot be made.
+pub fn private_dir(dir: &Path) -> Result<(), Error> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

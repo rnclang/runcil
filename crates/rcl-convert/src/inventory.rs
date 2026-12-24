@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::args::{Arg, Key, plain_words};
+use crate::over::{self, Given};
 use crate::play::param_ident;
 use crate::roles::Project;
 use crate::source;
@@ -17,7 +18,7 @@ use crate::typed::Ty;
 use crate::value::{Scalar, is_name};
 use crate::vaults::{SEALED, is_sealed, vaulted};
 use crate::yaml::{self, Node};
-use crate::{Error, Kind, Line, disk};
+use crate::{Error, Kind, Line, Origin, disk};
 
 /// A value with its place.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,7 +41,7 @@ struct Group {
 
 /// An inventory as Ansible reads it.
 #[derive(Debug, Default)]
-struct Inventory {
+struct Inventory<'a> {
     groups: BTreeMap<String, Group>,
     /// The hosts with their own variables and the place of each.
     hosts: BTreeMap<String, (Vars, usize)>,
@@ -52,6 +53,60 @@ struct Inventory {
     secrets: HashSet<String>,
     /// A file of variables is under a vault as a whole.
     sealed: bool,
+    /// The run that gets the result. Without one, the result is a file.
+    run: Option<&'a Given>,
+}
+
+/// A variable of the result: its line, and its place in the input.
+type Shown = (String, (String, usize));
+
+/// The text of an inventory file with the origins of its lines.
+#[derive(Default)]
+struct Out {
+    text: String,
+    /// The number of the last line.
+    line: u32,
+    places: Vec<Origin>,
+    /// Every variable has a line of its own.
+    long: bool,
+}
+
+impl Out {
+    /// Adds a line that comes from the line `at` of `file`.
+    fn line(&mut self, text: &str, (file, at): (&str, usize)) {
+        self.text.push_str(text);
+        self.text.push('\n');
+        self.line += 1;
+        self.places.push(Origin {
+            line: self.line,
+            file: file.into(),
+            at: at.max(1) as u32,
+        });
+    }
+
+    /// The entry of a host or of a group: on one line if it is short.
+    fn entry(&mut self, name: &str, mut fields: Vec<String>, vars: &[Shown], at: (&str, usize)) {
+        let mut line = fields.clone();
+        if !vars.is_empty() {
+            let vars: Vec<&str> = vars.iter().map(|(text, _)| text.as_str()).collect();
+            line.push(format!("vars: {{{}}}", vars.join(", ")));
+        }
+        let name = quoted(name);
+        let line = format!("  {name}: {{{}}}", line.join(", "));
+        if line.len() < 90 && !(self.long && !vars.is_empty()) {
+            return self.line(&line, at);
+        }
+        self.line(&format!("  {name}:"), at);
+        if !vars.is_empty() {
+            fields.push("vars:".into());
+        }
+        for field in fields {
+            self.line(&format!("    {field}"), at);
+        }
+        for (var, (file, line)) in vars {
+            self.line(&format!("      {var}"), (file, *line));
+        }
+    }
 }
 
 /// The variables of `group_vars/` or `host_vars/` of one directory.
@@ -69,8 +124,50 @@ pub fn convert(
     text: &str,
     playbooks: &[PathBuf],
 ) -> Result<(), Error> {
+    let (mut inv, out) = read(project, path, text, playbooks, None)?;
+    project.report(&mut inv.lines);
+    // `hosts`, `hosts.ini` and `production.yml` become a file of YAML.
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "hosts".to_owned());
+    project.add(PathBuf::from(format!("{stem}.yaml")), out.text.into_bytes())
+}
+
+/// The inventory of a run.
+pub fn for_run(
+    project: &Project,
+    given: &Given,
+    playbooks: &[PathBuf],
+) -> Result<over::Inventory, Error> {
+    let (inv, out) = read(project, &given.path, &given.text, playbooks, Some(given))?;
+    let groups = inv.groups.keys().cloned().collect();
+    let hosts = inv.hosts.keys().map(|host| {
+        let mut groups = inv.groups_of(host);
+        if groups.is_empty() {
+            groups.insert("ungrouped".into());
+        }
+        (host.clone(), groups)
+    });
+    Ok(over::Inventory {
+        hosts: hosts.collect(),
+        text: out.text,
+        places: out.places,
+        groups,
+        report: inv.lines,
+    })
+}
+
+fn read<'a>(
+    project: &Project,
+    path: &Path,
+    text: &str,
+    playbooks: &[PathBuf],
+    run: Option<&'a Given>,
+) -> Result<(Inventory<'a>, Out), Error> {
     let mut inv = Inventory {
         shown: path.to_string_lossy().into_owned(),
+        run,
         ..Inventory::default()
     };
     inv.groups.entry("all".into()).or_default();
@@ -87,7 +184,18 @@ pub fn convert(
     }
     let own = path.parent().unwrap_or(Path::new("."));
     let mut dirs = vec![own.to_path_buf()];
-    dirs.extend(playbooks.iter().filter(|d| *d != own).cloned());
+    let same = |a: &Path, b: &Path| {
+        let real = |dir: &Path| {
+            if dir == Path::new("") {
+                Path::new(".")
+            } else {
+                dir
+            }
+            .canonicalize()
+        };
+        a == b || real(a).is_ok_and(|a| real(b).is_ok_and(|b| a == b))
+    };
+    dirs.extend(playbooks.iter().filter(|d| !same(d, own)).cloned());
     let mut group_files = Vec::new();
     let mut host_files = Vec::new();
     let groups: HashSet<String> = inv.groups.keys().cloned().collect();
@@ -104,20 +212,14 @@ pub fn convert(
         }
         project.set_by_vault(&name, part);
     }
-    let text = inv.write(&group_files, &host_files);
+    let out = inv.write(&group_files, &host_files);
     for (name, ty) in inv.names.drain(..) {
         project.set_by_inventory(&name, ty);
     }
     inv.lines
         .sort_by(|a, b| (&a.file, a.line, &a.text).cmp(&(&b.file, b.line, &b.text)));
     inv.lines.dedup();
-    project.report(&mut inv.lines);
-    // `hosts`, `hosts.ini` and `production.yml` become a file of YAML.
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "hosts".to_owned());
-    project.add(PathBuf::from(format!("{stem}.yaml")), text.into_bytes())
+    Ok((inv, out))
 }
 
 /// Whether a text of YAML is an inventory: a mapping of groups.
@@ -133,7 +235,7 @@ pub fn holds_groups(text: &str) -> bool {
     })
 }
 
-impl Inventory {
+impl Inventory<'_> {
     fn error(&self, line: usize, text: impl std::fmt::Display) -> Error {
         Error::at(&self.shown, line, text.to_string())
     }
@@ -487,7 +589,7 @@ impl Inventory {
         out
     }
 
-    fn write(&mut self, group_files: &[Files], host_files: &[Files]) -> String {
+    fn write(&mut self, group_files: &[Files], host_files: &[Files]) -> Out {
         let depths = self.depths();
         // Ansible reads it in the inventory only, and not in group_vars.
         let priority = |vars: &Vars| match vars.get("ansible_group_priority").map(|v| &v.value) {
@@ -573,8 +675,8 @@ impl Inventory {
         &mut self,
         merged: &BTreeMap<String, Vars>,
         hosts: Vec<(String, Vars, BTreeSet<String>, Vars)>,
-    ) -> String {
-        let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    ) -> Out {
+        let mut groups: BTreeMap<String, Vec<Shown>> = BTreeMap::new();
         for (name, vars) in merged {
             if name == "ungrouped" {
                 continue;
@@ -597,22 +699,34 @@ impl Inventory {
         };
         let user = same(&USER).filter(|_| hosts.len() > 1);
         let port = same(&PORT).filter(|_| hosts.len() > 1);
-        let mut out = format!("# Converted from {}.\n", self.shown);
+        let shown = self.shown.clone();
+        let top = (shown.as_str(), 1);
+        let mut out = Out {
+            long: self.run.is_some(),
+            ..Out::default()
+        };
+        // A path can have a line break.
+        let name = shown.replace(|c: char| c.is_control(), "?");
+        out.line(&format!("# Converted from {name}."), top);
         if user.is_some() || port.is_some() {
-            out.push_str("defaults:\n");
+            out.line("defaults:", top);
             for (key, value) in [("port", &port), ("user", &user)] {
                 if let Some(v) = value {
-                    out.push_str(&format!("  {key}: {}\n", inline(v, key == "user")));
+                    out.line(&format!("  {key}: {}", inline(v, key == "user")), top);
                 }
             }
-            out.push('\n');
+            out.line("", top);
         }
-        out.push_str(if hosts.is_empty() {
-            "hosts: {}\n"
-        } else {
-            "hosts:\n"
-        });
-        let with_all = !groups.get("all").is_none_or(Vec::is_empty);
+        out.line(
+            if hosts.is_empty() {
+                "hosts: {}"
+            } else {
+                "hosts:"
+            },
+            top,
+        );
+        // --limit of a run can name every group.
+        let with_all = self.run.is_some() || !groups.get("all").is_none_or(Vec::is_empty);
         for (host, own, mut names, all) in hosts {
             let mut fields = Vec::new();
             if let Some(v) = connection(&all, &ADDRESS)
@@ -634,13 +748,16 @@ impl Inventory {
                 fields.push(format!("groups: [{}]", list.join(", ")));
             }
             let vars = self.vars_text(&own);
-            out.push_str(&entry(&host, fields, vars));
+            let line = self.hosts[&host].1;
+            out.entry(&host, fields, &vars, (&shown, line));
         }
-        groups.retain(|_, vars| !vars.is_empty());
+        groups.retain(|_, vars| self.run.is_some() || !vars.is_empty());
         if !groups.is_empty() {
-            out.push_str("\ngroups:\n");
+            out.line("", top);
+            out.line("groups:", top);
             for (name, vars) in groups {
-                out.push_str(&entry(&name, Vec::new(), vars));
+                let line = self.groups[&name].line;
+                out.entry(&name, Vec::new(), &vars, (&shown, line));
             }
         }
         out
@@ -648,11 +765,15 @@ impl Inventory {
 
     /// The variables that a scenario can read, one entry for each. The
     /// variables of the connection stand in fields of the host.
-    fn vars_text(&mut self, vars: &Vars) -> Vec<String> {
+    fn vars_text(&mut self, vars: &Vars) -> Vec<Shown> {
         let mut out = Vec::new();
         for (name, var) in vars {
             if name.starts_with("ansible_") {
                 self.connection_note(name, var);
+                continue;
+            }
+            // The secret of the scenario has one value for all hosts.
+            if self.run.is_some() && matches!(var.value.scalar(), Some(Scalar::Vault)) {
                 continue;
             }
             let secret = self
@@ -683,7 +804,7 @@ impl Inventory {
                 continue;
             }
             let key = param_ident(name);
-            if key != *name {
+            if key != *name && self.run.is_none() {
                 self.say(
                     var,
                     Kind::Note,
@@ -691,13 +812,22 @@ impl Inventory {
                 );
             }
             self.names.push((name.clone(), Ty::of(&var.value)));
-            out.push(format!("{key}: {}", inline(&var.value, false)));
+            let text = format!("{key}: {}", inline(&var.value, false));
+            out.push((text, (var.file.clone(), var.line)));
         }
         out
     }
 
     fn connection_note(&mut self, name: &str, var: &Var) {
         let short = name.trim_start_matches("ansible_");
+        if let Some(given) = self.run
+            && let Some(answer) = for_a_run(given, name, short, &var.value)
+        {
+            if let Err(text) = answer {
+                self.say(var, Kind::NotConverted, text);
+            }
+            return;
+        }
         let (kind, text) = match short {
             "group_priority" => return,
             "host" | "ssh_host" | "port" | "ssh_port" | "user" | "ssh_user" => {
@@ -746,21 +876,46 @@ impl Inventory {
     }
 }
 
-/// The entry of a host or of a group: on one line if it is short.
-fn entry(name: &str, mut fields: Vec<String>, vars: Vec<String>) -> String {
-    let mut line = fields.clone();
-    if !vars.is_empty() {
-        line.push(format!("vars: {{{}}}", vars.join(", ")));
-    }
-    let name = quoted(name);
-    let line = format!("  {name}: {{{}}}\n", line.join(", "));
-    if line.len() <= 90 {
-        return line;
-    }
-    if !vars.is_empty() {
-        fields.push(format!("vars:\n      {}", vars.join("\n      ")));
-    }
-    format!("  {name}:\n    {}\n", fields.join("\n    "))
+/// What a run with these options does with the variable `name` of a host, where
+/// that differs from a conversion into a file: nothing, or an error. These
+/// variables win over the keywords of a play in Ansible, and a run has one
+/// answer for all hosts.
+fn for_a_run(given: &Given, name: &str, short: &str, value: &Arg) -> Option<Result<(), String>> {
+    let on = match value.scalar() {
+        Some(Scalar::Bool(on)) => Some(*on),
+        _ => match value.literal_text()?.to_ascii_lowercase().as_str() {
+            "yes" | "true" | "on" | "1" => Some(true),
+            "no" | "false" | "off" | "0" => Some(false),
+            _ => None,
+        },
+    };
+    let user = given.sudo_user.as_deref();
+    let (fits, advice) = match short {
+        "become" => (
+            on == Some(true) && given.sudo,
+            "give the run --become if it is true for every host, or write become in the playbook",
+        ),
+        "become_user" => (
+            value.literal_text() == Some(user.unwrap_or("root")),
+            "give the run --become-user if it is the same for every host, or write become_user in the playbook",
+        ),
+        "become_method" => (
+            value.literal_text() == Some("sudo"),
+            "the run knows only sudo",
+        ),
+        "become_pass" | "become_password" => {
+            return given.sudo_password.then_some(Ok(()));
+        }
+        "password" | "ssh_pass" | "ssh_password" => return given.password.then_some(Ok(())),
+        "ssh_private_key_file" | "private_key_file" => return given.identity.then_some(Ok(())),
+        "python_interpreter" => return Some(Ok(())),
+        _ => return None,
+    };
+    Some(if fits {
+        Ok(())
+    } else {
+        Err(format!("{name} is not converted: {advice}"))
+    })
 }
 
 const ADDRESS: [&str; 2] = ["ansible_host", "ansible_ssh_host"];
