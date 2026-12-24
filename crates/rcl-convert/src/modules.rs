@@ -672,10 +672,41 @@ fn package(
     } else if refresh != "false" {
         step.prop("refresh", refresh);
     }
+    if module != "apt"
+        && let Some(a) = args.get(&["enablerepo"])
+        && let Some(names) = repositories(p, &a, line)?
+    {
+        step.prop("enableRepositories", names);
+    }
     Ok(vec![Op {
         when: guard,
         ..Op::host(step)
     }])
+}
+
+/// The repositories of `enablerepo`: a list, or a text with commas. An empty
+/// text names none.
+fn repositories(p: &mut Play<'_>, a: &Arg, line: usize) -> Result<Option<String>, Reason> {
+    if let Some(text) = a.literal_text() {
+        let names = text.split(',').filter(|name| !name.is_empty());
+        let names: Vec<String> = names.map(source::string).collect();
+        return Ok((!names.is_empty()).then(|| format!("[{}]", names.join(", "))));
+    }
+    if !matches!(a.scalar(), Some(Scalar::Template(_))) {
+        return p.list(a, line, true).map(Some);
+    }
+    let text = match p.left_out(a, &Ty::Str, line)? {
+        Some(t) => format!("{} ?? \"\"", p.open(a, t)?.code),
+        None => match p.open_arg(a, None, line)? {
+            t if matches!(t.ty, Ty::List(_)) => return p.list(a, line, true).map(Some),
+            _ => p.string(a, line)?,
+        },
+    };
+    let r = p.free_ident("r");
+    p.st.used.remove(&r);
+    Ok(Some(format!(
+        "[{r} for {r} in split({text}, \",\") when {r} != \"\"]"
+    )))
 }
 
 /// An error for a name in the value of a variable that is more than the name

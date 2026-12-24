@@ -159,6 +159,19 @@ packages() {
     fi
 }
 
+# A package from a repository that the system has and does not use.
+repositories() {
+    local repository=$1 name=$2
+    if inside "$programs/package" --name "$name" >"$dir/out" 2>"$dir/err"; then
+        fail "$name is not only in $repository"
+    fi
+    want "after the installation without $repository" "$(installed "$name")" ""
+    want "a dry run with $repository" "$(plan package --name "$name" --repository "$repository")" "1 package (changed: true)"
+    want "an installation with $repository" "$(step package --name "$name" --repository "$repository")" "{\"changed\":true,\"installed\":[\"$name\"],\"removed\":[]}"
+    want "latest with $repository" "$(step package --name "$name" --repository "$repository" --state latest)" '{"changed":false,"installed":[],"removed":[]}'
+    want "a removal" "$(step package --name "$name" --repository "$repository" --state absent)" "{\"changed\":true,\"installed\":[],\"removed\":[\"$name\"]}"
+}
+
 # Every package with its version.
 versions() {
     case $tool in
@@ -237,6 +250,11 @@ system() {
         $docker cp --quiet "$work/$name" "$box:/runcil/$name"
     done
     packages
+    case $image in
+        rockylinux:8) repositories powertools ninja-build ;;
+        rockylinux:9) repositories crb ninja-build ;;
+        amazonlinux:2) repositories amzn2-core-debuginfo tree-debuginfo ;;
+    esac
     users "$shadow"
     if [ "$tool" = apk ]; then
         inside apk add --quiet openrc
