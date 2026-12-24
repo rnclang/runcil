@@ -1,0 +1,10 @@
+server a 
+    tls on;
+server b 
+      a
+      x
+    y
+    b
+      x
+    y
+end

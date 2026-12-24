@@ -538,16 +538,14 @@ fn block_literal(text: &str) -> (&'static str, &str, usize) {
     (marker, body, trailing.saturating_sub(1))
 }
 
-/// Whether `text` can be written as a block literal: it has a line break,
-/// its lines have no spaces or tabs at their ends and no carriage return,
-/// and its first line does not start with a space.
+/// Whether `text` can be written as a block literal: it has a line break, and
+/// its lines have no spaces or tabs at their ends and no carriage return.
 pub fn fits_block(text: &str) -> bool {
     text.contains('\n')
         && !text.contains('\r')
         && !text
             .chars()
             .any(|c| c.is_control() && c != '\n' && c != '\t')
-        && !text.starts_with([' ', '\t'])
         && text.lines().all(|l| !l.ends_with([' ', '\t']))
         && text.lines().any(|l| !l.trim().is_empty())
 }

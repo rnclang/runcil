@@ -1,0 +1,18 @@
+x:
+{% if fast %}
+    {{ text }}
+{% endif %}
+{% for n in names %}
+    - name: {{ n }}
+      text: {{ two | default('l1\nl2') }}
+      port: 80
+{% endfor %}
+{% if fast %}
+  a
+  
+  b
+{% endif %}
+{% if fast %}
+  {{ nothing }}
+{% endif %}
+end

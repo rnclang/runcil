@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use crate::jinja::{self, Expr, Piece};
 use crate::play::{Play, Reason, ident, template_file};
 use crate::source::{self, Section, Template, Value};
-use crate::typed::{Absent, Code, Given, Part, Ty, Typed, inserted, level};
+use crate::typed::{Absent, Code, Given, Part, Ty, Typed, inserted, known, level};
 
 /// What the template that is being converted takes from the scenario. A
 /// template sees only its parameters.
@@ -25,6 +25,8 @@ pub struct Render {
     /// The names that sections and loops of the template have.
     names: HashSet<String>,
     sections: Vec<Section>,
+    /// A number or a Boolean is inserted.
+    numbers: bool,
 }
 
 /// A part of a template with its blocks.
@@ -45,9 +47,111 @@ enum Node {
 
 /// A line of the converted template, or an insertion of lines.
 enum Line {
+    /// A line, without its line break.
     Parts(Vec<Part>),
-    /// The indentation and the expression of `$[...]`.
-    Fragment(usize, String),
+    Insertion(Insertion),
+}
+
+/// `$[...]`, which writes nothing or whole lines.
+struct Insertion {
+    /// The spaces before it. It puts them before every line that is not empty.
+    indent: usize,
+    code: String,
+    /// Its lines end with one line break and no more, for every value.
+    once: bool,
+}
+
+/// What nodes write.
+#[derive(Default)]
+struct Body {
+    lines: Vec<Line>,
+    /// What stands after the last line break of the template. A value in it can
+    /// end with a line break.
+    rest: Vec<Part>,
+}
+
+impl Body {
+    fn push(&mut self, part: Part) {
+        let Part::Text(text) = part else {
+            self.rest.push(part);
+            return;
+        };
+        let mut rest = text.as_str();
+        while let Some((before, after)) = rest.split_once('\n') {
+            push_text(&mut self.rest, before);
+            self.lines.push(Line::Parts(std::mem::take(&mut self.rest)));
+            rest = after;
+        }
+        push_text(&mut self.rest, rest);
+    }
+
+    /// The spaces that can go from the text of a section to its insertion.
+    fn indent(&self) -> usize {
+        let line = |parts: &[Part]| (!parts.is_empty()).then(|| own_indent(parts));
+        let lines = self.lines.iter().filter_map(|l| match l {
+            Line::Parts(parts) => line(parts),
+            Line::Insertion(i) => Some(i.indent),
+        });
+        lines.chain(line(&self.rest)).min().unwrap_or(0)
+    }
+
+    /// The text of an `f|` literal or of an `.rclt` file, without the first
+    /// `indent` spaces of its lines.
+    fn block(&self, indent: usize) -> Result<String, Reason> {
+        let line = |parts: &[Part]| {
+            let text = inserted(&cut_indent(parts, indent), |t| t.replace('$', "$$"));
+            if text.contains('\n') {
+                return Err("an expression of the template has several lines".to_owned());
+            }
+            Ok(text)
+        };
+        let mut out = String::new();
+        for l in &self.lines {
+            match l {
+                Line::Parts(parts) => out.push_str(&line(parts)?),
+                Line::Insertion(i) => {
+                    out.push_str(&" ".repeat(i.indent - indent));
+                    out.push_str(&format!("$[{}]", i.code));
+                }
+            }
+            out.push('\n');
+        }
+        out.push_str(&line(&self.rest)?);
+        Ok(out)
+    }
+
+    /// The text as parts, if no lines are inserted.
+    fn parts(&self, indent: usize) -> Option<Vec<Part>> {
+        let mut out = Vec::new();
+        for l in &self.lines {
+            let Line::Parts(parts) = l else {
+                return None;
+            };
+            out.extend(cut_indent(parts, indent));
+            push_text(&mut out, "\n");
+        }
+        out.extend(cut_indent(&self.rest, indent));
+        Some(out)
+    }
+
+    /// Whether the text ends with one line break and no more, for every value.
+    fn ends_once(&self) -> bool {
+        self.rest.is_empty() && ends_once(&self.lines)
+    }
+
+    fn empty_lines(&mut self, count: usize) {
+        self.lines
+            .extend((0..count).map(|_| Line::Parts(Vec::new())));
+    }
+}
+
+fn ends_once(lines: &[Line]) -> bool {
+    match lines.split_last() {
+        // Where the last lines are not written, the ones before them count.
+        Some((Line::Insertion(i), before)) => i.once && ends_once(before),
+        Some((Line::Parts(p), _)) => p.iter().any(filled) && !ends_open(p),
+        None => false,
+    }
 }
 
 fn tree(pieces: &[Piece]) -> Result<Vec<Node>, Reason> {
@@ -156,27 +260,8 @@ fn indent_of(line: &[Part]) -> Option<String> {
     }
 }
 
-/// A template that has text and comments only, without the comments. Jinja2
-/// drops the last line break of a template, and Ansible adds line breaks
-/// until the result ends with as many as the template, unless the result is
-/// empty.
-fn uncommented(text: &str) -> Result<String, Reason> {
-    let written = |text: &str| -> Result<String, Reason> {
-        let pieces = jinja::file_pieces(text).map_err(|e| e.to_string())?;
-        Ok(pieces.iter().map(Piece::text).collect())
-    };
-    if written(text)? == text {
-        return Ok(text.to_owned());
-    }
-    let mut out = written(text.strip_suffix('\n').unwrap_or(text))?;
-    let breaks = |t: &str| t.len() - t.trim_end_matches('\n').len();
-    if !out.is_empty() {
-        out.push_str(&"\n".repeat(breaks(text).saturating_sub(breaks(&out))));
-    }
-    Ok(out)
-}
-
-/// Whether nodes write something, whatever the values are.
+/// Whether nodes write a text or a value, whatever the values are. A value can
+/// be an empty text.
 fn always(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
         Node::Text(t) => !t.is_empty(),
@@ -187,6 +272,18 @@ fn always(nodes: &[Node]) -> bool {
         }
         Node::For { .. } => false,
     })
+}
+
+/// Whether nodes can write values and no text.
+fn only_values(nodes: &[Node]) -> bool {
+    let text = |n: &Node| matches!(n, Node::Text(t) if !t.is_empty());
+    !nodes.iter().any(text)
+        && nodes.iter().any(|node| match node {
+            Node::Text(_) => false,
+            Node::Insert(_) => true,
+            Node::If(branches) => branches.iter().any(|(_, body)| only_values(body)),
+            Node::For { body, .. } => only_values(body),
+        })
 }
 
 /// Whether nodes write nothing, whatever the values are.
@@ -226,14 +323,17 @@ fn whole_lines(nodes: &[Node], before: &str, after: &str) -> Option<Whole> {
             }
             *t = body.to_owned();
         }
-        Some(block) => {
-            if !after.is_empty() || !ends_line(std::slice::from_ref(block)) {
+        Some(_) => {
+            if !after.is_empty() || !ends_line(nodes) {
                 return None;
             }
         }
     }
     out.retain(|n| !matches!(n, Node::Text(t) if t.is_empty()));
     if never(&out) {
+        if !before.is_empty() {
+            return None;
+        }
         out.clear();
     } else if !always(&out) {
         // Where the lines are missing, the spaces around them are not.
@@ -415,6 +515,7 @@ impl Play<'_> {
         let out = Typed {
             absent: if undefined { t.absent } else { Absent::Never },
             known: t.known,
+            given: t.given,
             secret: t.secret,
             ..Typed::new(name, t.ty, level::ATOM)
         };
@@ -427,7 +528,7 @@ impl Play<'_> {
     fn with_local<T>(
         &mut self,
         name: &str,
-        ty: Ty,
+        (ty, given): (Ty, Given),
         f: impl FnOnce(&mut Self, &str) -> Result<T, Reason>,
     ) -> Result<T, Reason> {
         let render = self.st.render.as_mut().ok_or("no template")?;
@@ -440,7 +541,7 @@ impl Play<'_> {
         }
         render.names.insert(own.clone());
         render.locals.push(name.to_owned());
-        self.push_local(name, &own, ty);
+        self.push_local(name, &own, ty, given);
         let out = f(self, &own);
         self.pop_local();
         if let Some(render) = self.st.render.as_mut() {
@@ -450,11 +551,12 @@ impl Play<'_> {
         out
     }
 
-    /// The list of a loop and the type of its elements.
-    fn loop_list(&mut self, list: &Expr, line: usize) -> Result<(Typed, Ty), Reason> {
+    /// The list of a loop, and the type and the texts of its elements.
+    fn loop_list(&mut self, list: &Expr, line: usize) -> Result<(Typed, (Ty, Given)), Reason> {
         let list = self.expr(list, Some(&Ty::strings()), line)?.present()?;
+        let given = list.given.element();
         match list.ty.clone() {
-            Ty::List(t) => Ok((list, *t)),
+            Ty::List(t) => Ok((list, (*t, given))),
             _ => Err("a for over a value that is no list is not converted".into()),
         }
     }
@@ -467,6 +569,9 @@ impl Play<'_> {
                 Node::Text(t) => out.push(Part::Text(t.clone())),
                 Node::Insert(e) => {
                     let t = self.expr(e, Some(&Ty::Str), line)?;
+                    if let Some(render) = self.st.render.as_mut() {
+                        render.numbers |= matches!(t.ty, Ty::Int | Ty::Float | Ty::Bool);
+                    }
                     out.extend(t.into_parts()?);
                 }
                 Node::If(branches) => {
@@ -497,28 +602,30 @@ impl Play<'_> {
         line: usize,
     ) -> Result<Code, Reason> {
         let Some(((test, body), rest)) = branches.split_first() else {
-            return Ok(string_code("\"\"".into(), level::ATOM));
+            return Ok(choice_code(Typed::text("")));
         };
         let Some(test) = test else {
-            let t = Typed::joined(self.inline(body, line)?);
-            return Ok(string_code(t.code, t.level));
+            return Ok(choice_code(Typed::joined(self.inline(body, line)?)));
         };
         let test = self.truth(test, line)?;
         let then = self.under(&test.yes, |p| p.inline(body, line))?;
         let then = Typed::joined(then);
         let other = self.under(&test.no, |p| p.choice(rest, line))?;
         Ok(match test.constant() {
-            Some(true) => string_code(then.code, then.level),
+            Some(true) => choice_code(then),
             Some(false) => other,
-            None => string_code(
-                format!(
-                    "{} if {} else {}",
-                    then.at(level::ELSE),
-                    test.at(level::ELSE),
-                    other.code
-                ),
-                level::IF,
-            ),
+            None => Code {
+                given: then.given.clone().or(other.given),
+                ..string_code(
+                    format!(
+                        "{} if {} else {}",
+                        then.at(level::ELSE),
+                        test.at(level::ELSE),
+                        other.code
+                    ),
+                    level::IF,
+                )
+            },
         })
     }
 
@@ -555,31 +662,18 @@ impl Play<'_> {
         nodes: &[Node],
         guard: Option<&Typed>,
         line: usize,
-    ) -> Result<Vec<Line>, Reason> {
-        let mut out = Vec::new();
-        let mut current: Vec<Part> = Vec::new();
+    ) -> Result<Body, Reason> {
+        let mut out = Body::default();
         for node in nodes {
             match node {
-                Node::Text(t) => {
-                    let mut rest = t.as_str();
-                    while let Some((before, after)) = rest.split_once('\n') {
-                        push_text(&mut current, before);
-                        out.push(Line::Parts(std::mem::take(&mut current)));
-                        rest = after;
-                    }
-                    push_text(&mut current, rest);
-                }
-                Node::Insert(_) => {
-                    current.extend(self.inline(std::slice::from_ref(node), line)?);
-                }
+                Node::Text(_) | Node::Insert(_) => {}
                 Node::If(branches) => {
-                    match indent_of(&current).and_then(|i| whole_branches(branches, &i)) {
-                        Some((branches, after)) => {
-                            self.if_sections(&branches, guard, line, &mut out)?;
-                            current.clear();
-                            push_text(&mut current, &after);
-                        }
-                        None => current.extend(self.inline(std::slice::from_ref(node), line)?),
+                    let whole = indent_of(&out.rest).and_then(|i| whole_branches(branches, &i));
+                    if let Some((branches, after)) = whole {
+                        out.rest.clear();
+                        self.if_sections(&branches, guard, line, &mut out)?;
+                        push_text(&mut out.rest, &after);
+                        continue;
                     }
                 }
                 Node::For {
@@ -588,33 +682,25 @@ impl Play<'_> {
                     test,
                     body,
                 } => {
-                    let whole = indent_of(&current).and_then(|i| whole_lines(body, &i, &i));
-                    match whole {
-                        Some(body) if body.nodes.is_empty() => {}
-                        Some(body) => {
-                            let test = match (test.clone(), body.when) {
-                                (Some(a), Some(b)) => Some(Expr::And(Box::new(a), Box::new(b))),
-                                (a, b) => a.or(b),
-                            };
-                            self.for_section(
-                                name,
-                                list,
-                                test.as_ref(),
-                                &body.nodes,
-                                guard,
-                                line,
-                                &mut out,
-                            )?;
+                    let whole = indent_of(&out.rest).and_then(|i| whole_lines(body, &i, &i));
+                    if let Some(body) = whole {
+                        if body.nodes.is_empty() {
+                            continue;
                         }
-                        None => current.extend(self.inline(std::slice::from_ref(node), line)?),
+                        let test = match (test.clone(), body.when) {
+                            (Some(a), Some(b)) => Some(Expr::And(Box::new(a), Box::new(b))),
+                            (a, b) => a.or(b),
+                        };
+                        let insertion =
+                            self.for_section(name, list, test.as_ref(), &body.nodes, guard, line)?;
+                        out.lines.push(Line::Insertion(insertion));
+                        continue;
                     }
                 }
             }
-        }
-        if !current.is_empty() {
-            out.push(Line::Parts(current));
-            // The last line has no line break.
-            out.push(Line::Parts(vec![Part::Text("\0".into())]));
+            for part in self.inline(std::slice::from_ref(node), line)? {
+                out.push(part);
+            }
         }
         Ok(out)
     }
@@ -631,7 +717,7 @@ impl Play<'_> {
         branches: &[Branch<'_>],
         guard: Option<&Typed>,
         line: usize,
-        out: &mut Vec<Line>,
+        out: &mut Body,
     ) -> Result<(), Reason> {
         if branches.iter().all(|(_, body)| body.nodes.is_empty()) {
             return Ok(());
@@ -667,17 +753,17 @@ impl Play<'_> {
                 continue;
             }
             if when.constant() == Some(true) {
-                out.extend(self.lines(body, guard, line)?);
+                let body = self.lines(body, guard, line)?;
+                out.lines.extend(body.lines);
+                out.rest.extend(body.rest);
                 continue;
             }
             let known = when.yes.clone();
             if self.in_loop() {
                 let text = self.under(&known, |p| p.inline(body, line))?;
-                let (indent, text) = fragment_text(text);
-                out.push(Line::Fragment(
-                    indent,
-                    format!("[{text}] if {} else []", when.at(level::ELSE)),
-                ));
+                let mut lines = fragment(text);
+                lines.code = format!("[{}] if {} else []", lines.code, when.at(level::ELSE));
+                out.lines.push(Line::Insertion(lines));
                 continue;
             }
             let guarded = |t: Typed| match guard {
@@ -690,12 +776,12 @@ impl Play<'_> {
                 Some(test) => section_name(test),
                 None => "other_lines".into(),
             };
-            self.section(&hint, None, Some(when.code), lines, out)?;
+            let insertion = self.section(&hint, None, Some(when.code), &lines)?;
+            out.lines.push(Line::Insertion(insertion));
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments, reason = "the parts of one for")]
     fn for_section(
         &mut self,
         name: &str,
@@ -704,25 +790,20 @@ impl Play<'_> {
         body: &[Node],
         guard: Option<&Typed>,
         line: usize,
-        out: &mut Vec<Line>,
-    ) -> Result<(), Reason> {
+    ) -> Result<Insertion, Reason> {
         if self.in_loop() {
             let (items, ty) = self.loop_list(list, line)?;
-            let (indent, text) = self.with_local(name, ty, |p, own| {
+            return self.with_local(name, ty, |p, own| {
                 let test = test.map(|t| p.truth(t, line)).transpose()?;
                 let known = test.as_ref().map(|t| t.yes.clone()).unwrap_or_default();
                 let body = p.under(&known, |p| p.inline(body, line))?;
-                let (indent, text) = fragment_text(body);
+                let mut lines = fragment(body);
                 let when = test
                     .map(|t| format!(" when {}", t.code))
                     .unwrap_or_default();
-                Ok((
-                    indent,
-                    format!("[{text} for {own} in {}{when}]", items.code),
-                ))
-            })?;
-            out.push(Line::Fragment(indent, text));
-            return Ok(());
+                lines.code = format!("[{} for {own} in {}{when}]", lines.code, items.code);
+                Ok(lines)
+            });
         }
         let hint = section_name(list);
         let (items, ty) = self.loop_list(list, line)?;
@@ -737,42 +818,42 @@ impl Play<'_> {
             };
             Ok((format!("{own} in {}", items.code), when, lines))
         })?;
-        self.section(&hint, Some(each), when, lines, out)
+        self.section(&hint, Some(each), when, &lines)
     }
 
-    /// Declares a section and puts its insertion among the lines.
+    /// Declares a section and gives its insertion.
     fn section(
         &mut self,
         hint: &str,
         each: Option<String>,
         when: Option<String>,
-        lines: Vec<Line>,
-        out: &mut Vec<Line>,
-    ) -> Result<(), Reason> {
-        let indent = common_indent(&lines);
-        let block = block_text(&lines, indent)?;
-        let fragments = lines.iter().any(|l| matches!(l, Line::Fragment(..)));
-        let text = match lines.as_slice() {
-            [Line::Parts(parts)] if !ends_open(parts) => {
-                Value::Expr(Typed::joined(cut_indent(parts, indent)).code)
-            }
-            _ if source::fits_block(&block) => Value::Insert(block),
-            _ if !fragments => {
-                let mut parts = Vec::new();
-                for line in &lines {
-                    if let Line::Parts(p) = line {
-                        parts.extend(cut_indent(p, indent));
-                        parts.push(Part::Text("\n".into()));
-                    }
-                }
-                // The insertion of the section gives the last line break.
-                if !matches!(lines.last(), Some(Line::Parts(p)) if p.is_empty()) {
-                    parts.pop();
-                }
-                Value::Expr(Typed::joined(parts).code)
-            }
-            _ => return Err("a line of the template ends with spaces inside a block".into()),
+        body: &Body,
+    ) -> Result<Insertion, Reason> {
+        let indent = body.indent();
+        let block = body.block(indent)?;
+        let parts = body.parts(indent);
+        let one_line = body.rest.is_empty()
+            && matches!(body.lines.as_slice(), [Line::Parts(p)] if !ends_open(p));
+        let text = match parts {
+            _ if source::fits_block(&block) && !one_line => Value::Insert(block),
+            Some(parts) => Value::Expr(Typed::joined(without_break(parts)).code),
+            None => return Err("a line of the template ends with spaces inside a block".into()),
         };
+        Ok(Insertion {
+            indent,
+            code: self.declare_section(hint, each, when, text)?,
+            once: body.ends_once(),
+        })
+    }
+
+    /// Declares a section with a name like `hint`, and gives its name.
+    fn declare_section(
+        &mut self,
+        hint: &str,
+        each: Option<String>,
+        when: Option<String>,
+        text: Value,
+    ) -> Result<String, Reason> {
         let base = ident(hint);
         let render = self.st.render.as_mut().ok_or("no template")?;
         let mut name = base.clone();
@@ -788,8 +869,7 @@ impl Play<'_> {
             when,
             text,
         });
-        out.push(Line::Fragment(indent, name));
-        Ok(())
+        Ok(name)
     }
 
     /// The content for a template: the call of `render`, or the resource of a
@@ -800,57 +880,108 @@ impl Play<'_> {
         })?;
         let text = std::fs::read_to_string(&found)
             .map_err(|e| format!("the template {src} cannot be read: {e}"))?;
-        if text.contains('\r') || text.starts_with('\u{feff}') {
+        if text.contains(['\r', '\0']) || text.starts_with('\u{feff}') {
             return Err(format!(
-                "the template {src} has carriage returns or a byte order mark, which .rclt files do not keep"
+                "the template {src} has carriage returns, a byte order mark or a character U+0000, which .rclt files do not keep"
             ));
         }
         let stem = src.strip_suffix(".j2").unwrap_or(src);
         let of = |reason: String| format!("{reason}, in the template {src}");
-        let pieces = jinja::file_pieces(&text)
-            .map_err(|e| format!("the template {src} is not converted: {e}"))?;
-        if pieces.iter().all(|p| matches!(p, Piece::Text(_))) {
-            return self.text_resource(stem, &uncommented(&text).map_err(of)?);
+        if !jinja::has_marks(&text) {
+            return self.text_resource(stem, &text);
         }
+        // Jinja2 drops the last line break of a template.
+        let pieces = jinja::file_pieces(text.strip_suffix('\n').unwrap_or(&text))
+            .map_err(|e| format!("the template {src} is not converted: {e}"))?;
         let nodes = tree(&pieces).map_err(of)?;
         let before = self.st.render.replace(Render::default());
-        let lines = self.lines(&nodes, None, line);
+        let body = self
+            .lines(&nodes, None, line)
+            .and_then(|body| self.end_of_text(body, &nodes, &text));
         let render = std::mem::replace(&mut self.st.render, before).unwrap_or_default();
-        let mut lines = lines.map_err(of)?;
-        self.end_of_text(&mut lines, &text).map_err(of)?;
-        let body = block_text(&lines, 0)?;
+        let (body, sure) = body.map_err(of)?;
+        if pieces.iter().all(|p| matches!(p, Piece::Text(_))) {
+            let text = known(&body.parts(0).unwrap_or_default()).unwrap_or_default();
+            return self.text_resource(stem, &text);
+        }
+        let body = body.block(0).map_err(of)?;
+        let mut texts = render.sections.iter().map(|s| match &s.text {
+            Value::Expr(text) | Value::Insert(text) => text.as_str(),
+            _ => "",
+        });
+        if has_null(&body) || texts.any(has_null) {
+            return Err(of("a character U+0000 is not converted".into()));
+        }
+        if !sure {
+            self.note(line, format!(
+                "the file can have one line break more or less at its end than with Ansible, because the number depends on the values: end the template {src} with a line of text"
+            ));
+        }
         let path = PathBuf::from("templates").join(format!("{stem}.rclt"));
         self.declare_template(stem, path, render, body)
     }
 
-    /// Ansible gives the result at least as many line breaks at its end as
-    /// the template has.
-    fn end_of_text(&mut self, lines: &mut Vec<Line>, text: &str) -> Result<(), Reason> {
-        let open = matches!(lines.last(), Some(Line::Parts(p)) if *p == [Part::Text("\0".into())]);
-        if !text.ends_with('\n') {
-            return Ok(());
+    /// What Ansible does with the end of a result: it adds line breaks until
+    /// there are as many as at the end of the template, but not to a result
+    /// without a text or a value, and not to a number or a Boolean. The nodes are those of
+    /// the template without its last line break. `false` stands for a result
+    /// that can have another number of line breaks.
+    fn end_of_text(
+        &mut self,
+        mut body: Body,
+        nodes: &[Node],
+        text: &str,
+    ) -> Result<(Body, bool), Reason> {
+        let numbers = self.st.render.as_ref().is_some_and(|r| r.numbers);
+        let wanted = text.len() - text.trim_end_matches('\n').len();
+        if wanted == 0 || numbers && matches!(nodes, [Node::Insert(_)]) {
+            return Ok((body, true));
         }
-        if open {
-            let [.., Line::Parts(last), _] = lines.as_slice() else {
-                return Ok(());
-            };
-            if last
-                .iter()
-                .any(|p| matches!(p, Part::Code(c) if c.code.contains("\\n")))
-            {
-                return Err(
-                    "the last line ends in a block with line breaks, which is not converted".into(),
-                );
+        let mut sure = !(numbers && only_values(nodes));
+        // The last line that is not empty, and the line breaks after it.
+        let mut last = std::mem::take(&mut body.rest);
+        let mut found = 0;
+        while last.is_empty() && matches!(body.lines.last(), Some(Line::Parts(_))) {
+            if let Some(Line::Parts(parts)) = body.lines.pop() {
+                last = parts;
+                found += 1;
             }
-            lines.pop();
-        } else if let Some(Line::Parts(last)) = lines.last()
-            && let Some(Part::Code(c)) = last.last()
-            && c.known.as_ref().is_some_and(|k| k.ends_with('\n'))
-        {
-            // The value brings the line break itself.
-            lines.push(Line::Parts(vec![Part::Text("\0".into())]));
         }
-        Ok(())
+        let missing = wanted.saturating_sub(found);
+        let filled = last.iter().any(filled);
+        if last.is_empty() {
+            body.empty_lines(match body.lines.is_empty() {
+                true if found == 0 => 0,
+                true => found + missing,
+                // The lines of the insertion bring one line break.
+                false => {
+                    sure &= wanted == 1 || missing == 0 || ends_once(&body.lines);
+                    found + missing.saturating_sub(1)
+                }
+            });
+        } else if missing == 1 && !(filled && !ends_open(&last)) {
+            // An insertion adds a line break where the text has none, and
+            // writes nothing for an empty text. As the only thing in a file,
+            // an empty value gets the line break too.
+            let first = body.lines.is_empty();
+            let fixed = body.lines.iter().any(|l| matches!(l, Line::Parts(_)));
+            let whole = first && always(nodes);
+            sure &= filled || fixed || whole || first && !only_values(nodes);
+            let value = Typed::joined(last);
+            let when = (!filled && !whole).then(|| format!("{} != \"\"", value.at(level::SUM)));
+            let code = self.declare_section("last_line", None, when, Value::Expr(value.code))?;
+            body.lines.push(Line::Insertion(Insertion {
+                indent: 0,
+                code,
+                once: false,
+            }));
+            body.empty_lines(found);
+        } else {
+            sure &= missing == 0 || filled && !ends_open(&last);
+            body.lines.push(Line::Parts(last));
+            body.empty_lines(found + missing - 1);
+        }
+        Ok((body, sure))
     }
 
     fn declare_template(
@@ -916,6 +1047,14 @@ impl Play<'_> {
     }
 }
 
+/// A text that one branch of an `if` writes.
+fn choice_code(t: Typed) -> Code {
+    Code {
+        given: t.given,
+        ..string_code(t.code, t.level)
+    }
+}
+
 fn string_code(code: String, level: u8) -> Code {
     Code {
         code,
@@ -964,80 +1103,80 @@ fn cut_indent(parts: &[Part], indent: usize) -> Vec<Part> {
     out
 }
 
-/// The spaces that every line that is not empty starts with.
-fn common_indent(lines: &[Line]) -> usize {
-    let spaces = |t: &str| t.bytes().take_while(|b| *b == b' ').count();
-    lines
-        .iter()
-        .filter_map(|l| match l {
-            Line::Fragment(indent, _) => Some(*indent),
-            Line::Parts(parts) => match parts.first()? {
-                Part::Text(t) => Some(spaces(t)),
-                _ => Some(0),
-            },
-        })
-        .min()
-        .unwrap_or(0)
+/// Whether a text of a converted template has a character U+0000, or its escape
+/// in an expression. No converted template writes one.
+fn has_null(text: &str) -> bool {
+    text.contains('\0') || text.replace("\\\\", "").contains("\\u0000")
 }
 
-/// The lines as the text of an `f|` literal or of an `.rclt` file.
-fn block_text(lines: &[Line], indent: usize) -> Result<String, Reason> {
-    let mut out = String::new();
-    for line in lines {
-        match line {
-            Line::Parts(parts) if *parts == [Part::Text("\0".into())] => {
-                out.pop();
-            }
-            Line::Parts(parts) => {
-                let text = inserted(&cut_indent(parts, indent), |t| t.replace('$', "$$"));
-                if text.contains('\n') {
-                    return Err("an expression of the template has several lines".into());
-                }
-                out.push_str(&text);
-                out.push('\n');
-            }
-            Line::Fragment(own, code) => {
-                out.push_str(&" ".repeat(own - indent));
-                out.push_str(&format!("$[{code}]\n"));
-            }
-        }
+/// Whether `test` holds for a text that the part can have.
+fn can(part: &Part, test: fn(&str) -> bool) -> bool {
+    match part {
+        Part::Text(t) => test(t),
+        Part::Code(c) => match &c.known {
+            Some(text) => test(text),
+            // Another text than the given ones is a plain word.
+            None => !c.given.all || c.given.texts.iter().any(|t| test(t)),
+        },
+        Part::Words(_) => true,
     }
-    Ok(out)
 }
 
-/// Whether a value that can bring a line break ends the parts.
+/// Whether the part can bring a line break.
+fn breaks(part: &Part) -> bool {
+    can(part, |t| t.contains('\n'))
+}
+
+/// Whether the part is no empty text, for every value.
+fn filled(part: &Part) -> bool {
+    !can(part, str::is_empty)
+}
+
+/// Whether the text of the parts can end with a line break.
 fn ends_open(parts: &[Part]) -> bool {
-    let Some(Part::Code(c)) = parts.last() else {
-        return false;
-    };
-    c.string
-        && match &c.known {
-            Some(text) => text.ends_with('\n'),
-            None => !c.given.all || c.given.texts.iter().any(|t| t.ends_with('\n')),
-        }
+    let end = parts.iter().rev().take_while(|p| !filled(p)).count();
+    let last = parts.len().saturating_sub(end + 1);
+    parts[last..].iter().any(|p| can(p, |t| t.ends_with('\n')))
 }
 
-/// The text of a `$[...]` in a loop: the indentation of its lines and a
-/// string literal. An insertion removes one line break at the end, so the
-/// literal has none, unless another one stands before it.
-fn fragment_text(parts: Vec<Part>) -> (usize, String) {
-    let mut parts = parts;
-    let open = parts.len() > 1 && ends_open(&parts[..parts.len() - 1]);
-    if let Some(Part::Text(t)) = parts.last_mut()
-        && let Some(text) = t.strip_suffix('\n')
-        && !text.ends_with('\n')
-        && !(open && text.is_empty())
-    {
-        *t = text.to_owned();
-    }
-    // The indentation of a text of one line stands before the insertion.
-    let single = !parts
-        .iter()
-        .any(|p| matches!(p, Part::Text(t) if t.contains('\n')));
-    let indent = match parts.first() {
-        Some(Part::Text(t)) if single => t.bytes().take_while(|b| *b == b' ').count(),
-        _ => 0,
+/// The spaces before a line that can stand before the insertion of the line:
+/// none if a value can bring a line break, because Ansible does not indent the
+/// line after it, and none if the line can have nothing else.
+fn own_indent(parts: &[Part]) -> usize {
+    let Some(Part::Text(t)) = parts.first() else {
+        return 0;
     };
-    let parts = cut_indent(&parts, indent);
-    (indent, Typed::joined(parts).code)
+    let spaces = t.bytes().take_while(|b| *b == b' ').count();
+    let more = t.len() > spaces || parts[1..].iter().any(filled);
+    if more && !parts.iter().any(breaks) {
+        spaces
+    } else {
+        0
+    }
+}
+
+/// The text of an insertion, which removes one line break at the end: the
+/// parts without theirs, unless another one can stand before it.
+fn without_break(mut parts: Vec<Part>) -> Vec<Part> {
+    if let Some((Part::Text(last), before)) = parts.split_last_mut()
+        && let Some(text) = last.strip_suffix('\n')
+        && !text.ends_with('\n')
+        && !(text.is_empty() && ends_open(before))
+    {
+        *last = text.to_owned();
+    }
+    parts
+}
+
+/// The lines of a block in a loop. The code is the text of one insertion.
+fn fragment(parts: Vec<Part>) -> Insertion {
+    let mut body = Body::default();
+    parts.into_iter().for_each(|p| body.push(p));
+    let indent = body.indent();
+    let text = without_break(body.parts(indent).unwrap_or_default());
+    Insertion {
+        indent,
+        code: Typed::joined(text).code,
+        once: body.ends_once(),
+    }
 }

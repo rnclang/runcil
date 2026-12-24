@@ -1,0 +1,13 @@
+{% for h in nodes %}
+server {{ h.name }} 
+  {% if h.tls %}
+  tls on;
+{% endif %}
+{% endfor %}
+{% for h in nodes %}
+    {{ h.name }}
+  {% for n in names %}
+    {{ n }}
+{% endfor %}
+{% endfor %}
+end

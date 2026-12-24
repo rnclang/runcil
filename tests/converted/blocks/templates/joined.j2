@@ -1,0 +1,15 @@
+{% for h in nodes %}
+server {{ h.name }}{% if h.tls %} ssl{% endif %}
+{% if h.tls %}
+  cert x
+{% endif %}
+{% endfor %}
+end
+{% if fast %}
+a
+b {% if debug %}x{% endif %}
+{% if debug %}
+y
+{% endif %}
+{% endif %}
+c

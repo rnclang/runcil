@@ -29,7 +29,9 @@ template site_conf:
 
     section tls_lines:
         when: tls
-        text: "    ssl_certificate /etc/ssl/$server_name.pem;\nssl_certificate_key /etc/ssl/$server_name.key;"
+        text: f|
+                ssl_certificate /etc/ssl/$server_name.pem;
+            ssl_certificate_key /etc/ssl/$server_name.key;
 
     section other_lines:
         when: not tls
@@ -52,8 +54,7 @@ template app_service:
 
     section app_environment_lines:
         each: line in app_environment
-        text: f|
-            Environment=$line
+        text: "Environment=$line"
 
     source: "./templates/app.service.rclt"
 
