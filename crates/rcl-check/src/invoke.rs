@@ -930,9 +930,8 @@ impl<'a> Checker<'a> {
         }
         // `sensitive: true` hides the diff of an operation without an output
         // too (operations.md, section 4.5).
-        if matches!(covered, Some(crate::secret::Covered::All))
-            && !sensitive.iter().any(|name| name == "output")
-        {
+        let private = matches!(covered, Some(crate::secret::Covered::All));
+        if private && !sensitive.iter().any(|name| name == "output") {
             sensitive.push("output".to_owned());
         }
         Some(Operation {
@@ -962,6 +961,7 @@ impl<'a> Checker<'a> {
             using,
             sessions,
             sensitive,
+            private,
             output,
             notify,
             hooks,

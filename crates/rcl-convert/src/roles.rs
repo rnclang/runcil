@@ -13,7 +13,7 @@ use crate::become_user::{Ask, Elevation};
 use crate::by_system;
 use crate::disk;
 use crate::listeners::{Call, Listener, lost};
-use crate::modules::{CREATES_NOTHING, ENDS_EARLY, SEVERAL_LINES, THROUGH_LINKS};
+use crate::modules::GENERAL;
 use crate::play::{Binding, Found, Inherit, Input, Play, Reason, ident, names_in, param_ident};
 use crate::source::{File, Item, Param, Prop, Step, Value, without_marks};
 use crate::typed::{Absent, Given, Ty, Typed};
@@ -134,7 +134,7 @@ impl Project {
         out.report
             .sort_by_key(|l| (place(&l.file).unwrap_or(usize::MAX), l.line));
         // These hold for every such task, so the first place is enough.
-        for text in [CREATES_NOTHING, THROUGH_LINKS, ENDS_EARLY, SEVERAL_LINES] {
+        for text in GENERAL {
             let mut seen = false;
             out.report
                 .retain(|l| l.text != text || !std::mem::replace(&mut seen, true));
@@ -852,8 +852,9 @@ fn relative(from: &Path, to: &Path) -> String {
 
 /// The names that a property of an invocation has: an argument with such a
 /// name is written with `args`.
-const PROPERTIES: [&str; 17] = [
+const PROPERTIES: [&str; 18] = [
     "title",
+    "sensitive",
     "when",
     "each",
     "concurrency",
@@ -1712,6 +1713,7 @@ impl Play<'_> {
             let mut inh = inh.clone();
             self.tags(node, &mut inh);
             let before = self.st.clone();
+            let hushed = self.hush(node, &inh);
             match self.role_entry(node, &inh, dependencies) {
                 Ok(items) => out.extend(items),
                 Err(reason) => {
@@ -1720,6 +1722,7 @@ impl Play<'_> {
                     out.push(self.guarded(item, node, &inh));
                 }
             }
+            self.hushed = hushed;
             self.come_from(&mut out, node.line);
         }
         out
@@ -1731,7 +1734,7 @@ impl Play<'_> {
         inh: &Inherit,
         dependency: bool,
     ) -> Result<Vec<Item>, Reason> {
-        const KEYS: [&str; 10] = [
+        const KEYS: [&str; 11] = [
             "role",
             "name",
             "when",
@@ -1742,6 +1745,7 @@ impl Play<'_> {
             "become_method",
             "environment",
             "ignore_errors",
+            "no_log",
         ];
         self.st.expansions = 0;
         self.st.depth = 0;
@@ -2552,6 +2556,9 @@ impl Play<'_> {
                 key: "using".into(),
                 value: Value::Block(using),
             });
+        }
+        if inh.hidden {
+            step.prop("sensitive", "true");
         }
         Ok(step)
     }

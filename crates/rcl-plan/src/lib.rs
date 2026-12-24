@@ -1013,6 +1013,11 @@ pub struct Operation {
     /// hides the diff of a dry run (`operations.md`, section 4.5).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sensitive: Vec<String>,
+    /// `sensitive: true`: nothing shows the arguments of the step and the key
+    /// of its iteration, and nothing shows those of the steps inside a module
+    /// (`secrets.md`, section 7.1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     /// The output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Expr>,

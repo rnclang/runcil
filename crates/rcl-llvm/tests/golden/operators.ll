@@ -163,18 +163,18 @@ declare void @rcl_v_unknown(ptr)
 @rcl_session_ssh = external constant <{ ptr, ptr }>
 @rcl_session_sudo = external constant <{ ptr, ptr }>
 ; The layout that this module is made for: the SHA-256 of abi.json. Only a pack with the same layout defines the symbol.
-@rcl_layout_50d37c98d2206bc05ced25ee64056b82e812045617a7e3ce977ead43ef9609d9 = external constant i8
-@rcl_layout = internal constant ptr @rcl_layout_50d37c98d2206bc05ced25ee64056b82e812045617a7e3ce977ead43ef9609d9
+@rcl_layout_3d8d694f768280a87cfa3e8ee28522cae0107c48118d5e5c986a7074cc310ec7 = external constant i8
+@rcl_layout = internal constant ptr @rcl_layout_3d8d694f768280a87cfa3e8ee28522cae0107c48118d5e5c986a7074cc310ec7
 @llvm.used = appending global [1 x ptr] [ptr @rcl_layout], section "llvm.metadata"
 
 @s.0 = private unnamed_addr constant [1 x i8] c"x"
 @s.1 = private unnamed_addr constant [1 x i8] c"y"
 @s.2 = private unnamed_addr constant [8 x i8] c"main.rcl"
 
-@steps.2 = private unnamed_addr constant [3 x { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64 }] [
-  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64 } { i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, ptr @e.0, i64 0, i64 0, i64 0, i64 0 },
-  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64 } { i64 0, i64 0, i64 1, i64 1, i64 0, i64 0, i64 0, i64 0, ptr @e.1, i64 0, i64 0, i64 0, i64 0 },
-  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64 } { i64 0, i64 0, i64 2, i64 2, i64 0, i64 0, i64 0, i64 0, ptr @e.2, i64 0, i64 0, i64 0, i64 0 }
+@steps.2 = private unnamed_addr constant [3 x { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64, i64 }] [
+  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64, i64 } { i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, ptr @e.0, i64 0, i64 0, i64 0, i64 0, i64 0 },
+  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64, i64 } { i64 0, i64 0, i64 1, i64 1, i64 0, i64 0, i64 0, i64 0, ptr @e.1, i64 0, i64 0, i64 0, i64 0, i64 0 },
+  { i64, i64, i64, i64, i64, i64, i64, i64, ptr, i64, i64, i64, i64, i64 } { i64 0, i64 0, i64 2, i64 2, i64 0, i64 0, i64 0, i64 0, ptr @e.2, i64 0, i64 0, i64 0, i64 0, i64 0 }
 ]
 @positions = private unnamed_addr constant [3 x { ptr, i64, i64, i64 }] [
   { ptr, i64, i64, i64 } { ptr @s.2, i64 8, i64 2, i64 5 },

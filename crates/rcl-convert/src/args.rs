@@ -83,6 +83,14 @@ impl Arg {
         }
     }
 
+    /// The text of a scalar in the file.
+    pub fn raw(&self) -> Option<&str> {
+        match self {
+            Arg::Scalar { raw, .. } => Some(raw),
+            _ => None,
+        }
+    }
+
     /// The text of a scalar that is no template, as Ansible writes it:
     /// `True` for `yes` and `420` for `0644`.
     pub fn literal_text(&self) -> Option<&str> {

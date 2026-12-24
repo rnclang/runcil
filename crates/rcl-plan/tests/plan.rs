@@ -102,6 +102,7 @@ fn op(contract: &str, pos: Pos, result_type: &str) -> Operation {
         using: Vec::new(),
         sessions: Vec::new(),
         sensitive: Vec::new(),
+        private: false,
         output: None,
         notify: Vec::new(),
         hooks: None,

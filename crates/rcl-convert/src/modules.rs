@@ -941,8 +941,10 @@ fn service(
     Ok(ops)
 }
 
-/// The note about a symbolic link at the path of a file. The report has it
-/// once, because it holds for every such task.
+/// The notes that hold for every such task. The report has each of them once.
+pub(crate) const GENERAL: [&str; 4] = [CREATES_NOTHING, THROUGH_LINKS, ENDS_EARLY, SEVERAL_LINES];
+
+/// The note about a symbolic link at the path of a file.
 pub(crate) const THROUGH_LINKS: &str = "if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes";
 
 /// The note about a loop with an item that fails, once in a report too.
@@ -1966,7 +1968,7 @@ fn debug(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
 /// The text of a value in a message: the output of a command, and JSON for a
 /// list or a mapping.
 fn printed(p: &Play<'_>, t: Typed) -> Result<Typed, Reason> {
-    let secret = t.secret || p.st.protected.contains(&t.code);
+    let secret = t.secret || p.st.protected.contains(&t.code) || p.st.private.contains(&t.code);
     let t = match &t.ty {
         Ty::Result(crate::typed::Kind::Process) => {
             let done = t.absent == crate::typed::Absent::Never;

@@ -926,11 +926,16 @@ impl Play<'_> {
             }
             Ty::Result(kind) => {
                 let output = name.starts_with("stdout") || name.starts_with("stderr");
-                let secret = output && self.st.protected.contains(&b.code);
+                let secret = output && self.st.protected.contains(&b.code)
+                    || !matches!(name, "changed" | "failed" | "skipped")
+                        && self.st.private.contains(&b.code);
                 let field = self.result_field(&b, kind, name)?;
                 Ok(Typed { secret, ..field })
             }
-            Ty::Stat => self.stat_field(&b, name),
+            Ty::Stat => Ok(Typed {
+                secret: b.secret,
+                ..self.stat_field(&b, name)?
+            }),
             _ => Err(format!(
                 "the field {name} of a value that has no fields is not converted"
             )),

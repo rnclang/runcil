@@ -175,6 +175,9 @@ pub struct State {
     pub(crate) fed: bool,
     /// The results of the processes that got a secret: their output is one.
     pub(crate) protected: HashSet<String>,
+    /// The results of the tasks with `no_log`: every field of theirs is a
+    /// secret.
+    pub(crate) private: HashSet<String>,
     /// The condition that is converted belongs to `assert`.
     pub(crate) asserting: bool,
     /// The template that is being converted.
@@ -268,6 +271,8 @@ pub(crate) struct Inherit {
     pub last: bool,
     /// A block or a file of tasks around the task has a condition.
     pub conditional: bool,
+    /// `no_log`: nothing shows what the task gets and gives.
+    pub hidden: bool,
     pub env: Vec<(String, Arg)>,
     /// A block around the task gives an environment.
     block_env: bool,
@@ -302,7 +307,7 @@ impl Inherit {
 }
 
 /// The keywords of a task that are converted.
-const TASK_KEYS: [&str; 23] = [
+const TASK_KEYS: [&str; 24] = [
     "name",
     "when",
     "loop",
@@ -326,11 +331,12 @@ const TASK_KEYS: [&str; 23] = [
     "args",
     "delegate_to",
     "check_mode",
+    "no_log",
 ];
 
 /// The other keywords of a task, block or play of Ansible: they are
 /// reported where they stand.
-const OTHER_KEYS: [&str; 31] = [
+const OTHER_KEYS: [&str; 30] = [
     "action",
     "any_errors_fatal",
     "async",
@@ -344,7 +350,6 @@ const OTHER_KEYS: [&str; 31] = [
     "ignore_unreachable",
     "local_action",
     "module_defaults",
-    "no_log",
     "poll",
     "port",
     "remote_user",
@@ -396,7 +401,6 @@ pub(crate) fn keyword_reason(key: &str) -> String {
         "local_action" => {
             "local_action is not converted: write the step with the session local".into()
         }
-        "no_log" => "no_log is not converted: declare the values as secrets".into(),
         "vars_files" => "vars_files is not converted: give the values as parameters".into(),
         "vars_prompt" => "vars_prompt is not converted: give the values as parameters".into(),
         k if k.starts_with("with_") => format!("the loop {k} is not converted"),
@@ -569,6 +573,9 @@ pub struct Play<'a> {
     pub(crate) out: PathBuf,
     /// What the caller of a module knows about the variables.
     pub(crate) outer: Outer,
+    /// The words of the values that `no_log` hides, while a task with it is
+    /// converted: no line of the report and no `fail` step names one.
+    pub(crate) hushed: HashSet<String>,
     /// The state.
     pub st: State,
     pub(crate) handlers: Vec<crate::flush::Known>,
@@ -627,6 +634,7 @@ impl<'a> Play<'a> {
             dir: dir.to_owned(),
             out: out.to_owned(),
             outer: Outer::default(),
+            hushed: HashSet::new(),
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),
@@ -669,6 +677,7 @@ impl<'a> Play<'a> {
 
     /// Adds a line to the report, once: a handler can stand in several groups.
     fn line(&mut self, line: usize, kind: Kind, text: String) {
+        let text = self.discreet(text);
         let line = Line {
             file: self.input.path.to_string(),
             line,
@@ -678,6 +687,38 @@ impl<'a> Play<'a> {
         if !self.st.lines.contains(&line) {
             self.st.lines.push(line);
         }
+    }
+
+    /// Starts to keep the values of `node` out of the report if `no_log` holds
+    /// for it. The result is for the end of the task: the words that were
+    /// kept out before.
+    pub(crate) fn hush(&mut self, node: &Node, inh: &Inherit) -> HashSet<String> {
+        let before = self.hushed.clone();
+        let own = node
+            .get("no_log")
+            .is_some_and(|n| !matches!(n.text(), Some("no" | "false" | "False" | "No")));
+        if inh.hidden || own {
+            // These keywords hold no value that the task works with.
+            const NAMES: [&str; 6] = ["name", "register", "notify", "listen", "tags", "no_log"];
+            for (key, value) in node.entries().unwrap_or_default() {
+                if !key.text().is_some_and(|k| NAMES.contains(&k)) {
+                    words_of(value, &mut self.hushed);
+                }
+            }
+        }
+        before
+    }
+
+    /// `text`, or a text in its place if it names a value that is hidden.
+    pub(crate) fn discreet(&self, text: String) -> String {
+        // A general note names no value, whatever its words.
+        let general = crate::modules::GENERAL.contains(&text.as_str());
+        if general || !words(&text).any(|word| self.hushed.contains(word)) {
+            return text;
+        }
+        "this text can name a value that no_log hides, so it is not shown: \
+         convert a copy of the task without no_log to read it"
+            .into()
     }
 
     /// A new identifier of the file for `name`.
@@ -1065,6 +1106,7 @@ impl<'a> Play<'a> {
     /// A step `fail` for a task that is not converted, with the task as
     /// comments above it.
     pub(crate) fn not_converted(&mut self, node: &Node, end: usize, reason: Reason) -> Item {
+        let reason = self.discreet(reason);
         self.report(node.line, reason.clone());
         self.st.gaps += 1;
         let mut step = Step::new(
@@ -1178,6 +1220,7 @@ impl<'a> Play<'a> {
             };
             let outer = self.st.on_request;
             self.st.on_request = inh.on_request();
+            let hushed = self.hush(node, &inh);
             match self.task_or_fail(node, next, &inh) {
                 Ok(items) => out.extend(items),
                 Err(reason) => {
@@ -1190,6 +1233,7 @@ impl<'a> Play<'a> {
                     self.st.notified.extend(handlers);
                 }
             }
+            self.hushed = hushed;
             self.st.on_request = outer;
             if self.st.notified.len() > start.notified {
                 segment.get_or_insert(start);
@@ -1535,6 +1579,21 @@ impl<'a> Play<'a> {
                 _ => return Err("an ignore_errors that a variable decides is not converted".into()),
             }
         }
+        if let Some(n) = node.get("no_log").map(Arg::of) {
+            // Only what the run shows depends on it, so a variable is no
+            // reason to show a value that it can hide.
+            inh.hidden = match n.scalar() {
+                Some(Scalar::Template(_)) => {
+                    let text = n.raw().unwrap_or_default();
+                    let text = format!(
+                        "no_log is decided by {text}: here nothing shows the arguments and the result, whatever its value"
+                    );
+                    self.note(node.line, text);
+                    true
+                }
+                _ => self.boolean(&n, node.line)? == "true",
+            };
+        }
         if let Some(e) = node.get("environment") {
             match Arg::of(e) {
                 Arg::Map(entries) => {
@@ -1844,6 +1903,9 @@ impl<'a> Play<'a> {
                     step.head
                 ));
             }
+            if inh.hidden {
+                props.push(Prop::expr("sensitive", "true"));
+            }
             let mut policy = policy.clone();
             let head = step.head.as_str();
             // The output of a program that failed can be read then.
@@ -1944,6 +2006,9 @@ impl<'a> Play<'a> {
                 self.bind(name, binding);
                 if self.st.fed {
                     self.st.protected.insert(alias.clone());
+                }
+                if inh.hidden {
+                    self.st.private.insert(alias.clone());
                 }
                 step.alias = Some(alias);
             }
@@ -2218,7 +2283,7 @@ impl<'a> Play<'a> {
     }
 
     fn block(&mut self, node: &Node, end: usize, inh: &Inherit) -> Result<Vec<Item>, Reason> {
-        const BLOCK_KEYS: [&str; 14] = [
+        const BLOCK_KEYS: [&str; 15] = [
             "block",
             "rescue",
             "always",
@@ -2232,6 +2297,7 @@ impl<'a> Play<'a> {
             "tags",
             "vars",
             "environment",
+            "no_log",
             "notify",
         ];
         for (k, _) in node.entries().unwrap_or_default() {
@@ -2394,7 +2460,7 @@ impl<'a> Play<'a> {
     /// Converts the play `node` into a file.
     pub fn play(&mut self, node: &Node, end: usize) -> Option<File> {
         let entries = node.entries()?;
-        const PLAY_KEYS: [&str; 16] = [
+        const PLAY_KEYS: [&str; 17] = [
             "name",
             "hosts",
             "become",
@@ -2410,6 +2476,7 @@ impl<'a> Play<'a> {
             "environment",
             "gather_facts",
             "ignore_errors",
+            "no_log",
             "connection",
         ];
         const CONNECTION_KEYS: [&str; 6] = [
@@ -2627,6 +2694,7 @@ impl<'a> Play<'a> {
             ..inh.clone()
         };
         self.st.scopes.push(HashMap::new());
+        let hushed = self.hush(h, &inh);
         let steps = match self.task_or_fail(&task, handler.end, &inh) {
             Ok(items) => {
                 let scope = self.st.scopes.pop().unwrap_or_default();
@@ -2649,6 +2717,7 @@ impl<'a> Play<'a> {
                 vec![self.guarded(item, &task, &inh)]
             }
         };
+        self.hushed = hushed;
         let mut steps = steps;
         self.come_from(&mut steps, h.line);
         Handler {
@@ -3234,6 +3303,23 @@ fn kind_of(head: &str) -> typed::Kind {
 
 /// The start of the text of a step `fail` for a task that is not converted.
 const GAP: &str = "Not converted: ";
+
+/// The words of a text: its longest runs of letters, digits and `_`.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty())
+}
+
+/// Adds the words of every value in `node`, at any depth.
+fn words_of(node: &Node, out: &mut HashSet<String>) {
+    out.extend(words(node.text().unwrap_or_default()).map(str::to_owned));
+    for item in node.items().unwrap_or_default() {
+        words_of(item, out);
+    }
+    for (_, value) in node.entries().unwrap_or_default() {
+        words_of(value, out);
+    }
+}
 
 /// The note about `failed_when` and a program that is not installed.
 const NOT_INSTALLED: &str = "if the program is not installed, the run ends here, and Ansible evaluates failed_when with the status 2 and no output";

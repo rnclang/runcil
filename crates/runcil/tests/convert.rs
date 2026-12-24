@@ -6047,6 +6047,74 @@ const ROWS: &[Row] = &[
         ],
         lacks: &[],
     },
+    Row {
+        name: "no_log hides what a step shows",
+        files: &[
+            (
+                "play.yml",
+                "- hosts: all\n  tasks:\n    - name: Setting the password\n      command: a\n      no_log: true\n      register: r\n    - command: b\n      when: r.rc == 0 and r is changed and 'x' in r.stdout\n    - copy: {content: \"{{ r.stdout }}\", dest: /etc/x}\n    - user: {name: \"{{ item.name }}\"}\n      loop: [{name: u}]\n      no_log: \"{{ hide }}\"\n    - block:\n        - command: c\n        - command: d\n          no_log: false\n      no_log: true\n    - import_tasks: more.yml\n      no_log: true\n",
+            ),
+            ("more.yml", "- command: e\n"),
+        ],
+        paths: &["play.yml"],
+        status: 0,
+        has: &[
+            "exec \"a\" as r:\n    title: \"Setting the password\"\n    sensitive: true\n",
+            "exec \"b\":\n    when: r.exitCode == 0",
+            "    each: item in [{name: \"u\"}]\n    sensitive: true\n",
+            "play.yml:10: note: no_log is decided by {{ hide }}: here nothing shows the arguments and the result, whatever its value",
+            "exec \"c\":\n    sensitive: true\n",
+            "more:\n    sensitive: true\n",
+            "exec \"e\"\n",
+        ],
+        lacks: &["param hide", "exec \"d\":\n    sensitive"],
+    },
+    Row {
+        name: "a reason names no value that no_log hides",
+        files: &[
+            (
+                "play.yml",
+                "- hosts: all\n  roles:\n    - {role: app, sensitive: no, no_log: yes}\n  tasks:\n    - command: echo $HOME/token-1\n      no_log: true\n    - ufw: {rule: allow, from: token-2}\n      no_log: true\n    - block:\n        - command: echo $HOME/token-3\n      no_log: true\n    - command: echo $HOME/token-4\n      no_log: false\n      notify: h\n  handlers:\n    - name: h\n      command: echo $HOME/token-5\n      no_log: true\n",
+            ),
+            ("roles/app/defaults/main.yml", "sensitive: yes\n"),
+            (
+                "roles/app/tasks/main.yml",
+                "- debug: {msg: a}\n  when: sensitive\n",
+            ),
+        ],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "app:\n    args.sensitive: false\n    sensitive: true\n",
+            "play.yml:5: not converted: this text can name a value that no_log hides, so it is not shown",
+            "fail \"Not converted: this text can name a value that no_log hides, so it is not shown: convert a copy of the task without no_log to read it (play.yml:5)\"\n",
+            "play.yml:7: not converted: the module ufw is not in the basic subset",
+            "play.yml:10: not converted: this text can name a value",
+            "play.yml:12: not converted: the word $HOME/token-4 of the command is not converted",
+            "play.yml:16: not converted: this text can name a value",
+        ],
+        lacks: &[
+            "word $HOME/token-1",
+            "word $HOME/token-3",
+            "word $HOME/token-5",
+        ],
+    },
+    Row {
+        name: "a hidden result in a place that everybody reads",
+        files: &[(
+            "play.yml",
+            "- hosts: all\n  no_log: true\n  tasks:\n    - command: a\n      register: r\n    - debug: {msg: \"{{ r.rc }}\"}\n    - debug: {var: r}\n    - stat: {path: /a}\n      register: s\n    - command: \"b {{ s.stat.size }}\"\n      when: s.stat.exists\n    - command: c\n      when: s.stat.exists\n",
+        )],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "play.yml:6: not converted: a secret in ",
+            "play.yml:7: not converted: a secret in ",
+            "play.yml:10: not converted: a secret in a command is not converted",
+            "exec \"c\":\n    when: s.output != null\n    sensitive: true\n",
+        ],
+        lacks: &[],
+    },
 ];
 
 #[test]
