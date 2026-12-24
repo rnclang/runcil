@@ -11,6 +11,7 @@
 mod args;
 mod become_user;
 mod by_system;
+mod comment;
 mod expr;
 mod flush;
 mod inventory;

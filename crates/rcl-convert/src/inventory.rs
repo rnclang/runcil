@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::args::{Arg, plain_words};
+use crate::args::{Arg, Key, plain_words};
 use crate::play::param_ident;
 use crate::roles::Project;
 use crate::source;
@@ -1065,7 +1065,13 @@ fn data(e: &crate::jinja::Expr) -> Option<Arg> {
             entries
                 .iter()
                 .map(|(k, v)| match k {
-                    Expr::Str(k) => Some((k.clone(), data(v)?)),
+                    Expr::Str(k) => Some((
+                        Key {
+                            text: k.clone(),
+                            string: true,
+                        },
+                        data(v)?,
+                    )),
                     _ => None,
                 })
                 .collect::<Option<_>>()?,
@@ -1110,10 +1116,10 @@ fn inline(a: &Arg, text: bool) -> String {
             let entries: Vec<String> = entries
                 .iter()
                 .map(|(k, v)| {
-                    let key = if crate::value::is_name(k) {
-                        k.clone()
+                    let key = if crate::value::is_name(&k.text) {
+                        k.text.clone()
                     } else {
-                        quoted(k)
+                        quoted(&k.text)
                     };
                     format!("{key}: {}", inline(v, false))
                 })

@@ -147,6 +147,8 @@ pub struct State {
     pub(crate) known: Vec<String>,
     /// The parameter for the host of the inventory.
     pub(crate) host: Option<String>,
+    /// The values that stand for defaults of parameters.
+    computed: Vec<String>,
     /// The name of the step `facts` that the play needs.
     pub(crate) facts: Option<String>,
     /// The text that is converted holds a secret.
@@ -1385,7 +1387,8 @@ impl<'a> Play<'a> {
         if let Some(e) = node.get("environment") {
             match Arg::of(e) {
                 Arg::Map(entries) => {
-                    inh.env.extend(entries);
+                    inh.env
+                        .extend(entries.into_iter().map(|(k, v)| (k.text, v)));
                     inh.block_env = true;
                 }
                 _ => return Err("an environment that is not a mapping is not converted".into()),
@@ -2532,16 +2535,18 @@ impl<'a> Play<'a> {
         match self.value(name, arg, line) {
             Ok((value, t)) if self.defaults => {
                 self.st.pending.remove(name);
-                if self.st.facts != before.facts || self.st.host != before.host {
-                    self.st = before;
-                    self.st.pending.remove(name);
-                    let reason =
-                        "the default of a parameter reads only other parameters".to_owned();
-                    self.unread_value(line, name, shown_type(arg), &reason);
-                    return true;
-                }
+                let read = |ident: &Option<String>| {
+                    ident.as_deref().is_some_and(|i| reads_ident(&t.code, i))
+                };
+                let computed = names_read(arg).iter().any(|n| {
+                    matches!(self.lookup(n), Some(Found::Bound(b)) if self.st.computed.contains(&b.ident))
+                });
                 if t.secret {
                     self.secret_default(line, name, arg, (value, t), out);
+                } else if computed || read(&self.st.facts) || read(&self.st.host) {
+                    if let Err(reason) = self.computed_default(line, name, arg, t, out) {
+                        self.unread_value(line, name, shown_type(arg), &reason);
+                    }
                 } else if let Err(reason) = self.default_of(line, name, arg, t) {
                     self.unread_value(line, name, shown_type(arg), &reason);
                 }
@@ -2653,13 +2658,20 @@ impl<'a> Play<'a> {
         self.bind(name, Binding::new(ident, ty));
     }
 
-    /// Declares a parameter for a default of a role. The type is that of the
-    /// default and, for a list of mappings, also of what the caller has.
+    /// The type of a parameter with a default of the type `ty`: also with what
+    /// the caller has and with the optional fields that the role reads.
+    fn default_type(&self, name: &str, ty: &Ty) -> Ty {
+        let hint = self.hint(name).and_then(|hint| ty.common(&hint));
+        let ty = hint.unwrap_or_else(|| ty.clone());
+        match self.uses.get(name).and_then(|u| u.ty.as_ref()) {
+            Some(used) => uses::with_optional(&ty, used),
+            None => ty,
+        }
+    }
+
+    /// Declares a parameter for a default of a role.
     fn default_of(&mut self, line: usize, name: &str, arg: &Arg, t: Typed) -> Result<(), Reason> {
-        let ty = match self.hint(name) {
-            Some(hint) => t.ty.common(&hint).unwrap_or_else(|| t.ty.clone()),
-            None => t.ty.clone(),
-        };
+        let ty = self.default_type(name, &t.ty);
         let constant = names_read(arg).is_empty()
             && match &t.ty {
                 Ty::List(item) => item.is_scalar(),
@@ -2670,6 +2682,34 @@ impl<'a> Play<'a> {
         self.constant(constant);
         self.document(&b.ident, line);
         self.remember(&b.ident, arg, true);
+        Ok(())
+    }
+
+    /// Writes a default of a role that reads a fact. The default of a
+    /// parameter reads only other parameters, so the parameter can be null and
+    /// a value has the default behind it.
+    fn computed_default(
+        &mut self,
+        line: usize,
+        name: &str,
+        arg: &Arg,
+        t: Typed,
+        out: &mut Vec<(String, Value)>,
+    ) -> Result<(), Reason> {
+        let t = t.present()?;
+        let ty = self.default_type(name, &t.ty);
+        let param = self.declare(name, ty.clone(), None, true, line)?;
+        self.document(&param.ident, line);
+        let ident = self.fresh(name, line, "variable");
+        self.remember(&ident, arg, true);
+        let code = format!("{} ?? {}", param.ident, t.at(level::ELSE));
+        let binding = Binding {
+            given: t.given.open(),
+            ..Binding::new(ident.clone(), ty)
+        };
+        self.st.scopes[0].insert(name.to_owned(), binding);
+        self.st.computed.push(ident.clone());
+        out.push((ident, Value::Expr(code)));
         Ok(())
     }
 
@@ -2934,6 +2974,14 @@ fn not_asserted(node: &Node, inh: &Inherit) -> Result<(), Reason> {
     Ok(())
 }
 
+/// Whether the expression `code` can read a field of `ident`.
+fn reads_ident(code: &str, ident: &str) -> bool {
+    code.match_indices(ident).any(|(at, _)| {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        !code[..at].ends_with(word) && !code[at + ident.len()..].starts_with(word)
+    })
+}
+
 /// The name of the loop variable by the keyword `loop_control`.
 fn loop_name(control: Option<&Node>) -> Result<String, Reason> {
     let mut out = "item".to_owned();
@@ -3027,7 +3075,7 @@ fn vars_of(node: &Node) -> Result<Vec<(String, Arg)>, Reason> {
         return Ok(Vec::new());
     }
     match Arg::of(node) {
-        Arg::Map(entries) => Ok(entries),
+        Arg::Map(entries) => Ok(entries.into_iter().map(|(k, v)| (k.text, v)).collect()),
         _ => Err("vars is not a mapping".into()),
     }
 }
@@ -3086,6 +3134,13 @@ fn include_of(node: &Node) -> Option<&str> {
         )
         .then_some(short)
     })
+}
+
+/// Whether Ansible evaluates the condition of the task once, for the include
+/// itself. The condition of an import, as that of a block, stands on every
+/// task inside.
+pub(crate) fn evaluated_once(node: &Node) -> bool {
+    matches!(include_of(node), Some("include_tasks" | "include_role"))
 }
 
 /// Whether the `apply` of a dynamic include gives the tasks the tags of the

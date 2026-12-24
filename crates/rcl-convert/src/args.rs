@@ -20,7 +20,17 @@ pub enum Arg {
     /// A list.
     List(Vec<Arg>),
     /// A mapping, in its order.
-    Map(Vec<(String, Arg)>),
+    Map(Vec<(Key, Arg)>),
+}
+
+/// A key of a mapping.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Key {
+    /// Its text.
+    pub text: String,
+    /// The key is a string. Another key, such as a number, is not equal to
+    /// its text in Python.
+    pub string: bool,
 }
 
 impl Arg {
@@ -47,9 +57,11 @@ impl Arg {
                 entries
                     .iter()
                     .map(|(k, v)| {
-                        let key = value::scalar(k).and_then(|k| k.text());
+                        let key = value::scalar(k);
+                        let string = matches!(key, Some(Scalar::Str(_)));
                         let raw = || k.text().unwrap_or_default().to_owned();
-                        (key.unwrap_or_else(raw), Arg::of(v))
+                        let text = key.and_then(|k| k.text()).unwrap_or_else(raw);
+                        (Key { text, string }, Arg::of(v))
                     })
                     .collect(),
             ),

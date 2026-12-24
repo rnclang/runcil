@@ -159,6 +159,13 @@ fn parts(e: &Expr, out: &mut Vec<Part>) -> Option<()> {
     Some(())
 }
 
+/// Whether an expression gives a text with facts in it.
+pub(crate) fn has_facts(e: &Expr) -> bool {
+    let mut out = Vec::new();
+    parts(e, &mut out).is_some() && out.iter().any(|p| matches!(p, Part::Fact(..)))
+}
+
+/// Whether the parts can give `file`. Adds what the facts are then to `out`.
 fn fits(parts: &[Part], file: &str, out: &mut Tests) -> bool {
     let Some((first, rest)) = parts.split_first() else {
         return file.is_empty();
@@ -168,6 +175,19 @@ fn fits(parts: &[Part], file: &str, out: &mut Tests) -> bool {
             return file.strip_prefix(text).is_some_and(|f| fits(rest, f, out));
         }
         Part::Fact(fact, lower) => (*fact, *lower),
+    };
+    // A fact has one value at all of its places.
+    let mut is = |value: &str, file: &str| {
+        let known = out.iter().find(|(f, _)| *f == fact);
+        if let Some((_, known)) = known {
+            return known == value && fits(rest, file, out);
+        }
+        out.push((fact, value.to_owned()));
+        let fits = fits(rest, file, out);
+        if !fits {
+            out.pop();
+        }
+        fits
     };
     let names: Vec<&str> = match fact {
         Fact::Family => FAMILIES.iter().map(|(name, _)| *name).collect(),
@@ -181,14 +201,10 @@ fn fits(parts: &[Part], file: &str, out: &mut Tests) -> bool {
             // All these characters have one byte. The text after the fact can
             // start with one of them, so a shorter value can fit.
             let end = file.find(|c| !part(c)).unwrap_or(file.len());
-            for end in (1..=end).rev() {
+            return (1..=end).rev().any(|end| {
                 let value = &file[..end];
-                if !value.ends_with('.') && fits(rest, &file[end..], out) {
-                    out.insert(0, (fact, value.to_owned()));
-                    return true;
-                }
-            }
-            return false;
+                !value.ends_with('.') && is(value, &file[end..])
+            });
         }
     };
     for name in names {
@@ -198,9 +214,8 @@ fn fits(parts: &[Part], file: &str, out: &mut Tests) -> bool {
             name.to_owned()
         };
         if let Some(file) = file.strip_prefix(&shown)
-            && fits(rest, file, out)
+            && is(name, file)
         {
-            out.insert(0, (fact, name.to_owned()));
             return true;
         }
     }
@@ -526,6 +541,80 @@ fn reachable(tests: &Tests, file: &str) -> Result<bool, Reason> {
         (None | Some("Debian" | "Raspbian" | "CentOS"), _) => differs,
         _ => Ok(true),
     }
+}
+
+/// Whether the facts in `parts` can be `key` for some system. The name of a
+/// system that the converter knows, with something behind it as in
+/// `Debian-12`, is not the name of another system.
+fn can_name(parts: &[Part], key: &str) -> bool {
+    let (first, rest) = match parts.split_first() {
+        None => return key.is_empty(),
+        Some((Part::Text(text), rest)) => {
+            return key.strip_prefix(text).is_some_and(|k| can_name(rest, k));
+        }
+        Some((Part::Fact(fact, lower), rest)) => ((*fact, *lower), rest),
+    };
+    let system = matches!(first.0, Fact::Family | Fact::Distribution);
+    let more = |value: &str| {
+        FAMILIES.iter().chain(&DISTRIBUTIONS).any(|(name, _)| {
+            value.is_char_boundary(name.len())
+                && value[..name.len()].eq_ignore_ascii_case(name)
+                && value[name.len()..].starts_with(['-', '_'])
+        })
+    };
+    let ends = key.char_indices().map(|(at, c)| at + c.len_utf8());
+    ends.into_iter().any(|end| {
+        let value = &key[..end];
+        // The names of Ansible start with a capital letter, mostly.
+        let fits = if first.1 {
+            !value.contains(char::is_uppercase)
+        } else {
+            !system || !value.starts_with(char::is_lowercase)
+        };
+        fits && !(system && more(value)) && can_name(rest, &key[end..])
+    })
+}
+
+/// The rules for names that facts choose, and the names that are for no system
+/// that Runcil knows.
+pub(crate) type Chosen = (Vec<Rule>, Vec<String>);
+
+/// The keys of a mapping that the facts in `index` choose, each as a rule,
+/// and those that are for no system that Runcil knows. `None` if other
+/// variables than facts are in it.
+pub(crate) fn keys(index: &Expr, keys: &[&str]) -> Option<Result<Chosen, Reason>> {
+    let mut name = Vec::new();
+    parts(index, &mut name)?;
+    if !name.iter().any(|p| matches!(p, Part::Fact(..))) {
+        return None;
+    }
+    let pattern = Pattern(name);
+    let mut out = Vec::new();
+    let mut unknown = Vec::new();
+    for &key in keys {
+        let tests = match pattern.tests(key) {
+            Some(tests) => match reachable(&tests, key) {
+                Ok(true) => tests,
+                Ok(false) => {
+                    unknown.push(key.to_owned());
+                    continue;
+                }
+                Err(reason) => return Some(Err(reason)),
+            },
+            None => {
+                if key != "default" && can_name(&pattern.0, key) {
+                    unknown.push(key.to_owned());
+                }
+                continue;
+            }
+        };
+        out.push(Rule {
+            file: key.to_owned(),
+            tests,
+            place: 0,
+        });
+    }
+    Some(Ok((out, unknown)))
 }
 
 /// The note about files for other systems.

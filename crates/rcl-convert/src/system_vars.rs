@@ -39,7 +39,7 @@ enum Name {
     },
 }
 
-const FACT_IS_SET: &str = "a variable of the playbook has the name of the fact in include_vars, so the file does not depend on the system: write its name";
+pub(crate) const FACT_IS_SET: &str = "a variable of the playbook has the name of a fact of the system, so the name does not depend on the system: write it out";
 
 /// How the system chooses one of the files.
 enum Choice {
@@ -734,7 +734,7 @@ impl Play<'_> {
 
 /// `then` where `test` is true, and else `other`. Both can be a variable that
 /// no file gives a value.
-fn chosen(test: &Typed, then: Typed, other: Typed) -> Option<Typed> {
+pub(crate) fn chosen(test: &Typed, then: Typed, other: Typed) -> Option<Typed> {
     if matches!(then.absent, Absent::Undefined(_)) {
         // The value stands behind the `if`, which can be null.
         let opposite = test.negated();

@@ -409,15 +409,22 @@ all parameters of the module over with `embed web.Params` and `forward args`.
 Else it gives the module the variables that it has, and a note lists the
 defaults that stay inside. A variable that the role reads and does not define
 gets its type from the play; if nothing defines it, it becomes a parameter of
-the module and of the scenario. The default of a parameter reads only other
-parameters, so a default that reads a fact or a value of `vars/main.yml` is
-reported, and so is one that reads a variable which a task sets again. A default
-that reads a secret becomes a value of the module, with a note.
+the module and of the scenario.
+
+The default of a parameter reads only other parameters. A default that reads a
+fact becomes a parameter that can be null and a value with the default behind
+it, such as `url_2: url ?? "$base/$(system.os.id)"`, and so does a default that
+reads such a value. A default that reads a value of `vars/main.yml` is reported,
+and so is one that reads a variable which a task sets again. A default that
+reads a secret becomes a value of the module, with a note.
 
 An empty list as the default does not say what it holds. The loops over it do:
 `item.name` gives its elements a field `name`, and `item.state |
 default('present')` an optional field `state`. The converter declares a type
-with these fields. A field that nothing gives a type is a string.
+with these fields. A field that nothing gives a type is a string. A default with
+elements shows its fields itself, and gets the optional ones that the role reads
+and the default does not have. A key that a mapping does not have is no value:
+`is defined` is `false` and `default(d)` is `d`.
 
 **A module keeps its names.** These uses are reported where they stand,
 because Ansible shares the names of a role with the whole play:
@@ -473,6 +480,10 @@ session than the module has (`become: false` under `become`, or another
 with tags, and for a task with a tag in an import with `never`. An include with
 `loop` is reported then.
 
+Ansible evaluates the condition of `include_tasks` and `include_role` once, so a
+task of the file can set a variable that the condition reads. The condition of
+`import_tasks` stands on every task, and such a task is reported.
+
 An include whose file the system chooses, such as
 `setup-{{ ansible_os_family }}.yml` or a list with `first_found`, becomes one
 step with a condition for each file that exists. On a system without a file the
@@ -518,6 +529,9 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `x if c else y` | the same |
 | `x is defined`, `x is undefined` | `x has value`, `x is null` for a variable; `is present`, `is missing` for a field |
 | `x is none` | `x is null` |
+| `packages[ansible_os_family] \| default(d)` | `packages.Debian if system.os.family == "debian" else d`, with a condition for each key that names a system. The facts are those of the names of files, also joined, as in `ansible_os_family ~ '-' ~ ansible_distribution_major_version`. A key that is not a string, such as `7`, is left out with a note, because Ansible does not find it. Without a default the value is reported, and so is an index of other variables |
+| `x is match(p)`, `x is search(p)`, `x is regex(p)` | `regex.matches(x, p)`, with `^` in front of the pattern for `match` and `(?i)` for `ignorecase=true` |
+| `x is number`, `x is string` and the other types, in a condition | `true` where `x` has this type. A note says that the scenario takes no other value |
 | `x is version('1.2', '>=')` | `version.ge(x, "1.2")`, and `major >= 8` for a number. `1.2` and `1.2.0` are one version here, and in Ansible the longer one is later: a note says so where this can matter. A version with letters ends the run; reduce it with `regex_search` first. `strict` and `version_type` are reported |
 | `r is changed`, `r is failed`, `r is skipped` | `r.changed == true`, `r.failed`, `r.skipped` |
 | `r is succeeded` | `r.succeeded`; `not r.failed` for a step that can be skipped, because Ansible counts a skipped task as succeeded |
@@ -538,9 +552,14 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `to_json`, `to_yaml` | `json`, `yaml`. The text has other spaces than that of Python |
 | `from_json`, `from_yaml` | `json.decode`, `yaml.decode`, whose fields are compared with a value |
 | `b64encode`, `b64decode` | `base64.encode`, `base64.decode` |
+| `split`, `x.split(...)`, `x.strip()`, `x.lower()`, `x.upper()`, `x.replace(a, b)`, `x.startswith(a)`, `x.endswith(a)` | `split`, or `regex.split` without a separator; `trim`, `lower`, `upper`, `replace`, `startsWith`, `endsWith`. Other methods of Python are reported |
+| `x[2] \| default(d)` | `at(x, 2) ?? d` for a list |
+| `ternary(a, b)` | `a if x else b` |
 | `basename`, `dirname` | `regex.replace` with a pattern |
 | `unique`, `sort` | `unique`, `sort`. `sort` puts capital letters first, where Jinja2 ignores the case; a note says so |
-| `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. A pattern outside of the subset of RE2 that Runcil has is reported |
+| `comment` | The text with the signs of a comment, for a text that the input gives, such as `ansible_managed`. The styles and the arguments of Ansible, except `newline` and the counts |
+| `indent` | `regex.replace` that puts the spaces in front of every line but the first one, with literal arguments |
+| `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. A pattern outside of the subset of RE2 that Runcil has is reported. `$` is the end of the text; in Python it is also the place in front of a line break at the end, and a note says so |
 
 Every other filter, test and function is reported, except for the tests in an
 assertion that name a type. So are lookups,

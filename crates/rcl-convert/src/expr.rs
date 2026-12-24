@@ -5,6 +5,7 @@
 use rcl_value::func::regex::{Pattern, PatternError};
 
 use crate::args::Arg;
+use crate::by_system;
 use crate::jinja::{self, Args, Expr, Op, Piece};
 use crate::play::{Found, Play, Reason};
 use crate::roles::{Give, Take};
@@ -146,6 +147,13 @@ impl Play<'_> {
             Expr::Op(op, a, b) => self.operator(*op, a, b, want, line),
             Expr::Filter(a, name, args) => self.filter(a, name, args, want, line),
             Expr::Test(a, name, args) => self.is(a, name, args, line),
+            Expr::Call(f, args) if matches!(f.as_ref(), Expr::Attr(_, n) if METHODS.contains(&n.as_str())) =>
+            {
+                let Expr::Attr(e, name) = f.as_ref() else {
+                    unreachable!("the guard has the form");
+                };
+                self.method(e, name, args, line)
+            }
             Expr::Call(f, args) => Err(match f.as_ref() {
                 Expr::Name(n) if matches!(n.as_str(), "lookup" | "query" | "q") => {
                     let plugin = match args.list.first() {
@@ -532,9 +540,12 @@ impl Play<'_> {
             Arg::Map(entries) => {
                 let mut fields = Vec::new();
                 for (k, v) in entries {
-                    fields.push((k.clone(), self.arg(v, None, line)?));
+                    fields.push((k.text.clone(), self.arg(v, None, line)?));
                 }
-                record_of(fields)
+                let mut record = record_of(fields)?;
+                let others = entries.iter().filter(|(k, _)| !k.string);
+                record.given.others = others.map(|(k, _)| k.text.clone()).collect();
+                Ok(record)
             }
         }
     }
@@ -761,10 +772,14 @@ impl Play<'_> {
         match b.ty.clone() {
             Ty::Record(fields) => {
                 let b = b.present()?;
-                let field = fields
-                    .iter()
-                    .find(|f| f.name == name)
-                    .ok_or_else(|| format!("the mapping has no key {name}"))?;
+                if b.given.others.iter().any(|o| o == name) {
+                    return Err(format!(
+                        "the key {name} of the mapping is not a string, and Ansible does not find it with one"
+                    ));
+                }
+                let Some(field) = fields.iter().find(|f| f.name == name) else {
+                    return Ok(Typed::nothing(&format!("the key {name}")));
+                };
                 let code = if is_name(name) {
                     format!("{}.{name}", b.at(level::ATOM))
                 } else {
@@ -925,30 +940,81 @@ impl Play<'_> {
         Ok(if known { test } else { both(exists, test) })
     }
 
-    fn index(&mut self, base: &Expr, index: &Expr, line: usize) -> Result<Typed, Reason> {
-        let b = self.expr(base, None, line)?;
-        match (b.ty.clone(), index) {
-            (Ty::List(t), Expr::Int(n)) => {
-                let b = b.present()?;
-                let code = if *n < 0 {
-                    if !is_name(&b.code) {
-                        return Err("an index from the end is converted only for a name".into());
-                    }
-                    format!("{0}[len({0}) - {1}]", b.code, -n)
-                } else {
-                    format!("{}[{n}]", b.at(level::ATOM))
-                };
-                Ok(Typed {
-                    given: b.given.element(),
-                    ..Typed::new(code, *t, level::ATOM)
-                })
-            }
-            (Ty::Any, Expr::Int(n)) if *n >= 0 => Ok(Typed {
-                absent: Absent::Skipped("\"\""),
-                ..Typed::new(format!("{}[{n}]", b.at(level::ATOM)), Ty::Any, level::ATOM)
-            }),
-            _ => Err("a computed index is not converted".into()),
+    /// The field of the mapping `base` that facts of the system choose, as in
+    /// `packages[ansible_os_family]`, and `other` where the mapping has none
+    /// for the system. `None` if the index has no facts.
+    fn by_fact(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        other: Typed,
+        line: usize,
+    ) -> Result<Option<Typed>, Reason> {
+        if !by_system::has_facts(index) {
+            return Ok(None);
         }
+        let b = self.expr(base, None, line)?;
+        let Ty::Record(fields) = &b.ty else {
+            return Ok(None);
+        };
+        let (others, names): (Vec<&str>, Vec<&str>) = fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .partition(|name| b.given.others.iter().any(|o| o == name));
+        let Some(rules) = by_system::keys(index, &names) else {
+            return Ok(None);
+        };
+        if !others.is_empty() {
+            let text = format!(
+                "these keys are left out, because they are not strings and a fact is one, so Ansible does not find them: {}",
+                others.join(", ")
+            );
+            self.note(line, text);
+        }
+        if by_system::FACTS.iter().any(|f| self.lookup(f).is_some()) {
+            return Err(crate::system_vars::FACT_IS_SET.into());
+        }
+        let (rules, unknown) = rules?;
+        if !unknown.is_empty() {
+            let text = format!(
+                "these keys are for no system that the converter knows, and are left out: {}",
+                unknown.join(", ")
+            );
+            self.note(line, text);
+        }
+        let mut out = other;
+        for rule in rules.iter().rev() {
+            let test = self.condition(&Arg::string(&rule.condition()), line)?;
+            let value = self.attr(base, &rule.file, line)?;
+            out = crate::system_vars::chosen(&test, value, out)
+                .ok_or("a default with another type than the value is not converted")?;
+        }
+        Ok(Some(out))
+    }
+
+    /// An element of a list, or no value where the list is shorter.
+    fn element(&mut self, base: &Expr, index: &Expr, line: usize) -> Result<Typed, Reason> {
+        let list = self.expr(base, None, line)?;
+        let (Ty::List(t), Absent::Never, Expr::Int(n)) = (&list.ty, &list.absent, index) else {
+            return element_at(list, index);
+        };
+        Ok(Typed {
+            absent: Absent::Undefined(format!("the element {n}")),
+            given: list.given.element(),
+            ..Typed::new(
+                format!("at({}, {n})", list.code),
+                (**t).clone(),
+                level::ATOM,
+            )
+        })
+    }
+
+    fn index(&mut self, base: &Expr, index: &Expr, line: usize) -> Result<Typed, Reason> {
+        let missing = Typed::nothing("the key for this system");
+        if let Some(t) = self.by_fact(base, index, missing, line)? {
+            return Ok(t);
+        }
+        element_at(self.expr(base, None, line)?, index)
     }
 
     fn operator(
@@ -1317,6 +1383,9 @@ impl Play<'_> {
         if matches!(name, "version" | "version_compare") {
             return self.version(a, args, line);
         }
+        if matches!(name, "match" | "search" | "regex") {
+            return self.matches(a, name, args, line);
+        }
         if !args.list.is_empty() || !args.named.is_empty() {
             return Err(unknown(format!("the test {name}")));
         }
@@ -1376,16 +1445,55 @@ impl Play<'_> {
                 Ok(test.negated())
             }
             "string" | "boolean" | "number" | "integer" | "float" | "mapping" | "iterable"
-            | "sequence"
-                if self.st.asserting =>
-            {
-                self.has_type(a, name, line)
+            | "sequence" => {
+                let t = self.has_type(a, name, line)?;
+                if !self.st.asserting && !t.given.all {
+                    self.note(line, format!("the scenario accepts only a value that passes the test {name} there, and stops before the first step with another one"));
+                }
+                Ok(t)
             }
             n => Err(unknown(format!("the test {n}"))),
         }
     }
 
-    /// Whether a value has the type that an assertion wants. The type of the
+    /// A pattern of Python as one of Runcil, and the number of its groups.
+    fn pattern(&mut self, e: &Expr, line: usize) -> Result<(String, usize), Reason> {
+        let Expr::Str(s) = e else {
+            return Err("a computed regular expression is not converted".into());
+        };
+        let out = checked_pattern(s)?;
+        if s.replace("\\\\", "").replace("\\$", "").contains('$') {
+            self.note(line, "$ in a pattern is the end of the text, and in Ansible also the place in front of a line break at the end".into());
+        }
+        Ok(out)
+    }
+
+    /// The tests `match`, `search` and `regex`: a pattern in a text, at its
+    /// start for `match`.
+    fn matches(&mut self, a: &Expr, name: &str, args: &Args, line: usize) -> Result<Typed, Reason> {
+        let mut flags = "";
+        for (option, value) in &args.named {
+            match (option.as_str(), value) {
+                ("ignorecase", Expr::Bool(on)) => flags = if *on { "(?i)" } else { "" },
+                ("multiline", Expr::Bool(false)) => {}
+                _ => return Err(format!("{option} of the test {name} is not converted")),
+            }
+        }
+        let [p] = args.list.as_slice() else {
+            return Err(unknown(format!("the test {name} with these arguments")));
+        };
+        let t = self.string_arg(a, line)?;
+        let (p, _) = self.pattern(p, line)?;
+        let p = match name {
+            "match" if p.contains('|') => format!("{flags}^(?:{p})"),
+            "match" if !p.starts_with('^') => format!("{flags}^{p}"),
+            _ => format!("{flags}{p}"),
+        };
+        let code = format!("regex.matches({}, {})", t.code, source::string(&p));
+        Ok(Typed::new(code, Ty::Bool, level::ATOM))
+    }
+
+    /// Whether a value has the type that a test wants. The type of the
     /// value answers that: a run stops before its first step if it gets a
     /// value of another type.
     fn has_type(&mut self, a: &Expr, name: &str, line: usize) -> Result<Typed, Reason> {
@@ -1407,7 +1515,10 @@ impl Play<'_> {
             ));
         }
         match t.absent {
-            Absent::Never => Ok(Typed::bool(true)),
+            Absent::Never => Ok(Typed {
+                given: t.given,
+                ..Typed::bool(true)
+            }),
             // An undefined variable has none of these types.
             Absent::Undefined(_) if !matches!(name, "iterable" | "sequence") => {
                 self.defined(a, line)
@@ -1424,6 +1535,9 @@ impl Play<'_> {
             Expr::Name(_) | Expr::Attr(..) => self.expr(e, None, line)?,
             _ => return Err("defined is converted only for a name and a field".into()),
         };
+        if t.is_nothing() {
+            return Ok(Typed::bool(false));
+        }
         let code = t.at(level::SUM);
         let (yes, no) = match &t.absent {
             // A parameter that is not given is null, and so is the parameter
@@ -1456,6 +1570,20 @@ impl Play<'_> {
         if matches!(name, "default" | "d") {
             return self.default(e, args, want, line);
         }
+        if name == "comment" {
+            let t = self.expr(e, Some(&Ty::Str), line)?;
+            let t = self.string_of(t)?;
+            let text = t
+                .known
+                .ok_or("the filter comment is converted only for a text that the input gives")?;
+            return Ok(Typed::text(&crate::comment::comment(&text, args)?));
+        }
+        if name == "indent" {
+            return self.indent(e, args, line);
+        }
+        if name == "split" {
+            return self.method(e, name, args, line);
+        }
         if !args.named.is_empty() {
             return Err(unknown(format!("the filter {name} with named arguments")));
         }
@@ -1482,6 +1610,13 @@ impl Play<'_> {
                     format!("replace({}, {}, {})", t.code, old.code, new.code),
                     Ty::Str,
                 )
+            }
+            ("ternary", 2) => {
+                let test = self.truth(e, line)?;
+                let then = self.expr(&args.list[0], want, line)?.present()?;
+                let other = self.expr(&args.list[1], want, line)?.present()?;
+                choice(&test, then, other)
+                    .ok_or_else(|| "the two values of ternary have different types".into())
             }
             // A list stays as it is. Jinja2 splits a text into its characters.
             ("list", 0) => {
@@ -1675,7 +1810,7 @@ impl Play<'_> {
             }
             ("regex_replace", 1 | 2) => {
                 let t = self.string_arg(e, line)?;
-                let (pattern, groups) = pattern(&args.list[0])?;
+                let (pattern, groups) = self.pattern(&args.list[0], line)?;
                 let new = match args.list.get(1) {
                     Some(Expr::Str(s)) => source::string(&replacement(s, groups)?),
                     Some(_) => {
@@ -1696,7 +1831,7 @@ impl Play<'_> {
             }
             ("regex_search", 1) => {
                 let t = self.string_arg(e, line)?;
-                let (pattern, _) = pattern(&args.list[0])?;
+                let (pattern, _) = self.pattern(&args.list[0], line)?;
                 let pattern = source::string(&pattern);
                 if want == Some(&Ty::Bool) {
                     return call(format!("regex.matches({}, {pattern})", t.code), Ty::Bool);
@@ -1711,6 +1846,87 @@ impl Play<'_> {
             }
             _ => Err(unknown(format!("the filter {name}"))),
         }
+    }
+
+    /// A method of a text of Python.
+    fn method(&mut self, e: &Expr, name: &str, args: &Args, line: usize) -> Result<Typed, Reason> {
+        if !args.named.is_empty() {
+            return Err(format!(
+                "the method {name} of Python with named arguments is not converted"
+            ));
+        }
+        let call = |code: String, ty: Ty| Ok(Typed::new(code, ty, level::ATOM));
+        match (name, args.list.as_slice()) {
+            ("split", []) => {
+                let t = self.string_arg(e, line)?;
+                let w = self.free_ident("w");
+                self.st.used.remove(&w);
+                let code = format!(
+                    "[{w} for {w} in regex.split({}, '\\s+') when {w} != \"\"]",
+                    t.code
+                );
+                call(code, Ty::strings())
+            }
+            ("split", [separator]) if *separator != Expr::Str(String::new()) => {
+                let t = self.string_arg(e, line)?;
+                let separator = self.string_arg(separator, line)?;
+                call(
+                    format!("split({}, {})", t.code, separator.code),
+                    Ty::strings(),
+                )
+            }
+            ("strip", []) => self.filter(e, "trim", args, None, line),
+            ("lower" | "upper", []) | ("replace", [_, _]) => self.filter(e, name, args, None, line),
+            ("startswith" | "endswith", [part]) => {
+                let t = self.string_arg(e, line)?;
+                let part = self.string_arg(part, line)?;
+                let function = if name == "startswith" {
+                    "startsWith"
+                } else {
+                    "endsWith"
+                };
+                call(format!("{function}({}, {})", t.code, part.code), Ty::Bool)
+            }
+            _ => Err(format!(
+                "the method {name} of Python with these arguments is not converted"
+            )),
+        }
+    }
+
+    /// The filter `indent`: spaces in front of every line but the first one,
+    /// and of an empty line only with `blank`.
+    fn indent(&mut self, e: &Expr, args: &Args, line: usize) -> Result<Typed, Reason> {
+        let (mut width, mut first, mut blank) = (4, false, false);
+        let places = ["width", "first", "blank"].into_iter().zip(&args.list);
+        let named = args
+            .named
+            .iter()
+            .map(|(name, value)| (name.as_str(), value));
+        for given in places.chain(named) {
+            match given {
+                ("width", Expr::Int(n)) => width = *n,
+                ("first", Expr::Bool(b)) => first = *b,
+                ("blank", Expr::Bool(b)) => blank = *b,
+                (name, _) => return Err(format!("{name} of the filter indent is not converted")),
+            }
+        }
+        let spaces = usize::try_from(width).unwrap_or_default();
+        let spaces = " ".repeat(spaces);
+        let t = self.string_arg(e, line)?;
+        let code = if blank {
+            format!("replace({}, \"\\n\", \"\\n{spaces}\")", t.code)
+        } else {
+            format!(
+                "regex.replace({}, '\\n([^\\n])', \"\\n{spaces}$${{1}}\")",
+                t.code
+            )
+        };
+        let code = Typed::new(code, Ty::Str, level::ATOM);
+        if !first {
+            return Ok(code);
+        }
+        let parts = code.into_parts()?;
+        Ok(Typed::joined([vec![Part::Text(spaces)], parts].concat()))
     }
 
     /// The string that Ansible makes of a value.
@@ -1758,11 +1974,21 @@ impl Play<'_> {
         } else {
             Some(d.ty.clone())
         };
+        if let Expr::Index(base, index) = e
+            && !also_false
+            && let Some(t) = self.by_fact(base, index, d.clone(), line)?
+        {
+            return Ok(t);
+        }
         // The checker does not compare a value with one of another type, so
         // an unknown variable takes the type of its default.
-        let t = self.expr(e, hint.as_ref(), line)?;
+        let t = match e {
+            Expr::Index(list, n) if matches!(**n, Expr::Int(0..)) => self.element(list, n, line)?,
+            _ => self.expr(e, hint.as_ref(), line)?,
+        };
         let out = match &t.absent {
             Absent::Never | Absent::Omit => t,
+            _ if t.is_nothing() => d.clone(),
             _ => {
                 let ty =
                     t.ty.common(&d.ty)
@@ -1878,6 +2104,32 @@ impl Play<'_> {
     }
 }
 
+/// The element of a list at a literal index.
+fn element_at(b: Typed, index: &Expr) -> Result<Typed, Reason> {
+    match (b.ty.clone(), index) {
+        (Ty::List(t), Expr::Int(n)) => {
+            let b = b.present()?;
+            let code = if *n < 0 {
+                if !is_name(&b.code) {
+                    return Err("an index from the end is converted only for a name".into());
+                }
+                format!("{0}[len({0}) - {1}]", b.code, -n)
+            } else {
+                format!("{}[{n}]", b.at(level::ATOM))
+            };
+            Ok(Typed {
+                given: b.given.element(),
+                ..Typed::new(code, *t, level::ATOM)
+            })
+        }
+        (Ty::Any, Expr::Int(n)) if *n >= 0 => Ok(Typed {
+            absent: Absent::Skipped("\"\""),
+            ..Typed::new(format!("{}[{n}]", b.at(level::ATOM)), Ty::Any, level::ATOM)
+        }),
+        _ => Err("a computed index is not converted".into()),
+    }
+}
+
 /// The filters of the list in docs/convert.md.
 const LISTED: [&str; 24] = [
     "list",
@@ -1904,6 +2156,17 @@ const LISTED: [&str; 24] = [
     "sort",
     "regex_replace",
     "regex_search",
+];
+
+/// The methods of a text in Python that are converted.
+const METHODS: [&str; 7] = [
+    "split",
+    "strip",
+    "lower",
+    "upper",
+    "replace",
+    "startswith",
+    "endswith",
 ];
 
 /// The operands of a chain of `or`.
@@ -2089,14 +2352,6 @@ pub(crate) fn record_of(fields: Vec<(String, Typed)>) -> Result<Typed, Reason> {
 
 pub(crate) fn unread(text: &str, e: &jinja::Error) -> Reason {
     format!("the expression {text:?} is not converted: {e}")
-}
-
-/// A pattern of Python as one of Runcil, and the number of its groups.
-fn pattern(e: &Expr) -> Result<(String, usize), Reason> {
-    let Expr::Str(s) = e else {
-        return Err("a computed regular expression is not converted".into());
-    };
-    checked_pattern(s)
 }
 
 /// The pattern, if it is one of Runcil, with the number of its groups.

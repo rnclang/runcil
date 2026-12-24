@@ -1767,7 +1767,6 @@ const ROWS: &[Row] = &[
             "a.yml:10: not converted: a list in fail_msg",
             "a.yml:11: not converted: assert needs that",
             "a.yml:12: not converted: changed_when of an assertion",
-            "a.yml:14: not converted: the test string",
         ],
         lacks: &["Assertion failed"],
     },
@@ -2557,7 +2556,7 @@ const ROWS: &[Row] = &[
         paths: &["a.yml"],
         status: 1,
         has: &[
-            "a.yml:5: not converted: a variable of the playbook has the name of the fact in include_vars",
+            "a.yml:5: not converted: a variable of the playbook has the name of a fact of the system",
         ],
         lacks: &["match"],
     },
@@ -3359,6 +3358,135 @@ const ROWS: &[Row] = &[
             "param enabled",
             "param site: string\n\nfacts",
         ],
+    },
+    Row {
+        name: "keys that facts of the system choose",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    _tools:\n      default: [vim]\n      Debian: [nano]\n      Debian-12: [ed]\n      Debian-n/a: [joe]\n    tools: \"{{ _tools[ansible_os_family ~ '-' ~ ansible_distribution_major_version] | default(_tools[ansible_facts['os_family']] | default(_tools['default'])) }}\"\n    ports: {RedHat: 80, Debian: 81}\n    port: \"{{ ports[ansible_os_family] }}\"\n    name: Debian\n  tasks:\n    - package: {name: \"{{ tools }}\"}\n    - command: \"echo {{ ports[name] }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "tools: tools_2[\"Debian-12\"] if system.os.family == \"debian\" and (system.os.major ?? 0) == 12 else tools_2.Debian if system.os.family == \"debian\" else tools_2.default\n",
+            "a.yml:8: note: these keys are for no system that the converter knows, and are left out: Debian-n/a",
+            "a.yml:10: not converted: the value of port is not converted (the key for this system can be undefined",
+            "a.yml:14: not converted: a computed index is not converted",
+        ],
+        lacks: &["a.yml:8: not converted", "left out: Debian, "],
+    },
+    Row {
+        name: "the filter comment",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {name: a, text: \"{{ 'a\\n\\nb' | comment('cblock') }}\"}\n  tasks:\n    - template: {src: t.j2, dest: /etc/t}\n    - command: \"a {{ who | comment }}\"\n    - command: \"a {{ 'x' | comment('html') }}\"\n    - command: \"a {{ 'x' | comment(newline='-') }}\"\n    - command: b\n      when: name is regex('a$')\n",
+            ),
+            (
+                "templates/t.j2",
+                "{{ ansible_managed | comment }}\n{{ ansible_managed | comment(decoration='; ', postfix='') }}\nx\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "    text: |-\n        /*\n         *\n         * a\n         *\n         * b\n         *\n         */\n",
+            "a.yml:5: not converted: the filter comment is converted only for a text that the input gives",
+            "a.yml:6: not converted: the filter comment has no style html",
+            "a.yml:7: not converted: newline of the filter comment is not converted",
+            "a.yml:8: note: $ in a pattern is the end of the text",
+        ],
+        lacks: &["a.yml:4: not converted"],
+    },
+    Row {
+        name: "an include that sets the variable of its own condition",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  vars: {macs: '', kex: ''}\n  tasks:\n    - include_tasks: macs.yml\n      when: not macs\n    - import_tasks: kex.yml\n      when: not kex\n    - command: \"a {{ macs }}\"\n",
+            ),
+            (
+                "macs.yml",
+                "- set_fact: {macs: one}\n- set_fact: {macs: two}\n  when: ansible_os_family == 'Debian'\n",
+            ),
+            ("kex.yml", "- set_fact: {kex: one}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "    macs_2: \"one\" if macs == \"\" else macs\n",
+            "    macs_3: \"two\" if macs == \"\" and system.os.family == \"debian\" else macs_2\n",
+            "kex.yml:1: not converted: set_fact sets kex, which the condition of an enclosing block reads",
+        ],
+        lacks: &["macs.yml:1: not converted", "macs.yml:2: not converted"],
+    },
+    Row {
+        name: "defaults of a role that read facts",
+        files: &[
+            (
+                "site.yml",
+                "- hosts: all\n  vars: {fast: true}\n  roles:\n    - {role: r, dist: other, hosts2: [{name: a, alias: b}]}\n",
+            ),
+            (
+                "roles/r/defaults/main.yml",
+                "base: http://a\n# The name of the system.\ndist: \"{{ ansible_os_family | lower }}\"\nurl: \"{{ base }}/{{ dist }}\"\nhosts2: \"{{ [{'name': ansible_hostname}] }}\"\nfast: \"{{ ansible_distribution == 'Alpine' }}\"\nplain: \"{{ base }}/x\"\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- debug: {msg: \"{{ item.alias | default('') }}\"}\n  loop: \"{{ hosts2 }}\"\n- debug: {msg: \"{{ url }} {{ plain }}\"}\n  when: fast\n",
+            ),
+        ],
+        paths: &["site.yml"],
+        status: 0,
+        has: &[
+            "## The name of the system.\nparam dist: string? = null\nparam url: string? = null\nparam hosts2: list[Hosts2]? = null\nparam fast: bool? = null\nparam plain: string = \"$base/x\"\n",
+            "    dist_2: dist ?? system.os.family\n    url_2: url ?? \"$base/$dist_2\"\n    hosts2_2: hosts2 ?? [{name: split(system.hostname, \".\")[0]}]\n    fast_2: fast ?? system.os.id == \"alpine\"\n",
+            "    name: string\n    alias?: string\n",
+            "    dist: \"other\"\n    hosts2: [{name: \"a\", alias: \"b\"}]\n    fast: fast\n",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "keys that the data of a role does not have",
+        files: &[
+            (
+                "site.yml",
+                "- hosts: all\n  vars:\n    app: {name: shop}\n  roles:\n    - r\n  tasks:\n    - debug: {msg: \"{{ app.port | default(80) }}\"}\n    - command: a\n      when: app.port is defined\n",
+            ),
+            (
+                "roles/r/defaults/main.yml",
+                "vhosts:\n  - name: local.dev\n    root: /srv\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- debug: {msg: \"{{ item.name }} {{ item.alias | default('none') }}\"}\n  loop: \"{{ vhosts }}\"\n- debug: {msg: \"{{ item.admin }}\"}\n  loop: \"{{ vhosts }}\"\n  when: item.admin is defined\n",
+            ),
+        ],
+        paths: &["site.yml"],
+        status: 0,
+        has: &[
+            "    root: string\n    alias?: string\n    admin?: string\n",
+            "message \"$(item.name) $(item.alias ?? \"none\")\":\n",
+            "message \"80\"\n",
+            "exec \"a\":\n    when: false\n",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "keys that are not strings",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    a: {7: x, '8': y}\n    b: \"{{ a[ansible_distribution_major_version] | default('none') }}\"\n    c: \"{{ a['7'] }}\"\n    d: \"{{ a['8'] }}\"\n  tasks:\n    - command: \"echo {{ b }} {{ c }} {{ d }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "    b: a[\"8\"] if (system.os.major ?? 0) == 8 else \"none\"\n",
+            "    d: a[\"8\"]\n",
+            "a.yml:4: note: these keys are left out, because they are not strings and a fact is one, so Ansible does not find them: 7",
+            "a.yml:5: not converted: the value of c is not converted (the key 7 of the mapping is not a string",
+        ],
+        lacks: &[],
     },
     Row {
         name: "versions that Ansible compares in another way",
@@ -4237,6 +4365,58 @@ const ROWS: &[Row] = &[
         ],
     },
     Row {
+        name: "a fact twice in an index",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  vars:\n    a: {'1212': two, '1211': no}\n  tasks:\n    - debug: {msg: \"{{ a[ansible_distribution_major_version ~ ansible_distribution_major_version] | default('other') }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["message a[\"1212\"] if (system.os.major ?? 0) == 12 else \"other\"\n"],
+        lacks: &["1211\"]"],
+    },
+    Row {
+        name: "a carriage return in a template",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - debug: {msg: \"{{ 'x' | comment(decoration='#\\x1c') }}\"}\n",
+            ),
+            (
+                "templates/a.j2",
+                "x{{ '\\15' }}y{{ '\\U0000000d' }}{{ '\\r' }}\nend\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "x$(\"\\r\")y$(\"\\r\")$(\"\\r\")\nend",
+            "\"#\\n#\\u001Cx\\n#\"",
+        ],
+        lacks: &["\r"],
+    },
+    Row {
+        name: "the escapes of Python in a template",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {fast: true}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n",
+            ),
+            (
+                "templates/a.j2",
+                "{{ '\\101\\1012\\60' }} {{ 'a\\d' if fast else '\\7x\\18' }} {{ '\\U000000e9' }}\nend\n",
+            ),
+            ("templates/b.j2", "a {{ '\\N{BULLET}' }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "AA20 $('a\\d' if fast else \"\\u0007x\\u00018\") \u{e9}\nend",
+            "a.yml:6: not converted: the template b.j2 is not converted: the escape \\N",
+        ],
+        lacks: &[],
+    },
+    Row {
         name: "a character U+0000 in a template",
         files: &[
             (
@@ -4881,6 +5061,20 @@ const TEXTS: &[(&str, &str)] = &[
     ("app.name", "app.name"),
     ("app['port']", "\"$(app.port)\""),
     ("hosts[0]", "hosts[0]"),
+    ("hosts[5] | default('x')", "at(hosts, 5) ?? \"x\""),
+    ("path.split('/')[1]", "split(path, \"/\")[1]"),
+    (
+        "(name | split) | join('+')",
+        "join([w for w in regex.split(name, '\\s+') when w != \"\"], \"+\")",
+    ),
+    ("name.strip()", "trim(name)"),
+    ("name.upper()", "upper(name)"),
+    ("name.replace('a', 'b')", "replace(name, \"a\", \"b\")"),
+    ("enabled | ternary('a', 'b')", "\"a\" if enabled else \"b\""),
+    (
+        "(hosts | length > 1) | ternary(port, 1)",
+        "\"$(port if len(hosts) > 1 else 1)\"",
+    ),
     ("hosts[-1]", "hosts[len(hosts) - 1]"),
     ("'a'", "\"a\""),
     // Operators.
@@ -4981,6 +5175,20 @@ const CONDITIONS: &[(&str, &str)] = &[
     ("not enabled", "not enabled"),
     ("enabled == true", "enabled"),
     ("enabled is defined", "true"),
+    (
+        "name is match('we|a')",
+        "regex.matches(name, \"^(?:we|a)\")",
+    ),
+    ("name is not match('/')", "not regex.matches(name, \"^/\")"),
+    (
+        "name is search('E', ignorecase=true)",
+        "regex.matches(name, \"(?i)E\")",
+    ),
+    ("name is regex('b$')", "regex.matches(name, 'b$')"),
+    ("port is number and enabled", "enabled"),
+    ("app.missing is defined", "false"),
+    ("name.startswith('w')", "startsWith(name, \"w\")"),
+    ("not name.endswith('w')", "not endsWith(name, \"w\")"),
     (
         "r.stdout is version('5.10', '>=')",
         "version.ge(r.text, \"5.10\")",
@@ -5103,11 +5311,22 @@ const REPORTED: &[(&str, &str)] = &[
         "hosts | map('upper') | list",
         "the filter map is not converted",
     ),
-    ("name is match('w')", "the test match is not converted"),
+    (
+        "name is match('w', multiline=true)",
+        "multiline of the test match is not converted",
+    ),
     ("lookup('env', 'HOME')", "the lookup env is not converted"),
     (
-        "path.split('/')",
-        "the method split of Python is not converted",
+        "path.split('/', 1)",
+        "the method split of Python with these arguments is not converted",
+    ),
+    (
+        "path.format(1)",
+        "the method format of Python is not converted",
+    ),
+    (
+        "enabled | ternary('a', 1)",
+        "the two values of ternary have different types",
     ),
     ("range(3)", "the function range of Jinja2 is not converted"),
     ("port % 2", "the operator % is not converted"),
@@ -5116,7 +5335,11 @@ const REPORTED: &[(&str, &str)] = &[
         "port == '80'",
         "a comparison of two values with different types",
     ),
-    ("app.missing", "the mapping has no key missing"),
+    ("app.missing", "the key missing can be undefined there"),
+    (
+        "name | indent(first=enabled)",
+        "first of the filter indent is not converted",
+    ),
     ("override", "override can be undefined there"),
     ("'a' if enabled", "an if without else is not converted"),
     (
