@@ -159,7 +159,7 @@ pub fn convert(paths: &[PathBuf]) -> Result<Conversion, Error> {
             let mut others = tasks.iter().filter(|other| *other != path);
             !others.any(|other| roles::includes_file(&project, path, other))
         };
-        let next = tasks.iter().position(|path| free(path)).unwrap_or(0);
+        let next = tasks.iter().position(free).unwrap_or(0);
         roles::convert_tasks(&project, tasks.remove(next))?;
     }
     for (path, text) in &playbooks {
