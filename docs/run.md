@@ -125,10 +125,11 @@ web.exec ["/opt/app/bin/migrate"]:
 runcil run --reconnect-timeout 30m deploy.rcl
 ```
 
-- A command of `exec` or `sh` goes on while the machine is away. When it is
-  back, the step has everything that the command printed, and its exit code.
 - `file`, `directory`, `link` and a command with `readOnly: true` run again, up
   to three times. This needs no `policy`.
+- Every other command of `exec` or `sh` goes on while the machine is away. When
+  it is back, the step has everything that the command printed, and its exit
+  code.
 - `timeout` of a command goes on while the run waits, because the command does
   too. For every other step it stands still. `timeout` of a group around the
   step goes on in both cases.
@@ -142,8 +143,9 @@ runcil run --reconnect-timeout 30m deploy.rcl
 - The run lives on this computer. No further step starts while it sleeps, and a
   closed terminal cancels the run.
 
-Some commands cannot go on without their connection. Such a command fails with
-`RCL5304`, because nobody knows how far it got:
+Some commands cannot go on without their connection. Such a command runs again
+if it has `creates` or `removes`. Without them it fails with `RCL5304`, because
+nobody knows how far it got:
 
 - One with `stdin`.
 - Every one in a run with `--reconnect-timeout 0s`.
@@ -154,9 +156,9 @@ Some commands cannot go on without their connection. Such a command fails with
 
 The output of every other command waits in a directory below `/tmp` that only
 its user can read. It is gone as soon as the run has it. If nobody asks for it,
-the machine removes it one minute after `reconnectTimeout` is over. A run whose
-computer slept longer than that fails with `RCL5304`. It does not start the
-command a second time.
+the machine removes it after the command has ended and `reconnectTimeout` plus
+one minute has passed. If a computer sleeps so long that the output is gone, the
+step fails with `RCL5304`. The command does not start a second time.
 
 ## Secrets
 
