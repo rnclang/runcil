@@ -32,12 +32,14 @@ impl Drop for Temp {
     }
 }
 
-/// The status and standard error of `runcil` with `args` in `dir`.
+/// The status and standard error of `runcil` with `args` in `dir`. Without a
+/// toolchain, a run ends where it would start the program.
 fn runcil(dir: &Path, args: &[&str]) -> (i32, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_runcil"))
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
+        .env_remove("RUNCIL_TOOLCHAIN")
         .output()
         .expect("start runcil");
     (
