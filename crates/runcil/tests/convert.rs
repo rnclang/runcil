@@ -1763,7 +1763,7 @@ const ROWS: &[Row] = &[
             "a.yml:4: not converted: the test string of port, which has another type here, is not converted",
             "a.yml:5: not converted: register of an assertion",
             "a.yml:7: not converted: an assertion with ignore_errors",
-            "a.yml:9: not converted: the test version",
+            "a.yml:9: not converted: the version app is not converted",
             "a.yml:10: not converted: a list in fail_msg",
             "a.yml:11: not converted: assert needs that",
             "a.yml:12: not converted: changed_when of an assertion",
@@ -3359,6 +3359,21 @@ const ROWS: &[Row] = &[
             "param enabled",
             "param site: string\n\nfacts",
         ],
+    },
+    Row {
+        name: "versions that Ansible compares in another way",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a\n      when: tool is version('1.2', '>=')\n    - command: b\n      when: tool is version('1.2', '>')\n    - command: c\n      when: tool is version('1.0', '>=')\n    - command: d\n      when: tool is version('1.05', '<')\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "a.yml:5: note: 1.2 and 1.2.0 are one version",
+            "a.yml:7: note: 1.2 and 1.2.0 are one version",
+            "a.yml:3: note: a version that has other characters",
+        ],
+        lacks: &["a.yml:3: note: 1.2", "a.yml:9: note: 1.2"],
     },
     Row {
         name: "sources with a computed name",
@@ -4966,6 +4981,26 @@ const CONDITIONS: &[(&str, &str)] = &[
     ("not enabled", "not enabled"),
     ("enabled == true", "enabled"),
     ("enabled is defined", "true"),
+    (
+        "r.stdout is version('5.10', '>=')",
+        "version.ge(r.text, \"5.10\")",
+    ),
+    (
+        "r.stdout is not version_compare('5.10', 'lt')",
+        "version.ge(r.text, \"5.10\")",
+    ),
+    (
+        "r.stdout is version('5.10', operator='ne')",
+        "not version.eq(r.text, \"5.10\")",
+    ),
+    (
+        "ansible_distribution_major_version is version('8', '>=')",
+        "(system.os.major ?? 0) >= 8",
+    ),
+    (
+        "ansible_distribution_version is version('9.4', '<')",
+        "version.lt(system.os.version, \"9.4\")",
+    ),
     ("port > 1024 and enabled", "port > 1024 and enabled"),
     (
         "not (port > 1024 or enabled)",
@@ -5052,6 +5087,14 @@ const CONDITIONS: &[(&str, &str)] = &[
 
 /// An expression of each kind that is not converted, and a part of the reason.
 const REPORTED: &[(&str, &str)] = &[
+    (
+        "r.stdout is version('1.2rc1', '>')",
+        "the version 1.2rc1 is not converted",
+    ),
+    (
+        "r.stdout is version('1.2', '>', strict=true)",
+        "strict of the test version is not converted",
+    ),
     (
         "name | to_nice_json",
         "the filter to_nice_json is not converted",

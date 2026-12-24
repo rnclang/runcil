@@ -516,6 +516,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `x if c else y` | the same |
 | `x is defined`, `x is undefined` | `x has value`, `x is null` for a variable; `is present`, `is missing` for a field |
 | `x is none` | `x is null` |
+| `x is version('1.2', '>=')` | `version.ge(x, "1.2")`, and `major >= 8` for a number. `1.2` and `1.2.0` are one version here, and in Ansible the longer one is later: a note says so where this can matter. A version with letters ends the run; reduce it with `regex_search` first. `strict` and `version_type` are reported |
 | `r is changed`, `r is failed`, `r is skipped` | `r.changed == true`, `r.failed`, `r.skipped` |
 | `r is succeeded` | `r.succeeded`; `not r.failed` for a step that can be skipped, because Ansible counts a skipped task as succeeded |
 | `r is failed` after a loop with `ignore_errors` | `len([i for i in r.iterations when i.failed]) > 0`: Ansible calls the loop failed if an item failed |
