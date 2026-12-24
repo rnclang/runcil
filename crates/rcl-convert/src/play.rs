@@ -196,6 +196,8 @@ pub struct State {
     /// `apt_repository` refreshes the index itself, and `apt.repository`
     /// leaves that to `package`.
     pub stale_index: bool,
+    /// The variables without which a step in front of the task fails.
+    pub(crate) required: Vec<String>,
     /// How often the task has put in the value of a variable: a cycle of
     /// variables ends at the limit.
     pub(crate) expansions: usize,
@@ -698,6 +700,9 @@ impl<'a> Play<'a> {
     pub(crate) fn bound(&self, b: &Binding) -> Typed {
         let absent = match &b.absent {
             Absent::Undefined(_) if self.st.known.contains(&b.ident) => Absent::Never,
+            Absent::Undefined(name) => self
+                .stand_in(name, &b.ty)
+                .unwrap_or_else(|| b.absent.clone()),
             absent => absent.clone(),
         };
         Typed {
@@ -1079,7 +1084,7 @@ impl<'a> Play<'a> {
             };
             let outer = self.st.on_request;
             self.st.on_request = inh.on_request();
-            match self.task(node, next, &inh) {
+            match self.task_or_fail(node, next, &inh) {
                 Ok(items) => out.extend(items),
                 Err(reason) => {
                     self.st = before;
@@ -1894,7 +1899,7 @@ impl<'a> Play<'a> {
 
     /// Remembers the types of the values in `facts`. A condition that tests
     /// whether such a variable is defined declares a parameter for it.
-    fn types_of(&mut self, facts: &Node, line: usize) {
+    pub(crate) fn types_of(&mut self, facts: &Node, line: usize) {
         for (k, v) in facts.entries().unwrap_or_default() {
             let name = k.text().unwrap_or_default();
             if self.lookup(name).is_some() {
@@ -2331,7 +2336,7 @@ impl<'a> Play<'a> {
             ..inh.clone()
         };
         self.st.scopes.push(HashMap::new());
-        let steps = match self.task(&task, handler.end, &inh) {
+        let steps = match self.task_or_fail(&task, handler.end, &inh) {
             Ok(items) => {
                 let scope = self.st.scopes.pop().unwrap_or_default();
                 for name in scope.into_keys() {

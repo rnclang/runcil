@@ -26,6 +26,7 @@ mod source;
 mod system_vars;
 mod template;
 mod typed;
+mod undefined;
 mod uses;
 mod value;
 mod vaults;

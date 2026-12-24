@@ -315,9 +315,25 @@ values:
 ```
 
 `skip: true` leaves out the step `fail`. A variable without a value on some
-systems can be null, and a task that reads it without a test is reported.
+systems can be null. See "Variables without a value".
 Ansible reads the minor version of Debian and CentOS, and `/etc/os-release` does
 not have it, so a file such as `Debian-12.5.yml` is reported.
+
+**Variables without a value.** A variable that a task sets under a condition, or
+that only some systems have, can be null in the scenario. Ansible fails a task
+that reads it, if the task runs. A step in front of the task does the same:
+
+```rcl
+fail "The variable port has no value":
+    when: port is null
+
+exec "serve $(port ?? 0)"
+```
+
+The value after `??` is never used. The variable is reported where the step could
+fail and Ansible would not: with `ignore_errors`, in a condition with `or`, in an
+expression with `if` or `default`, and in the body of a loop whose list the input
+does not show.
 
 **Handlers.** A handler runs once, at the end of its scope. `meta:
 flush_handlers` runs the notified handlers before the next task, so the steps

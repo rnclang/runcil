@@ -478,9 +478,7 @@ impl Typed {
                 parts: None,
                 ..self
             }),
-            Absent::Undefined(name) => Err(format!(
-                "{name} can be undefined there: give it a default, or test it in the when of the task"
-            )),
+            Absent::Undefined(name) => Err(format!("{name}{}", crate::undefined::HINT)),
             Absent::Omit => Err("default(omit) is converted only as the value of an option".into()),
         }
     }

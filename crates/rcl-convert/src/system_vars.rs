@@ -523,7 +523,7 @@ impl Play<'_> {
                 Some(node) => {
                     let arg = Arg::of(node);
                     let t = self
-                        .reading(&case.input, |p| p.plain_value(name, &arg, node.line))
+                        .reading(&case.input, |p| p.plain_or_null(name, &arg, node.line))
                         .map_err(|r| at_case(r, case))?;
                     self.fixed_reads(&arg, &mut reads)?;
                     t
@@ -532,7 +532,7 @@ impl Play<'_> {
                 None => match self.lookup(name) {
                     Some(Found::Bound(b)) => {
                         reads.extend(self.reads_of(&b.ident));
-                        self.bound(&b).present()?
+                        self.bound(&b)
                     }
                     _ => return Err(format!("{} does not have it", case.input.path)),
                 },
@@ -560,6 +560,12 @@ impl Play<'_> {
         let secret = values.iter().any(|(_, t)| t.secret);
         let given = values.iter().map(|(_, t)| t.given.clone());
         let given = given.reduce(Given::or).unwrap_or_default();
+        let undefined = |t: &Typed| matches!(t.absent, Absent::Undefined(_));
+        let absent = if values.iter().any(|(_, t)| undefined(t)) {
+            Absent::Undefined(name.to_owned())
+        } else {
+            Absent::Never
+        };
         let mut groups: Vec<(Vec<String>, Value)> = Vec::new();
         for (system, t) in values {
             let value = t.to_value();
@@ -574,6 +580,7 @@ impl Play<'_> {
             .map(|(patterns, value)| (patterns.join(", "), value))
             .collect();
         let t = Typed {
+            absent,
             secret,
             given,
             ..Typed::new("", ty, level::ATOM)
@@ -624,7 +631,7 @@ impl Play<'_> {
                 Some(node) => {
                     let arg = Arg::of(node);
                     let t = self
-                        .reading(&case.input, |p| p.plain_value(name, &arg, node.line))
+                        .reading(&case.input, |p| p.plain_or_null(name, &arg, node.line))
                         .map_err(|r| at_case(r, case))?;
                     self.fixed_reads(&arg, reads)?;
                     t
@@ -685,7 +692,16 @@ impl Play<'_> {
 
     /// Notes the files beside the used ones that no system of Runcil reads.
     fn unused(&mut self, name: &Name, cases: &[Case], line: usize) {
-        let (Name::System { before, after, .. }, Some(first)) = (name, cases.first()) else {
+        let (
+            Name::System {
+                before,
+                after,
+                lower,
+                ..
+            },
+            Some(first),
+        ) = (name, cases.first())
+        else {
             return;
         };
         let start = before.rsplit('/').next().unwrap_or_default();
@@ -697,6 +713,8 @@ impl Play<'_> {
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
             .filter(|n| n.starts_with(start) && n.ends_with(after.as_str()))
             .filter(|n| !matches!(n.as_str(), "main.yml" | "main.yaml"))
+            // The names of Ansible start with a capital letter, mostly.
+            .filter(|n| *lower || n[start.len()..].starts_with(char::is_uppercase))
             .filter(|n| {
                 cases
                     .iter()
