@@ -35,7 +35,16 @@ impl Problem {
             Self::Outside => io::Error::other("entry is outside the project root"),
             Self::Read(e) => e,
             Self::NotConverted(_, reason) => io::Error::other(reason),
-            Self::File(_, problem) => problem.entry(),
+            Self::File(name, problem) => match *problem {
+                Self::TooLarge => {
+                    io::Error::other(format!("{name} exceeds the file or project size limit"))
+                }
+                Self::Outside => io::Error::other(format!("{name} is outside the project root")),
+                problem => {
+                    let error = problem.entry();
+                    io::Error::new(error.kind(), format!("{name}: {error}"))
+                }
+            },
         }
     }
 }

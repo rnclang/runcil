@@ -49,6 +49,8 @@ pub(super) struct Converted {
     gaps: Vec<Remark>,
     /// The notes of the converter.
     pub notes: Vec<Remark>,
+    /// Its notes about the variables that only a run reads.
+    pub run_notes: Vec<Remark>,
 }
 
 /// Whether a file of a module that the converter made has this name.
@@ -200,6 +202,7 @@ impl Converted {
         let list = match line.kind {
             Kind::NotConverted => &mut self.gaps,
             Kind::Note => &mut self.notes,
+            Kind::OfRun => &mut self.run_notes,
         };
         // Two roles can depend on the same one.
         if !list.contains(&remark) {
@@ -255,8 +258,16 @@ impl Converted {
             .collect()
     }
 
+    /// Whether the entry is a file of Ansible.
+    pub fn is_entry(&self) -> bool {
+        let entry = self.entry.as_ref();
+        entry.is_some_and(|entry| self.modules.contains_key(entry))
+    }
+
     /// The entries of `ansible.accept` that accept nothing. After another
-    /// error, `failed`, a file can be one that was not converted.
+    /// error, `failed`, a file can be one that was not converted. The variables
+    /// of the hosts, which only a run reads, decide what of a file of Ansible
+    /// that is the entry needs one.
     pub fn idle(&self, root: &Path, accept: &[Accepted], failed: bool) -> Vec<ManifestError> {
         let errors = accept.iter().filter_map(|entry| {
             let path = &entry.path;
@@ -264,6 +275,7 @@ impl Converted {
                 if !root.join(path).is_file() || !path::spelled(root, path).unwrap_or(true) {
                     format!("ansible.accept: the project has no file {path}")
                 } else if !failed
+                    && !self.is_entry()
                     && self.sources.contains_key(path)
                     && self.gaps.iter().all(|g| g.file != *path)
                 {

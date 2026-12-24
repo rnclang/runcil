@@ -387,3 +387,149 @@ fn a_connection_of_localhost() {
     assert_eq!(gaps, [(file, 1), (file, 2), (file, 3)]);
     fs::remove_dir_all(&root).unwrap();
 }
+
+/// The gaps of the report, each with its file and line.
+fn gaps(module: &Module) -> Vec<(&str, usize)> {
+    let lines = module.report.iter();
+    let gaps = lines.filter(|l| l.kind == Kind::NotConverted);
+    gaps.map(|l| (&*l.file, l.line)).collect()
+}
+
+/// A variable of the host reaches a role inside a role, also as a secret, and
+/// no file keeps the default in its place.
+#[test]
+fn a_variable_of_localhost_in_a_nested_role() {
+    for (value, taken) in [
+        ("text", "param pw: string"),
+        ("!vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  00\n", "secret pw"),
+    ] {
+        let vars = format!("pw: {value}\n");
+        let files = [
+            ("site.yml", "- hosts: localhost\n  roles: [r]\n"),
+            ("group_vars/all.yml", &vars),
+            (
+                "roles/r/tasks/main.yml",
+                "- debug: {msg: \"{{ out | default('z') }}\"}\n- include_role: {name: d}\n",
+            ),
+            ("roles/d/defaults/main.yml", "pw: insecure\n"),
+            (
+                "roles/d/tasks/main.yml",
+                "- debug: {msg: \"{{ out | default('z') }}\"}\n- copy: {content: \"{{ pw }}\", dest: /srv/pw}\n",
+            ),
+        ];
+        let root = project("nested", &files);
+        let run = module(&root, "site.yml", LIMITS, Use::Run).unwrap();
+        assert_eq!(gaps(&run), [], "{:?}", run.report);
+        let sources = run
+            .files
+            .iter()
+            .filter(|(p, _)| p.extension().is_some_and(|e| e == "rcl"));
+        let texts: Vec<String> = sources
+            .map(|(_, text)| String::from_utf8(text.clone()).unwrap())
+            .collect();
+        assert_eq!(texts.len(), 3);
+        for text in &texts {
+            assert!(text.contains(taken), "{text}");
+            assert!(
+                taken.starts_with("param") || !text.contains("insecure"),
+                "{text}"
+            );
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// A play that works here under another name than `localhost` has the variables
+/// of no host, and the report says so.
+#[test]
+fn the_variables_of_a_local_play_for_other_hosts() {
+    let role = [
+        ("roles/r/defaults/main.yml", "port: 80\n"),
+        ("roles/r/tasks/main.yml", "- debug: {msg: \"{{ port }}\"}\n"),
+        ("group_vars/web.yml", "port: 8080\n"),
+        ("host_vars/web1.yml", "port: 9090\n"),
+        ("host_vars/localhost.yml", "port: 1\n"),
+        ("host_vars/127.0.0.1.yml", "port: 2\n"),
+    ];
+    let run = |play: &str| {
+        let files = [&[("site.yml", play)], &role[..]].concat();
+        let root = project("names", &files);
+        let run = module(&root, "site.yml", LIMITS, Use::Run).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        run
+    };
+    let web = run("- hosts: web\n  connection: local\n  roles: [r]\n");
+    assert_eq!(gaps(&web), [("site.yml", 1)]);
+    let notes = web.report.iter().filter(|l| l.kind == Kind::OfRun);
+    let notes: Vec<&str> = notes.map(|l| &*l.text).collect();
+    assert_eq!(
+        notes,
+        [
+            "the run on this machine has no inventory, so these are not read: host_vars/127.0.0.1.yml, host_vars/localhost.yml, host_vars/web1.yml"
+        ]
+    );
+    for (host, port) in [("localhost", 1), ("127.0.0.1", 2)] {
+        let local = run(&format!("- hosts: {host}\n  roles: [r]\n"));
+        assert_eq!(gaps(&local), []);
+        let text = String::from_utf8(local.files[0].1.clone()).unwrap();
+        assert!(
+            text.contains(&format!("param port: int = {port}\n")),
+            "{text}"
+        );
+    }
+}
+
+/// Nothing else gives the host of a run without an inventory.
+#[test]
+fn the_name_of_this_machine_in_a_run() {
+    let files = [
+        ("site.yml", "- hosts: 127.0.0.1\n  roles: [r]\n"),
+        (
+            "roles/r/tasks/main.yml",
+            "- debug: {msg: \"{{ inventory_hostname }}\"}\n",
+        ),
+    ];
+    let root = project("name", &files);
+    for (use_, default) in [(Use::Run, " = {name: \"127.0.0.1\"}"), (Use::Entry, "")] {
+        let made = module(&root, "site.yml", LIMITS, use_).unwrap();
+        let role = made.files.iter().find(|(p, _)| p.ends_with("r.rcl"));
+        let text = String::from_utf8(role.unwrap().1.clone()).unwrap();
+        assert!(
+            text.contains(&format!("param host: Host{default}\n")),
+            "{text}"
+        );
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A file of variables without a mapping is no empty one.
+#[test]
+fn variables_that_are_no_mapping() {
+    let files = [
+        ("site.yml", "- hosts: localhost\n  tasks: [{command: a}]\n"),
+        ("group_vars/all/a.yml", "- port: 8080\n"),
+        ("group_vars/all/b.yml", "---\n"),
+        ("group_vars/all/README", "The variables of all hosts\n"),
+    ];
+    let root = project("no-mapping", &files);
+    let run = module(&root, "site.yml", LIMITS, Use::Run).unwrap();
+    let mut places = gaps(&run);
+    places.sort_unstable();
+    assert_eq!(
+        places,
+        [("group_vars/all/README", 1), ("group_vars/all/a.yml", 1)]
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A play without `hosts` runs nowhere, also with an entry in `ansible.accept`.
+#[test]
+fn a_play_without_hosts() {
+    let files = [("site.yml", "- name: a\n  tasks: [{command: a}]\n")];
+    let root = project("no-hosts", &files);
+    let run = module(&root, "site.yml", LIMITS, Use::Run).unwrap();
+    assert_eq!(run.hosts, None);
+    assert_eq!(run.refused.len(), 1);
+    assert_eq!(run.refused[0].line, 1);
+    fs::remove_dir_all(&root).unwrap();
+}

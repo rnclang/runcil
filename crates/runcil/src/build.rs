@@ -75,7 +75,12 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
     let Some(input) = checked_plan(&options.path, &target, &options.project, None)? else {
         return Ok(status::INVALID);
     };
-    let output = match (&options.output, options.path.file_stem()) {
+    // The name of a role can have a dot in it.
+    let stem = match options.path.is_dir() {
+        true => options.path.file_name(),
+        false => options.path.file_stem(),
+    };
+    let output = match (&options.output, stem) {
         (Some(output), _) => output.clone(),
         (None, Some(stem)) => {
             let mut name = stem.to_os_string();

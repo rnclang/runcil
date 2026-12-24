@@ -14,6 +14,7 @@ use rcl_toolchain::Target;
 
 use crate::build::{Toolset, cache_dir, link_mode, llvm, open_cache, parse_link};
 use crate::inventory;
+use crate::print::message;
 use crate::secrets::Sources;
 use crate::source::{self, checked_plan, count_notes};
 use crate::{Failure, status};
@@ -116,6 +117,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
 
     let show = !events_json(&options.program) && !events_json(options.scenario);
     if show {
+        input.run_notes.iter().for_each(|note| message(note));
         count_notes(options.path, input.notes);
     }
     let args: Vec<&str> = (added.iter().map(String::as_str))

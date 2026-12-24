@@ -73,8 +73,7 @@ pub fn lint(args: &[&str]) -> Result<u8, Failure> {
             }
         };
         for note in project.notes() {
-            let file = source::relative(&project.root().join(&note.file));
-            let text = format!("{}:{}: note: {}", file.display(), note.line, note.text);
+            let text = source::shown(&project, note);
             // Two scenarios can import the same role.
             if notes.insert(text.clone()) {
                 message(&text);

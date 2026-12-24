@@ -793,7 +793,7 @@ fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
 }
 
-fn sorted(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn sorted(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = disk::read_dir(dir)
         .into_iter()
         .flatten()

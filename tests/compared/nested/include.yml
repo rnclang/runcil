@@ -1,0 +1,5 @@
+- hosts: localhost
+  connection: local
+  tasks:
+    - include_role: {name: outer}
+      vars: {word: of the include}

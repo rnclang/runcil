@@ -134,6 +134,12 @@ pub fn check(args: &[&str]) -> Result<u8, Failure> {
     Ok(code)
 }
 
+/// A note of the converter with its place.
+pub fn shown(project: &Project, note: &rcl_project::Remark) -> String {
+    let file = relative(&project.root().join(&note.file));
+    format!("{}:{}: note: {}", file.display(), note.line, note.text)
+}
+
 /// Says how many notes the converter has about the files of Ansible that
 /// `entry` is or imports (tool.md, section "Files of Ansible in an import").
 pub fn count_notes(entry: &str, count: usize) {
@@ -394,6 +400,8 @@ pub struct Input {
     pub manifest: rcl_project::Manifest,
     /// The number of the notes about files of Ansible.
     pub notes: usize,
+    /// The notes that only a run has, each with its place.
+    pub run_notes: Vec<String>,
 }
 
 /// What `run` asks of its entry.
@@ -503,7 +511,9 @@ fn works_here(
 
 impl From<(rcl_project::Project, rcl_check::Checked)> for Input {
     fn from((project, checked): (rcl_project::Project, rcl_check::Checked)) -> Self {
+        let run_notes = project.run_notes().iter();
         Input {
+            run_notes: run_notes.map(|note| shown(&project, note)).collect(),
             checked,
             root: project.root().to_path_buf(),
             manifest: project.manifest().clone(),

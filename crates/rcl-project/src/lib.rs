@@ -482,6 +482,12 @@ impl Project {
         &self.converted.notes
     }
 
+    /// The notes about the variables that only a run on this machine reads. No
+    /// other command shows them.
+    pub fn run_notes(&self) -> &[Remark] {
+        &self.converted.run_notes
+    }
+
     /// Bytes of a static resource or an external template, keyed by its
     /// normalized name within the project.
     pub fn asset(&self, name: &str) -> Option<&[u8]> {

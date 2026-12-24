@@ -51,6 +51,9 @@ pub enum Kind {
     NotConverted,
     /// A note about the result, such as a variable that became a parameter.
     Note,
+    /// A note of a run on this machine about the variables next to the
+    /// playbook, which no other command reads.
+    OfRun,
 }
 
 /// A line of the report: a place of the input and what happened there.
@@ -70,7 +73,7 @@ impl fmt::Display for Line {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = match self.kind {
             Kind::NotConverted => "not converted",
-            Kind::Note => "note",
+            Kind::Note | Kind::OfRun => "note",
         };
         write!(f, "{}:{}: {kind}: {}", self.file, self.line, self.text)
     }
@@ -340,7 +343,7 @@ pub fn module(root: &Path, path: &str, limits: Limits, use_: Use) -> Result<Modu
                 "the file is no playbook and no list of tasks of Ansible",
             ));
         }
-        hosts = Some(only_play(&project, path, &text, &mut refused)?);
+        hosts = only_play(&project, path, &text, &mut refused)?;
         project.finish()
     });
     let Conversion {
@@ -438,7 +441,7 @@ fn only_play(
     path: &Path,
     text: &str,
     refused: &mut Vec<Line>,
-) -> Result<Hosts, Error> {
+) -> Result<Option<Hosts>, Error> {
     let input = Playbook::read(project, path, text)?;
     let play = input.plays.iter().position(|p| !imports(p));
     for (i, node) in input.plays.iter().enumerate() {
@@ -458,16 +461,20 @@ fn only_play(
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let name = PathBuf::from(format!("{stem}.rcl"));
-    let Some(play) = play else {
+    let found = play.filter(|i| input.plays[*i].get("hosts").is_some());
+    if let Some(play) = play.filter(|_| found.is_none()) {
+        refused.push(input.without_hosts(&input.plays[play]));
+    }
+    let Some(play) = found else {
         project.write(&name, &source::File::default())?;
-        return Ok(Hosts::default());
+        return Ok(None);
     };
     let hosts = hosts(&input.shown, &input.plays[play]);
     if !(project.is_run() && hosts.local) {
         variable_files(project, path);
     }
     input.play(project, play, &name)?;
-    Ok(hosts)
+    Ok(Some(hosts))
 }
 
 /// Whether the host is the machine of the tool.
@@ -583,9 +590,20 @@ impl Playbook {
         })
     }
 
+    /// The line of the report about a play without the key `hosts`.
+    fn without_hosts(&self, play: &yaml::Node) -> Line {
+        Line {
+            file: self.shown.clone(),
+            line: play.line,
+            kind: Kind::NotConverted,
+            text: "the play has no hosts, and Ansible does not run such a play".to_owned(),
+        }
+    }
+
     /// Converts the play with this index into the scenario `name`.
     fn play(&self, project: &Project, index: usize, name: &Path) -> Result<(), Error> {
         let end = self.plays.get(index + 1).map_or(self.end, |n| n.line);
+        project.runs_on(hosts(&self.shown, &self.plays[index]));
         let mut play = play::Play::new(project, self.input.clone(), &self.dir, Path::new(""));
         let file = play.play(&self.plays[index], end);
         project.report(&mut play.st.lines);
@@ -614,6 +632,9 @@ fn playbook(project: &Project, path: &Path, text: &str, imported: bool) -> Resul
         if imports(node) {
             import(project, &input.shown, &input.dir, node)?;
             continue;
+        }
+        if node.get("hosts").is_none() {
+            project.report(&mut vec![input.without_hosts(node)]);
         }
         number += 1;
         let name = if count == 1 {

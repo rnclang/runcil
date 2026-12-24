@@ -12,6 +12,7 @@ use crate::expr::both;
 use crate::flush::{Known, Segment, distinct, meta_of};
 use crate::jinja::{self, Expr, Piece};
 use crate::listeners::{Call, lost, topics};
+use crate::local::connection;
 use crate::modules::{self, Op};
 use crate::options::joined_and;
 use crate::results::{Registered, fails_without_program, implies_success, never_fails};
@@ -605,6 +606,12 @@ pub struct Play<'a> {
     pub(crate) role: Option<PathBuf>,
     /// What its tasks notify, also those of the modules that it invokes.
     pub(crate) calls: Vec<Call>,
+    /// The defaults of the roles that it runs, and of the roles in them, that
+    /// nothing outside of the file can replace.
+    pub(crate) kept: Vec<String>,
+    /// The defaults of the role, or of a role in it, that became secrets
+    /// because the caller has one.
+    pub(crate) sealed: Vec<String>,
 }
 
 impl<'a> Play<'a> {
@@ -637,6 +644,8 @@ impl<'a> Play<'a> {
             asks: Vec::new(),
             role: None,
             calls: Vec::new(),
+            kept: Vec::new(),
+            sealed: Vec::new(),
         }
     }
 
@@ -1355,7 +1364,8 @@ impl<'a> Play<'a> {
         let outer = inh;
         let mut inh = inh.clone();
         if let Some(v) = node.get("vars") {
-            inh.vars.extend(own_vars(v, &inh.reads)?);
+            inh.vars
+                .extend(own_vars(v, &inh.reads, self.project.is_here())?);
         }
         if let Some(r) = node.get("register").and_then(Node::text) {
             not_read("register sets", r, &inh.reads)?;
@@ -2062,6 +2072,10 @@ impl<'a> Play<'a> {
             if !value::is_name(k) {
                 return Err(format!("{k:?} is not a name of a variable"));
             }
+            if let Some(lost) = connection(k, v, self.project.is_here()) {
+                lost?;
+                continue;
+            }
             not_read("set_fact sets", k, &inh.reads)?;
             // values has no tags. A run of other tags would read this value
             // in the place of an earlier one.
@@ -2186,7 +2200,8 @@ impl<'a> Play<'a> {
         }
         let mut inner = inh.clone();
         if let Some(v) = node.get("vars") {
-            inner.vars.extend(own_vars(v, &inner.reads)?);
+            let here = self.project.is_here();
+            inner.vars.extend(own_vars(v, &inner.reads, here)?);
         }
         self.st.vars = inner.vars.clone();
         self.st.known.clone_from(&inner.known);
@@ -2456,7 +2471,7 @@ impl<'a> Play<'a> {
             .filter_map(|(k, _)| k.text().map(str::to_owned))
             .collect();
         let shared = self.share(crate::roles::roles_of_play(node), &own);
-        if self.project.is_run() && crate::hosts(&self.input.path, node).local {
+        if self.project.is_run() && self.project.is_here() {
             values = self.local_vars(node, &own);
         }
         if let Some(vars) = node.get("vars") {
@@ -2717,6 +2732,12 @@ impl<'a> Play<'a> {
             if !value::is_name(&name) {
                 let text = format!("{name:?} is not a name of a variable");
                 self.reading(&input, |p| p.report(line, text));
+                continue;
+            }
+            if let Some(lost) = connection(&name, &arg, self.project.is_here()) {
+                if let Err(text) = lost {
+                    self.reading(&input, |p| p.report(line, text));
+                }
                 continue;
             }
             if arg.scalar() == Some(&Scalar::Vault) {
@@ -3282,12 +3303,20 @@ pub(crate) fn not_read(what: &str, name: &str, reads: &[String]) -> Result<(), R
 
 /// The vars of a task or a block, none of which the condition of an enclosing
 /// block reads.
-pub(crate) fn own_vars(node: &Node, reads: &[String]) -> Result<Vec<(String, Arg)>, Reason> {
-    let vars = vars_of(node)?;
-    for (name, _) in &vars {
-        not_read("the vars set", name, reads)?;
+pub(crate) fn own_vars(
+    node: &Node,
+    reads: &[String],
+    here: bool,
+) -> Result<Vec<(String, Arg)>, Reason> {
+    let mut out = Vec::new();
+    for (name, value) in vars_of(node)? {
+        not_read("the vars set", &name, reads)?;
+        match connection(&name, &value, here) {
+            None => out.push((name, value)),
+            Some(lost) => lost?,
+        }
     }
-    Ok(vars)
+    Ok(out)
 }
 
 /// The words of the conditions in `a` that can be names of variables.
