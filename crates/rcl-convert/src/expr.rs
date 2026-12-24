@@ -41,6 +41,41 @@ pub(crate) const FAMILIES: [(&str, &str); 5] = [
     ("Archlinux", "arch"),
 ];
 
+/// Distributions of Ansible that no system has on which Runcil runs. Ansible
+/// calls `Red Hat Enterprise Linux` by the name `RedHat`.
+const FOREIGN_DISTRIBUTIONS: [&str; 13] = [
+    "FreeBSD",
+    "OpenBSD",
+    "NetBSD",
+    "DragonFlyBSD",
+    "TrueOS",
+    "Solaris",
+    "OmniOS",
+    "OpenIndiana",
+    "SmartOS",
+    "Nexenta",
+    "AIX",
+    "HPUX",
+    "Red Hat Enterprise Linux",
+];
+
+/// The same for families.
+const FOREIGN_FAMILIES: [&str; 7] = [
+    "FreeBSD",
+    "OpenBSD",
+    "NetBSD",
+    "DragonFly",
+    "Solaris",
+    "AIX",
+    "HP-UX",
+];
+
+/// Whether `name` is a system on which Runcil does not run, in lower case.
+pub(crate) fn foreign_name(name: &str) -> bool {
+    let mut names = FOREIGN_DISTRIBUTIONS.iter().chain(&FOREIGN_FAMILIES);
+    names.any(|n| n.to_ascii_lowercase() == name)
+}
+
 /// The reason for something of Jinja2 or Python that is not in the list.
 fn unknown(what: impl std::fmt::Display) -> Reason {
     format!("{what} is not converted")
@@ -137,6 +172,11 @@ impl Play<'_> {
                     return Err("an if without else is not converted: write the other value".into());
                 };
                 let test = self.truth(test, line)?;
+                match test.constant() {
+                    Some(true) => return self.expr(a, want, line)?.present(),
+                    Some(false) => return self.expr(b, want, line)?.present(),
+                    None => {}
+                }
                 let then = self
                     .under(&test.yes, |p| p.expr(a, want, line))?
                     .present()?;
@@ -489,6 +529,15 @@ impl Play<'_> {
                 let code = format!("{}.os.codename ?? \"\"", self.facts());
                 return Ok(Typed::new(code, Ty::Str, level::ELSE));
             }
+            "service_mgr" => {
+                let ident = match self.st.systemd.clone() {
+                    Some(ident) => ident,
+                    None => self.free_ident("systemd"),
+                };
+                self.st.systemd = Some(ident.clone());
+                let code = format!("{ident}.output != null");
+                return Ok(Typed::new(code, Ty::ServiceManager, level::TEST));
+            }
             "hostname" => {
                 let facts = self.facts();
                 let code = format!("split({facts}.hostname, \".\")[0]");
@@ -581,11 +630,13 @@ impl Play<'_> {
         line: usize,
     ) -> Result<Vec<Part>, Reason> {
         let mut out = Vec::new();
+        let mut bare = false;
         for piece in pieces {
             match piece {
                 Piece::Text(t) => out.push(Part::Text(t.clone())),
                 Piece::Insert(e) => {
                     let value = self.expr(e, Some(&Ty::Str), line)?;
+                    bare = matches!(value.ty, Ty::Int | Ty::Float | Ty::Bool);
                     out.extend(value.into_parts()?);
                 }
                 Piece::Tag(tag, _) => {
@@ -595,6 +646,9 @@ impl Play<'_> {
                     ));
                 }
             }
+        }
+        if bare && matches!(pieces, [_, Piece::Text(end)] if end.bytes().all(|b| b == b'\n')) {
+            self.note(line, "Ansible 2.19 and later write a number or a Boolean without the line break behind it, and the scenario writes the line break".into());
         }
         // Ansible ends the result with the line breaks of the template, but
         // it adds only those that the last value does not bring.
@@ -699,6 +753,12 @@ impl Play<'_> {
     fn declare_type(&mut self, hint: &str, fields: &[Field]) -> Result<String, Reason> {
         let mut entries = Vec::new();
         for f in fields {
+            if !is_name(&f.name) {
+                return Err(format!(
+                    "a mapping with the key {:?} is not converted here: a type has only names as fields",
+                    f.name
+                ));
+            }
             entries.push((f.name.clone(), self.type_text(&f.ty, &f.name)?, f.optional));
         }
         let singular = hint.strip_suffix('s').unwrap_or(hint);
@@ -1128,6 +1188,21 @@ impl Play<'_> {
         let (ha, hb) = (hint(a), hint(b));
         let left = self.expr(a, hb.as_ref(), line)?;
         let right = self.expr(b, ha.as_ref(), line)?;
+        for (fact, other) in [(&left, &right), (&right, &left)] {
+            if fact.ty == Ty::ServiceManager {
+                if !equality || other.known.as_deref() != Some("systemd") {
+                    return Err(crate::typed::SERVICE_MANAGER.into());
+                }
+                self.note(line, "systemd manages the services if /run/systemd/system exists; Ansible also says systemd in a container that has it and does not run it".into());
+                let runs = fact.code.clone();
+                let not = runs.replace("!=", "==");
+                let test = Typed::test(runs, level::TEST, not, level::TEST);
+                return Ok(if op == Op::Eq { test } else { test.negated() });
+            }
+            if equality && self.unsupported(fact, other, line) {
+                return Ok(Typed::bool(op == Op::Ne));
+            }
+        }
         if let Some((a, b)) = self
             .translated(&left, &right)?
             .or(self.translated(&right, &left)?.map(|(b, a)| (a, b)))
@@ -1200,6 +1275,25 @@ impl Play<'_> {
         })
     }
 
+    /// Whether `other` is a name that `fact` has on no system where Runcil
+    /// runs. A note says so.
+    fn unsupported(&mut self, fact: &Typed, other: &Typed, line: usize) -> bool {
+        let names = match fact.ty {
+            Ty::Distribution => &FOREIGN_DISTRIBUTIONS[..],
+            Ty::Family => &FOREIGN_FAMILIES[..],
+            _ => return false,
+        };
+        let Some(name) = other.known.as_deref().filter(|n| names.contains(n)) else {
+            return false;
+        };
+        self.st.foreign = true;
+        let text = format!(
+            "Runcil runs on no system that Ansible calls {name}, so the comparison with this name is left out"
+        );
+        self.note(line, text);
+        true
+    }
+
     /// The sides of a comparison of a fact with a literal of Ansible, in the
     /// values of Runcil.
     fn translated(&self, fact: &Typed, other: &Typed) -> Result<Option<(String, String)>, Reason> {
@@ -1270,10 +1364,16 @@ impl Play<'_> {
             let mut subject = left.at(level::SUM);
             for item in items {
                 let item = self.expr(item, None, line)?;
+                if self.unsupported(&left, &item, line) {
+                    continue;
+                }
                 if let Some((x, y)) = self.translated(&left, &item)? {
                     subject = x;
                     codes.push(y);
                 }
+            }
+            if codes.is_empty() {
+                return Ok(Typed::bool(false));
             }
             return Ok(member(subject, format!("[{}]", codes.join(", "))));
         }
@@ -1379,12 +1479,26 @@ impl Play<'_> {
         })
     }
 
-    fn is(&mut self, a: &Expr, name: &str, args: &Args, line: usize) -> Result<Typed, Reason> {
+    pub(crate) fn is(
+        &mut self,
+        a: &Expr,
+        name: &str,
+        args: &Args,
+        line: usize,
+    ) -> Result<Typed, Reason> {
         if matches!(name, "version" | "version_compare") {
             return self.version(a, args, line);
         }
         if matches!(name, "match" | "search" | "regex") {
             return self.matches(a, name, args, line);
+        }
+        if let ([b], []) = (args.list.as_slice(), args.named.as_slice()) {
+            if let Some(op) = crate::lists::operator(name) {
+                return self.operator(op, a, b, None, line);
+            }
+            if name == "contains" {
+                return self.operator(Op::In, b, a, None, line);
+            }
         }
         if !args.list.is_empty() || !args.named.is_empty() {
             return Err(unknown(format!("the test {name}")));
@@ -1394,6 +1508,7 @@ impl Play<'_> {
             "undefined" => Ok(self.defined(a, line)?.negated()),
             "none" => {
                 let t = self.expr(a, None, line)?;
+                self.not_unset(a, &t, name)?;
                 match &t.absent {
                     Absent::Undefined(_) => {
                         let no = vec![t.code.clone()];
@@ -1465,16 +1580,23 @@ impl Play<'_> {
         if s.replace("\\\\", "").replace("\\$", "").contains('$') {
             self.note(line, "$ in a pattern is the end of the text, and in Ansible also the place in front of a line break at the end".into());
         }
+        let plain = s.replace("\\\\", "");
+        if ["\\w", "\\W", "\\b", "\\B"]
+            .iter()
+            .any(|c| plain.contains(c))
+        {
+            self.note(line, "\\w and \\b in a pattern know the letters of ASCII, and in Ansible those of every language".into());
+        }
         Ok(out)
     }
 
     /// The tests `match`, `search` and `regex`: a pattern in a text, at its
     /// start for `match`.
     fn matches(&mut self, a: &Expr, name: &str, args: &Args, line: usize) -> Result<Typed, Reason> {
-        let mut flags = "";
+        let mut any_case = false;
         for (option, value) in &args.named {
             match (option.as_str(), value) {
-                ("ignorecase", Expr::Bool(on)) => flags = if *on { "(?i)" } else { "" },
+                ("ignorecase", Expr::Bool(on)) => any_case = *on,
                 ("multiline", Expr::Bool(false)) => {}
                 _ => return Err(format!("{option} of the test {name} is not converted")),
             }
@@ -1484,13 +1606,44 @@ impl Play<'_> {
         };
         let t = self.string_arg(a, line)?;
         let (p, _) = self.pattern(p, line)?;
+        // Flags stand in front of everything else.
+        let own = p.strip_prefix("(?").and_then(|r| r.split_once(')'));
+        let own = own.filter(|(f, _)| !f.is_empty() && f.bytes().all(|b| b.is_ascii_alphabetic()));
+        let (mut flags, p) = own.map_or((String::new(), p.as_str()), |(f, p)| (f.to_owned(), p));
+        if name == "match" && flags.contains('m') {
+            return Err("the test match with the flag m is not converted".into());
+        }
+        if any_case && !flags.contains('i') {
+            flags.push('i');
+        }
+        if !flags.is_empty() {
+            flags = format!("(?{flags})");
+        }
         let p = match name {
             "match" if p.contains('|') => format!("{flags}^(?:{p})"),
             "match" if !p.starts_with('^') => format!("{flags}^{p}"),
             _ => format!("{flags}{p}"),
         };
+        checked_pattern(&p)?;
         let code = format!("regex.matches({}, {})", t.code, source::string(&p));
         Ok(Typed::new(code, Ty::Bool, level::ATOM))
+    }
+
+    /// An error if `t`, the value of `a`, comes from a `set_fact` that has a
+    /// condition. Where it is false the variable is undefined, which is not
+    /// none, and Ansible 2.19 and later fail in these tests.
+    fn not_unset(&self, a: &Expr, t: &Typed, test: &str) -> Result<(), Reason> {
+        match a {
+            Expr::Name(n)
+                if matches!(t.absent, Absent::Undefined(_))
+                    && matches!(self.lookup(n), Some(Found::Bound(b)) if b.fact) =>
+            {
+                Err(format!(
+                    "the test {test} of {n}, which can be undefined there, is not converted: test with is defined first"
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether a value has the type that a test wants. The type of the
@@ -1498,6 +1651,7 @@ impl Play<'_> {
     /// value of another type.
     fn has_type(&mut self, a: &Expr, name: &str, line: usize) -> Result<Typed, Reason> {
         let t = self.expr(a, None, line)?;
+        self.not_unset(a, &t, name)?;
         let fits = match name {
             "string" => t.ty == Ty::Str,
             "boolean" => t.ty == Ty::Bool,
@@ -1559,7 +1713,7 @@ impl Play<'_> {
         })
     }
 
-    fn filter(
+    pub(crate) fn filter(
         &mut self,
         e: &Expr,
         name: &str,
@@ -1580,6 +1734,9 @@ impl Play<'_> {
         }
         if name == "indent" {
             return self.indent(e, args, line);
+        }
+        if crate::lists::FILTERS.contains(&name) {
+            return self.list_filter(e, name, args, line);
         }
         if name == "split" {
             return self.method(e, name, args, line);
@@ -1792,11 +1949,13 @@ impl Play<'_> {
                 let t = self.expr(e, list, line)?.present()?;
                 match &t.ty {
                     Ty::List(e) if matches!(**e, Ty::Str | Ty::Int) => {
-                        if name == "sort" && **e == Ty::Str {
-                            self.note(
-                                line,
-                                "sort puts capital letters before small ones, and Jinja2 ignores the case".into(),
-                            );
+                        if **e == Ty::Str {
+                            let text = if name == "sort" {
+                                "sort puts capital letters before small ones, and Jinja2 ignores the case"
+                            } else {
+                                "unique keeps texts that differ only in capital letters, and Jinja2 keeps the first of them"
+                            };
+                            self.note(line, text.into());
                         }
                         Ok(Typed {
                             given: t.given.clone(),
@@ -1960,6 +2119,22 @@ impl Play<'_> {
             match (name, value) {
                 ("boolean", Expr::Bool(b)) => also_false = *b,
                 _ => return Err("default with these arguments is not converted".into()),
+            }
+        }
+        // An element is a mapping with this key, or the text that the key has.
+        if let Expr::Attr(base, key) = e
+            && crate::uses::stands_for(e, "default", args)
+        {
+            let element = self.expr(base, None, line)?;
+            match &element.ty {
+                Ty::Str => return element.present(),
+                Ty::Record(_) => {
+                    self.note(line, format!(
+                        "write each element as a mapping, such as {{{key}: ...}}: Ansible also accepts a text in its place"
+                    ));
+                    return self.expr(e, want, line)?.present();
+                }
+                _ => {}
             }
         }
         let empty = Expr::Str(String::new());
@@ -2199,7 +2374,7 @@ fn choice(test: &Typed, then: Typed, other: Typed) -> Option<Typed> {
     if let Some(constant) = test.constant() {
         return Some(if constant { then } else { other });
     }
-    let ty = then.ty.common(&other.ty)?;
+    let ty = then.ty.same(&other.ty)?;
     let code = format!(
         "{} if {} else {}",
         then.at(level::ELSE),

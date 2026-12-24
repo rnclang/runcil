@@ -47,6 +47,9 @@ pub(crate) struct Binding {
     /// `register` or `set_fact` gave the name. Ansible prefers it to the
     /// `vars` of a task or a block.
     pub fact: bool,
+    /// Only a `set_fact` with a condition gave the name its value, so it can
+    /// have the one from before.
+    pub partly: bool,
     /// A task with the tag `never` gave the name, so a run without `--tags`
     /// does not have it.
     on_request: bool,
@@ -94,6 +97,7 @@ impl Binding {
             given: Given::default(),
             secret: false,
             fact: false,
+            partly: false,
             on_request: false,
         }
     }
@@ -134,6 +138,8 @@ pub struct State {
     /// own, and one has `never`.
     pub(crate) tagged: bool,
     pub(crate) never: bool,
+    /// The notes for a file in which a task has a tag.
+    if_tagged: Vec<Line>,
     /// The parameters of the file, for the callers of a module.
     pub(crate) takes: Vec<Take>,
     /// The roles that the file invokes, with their variables.
@@ -151,6 +157,10 @@ pub struct State {
     computed: Vec<String>,
     /// The name of the step `facts` that the play needs.
     pub(crate) facts: Option<String>,
+    /// A comparison had the name of a system on which Runcil does not run.
+    pub(crate) foreign: bool,
+    /// The name of the step that finds systemd.
+    pub(crate) systemd: Option<String>,
     /// The text that is converted holds a secret.
     pub(crate) sensitive: bool,
     /// The environment of the task has a secret.
@@ -620,6 +630,16 @@ impl<'a> Play<'a> {
         self.line(line, Kind::Note, text);
     }
 
+    /// A note for a file in which a task has a tag, before or after this line.
+    pub(crate) fn note_if_tagged(&mut self, line: usize, text: String) {
+        self.st.if_tagged.push(Line {
+            file: self.input.path.to_string(),
+            line,
+            kind: Kind::Note,
+            text,
+        });
+    }
+
     pub(crate) fn report(&mut self, line: usize, text: String) {
         self.line(line, Kind::NotConverted, text);
     }
@@ -946,6 +966,7 @@ impl<'a> Play<'a> {
             Ty::Distribution | Ty::Family => {
                 Err(format!("{} is converted only in a comparison", t.code))
             }
+            Ty::ServiceManager => Err(crate::typed::SERVICE_MANAGER.into()),
             Ty::Result(_) | Ty::Stat | Ty::Mode | Ty::Encoded => {
                 Err("a copy of a whole result is not converted".into())
             }
@@ -1200,6 +1221,22 @@ impl<'a> Play<'a> {
         inh.tags = own;
     }
 
+    /// Whether the condition of a task or a block is false on every system
+    /// where Runcil runs, because it names another one.
+    fn for_others(&mut self, node: &Node, inh: &Inherit) -> bool {
+        let Some(when) = node.get("when") else {
+            return false;
+        };
+        let before = self.st.clone();
+        self.st.vars.clone_from(&inh.vars);
+        self.st.known.clone_from(&inh.known);
+        self.st.foreign = false;
+        let test = self.cond(&Arg::of(when), node.line);
+        let never = self.st.foreign && test.is_ok_and(|t| t.constant() == Some(false));
+        self.st = before;
+        never
+    }
+
     pub(crate) fn task(
         &mut self,
         node: &Node,
@@ -1219,6 +1256,14 @@ impl<'a> Play<'a> {
         let Some(entries) = node.entries() else {
             return Err("the task is not a mapping".into());
         };
+        if self.for_others(node, inh) {
+            self.note(
+                node.line,
+                "the task is left out: Runcil does not run on the systems that its condition names"
+                    .into(),
+            );
+            return Ok(Vec::new());
+        }
         if node.get("block").is_some() {
             return self.block(node, end, inh);
         }
@@ -1266,7 +1311,7 @@ impl<'a> Play<'a> {
         self.keywords(node, &mut inh)?;
         self.check_mode(node, short)?;
         if matches!(short, "template" | "copy")
-            && let Some(tasks) = self.by_source(node, module, short)?
+            && let Some(tasks) = self.by_source(node, module, short, inh.ignore_errors)?
         {
             let mut out = Vec::new();
             for task in &tasks {
@@ -1867,8 +1912,21 @@ impl<'a> Play<'a> {
         Ok(!inh.hook && inh.tags.iter().any(|t| t != "always"))
     }
 
-    /// Notes that a run without the tags of a task has its variables too.
-    pub(crate) fn untagged(&mut self, line: usize, values: &[(String, Value)]) {
+    /// Notes that a run that does not select a task has its variables too.
+    /// `selected` says that the task has a tag.
+    pub(crate) fn untagged(
+        &mut self,
+        line: usize,
+        values: &[(String, Value)],
+        selected: bool,
+        inh: &Inherit,
+    ) {
+        if !selected {
+            if !inh.hook && inh.tags.is_empty() {
+                self.note_if_tagged(line, "values has no tags: a run with --tags has these values too, and Ansible leaves each set_fact and include_vars without a tag out there".into());
+            }
+            return;
+        }
         let names: Vec<&str> = values.iter().map(|(n, _)| n.as_str()).collect();
         self.note(
             line,
@@ -1916,18 +1974,18 @@ impl<'a> Play<'a> {
             converted.push((k.clone(), value, t));
         }
         for (k, value, t) in converted {
+            let set = matches!(self.lookup(&k), Some(Found::Bound(b)) if b.fact && !b.partly && !self.st.included.contains(&b.ident));
             let ident = self.fresh(&k, node.line, "variable");
             let absent = t.absent.clone();
             let binding = Binding {
                 absent,
+                partly: when.constant() != Some(true) && !set,
                 ..Binding::fact(ident.clone(), t)
             };
             self.bind(&k, binding);
             out.push((ident, value));
         }
-        if selected {
-            self.untagged(node.line, &out);
-        }
+        self.untagged(node.line, &out, selected, inh);
         let comments = node
             .get("name")
             .and_then(Node::text)
@@ -2412,9 +2470,27 @@ impl<'a> Play<'a> {
         start: usize,
         handlers: Vec<Handler>,
     ) {
-        if let Some(ident) = &self.st.facts {
-            let mut step = Step::new("facts", None);
-            step.alias = Some(ident.clone());
+        let notes = std::mem::take(&mut self.st.if_tagged);
+        if self.st.tagged || !self.st.tags.is_empty() {
+            for note in notes {
+                // One note is enough for a file.
+                let mut lines = self.st.lines.iter();
+                if !lines.any(|l| l.file == note.file && l.text == note.text) {
+                    self.st.lines.push(note);
+                }
+            }
+        }
+        let systemd = || {
+            let step = Step::new("fs.stat", Some(source::string("/run/systemd/system")));
+            (step, self.st.systemd.clone())
+        };
+        // Each one goes before the last one.
+        let reads = [systemd(), (Step::new("facts", None), self.st.facts.clone())];
+        for (mut step, ident) in reads {
+            if ident.is_none() {
+                continue;
+            }
+            step.alias = ident;
             // Ansible reads the facts in a run of any tags.
             if (self.st.tagged || !self.st.tags.is_empty())
                 && !file.tags.iter().any(|t| t == "always")
@@ -2543,7 +2619,11 @@ impl<'a> Play<'a> {
                 });
                 if t.secret {
                     self.secret_default(line, name, arg, (value, t), out);
-                } else if computed || read(&self.st.facts) || read(&self.st.host) {
+                } else if computed
+                    || [&self.st.facts, &self.st.systemd, &self.st.host]
+                        .into_iter()
+                        .any(read)
+                {
                     if let Err(reason) = self.computed_default(line, name, arg, t, out) {
                         self.unread_value(line, name, shown_type(arg), &reason);
                     }

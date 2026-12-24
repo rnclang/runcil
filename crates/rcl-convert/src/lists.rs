@@ -1,0 +1,293 @@
+//! The filters of Jinja2 and Ansible that work on the elements of a list.
+//! They become list expressions, such as `[trim(x) for x in names]`.
+
+use crate::jinja::{Args, Expr, Op};
+use crate::play::{Play, Reason};
+use crate::typed::{Absent, Field, Ty, Typed, level};
+
+/// The name of an element in the expressions for it. No playbook can have it.
+pub(crate) const ELEMENT: &str = "the element";
+
+/// The filters of this file.
+pub(crate) const FILTERS: [&str; 10] = [
+    "map",
+    "select",
+    "reject",
+    "selectattr",
+    "rejectattr",
+    "flatten",
+    "union",
+    "intersect",
+    "difference",
+    "dict2items",
+];
+
+/// The operator that a test such as `equalto` stands for.
+pub(crate) fn operator(test: &str) -> Option<Op> {
+    Some(match test {
+        "eq" | "equalto" | "==" => Op::Eq,
+        "ne" | "!=" => Op::Ne,
+        "lt" | "lessthan" | "<" => Op::Lt,
+        "le" | "<=" => Op::Le,
+        "gt" | "greaterthan" | ">" => Op::Gt,
+        "ge" | ">=" => Op::Ge,
+        "in" => Op::In,
+        _ => return None,
+    })
+}
+
+/// The field `path` of an element, such as `name` or `owner.name`.
+fn field(path: &str) -> Expr {
+    path.split('.').fold(Expr::Name(ELEMENT.into()), |e, name| {
+        Expr::Attr(Box::new(e), name.to_owned())
+    })
+}
+
+/// The first argument, which is the name of a filter, a test or a field, and
+/// the other ones.
+fn named(filter: &str, args: &[Expr]) -> Result<(String, Args), Reason> {
+    match args.split_first() {
+        Some((Expr::Str(name), rest)) => {
+            let rest = Args {
+                list: rest.to_vec(),
+                ..Args::default()
+            };
+            Ok((name.clone(), rest))
+        }
+        _ => Err(format!(
+            "the filter {filter} is converted only with a literal name"
+        )),
+    }
+}
+
+impl Play<'_> {
+    pub(crate) fn list_filter(
+        &mut self,
+        e: &Expr,
+        filter: &str,
+        args: &Args,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        if filter == "dict2items" {
+            return self.items_of(e, args, line);
+        }
+        let texts = Ty::strings();
+        let list = self.expr(e, Some(&texts), line)?.present()?;
+        if list.ty == Ty::Empty && !matches!(filter, "union") {
+            return Ok(list);
+        }
+        let Ty::List(element) = list.ty.clone() else {
+            return Err(format!("the filter {filter} is converted only for a list"));
+        };
+        let x = Expr::Name(ELEMENT.into());
+        match filter {
+            "map" => {
+                let (body, name) = self.each_element(&list, |p| p.mapped(&x, args, line))?;
+                if body.code == name {
+                    return Ok(list);
+                }
+                let code = format!("[{} for {name} in {}]", body.code, list.at(level::OR));
+                Ok(Typed {
+                    secret: list.secret || body.secret,
+                    ..Typed::new(code, Ty::List(Box::new(body.ty)), level::ATOM)
+                })
+            }
+            "select" | "reject" | "selectattr" | "rejectattr" => {
+                if !args.named.is_empty() {
+                    return Err(format!(
+                        "the filter {filter} with named arguments is not converted"
+                    ));
+                }
+                let (x, args) = if filter.ends_with("attr") {
+                    let (path, args) = named(filter, &args.list)?;
+                    (field(&path), args)
+                } else {
+                    (x, args.clone())
+                };
+                let (test, name) = self.each_element(&list, |p| {
+                    if args.list.is_empty() {
+                        return p.truth(&x, line);
+                    }
+                    let (test, args) = named(filter, &args.list)?;
+                    p.is(&x, &test, &args, line)
+                })?;
+                let test = if filter.starts_with("reject") {
+                    test.negated()
+                } else {
+                    test
+                };
+                let code = format!(
+                    "[{name} for {name} in {} when {}]",
+                    list.at(level::OR),
+                    test.code
+                );
+                Ok(Typed {
+                    secret: list.secret,
+                    given: list.given.clone(),
+                    ..Typed::new(code, list.ty, level::ATOM)
+                })
+            }
+            "flatten" => {
+                let levels = match (args.list.as_slice(), args.named.as_slice()) {
+                    ([], []) => usize::MAX,
+                    ([Expr::Int(n)], []) => usize::try_from(*n).unwrap_or(usize::MAX),
+                    ([], [(name, Expr::Int(n))]) if name == "levels" => {
+                        usize::try_from(*n).unwrap_or(usize::MAX)
+                    }
+                    _ => {
+                        return Err(
+                            "the filter flatten with these arguments is not converted".into()
+                        );
+                    }
+                };
+                let (mut code, mut ty) = (list.code.clone(), list.ty.clone());
+                let mut left = levels;
+                while let Ty::List(inner) = &ty
+                    && matches!(**inner, Ty::List(_))
+                    && left > 0
+                {
+                    code = format!("flatten({code})");
+                    ty = (**inner).clone();
+                    left -= 1;
+                }
+                if left == levels {
+                    return Ok(list);
+                }
+                Ok(Typed {
+                    secret: list.secret,
+                    ..Typed::new(code, ty, level::ATOM)
+                })
+            }
+            _ => {
+                let ([other], []) = (args.list.as_slice(), args.named.as_slice()) else {
+                    return Err(format!("the filter {filter} needs one list"));
+                };
+                if !matches!(*element, Ty::Str | Ty::Int) {
+                    return Err(format!(
+                        "{filter} is converted only for lists of texts or integers"
+                    ));
+                }
+                let other = self.expr(other, Some(&list.ty), line)?.present()?;
+                if list.ty.common(&other.ty).is_none() {
+                    return Err(format!("the lists of {filter} have different types"));
+                }
+                self.note(line, format!(
+                    "{filter} keeps the order of the elements, and Ansible gives them in any order"
+                ));
+                let (a, b) = (list.at(level::OR), other.at(level::SUM));
+                let name = self.free_ident("x");
+                self.st.used.remove(&name);
+                let code = match filter {
+                    "union" => format!("unique(concat({}, {}))", list.code, other.code),
+                    "intersect" => format!("unique([{name} for {name} in {a} when {name} in {b}])"),
+                    _ => format!("unique([{name} for {name} in {a} when {name} not in {b}])"),
+                };
+                Ok(Typed {
+                    secret: list.secret || other.secret,
+                    ..Typed::new(code, list.ty, level::ATOM)
+                })
+            }
+        }
+    }
+
+    /// The value of the filter `map` for the element `x`.
+    fn mapped(&mut self, x: &Expr, args: &Args, line: usize) -> Result<Typed, Reason> {
+        let mut path = None;
+        let mut default = None;
+        for (name, value) in &args.named {
+            match (name.as_str(), value) {
+                ("attribute", Expr::Str(s)) if args.list.is_empty() => path = Some(s),
+                ("default", value) if args.list.is_empty() => default = Some(value.clone()),
+                _ => return Err(format!("{name} of the filter map is not converted")),
+            }
+        }
+        let value = match (path, default) {
+            (Some(path), None) => self.expr(&field(path), None, line)?,
+            (Some(path), Some(default)) => {
+                let args = Args {
+                    list: vec![default],
+                    ..Args::default()
+                };
+                self.filter(&field(path), "default", &args, None, line)?
+            }
+            (None, _) => {
+                let (filter, args) = named("map", &args.list)?;
+                self.filter(x, &filter, &args, None, line)?
+            }
+        };
+        let value = value.present()?;
+        if matches!(value.ty, Ty::Empty) {
+            return Err("the elements of the filter map have no type".into());
+        }
+        Ok(value)
+    }
+
+    /// Runs `f` where the name of an element of `list` is bound, and gives the
+    /// name that it has in the scenario.
+    fn each_element(
+        &mut self,
+        list: &Typed,
+        f: impl FnOnce(&mut Self) -> Result<Typed, Reason>,
+    ) -> Result<(Typed, String), Reason> {
+        let Ty::List(ty) = &list.ty else {
+            return Err("a value that is no list has no elements".into());
+        };
+        let element = ((**ty).clone(), list.given.element());
+        if self.st.render.is_some() {
+            return self.with_local(ELEMENT, element, |p, own| Ok((f(p)?, own.to_owned())));
+        }
+        let own = self.free_ident("x");
+        self.push_local(ELEMENT, &own, element.0, element.1);
+        let out = f(self);
+        self.pop_local();
+        self.st.used.remove(&own);
+        Ok((out?, own))
+    }
+
+    /// The filter `dict2items` for a mapping whose keys the input gives.
+    fn items_of(&mut self, e: &Expr, args: &Args, line: usize) -> Result<Typed, Reason> {
+        if !args.list.is_empty() || !args.named.is_empty() {
+            return Err("the filter dict2items with arguments is not converted".into());
+        }
+        let map = self.expr(e, None, line)?.present()?;
+        let Ty::Record(fields) = &map.ty else {
+            return Err(
+                "dict2items is converted only for a mapping whose keys the input gives".into(),
+            );
+        };
+        let mut ty: Option<Ty> = None;
+        let mut items = Vec::new();
+        for f in fields {
+            let value = Expr::Attr(Box::new(e.clone()), f.name.clone());
+            let value = self.expr(&value, None, line)?.present()?;
+            let common = match &ty {
+                None => Some(value.ty.clone()),
+                Some(ty) => ty.common(&value.ty),
+            };
+            ty = Some(common.ok_or("the values of dict2items have different types")?);
+            items.push(format!(
+                "{{key: {}, value: {}}}",
+                crate::source::string(&f.name),
+                value.code
+            ));
+        }
+        let Some(ty) = ty else {
+            return Err("dict2items of an empty mapping is not converted".into());
+        };
+        let field = |name: &str, ty: Ty| Field {
+            name: name.into(),
+            ty,
+            optional: false,
+        };
+        let item = Ty::Record(vec![field("key", Ty::Str), field("value", ty)]);
+        Ok(Typed {
+            secret: map.secret,
+            absent: Absent::Never,
+            ..Typed::new(
+                format!("[{}]", items.join(", ")),
+                Ty::List(Box::new(item)),
+                level::ATOM,
+            )
+        })
+    }
+}

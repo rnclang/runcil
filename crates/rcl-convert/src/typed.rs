@@ -39,7 +39,13 @@ pub enum Ty {
     Family,
     /// The major version of the system: a string in Ansible, an `int` here.
     Major,
+    /// The program that starts the services. The code says whether it is
+    /// systemd.
+    ServiceManager,
 }
+
+/// The reason for a use of the fact `ansible_service_mgr`.
+pub const SERVICE_MANAGER: &str = "ansible_service_mgr is converted only in a comparison with systemd: read the manager with a step, such as exec.read";
 
 /// A field of a record.
 #[derive(Debug, Clone, PartialEq)]
@@ -138,6 +144,19 @@ impl Ty {
                 Ty::Record(fields.collect::<Option<_>>()?)
             }
         })
+    }
+
+    /// The type of a value that is one of two. Mappings with different fields
+    /// have none, because the two sides of a choice have one type.
+    pub fn same(&self, other: &Ty) -> Option<Ty> {
+        fn mapping(t: &Ty) -> bool {
+            match t {
+                Ty::List(t) => mapping(t),
+                t => matches!(t, Ty::Record(_)),
+            }
+        }
+        let ty = self.common(other)?;
+        (self == other || !mapping(self) || !mapping(other)).then_some(ty)
     }
 
     /// The type of a place that takes values of both types.
@@ -534,6 +553,7 @@ impl Typed {
                 "Ansible writes the name of a system differently in a text: use {} with its own values",
                 t.code
             )),
+            Ty::ServiceManager => Err(SERVICE_MANAGER.into()),
             Ty::Result(_) | Ty::Stat | Ty::Mode | Ty::Encoded => {
                 Err("a whole result in a text is not converted: write its fields".into())
             }

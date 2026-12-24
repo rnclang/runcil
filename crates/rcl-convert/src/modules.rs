@@ -411,7 +411,8 @@ fn attributes(
     Ok(())
 }
 
-/// The command of `validate`: `%s` must be its last word.
+/// The command of `validate`. The operation adds the path as the last word, so
+/// a shell puts it at another place.
 fn validate(args: &mut Args, step: &mut Step) -> Result<(), Reason> {
     let Some(a) = args.get(&["validate"]) else {
         return Ok(());
@@ -420,20 +421,35 @@ fn validate(args: &mut Args, step: &mut Step) -> Result<(), Reason> {
         .literal_text()
         .ok_or("a validate that is not literal is not converted")?;
     let words = plain_words(text).ok_or("the command of validate has an open quote")?;
-    if words.last().map(String::as_str) != Some("%s")
-        || words.iter().filter(|w| w.contains("%s")).count() != 1
-    {
-        return Err("validate is converted only with %s as its last word".into());
+    if text.matches("%s").count() != 1 || text.matches('%').count() != 1 {
+        return Err("validate is converted only with one %s and no other %".into());
     }
-    let parts: Vec<String> = words[..words.len() - 1]
-        .iter()
-        .map(|w| source::string(w))
-        .collect();
+    let parts: Vec<String> = match words.split_last() {
+        Some((last, words)) if last == "%s" => words.iter().map(|w| source::string(w)).collect(),
+        _ => {
+            let word = |w: &String| match w.split_once("%s") {
+                Some((a, b)) => format!("{}\"$1\"{}", shell_word(a, true), shell_word(b, true)),
+                None => shell_word(w, false),
+            };
+            let words: Vec<String> = words.iter().map(word).collect();
+            let script = format!("exec {}", words.join(" "));
+            ["sh", "-c", &script, "sh"].map(source::string).to_vec()
+        }
+    };
     if parts.is_empty() {
         return Err("validate has no command".into());
     }
     step.prop("validate", format!("[{}]", parts.join(", ")));
     Ok(())
+}
+
+/// A word of a command as a shell reads it. A part of a word can be empty.
+fn shell_word(word: &str, part: bool) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./=:,@+".contains(c);
+    if word.chars().all(plain) && (part || !word.is_empty()) {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
 }
 
 fn package(

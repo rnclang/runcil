@@ -105,12 +105,12 @@ impl Project {
         let dirs = [&[here], dirs].concat();
         by_system::spread(node, &dirs, &mut notes);
         let report = &mut self.shared.borrow_mut().out.report;
-        for (line, names) in notes {
+        for (line, text) in notes {
             let note = Line {
                 file: path.to_string_lossy().into_owned(),
                 line,
                 kind: crate::Kind::Note,
-                text: by_system::left_out(&names),
+                text,
             };
             // A file can be read more than once.
             if !report.contains(&note) {
@@ -833,6 +833,15 @@ fn close(
         flushes: p.st.flushes,
         late: !file.handlers.is_empty() && !p.st.flushed_last,
         steps,
+    })
+}
+
+/// Whether the task is `include_tasks` or `include_role`.
+fn dynamic(node: &Node) -> bool {
+    let mut keys = node.entries().unwrap_or_default().iter();
+    keys.any(|(k, _)| {
+        let module = k.text().and_then(crate::modules::short_name);
+        matches!(module, Some("include_tasks" | "include_role"))
     })
 }
 
@@ -2216,6 +2225,9 @@ impl Play<'_> {
                     inh.tags.join(", ")
                 ),
             );
+        }
+        if module.tagged && !inh.hook && inh.tags.is_empty() && dynamic(node) {
+            self.note(node.line, format!("a run with --tags selects the tasks of {name} by their own tags, and Ansible does not reach them there, because the include has no tag"));
         }
         self.st.tagged |= module.tagged;
         self.st.never |= module.never;

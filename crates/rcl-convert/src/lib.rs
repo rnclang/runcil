@@ -18,6 +18,7 @@ mod inventory;
 mod jinja;
 mod line;
 mod listeners;
+mod lists;
 mod modules;
 mod options;
 mod play;

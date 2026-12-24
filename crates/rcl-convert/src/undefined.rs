@@ -139,14 +139,19 @@ fn conditions(node: &Node) -> Option<Vec<Expr>> {
     Some(out)
 }
 
+/// Whether the task has a loop that can have no element.
+fn can_be_empty(node: &Node) -> bool {
+    let lists = LOOPS.iter().filter_map(|k| node.get(k));
+    lists
+        .map(Node::items)
+        .any(|l| l.is_none_or(<[Node]>::is_empty))
+}
+
 /// Whether the task `node` always reads the variable `name`, except in its
 /// condition, if it runs.
 fn needs(node: &Node, name: &str) -> bool {
     let mut found = false;
-    let looped = LOOPS.iter().filter_map(|k| node.get(k));
-    let looped = looped
-        .map(Node::items)
-        .any(|l| l.is_none_or(<[Node]>::is_empty));
+    let looped = can_be_empty(node);
     for (key, value) in node.entries().unwrap_or_default() {
         let key = key.text().unwrap_or_default();
         let mut all = Vec::new();
@@ -240,6 +245,8 @@ impl Play<'_> {
                 .position(|c| inside(c).contains(&&variable));
             match at {
                 Some(at) if inside(&conditions[at]).into_iter().any(tolerant) => return None,
+                // Ansible evaluates no condition if the loop has no element.
+                Some(_) if can_be_empty(node) => return None,
                 Some(_) => {}
                 None if !needs(node, name) => return None,
                 None => {}
@@ -330,7 +337,9 @@ fn can_fail(node: &Node, inh: &Inherit) -> bool {
         short.is_some_and(|m| modules::is_include(m) || m == "include_vars")
     };
     let entries = node.entries().unwrap_or_default();
-    let shows = node.get("debug").is_some_and(|d| d.get("var").is_some());
+    let shows = entries.iter().any(|(k, v)| {
+        k.text().and_then(modules::short_name) == Some("debug") && v.get("var").is_some()
+    });
     !shows
         && !inh.ignore_errors
         && node.get("ignore_errors").is_none()

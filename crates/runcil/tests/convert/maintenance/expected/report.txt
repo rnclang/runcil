@@ -1,2 +1,3 @@
 maintenance.yml:21: note: package.upgrade stops if the upgrade would remove a package, where dnf of Ansible replaces it: add allowRemove: true if the upgrade may remove packages
+maintenance.yml:60: note: values has no tags: a run with --tags has these values too, and Ansible leaves each set_fact and include_vars without a tag out there
 maintenance.yml:65: note: the variable wrong_level became the parameter wrong_level
