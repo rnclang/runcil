@@ -1,0 +1,34 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    from: "{{ out }}/origin"
+    commit: git -c user.name=a -c user.email=a@example.com commit -q -m
+  tasks:
+    - command: "git init -q -b main {{ from }}"
+    - copy: {dest: "{{ from }}/a", content: "one\n"}
+    - shell: "set -e; git add a; {{ commit }} one; git tag v1"
+      args: {chdir: "{{ from }}"}
+    - git: {repo: "{{ from }}", dest: "{{ out }}/latest"}
+      register: first
+    - git: {repo: "{{ from }}", dest: "{{ out }}/latest"}
+      register: second
+    - copy: {dest: "{{ from }}/a", content: "two\n"}
+    - shell: "{{ commit }} two a"
+      args: {chdir: "{{ from }}"}
+    - ansible.builtin.git: {repo: "{{ from }}", dest: "{{ out }}/latest", update: no}
+      register: kept
+    - command: cp latest/a kept
+      args: {chdir: "{{ out }}"}
+    - git: {repo: "{{ from }}", dest: "{{ out }}/latest", version: main}
+      register: moved
+    - git: {repo: "{{ from }}", dest: "{{ out }}/tag", version: v1}
+    - copy: {dest: "{{ out }}/tag/a", content: "local\n"}
+    - git: {repo: "{{ from }}", dest: "{{ out }}/tag", version: v1, force: yes}
+      register: forced
+    - copy: {dest: "{{ out }}/changed", content: "{{ first is changed }} {{ second is changed }} {{ kept is changed }} {{ moved is changed }} {{ forced is changed }}"}
+    # The directories of git hold times.
+    - command: rm -rf origin latest/.git tag/.git
+      args: {chdir: "{{ out }}"}
+    # The repository is gone: both fail.
+    - git: {repo: "{{ from }}", dest: "{{ out }}/tag"}

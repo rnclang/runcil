@@ -224,7 +224,10 @@ where an item of a loop or the default of a parameter holds it.
 | `meta` | a `group` with handlers | `flush_handlers`, `noop`. See "Handlers" |
 | `setup` | `facts` | without options |
 | `reboot` | `reboot` | without options |
-| `sysctl` | `file.line` and `exec` | `name`, `value`, `sysctl_file`, `reload`, `sysctl_set`. The process loads the file if the kernel has another value for `name`, and only then the step has changed something. Ansible loads the file after each change of it, also for the other keys in it. The other lines of the file stay as they are, and Ansible removes the spaces around their `=`. The step fails if a key stands in the file twice, and Ansible keeps one of the lines. `state: absent` and `ignoreerrors` are reported |
+| `sysctl` | `sysctl.value` of `std/sysctl` | `name`, `value`, `sysctl_file` as `path` (`/etc/sysctl.conf` without it), `state`, `reload` and `sysctl_set` as `apply`. The step gives the kernel this one value if it has another one, and only that and a change of the file count as a change. Ansible loads the whole file after each change of it, also for the other keys in it. The other lines of the file stay as they are, and Ansible removes the spaces around their `=`. `ignoreerrors` is reported |
+| `ini_file` | `ini.option` or `ini.section` of `std/ini` | `path`, `section`, `option` as `name`, `value`, `allow_no_value`, `no_extra_spaces` as `separator: "="`, `state`, `create` (the directory must exist, and Ansible makes it), `owner`, `group`, `mode`. Without `option` the step is `ini.section`. A line that has the value stays as it is, also with other spaces around its `=`. A new option gets a line of its own, and Ansible writes it over a line such as `;name = value`. The step fails if the file has the section twice, or the section has the option twice. `values`, `exclusive: no`, `section_has_values` and `backup` are reported |
+| `git` | `git.checkout` of `std/git` | `repo`, `dest` as `to`, `version` as `ref`, `update`, `force`, `depth`, `recursive` as `submodules`, `key_file` as `identityFile`, `accept_newhostkey` as `acceptNewHostKey`. `accept_hostkey` becomes the same, with a note: a key that has changed is not accepted. An update leaves `HEAD` detached, and Ansible leaves it on the branch. The other options, `clone: no` and a `version` that starts with `refs/` are reported |
+| `mount` | `mount.point` of `std/mount` | `path`, `src` as `source`, `fstype` as `type`, `opts` as the list `options`, `dump`, `passno` as `pass`, `fstab` as `table`, and the states `mounted`, `present` (`apply: false`), `absent` and `absent_from_fstab`. The directory stays with `absent`, and a note says so. The step fails if another file system is mounted at `path`. Swap space (`path: none`, `fstype: swap`) with the states `present` and `absent` becomes a `file.line` for the table. The other states, `boot: no`, `backup` and `opts_no_log: yes` are reported: write `no_log: true` for the task instead |
 | `timezone` | `exec` | `name`. The process calls `timedatectl` if the system has another zone, so it needs systemd. Before systemd 239 `timedatectl` does not name the zone, and the step reports a change in every run. `hwclock` is reported |
 | `cron` | `cron.job` of `std/cron` | `name`, `minute`, `hour`, `day`, `month`, `weekday`, `special_time`, `job`, `user`, `state`. The step has `marker: "#Ansible: "`, so it finds the entries that Ansible has made, and a job does not run twice. `cron_file`, `env`, `disabled` and `backup` are reported |
 
@@ -638,7 +641,7 @@ optional fields.
 | `r.stdout`, `r.stderr` | `r.text`, `trim(r.stderr)`. Ansible removes only the line breaks at the end |
 | `r.stdout_lines` | `lines(r.text)` |
 | `r.rc` | `r.exitCode` |
-| `r.stat.exists` | `r.output != null` |
+| `r.stat.exists` | `r.output has value` |
 | `r.stat.isdir`, `isreg`, `islnk` | `r.output.kind == "directory"`, `"file"`, `"link"` |
 | `r.stat.size`, `r.stat.mode == "0644"` | `r.output.size`, `r.output.permissions == 0o644`, after a test of `exists` |
 | `r.status`, `r.content`, `r.json` of `uri` | `r.statusCode`, `r.body`, `json.decode(r.body)` |

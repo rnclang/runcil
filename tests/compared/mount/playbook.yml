@@ -1,0 +1,22 @@
+# Only the table: a mount needs root.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {opts: "ro,noexec", swap: /swap.2}
+  tasks:
+    - copy: {dest: "{{ out }}/fstab", content: "# keep\nproc /proc proc defaults 0 0\n/dev/sdb1 /srv/old ext4 defaults 0 2\n"}
+    - ansible.posix.mount: {path: /srv/data, src: /dev/sdc1, fstype: ext4, opts: "noatime,nofail", passno: "2", state: present, fstab: "{{ out }}/fstab"}
+      register: first
+    - mount: {name: /srv/data, src: /dev/sdc1, fstype: ext4, opts: "noatime,nofail", passno: "2", state: present, fstab: "{{ out }}/fstab"}
+      register: second
+    - mount: {path: /srv/data, src: /dev/sdc1, fstype: ext4, opts: "{{ opts }}", state: present, fstab: "{{ out }}/fstab"}
+    - mount: {path: /srv/tmp, src: tmpfs, fstype: tmpfs, state: present, fstab: "{{ out }}/fstab"}
+    - mount: {path: /srv/old, state: absent_from_fstab, fstab: "{{ out }}/fstab"}
+    - mount: {path: /srv/none, state: absent_from_fstab, fstab: "{{ out }}/fstab"}
+      register: third
+    # Swap space has no directory.
+    - mount: {path: none, src: /swap.1, fstype: swap, opts: sw, state: present, fstab: "{{ out }}/fstab"}
+    - mount: {path: none, src: "{{ swap }}", fstype: swap, opts: sw, state: present, fstab: "{{ out }}/fstab"}
+    - mount: {path: none, src: "{{ swap }}", fstype: swap, opts: "sw,pri=5", state: present, fstab: "{{ out }}/fstab"}
+    - mount: {path: none, src: /swap.1, fstype: swap, state: absent, fstab: "{{ out }}/fstab"}
+    - copy: {dest: "{{ out }}/changed", content: "{{ first is changed }} {{ second is changed }} {{ third is changed }}"}

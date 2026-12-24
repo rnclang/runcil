@@ -1015,9 +1015,9 @@ impl Play<'_> {
         let output = format!("{}.output", r.code);
         let exists = if r.absent == Absent::Never {
             Typed::test(
-                format!("{output} != null"),
+                format!("{output} has value"),
                 level::TEST,
-                format!("{output} == null"),
+                format!("{output} is null"),
                 level::TEST,
             )
         } else {

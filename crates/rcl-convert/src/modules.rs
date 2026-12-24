@@ -90,7 +90,7 @@ pub enum Out {
 }
 
 /// The modules of the subset, by their short names.
-const MODULES: [&str; 33] = [
+const MODULES: [&str; 36] = [
     "apt",
     "dnf",
     "yum",
@@ -124,6 +124,9 @@ const MODULES: [&str; 33] = [
     "timezone",
     "unarchive",
     "cron",
+    "ini_file",
+    "git",
+    "mount",
 ];
 
 /// The short name of a module of the subset, or `None` for any other
@@ -135,8 +138,9 @@ pub fn short_name(module: &str) -> Option<&'static str> {
         .or_else(|| module.strip_prefix("ansible.posix."))
         .or_else(|| module.strip_prefix("community.general."))
         .unwrap_or(module);
-    if module.starts_with("ansible.posix.") && !matches!(short, "authorized_key" | "sysctl")
-        || module.starts_with("community.general.") && short != "timezone"
+    if module.starts_with("ansible.posix.")
+        && !matches!(short, "authorized_key" | "sysctl" | "mount")
+        || module.starts_with("community.general.") && !matches!(short, "timezone" | "ini_file")
     {
         return None;
     }
@@ -266,6 +270,9 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         "sysctl" => sysctl(p, args, line)?,
         "timezone" => timezone(p, args, line)?,
         "cron" => cron(p, args, line)?,
+        "ini_file" => ini_file(p, args, line)?,
+        "git" => git(p, args, line)?,
+        "mount" => mount(p, args, line)?,
         "unarchive" => unarchive(p, args, line)?,
         "setup" => {
             if !args.entries.is_empty() {
@@ -294,6 +301,23 @@ fn literal_bool(p: &mut Play<'_>, a: &Arg, name: &str, line: usize) -> Result<bo
         "false" => Ok(false),
         _ => Err(format!("{name} that a variable decides is not converted")),
     }
+}
+
+/// Refuses the options that have no argument in the step, unless they are
+/// off.
+fn only_off(p: &mut Play<'_>, args: &mut Args, names: &[&str], line: usize) -> Result<(), Reason> {
+    for name in names {
+        if opt_bool(p, args, &[name], line)? == Some(true) {
+            return Err(format!("{name} of {} is not converted", args.module));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the task has `state: absent`.
+fn removes(args: &Args) -> bool {
+    let mut entries = args.entries.iter();
+    entries.any(|(k, v)| k == "state" && v.literal_text() == Some("absent"))
 }
 
 /// The literal Boolean of the option `names`, if the call has it.
@@ -1059,8 +1083,8 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
 /// something is there.
 fn look(p: &mut Play<'_>, path: &str) -> (Op, Typed, Typed) {
     let alias = p.free_ident("found");
-    let none = format!("{alias}.output == null");
-    let some = format!("{alias}.output != null");
+    let none = format!("{alias}.output is null");
+    let some = format!("{alias}.output has value");
     let mut step = Step::new("fs.stat", Some(path.to_owned()));
     step.alias = Some(alias);
     let test = |yes: &str, no: &str| Typed::test(yes.into(), level::TEST, no.into(), level::TEST);
@@ -1278,10 +1302,6 @@ fn lineinfile(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>,
             Some(source::string(&escape_regex(s)))
         }
         (None, None) => None,
-    };
-    let removes = |args: &Args| {
-        let mut entries = args.entries.iter();
-        entries.any(|(k, v)| k == "state" && v.literal_text() == Some("absent"))
     };
     let mut pattern = pattern;
     let text = match text {
@@ -1816,110 +1836,60 @@ fn authorized_key(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
     Ok(vec![Op::host(step)])
 }
 
-/// Gives the kernel a value that it does not have yet. White space between the
-/// words of a value does not count.
-const SYSCTL: &str = r#"set -f; [ "$(echo $(sysctl -e -n "$1"))" = "$(echo $2)" ] || { sysctl "$3" "$4" >&2 && echo changed; }"#;
-
 /// Sets another time zone than the system has.
 const TIMEZONE: &str = r#"[ "$(timedatectl show -p Timezone --value)" = "$1" ] || { timedatectl set-timezone "$1" && echo changed; }"#;
 
-/// `sysctl`: the line in the file, and a process that loads the file if the
-/// kernel has another value.
+/// `sysctl`: `sysctl.value`.
 fn sysctl(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    only_off(p, args, &["ignoreerrors"], line)?;
     let name = args.get(&["name", "key"]).ok_or("sysctl needs name")?;
-    match args.get(&["state"]).as_ref().map(Arg::literal_text) {
-        None | Some(Some("present")) => {}
-        _ => return Err("sysctl is converted only with state: present".into()),
+    let name = p.string(&trimmed(name), line)?;
+    let alias = p.import("std/sysctl");
+    let mut step = Step::new(&format!("{alias}.value"), Some(name));
+    let value = args.get(&["value", "val"]);
+    if !removes(args) {
+        let value = trimmed(value.ok_or("sysctl needs value")?);
+        let word = value.literal_text().map(str::to_ascii_lowercase);
+        let value = match word.as_deref() {
+            Some("y" | "yes" | "on" | "true" | "t") => Arg::string("1"),
+            Some("n" | "no" | "off" | "false" | "f") => Arg::string("0"),
+            Some(_) => value,
+            None => {
+                p.note(
+                    line,
+                    "sysctl of Ansible writes 1 for a value such as yes and true, and the scenario writes the value as it is".into(),
+                );
+                value
+            }
+        };
+        step.prop("value", p.string(&value, line)?);
     }
-    if opt_bool(p, args, &["ignoreerrors"], line)? == Some(true) {
-        return Err("ignoreerrors is not converted".into());
-    }
-    let value = args.get(&["value", "val"]).ok_or("sysctl needs value")?;
-    let raw = |a: &Arg| match a {
-        Arg::Scalar {
-            value: Scalar::Template(text),
-            ..
-        } => Some(text.trim().to_owned()),
-        a => a.literal_text().map(|t| t.trim().to_owned()),
+    let words = [("present", "present"), ("absent", "absent")];
+    state(p, args, "present", &words, &mut step, line)?;
+    let mut on = |names: &[&str], default: bool| match args.get(names) {
+        Some(a) if a.literal_text().is_none() => p.condition(&a, line),
+        Some(a) => literal_bool(p, &a, names[0], line).map(Typed::bool),
+        None => Ok(Typed::bool(default)),
     };
-    let (Some(key), Some(mut text)) = (raw(&name), raw(&value)) else {
-        return Err("sysctl with this name or value is not converted".into());
-    };
-    if value.literal_text().is_none() {
-        p.note(
-            line,
-            "sysctl of Ansible writes 1 for a value such as yes and true, and the scenario writes the value as it is".into(),
-        );
-    } else if matches!(
-        text.to_ascii_lowercase().as_str(),
-        "y" | "yes" | "on" | "true" | "t"
-    ) {
-        text = "1".into();
-    } else if matches!(
-        text.to_ascii_lowercase().as_str(),
-        "n" | "no" | "off" | "false" | "f"
-    ) {
-        text = "0".into();
+    // Either of them brings the value into the kernel.
+    let apply = either(on(&["sysctl_set"], false)?, on(&["reload"], true)?);
+    if apply.constant() != Some(true) {
+        step.prop("apply", apply.code);
     }
     let file = match args.get(&["sysctl_file"]) {
         Some(a) => p.path(&a, line)?,
         None => source::string("/etc/sysctl.conf"),
     };
-    let key_code = p.string(&Arg::string(&key), line)?;
-    let text_code = p.string(&Arg::string(&text), line)?;
-    let pattern = if name.literal_text().is_some() {
-        source::string(&format!("^\\s*{}\\s*=", escape_regex(&key)))
-    } else {
-        format!("\"^\\\\s*$(regex.escape({key_code}))\\\\s*=\"")
-    };
-    let mut entry = Step::new("file.line", Some(file.clone()));
-    let both = p.string(&Arg::string(&format!("{key}={text}")), line)?;
-    entry.prop("line", both.clone());
-    entry.prop("pattern", pattern);
-    entry.prop("create", "true");
-    let mut out = vec![Op {
-        counts: true,
-        ..Op::host(entry)
-    }];
-    let mut run = |option: &str, last: &str, when: Typed| {
-        let words = [
-            source::string("sh"),
-            source::string("-c"),
-            source::string(SYSCTL),
-            source::string("sh"),
-            key_code.clone(),
-            text_code.clone(),
-            source::string(option),
-            last.to_owned(),
-        ];
-        let step = Step::new("exec", Some(format!("[{}]", words.join(", "))));
-        if when.constant() != Some(false) {
-            out.push(Op {
-                when: Some(when),
-                changed: Some("result.text != \"\"".into()),
-                counts: true,
-                ..Op::command(step)
-            });
-        }
-    };
-    let mut on = |names: &[&str], default: bool| match args.get(names) {
-        Some(a)
-            if a.literal_text().is_none()
-                && a.scalar().is_some_and(|s| matches!(s, Scalar::Template(_))) =>
-        {
-            p.condition(&a, line)
-        }
-        Some(a) => literal_bool(p, &a, names[0], line).map(Typed::bool),
-        None => Ok(Typed::bool(default)),
-    };
-    let set = on(&["sysctl_set"], false)?;
-    let load = on(&["reload"], true)?;
-    // The file has the value too, so loading it is enough.
-    if load.constant() != Some(true) {
-        run("-w", &both, set);
+    step.prop("path", file);
+    Ok(vec![Op::host(step)])
+}
+
+/// A text without the white space around it.
+fn trimmed(a: Arg) -> Arg {
+    match &a {
+        Arg::Scalar { raw, .. } if raw.trim() != raw => a.reshaped(|raw| raw.trim().to_owned()),
+        _ => a,
     }
-    run("-p", &file, load);
-    Ok(out)
 }
 
 /// Unpacks an archive and gives a mode to all that it holds.
@@ -2012,10 +1982,7 @@ fn cron(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
     let mut step = Step::new(&format!("{alias}.job"), Some(name));
     let words = [("present", "present"), ("absent", "absent")];
     state(p, args, "present", &words, &mut step, line)?;
-    let removes = args
-        .entries
-        .iter()
-        .any(|(k, v)| k == "state" && v.literal_text() == Some("absent"));
+    let removes = removes(args);
     let mut fields = Vec::new();
     for names in [
         ["minute", ""],
@@ -2055,13 +2022,269 @@ fn cron(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
     if !removes {
         step.prop("schedule", schedule);
         let job = match job.ok_or("cron needs job")? {
-            Arg::Scalar { raw, .. } => Arg::string(raw.trim_matches(['\r', '\n'])),
+            a @ Arg::Scalar { .. } => a.reshaped(|raw| raw.trim_matches(['\r', '\n']).to_owned()),
             _ => return Err("the job of cron is no text".into()),
         };
         step.prop("command", p.string(&job, line)?);
     }
     optional_string(p, args, &["user"], "user", &mut step, line)?;
     step.prop("marker", source::string("#Ansible: "));
+    Ok(vec![Op::host(step)])
+}
+
+/// `ini_file`: `ini.option`, or `ini.section` for a task without an option.
+fn ini_file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    only_off(p, args, &["backup"], line)?;
+    if opt_bool(p, args, &["exclusive"], line)? == Some(false) {
+        return Err("exclusive: no of ini_file is not converted".into());
+    }
+    if args.has(&["values", "section_has_values"]) {
+        return Err("values and section_has_values of ini_file are not converted".into());
+    }
+    // ini.option compares without the white space around the `=`, and never
+    // takes the place of a line that is commented out.
+    args.ignore(&["ignore_spaces", "modify_inactive_option"]);
+    let given = |a: &Arg| !matches!(a.scalar(), Some(Scalar::Null)) && a.raw() != Some("");
+    let path = required_path(p, args, &["path", "dest"], line)?;
+    let section = args.get(&["section"]).filter(given);
+    let option = args.get(&["option"]).filter(given);
+    let value = args.get(&["value"]);
+    let alone = opt_bool(p, args, &["allow_no_value"], line)? == Some(true);
+    let dense = opt_bool(p, args, &["no_extra_spaces"], line)? == Some(true);
+    let removes = removes(args);
+    let value = value.filter(|v| !matches!(v.scalar(), Some(Scalar::Null)));
+    if value.is_none() && !alone && !removes {
+        return Err("ini_file needs value, or allow_no_value: yes".into());
+    }
+    let alias = p.import("std/ini");
+    let word = if option.is_some() {
+        "option"
+    } else {
+        "section"
+    };
+    let mut step = Step::new(&format!("{alias}.{word}"), Some(path));
+    if let Some(option) = option {
+        if let Some(section) = section {
+            step.prop(
+                "section",
+                p.optional(&section, &Ty::Str, line, Play::string)?,
+            );
+        }
+        step.prop("name", p.string(&option, line)?);
+        if let Some(value) = value.filter(|_| !removes) {
+            if value.literal_text().is_some_and(|t| t.contains('\n')) {
+                return Err("a value of ini_file with a line break is not converted".into());
+            }
+            let value = trimmed(value);
+            let code = if alone {
+                p.optional(&value, &Ty::Str, line, Play::string)?
+            } else {
+                p.string(&value, line)?
+            };
+            step.prop("value", code);
+        }
+        if dense && !removes {
+            step.prop("separator", source::string("="));
+        }
+    } else {
+        if value.is_some_and(|v| given(&v)) {
+            return Err("ini_file with a value needs option".into());
+        }
+        let section = section.ok_or("ini_file needs section or option")?;
+        step.prop("name", p.string(&section, line)?);
+    }
+    let words = [("present", "present"), ("absent", "absent")];
+    state(p, args, "present", &words, &mut step, line)?;
+    let create = match args.get(&["create"]) {
+        Some(a) => p.optional(&a, &Ty::Bool, line, Play::boolean)?,
+        None => "true".into(),
+    };
+    if !removes && create != "false" {
+        step.prop("create", create);
+    }
+    attributes(p, args, &mut step, line)?;
+    Ok(vec![Op::host(step)])
+}
+
+/// `git`: `git.checkout`.
+fn git(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let off = ["bare", "track_submodules", "verify_commit", "single_branch"];
+    only_off(p, args, &off, line)?;
+    if opt_bool(p, args, &["clone"], line)? == Some(false) {
+        return Err("clone: no of git is not converted".into());
+    }
+    if let Some(a) = args.get(&["remote"])
+        && a.literal_text() != Some("origin")
+    {
+        return Err("another remote of git than origin is not converted".into());
+    }
+    let url = required(p, args, &["repo", "name"], line)?;
+    let to = required_path(p, args, &["dest"], line)?;
+    let alias = p.import("std/git");
+    let mut step = Step::new(&format!("{alias}.checkout"), Some(url));
+    step.prop("to", to);
+    match args.get(&["version"]) {
+        None => {}
+        Some(a) if a.literal_text() == Some("HEAD") => {}
+        Some(a) if a.literal_text().is_some_and(|t| t.starts_with("refs/")) => {
+            return Err("a version of git that starts with refs/ is not converted: name the branch or the tag".into());
+        }
+        Some(a) => step.prop("ref", p.string(&a, line)?),
+    }
+    optional_bool(p, args, &["update"], "update", &mut step, line)?;
+    optional_bool(p, args, &["force"], "force", &mut step, line)?;
+    if let Some(a) = args.get(&["depth"]) {
+        step.prop("depth", p.optional(&a, &Ty::Int, line, Play::int)?);
+    }
+    optional_bool(p, args, &["recursive"], "submodules", &mut step, line)?;
+    if let Some(a) = args.get(&["key_file"]) {
+        step.prop("identityFile", p.path(&a, line)?);
+    }
+    if opt_bool(p, args, &["accept_hostkey"], line)? == Some(true) {
+        p.note(
+            line,
+            "accept_hostkey also accepts a key that has changed, and the step only one of a new host".into(),
+        );
+        args.ignore(&["accept_newhostkey"]);
+        step.prop("acceptNewHostKey", "true");
+    } else {
+        let names = ["accept_newhostkey"];
+        optional_bool(p, args, &names, "acceptNewHostKey", &mut step, line)?;
+    }
+    Ok(vec![Op::host(step)])
+}
+
+/// `mount` of swap space, which has no directory: its line in the table.
+fn swap_line(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    path: &Arg,
+    present: bool,
+    apply: bool,
+    line: usize,
+) -> Result<Vec<Op>, Reason> {
+    if present && apply {
+        return Err("mount of swap space is converted only with state: present or absent".into());
+    }
+    let mut text = |name: &str, default: Option<&str>| {
+        let a = args.get(&[name]);
+        // The parts become one line, and there these braces would insert
+        // something.
+        if a.as_ref()
+            .and_then(Arg::literal_text)
+            .is_some_and(|text| ["{{", "{%", "{#"].iter().any(|m| text.contains(m)))
+        {
+            return Err(format!("braces in {name} of swap space are not converted"));
+        }
+        let text = a.as_ref().map_or(default, Arg::raw).map(str::trim);
+        let text = text.filter(|t| !t.is_empty());
+        let text = text.ok_or_else(|| format!("mount of swap space needs {name}"))?;
+        Ok::<_, Reason>(text.to_owned())
+    };
+    let src = text("src", None)?;
+    let kind = text("fstype", (!present).then_some("swap"))?;
+    let [opts, dump, pass] = [("opts", "defaults"), ("dump", "0"), ("passno", "0")]
+        .map(|(name, default)| text(name, Some(default)));
+    if kind != "swap" {
+        return Err("mount without a directory is converted only for swap space".into());
+    }
+    let table = match args.get(&["fstab"]) {
+        Some(a) => p.path(&a, line)?,
+        None => source::string("/etc/fstab"),
+    };
+    let mut step = Step::new("file.line", Some(table));
+    let word = Arg::string(&src);
+    let pattern = if word.literal_text().is_some() {
+        source::string(&format!("^\\s*{}\\s+\\S+\\s+swap\\s", escape_regex(&src)))
+    } else {
+        let code = p.string(&word, line)?;
+        format!("\"^\\\\s*$(regex.escape({code}))\\\\s+\\\\S+\\\\s+swap\\\\s\"")
+    };
+    if present {
+        let path = path.literal_text().unwrap_or("none");
+        let text = format!("{src} {path} swap {} {} {}", opts?, dump?, pass?);
+        step.prop("line", p.string(&Arg::string(&text), line)?);
+        step.prop("pattern", pattern);
+        step.prop("create", "true");
+    } else {
+        // The pattern alone says which line goes.
+        step.prop("line", source::string(""));
+        step.prop("pattern", pattern);
+        step.prop("state", source::string("absent"));
+    }
+    Ok(vec![Op::host(step)])
+}
+
+/// `mount`: `mount.point`.
+fn mount(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    only_off(p, args, &["backup"], line)?;
+    if opt_bool(p, args, &["boot"], line)? == Some(false) {
+        return Err("boot: no of mount is not converted: write noauto into opts".into());
+    }
+    if opt_bool(p, args, &["opts_no_log"], line)? == Some(true) {
+        return Err(
+            "opts_no_log of mount is not converted: write no_log: true for the task".into(),
+        );
+    }
+    let state = args.get(&["state"]).ok_or("mount needs state")?;
+    let (present, apply) = match state.literal_text() {
+        Some("mounted") => (true, true),
+        Some("present") => (true, false),
+        Some("absent") => (false, true),
+        Some("absent_from_fstab") => (false, false),
+        Some(other) => return Err(format!("the state {other} of mount is not converted")),
+        None => return Err("a state of mount that a variable decides is not converted".into()),
+    };
+    let path = args.get(&["path", "name"]).ok_or("mount needs path")?;
+    let path = match path.literal_text() {
+        Some(text) if text.len() > 1 && text.ends_with('/') => {
+            path.reshaped(|raw| raw.trim_end_matches('/').to_owned())
+        }
+        _ => path,
+    };
+    if matches!(path.literal_text(), Some("none" | "swap")) {
+        return swap_line(p, args, &path, present, apply, line);
+    }
+    let path = p.path(&path, line)?;
+    let alias = p.import("std/mount");
+    let mut step = Step::new(&format!("{alias}.point"), Some(path));
+    if present {
+        step.prop("source", required(p, args, &["src"], line)?);
+        step.prop("type", required(p, args, &["fstype"], line)?);
+        match args.get(&["opts"]) {
+            None => {}
+            Some(a) => match a.literal_text() {
+                Some("defaults") => {}
+                Some(text) => {
+                    let words: Vec<_> = text.split(',').map(source::string).collect();
+                    step.prop("options", format!("[{}]", words.join(", ")));
+                }
+                None => {
+                    let text = p.string(&a, line)?;
+                    step.prop("options", format!("split({text}, \",\")"));
+                }
+            },
+        }
+        for (name, key) in [("dump", "dump"), ("passno", "pass")] {
+            if let Some(a) = args.get(&[name]) {
+                step.prop(key, p.optional(&a, &Ty::Int, line, Play::int)?);
+            }
+        }
+    } else {
+        args.ignore(&["src", "fstype", "opts", "dump", "passno"]);
+        step.prop("state", source::string("absent"));
+    }
+    if !apply {
+        step.prop("apply", "false");
+    } else if !present {
+        p.note(
+            line,
+            "Ansible also removes the empty directory of the mount, and the step leaves it".into(),
+        );
+    }
+    if let Some(a) = args.get(&["fstab"]) {
+        step.prop("table", p.path(&a, line)?);
+    }
     Ok(vec![Op::host(step)])
 }
 

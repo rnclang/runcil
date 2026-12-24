@@ -24,6 +24,10 @@
     - sysctl: {name: vm.y, value: 3, sysctl_file: "{{ out }}/conf", sysctl_set: "yes", reload: "no"}
       register: neither
     - copy: {dest: "{{ out }}/file_only", content: "{{ file_only is changed }} {{ neither is changed }}"}
+    - sysctl: {name: vm.x, state: absent, sysctl_file: "{{ out }}/conf", reload: no}
+      register: gone
     # The condition of the task has the word of reload, and does not imply it.
     - sysctl: {name: vm.x, value: 5, sysctl_file: "{{ out }}/conf", reload: "{{ other }}"}
       when: load or load and other
+    # Ansible writes no spaces around the =, and loads the whole file.
+    - shell: "sed 's/ *= */=/' {{ out }}/conf >{{ out }}/lines && rm {{ out }}/conf"
