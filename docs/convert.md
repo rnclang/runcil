@@ -641,7 +641,7 @@ optional fields.
 | `r.stdout`, `r.stderr` | `r.text`, `trim(r.stderr)`. Ansible removes only the line breaks at the end |
 | `r.stdout_lines` | `lines(r.text)` |
 | `r.rc` | `r.exitCode` |
-| `r.stat.exists` | `r.output != null` |
+| `r.stat.exists` | `r.output has value` |
 | `r.stat.isdir`, `isreg`, `islnk` | `r.output.kind == "directory"`, `"file"`, `"link"` |
 | `r.stat.size`, `r.stat.mode == "0644"` | `r.output.size`, `r.output.permissions == 0o644`, after a test of `exists` |
 | `r.status`, `r.content`, `r.json` of `uri` | `r.statusCode`, `r.body`, `json.decode(r.body)` |

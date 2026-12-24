@@ -1083,8 +1083,8 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
 /// something is there.
 fn look(p: &mut Play<'_>, path: &str) -> (Op, Typed, Typed) {
     let alias = p.free_ident("found");
-    let none = format!("{alias}.output == null");
-    let some = format!("{alias}.output != null");
+    let none = format!("{alias}.output is null");
+    let some = format!("{alias}.output has value");
     let mut step = Step::new("fs.stat", Some(path.to_owned()));
     step.alias = Some(alias);
     let test = |yes: &str, no: &str| Typed::test(yes.into(), level::TEST, no.into(), level::TEST);

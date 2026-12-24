@@ -712,7 +712,11 @@ fn operation(
         .collect::<Result<Vec<_>, _>>()?;
     let mut result = Vec::new();
     for (field, decl) in map(decl, "result")? {
-        result.push(field_of(field, decl, Some(&args))?);
+        let mut own = field_of(field, decl, Some(&args))?;
+        // A step that failed or was left out has no output, whatever the
+        // contract says (language.md, section 16.9).
+        own.optional |= own.name == "output";
+        result.push(own);
     }
     let primary = decl
         .get("primary")

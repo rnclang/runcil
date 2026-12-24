@@ -4279,6 +4279,47 @@ fn path_conditions_keep_the_result_present_inside_the_success_output() {
         .unwrap();
 }
 
+/// The contract of these operations declares the output, and no contract says
+/// that it can be missing. It can after a guard and with allowFail
+/// (language.md, section 16.9).
+#[test]
+fn a_declared_output_can_be_missing_after_a_step_that_may_not_succeed() {
+    for invocation in [
+        "fs.read \"/x\"",
+        "fs.stat \"/x\"",
+        "fs.list \"/x\"",
+        "fs.bytes \"/x\"",
+        "prompt \"x\"",
+    ] {
+        check_all(&format!("{invocation} as step\noutput: step.output\n")).unwrap();
+        for property in ["when: go", "policy.allowFail: true"] {
+            let step = format!("param go: bool\n{invocation} as step:\n    {property}\n");
+            let source = format!("{step}output: step.output\n");
+            let errors = check_all(&source).unwrap_err();
+            assert_eq!(errors.len(), 1, "{source}");
+            assert_eq!(errors[0].code.to_string(), "RCL2303", "{source}");
+            assert_eq!(
+                (errors[0].position.line, errors[0].position.column),
+                (4, 9),
+                "{source}"
+            );
+            for test in [
+                "step.output has value",
+                "step.output is missing",
+                "step.output ?? null",
+            ] {
+                check_all(&format!("{step}output: {test}\n")).unwrap();
+            }
+        }
+    }
+    // A comparison needs a value too. It was false for a missing one.
+    let source = "param go: bool\nfs.stat \"/x\" as step:\n    when: go\nmessage \"new\", when: step.output == null\n";
+    assert_eq!(
+        check_all(source).unwrap_err()[0].code.to_string(),
+        "RCL2303"
+    );
+}
+
 #[test]
 fn path_conditions_reject_empty_and_nul_constant_paths() {
     for (prefix, path) in [

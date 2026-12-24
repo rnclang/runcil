@@ -37,7 +37,7 @@ fs.stat "$app_root/app-$app_version.tar.gz" as release_file:
 
 net.download "https://releases.example.com/app-$app_version.tar.gz":
     title: "Fetch the release"
-    when: release_file.output == null
+    when: release_file.output is null
     to: "$app_root/app-$app_version.tar.gz"
 
 file "/etc/systemd/system/app.service":

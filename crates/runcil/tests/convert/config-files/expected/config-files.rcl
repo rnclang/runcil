@@ -53,7 +53,7 @@ sudo.fs.stat "/run/app.sock" as sock:
     policy:
         attempts: 11
         delay: 3s
-        failedWhen: result.output == null
+        failedWhen: result.output is null
 
 # - name: Set a decimal mode
 #   file:
