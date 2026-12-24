@@ -1,0 +1,5 @@
+- command: "echo k1"
+  register: kex_out
+- set_fact: {kex: ["{{ kex_out.stdout }}"]}
+- set_fact: {kex: ["{{ kex_out.stdout }}", k2]}
+  when: ver is version('6.6', '>=')

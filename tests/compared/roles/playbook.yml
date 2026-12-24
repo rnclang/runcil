@@ -1,0 +1,11 @@
+- hosts: all
+  connection: local
+  vars:
+    n: [[[[[[[[[[[[[[[[[[[[[[[[[x]]]]]]]]]]]]]]]]]]]]]]]]]
+  roles:
+    - {role: r, dest: "{{ out }}/plain"}
+    - {role: r, dest: "{{ out }}/given", vhosts: [{name: app, alias: www}]}
+  tasks:
+    - copy: {dest: "{{ out }}/c", content: "{{ 'x\n\ny' | comment(decoration='#\x1c') }}"}
+    - template: {src: t.j2, dest: "{{ out }}/t"}
+    - copy: {dest: "{{ out }}/n", content: "{{ n[0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0] }}"}

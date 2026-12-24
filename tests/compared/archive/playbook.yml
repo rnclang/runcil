@@ -1,0 +1,17 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: {version: "1.2"}
+  tasks:
+    - file: {path: "{{ out }}/{{ item }}", state: directory}
+      loop: [src/tool-1.2/sub, plain, modes]
+    - copy: {dest: "{{ out }}/src/tool-1.2/{{ item }}", content: "{{ item }}\n", mode: "0600"}
+      loop: [run, "a b", sub/data]
+    - file: {src: run, dest: "{{ out }}/src/tool-1.2/link", state: link}
+    - command: tar -czf ../tool.tar.gz tool-1.2
+      args: {chdir: "{{ out }}/src", creates: "{{ out }}/tool.tar.gz"}
+    - unarchive: {src: "{{ out }}/tool.tar.gz", dest: "{{ out }}/plain", remote_src: true, creates: "{{ out }}/plain/tool-{{ version }}/run"}
+    - unarchive: {src: "{{ out }}/tool.tar.gz", dest: "{{ out }}/modes", copy: false, mode: 0755, creates: "{{ out }}/modes/tool-{{ version }}/run"}
+    - copy: {dest: "{{ out }}/plain/tool-1.2/run", content: "changed\n"}
+    - unarchive: {src: "{{ out }}/tool.tar.gz", dest: "{{ out }}/plain", remote_src: true, creates: "{{ out }}/plain/tool-{{ version }}/run"}
+    - file: {path: "{{ out }}/tool.tar.gz", state: absent}

@@ -1,0 +1,12 @@
+{{ ansible_managed | comment }}
+{{ ansible_managed | comment('c') }}
+{{ ansible_managed | comment(decoration='; ') }}
+{{ 'a\nb' | comment('cblock') }}
+{{ 'x' | comment('xml') }}
+{{ 'x' | comment('erlang', prefix='%%', postfix='') }}
+{{ 'x' | comment('plain', prefix='', postfix='#####') }}
+{{ 'x' | comment(style='c', beginning='<', end='>') }}
+{{ '' | comment }}
+{{ 'Kex ' ~ kex|join(',') if kex else 'Kex'|comment }}
+{{ 'Mac ' ~ mac|join(',') if mac else 'Mac'|comment }}
+end

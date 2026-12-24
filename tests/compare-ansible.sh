@@ -1,0 +1,132 @@
+#!/bin/sh
+# Runs each playbook of tests/compared/ with Ansible and, converted, with
+# Runcil. Both have to end alike and leave the same files with the same modes.
+# The playbooks run on this machine and write only below a temporary directory.
+#
+# A case is a directory. Each .yml file in it that starts with a play is a
+# playbook, and gets the directory for its files in the variable out.
+#   runs     one variable for each run, such as flag=true
+#   systems  if it exists, a run for each system of the list below, whose names
+#            both tools get in place of the facts of this machine
+#   bin/     programs that stand in for those of the system. OUT is the
+#            directory out
+#
+# usage: compare-ansible.sh runcil [case...]
+#
+# runcil is the command as a full path, with RUNCIL_TOOLCHAIN set.
+set -eu
+runcil=$1
+shift
+cases=$(cd "$(dirname "$0")/compared" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+export RUNCIL_HISTORY=off
+export ANSIBLE_HOME="$work/ansible" ANSIBLE_LOCAL_TEMP="$work/ansible/local"
+export ANSIBLE_REMOTE_TEMP="$work/ansible/remote" ANSIBLE_CONFIG="$work/ansible.cfg"
+# tar of macOS adds no files for extended attributes.
+export COPYFILE_DISABLE=1
+export ANSIBLE_NOCOLOR=1 ANSIBLE_PYTHON_INTERPRETER=auto_silent
+echo '[defaults]' >"$ANSIBLE_CONFIG"
+
+# The names of Ansible (distribution, family), the version, its first number,
+# and the names of Runcil (id, family).
+systems='Debian Debian 12 12 debian debian
+Ubuntu Debian 24.04 24 ubuntu debian
+Raspbian Debian 11 11 raspbian debian
+Rocky RedHat 9 9 rocky redhat
+AlmaLinux RedHat 8 8 almalinux redhat
+Alpine Alpine 3 3 alpine alpine'
+
+fail() {
+    echo "compare-ansible.sh: $1" >&2
+    exit 1
+}
+
+# The paths below a directory, with the modes and the targets of links.
+list() {
+    (cd "$1" && find . -mindepth 1 | sort | while read -r path; do
+        if [ -L "$path" ]; then
+            echo "link $path $(readlink "$path")"
+        else
+            echo "$(stat -c %a "$path" 2>/dev/null || stat -f %Lp "$path") $path"
+        fi
+    done)
+}
+
+# compare LABEL PLAYBOOK SCENARIO ANSIBLE-VARIABLES [RUNCIL-OPTION]
+compare() {
+    run=$1 playbook=$2 scenario=$3 variables=$4
+    shift 4
+    rm -rf "$work/a" "$work/b"
+    mkdir "$work/a" "$work/b"
+    path=$PATH
+    if [ -d "$case/bin" ]; then path=$case/bin:$PATH; fi
+    ansible=0
+    (cd "$case" && OUT=$work/a PATH=$path ansible-playbook -i localhost, "$playbook" \
+        -e "$variables" -e "out=$work/a") >"$work/a.log" 2>&1 </dev/null || ansible=$?
+    converted=0
+    OUT=$work/b PATH=$path "$runcil" run "$scenario" --out "$work/b" "$@" \
+        >"$work/b.log" 2>&1 </dev/null || converted=$?
+    list "$work/a" >"$work/a.list"
+    list "$work/b" >"$work/b.list"
+    # A playbook that does nothing compares nothing.
+    if [ -s "$work/a.list" ] && diff "$work/a.list" "$work/b.list" &&
+        diff -r "$work/a" "$work/b" && [ $((ansible > 0)) -eq $((converted > 0)) ]; then
+        echo "$run: the same"
+    else
+        cat "$work/a.log" "$scenario" "$work/b.log" >&2
+        fail "$run: Ansible ends with the status $ansible, Runcil with $converted, or the files differ"
+    fi
+}
+
+# Gives the modules below a directory the names of a system in place of facts.
+pretend() {
+    find "$1" -name '*.rcl' | while read -r file; do
+        awk -v names="{os: {id: \"$2\", family: \"$3\", version: \"$4\", major: $5}}" '
+            /^facts as system$/ { print "values:\n    system: " names; next }
+            { gsub(/\(system\.os\.major \?\? 0\)/, "system.os.major"); print }
+        ' "$file" >"$file.new"
+        mv "$file.new" "$file"
+    done
+}
+
+if [ $# -eq 0 ]; then
+    cd "$cases"
+    set -- *
+fi
+count=0
+for name; do
+    case=$cases/$name
+    for playbook in "$case"/*.yml; do
+        grep -q '^- hosts:' "$playbook" || continue
+        file=${playbook##*/}
+        label=$name/${file%.yml}
+        out=$work/out
+        rm -rf "$out"
+        (cd "$case" && "$runcil" convert "$file" -o "$out") 2>"$work/report" || {
+            cat "$work/report" >&2
+            fail "$label: the playbook does not convert as a whole"
+        }
+        scenario=$out/${file%.yml}.rcl
+        if [ -e "$case/systems" ]; then
+            echo "$systems" >"$work/systems"
+            while read -r distribution family version major id short; do
+                rm -rf "$work/pretend"
+                cp -R "$out" "$work/pretend"
+                pretend "$work/pretend" "$id" "$short" "$version" "$major"
+                compare "$label on $distribution $version" "$file" "$work/pretend/${file%.yml}.rcl" \
+                    "{ansible_distribution: $distribution, ansible_os_family: $family, ansible_distribution_version: '$version', ansible_distribution_major_version: '$major'}"
+            done <"$work/systems"
+        elif [ -e "$case/runs" ]; then
+            while read -r variable; do
+                compare "$label with $variable" "$file" "$scenario" "$variable" "--$variable"
+            done <"$case/runs"
+        else
+            compare "$label" "$file" "$scenario" '{}'
+        fi
+        count=$((count + 1))
+    done
+done
+[ "$count" -gt 0 ] || fail "no playbook found"
+echo "$count playbooks compared"

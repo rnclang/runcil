@@ -101,6 +101,10 @@ impl Project {
     /// system chooses.
     pub fn spread(&self, node: &mut Node, path: &Path, dirs: &[PathBuf]) {
         let mut notes = Vec::new();
+        let mut lines = Vec::new();
+        by_system::rename_include(node, &mut lines);
+        let text = "include is read as import_tasks, as Ansible before 2.16 does for a literal file: later versions do not have it";
+        notes.extend(lines.into_iter().map(|line| (line, text.to_owned())));
         let here = path.parent().unwrap_or(Path::new("")).to_owned();
         let dirs = [&[here], dirs].concat();
         by_system::spread(node, &dirs, &mut notes);

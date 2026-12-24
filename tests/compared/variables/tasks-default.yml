@@ -1,0 +1,1 @@
+- copy: {dest: "{{ out }}/tasks-default", content: "default"}

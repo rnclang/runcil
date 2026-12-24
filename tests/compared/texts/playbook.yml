@@ -1,0 +1,15 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    items2: [{k: a, t: "Server version: Apache/2.4.62 (Debian)"}, {k: b, t: "  x/1  "}, {k: c, t: ""}, {k: d, t: "a,,b,"}, {k: e, t: "a\n b\tc"}]
+  tasks:
+    - copy:
+        dest: "{{ out }}/{{ i.k }}"
+        content: "{{ i.t.split() | join('|') }}+{{ i.t.split(',') | join('|') }}+{{ i.t | split | length }}+{{ i.t | split('/') | join('-') }}+{{ i.t.strip() }}+{{ i.t.lower() }}+{{ i.t.replace('a', 'zz') }}+{{ i.t.startswith('a') }}+{{ i.t.endswith(',') }}+{{ i.t.split()[2] | default('none') }}+{{ i.t.split(',')[0] }}\n"
+      loop: "{{ items2 }}"
+      loop_control: {loop_var: i}
+    - copy: {dest: "{{ out }}/v", content: "{{ items2[0].t.split()[2].split('/')[1] }}"}
+      when: items2[0].t.split()[2].split('/')[1].split('.')[1] == '4'
+    - copy: {dest: "{{ out }}/v2", content: "x"}
+      when: items2[1].t.split('/')[1] == '1'

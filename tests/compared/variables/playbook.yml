@@ -1,0 +1,30 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    svc: none
+    extra: before
+    only: [n]
+  tasks:
+    - include_vars: "{{ item }}"
+      with_first_found:
+        - "{{ ansible_distribution }}-{{ ansible_distribution_version }}.yml"
+        - "{{ ansible_distribution }}-{{ ansible_distribution_major_version }}.yml"
+        - "{{ ansible_os_family }}.yml"
+        - default.yml
+    - include_vars: a.yml
+      when: ansible_os_family == 'Debian' and ansible_distribution != 'Raspbian'
+    - include_vars: "{{ lookup('first_found', params) }}"
+      vars:
+        params:
+          files: ["el-{{ ansible_distribution_version.split('.')[0] }}.yml"]
+          paths: [vars]
+      when: ansible_distribution in ['Rocky', 'AlmaLinux']
+    - include_tasks: "{{ item }}"
+      with_first_found:
+        - "tasks-{{ ansible_distribution }}.yml"
+        - "tasks-{{ ansible_os_family }}.yml"
+        - tasks-default.yml
+    - copy:
+        dest: "{{ out }}/values"
+        content: "{{ pkg }} {{ port }} {{ svc }} {{ extra }} {{ only | join(',') }}\n"

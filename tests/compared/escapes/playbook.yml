@@ -1,0 +1,6 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars: {fast: true, name: web}
+  tasks:
+    - template: {src: t.j2, dest: "{{ out }}/t"}

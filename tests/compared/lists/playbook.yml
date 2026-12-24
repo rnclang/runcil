@@ -1,0 +1,39 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    exports: ["/srv/a 10.0.0.1(rw)", "/srv/b *(ro)", "/srv/a  b"]
+    dirty: [" a", "b ", "", " a", "C", "c"]
+    users: [{name: ann, admin: true, uid: 5, mail: a@x}, {name: bob, admin: false, uid: 7}, {name: cy, admin: true, uid: 7}]
+    ports: [80, 443, 80, 22]
+    more: [22, 8080]
+    nested: [[a, b], [c], []]
+    deep: [[[1, 2], [3]], [[4]]]
+    paths: {conf: /etc/a, data: /srv/d}
+    maps: {x: [p, q], y: [r]}
+  tasks:
+    - copy:
+        dest: "{{ out }}/lists"
+        content: |
+          {{ exports | map('split') | map('first') | unique | join(',') }}
+          {{ dirty | map('trim') | select('!=', '') | list | join('|') }}
+          {{ dirty | map('trim') | reject('equalto', 'a') | list | join('|') }}
+          {{ dirty | map('trim') | select | list | length }}
+          {{ dirty | map('regex_replace', '^ ', '_') | join('|') }}
+          {{ dirty | select('match', '^ ') | list | length }} {{ dirty | reject('search', 'a') | join('|') }}
+          {{ users | map(attribute='name') | join(',') }} {{ users | map(attribute='mail', default='none') | join(',') }}
+          {{ users | selectattr('admin') | map(attribute='name') | join(',') }}
+          {{ users | rejectattr('admin') | map(attribute='name') | join(',') }}
+          {{ users | selectattr('uid', 'equalto', 7) | map(attribute='name') | list | join(',') }}
+          {{ users | selectattr('mail', 'defined') | list | length }} {{ users | selectattr('name', 'in', ['bob', 'cy']) | map(attribute='uid') | join(',') }}
+          {{ ports | union(more) | sort | join(',') }} {{ ports | difference(more) | sort | join(',') }} {{ ports | intersect(more) | join(',') }}
+          {{ ports | select('>', 80) | join(',') }} {{ ports | map('string') | map('length') | join(',') }}
+          {{ nested | flatten | join(',') }} {{ deep | flatten | join(',') }} {{ deep | flatten(levels=1) | length }} {{ dirty | flatten | length }}
+          {{ maps | dict2items | map(attribute='value') | flatten | join(',') }}
+          {{ exports | map('basename') | join(',') }} {{ dirty | map('upper') | join('') }}
+    - copy: {dest: "{{ out }}/{{ i.key }}", content: "{{ i.value }}"}
+      loop: "{{ paths | dict2items }}"
+      loop_control: {loop_var: i}
+    - copy: {dest: "{{ out }}/when", content: "x"}
+      when: users | selectattr('admin') | list | length > 1 and 'ann' in users | map(attribute='name')
+    - template: {src: t.j2, dest: "{{ out }}/t"}

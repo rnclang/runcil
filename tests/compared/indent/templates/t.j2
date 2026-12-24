@@ -1,0 +1,12 @@
+{% for v in vh %}
+<V {{ v.n }}>
+{% if v.extra is defined %}
+{{ v.extra | indent(width=2, first=True) }}
+{% endif %}
+{% if v.al is defined %}
+  al {{ v.al }}
+{% endif %}
+</V>
+{% endfor %}
+  {{ long | indent(2) }}
+end

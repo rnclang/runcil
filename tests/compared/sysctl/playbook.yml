@@ -1,0 +1,19 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    pairs: [{name: net.a, value: "1 2  3"}, {name: net.b, value: "7"}]
+    load: true
+  tasks:
+    # The stand-in of bin/ keeps the values of the kernel in this file.
+    - copy: {dest: "{{ out }}/kernel", content: "vm.swappiness = 0\nvm.x = 1\nnet.a = 0\nnet.b = 7\nnet.c = 0\n"}
+    - copy: {dest: "{{ out }}/conf", content: "# keep\nvm.x=1\nnet.b = 7\n"}
+    - ansible.posix.sysctl: {name: vm.swappiness, value: 60, sysctl_file: "{{ out }}/conf"}
+      register: one
+    - ansible.posix.sysctl: {name: vm.swappiness, value: 60, sysctl_file: "{{ out }}/conf"}
+      register: two
+    - ansible.posix.sysctl: {name: net.c, value: yes, sysctl_file: "{{ out }}/conf", sysctl_set: yes, reload: no}
+      register: three
+    - sysctl: {name: "{{ item.name }}", value: "{{ item.value }}", sysctl_file: "{{ out }}/conf", sysctl_set: true, reload: "{{ load }}"}
+      loop: "{{ pairs }}"
+    - copy: {dest: "{{ out }}/changed", content: "{{ one is changed }} {{ two is changed }} {{ three is changed }}"}

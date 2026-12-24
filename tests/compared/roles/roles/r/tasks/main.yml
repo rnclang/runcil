@@ -1,0 +1,3 @@
+- copy: {dest: "{{ dest }}-{{ i.name }}", content: "{{ i.name }} {{ i.alias | default('none') }}"}
+  loop: "{{ vhosts }}"
+  loop_control: {loop_var: i}
