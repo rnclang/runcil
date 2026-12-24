@@ -17,7 +17,7 @@ template site_conf:
 
     section item_cache_lines:
         when: item_cache has value
-        text: "expires $item_cache;"
+        text: "    expires $item_cache;"
 
     source: "./templates/site.conf.rclt"
 

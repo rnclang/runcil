@@ -1,5 +1,5 @@
 server {
     server_name $item_name;
     root $item_root;
-    $[item_cache_lines]
+$[item_cache_lines]
 }

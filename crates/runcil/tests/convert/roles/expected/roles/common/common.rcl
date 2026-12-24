@@ -14,6 +14,9 @@ template motd:
     param inventory_hostname: string
     param common_timezone: string
 
+    section last_line:
+        text: "Time zone: $common_timezone"
+
     source: "./templates/motd.rclt"
 
 package common_packages:

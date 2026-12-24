@@ -580,6 +580,15 @@ marks of Jinja2 becomes a resource, and so does one that has only comments
 - The module `template` removes the line break after a tag, and the
   converted template does the same. So a line that ends with a tag is joined
   with the next one, also where the author of the playbook did not expect it.
+- The lines of a block have the spaces that Ansible writes. `$[...]` puts its
+  spaces before every line, and Ansible indents only the first line of a value.
+  So the spaces stand in the text of the section where a value in it can bring a
+  line break.
+- Ansible adds line breaks until the file has as many at its end as the
+  template. Where that depends on the value in the last line, the line becomes
+  the section `last_line`: `{{ extra_config }}` at the end gives no line if the
+  value is empty. A file for which the converter cannot tell the number, such as
+  one that has only blocks and an empty line after them, gets a note.
 - `{{ ansible_managed }}` is the text `Ansible managed`.
 - Every other tag, such as `set`, `macro`, `include` and `raw`, the variable
   `loop`, a loop over the items of a mapping, and a template that is not in

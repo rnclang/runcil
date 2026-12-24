@@ -1,0 +1,9 @@
+server {
+  {% if fast %}
+    {% if fast %}
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    {% endif %}
+    root /data;
+  {% endif %}
+}

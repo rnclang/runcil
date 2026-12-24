@@ -4001,6 +4001,136 @@ const ROWS: &[Row] = &[
         ],
     },
     Row {
+        name: "blocks of a template that end inside of a line",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {fast: true, nodes: [{name: a, tls: true}, {name: b, tls: false}]}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n    - template: {src: c.j2, dest: /etc/c}\n",
+            ),
+            (
+                "templates/a.j2",
+                "{% for n in nodes %}\nserver {{ n.name }}{% if n.tls %} ssl{% endif %}\n{% if n.tls %}\n  cert x\n{% endif %}\n{% endfor %}\nend\n",
+            ),
+            (
+                "templates/b.j2",
+                "{% for n in nodes %}\nserver {{ n.name }} \n  {% if n.tls %}\n  tls on;\n{% endif %}\n{% endfor %}\nend\n",
+            ),
+            (
+                "templates/c.j2",
+                "{% if fast %}\na\nb {% if not fast %}x{% endif %}\n{% if not fast %}\ny\n{% endif %}\n{% endif %}\nc\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "$(join([\"server $(n.name)$(\" ssl\" if n.tls else \"\")$(\"  cert x\\n\" if n.tls else \"\")\" for n in nodes], \"\"))end\n",
+            "$(join([\"server $(n.name) \\n  $(\"  tls on;\\n\" if n.tls else \"\")\" for n in nodes], \"\"))end\n",
+            "$(\"a\\nb $(\"x\" if not fast else \"\")$(\"y\\n\" if not fast else \"\")\" if fast else \"\")c\n",
+        ],
+        lacks: &["section", "\0", "u0000"],
+    },
+    Row {
+        name: "the spaces before the lines of a block",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {fast: true, names: [x, y]}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n    - template: {src: c.j2, dest: /etc/c}\n    - template: {src: d.j2, dest: /etc/d}\n",
+            ),
+            (
+                "templates/a.j2",
+                "{% for n in names %}\n    listen {{ n }};\n      port 80;\n{% endfor %}\nend\n",
+            ),
+            (
+                "templates/b.j2",
+                "{% if fast %}\n    {{ key }}\n{% endif %}\nend\n",
+            ),
+            (
+                "templates/c.j2",
+                "{% if fast %}\n    listen {{ key }};\n      port 80;\n{% endif %}\nend\n",
+            ),
+            (
+                "templates/d.j2",
+                "{% if fast %}\n  a\n  \n  b\n{% endif %}\nend\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "            listen $n;\n              port 80;\n",
+            "    $[names_lines]\nend\n",
+            "text: f|\n                $key\n",
+            "$[fast_lines]\nend\n",
+            "                listen $key;\n                  port 80;\n",
+            "text: \"  a\\n  \\n  b\"",
+        ],
+        lacks: &["    $[fast_lines]"],
+    },
+    Row {
+        name: "the line breaks at the end of a template",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {fast: true, port: 80, none_of_them: []}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n    - template: {src: c.j2, dest: /etc/c}\n    - template: {src: d.j2, dest: /etc/d}\n    - template: {src: e.j2, dest: /etc/e}\n    - template: {src: f.j2, dest: /etc/f}\n    - template: {src: g.j2, dest: /etc/g}\n",
+            ),
+            ("templates/a.j2", "x\n{{ extra_config | default('') }}\n"),
+            (
+                "templates/b.j2",
+                "listen {% if fast %}80{% else %}81{% endif %}\n\n",
+            ),
+            ("templates/c.j2", "{{ port }}\n"),
+            ("templates/d.j2", "port = {{ port }}\n"),
+            ("templates/e.j2", "\n"),
+            (
+                "templates/g.j2",
+                "{{ ansible_distribution_major_version }}\n",
+            ),
+            (
+                "templates/f.j2",
+                "{% for n in none_of_them %}\nserver {{ n }}\n{% endfor %}\n\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "when: extra_config != \"\"\n        text: extra_config",
+            "x\n$[last_line]\n",
+            "listen $(\"80\" if fast else \"81\")\n\n",
+            "port = $port\n",
+            "$distribution_major_version\n",
+            "a.yml:10: note: the file can have one line break more or less at its end than with Ansible, because the number depends on the values: end the template f.j2 with a line of text",
+        ],
+        lacks: &[
+            "a.yml:5: note: the file can",
+            "a.yml:6: note: the file",
+            "a.yml:7: note: the file",
+            "a.yml:8: note: the file",
+            "a.yml:9: note: the file",
+        ],
+    },
+    Row {
+        name: "a character U+0000 in a template",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {fast: true}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n    - template: {src: c.j2, dest: /etc/c}\n",
+            ),
+            ("templates/a.j2", "{% if fast %}\na\0b\n{% endif %}\nend\n"),
+            (
+                "templates/b.j2",
+                "{% if fast %}\na{{ '\\x00' }}b\n{% endif %}\nend\n",
+            ),
+            ("templates/c.j2", "a {{ fast | ternary('\\0', 'b') }}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: the template a.j2 has carriage returns, a byte order mark or a character U+0000",
+            "a.yml:6: not converted: ",
+            "a.yml:7: not converted: ",
+        ],
+        lacks: &["\0", "render("],
+    },
+    Row {
         name: "the options of a template in its first line",
         files: &[
             (
@@ -4042,7 +4172,7 @@ const ROWS: &[Row] = &[
             "3 $(regex.replace(file, '\\.conf$', \"\"))a\\tb",
             "4 $(replace(text, '\\n', \"-\"))",
             "when: text != \"a\\nb\"",
-            "$(replace(text, \"\\n\", \"-\"))",
+            "text: replace(text, \"\\n\", \"-\")",
         ],
         lacks: &[],
     },

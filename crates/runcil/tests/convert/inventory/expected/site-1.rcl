@@ -15,6 +15,9 @@ template timesyncd_conf:
     param ntp_servers: list[string]
     param domain: string
 
+    section last_line:
+        text: "# $domain"
+
     source: "./templates/timesyncd.conf.rclt"
 
 handler restart_timesyncd:

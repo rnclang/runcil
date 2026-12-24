@@ -1,5 +1,5 @@
-# Writes templates whose blocks end with empty lines or write nothing, and
-# texts with backslashes.
+# Writes templates whose blocks end with empty lines, end inside of a line or
+# write nothing, values with several lines, and texts with backslashes.
 - name: Blocks of templates
   hosts: all
   gather_facts: false
@@ -10,6 +10,9 @@
     debug: false
     level: info
     closed: "line\n"
+    nothing: ""
+    workers: 3
+    nodes: [{name: a, tls: true}, {name: b, tls: false}]
     text: "a\nb"
     file: site.conf
   tasks:
@@ -62,6 +65,56 @@
       template:
         src: only_comment.j2
         dest: /srv/blocks/only_comment
+
+    - name: Write joined
+      template:
+        src: joined.j2
+        dest: /srv/blocks/joined
+
+    - name: Write spaces
+      template:
+        src: spaces.j2
+        dest: /srv/blocks/spaces
+
+    - name: Write indent
+      template:
+        src: indent.j2
+        dest: /srv/blocks/indent
+
+    - name: Write lines
+      template:
+        src: lines.j2
+        dest: /srv/blocks/lines
+
+    - name: Write extra
+      template:
+        src: extra.j2
+        dest: /srv/blocks/extra
+
+    - name: Write extra given
+      template:
+        src: extra_given.j2
+        dest: /srv/blocks/extra_given
+
+    - name: Write port
+      template:
+        src: port.j2
+        dest: /srv/blocks/port
+
+    - name: Write dash
+      template:
+        src: dash.j2
+        dest: /srv/blocks/dash
+
+    - name: Write number
+      template:
+        src: number.j2
+        dest: /srv/blocks/number
+
+    - name: Write line break
+      template:
+        src: line_break.j2
+        dest: /srv/blocks/line_break
 
     - name: Write the text plain
       copy:

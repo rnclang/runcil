@@ -609,18 +609,13 @@ pub enum Piece {
     Tag(String, usize),
 }
 
-impl Piece {
-    /// The text of a piece that is one.
-    pub fn text(&self) -> &str {
-        match self {
-            Piece::Text(t) => t,
-            Piece::Insert(_) | Piece::Tag(..) => "",
-        }
-    }
-}
-
 /// The marks of a template and what closes them.
 const MARKS: [(&str, &str); 3] = [("{{", "}}"), ("{%", "%}"), ("{#", "#}")];
+
+/// Whether Ansible gives the text to Jinja2.
+pub fn has_marks(text: &str) -> bool {
+    text.starts_with(HEADER) || MARKS.iter().any(|(open, _)| text.contains(open))
+}
 
 /// The first line of a template with options for Jinja2.
 pub const HEADER: &str = "#jinja2:";

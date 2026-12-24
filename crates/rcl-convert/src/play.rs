@@ -678,9 +678,10 @@ impl<'a> Play<'a> {
     }
 
     /// Binds the name of a loop of a template.
-    pub(crate) fn push_local(&mut self, name: &str, ident: &str, ty: Ty) {
+    pub(crate) fn push_local(&mut self, name: &str, ident: &str, ty: Ty, given: Given) {
         let binding = Binding {
             fact: true,
+            given,
             ..Binding::new(ident.to_owned(), ty)
         };
         self.st
