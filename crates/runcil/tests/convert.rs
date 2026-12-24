@@ -5996,6 +5996,38 @@ const ROWS: &[Row] = &[
         ],
         lacks: &["main_3"],
     },
+    Row {
+        name: "repositories that are switched off",
+        files: &[(
+            "play.yml",
+            "- hosts: all\n  vars: {off: \"\", two: \"remi,epel\", list: [crb]}\n  tasks:\n    - yum: {name: a, enablerepo: \"epel,crb\", update_cache: yes}\n    - dnf: {name: b, enablerepo: [remi]}\n    - package: {name: c, enablerepo: \"{{ off | default(omit, true) }}\"}\n    - package: {name: d, enablerepo: \"{{ given | default(omit, true) }}\"}\n    - package: {name: e, enablerepo: \"{{ maybe | default(omit) }}\"}\n    - dnf: {name: f, enablerepo: \"{{ two }}\"}\n    - dnf: {name: g, enablerepo: \"{{ list }}\"}\n    - dnf: {name: h, enablerepo: \"\"}\n",
+        )],
+        paths: &["play.yml"],
+        status: 0,
+        has: &[
+            "package \"a\":\n    refresh: true\n    enableRepositories: [\"epel\", \"crb\"]\n",
+            "package \"b\":\n    enableRepositories: [\"remi\"]\n",
+            "    enableRepositories: [r for r in split(args.given ?? \"\", \",\") when r != \"\"]\n",
+            "    enableRepositories: [r for r in split(two, \",\") when r != \"\"]\n",
+            "    enableRepositories: list\n",
+        ],
+        lacks: &["package \"h\":"],
+    },
+    Row {
+        name: "repositories of an upgrade and of apt",
+        files: &[(
+            "play.yml",
+            "- hosts: all\n  tasks:\n    - dnf: {name: \"*\", state: latest, enablerepo: epel}\n    - apt: {name: a, enablerepo: epel}\n    - dnf: {name: a, disablerepo: epel}\n",
+        )],
+        paths: &["play.yml"],
+        status: 1,
+        has: &[
+            "play.yml:3: not converted: the option enablerepo of dnf is not converted",
+            "play.yml:4: not converted: the option enablerepo of apt is not converted",
+            "play.yml:5: not converted: the option disablerepo of dnf is not converted",
+        ],
+        lacks: &[],
+    },
 ];
 
 #[test]

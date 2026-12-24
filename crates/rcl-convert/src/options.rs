@@ -30,7 +30,7 @@ impl Play<'_> {
     }
 
     /// The value of an option that shows it. `t` is computed from `a`.
-    fn open(&self, a: &Arg, t: Typed) -> Result<Typed, Reason> {
+    pub fn open(&self, a: &Arg, t: Typed) -> Result<Typed, Reason> {
         if !t.secret {
             return Ok(t);
         }

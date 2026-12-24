@@ -3,11 +3,13 @@ param name: string
 param state: string = "present"
 param exact: string? = null
 param refresh: bool = false
+param repository: string? = null
 
 package name as step:
     state: state
     version: exact
     refresh: refresh
+    enableRepositories: [repository] if repository != null else []
 
 outputs:
     changed: step.changed
