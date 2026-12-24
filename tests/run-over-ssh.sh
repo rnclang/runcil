@@ -244,8 +244,9 @@ for server in jump alpine; do
     grep -q "Success" "$work/err" || fail "the report of the run on $server has no end"
     "$runcil" attach "$server" >"$work/out" 2>"$work/err" || fail "attach does not show the run on $server"
     steps "$work/err"
-    if $docker exec "$RCL_TEST_SSH_PREFIX-$server" grep -r -q not-a-real-token /home /tmp /var; then
-        fail "a file on $server has the secret"
-    fi
+    # The code 1 says that no file has it, and 2 that grep could not look.
+    status=0
+    $docker exec "$RCL_TEST_SSH_PREFIX-$server" grep -r -q -s not-a-real-token /home /tmp /var/tmp || status=$?
+    [ "$status" = 1 ] || fail "the search for the secret in the files on $server ended with the status $status"
 done
 echo "run-over-ssh.sh: the scenarios behave as expected"

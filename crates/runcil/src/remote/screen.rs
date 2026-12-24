@@ -1,5 +1,6 @@
 //! Where the report of a remote run goes: standard error of this tool.
 
+use super::signals::Ends;
 use std::io::{self, IsTerminal, Write};
 
 /// Writes the bytes of a report. The program writes for a terminal if this
@@ -18,11 +19,11 @@ pub struct Screen<W> {
     events: Option<bool>,
 }
 
-impl Screen<io::Stderr> {
+impl Screen<Ends<io::Stderr>> {
     /// The standard error of this process.
-    pub fn stderr() -> Screen<io::Stderr> {
+    pub fn stderr() -> Screen<Ends<io::Stderr>> {
         let terminal = io::stderr().is_terminal();
-        Screen::new(io::stderr(), terminal)
+        Screen::new(Ends(io::stderr()), terminal)
     }
 }
 

@@ -29,6 +29,7 @@ const HANG: Duration = Duration::from_secs(60);
 /// - `drop N`: the connection is lost after N bytes of the input behind the
 ///   script.
 /// - `deaf`: nothing comes from this side, and nobody notices.
+/// - `late`: as `pass`, but the reports on the machine are gone by now.
 const SSH: &str = r#"#!/bin/sh
 echo "$*" >>"$FAR/calls"
 while :; do
@@ -52,6 +53,7 @@ size=${1#*count=}
 size=${size%% *}
 case "$plan" in
 deaf) exec sleep 60 ;;
+late) rm -rf .local/state/runcil/remote/runs/*; exec sh -c "$1" ;;
 refuse) echo "ssh: connect to host $FAR: Connection refused" >&2; exit 255 ;;
 cut | freeze)
     rm -f "$FAR/pipe"
@@ -221,17 +223,10 @@ fn a_run_on_another_machine_looks_like_one_here() {
     assert_eq!(far.home("starts"), "start\n".repeat(3));
     // The program works in the home directory, with the umask of the login and
     // an empty input.
-    // SAFETY: umask(2) cannot fail, and the second call restores it.
-    let umask = unsafe {
-        let old = libc::umask(0);
-        libc::umask(old);
-        old
-    };
+    let umask = Command::new("sh").args(["-c", "umask"]).output().unwrap();
+    let umask = text(&umask.stdout);
     let home = far.dir.join("home").canonicalize().unwrap();
-    assert_eq!(
-        far.home("world"),
-        format!("{umask:04o}\n{}\n", home.display())
-    );
+    assert_eq!(far.home("world"), format!("{umask}{}\n", home.display()));
     // The program goes over once.
     let programs = fs::read_dir(home.join(".local/state/runcil/remote/programs")).unwrap();
     assert_eq!(programs.count(), 2, "the program and the time of its use");
@@ -422,6 +417,9 @@ fn old_files_go() {
     make("runs/ended/report", 31);
     make("runs/gone/report", 31);
     make("runs/young/report", 29);
+    // A program that wrote its last line long before its end.
+    make("runs/quiet/report", 40);
+    make("runs/quiet/status", 1);
     make("runs/cut/x", 1);
     make("runs/started/x", 0);
     // A file of the arguments with the name of a report.
@@ -440,6 +438,7 @@ fn old_files_go() {
         ("runs/ended", false),
         ("runs/gone", false),
         ("runs/young", true),
+        ("runs/quiet", true),
         ("runs/cut", false),
         ("runs/started", true),
         ("runs/lives/files/0/report", true),
@@ -475,7 +474,7 @@ fn the_secrets_come_from_here() {
         .current_dir(far.dir.join("home"))
         .output()
         .unwrap();
-    assert_eq!(text(&found.stdout), "", "a file has the secret");
+    assert_eq!(found.status.code(), Some(1), "{}", report(&found));
 
     // The object of --secrets-fd comes before the command of the manifest, and
     // an option for one secret before both. The descriptor stays here.
@@ -536,6 +535,10 @@ fn the_secrets_come_from_here() {
         assert_eq!(output.status.code(), Some(2), "{args:?}: {all}");
     }
 
+    let asks = far.runcil(&["run", "--remote=far", "--ask-password", "login.rcl"]);
+    assert!(report(&asks).contains("needs a terminal"));
+    assert_eq!(asks.status.code(), Some(2));
+
     let missing = far.runcil(&[
         "run",
         "--remote=far",
@@ -578,6 +581,20 @@ fn the_key_for_the_hosts_comes_from_here() {
     assert_eq!(far.home("secrets"), "{\"identity\":\"not a real key\"}\n");
     let out = text(&output.stdout);
     assert!(!out.contains("secret-file"), "{out}");
+}
+
+/// A computer that slept for a month connects again. The machine has removed
+/// the report meanwhile, and the scenario does not run twice.
+#[test]
+fn a_report_that_is_gone_starts_nothing() {
+    let ready = Far::new("late-ready", &[]).ready();
+    let cut = format!("cut {}", ready + 60);
+    let far = Far::new("late", &["pass", "pass", &cut, "late"]);
+    let output = far.runcil(&["run", "--remote=far", "hello.rcl"]);
+    let all = report(&output);
+    assert!(all.contains("the machine has no run"), "{all}");
+    assert_eq!(output.status.code(), Some(2), "{all}");
+    assert_eq!(far.home("starts"), "start\n");
 }
 
 /// The id that a message of `run` names.
@@ -706,6 +723,26 @@ fn a_signal_ends_a_call_that_takes_nothing() {
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     assert_eq!(child.wait().unwrap().code(), Some(1));
     assert!(start.elapsed() < Duration::from_secs(20));
+
+    // The run has ended, and nobody reads its output.
+    let far = Far::new("full", &[]);
+    // Linux takes 128 KiB in one argument.
+    let long = "x".repeat(100_000);
+    let args = ["run", "--remote=far", "hello.rcl", "--", &long, &long];
+    let mut command = far.command(&args);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    until("the run does not end", || {
+        far.runs().iter().any(|r| r.join("status").exists())
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    // SAFETY: as above.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    let mut all = String::new();
+    let mut err = child.stderr.take().unwrap();
+    err.read_to_string(&mut all).unwrap();
+    assert!(all.contains("its output is not complete here"), "{all}");
 }
 
 #[test]

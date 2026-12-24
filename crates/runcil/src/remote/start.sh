@@ -43,10 +43,12 @@ if [ ! -e "$rr_run/report" ]; then
 			[ -n "$(find "$rr_f.used" -mtime -7 2>/dev/null)" ] || rm -f "$rr_f" "$rr_f.used"
 		done
 		for rr_f in runs/*; do
-			if [ -e "$rr_f/report" ]; then
+			if [ -e "$rr_f/status" ]; then
+				# The time of its end. A program can be quiet for long.
+				[ -n "$(find "$rr_f/status" -mtime +29 2>/dev/null)" ] || continue
+			elif [ -e "$rr_f/report" ]; then
 				rr_n=99
-				[ -n "$(find "$rr_f/report" -mtime +29 2>/dev/null)" ] &&
-					{ [ -e "$rr_f/status" ] || ! rr_lives "$rr_f"; } || continue
+				[ -n "$(find "$rr_f/report" -mtime +29 2>/dev/null)" ] && ! rr_lives "$rr_f" || continue
 			else
 				[ -n "$(find "$rr_f" -prune -mtime +0 2>/dev/null)" ] || continue
 			fi

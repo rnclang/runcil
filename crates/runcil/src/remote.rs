@@ -11,7 +11,9 @@ mod screen;
 pub mod signals;
 
 use std::fmt::Write as _;
+use std::fs::File;
 use std::io::{IsTerminal, Write as _};
+use std::os::fd::AsFd as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -292,7 +294,12 @@ impl Place {
                 ("rr_secrets", flag(program.args.secrets)),
                 ("rr_plain", flag(program.args.no_color)),
             ];
-            self.script(&values, &functions, START)
+            match watch.started {
+                // The report of a run that ended long ago can be gone. START
+                // would run the scenario again.
+                true => self.script(&values, "", ATTACH),
+                false => self.script(&values, &functions, START),
+            }
         };
         let mut watch = Watch::new(self, Some(id.clone()));
         watch.files = &program.args.files;
@@ -472,7 +479,7 @@ struct Watch<'a> {
     lost: Option<(Instant, String)>,
     /// The number of tries since the last answer.
     tries: usize,
-    screen: Screen<std::io::Stderr>,
+    screen: Screen<signals::Ends<std::io::Stderr>>,
     /// The output of the scenario.
     output: Vec<u8>,
 }
@@ -639,6 +646,7 @@ impl<'a> Watch<'a> {
 
     /// What a person has to know when this tool ends before the run.
     fn left(&mut self) -> Failure {
+        signals::release();
         self.screen.end();
         let host = &self.place.host.name;
         let id = self.id.as_deref().unwrap_or("");
@@ -662,8 +670,20 @@ impl<'a> Watch<'a> {
                 self.place.host.name
             )));
         };
-        let mut out = std::io::stdout().lock();
-        match out.write_all(&self.output).and_then(|()| out.flush()) {
+        // Without the buffer of the library, which would be written at the end
+        // of this process also after a signal.
+        let out = std::io::stdout().as_fd().try_clone_to_owned()?;
+        match signals::Ends(File::from(out)).write_all(&self.output) {
+            Err(_) if signals::came() => {
+                signals::release();
+                return Err(Failure::Error(format!(
+                    "The run at {} has ended, and its output is not complete here.\n  \
+                     To see it: {}",
+                    self.place.host.name,
+                    self.place
+                        .command("attach", self.id.as_deref().unwrap_or(""))
+                )));
+            }
             Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => return Err(e.into()),
             _ => {}
         }

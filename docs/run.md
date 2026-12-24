@@ -208,8 +208,9 @@ runcil: The run goes on at deploy@app1.example.com.
 - Secrets come from the sources of the next section, on this computer. Without
   a source `runcil` asks for the value. It sends the values through the
   connection, and no file and no command line there has them.
-- The file of `--identity-file` comes from this computer too, and `runcil` asks
-  here for the passwords of `--ask-password` and `--ask-become-password`.
+- The file of `--identity-file` comes from this computer too. The options
+  `--ask-password` and `--ask-become-password` are errors with `--remote`: the
+  program there has no terminal to ask on.
 
 The machine needs `sh` with the usual tools, and x86-64 or ARM64 with Linux or
 macOS. Programs and reports are in `~/.local/state/runcil/remote`, or below

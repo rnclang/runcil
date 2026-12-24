@@ -1,6 +1,7 @@
 //! The signals that end this tool while a run goes on elsewhere. They end the
 //! tool, and not the run (tool.md, section "What the tool shows").
 
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 /// The last signal that came, or 0.
@@ -17,6 +18,23 @@ const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 pub fn hold() {
     for signal in SIGNALS {
         let _ = replace(signal);
+    }
+}
+
+/// The tool ends now. The next signal ends it also if nobody reads its last
+/// words.
+pub fn release() {
+    for signal in SIGNALS {
+        // SAFETY: both structures are valid, and zeros are the default of a
+        // signal.
+        unsafe {
+            let mut now: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(signal, std::ptr::null(), &raw mut now);
+            if now.sa_sigaction != libc::SIG_IGN {
+                let default: libc::sigaction = std::mem::zeroed();
+                libc::sigaction(signal, &raw const default, std::ptr::null_mut());
+            }
+        }
     }
 }
 
@@ -67,4 +85,29 @@ impl Drop for Held {
 /// Whether one of them came.
 pub fn came() -> bool {
     CAME.load(Ordering::Relaxed) != 0
+}
+
+/// A writer that a signal ends while nobody reads. `write_all` would begin
+/// again after each one.
+pub struct Ends<W>(pub W);
+
+impl<W: Write> Write for Ends<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.0.write(bytes).map_err(ended)? {
+            // The signal came when a part was written.
+            count if count < bytes.len() && came() => Err(ended(io::ErrorKind::Interrupted.into())),
+            count => Ok(count),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush().map_err(ended)
+    }
+}
+
+fn ended(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::Interrupted if came() => io::Error::other("a signal came"),
+        _ => error,
+    }
 }
