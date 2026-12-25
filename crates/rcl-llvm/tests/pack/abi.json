@@ -1111,6 +1111,61 @@
       "result": "void"
     },
     {
+      "name": "rcl_library_cancel",
+      "params": [
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_library_create",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "ptr"
+    },
+    {
+      "name": "rcl_library_describe",
+      "params": [
+        "ptr",
+        "ptr",
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_library_destroy",
+      "params": [
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_library_hosts",
+      "params": [
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
+      "name": "rcl_library_perform",
+      "params": [
+        "ptr"
+      ],
+      "result": "i32"
+    },
+    {
+      "name": "rcl_library_result",
+      "params": [
+        "ptr",
+        "ptr"
+      ],
+      "result": "void"
+    },
+    {
       "name": "rcl_list_concat",
       "params": [
         "ptr",
@@ -1210,6 +1265,16 @@
         "ptr"
       ],
       "result": "void"
+    },
+    {
+      "name": "rcl_one_line",
+      "params": [
+        "ptr",
+        "i32",
+        "ptr",
+        "ptr"
+      ],
+      "result": "i32"
     },
     {
       "name": "rcl_rec_get",
@@ -2048,6 +2113,7 @@
     "given": 2,
     "maxFailures": 4,
     "option": 0,
+    "plays": 7,
     "prompt": 6,
     "user": 5
   },
@@ -2483,7 +2549,19 @@
           "optional": true
         },
         {
+          "name": "select_count",
+          "optional": true
+        },
+        {
           "name": "selection",
+          "optional": true
+        },
+        {
+          "name": "tool",
+          "optional": true
+        },
+        {
+          "name": "tool_len",
           "optional": true
         }
       ],
@@ -2654,9 +2732,38 @@
         {
           "name": "once",
           "optional": true
+        },
+        {
+          "name": "manages",
+          "optional": true
         }
       ],
       "name": "rcl_module"
+    },
+    {
+      "fields": [
+        {
+          "name": "kind",
+          "optional": false
+        },
+        {
+          "name": "kind_len",
+          "optional": false
+        },
+        {
+          "name": "key",
+          "optional": true
+        },
+        {
+          "name": "key_count",
+          "optional": true
+        },
+        {
+          "name": "part",
+          "optional": true
+        }
+      ],
+      "name": "rcl_manages"
     },
     {
       "fields": [

@@ -26,6 +26,7 @@ mod modules;
 mod options;
 mod over;
 mod play;
+mod plays;
 mod results;
 mod roles;
 mod sets;
@@ -309,8 +310,9 @@ pub struct Module {
     pub report: Vec<Line>,
     /// The entries of a playbook that a run cannot have next to its play.
     pub refused: Vec<Line>,
-    /// Where the play runs, for a playbook.
-    pub hosts: Option<Hosts>,
+    /// The scenario of each play, and where the play runs, for a playbook. One
+    /// play is the module itself.
+    pub plays: Vec<(PathBuf, Hosts)>,
     /// Which steps work through `sudo`.
     pub sudo: Sudo,
     /// The inventory of the run, or why no run can have it. Its files have the
@@ -337,17 +339,38 @@ pub struct Limits {
 /// in its path. A file above the limits is not read. An error with a place is
 /// one of the syntax of YAML.
 pub fn module(root: &Path, path: &str, limits: Limits, use_: Use<'_>) -> Result<Module, Error> {
+    let (first, types) = attempt(root, path, limits, use_, HashMap::new())?;
+    if types.is_empty() {
+        return Ok(first);
+    }
+    // A play that says nothing about a variable takes the type of another one.
+    let gaps = |module: &Module| module.report.iter().filter(|l| l.is_gap()).count();
+    let (second, _) = attempt(root, path, limits, use_, types)?;
+    let better = second.refused.len() < first.refused.len() && gaps(&second) <= gaps(&first);
+    Ok(if better { second } else { first })
+}
+
+/// Converts the file. `types` has types for variables of several plays, and
+/// the result those that the plays can agree on.
+fn attempt(
+    root: &Path,
+    path: &str,
+    limits: Limits,
+    use_: Use<'_>,
+    types: HashMap<String, typed::Ty>,
+) -> Result<(Module, HashMap<String, typed::Ty>), Error> {
     let mut refused = Vec::new();
-    let mut hosts = None;
+    let mut joined = plays::Joined::default();
     let mut sudo = Sudo::default();
     let project = Project::traced(use_ == Use::Run);
+    project.agree(types);
     // The variables of the hosts decide the types of the parameters, so they
     // are read first. The files need not be in the project.
     let inventory = if let Use::Over(given) = use_ {
         let file = root.join(path);
         let dir = file.parent().filter(|_| is_playbook(&file));
         let dirs: Vec<PathBuf> = dir.map(Path::to_owned).into_iter().collect();
-        Some(given.read(&project, &dirs))
+        Some(given.read(&project, &dirs, &plays::local_hosts(&file)))
     } else {
         None
     };
@@ -376,10 +399,8 @@ pub fn module(root: &Path, path: &str, limits: Limits, use_: Use<'_>) -> Result<
                 "the file is no playbook and no list of tasks of Ansible",
             ));
         }
-        if let Some((play, asks)) = only_play(&project, path, &text, use_, &mut refused)? {
-            hosts = Some(play);
-            sudo = become_user::sudo(&asks, &Elevation::outside());
-        }
+        joined = plays::join(&project, path, &text, use_, &mut refused)?;
+        sudo = become_user::sudo(&joined.asks, &Elevation::outside());
         project.finish()
     });
     let Conversion {
@@ -395,17 +416,18 @@ pub fn module(root: &Path, path: &str, limits: Limits, use_: Use<'_>) -> Result<
     let entry = files.iter().rposition(top);
     let entry = files.remove(entry.ok_or_else(|| Error::new("the input gives no module"))?);
     files.insert(0, entry);
-    Ok(Module {
+    let module = Module {
         files,
         origins,
         report,
         refused,
-        hosts,
+        plays: joined.plays,
         sudo,
         inventory,
         read: root.read,
         outside: root.outside,
-    })
+    };
+    Ok((module, joined.types))
 }
 
 /// Whether the file `path` with this text is a list of tasks and not of plays.
@@ -478,50 +500,6 @@ fn is_playbook(file: &Path) -> bool {
         let list = yaml::parse(&text).is_ok_and(|doc| doc.items().is_some());
         list && holds_tasks(file, &text, 0).is_ok_and(|tasks| !tasks)
     })
-}
-
-/// Converts the play of the playbook `path` for a run of it, and gives the
-/// entries of the playbook that such a run cannot have.
-fn only_play(
-    project: &Project,
-    path: &Path,
-    text: &str,
-    use_: Use<'_>,
-    refused: &mut Vec<Line>,
-) -> Result<Option<(Hosts, Vec<become_user::Ask>)>, Error> {
-    let input = Playbook::read(project, path, text)?;
-    let play = input.plays.iter().position(|p| !imports(p));
-    for (i, node) in input.plays.iter().enumerate() {
-        let text = if imports(node) {
-            "a run has one play and imports no playbook: run that playbook itself"
-        } else if Some(i) == play {
-            continue;
-        } else {
-            "a run has one play, and this is another one: write it into a playbook of its own"
-        };
-        refused.push(Line {
-            file: input.shown.clone(),
-            line: node.line,
-            kind: Kind::NotConverted,
-            text: text.to_owned(),
-        });
-    }
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let name = PathBuf::from(format!("{stem}.rcl"));
-    let found = play.filter(|i| input.plays[*i].get("hosts").is_some());
-    if let Some(play) = play.filter(|_| found.is_none()) {
-        refused.push(input.without_hosts(&input.plays[play]));
-    }
-    let Some(play) = found else {
-        project.write(&name, &source::File::default())?;
-        return Ok(None);
-    };
-    let hosts = hosts(&input.shown, &input.plays[play]);
-    if !matches!(use_, Use::Over(_)) && !(project.is_run() && hosts.local) {
-        variable_files(project, path);
-    }
-    let asks = input.play(project, play, &name)?;
-    Ok(Some((hosts, asks)))
 }
 
 /// Whether the host is the machine of the tool.
@@ -649,24 +627,24 @@ impl Playbook {
 
     /// Converts the play with this index into the scenario `name`, and gives
     /// what its steps need.
-    fn play(
-        &self,
-        project: &Project,
-        index: usize,
-        name: &Path,
-    ) -> Result<Vec<become_user::Ask>, Error> {
+    fn play(&self, project: &Project, index: usize, name: &Path) -> Result<plays::Done, Error> {
         let end = self.plays.get(index + 1).map_or(self.end, |n| n.line);
         project.runs_on(hosts(&self.shown, &self.plays[index]));
         let mut play = play::Play::new(project, self.input.clone(), &self.dir, Path::new(""));
         let file = play.play(&self.plays[index], end);
         project.report(&mut play.st.lines);
+        let mut done = play.done(&self.plays[index]);
         if let Some(file) = file {
             for (path, bytes) in play.st.resources.drain(..) {
                 project.add(path, bytes)?;
             }
             project.write(name, &file)?;
+            done.steps = file.has_steps();
+            for (take, param) in &mut done.takes {
+                *param = file.params.iter().find(|p| p.name == take.ident).cloned();
+            }
         }
-        Ok(play.asks)
+        Ok(done)
     }
 }
 

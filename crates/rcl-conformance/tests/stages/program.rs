@@ -225,7 +225,7 @@ impl Programs {
         let os = hosts.map(|h| h.os.clone().unwrap_or_else(|| "linux".to_owned()));
         let mut plan = checked(&project, os)?;
         if let Some(login) = hosts {
-            let wrapper = Wrapper::new(&plan, login);
+            let wrapper = Wrapper::new(&plan, login, &[]);
             project = Project::wrapped_memory(&wrapper, source.entry, source.files, target, limits)
                 .map_err(load)?;
             let entry = plan;

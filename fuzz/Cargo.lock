@@ -214,7 +214,7 @@ dependencies = [
 [[package]]
 name = "rcl-spec"
 version = "0.0.0"
-source = "git+https://github.com/rnclang/runtime?rev=7d767f779c620232882b4967d43fb411cbee8848#7d767f779c620232882b4967d43fb411cbee8848"
+source = "git+https://github.com/rnclang/runtime?rev=5c7441253c3c43d9d91d5598a6ce165ccd9940fb#5c7441253c3c43d9d91d5598a6ce165ccd9940fb"
 dependencies = [
  "sha2",
 ]
@@ -229,7 +229,7 @@ dependencies = [
 [[package]]
 name = "rcl-value"
 version = "0.0.0"
-source = "git+https://github.com/rnclang/runtime?rev=7d767f779c620232882b4967d43fb411cbee8848#7d767f779c620232882b4967d43fb411cbee8848"
+source = "git+https://github.com/rnclang/runtime?rev=5c7441253c3c43d9d91d5598a6ce165ccd9940fb#5c7441253c3c43d9d91d5598a6ce165ccd9940fb"
 dependencies = [
  "regex-lite",
  "saphyr-parser",

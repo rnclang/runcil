@@ -219,10 +219,15 @@ impl Play<'_> {
     /// The names that the tasks below `node` set: with `register`, with
     /// `set_fact`, and with `include_vars`.
     pub(crate) fn sets(&self, node: &Node, out: &mut Vec<String>) {
-        names_set(node, out);
+        let mut set = Vec::new();
+        names_set(node, &mut set);
+        let mut included = Vec::new();
         for (_, vars) in self.included_vars(node) {
-            out.extend(names_of(&vars).map(str::to_owned));
+            included.extend(names_of(&vars).map(str::to_owned));
         }
+        self.project.sets(&set, &included);
+        out.append(&mut set);
+        out.append(&mut included);
     }
 
     /// `include_vars`: the variables of the files as a `values` block.

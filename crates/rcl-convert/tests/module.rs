@@ -320,7 +320,9 @@ fn a_run_reads_the_variables_of_localhost() {
     assert_eq!(at, "host_vars/localhost/main.yml:2");
     let read = |module: &Module, path: &str| module.read.iter().any(|f| f.0 == Path::new(path));
     assert!(read(&run, "group_vars/all.yml"));
-    let hosts = run.hosts.as_ref().unwrap();
+    let [(_, hosts)] = &run.plays[..] else {
+        panic!("one play")
+    };
     assert!(hosts.local);
     assert_eq!((&*hosts.file, hosts.line), ("site.yml", 1));
 
@@ -354,7 +356,7 @@ fn hosts_of_a_play() {
         let text = format!("- {{hosts: {hosts}{more}, tasks: [{{command: a}}]}}\n");
         let root = project("hosts", &[("site.yml", &text)]);
         let play = module(&root, "site.yml", LIMITS, Use::Run).unwrap();
-        let got = play.hosts.unwrap();
+        let got = play.plays[0].1.clone();
         let names = got.entries.map(|e| e.join(" "));
         assert_eq!((names.as_deref(), got.local), (entries, local), "{hosts}");
         fs::remove_dir_all(&root).unwrap();
@@ -528,10 +530,328 @@ fn a_play_without_hosts() {
     let files = [("site.yml", "- name: a\n  tasks: [{command: a}]\n")];
     let root = project("no-hosts", &files);
     let run = module(&root, "site.yml", LIMITS, Use::Run).unwrap();
-    assert_eq!(run.hosts, None);
+    assert_eq!(run.plays, []);
     assert_eq!(run.refused.len(), 1);
     assert_eq!(run.refused[0].line, 1);
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// The scenario that runs the plays of a playbook in their order.
+#[test]
+fn several_plays() {
+    let files = [
+        (
+            "site.yml",
+            "- hosts: localhost
+  tasks:
+    - debug: {msg: \"release {{ release }}\"}
+- hosts: web
+  vars:
+    motd: \"{{ greeting | default('hi') }}\"
+  roles: [web]
+  tasks:
+    - copy: {content: \"{{ motd }}\", dest: /etc/motd}
+    - wait_for: {port: \"{{ service_port }}\"}
+- hosts: all
+  tasks: []
+- import_playbook: db.yml
+",
+        ),
+        (
+            "db.yml",
+            "- hosts: db
+  tasks:
+    - command: \"echo {{ service_port }} {{ greeting }} {{ inventory_hostname }}\"
+",
+        ),
+        (
+            "roles/web/defaults/main.yml",
+            "# The directory of the site.
+root: /srv/web
+logs: \"{{ root }}/logs\"
+users:
+  - {name: \"{{ root }}\", uid: 1}
+",
+        ),
+        (
+            "roles/web/tasks/main.yml",
+            "- file: {path: \"{{ logs }}\", state: directory}
+- command: \"adduser {{ item.name }} {{ item.uid }}\"
+  loop: \"{{ users }}\"
+",
+        ),
+    ];
+    let root = project("several", &files);
+    let run = module(&root, "site.yml", LIMITS, Use::Entry).unwrap();
+    assert_eq!(run.refused, []);
+    let entry = String::from_utf8(run.files[0].1.clone()).unwrap();
+    let want = "## The plays of site.yml, in their order.
+
+import \"./site-1.rcl\" as play1
+import \"./site-2.rcl\" as play2
+import \"./site-4.rcl\" as play3
+
+type User:
+    name: string
+    uid: int
+
+param release: string
+param greeting: string
+## The directory of the site.
+param root: string = \"/srv/web\"
+param logs: string = \"$root/logs\"
+param users: list[User] = [{name: root, uid: 1}]
+param service_port: int
+## The host of the inventory, in a run over an inventory.
+param host: Host
+
+play1:
+    forward args only [release]
+
+play2:
+    forward args only [greeting, root, logs, users, service_port]
+
+play3:
+    forward args only [service_port, greeting]
+    host: host
+";
+    assert_eq!(entry, want);
+    assert_eq!(place(&run, "site.rcl", "play2:"), "site.yml:4");
+    assert_eq!(place(&run, "site.rcl", "play3:"), "db.yml:1");
+    let plays = run.plays.iter();
+    let plays = plays.map(|(path, hosts)| (path.to_str().unwrap(), &*hosts.file, hosts.line));
+    let want = [
+        ("site-1.rcl", "site.yml", 1),
+        ("site-2.rcl", "site.yml", 4),
+        ("site-4.rcl", "db.yml", 1),
+    ];
+    assert_eq!(plays.collect::<Vec<_>>(), want);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// What no run can have, by the line of the play or of the import.
+#[test]
+fn plays_that_cannot_follow_others() {
+    let files = [
+        (
+            "site.yml",
+            "- hosts: web
+  tasks:
+    - command: hostname
+      register: found
+    - command: \"id {{ token }} {{ found.stdout }}\"
+- hosts: web
+  vars: {found: a}
+  tasks:
+    - command: \"echo {{ found }}\"
+- hosts: web
+  tasks:
+    - command: uptime
+      register: found
+    - command: \"echo {{ found.stdout }}\"
+- import_playbook: other/site.yml
+- import_playbook: site.yml
+- hosts: web
+  tasks:
+    - command: \"echo {{ item }}\"
+      loop: \"{{ token }}\"
+- hosts: web
+  tasks:
+    - wait_for: {port: \"{{ token }}\"}
+",
+        ),
+        ("other/site.yml", "- {hosts: web, tasks: [{command: a}]}\n"),
+        ("other/group_vars/all.yml", "a: 1\n"),
+    ];
+    let root = project("refused", &files);
+    let run = module(&root, "site.yml", LIMITS, Use::Entry).unwrap();
+    let mut lines: Vec<(usize, &str)> = run.refused.iter().map(|l| (l.line, &*l.text)).collect();
+    lines.sort();
+    let begin = |text: &'static str| move |line: &(usize, &str)| line.1.contains(text);
+    let want = [
+        (
+            6,
+            "the play reads found, which a task of an earlier play sets",
+        ),
+        (15, "the playbook other/site.yml is in another directory"),
+        (16, "the playbook site.yml imports itself"),
+        (17, "the play needs a list of texts for the variable token"),
+        (
+            21,
+            "the play needs an integer for the variable token, and an earlier play needs",
+        ),
+    ];
+    assert_eq!(lines.len(), want.len(), "{lines:?}");
+    for (line, (at, text)) in lines.iter().zip(want) {
+        assert!(line.0 == at && begin(text)(line), "{line:?}");
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A value that a task sets stays with the host in Ansible, and wins until a
+/// task of the later play sets the variable for certain. The rows: the tasks
+/// of the first play, the second play, and whether that one is refused.
+#[test]
+fn a_variable_of_an_earlier_play() {
+    const SET: &str = "[{set_fact: {x: one}}]";
+    const INCLUDE: &str = "[{include_vars: x.yml}]";
+    const REGISTER: &str = "[{command: a, register: x}]";
+    let rows = [
+        // The order of the tasks decides.
+        (
+            SET,
+            "vars: {x: a}, tasks: [{command: \"b {{ x }}\"}, {set_fact: {x: two}}]",
+            true,
+        ),
+        (
+            SET,
+            "vars: {x: a}, tasks: [{set_fact: {x: two}}, {command: \"b {{ x }}\"}]",
+            false,
+        ),
+        // So does a condition, but a skipped task registers a result too.
+        (
+            SET,
+            "vars: {x: a}, tasks: [{set_fact: {x: two}, when: y | bool}, {command: \"b {{ x }}\"}]",
+            true,
+        ),
+        (
+            REGISTER,
+            "tasks: [{command: b, register: x, when: y | bool}, {command: \"b {{ x.stdout | default('') }}\"}]",
+            false,
+        ),
+        // A variable in the value of another one.
+        (
+            SET,
+            "vars: {x: a, z: \"{{ x }}\"}, tasks: [{command: \"b {{ z }}\"}]",
+            true,
+        ),
+        // One that no task reads.
+        (
+            SET,
+            "vars: {x: a, z: \"{{ x }}\"}, tasks: [{command: b}]",
+            false,
+        ),
+        // The variable of a loop is another one.
+        (
+            "[{command: a, register: item}]",
+            "tasks: [{command: \"b {{ item }}\", loop: [a]}]",
+            false,
+        ),
+        // set_fact and register win over include_vars.
+        (
+            SET,
+            "tasks: [{include_vars: x.yml}, {command: \"b {{ x }}\"}]",
+            true,
+        ),
+        (
+            INCLUDE,
+            "tasks: [{include_vars: x.yml}, {command: \"b {{ x }}\"}]",
+            false,
+        ),
+        (
+            INCLUDE,
+            "vars: {x: a}, tasks: [{command: \"b {{ x }}\"}]",
+            true,
+        ),
+        // The defaults and the vars of a role lose.
+        (SET, "roles: [defaults]", true),
+        (
+            SET,
+            "tasks: [{set_fact: {x: two}}, {include_role: {name: defaults}}]",
+            false,
+        ),
+        (SET, "roles: [vars]", true),
+        (INCLUDE, "roles: [vars]", true),
+        (REGISTER, "tasks: [{include_role: {name: vars}}]", true),
+        ("[{command: a}]", "roles: [vars]", false),
+    ];
+    for (first, second, refused) in rows {
+        let book = format!("- {{hosts: web, tasks: {first}}}\n- {{hosts: web, {second}}}\n");
+        let task = "- command: \"b {{ x }}\"\n- set_fact: {x: three}\n- command: \"b {{ x }}\"\n";
+        let files = [
+            ("site.yml", &*book),
+            ("x.yml", "x: two\n"),
+            ("roles/defaults/defaults/main.yml", "x: a\n"),
+            ("roles/defaults/tasks/main.yml", task),
+            ("roles/vars/vars/main.yml", "x: a\n"),
+            ("roles/vars/tasks/main.yml", task),
+        ];
+        let root = project("earlier", &files);
+        let run = module(&root, "site.yml", LIMITS, Use::Entry).unwrap();
+        let refusals = run.refused.iter().map(|l| (&*l.file, l.line));
+        let lines: Vec<(&str, usize)> = refusals.chain(gaps(&run)).collect();
+        let want: &[(&str, usize)] = if refused { &[("site.yml", 2)] } else { &[] };
+        assert_eq!(lines, want, "{book}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// A task before a role wins over the `vars` of the role, and one of the role
+/// itself is no reason to refuse it.
+#[test]
+fn the_vars_of_a_role_behind_a_task() {
+    let role = "- command: \"b {{ x }}\"\n- set_fact: {x: three}\n- command: \"b {{ x }}\"\n";
+    for (tasks, refused) in [
+        ("[{set_fact: {x: one}}, {include_role: {name: vars}}]", 1),
+        ("[{include_vars: x.yml}, {include_role: {name: vars}}]", 1),
+        ("[{include_role: {name: vars}}]", 0),
+        (
+            "[{include_role: {name: vars}}, {include_role: {name: vars}}]",
+            1,
+        ),
+    ] {
+        let book = format!("- {{hosts: web, tasks: {tasks}}}\n");
+        let files = [
+            ("site.yml", &*book),
+            ("x.yml", "x: two\n"),
+            ("roles/vars/vars/main.yml", "x: a\n"),
+            ("roles/vars/tasks/main.yml", role),
+        ];
+        let root = project("behind", &files);
+        let run = module(&root, "site.yml", LIMITS, Use::Entry).unwrap();
+        let gaps = run.report.iter().filter(|l| l.kind == Kind::NotConverted);
+        let lines: Vec<&str> = gaps.map(|l| &*l.text).collect();
+        assert_eq!(lines.len(), refused, "{book}{lines:?}");
+        let text = "the role vars has x in its vars, and a task before it sets x";
+        assert!(lines.iter().all(|l| l.contains(text)), "{lines:?}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// A play on this machine has the host `localhost`, also if the inventory has
+/// none, and `all` of another play does not select it.
+#[test]
+fn a_play_on_this_machine_among_others() {
+    let play = "- {hosts: localhost, tasks: [{command: \"a {{ x }}\"}]}\n- {hosts: all, tasks: [{command: b}]}\n";
+    let files = [
+        ("site.yml", play),
+        ("hosts.ini", "[web]\nweb1\n"),
+        ("own.yaml", "hosts:\n  web1: {groups: [web]}\n"),
+        ("named.ini", "localhost\nweb1\n"),
+    ];
+    let vars = ("group_vars/all.yml", "x: 1\n");
+    for (inventory, vars, local, hosts) in [
+        ("hosts.ini", Some(vars), vec!["localhost"], vec!["web1"]),
+        ("own.yaml", None, vec!["localhost"], vec!["web1"]),
+        ("named.ini", Some(vars), vec![], vec!["localhost", "web1"]),
+    ] {
+        let files: Vec<_> = files.into_iter().chain(vars).collect();
+        let root = project("among", &files);
+        let given = given(&root, inventory);
+        let run = module(&root, "site.yml", LIMITS, Use::Over(&given)).unwrap();
+        assert_eq!(run.refused, []);
+        let inventory = run.inventory.unwrap().unwrap();
+        assert_eq!(inventory.local.iter().collect::<Vec<_>>(), local);
+        let selected = |i: usize| inventory.select(Some(&run.plays[i].1)).unwrap().hosts;
+        assert_eq!(selected(0).iter().collect::<Vec<_>>(), ["localhost"]);
+        assert_eq!(selected(1).iter().collect::<Vec<_>>(), hosts);
+        let entry = String::from_utf8(run.files[0].1.clone()).unwrap();
+        assert!(entry.contains("local.play1:"), "{entry}");
+        if vars.is_some() {
+            assert!(inventory.text.contains("localhost"), "{}", inventory.text);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
 
 /// The options of a run over the inventory `path` below `root`.
@@ -588,7 +908,7 @@ fn a_run_over_an_inventory_of_ansible() {
     assert!(!inventory.text.contains("ANSIBLE_VAULT"));
     let web1: Vec<&str> = inventory.hosts["web1"].iter().map(String::as_str).collect();
     assert_eq!(web1, ["web"]);
-    let hosts = made.hosts.unwrap();
+    let hosts = made.plays[0].1.clone();
     let selected = inventory.select(Some(&hosts)).unwrap();
     assert_eq!(selected.hosts.iter().collect::<Vec<_>>(), ["web1"]);
     let place = |text: &str| {

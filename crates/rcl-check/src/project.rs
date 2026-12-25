@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use rcl_contract::manifest::Operation;
 use rcl_contract::{Contract, Profile, Profiles};
-use rcl_diag::{Code, Diagnostic};
+use rcl_diag::{Code, Diagnostic, Span};
 use rcl_syntax::{
     Parsed,
     ast::{Decl, Import},
@@ -14,7 +14,7 @@ use rcl_syntax::{
 
 use crate::{
     Checked, Checker,
-    module::{Interface, has_scenario},
+    module::{Interface, Packages, has_scenario},
     order::order,
     profile::{self, Uses},
     template::Exports,
@@ -46,6 +46,30 @@ pub struct Package {
     /// The operations of the manifest, each with the index of its module
     /// when the importing module can invoke it. The loader loads only those.
     pub operations: Vec<(Operation, Option<usize>)>,
+}
+
+/// The keys `manages` of the packages of a file that name no parameter of
+/// their module: the path of the import, and what is wrong.
+fn unknown_keys(parsed: &Parsed, packages: &Packages<'_>) -> Vec<(Span, String)> {
+    let mut problems = Vec::new();
+    for decl in &parsed.file.declarations {
+        let Decl::Import(import) = decl else { continue };
+        for (name, operation) in packages.get(&import.alias.name).into_iter().flatten() {
+            let Some(operation) = operation else { continue };
+            let Some((contract, _)) = &operation.interface.scenario else {
+                continue;
+            };
+            let keys = operation.manages.iter().flat_map(|m| &m.key);
+            for key in keys.filter(|key| contract.arg(key).is_none()) {
+                problems.push((
+                    import.path.span,
+                    format!("the manifest of the package is not valid: {name}: manages names {key:?}, which is no parameter"),
+                ));
+            }
+        }
+    }
+    problems.sort_by(|a, b| a.1.cmp(&b.1));
+    problems
 }
 
 /// The path of the prelude. An import of it gives the names of the prelude
@@ -238,6 +262,7 @@ pub fn check_project_with(
                     interface: interfaces[prelude.index[name]].clone()?,
                     timeout: op.timeout.clone(),
                     once: op.once,
+                    manages: op.manages.clone(),
                     prelude: true,
                 };
                 Some((name.clone(), operation))
@@ -267,6 +292,7 @@ pub fn check_project_with(
                                     interface,
                                     timeout: op.timeout.clone(),
                                     once: op.once,
+                                    manages: op.manages.clone(),
                                     prelude: false,
                                 });
                         (op.name.clone(), operation)
@@ -275,6 +301,9 @@ pub fn check_project_with(
                 (package.alias.clone(), operations)
             })
             .collect();
+        for (at, message) in unknown_keys(parsed, &checker.packages) {
+            checker.error(Code::PackageNotAvailable, at, message);
+        }
         checker.next_module = ModuleId::try_from(scenarios.len()).expect("fewer than 2^32 modules");
         checker.records.clone_from(&layouts);
         checker.record_origins.clone_from(&origins);

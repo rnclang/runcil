@@ -555,6 +555,7 @@ impl Play<'_> {
             computed: false,
             given: Given::word(),
             give: Give::Host,
+            doc: Vec::new(),
         });
         if default.is_none() {
             self.note(

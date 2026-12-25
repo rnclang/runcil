@@ -3,7 +3,8 @@
 # connection, whose shell runs this file and one of the others. rr_mark is a
 # word that only this call has: what the machine prints before it, such as the
 # greeting of a login script, is not from the call. rr_dir is the value of
-# --remote-dir, or empty.
+# --remote-dir, or empty. On the machine of the tool there is no ssh, and
+# rr_home is the working directory of the tool. Elsewhere it is empty.
 #
 # Every answer is a line. A line that brings bytes has their number at its end,
 # and they follow.

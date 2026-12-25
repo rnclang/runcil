@@ -3,7 +3,7 @@
 //! into the build cache, and replace this process with it.
 
 use std::fs::File;
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -17,14 +17,14 @@ use crate::build::{Toolset, cache_dir, link_mode, llvm, open_cache, parse_link};
 use crate::inventory;
 use crate::print::message;
 use crate::remote;
-use crate::secrets::Sources;
+use crate::secrets::{Interface, Sources};
 use crate::source::{self, checked_plan, count_notes};
 use crate::{Failure, status};
 
 /// The options of a program that take a value (`spec/tool.md`, section
 /// "Options of a program"). Before the path they mean the same as after
 /// it, so `run` passes them on.
-const VALUE_OPTIONS: [&str; 13] = [
+const VALUE_OPTIONS: [&str; 15] = [
     "--args-file",
     "--events",
     "--progress",
@@ -35,6 +35,8 @@ const VALUE_OPTIONS: [&str; 13] = [
     "--inventory",
     "--limit",
     "--reconnect-timeout",
+    "--run-handlers",
+    "--run-label",
     "--history",
     "--tags",
     "--skip-tags",
@@ -45,10 +47,10 @@ const FLAG_OPTIONS: [&str; 7] = [
     "--verbose",
     "--dry-run",
     "--exit-code",
-    "--run-handlers",
     "--otlp",
     "--no-history",
     "--list-tags",
+    "--describe",
 ];
 
 /// Whether the option `name` of a program, without `--`, takes a value.
@@ -77,6 +79,9 @@ struct Options<'a> {
     hosts: inventory::Options,
     /// `--remote` with `--remote-dir`: the machine that runs the program.
     remote: Option<remote::Place>,
+    /// The first option before the path that says how a scenario is checked
+    /// or built.
+    builds: Option<&'a str>,
 }
 
 /// What the command line of `run` asks for.
@@ -96,6 +101,9 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         Request::Version => return crate::version(&[]),
     };
     let path = Path::new(options.path);
+    if is_program(path) {
+        return built(path, &options);
+    }
     let hosts = &options.hosts;
     // run builds for the machine that runs the program, and has no option for
     // another target (tool.md, section "The build target").
@@ -150,12 +158,13 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         let program = build.bytes(show.then_some(path), |pack| {
             rcl_llvm::generate_with_resources(&input.checked.plan, pack, &input.store)
         })?;
+        let interface = Interface::of(&input.checked.plan);
         let program = remote::Program {
             bytes: &program,
-            args: remote::Args::new(&input.checked.plan, &args, input.inventory, show)?,
+            args: remote::Args::new(&interface, &args, input.inventory, show)?,
         };
         return place.run(&program, show, &|| {
-            crate::secrets::gather(&input.checked.plan, &input.manifest, &input.root, &args)
+            crate::secrets::gather(&interface, &input.manifest, &input.root, &args)
         });
     }
     // The program gets the inventory that the tool read in the place of its
@@ -188,7 +197,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         |pack| rcl_llvm::generate_with_resources(&input.checked.plan, pack, &input.store),
         |check| {
             Sources::obtain(
-                &input.checked.plan,
+                &Interface::of(&input.checked.plan),
                 &input.manifest,
                 &input.root,
                 &args,
@@ -301,17 +310,99 @@ impl Program {
         if !self.no_cache {
             (program, _held) = cache.hold(&key, build)?;
         }
-        secrets
-            .pass()
-            .map_err(|e| Failure::Error(format!("the pipe of a secret: {e}")))?;
-        crate::descriptors::restore();
-        let mut command = Command::new(&program);
-        command.arg0(arg0).args(&secrets.options).args(args);
-        if let Some(file) = &self.file {
-            crate::descriptors::inherit(&mut command, file);
-        }
-        Err(not_started(&program, &command.exec()))
+        Err(replace(&program, arg0, &secrets, args, self.file.as_ref()))
     }
+}
+
+/// Replaces this process with the program. It returns only if that failed.
+fn replace(
+    program: &Path,
+    arg0: &str,
+    secrets: &Sources,
+    args: &[&str],
+    file: Option<&File>,
+) -> Failure {
+    if let Err(e) = secrets.pass() {
+        return Failure::Error(format!("the pipe of a secret: {e}"));
+    }
+    crate::descriptors::restore();
+    let mut command = Command::new(program);
+    command.arg0(arg0).args(&secrets.options).args(args);
+    if let Some(file) = file {
+        crate::descriptors::inherit(&mut command, file);
+    }
+    not_started(program, &command.exec())
+}
+
+/// Whether a file is a program of the system, by its first bytes: ELF, or
+/// Mach-O for one processor or for several. No source starts with them.
+fn is_program(path: &Path) -> bool {
+    let mut start = [0; 4];
+    let read = File::open(path).and_then(|mut file| {
+        // A pipe would lose the bytes.
+        match file.metadata()?.is_file() {
+            true => file.read_exact(&mut start),
+            false => Err(std::io::ErrorKind::InvalidInput.into()),
+        }
+    });
+    let known = [*b"\x7fELF", *b"\xcf\xfa\xed\xfe", *b"\xca\xfe\xba\xbe"];
+    read.is_ok() && known.contains(&start)
+}
+
+/// Runs a program that was built before, with the secrets of its manifest
+/// (tool.md, section "A program that was built before").
+fn built(path: &Path, options: &Options<'_>) -> Result<u8, Failure> {
+    if let Some(name) = options.builds {
+        return Err(Failure::Usage(format!(
+            "{name} needs a scenario, and not a program that was built before"
+        )));
+    }
+    if options.remote.as_ref().is_some_and(|place| !place.local()) {
+        return Err(Failure::Usage(
+            "--remote needs a scenario, and not a program that was built before: only \
+             --remote=local takes one"
+                .to_owned(),
+        ));
+    }
+    options.hosts.without_scenario()?;
+    // A name without a slash would be looked up in PATH.
+    let program = std::path::absolute(path).map_err(|e| source::unreadable(path, &e))?;
+    let output = Command::new(&program)
+        .arg("--describe")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| not_started(path, &e))?;
+    let described = output.status.success().then_some(&output.stdout);
+    let interface = described.and_then(|text| Interface::described(text));
+    let interface = interface.ok_or_else(|| {
+        Failure::Refused(format!(
+            "runcil: {}: the program does not describe itself with --describe, so it is not from \
+             runcil or from another version of it",
+            path.display()
+        ))
+    })?;
+    let (root, manifest) = rcl_project::manifest_of(&program, options.project.root.as_deref())
+        .map_err(|e| source::not_loaded(path, e))?;
+    let args = [&options.program[..], options.scenario].concat();
+    if let Some(place) = &options.remote {
+        // The machine says whether it can hold a run.
+        place.target()?;
+        let bytes = std::fs::read(&program).map_err(|e| source::unreadable(path, &e))?;
+        let show = !events_json(&options.program) && !events_json(options.scenario);
+        let program = remote::Program {
+            bytes: &bytes,
+            args: remote::Args::new(&interface, &args, None, show)?,
+        };
+        return place.run(&program, show, &|| {
+            crate::secrets::gather(&interface, &manifest, &root, &args)
+        });
+    }
+    let arg0 = format!("runcil run {}", options.path);
+    let secrets = Sources::obtain(&interface, &manifest, &root, &args, &|| {
+        check(&program, &arg0, &args, None)
+    })?;
+    Err(replace(&program, &arg0, &secrets, &args, None))
 }
 
 /// Lets the program check its command line and do nothing else
@@ -361,14 +452,15 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
     let mut hosts = inventory::Options::default();
     let mut remote = None;
     let mut remote_dir = None;
+    let mut builds = None;
     let mut rest = args.iter().enumerate();
     while let Some((i, arg)) = rest.next() {
         if !arg.starts_with('-') || *arg == "-" {
             hosts.validate(rcl_project::is_ansible(Path::new(arg)))?;
             // A program that goes over the network is better small.
             let mode = match remote {
-                Some(_) => LinkMode::Merged,
-                None => LinkMode::Objects,
+                Some(host) if host != "local" => LinkMode::Merged,
+                _ => LinkMode::Objects,
             };
             let remote = match (remote, remote_dir) {
                 (Some(host), dir) => Some(remote::Place::new(host, dir)?),
@@ -387,6 +479,7 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
                 scenario: &args[i + 1..],
                 hosts,
                 remote,
+                builds,
             })));
         }
         let (name, inline) = match arg.split_once('=') {
@@ -398,6 +491,11 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
                 .or_else(|| rest.next().map(|(_, v)| *v))
                 .ok_or_else(|| Failure::Usage(format!("{name} needs a value")))
         };
+        if let "--no-cache" | "--offline" | "--link" | "--max-file-size" | "--max-project-size" =
+            name
+        {
+            builds.get_or_insert(name);
+        }
         match name {
             "--help" | "-h" => return Ok(Request::Help),
             "--version" => return Ok(Request::Version),
@@ -433,12 +531,17 @@ fn options<'a>(args: &'a [&'a str]) -> Result<Request<'a>, Failure> {
     ))
 }
 
+/// Whether an argument lets the program only show facts of itself.
+fn shows_facts(arg: &str) -> bool {
+    matches!(arg, "--help" | "-h" | "--list-tags" | "--describe")
+}
+
 /// Whether the program only shows its options or its tags, so that a playbook
 /// for other hosts does nothing on this machine. Every argument must say so: an
 /// option can also be the value of the one before it.
 fn only_shows(program: &[&str], scenario: &[&str]) -> bool {
     let mut args = program.iter().chain(scenario).peekable();
-    args.peek().is_some() && args.all(|arg| matches!(*arg, "--help" | "-h" | "--list-tags"))
+    args.peek().is_some() && args.all(|arg| shows_facts(arg))
 }
 
 /// Whether an argument before a `--` lets the program only show its options or
@@ -447,7 +550,7 @@ pub fn shows(args: &[&str]) -> bool {
     let args = args.iter().take_while(|a| **a != "--");
     let mut value = false;
     for arg in args {
-        if !value && matches!(*arg, "--help" | "-h" | "--list-tags") {
+        if !value && shows_facts(arg) {
             return true;
         }
         value =

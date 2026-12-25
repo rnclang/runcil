@@ -62,7 +62,10 @@ pub fn lint(args: &[&str]) -> Result<u8, Failure> {
             continue;
         }
         let levels = &project.manifest().lint;
-        let level = |name: &str| levels.get(name).copied().unwrap_or_default();
+        let level = |name: &str| {
+            let given = levels.get(name).copied();
+            given.unwrap_or_else(|| Level::default_of(name))
+        };
         let result = project.check_with(&contracts, &profiles, &registry);
         let checked = match result {
             Ok(checked) => Some(checked),

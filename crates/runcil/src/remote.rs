@@ -127,10 +127,21 @@ impl Place {
         })
     }
 
+    /// Whether it is the machine of the tool.
+    pub fn local(&self) -> bool {
+        self.host.local()
+    }
+
     /// The script `body` with its functions and the variables `values`.
     fn script(&self, values: &[(&str, &str)], functions: &str, body: &str) -> String {
         let who = stripped(WHO);
         let mut script = format!("rr_dir={}\n", quote(self.dir.as_deref().unwrap_or("")));
+        // The shell of this machine starts in the directory of the tool.
+        script += if self.local() {
+            "rr_home=$PWD\n"
+        } else {
+            "rr_home=\n"
+        };
         for (name, value) in values {
             let _ = writeln!(script, "{name}={}", quote(value));
         }
@@ -348,17 +359,18 @@ impl Place {
 }
 
 impl<'a> Args<'a> {
-    /// The command line `args` for the program of `plan` on another machine.
+    /// The command line `args` for the program with `interface` on another
+    /// machine.
     /// The files that it names come from this computer. `inventory` is the
     /// text of one that this tool read, and `show` is whether the report is
     /// for a person.
     pub fn new(
-        plan: &rcl_plan::Plan,
+        interface: &secrets::Interface,
         args: &[&'a str],
         inventory: Option<String>,
         show: bool,
     ) -> Result<Args<'a>, Failure> {
-        let moved = secrets::moved(plan, args);
+        let moved = secrets::moved(interface, args);
         let terminal = show && std::io::stderr().is_terminal();
         let mut out = Args {
             check: moved.secrets,
@@ -657,11 +669,11 @@ impl<'a> Watch<'a> {
     fn left(&mut self) -> Failure {
         signals::release();
         self.screen.end();
-        let host = &self.place.host.name;
+        let host = self.place.host.at();
         let id = self.id.as_deref().unwrap_or("");
         let what = match self.started {
-            true => "The run goes on at",
-            false => "The connection was lost during the start, so the run can go on at",
+            true => "The run goes on",
+            false => "The connection was lost during the start, so the run can go on",
         };
         Failure::Error(format!(
             "{what} {host}.\n  To see it:    {}\n  To cancel it: {}",
@@ -674,9 +686,9 @@ impl<'a> Watch<'a> {
         self.screen.end();
         let End::Status(code) = end else {
             return Err(Failure::Error(format!(
-                "the run at {} is gone: something ended its program, or the machine was \
+                "the run {} is gone: something ended its program, or the machine was \
                  restarted. Nobody knows how far it came",
-                self.place.host.name
+                self.place.host.at()
             )));
         };
         // Without the buffer of the library, which would be written at the end
@@ -686,9 +698,9 @@ impl<'a> Watch<'a> {
             Err(_) if signals::came() => {
                 signals::release();
                 return Err(Failure::Error(format!(
-                    "The run at {} has ended, and its output is not complete here.\n  \
+                    "The run {} has ended, and its output is not complete here.\n  \
                      To see it: {}",
-                    self.place.host.name,
+                    self.place.host.at(),
                     self.place
                         .command("attach", self.id.as_deref().unwrap_or(""))
                 )));
@@ -697,15 +709,15 @@ impl<'a> Watch<'a> {
             _ => {}
         }
         match code.parse::<u8>() {
-            Ok(code @ 0..=4) => Ok(code),
+            Ok(code @ 0..=6) => Ok(code),
             Ok(code @ 129..) => Err(Failure::Error(format!(
-                "the signal {} ended the run at {}. Nobody knows how far it came",
+                "the signal {} ended the run {}. Nobody knows how far it came",
                 code - 128,
-                self.place.host.name
+                self.place.host.at()
             ))),
             _ => Err(Failure::Error(format!(
-                "the program at {} ended with the status {code}",
-                self.place.host.name
+                "the program {} ended with the status {code}",
+                self.place.host.at()
             ))),
         }
     }

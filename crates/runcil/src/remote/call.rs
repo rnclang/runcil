@@ -1,9 +1,11 @@
 //! One call to a remote machine: the program `ssh`, whose shell runs a
-//! script and answers in lines.
+//! script and answers in lines. On the machine of the tool, the shell runs it
+//! without `ssh`.
 
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
@@ -29,13 +31,13 @@ pub enum Broken {
     Signal,
 }
 
-/// A remote machine, as the command line names it.
+/// The machine of a run, as the command line names it.
 pub struct Host {
     pub name: String,
 }
 
 impl Host {
-    /// The machine of the destination `name` of `ssh`.
+    /// The machine of the destination `name` of `ssh`, or this one.
     pub fn new(name: &str) -> Result<Host, Failure> {
         if name.is_empty() || name.starts_with('-') {
             return Err(Failure::Usage(format!("{name:?} names no machine")));
@@ -45,15 +47,37 @@ impl Host {
         })
     }
 
-    /// Starts a call that runs `script`. `large` is for a call that sends a
-    /// program.
-    pub fn call(&self, script: &str, large: bool) -> Result<Call, Failure> {
-        let mark = mark();
-        let script = format!("rr_mark={mark}\n{script}");
-        // The shell must not read what comes behind the script. So it gets the
-        // script from a program that stops at the right byte.
-        let size = script.len();
-        let remote = format!("sh -c 'eval \"$(dd bs=1 count={size} 2>/dev/null)\"'");
+    /// Whether it is the machine of the tool.
+    pub fn local(&self) -> bool {
+        self.name == "local"
+    }
+
+    /// The place of a run in a sentence.
+    pub fn at(&self) -> String {
+        match self.local() {
+            true => "here".to_owned(),
+            false => format!("at {}", self.name),
+        }
+    }
+
+    /// The program that takes a script, without its arguments, and what it
+    /// runs.
+    fn command(&self, words: &str, large: bool) -> Command {
+        if self.local() {
+            let mut command = Command::new("sh");
+            command.args(["-c", words]);
+            // The run and the shell that waits for it are in a session of
+            // their own: no signal of this terminal reaches them.
+            // SAFETY: setsid(2) is safe between fork and exec, and the child
+            // leads no group of processes yet.
+            unsafe {
+                command.pre_exec(|| match libc::setsid() {
+                    -1 => Err(io::Error::last_os_error()),
+                    _ => Ok(()),
+                });
+            }
+            return command;
+        }
         let mut command = Command::new("ssh");
         for option in [
             // A connection that is shared does not notice its loss.
@@ -67,13 +91,28 @@ impl Host {
         if large {
             command.arg("-C");
         }
+        let remote = format!("sh -c {}", quote(words));
         command.args(["-T", "--", &self.name, &remote]);
-        let mut child = command
+        command
+    }
+
+    /// Starts a call that runs `script`. `large` is for a call that sends a
+    /// program.
+    pub fn call(&self, script: &str, large: bool) -> Result<Call, Failure> {
+        let mark = mark();
+        let script = format!("rr_mark={mark}\n{script}");
+        // The shell must not read what comes behind the script. So it gets the
+        // script from a program that stops at the right byte.
+        let size = script.len();
+        let words = format!("eval \"$(dd bs=1 count={size} 2>/dev/null)\"");
+        let program = if self.local() { "sh" } else { "ssh" };
+        let mut child = self
+            .command(&words, large)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| Failure::Error(format!("the program ssh did not start: {e}")))?;
+            .map_err(|e| Failure::Error(format!("the program {program} did not start: {e}")))?;
         let mut said = child.stderr.take().expect("the errors are a pipe");
         let said = std::thread::spawn(move || {
             let mut text = Vec::new();
@@ -90,6 +129,7 @@ impl Host {
             child,
             input,
             said: Some(said),
+            program,
             mark,
             marked: false,
             buffer: Vec::new(),
@@ -103,6 +143,8 @@ pub struct Call {
     input: Option<ChildStdin>,
     output: ChildStdout,
     said: Option<JoinHandle<String>>,
+    /// Its name.
+    program: &'static str,
     mark: String,
     /// Whether the mark came: what follows is from the script.
     marked: bool,
@@ -168,8 +210,8 @@ impl Call {
         let said = said.trim();
         Broken::Lost(match (said.is_empty(), status) {
             (false, _) => said.replace('\r', ""),
-            (true, Ok(status)) => format!("ssh ended without an answer ({status})"),
-            (true, Err(e)) => format!("ssh was lost: {e}"),
+            (true, Ok(status)) => format!("{} ended without an answer ({status})", self.program),
+            (true, Err(e)) => format!("{} was lost: {e}", self.program),
         })
     }
 

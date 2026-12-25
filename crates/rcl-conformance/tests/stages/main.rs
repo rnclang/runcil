@@ -26,6 +26,7 @@ use rcl_conformance::{CheckCase, Expected, LintCase, SyntaxCase, check_cases, sy
 use rcl_contract::{Contract, Profile, Profiles};
 use rcl_diag::Diagnostic;
 use rcl_llvm::LinkMode;
+use rcl_project::{MANIFEST, Manifest};
 
 use program::{Outcome, Programs};
 
@@ -195,12 +196,15 @@ fn stage_files<T>(
 }
 
 fn diagnostic(want: Option<&Expected>, got: Option<&Diagnostic>) -> Option<String> {
+    same(want, got.map(|e| format!("{} at {}", e.code, e.position)))
+}
+
+/// `got` is the code and the place of the first error.
+fn same(want: Option<&Expected>, got: Option<String>) -> Option<String> {
     let expected = want
         .map(|e| format!("{} at {}:{}:{}", e.code, e.file, e.line, e.column))
         .unwrap_or_else(|| "acceptance".into());
-    let actual = got
-        .map(|e| format!("{} at {}", e.code, e.position))
-        .unwrap_or_else(|| "acceptance".into());
+    let actual = got.unwrap_or_else(|| "acceptance".into());
     (expected != actual).then(|| format!("expected {expected}, got {actual}"))
 }
 
@@ -260,6 +264,18 @@ fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
             .unwrap_or_else(|| Profile::all(&contracts));
         Profiles::single(profile)
     };
+    // An error of the project comes before those of the sources.
+    let manifest = case.files.iter().find(|(name, _)| name == MANIFEST);
+    if let (Some(tool), Some((_, text))) = (&case.tool, manifest)
+        && let Err(errors) = Manifest::parse_for(text.as_bytes(), Some(tool))
+    {
+        let error = &errors[0];
+        let code = error
+            .code
+            .map_or("an error".into(), |code| code.to_string());
+        let got = format!("{code} at {MANIFEST}:{}:{}", error.line, error.column);
+        return same(case.error.as_ref(), Some(got));
+    }
     let project = match rcl_project::Project::memory(
         &case.source,
         &case.files,

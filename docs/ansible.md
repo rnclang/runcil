@@ -43,8 +43,13 @@ runcil check site.yml
 tasks as the scenario. Its variables that nothing sets are options, as `runcil
 doc site.yml` shows, and `web_port` is the option `--web-port`.
 
-- The playbook has one play. Another play and an `import_playbook` are errors:
-  run each playbook by itself.
+- **Several plays** run in their order, with those of each `import_playbook`.
+  The next play starts only if no host failed. The options are those of
+  all plays, and `--tags` selects in each of them. No value goes from one play to
+  the next: a play that reads a variable which a task of an earlier play sets is
+  an error. Set it in the later play too, without a condition and before the
+  first task that reads it. An imported playbook in another directory cannot have
+  its own `group_vars` or `host_vars`.
 - **The machine.** Without `--inventory`, `run` performs only a play for
   `localhost` or with `connection: local`. It refuses a play for other hosts, so
   that a playbook for servers does not change your own machine. `check`, `lint`,
@@ -92,6 +97,12 @@ those of the playbook after it.
   `!name` and `&name`, with a comma or a colon between them. `--limit` selects
   from the hosts of the play. A pattern such as `web*` or `web[0]` is an error. A
   name that the inventory does not have gives a message, and the run goes on.
+- **Several plays** are one run with one list of the hosts. The check comes once,
+  before the first play, and finds a value that the last play misses. A host has
+  one outcome for all its plays.
+- **A play for this machine** among others runs on the host `localhost`, also if
+  the inventory does not name it. `--limit web` leaves it out, as in Ansible, and
+  `--limit web,localhost` does not.
 - **Vault.** Nothing decrypts a value under `!vault`. It is a secret of the
   scenario, with one value for all hosts: give it with `--secret-file` or another
   option of [Run](run.md). For a file that is under a vault as a whole, name a
@@ -108,7 +119,7 @@ the run needs no `--become` for it. If `sudo` asks for a password, use
 so every task has to have `become: true`, its own or that of the play. The run
 names the tasks without it and starts nothing. With `--become`, it refuses a task
 that would work as another user than with Ansible: one with `become: false`, with
-only `become_user`, or with `delegate_to: localhost` and no `become`.
+only `become_user`, or one that works on this machine and has no `become`.
 
 `ansible_become`, `ansible_become_user` and passwords in an inventory are errors,
 unless the options say the same for all hosts: `--become`, `--become-user`,

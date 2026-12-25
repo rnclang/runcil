@@ -677,6 +677,7 @@ fn operation(
         "changed",
         "timeout",
         "deprecated",
+        "manages",
     ];
     keys(decl, name, &allowed)?;
     let changed = match text_of(decl, "changed")? {
@@ -727,6 +728,17 @@ fn operation(
     {
         return Err(Error(format!(
             "{name}: the primary argument {primary:?} is not declared"
+        )));
+    }
+    // The runtime reads this key. The compiler only checks it.
+    let manages = manifest::Manages::read(name, decl, None)?;
+    if let Some(missing) = manages
+        .iter()
+        .flat_map(|m| &m.key)
+        .find(|key| !args.iter().any(|a| a.name == **key))
+    {
+        return Err(Error(format!(
+            "{name}: manages names {missing:?}, which is not declared"
         )));
     }
     let receiver = decl

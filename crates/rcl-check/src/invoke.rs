@@ -501,15 +501,15 @@ impl<'a> Checker<'a> {
         let mut failed = limits.is_none();
         // The head names an imported module or an operation (language.md,
         // section 13.10).
-        // An operation of the prelude that is a module: its name and the
-        // keys timeout and once of its manifest.
+        // An operation of a manifest that is a module: its name and the
+        // keys of its entry.
         let mut prelude = None;
         let mut prelude_name = None;
         let module = match self.module_head(operation)? {
             module::Head::Module(module) => Some(module),
             module::Head::Prelude(name, op) => {
                 prelude_name = Some(name.clone());
-                prelude = Some((name, op.timeout, op.once, op.prelude));
+                prelude = Some((name, op.timeout, op.once, op.manages, op.prelude));
                 Some(op.interface)
             }
             module::Head::Operation(_) => None,
@@ -532,7 +532,7 @@ impl<'a> Checker<'a> {
             Some(module) => {
                 let (contract, id) = module.scenario.as_ref()?;
                 let invoked = match prelude {
-                    Some((name, timeout, once, listed)) => {
+                    Some((name, timeout, once, manages, listed)) => {
                         // Such an operation needs a session, so it has the
                         // profile of its target.
                         if listed {
@@ -557,6 +557,11 @@ impl<'a> Checker<'a> {
                             operation: true,
                             timeout,
                             once,
+                            manages: manages.map(|m| rcl_plan::Manages {
+                                kind: m.kind,
+                                key: m.key,
+                                part: m.part,
+                            }),
                         }
                     }
                     None => rcl_plan::Invoked {
@@ -565,6 +570,7 @@ impl<'a> Checker<'a> {
                         operation: false,
                         timeout: None,
                         once: false,
+                        manages: None,
                     },
                 };
                 (contract, None, Some(invoked))

@@ -29,8 +29,8 @@ pub enum Kind {
     Import,
     /// A parameter, also of a `params` block.
     Param,
-    /// A secret, a record type, a session or an operation that the file
-    /// declares.
+    /// A secret, a record type, a template, a session or an operation that
+    /// the file declares.
     Declaration,
     /// A binding of a `values` block.
     Binding,
@@ -127,6 +127,7 @@ fn owners_of(tree: &Tree<'_>) -> Vec<Owner> {
             Decl::Sessions(_, sessions) => walk.sessions(sessions),
             Decl::Handler(handler) => walk.items(&handler.body.items),
             Decl::Template(template) => {
+                walk.declaration(template.header, &template.directives);
                 for part in &template.parts {
                     if let TemplatePart::Values(values) = part {
                         walk.values(values);

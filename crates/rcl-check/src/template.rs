@@ -297,6 +297,18 @@ impl<'a> Checker<'a> {
             if let Some((params, bindings, body)) =
                 checker.template(t, signature, external.get(&t.name.name))
             {
+                if let Some(file) = external.get(&t.name.name) {
+                    let of_file = |at: &&rcl_plan::Pos| at.file.as_ref() == file.source.name();
+                    let plain = &checker.inserted.plain;
+                    if let Some(first) = plain.iter().find(of_file).or_else(|| plain.first()) {
+                        let plain = crate::PlainInsertions {
+                            first: first.clone(),
+                            count: plain.len(),
+                        };
+                        let path = t.body.value.span().start;
+                        self.notes.plain.insert(path, plain);
+                    }
+                }
                 templates.push(Template {
                     id: signature.id.clone(),
                     at,
@@ -621,11 +633,8 @@ impl<'a> Checker<'a> {
             let body = external.body.as_ref()?;
             self.source = &external.source;
             self.file = external.source.name().into();
-            let mut body = self.value(
-                &ast::Expr::Str(Box::new(body.clone())),
-                Place::End,
-                Some(&Type::String),
-            )?;
+            let body = ast::Expr::Str(Box::new(body.clone()));
+            let mut body = self.template_text(&body, Place::End)?;
             self.constant(&mut body);
             return Some((inputs, bindings, body));
         }
@@ -635,7 +644,14 @@ impl<'a> Checker<'a> {
             ("data", None, None) => self.own_data(&t.body.value)?,
             ("data", _, Some(result)) => self.template_value(&t.body.value, result)?,
             ("data", Some(_), None) => return None,
-            _ => self.template_value(&t.body.value, &Type::String)?,
+            _ => match &t.body.value {
+                ArgValue::Expr(text) => {
+                    let mut text = self.template_text(text, Place::End)?;
+                    self.constant(&mut text);
+                    text
+                }
+                fields @ ArgValue::Fields(_) => self.template_value(fields, &Type::String)?,
+            },
         };
         Some((inputs, bindings, body))
     }
@@ -697,6 +713,7 @@ impl<'a> Checker<'a> {
                         (Some(var), Some(mut value)) => {
                             self.set_type(*var, value.ty.clone());
                             self.vars[*var as usize].presence = self.presence(&value);
+                            self.inserted.local(*var, &value);
                             self.constant(&mut value);
                             entries.push(Entry { var: *var, value });
                         }
@@ -837,7 +854,7 @@ impl<'a> Checker<'a> {
             );
             return None;
         };
-        let text = self.value(text, place, Some(&Type::String))?;
+        let text = self.template_text(text, place)?;
         Some((when, text))
     }
 

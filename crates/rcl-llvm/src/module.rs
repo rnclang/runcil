@@ -262,8 +262,8 @@ impl<'a> Gen<'a> {
     }
 
     /// The fields of `rcl_program` that say what the program was built from:
-    /// the entry file, and each file of the project with its digest. Only
-    /// the record of a run reads them.
+    /// the entry file, each file of the project with its digest, and the tool.
+    /// Only the record of a run and the description read them.
     fn source_files(&mut self) -> Result<Row, Error> {
         let plan: &'a Plan = self.plan;
         let (Some(entry), false) = (plan.entry(), plan.sources.is_empty()) else {
@@ -287,7 +287,11 @@ impl<'a> Gen<'a> {
             ]);
         }
         let (sources, count) = self.array("sources", "rcl_source", &rows)?;
+        // The workspace has one version, so this is that of the tool.
+        const TOOL: &str = concat!("runcil ", env!("CARGO_PKG_VERSION"));
         Ok(vec![
+            ("tool", Word::Ptr(self.strings.get(TOOL))),
+            ("tool_len", Word::Int(len(TOOL))),
             ("entry", Word::Ptr(self.strings.get(entry))),
             ("entry_len", Word::Int(len(entry))),
             ("sources", sources),

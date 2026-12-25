@@ -119,17 +119,34 @@ impl fmt::Display for ManifestError {
 }
 
 impl Manifest {
-    /// Reads the bytes of `runcil.yaml`.
+    /// Reads the bytes of `runcil.yaml` for this version of the tool.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Manifest::parse_for`].
+    pub fn parse(bytes: &[u8]) -> Result<Self, Vec<ManifestError>> {
+        Self::parse_for(bytes, Some(crate::VERSION))
+    }
+
+    /// Reads the bytes of `runcil.yaml` for the tool with this version. Without
+    /// one, the key `tool` accepts every version.
     ///
     /// # Errors
     ///
     /// Every error of the file in the order of their places. After an error
-    /// of the YAML syntax nothing more is read.
-    pub fn parse(bytes: &[u8]) -> Result<Self, Vec<ManifestError>> {
+    /// of the YAML syntax nothing more is read. A tool that the project does
+    /// not accept is the only error: it need not know every key (project.md,
+    /// section 2.6).
+    pub fn parse_for(bytes: &[u8], tool: Option<&str>) -> Result<Self, Vec<ManifestError>> {
         let mut check = Check { errors: Vec::new() };
         let mut manifest = Self::default();
         match yaml::parse(bytes, &mut check.errors) {
-            Ok(root) => check.manifest(&root, &mut manifest),
+            Ok(root) => {
+                if let Some(error) = tool.and_then(|tool| not_accepted(&root, tool)) {
+                    return Err(vec![error]);
+                }
+                check.manifest(&root, &mut manifest);
+            }
             Err(error) => check.errors.push(error),
         }
         if check.errors.is_empty() {
@@ -247,6 +264,7 @@ impl Check {
         for (key, node) in entries {
             match key.text.as_str() {
                 "language" => self.language(node),
+                "tool" => self.tool(node),
                 "packages" => self.packages(node),
                 "allow" => self.allow(node),
                 "secrets" => self.secrets(node, manifest),
@@ -256,9 +274,23 @@ impl Check {
                 _ => self.unknown(
                     key,
                     "the manifest",
-                    "language, packages, allow, secrets, limits, lint and ansible",
+                    "language, tool, packages, allow, secrets, limits, lint and ansible",
                 ),
             }
+        }
+    }
+
+    fn tool(&mut self, node: &Node) {
+        if let Some(range) = self.string(node, "tool") {
+            self.range(node.at, &range);
+        }
+    }
+
+    fn range(&mut self, at: At, range: &str) {
+        if !is_range(range) {
+            let message =
+                format!("{range:?} is no range of versions, such as \"^1.2\" or \"1.4.2\"");
+            self.error(at, message);
         }
     }
 
@@ -297,13 +329,8 @@ impl Check {
                         self.filled(value, "git");
                     }
                     "version" => {
-                        if let Some(range) = self.string(value, "version")
-                            && !is_range(&range)
-                        {
-                            let message = format!(
-                                "{range:?} is no range of versions, such as \"^1.2\" or \"1.4.2\""
-                            );
-                            self.error(value.at, message);
+                        if let Some(range) = self.string(value, "version") {
+                            self.range(value.at, &range);
                         }
                     }
                     "path" => {
@@ -532,6 +559,46 @@ impl Check {
             }
         }
     }
+}
+
+/// The error of a tool whose version the key `tool` does not accept.
+fn not_accepted(root: &Node, tool: &str) -> Option<ManifestError> {
+    let Value::Map(entries) = &*root.value else {
+        return None;
+    };
+    let (_, node) = entries.iter().find(|(key, _)| key.text == "tool")?;
+    let range = match &*node.value {
+        Value::Plain(text) | Value::Text(text) if is_range(text) => text,
+        _ => return None,
+    };
+    if in_range(range, tool) {
+        return None;
+    }
+    let message = format!("the project needs the version {range} of runcil, and this is {tool}");
+    Some(ManifestError::new(
+        node.at,
+        Some(Code::ToolVersion),
+        message,
+    ))
+}
+
+/// Whether a range has the version, without the text after its three numbers.
+fn in_range(range: &str, version: &str) -> bool {
+    let version = version.split(['-', '+']).next().unwrap_or_default();
+    let numbers = |text: &str| -> Vec<u64> {
+        let parts = text.split('.');
+        parts.map(|n| n.parse().unwrap_or(u64::MAX)).collect()
+    };
+    let has = numbers(version);
+    let Some(least) = range.strip_prefix('^').map(numbers) else {
+        return has == numbers(range);
+    };
+    // The numbers up to the first that is not 0 stay the same.
+    let first = least.iter().position(|n| *n != 0);
+    let same = first.map_or(least.len(), |first| first + 1);
+    let mut lowest = least.clone();
+    lowest.resize(3, 0);
+    has >= lowest && has.get(..same) == least.get(..same)
 }
 
 /// Whether the text is a range of versions (project.md, section 2.1): `^`

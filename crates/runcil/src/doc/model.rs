@@ -110,24 +110,12 @@ pub(super) struct Output {
     pub ty: String,
 }
 
-/// The name of a record type of the prelude in a document, by its name in
-/// the plan, such as `core/Host`: the plain name if it means the type in
-/// `file`, and the name of its package before it otherwise (tool.md, section
-/// "Public information").
+/// The name of a record type of the prelude in a document about `file`.
 fn prelude_type(name: &str, file: &ast::File) -> Option<String> {
-    let (_, name) = name.split_once('/')?;
-    // The record of the result of an operation has no name.
-    if !name.starts_with(|c: char| c.is_ascii_uppercase()) || name.contains(['.', '(']) {
-        return None;
-    }
-    let hidden = file
-        .declarations
-        .iter()
-        .any(|decl| matches!(decl, Decl::Record(record) if record.name.name == name));
-    Some(if rcl_check::PRELUDE_TYPES.contains(&name) && !hidden {
-        name.to_owned()
-    } else {
-        format!("std/prelude.{name}")
+    rcl_plan::prelude_type(name, |name| {
+        file.declarations
+            .iter()
+            .any(|decl| matches!(decl, Decl::Record(record) if record.name.name == name))
     })
 }
 

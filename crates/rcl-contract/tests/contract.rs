@@ -257,7 +257,7 @@ fn the_prelude_lists_modules_that_exist() {
 #[test]
 fn a_manifest_takes_the_keys_of_std_readme() {
     use rcl_contract::manifest::Manifest;
-    let text = "package: acme/tools\nlanguage: 1\noperations:\n  facts:\n    module: ./facts.rcl\n    once: session\n  package:\n    module: ./package.rcl\n    timeout: 30m\n";
+    let text = "package: acme/tools\nlanguage: 1\noperations:\n  facts:\n    module: ./facts.rcl\n    once: session\n  package:\n    module: ./package.rcl\n    timeout: 30m\n    manages: {kind: acme/tools/tool, key: [user, name], part: true}\n";
     let manifest = Manifest::parse(text).unwrap();
     let facts = manifest.operation("facts").unwrap();
     assert_eq!(
@@ -269,6 +269,35 @@ fn a_manifest_takes_the_keys_of_std_readme() {
         (package.once, package.timeout.as_deref()),
         (false, Some("30m"))
     );
+    let manages = package.manages.as_ref().unwrap();
+    assert_eq!(
+        (manages.kind.as_str(), manages.key.join(" "), manages.part),
+        ("acme/tools/tool", "user name".to_owned(), true)
+    );
+    assert_eq!(facts.manages, None);
+    let managing = |value: &str| {
+        Manifest::parse(&format!(
+            "package: a/b\nlanguage: 1\noperations:\n  x:\n    module: ./x.rcl\n    manages: {value}\n"
+        ))
+    };
+    for good in ["{kind: file, key: [path]}", "{kind: a/b/rule, key: []}"] {
+        assert!(managing(good).is_ok(), "{good}");
+    }
+    for bad in [
+        "{kind: rule, key: [path]}",
+        "{kind: a/c/rule, key: [path]}",
+        "{kind: a/b, key: [path]}",
+        "{kind: a/b/, key: [path]}",
+        "{kind: a/b/c/d, key: [path]}",
+        "{kind: file}",
+        "{kind: file, key: path}",
+        "{kind: file, key: [path, path]}",
+        "{kind: file, key: [path], part: some}",
+        "{kind: file, key: [path], whole: true}",
+        "file",
+    ] {
+        assert!(managing(bad).is_err(), "{bad}");
+    }
     for bad in [
         "package: a/b\nlanguage: 2\n",
         "package: a/b\nlanguage: 1\nextra: 1\n",

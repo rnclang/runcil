@@ -629,12 +629,9 @@ impl<'a> Parser<'a> {
                 Kind::Ident => {
                     let word = self.text(token.span);
                     let owner = match word {
-                        "import" | "param" | "primary" | "secret" | "type" | "operation" => {
-                            Owner::Directives
-                        }
-                        "params" | "defaults" | "resources" | "template" | "test" | "handler" => {
-                            Owner::Build
-                        }
+                        "import" | "param" | "primary" | "secret" | "type" | "template"
+                        | "operation" => Owner::Directives,
+                        "params" | "defaults" | "resources" | "test" | "handler" => Owner::Build,
                         "match" => Owner::Match,
                         "group" => Owner::Group,
                         "output" | "outputs" | "session" => Owner::NoLint,

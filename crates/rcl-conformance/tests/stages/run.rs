@@ -56,7 +56,16 @@ fn run(program: &Program, index: usize, case: &RunCase) -> Option<String> {
                 Err(e) => problems.push(e),
             }
         }
-        (RunEnd::Failed(want), Some(1)) => {
+        // A request for a restart has a status of its own (tool.md, section
+        // "Exit status").
+        (RunEnd::Failed(want), Some(status))
+            if status
+                == if want.expected.code == "RCL5010" {
+                    6
+                } else {
+                    1
+                } =>
+        {
             let got = end.map_or(&Value::Null, |end| &end["error"]);
             if !same_error(want, got) {
                 problems.push(format!("expected {want:?}, got {got}"));
@@ -86,7 +95,7 @@ fn run(program: &Program, index: usize, case: &RunCase) -> Option<String> {
     if let Some(want) = &case.events {
         let want: Vec<_> = want.iter().map(notation).collect();
         let got = named_events(&want, &events);
-        if want.len() != got.len() || !want.iter().zip(&got).all(|(w, g)| has_fields(w, g)) {
+        if want.len() != got.len() || !want.iter().zip(&got).all(|(w, g)| is_event(w, g)) {
             problems.push(format!(
                 "expected the events {}, got {}",
                 Value::from(want),
@@ -146,7 +155,7 @@ fn call(event: &Value) -> Option<Value> {
                 }
             }
             // The wrapper of a run over an inventory has no file, and its
-            // step `fail` only ends the run (inventory.md, section 9).
+            // step `fail` only ends the run (inventory.md, section 10).
             let (file, _) = event["at"].as_str()?.split_once(':')?;
             if file == WRAPPER && event["operation"] == "fail" {
                 return None;
@@ -292,12 +301,24 @@ fn same_call(want: &Value, got: &Value) -> bool {
 
 /// Whether an event has the fields of `want`, its result those of the result
 /// of `want`, an error in it those of the error of `want`, and its operation
-/// the arguments that `want` lists.
+/// the arguments that `want` lists. A field that `want` gives as null is
+/// absent from the event.
+fn is_event(want: &Value, got: &Value) -> bool {
+    want.as_object().is_some_and(|want| {
+        want.iter().all(|(key, value)| match key.as_str() {
+            _ if value.is_null() => got.get(key).is_none(),
+            "result" | "error" => has_fields(value, &got[key]),
+            "args" => world::same_args(value, &got[key]),
+            _ => got.get(key) == Some(value),
+        })
+    })
+}
+
+/// Whether a result, or an error in it, has the fields of `want`.
 fn has_fields(want: &Value, got: &Value) -> bool {
     want.as_object().is_some_and(|want| {
         want.iter().all(|(key, value)| match key.as_str() {
-            "result" | "error" if value.is_object() => has_fields(value, &got[key]),
-            "args" => world::same_args(value, &got[key]),
+            "error" if value.is_object() => has_fields(value, &got[key]),
             _ => got.get(key) == Some(value),
         })
     })

@@ -54,6 +54,26 @@ with an error ends the command with the status 3. An invalid command line,
 a scenario that cannot be read, or an output that cannot be written, ends it
 with 2. A build that fails ends it with 1.
 
+## The version of runcil
+
+The standard packages and the runtime come with `runcil`, so another version
+can build another program from the same files. A project can name the versions
+that it accepts, in `runcil.yaml`:
+
+```yaml
+language: 1
+tool: "^0.3"
+```
+
+Every command that reads this file then fails with `RCL2111` if its version is
+not in the range, before it reports any other error. `runcil --version` prints
+the version. `"^0.3"` accepts every 0.3 release, and `"0.3.1"` only this one. A
+`runcil` that was built from source has the version 0.0.0, which neither of them
+accepts.
+
+`runcil run` with a program that was built before does not look at the key. The
+record of a run and `--describe` name the version that built the program.
+
 ## Targets
 
 | Target | Program |

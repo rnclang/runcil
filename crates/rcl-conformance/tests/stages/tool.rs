@@ -504,6 +504,9 @@ fn compare_texts(case: &ToolCase, output: &std::process::Output) -> Option<Strin
         let got = String::from_utf8_lossy(&output.stdout);
         return Some(format!("expected the output {want:?}, got {got:?}"));
     }
+    if let Some(want) = &case.description {
+        return compare_description(want, &output.stdout);
+    }
     let error = case.error.as_ref()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     let positions = error.at.iter().map(|at| format!("main.rcl:{at}"));
@@ -511,6 +514,28 @@ fn compare_texts(case: &ToolCase, output: &std::process::Output) -> Option<Strin
         .chain(positions)
         .find(|text| !stderr.contains(text.as_str()))?;
     Some(format!("expected {missing}, got {stderr:?}"))
+}
+
+/// Compares the properties that a case names with the object of `--describe`,
+/// which has every property of its format.
+fn compare_description(want: &Node, stdout: &[u8]) -> Option<String> {
+    let line = stdout.strip_suffix(b"\n").unwrap_or_default();
+    let got = match serde_json::from_slice(line) {
+        Ok(Value::Object(got)) => got,
+        other => return Some(format!("expected a line with one object, got {other:?}")),
+    };
+    let all = [
+        "version", "program", "language", "target", "params", "secrets", "tags", "options",
+    ];
+    if let Some(missing) = all.iter().find(|key| !got.contains_key(**key)) {
+        return Some(format!("the description has no property {missing}"));
+    }
+    let Value::Object(want) = expected(want) else {
+        return Some("the description of the case is no mapping".to_owned());
+    };
+    want.iter()
+        .find(|(key, value)| got.get(*key) != Some(*value))
+        .map(|(key, value)| format!("expected {key} {value}, got {:?}", got.get(key)))
 }
 
 impl Drop for Runner {

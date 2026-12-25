@@ -27,7 +27,7 @@ use rcl_diag::{Code, Diagnostic, Source};
 use rcl_plan::{Resource, ResourceStore};
 use rcl_syntax::ast::Decl;
 
-pub use ansible::{Remark, is_ansible, is_role};
+pub use ansible::{Play, Remark, is_ansible, is_role};
 pub use manifest::{
     Accepted, LOCK, MANIFEST, Manifest, ManifestError, SecretSource, VaultField, parse_size,
 };
@@ -118,8 +118,13 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
+/// The version of the tool, which `runcil version` prints and the key `tool`
+/// of the manifest compares (project.md, section 2.6).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// The manifest at `path`, or the default one if the file does not exist.
-fn read_manifest(path: &Path, only_own: bool) -> Result<Manifest, LoadError> {
+/// `tool` is the version for its key of this name.
+fn read_manifest(path: &Path, only_own: bool, tool: Option<&str>) -> Result<Manifest, LoadError> {
     let read = || -> io::Result<Vec<u8>> {
         let mut file = File::open(path)?;
         if only_own {
@@ -130,12 +135,29 @@ fn read_manifest(path: &Path, only_own: bool) -> Result<Manifest, LoadError> {
         Ok(bytes)
     };
     match read() {
-        Ok(bytes) => {
-            Manifest::parse(&bytes).map_err(|errors| LoadError::Manifest(path.into(), errors))
-        }
+        Ok(bytes) => Manifest::parse_for(&bytes, tool)
+            .map_err(|errors| LoadError::Manifest(path.into(), errors)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Manifest::default()),
         Err(e) => Err(LoadError::Unreadable(path.into(), e)),
     }
+}
+
+/// The root and the manifest for a program that was built before (tool.md,
+/// section "A program that was built before"). `root` is the value of
+/// `--project-root`: the program can lie outside of it.
+///
+/// # Errors
+///
+/// The manifest cannot be read, has errors, or can be written by somebody
+/// else than the user and root.
+pub fn manifest_of(program: &Path, root: Option<&Path>) -> Result<(PathBuf, Manifest), LoadError> {
+    let (root, _) = match root {
+        Some(root) => path::root(&root.join(MANIFEST), Some(root))?,
+        None => path::root(program, None)?,
+    };
+    // The program is from another tool.
+    let manifest = read_manifest(&root.join(MANIFEST), true, None)?;
+    Ok((root, manifest))
 }
 
 /// A parsed project with an entry at index zero. A module is loaded once
@@ -188,7 +210,11 @@ impl Project {
         options: &Options,
     ) -> Result<Self, LoadError> {
         let (root, name) = path::root(entry, options.root.as_deref())?;
-        let manifest = read_manifest(&root.join(MANIFEST), options.only_own_manifest)?;
+        let manifest = read_manifest(
+            &root.join(MANIFEST),
+            options.only_own_manifest,
+            Some(VERSION),
+        )?;
         let reader = Reader::new(Files::Disk(root.clone()), options.limits(&manifest));
         let source = wrapper.map(|wrapper| wrapper.source.as_str());
         let mut converted = Converted::default();
@@ -419,8 +445,13 @@ impl Project {
                     ));
                     continue;
                 }
-                let index = path::resolve(&modules[current], &path).and_then(|name| {
-                    let name = converted.module(name, &mut reader)?;
+                let of_wrapper = source.is_some() && current == 0 && generated(&path);
+                let found = match of_wrapper {
+                    true => converted.play(&path, &mut reader),
+                    false => path::resolve(&modules[current], &path)
+                        .and_then(|name| converted.module(name, &mut reader)),
+                };
+                let index = found.and_then(|name| {
                     if let Some(&known) = names.get(&name) {
                         return Ok(known);
                     }
@@ -578,9 +609,9 @@ impl Project {
         generated(self.modules[0].parsed.source.name())
     }
 
-    /// Where the play of the entry runs, if the entry is a playbook.
-    pub fn hosts(&self) -> Option<&Hosts> {
-        self.converted.hosts.as_ref()
+    /// The plays of the entry, if the entry is a playbook.
+    pub fn plays(&self) -> &[Play] {
+        &self.converted.plays
     }
 
     /// Which tasks of the entry work through `sudo`, if it is a file of

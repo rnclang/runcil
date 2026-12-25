@@ -72,6 +72,8 @@ pub struct CheckCase {
     pub source: String,
     /// The other files of the project, in their original order.
     pub files: Vec<(String, String)>,
+    /// The version of the tool, for the key `tool` of `runcil.yaml`.
+    pub tool: Option<String>,
     /// Files of standard packages, by their paths below `std/`.
     pub std: Vec<(String, String)>,
     /// Additional contracts for the checker.
@@ -113,6 +115,7 @@ pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
                 "name",
                 "source",
                 "files",
+                "tool",
                 "std",
                 "contracts",
                 "profile",
@@ -167,6 +170,7 @@ pub fn check_cases(path: &Path) -> Result<Vec<CheckCase>, String> {
         Ok(CheckCase {
             name,
             source,
+            tool: optional_text(case, "tool")?,
             files: with_std(files, &std),
             std,
             contracts,
@@ -442,6 +446,9 @@ pub struct ToolCase {
     pub result: ToolResult,
     /// The text of standard output, which a case with a status can give.
     pub stdout: Option<String>,
+    /// Properties of the object that `--describe` writes, for a case with the
+    /// status 0.
+    pub description: Option<Node>,
     /// The error that a case with the status 2 can give.
     pub error: Option<ToolError>,
 }
@@ -479,6 +486,7 @@ pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
                 "args",
                 "status",
                 "stdout",
+                "description",
                 "error",
             ],
         )?;
@@ -523,6 +531,11 @@ pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
             Some(_) if matches!(result, ToolResult::Status(_)) => Some(text(case, "stdout")?),
             Some(_) => return Err("stdout stands with a status".into()),
         };
+        let description = match case.get("description") {
+            None => None,
+            Some(want @ Node::Map(_)) if result == ToolResult::Status(0) => Some(want.clone()),
+            Some(_) => return Err("description is a mapping and stands with the status 0".into()),
+        };
         let error = match case.get("error") {
             None => None,
             Some(error) if result == ToolResult::Status(2) => {
@@ -546,6 +559,7 @@ pub fn tool_cases(path: &Path) -> Result<Vec<ToolCase>, String> {
             inventory,
             result,
             stdout,
+            description,
             error,
         })
     })

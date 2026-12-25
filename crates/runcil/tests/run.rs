@@ -53,12 +53,16 @@ fn run_passes_the_arguments_and_ends_with_the_status_of_the_program() {
                 "--otlp",
                 "--reconnect-timeout",
                 "15m",
+                "--run-handlers",
+                "restart",
+                "--run-label=commit=abc",
                 "hello.rcl",
                 "x",
             ],
             0,
             "arg --verbose\narg --events\narg json\narg --args-file=f.yaml\narg --no-history\narg --otlp\n\
-             arg --reconnect-timeout\narg 15m\narg x\n",
+             arg --reconnect-timeout\narg 15m\narg --run-handlers\narg restart\n\
+             arg --run-label=commit=abc\narg x\n",
         ),
         (
             &["run", "hello.rcl", "--status", "7"],

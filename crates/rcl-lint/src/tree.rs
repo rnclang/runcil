@@ -713,7 +713,7 @@ pub(crate) fn camel_case(tree: &Tree<'_>, out: &mut Vec<Finding>) {
                 check(&record.name, Case::Upper, Some(record.header.start));
             }
             Decl::Template(template) => {
-                check(&template.name, Case::Lower, None);
+                check(&template.name, Case::Lower, Some(template.header.start));
                 for part in &template.parts {
                     match part {
                         TemplatePart::Param(param) => check(&param.name, Case::Lower, None),

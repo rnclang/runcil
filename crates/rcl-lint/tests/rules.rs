@@ -405,3 +405,26 @@ fn a_selector_names_the_property_whose_value_holds_a_misleading_name() {
         [("misleading-type-reference".to_owned(), 8, 11)]
     );
 }
+
+/// A rule about something that is right in many scenarios is off until a
+/// project asks for it (language.md, section 40.6).
+#[test]
+fn a_rule_has_a_default_level() {
+    let off: Vec<&str> = rcl_lint::RULES
+        .iter()
+        .map(rcl_lint::Rule::name)
+        .filter(|name| Level::default_of(name) == Level::Off)
+        .collect();
+    assert_eq!(off, ["prompt-without-default"]);
+    assert_eq!(Level::default_of(UNUSED), Level::Advice);
+}
+
+/// The source of a `forward` can have the default of a prompt.
+#[test]
+fn a_prompt_with_forward_gets_no_advice() {
+    let source = "param given: any\n\nprompt \"Name\":\n    forward given\n";
+    assert_eq!(advice("prompt-without-default", source), []);
+    let source = "prompt \"Name\"\n";
+    let want = [("prompt-without-default".to_owned(), 1, 1)];
+    assert_eq!(advice("prompt-without-default", source), want);
+}

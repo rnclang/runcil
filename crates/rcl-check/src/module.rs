@@ -94,10 +94,16 @@ pub(crate) struct PreludeOperation<'a> {
     pub timeout: Option<String>,
     /// `once: session`.
     pub once: bool,
+    /// The key `manages`.
+    pub manages: Option<rcl_contract::manifest::Manages>,
     /// Whether the operation is one of the prelude, which a profile lists,
     /// rather than one of a standard package.
     pub prelude: bool,
 }
+
+/// The operations of the imported packages, by the alias of the import and
+/// the name. An operation without a value has an error.
+pub(crate) type Packages<'a> = HashMap<String, HashMap<String, Option<PreludeOperation<'a>>>>;
 
 /// The module that the head of an invocation names.
 pub(crate) enum Head<'a, 'h> {

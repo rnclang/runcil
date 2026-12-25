@@ -11,3 +11,19 @@ check/packages.yaml	a package that was not fetched	rnclang/runcil#43
 check/packages.yaml	a package whose files do not have the digest of the lock file	rnclang/runcil#43
 check/packages.yaml	code that is not Runcil in a package that allow.native does not name	rnclang/runcil#80
 check/packages.yaml	code that is not Runcil in a package that allow.native names	rnclang/runcil#43
+check/template-lines.yaml	a constant with a line feed before other text	rnclang/runcil#697
+evaluate/template-lines.yaml	a carriage return in a value	rnclang/runcil#697
+evaluate/template-lines.yaml	a line feed at the end of a value	rnclang/runcil#697
+evaluate/template-lines.yaml	a line feed in a value before other text	rnclang/runcil#697
+evaluate/template-lines.yaml	a line feed in a value of a section	rnclang/runcil#697
+evaluate/template-lines.yaml	a line feed in a value of a template file	rnclang/runcil#697
+evaluate/template-lines.yaml	a list that is no display is a value	rnclang/runcil#697
+evaluate/template-lines.yaml	a tab before an insertion is other text	rnclang/runcil#697
+evaluate/template-lines.yaml	a value beside a literal that an operator adds	rnclang/runcil#697
+evaluate/template-lines.yaml	a value in a branch and in a case of a match	rnclang/runcil#697
+evaluate/template-lines.yaml	a value in a folded text	rnclang/runcil#697
+evaluate/template-lines.yaml	a value in a literal that join puts together	rnclang/runcil#697
+evaluate/template-lines.yaml	a value in the first line of a literal in an insertion	rnclang/runcil#697
+evaluate/template-lines.yaml	a value in the last line of a literal in an insertion	rnclang/runcil#697
+evaluate/template-lines.yaml	another insertion is other text, also if it is empty	rnclang/runcil#697
+run/templates.yaml	a secret with a line feed at its end	rnclang/runcil#697

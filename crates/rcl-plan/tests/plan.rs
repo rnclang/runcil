@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use rcl_plan::{
     Arg, BinaryOp, BlockFragment, Bound, CliOption, Entry, Expr, ExprKind, Field, Form, Group,
-    Handler, Hooks, Invoked, Level, Limit, MapEntry, Module, Notify, On, Operation, Param, Plan,
-    Policy, Pos, Presence, RecordType, Resource, Scenario, Sequence, Session, SessionKind,
+    Handler, Hooks, Invoked, Level, Limit, Manages, MapEntry, Module, Notify, On, Operation, Param,
+    Plan, Policy, Pos, Presence, RecordType, Resource, Scenario, Sequence, Session, SessionKind,
     Settings, Step, Type, Values, VarId, VarKind, Variable, Word,
 };
 
@@ -767,7 +767,7 @@ fn collect_shape_and_local_types_are_validated() {
 #[test]
 fn invalid_plans_are_refused() {
     type Change = fn(&mut Plan);
-    let rows: [(&str, Change, &str); 27] = [
+    let rows: [(&str, Change, &str); 28] = [
         ("another version", |p| p.version = 1, "version 1 is not 0"),
         (
             "a default that reads itself",
@@ -810,6 +810,7 @@ fn invalid_plans_are_refused() {
                         ExprKind::Duration { nanos: 1 },
                     )),
                     once: false,
+                    manages: None,
                 });
             },
             "has an invalid default deadline",
@@ -832,9 +833,37 @@ fn invalid_plans_are_refused() {
                     operation: false,
                     timeout: None,
                     once: true,
+                    manages: None,
                 });
             },
             "is performed once but is no operation",
+        ),
+        (
+            "a thing that no parameter names",
+            |p| {
+                p.modules.push(Module {
+                    id: 0,
+                    variables: Vec::new(),
+                    scenario: scenario(Vec::new()),
+                });
+                let Some(Step::Operation(op)) = p.scenario.steps.get_mut(1) else {
+                    unreachable!("the second step is an operation");
+                };
+                op.contract = String::new();
+                op.module = Some(Invoked {
+                    module: 0,
+                    name: "lib".into(),
+                    operation: true,
+                    timeout: None,
+                    once: false,
+                    manages: Some(Manages {
+                        kind: "file".into(),
+                        key: vec!["path".into()],
+                        part: false,
+                    }),
+                });
+            },
+            "manages a thing that no parameter names",
         ),
         (
             "a file twice",
@@ -958,6 +987,7 @@ fn invalid_plans_are_refused() {
                     operation: false,
                     timeout: None,
                     once: false,
+                    manages: None,
                 });
             },
             "invokes an unknown module",
@@ -974,6 +1004,7 @@ fn invalid_plans_are_refused() {
                     operation: false,
                     timeout: None,
                     once: false,
+                    manages: None,
                 });
             },
             "names both a module and an operation",

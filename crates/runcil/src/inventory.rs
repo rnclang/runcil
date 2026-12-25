@@ -14,7 +14,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use rcl_project::{Given, Inventory, Line, Login, Project, Why};
+use rcl_project::{Given, Line, Login, Project, Why, Wrapper};
 
 use crate::Failure;
 use crate::print::message;
@@ -116,6 +116,19 @@ impl Options {
         }
     }
 
+    /// Refuses the options that only a scenario takes, for a program that was
+    /// built before. It has `--forks` and `--max-failures` itself, or refuses
+    /// them.
+    pub fn without_scenario(&self) -> Result<(), Failure> {
+        let mut given = self.given.iter();
+        match given.find(|name| !matches!(name.as_str(), "--forks" | "--max-failures")) {
+            Some(name) => Err(Failure::Usage(format!(
+                "{name} needs a scenario, and not a program that was built before"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Checks the options of a run without the wrapper. `inventory` is
     /// whether the command line has `--inventory`, so that the scenario has
     /// a parameter for it, and `program` are the options of the program
@@ -213,17 +226,20 @@ pub fn find<'a>(args: &[&'a str]) -> Result<Option<(Range<usize>, &'a str)>, Fai
     Ok(found)
 }
 
-/// What the program of a run of the file of Ansible `project` gets as its
-/// inventory: the hosts that the play selects, in the layout of `docs/abi.md`
-/// of rnclang/runtime. `None` if the entry is no file of Ansible. `login` gets
-/// what the tasks need (inventory.md, section 8).
-pub fn select(login: &mut Login, project: &Project) -> Result<Option<String>, Failure> {
+/// The hosts of each play of a run of the file of Ansible `project`; none
+/// with an option like `--list-tags`, which runs nothing. `None` if the entry
+/// is no file of Ansible. `login` gets what the tasks need (inventory.md,
+/// section 8).
+pub fn select(
+    login: &mut Login,
+    project: &Project,
+) -> Result<Option<Vec<BTreeSet<String>>>, Failure> {
     let Some(inventory) = project.inventory() else {
         return Ok(None);
     };
     let inventory = inventory.map_err(|e| Failure::Input(e.to_string()))?;
     if project.given().is_some_and(|given| given.shows) {
-        return Ok(Some(program_text(project, inventory, &BTreeSet::new())));
+        return Ok(Some(Vec::new()));
     }
     elevate(login, project)?;
     let (gaps, notes): (Vec<_>, Vec<_>) = (inventory.report.iter()).partition(|l| l.is_gap());
@@ -249,21 +265,42 @@ pub fn select(login: &mut Login, project: &Project) -> Result<Option<String>, Fa
     for note in notes {
         message(&note.to_string());
     }
-    let hosts = project.hosts();
-    let place = hosts.map(|hosts| place(project, &hosts.file, hosts.line));
-    let place = place.unwrap_or_default();
-    let selected = inventory.select(hosts);
-    let selected = selected.map_err(|reason| Failure::Input(format!("{place}: {reason}")))?;
-    for name in &selected.unknown {
-        message(&format!(
-            "runcil: {place}: the inventory has no host and no group {name}"
-        ));
+    let mut plays = Vec::new();
+    // A role or a file of tasks has no play, and it is for every host.
+    let each: Vec<_> = match project.plays() {
+        [] => vec![None],
+        plays => plays.iter().map(|play| Some(&play.hosts)).collect(),
+    };
+    for hosts in each {
+        let place = hosts.map(|hosts| place(project, &hosts.file, hosts.line));
+        let place = place.unwrap_or_default();
+        let selected = inventory.select(hosts);
+        let selected = selected.map_err(|reason| Failure::Input(format!("{place}: {reason}")))?;
+        for name in &selected.unknown {
+            message(&format!(
+                "runcil: {place}: the inventory has no host and no group {name}"
+            ));
+        }
+        plays.push(selected.hosts);
     }
-    Ok(Some(program_text(project, inventory, &selected.hosts)))
+    Ok(Some(plays))
 }
 
-/// The inventory for the program, with the hosts of the play.
-fn program_text(project: &Project, inventory: &Inventory, hosts: &BTreeSet<String>) -> String {
+/// What the program with the wrapper `wrapper` gets as its inventory, in the
+/// layout of `docs/abi.md` of rnclang/runtime. `plays` has the hosts of each
+/// play, from [`select`].
+///
+/// # Panics
+///
+/// If the project has no inventory that was read.
+pub fn program_text(project: &Project, wrapper: &Wrapper, plays: &[BTreeSet<String>]) -> String {
+    let inventory = project.inventory().and_then(Result::ok);
+    let inventory = inventory.expect("select read the inventory");
+    let hosts: BTreeSet<&String> = plays.iter().flatten().collect();
+    let plays = plays.iter().zip(wrapper.params_of_plays());
+    let plays: Vec<_> = plays
+        .map(|(hosts, params)| serde_json::json!({"hosts": hosts, "params": params}))
+        .collect();
     let given = project.given().map(|given| given.path.to_string_lossy());
     let places = inventory.places.iter();
     let places: Vec<_> = places.map(|o| (o.line, &*o.file, o.at)).collect();
@@ -272,6 +309,8 @@ fn program_text(project: &Project, inventory: &Inventory, hosts: &BTreeSet<Strin
         "text": inventory.text,
         "places": places,
         "hosts": hosts,
+        "local": inventory.local,
+        "plays": plays,
     });
     text.to_string()
 }
@@ -323,7 +362,7 @@ fn elevate(login: &mut Login, project: &Project) -> Result<(), Failure> {
             Why::Local if whole => {
                 let place = place(project, &task.file, task.line);
                 return Some(format!(
-                    "runcil: {place}: the task has delegate_to: localhost, and with --become Ansible works through sudo on this machine too: write become: false on the task"
+                    "runcil: {place}: the task works on this machine, and with --become Ansible works through sudo here too: write become: false on the task"
                 ));
             }
             Why::Local => return None,

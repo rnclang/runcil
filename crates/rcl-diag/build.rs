@@ -15,6 +15,8 @@ struct Entry {
     at: String,
     /// The lint rule of an advice code, which `@nolint` names.
     rule: Option<String>,
+    /// Whether the lint rule is off until a project asks for it.
+    off: bool,
 }
 
 fn main() {
@@ -110,13 +112,17 @@ fn read(text: &str) -> Result<BTreeMap<u16, Entry>, String> {
                     ));
                 }
             };
-            if !matches!(field.as_str(), "name" | "title" | "at" | "rule") {
+            if !matches!(field.as_str(), "name" | "title" | "at" | "rule" | "level") {
                 return Err(at(&span, &format!("{key}: unknown field {field:?}")));
             }
             let value = events.scalar()?;
             if fields.insert(field.clone(), value).is_some() {
                 return Err(at(&span, &format!("{key}: a second field {field:?}")));
             }
+        }
+        let level = fields.remove("level");
+        if level.as_deref().is_some_and(|level| level != "off") {
+            return Err(at(&span, &format!("{key}: a level is \"off\" or absent")));
         }
         let mut take = |field: &str| {
             fields
@@ -128,6 +134,7 @@ fn read(text: &str) -> Result<BTreeMap<u16, Entry>, String> {
             title: take("title")?,
             at: take("at")?,
             rule: fields.remove("rule"),
+            off: level.is_some(),
         };
         let is_name = entry.name.starts_with(|c: char| c.is_ascii_uppercase())
             && entry.name.chars().all(|c| c.is_ascii_alphanumeric());
@@ -222,6 +229,18 @@ fn generate(entries: &BTreeMap<u16, Entry>) -> String {
             let _ = writeln!(s, "            Code::{} => Some({rule:?}),", e.name);
         }
     }
-    s.push_str("            _ => None,\n        }\n    }\n}\n");
+    s.push_str("            _ => None,\n        }\n    }\n\n");
+    let off: Vec<String> = entries
+        .values()
+        .filter(|e| e.off)
+        .map(|e| format!("Code::{}", e.name))
+        .collect();
+    let _ = writeln!(
+        s,
+        "    /// Whether the lint rule of an advice code is off until a project asks\n    \
+         /// for it: the field `level` of `diagnostics.yaml`.\n    \
+         pub const fn off_by_default(self) -> bool {{\n        matches!(self, {})\n    }}\n}}",
+        off.join(" | ")
+    );
     s
 }

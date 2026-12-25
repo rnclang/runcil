@@ -131,7 +131,7 @@ pub struct State {
     pub(crate) hidden: HashMap<String, String>,
     pub(crate) used: HashSet<String>,
     pub(crate) vars: Vec<(String, Arg)>,
-    item: Option<(String, Binding)>,
+    pub(crate) item: Option<(String, Binding)>,
     /// The tags of the file: the symbol and the text of the input.
     pub(crate) tags: HashMap<String, String>,
     /// The task that is converted has the tag `never`.
@@ -437,7 +437,7 @@ pub(crate) fn magic(name: &str) -> bool {
 
 /// Words that a scenario cannot use as names of values, parameters,
 /// handlers or sessions.
-pub(crate) const RESERVED: [&str; 75] = [
+pub(crate) const RESERVED: [&str; 77] = [
     "true",
     "false",
     "null",
@@ -511,6 +511,8 @@ pub(crate) const RESERVED: [&str; 75] = [
     "otlp",
     "progress",
     "reconnect_timeout",
+    "run_label",
+    "describe",
     "secrets_fd",
     "steps",
 ];
@@ -608,6 +610,8 @@ pub struct Play<'a> {
     pub(crate) segment: Option<Segment>,
     /// How the expressions of the play read each variable.
     pub(crate) uses: HashMap<String, Uses>,
+    /// See [`crate::plays::Early`].
+    pub(crate) early: crate::plays::Early,
     /// The words in the files of the play or of the role, by their paths.
     pub(crate) words: HashMap<String, HashSet<String>>,
     /// How often each of these words stands in the file.
@@ -663,6 +667,7 @@ impl<'a> Play<'a> {
             handler_inherit: Inherit::default(),
             segment: None,
             uses: HashMap::new(),
+            early: HashMap::new(),
             words: HashMap::new(),
             counts: HashMap::new(),
             tasks_dir: None,
@@ -919,6 +924,7 @@ impl<'a> Play<'a> {
             computed: false,
             give: Give::Value,
             given: Given::default(),
+            doc: Vec::new(),
         });
         let binding = Binding {
             absent: if nullable {
@@ -1030,6 +1036,7 @@ impl<'a> Play<'a> {
     /// What `name` means here, or `None` if nothing defines it. The caller
     /// puts the value of a variable in.
     pub(crate) fn var(&mut self, name: &str) -> Result<Option<Found>, Reason> {
+        self.read_early(name);
         let found = self.lookup(name);
         let own = match &found {
             Some(Found::Bound(b)) => b.fact,
@@ -2340,8 +2347,10 @@ impl<'a> Play<'a> {
                 continue;
             }
             let before = self.st.clone();
+            let early = self.early.clone();
             let value = self.plain_value(name, &Arg::of(v), line);
             self.st = before;
+            self.early = early;
             if let Ok(t) = value
                 && !matches!(t.ty, Ty::Empty | Ty::Any)
             {
@@ -2758,6 +2767,21 @@ impl<'a> Play<'a> {
         Some(file)
     }
 
+    /// What a converted play needs, and what it reads.
+    pub(crate) fn done(&mut self, node: &Node) -> crate::plays::Done {
+        for key in ["pre_tasks", "roles", "tasks", "post_tasks", "handlers"] {
+            if let Some(list) = node.get(key) {
+                self.sets(list, &mut Vec::new());
+            }
+        }
+        crate::plays::Done {
+            asks: std::mem::take(&mut self.asks),
+            takes: self.st.takes.drain(..).map(|take| (take, None)).collect(),
+            early: std::mem::take(&mut self.early),
+            steps: false,
+        }
+    }
+
     /// Names the handlers. It stands before the tasks, which notify them.
     pub(crate) fn name_handlers(&mut self, nodes: &[Node], end: usize) {
         for (i, h) in nodes.iter().enumerate() {
@@ -2943,6 +2967,14 @@ impl<'a> Play<'a> {
     /// Converts variables with their files and lines. The result has those
     /// that are values, and no parameters.
     pub(crate) fn convert_vars(&mut self, vars: Vec<crate::local::Var>) -> Vec<(String, Value)> {
+        // Ansible reads the variables in a value where a task uses it.
+        let early = self.early.clone();
+        let out = self.converted_vars(vars);
+        self.early = early;
+        out
+    }
+
+    fn converted_vars(&mut self, vars: Vec<crate::local::Var>) -> Vec<(String, Value)> {
         let mut out = Vec::new();
         let mut waiting = Vec::new();
         for (input, line, name, arg) in vars {
@@ -3166,6 +3198,7 @@ impl<'a> Play<'a> {
             computed: false,
             give: Give::Value,
             given: Given::default(),
+            doc: Vec::new(),
         });
         self.bind(name, Binding::new(ident, ty));
     }
@@ -3238,6 +3271,9 @@ impl<'a> Play<'a> {
     /// Gives a parameter the comment above the line of its default.
     fn document(&mut self, ident: &str, line: usize) {
         let doc = self.comment_above(line);
+        if let Some(t) = self.st.takes.iter_mut().find(|t| t.ident == ident) {
+            t.doc.clone_from(&doc);
+        }
         if let Some(p) = self.st.file.params.iter_mut().find(|p| p.name == ident) {
             p.doc = doc;
         }

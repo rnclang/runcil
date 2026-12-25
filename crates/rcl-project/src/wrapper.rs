@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use rcl_plan::{Hosts, Origin, Plan, Type};
+use rcl_plan::{Hosts, HostsOption, Module, Origin, Plan, Scenario, Type, Variable};
+
+use crate::ansible::Play;
 
 pub use rcl_check::WRAPPER;
 
@@ -43,6 +45,9 @@ pub struct Wrapper {
     /// The name of the secret that holds the key of `--identity-file`.
     pub identity: String,
     origins: Vec<(String, Origin)>,
+    /// The modules of the plays and the names of their parameters, if the
+    /// entry is a playbook with several.
+    plays: Vec<(String, Vec<String>)>,
 }
 
 const PARAMS: &str = r#"import @path as @entry@
@@ -60,14 +65,16 @@ param @becomeUser@: string = @value becomeUser
 
 "#;
 
-const CHECK: &str = r#"
+const CHECK_HEAD: &str = r#"
 group "Check the hosts" as @checked@:
     each: @h@ in @inventory@.hosts
     concurrency: @parallel@
     policy.allowFail: true
 
     values:
-        @hostEntries@: collect
+"#;
+
+const CHECK: &str = r#"        @hostEntries@: collect
             each: @p@ in @hostParams@
             key: @p@
             item: @h@
@@ -82,11 +89,15 @@ const CHECK_STEPS: &str = r#"
     outputs:
         host: @h@
         args: @hostArgs@
+"#;
 
+const READY: &str = r#"
 values:
     @failed@: len(@inventory@.hosts) - len(@checked@.items)
     @ready@: @checked@.items if @failed@ < @failureLimit@ else []
+"#;
 
+const RUN: &str = r#"
 group "Run on the hosts" as @ran@:
     each: @c@ in @ready@
     concurrency: @parallel@
@@ -129,13 +140,23 @@ output:
     fits: len(bound)
 "#;
 
+/// The parameters behind the imports and those for the names of the plays.
+const PLAY_PARAMS: &str = r#"param @parallel@: int = 5
+param @failureLimit@: int = 1
+param @user@: string? = @value user
+param @localUser@: string
+param @verify@: string = @value verify
+param @becomeUser@: string = @value becomeUser
+
+"#;
+
 impl Wrapper {
     /// A scenario that opens no session and gives the arguments of one host
     /// for the scenario `entry`: those that the wrapper takes from the
     /// inventory (inventory.md, section 5.3), as the text of an argument
     /// file, in JSON or in YAML.
     pub fn arguments(entry: &Plan, json: bool) -> Wrapper {
-        let params = params(entry);
+        let params = params_of(&entry.scenario, &entry.variables);
         let names = list(params.iter().map(|(name, _)| *name));
         let hosts: Vec<String> = params
             .iter()
@@ -161,6 +182,7 @@ impl Wrapper {
                 .replace("@text", text),
             identity: String::new(),
             origins: Vec::new(),
+            plays: Vec::new(),
         }
     }
 
@@ -168,7 +190,10 @@ impl Wrapper {
     /// [`Wrapper::arguments`] miss a required parameter: an inventory does not
     /// have to give all of them. Returns the names of those parameters.
     pub fn leave_out(entry: &Plan, plan: &mut Plan) -> Vec<String> {
-        let names: Vec<&str> = params(entry).iter().map(|(name, _)| *name).collect();
+        let names: Vec<&str> = params_of(&entry.scenario, &entry.variables)
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
         for ty in &mut plan.types {
             let is_args = ty.name.starts_with("module.") && ty.name.ends_with(".args");
             if is_args
@@ -189,16 +214,14 @@ impl Wrapper {
     }
 
     /// The wrapper of the scenario `entry`, which passed the check, for the
-    /// options `login`.
-    pub fn new(entry: &Plan, login: &Login) -> Wrapper {
-        let secrets: Vec<(&str, String)> = entry
-            .scenario
-            .secrets
-            .iter()
-            .map(|s| &entry.variables[s.var as usize])
-            .map(|v| (v.name.as_str(), v.ty.source_name()))
-            .collect();
-        let params = params(entry);
+    /// options `login`. `plays` has the plays of a playbook, of which `entry`
+    /// is the scenario that runs them.
+    pub fn new(entry: &Plan, login: &Login, plays: &[Play]) -> Wrapper {
+        if plays.len() > 1 {
+            return Self::of_plays(entry, login, plays);
+        }
+        let secrets = secrets_of(&entry.scenario, &entry.variables);
+        let params = params_of(&entry.scenario, &entry.variables);
         let names = Names {
             taken: params
                 .iter()
@@ -213,42 +236,18 @@ impl Wrapper {
             .replace(
                 "@value hostParams",
                 &list(params.iter().filter(|(_, ty)| is_host(ty)).map(|(n, _)| *n)),
-            )
-            .replace(
-                "@value user",
-                &login.user.as_deref().map_or("null".into(), literal),
-            )
-            .replace(
-                "@value verify",
-                &literal(login.verify.as_deref().unwrap_or("known")),
-            )
-            .replace(
-                "@value becomeUser",
-                &literal(login.sudo_user.as_deref().unwrap_or("root")),
             );
-        for (given, name) in [
-            (login.identity, "identity"),
-            (login.password, "password"),
-            (login.sudo_password, "becomePassword"),
-        ] {
-            if given {
-                let _ = writeln!(text, "secret @{name}@: string");
-            }
-        }
-        for (name, ty) in &secrets {
-            let _ = writeln!(text, "secret {name}: {ty}");
-        }
+        text = settings(&text, login);
+        declare_secrets(&mut text, login, &secrets);
+        text.push_str(CHECK_HEAD);
         text.push_str(CHECK);
         sessions(&mut text, "@h@", login);
         text.push_str(CHECK_STEPS);
+        text.push_str(READY);
+        text.push_str(RUN);
         sessions(&mut text, "@c@.host", login);
         text.push_str("\n    steps:\n        @entry@ as @done@:\n            forward @c@.args\n");
-        if !secrets.is_empty() {
-            text.push_str("            using:\n");
-            for (name, _) in &secrets {
-                let _ = writeln!(text, "                {name}: {name}");
-            }
-        }
+        using(&mut text, &secrets);
         text.push_str("\n    outputs:\n        name: @c@.host.name\n");
         let output = entry.scenario.output.is_some();
         if output {
@@ -259,9 +258,128 @@ impl Wrapper {
             text.push_str(OUTPUT);
         }
 
+        let own = ["names", "hostParams"].map(|name| (name.to_owned(), Origin::Default));
+        Wrapper::with(&names, &text, login, own.into())
+    }
+
+    /// The wrapper of the plays of a playbook (inventory.md, section 8.4).
+    fn of_plays(entry: &Plan, login: &Login, plays: &[Play]) -> Wrapper {
+        let module = |play: &Play| {
+            let mut modules = entry.modules.iter();
+            let found = modules.find(|m| *m.scenario.file == *play.module);
+            found.expect("the scenario of the playbook invokes each play")
+        };
+        let modules: Vec<&Module> = plays.iter().map(module).collect();
+        let mut secrets: Vec<(&str, String)> = Vec::new();
+        let mut taken = BTreeSet::new();
+        for module in &modules {
+            for secret in secrets_of(&module.scenario, &module.variables) {
+                if !secrets.contains(&secret) {
+                    secrets.push(secret);
+                }
+            }
+            let params = params_of(&module.scenario, &module.variables);
+            taken.extend(params.iter().map(|(name, _)| *name));
+        }
+        taken.extend(secrets.iter().map(|(name, _)| *name));
+        let names = Names { taken };
+        let plays: Vec<(usize, &Play, &Module)> = (1..)
+            .zip(plays.iter().zip(modules))
+            .map(|(n, (play, module))| (n, play, module))
+            .collect();
+
+        let mut text = String::new();
+        for (n, play, _) in &plays {
+            let path = literal(&format!("./{}", play.module));
+            let _ = writeln!(text, "import {path} as @play{n}@");
+        }
+        text.push_str(
+            "\nparam @inventory@: Inventory\nparam @given@: map[any]\nparam @plays@: list[list[string]]\n",
+        );
+        let mut own = vec![("plays".to_owned(), Origin::Plays)];
+        for (n, _, module) in &plays {
+            let params = params_of(&module.scenario, &module.variables);
+            let all = list(params.iter().map(|(name, _)| *name));
+            let hosts = params.iter().filter(|(_, ty)| is_host(ty));
+            let hosts = list(hosts.map(|(name, _)| *name));
+            let _ = writeln!(text, "param @names{n}@: list[string] = {all}");
+            let _ = writeln!(text, "param @hostParams{n}@: list[string] = {hosts}");
+            own.push((format!("names{n}"), Origin::Default));
+            own.push((format!("hostParams{n}"), Origin::Default));
+        }
+        text.push_str(&settings(PLAY_PARAMS, login));
+        declare_secrets(&mut text, login, &secrets);
+
+        text.push_str(CHECK_HEAD);
+        for (n, ..) in &plays {
+            let _ = write!(
+                text,
+                "        @hostEntries{n}@: collect
+            each: @p@ in @hostParams{n}@
+            key: @p@
+            item: @h@
+        @args{n}@: bind[@play{n}@.Args](merge(pick(@h@.vars, @names{n}@), pick(@given@, @names{n}@), @hostEntries{n}@)) if @h@.name in @plays@[{}] else null
+",
+                n - 1
+            );
+        }
+        text.push('\n');
+        sessions(&mut text, "@h@", login);
+        let remote = plays.iter().filter(|(_, play, _)| !play.hosts.local);
+        let remote: Vec<String> = remote.map(|(n, ..)| format!("@args{n}@ != null")).collect();
+        let _ = write!(
+            text,
+            "\n    steps:\n        fs.stat \"/\":\n            when: {}\n\n    outputs:\n        host: @h@\n",
+            remote.join(" or ")
+        );
+        for (n, ..) in &plays {
+            let _ = writeln!(text, "        args{n}: @args{n}@");
+        }
+        text.push_str(READY);
+        for (n, play, module) in &plays {
+            let _ = write!(
+                text,
+                "\ngroup \"Run on the hosts\" as @ran{n}@:
+    each: @c@ in @ready@
+    when: @c@.args{n} != null
+    concurrency: @parallel@
+    maxFailures: max(1, @failureLimit@ - @failed@)
+
+"
+            );
+            if !play.hosts.local {
+                sessions(&mut text, "@c@.host", login);
+            }
+            let _ = write!(
+                text,
+                "\n    steps:\n        @play{n}@:\n            forward @c@.args{n}\n"
+            );
+            using(&mut text, &secrets_of(&module.scenario, &module.variables));
+        }
+        text.push_str(END);
+        let of_play = |play: &Play, module: &Module| {
+            let params = params_of(&module.scenario, &module.variables).into_iter();
+            let params = params.map(|(name, _)| name.to_owned());
+            (play.module.clone(), params.collect())
+        };
+        Wrapper {
+            plays: plays
+                .iter()
+                .map(|(_, play, module)| of_play(play, module))
+                .collect(),
+            ..Wrapper::with(&names, &text, login, own)
+        }
+    }
+
+    /// The names of the parameters of each play, for a playbook with several.
+    pub fn params_of_plays(&self) -> impl Iterator<Item = &[String]> {
+        self.plays.iter().map(|(_, params)| &**params)
+    }
+
+    /// The wrapper with this source. `own` has the origins of the parameters
+    /// that not every wrapper has.
+    fn with(names: &Names<'_>, text: &str, login: &Login, own: Vec<(String, Origin)>) -> Wrapper {
         let mut origins = vec![
-            ("names", Origin::Default),
-            ("hostParams", Origin::Default),
             ("user", Origin::Default),
             ("verify", Origin::Default),
             ("becomeUser", Origin::Default),
@@ -278,13 +396,16 @@ impl Wrapper {
             let question = "Password for sudo on the hosts";
             origins.push(("becomePassword", Origin::Prompt(question.to_owned())));
         }
+        let origins = origins.into_iter().map(|(name, o)| (name.to_owned(), o));
         Wrapper {
-            source: names.put(&text),
+            source: names.put(text),
             identity: names.fresh("identity"),
-            origins: origins
+            origins: own
                 .into_iter()
-                .map(|(name, origin)| (names.fresh(name), origin))
+                .chain(origins)
+                .map(|(name, origin)| (names.fresh(&name), origin))
                 .collect(),
+            plays: Vec::new(),
         }
     }
 
@@ -296,23 +417,36 @@ impl Wrapper {
     ///
     /// If `plan` is not the plan of this wrapper around `entry`.
     pub fn complete(&self, entry: &Plan, plan: &mut Plan) {
-        let file = &entry.scenario.file;
-        let module = plan
-            .modules
-            .iter()
-            .find(|m| m.scenario.file == *file)
-            .expect("the wrapper invokes the entry scenario");
+        let files = match self.plays.is_empty() {
+            true => vec![&*entry.scenario.file],
+            false => self.plays.iter().map(|(module, _)| &**module).collect(),
+        };
+        let module = |file: &&str| {
+            let mut modules = plan.modules.iter();
+            let found = modules.find(|m| *m.scenario.file == **file);
+            found.expect("the wrapper invokes the entry scenario")
+        };
+        let modules: Vec<&Module> = files.iter().map(module).collect();
+        // Plays that have one parameter have one type for it.
         let command_line = entry.command_line.iter().map(|option| {
             let name = &entry.variables[option.param as usize].name;
-            let params = module.scenario.params.iter();
-            let param = params
-                .map(|p| p.var)
-                .find(|&var| module.variables[var as usize].name == *name);
-            rcl_plan::CliOption {
-                param: param.expect("the module has the parameters of the entry scenario"),
-                ..option.clone()
+            let mut places = modules.iter().filter_map(|module| {
+                let mut params = module.scenario.params.iter().map(|p| p.var);
+                let param = params.find(|&var| module.variables[var as usize].name == *name);
+                Some((module.id, param?))
+            });
+            let place = places.next();
+            let (module, param) = place.expect("a module has each parameter of the entry");
+            HostsOption {
+                module,
+                option: rcl_plan::CliOption {
+                    param,
+                    ..option.clone()
+                },
             }
         });
+        let command_line: Vec<HostsOption> = command_line.collect();
+        let modules = modules.iter().map(|module| module.id).collect();
         let docs: BTreeMap<&str, &str> = (entry.scenario.secrets.iter())
             .filter_map(|s| {
                 let name = &entry.variables[s.var as usize].name;
@@ -331,22 +465,30 @@ impl Wrapper {
             Some((var, origin.1.clone()))
         });
         plan.hosts = Some(Hosts {
-            module: module.id,
-            command_line: command_line.collect(),
+            modules,
+            command_line,
             origins: origins.collect(),
         });
     }
 }
 
-/// The parameters of the scenario `entry` with their types.
-fn params(entry: &Plan) -> Vec<(&str, &Type)> {
-    let params = entry.scenario.params.iter();
-    params
-        .map(|p| &entry.variables[p.var as usize])
-        .map(|v| (v.name.as_str(), &v.ty))
+/// The parameters of a scenario with their types.
+fn params_of<'a>(scenario: &'a Scenario, variables: &'a [Variable]) -> Vec<(&'a str, &'a Type)> {
+    let params = scenario.params.iter();
+    let params = params.map(|p| &variables[p.var as usize]);
+    params.map(|v| (v.name.as_str(), &v.ty)).collect()
+}
+
+/// The secrets of a scenario with the sources of their types.
+fn secrets_of<'a>(scenario: &Scenario, variables: &'a [Variable]) -> Vec<(&'a str, String)> {
+    let secrets = scenario.secrets.iter();
+    let secrets = secrets.map(|s| &variables[s.var as usize]);
+    secrets
+        .map(|v| (v.name.as_str(), v.ty.source_name()))
         .collect()
 }
 
+/// Whether a parameter of this type gets the host.
 fn is_host(ty: &Type) -> bool {
     matches!(ty, Type::Record(name) if name == "core/Host")
 }
@@ -355,6 +497,42 @@ fn is_host(ty: &Type) -> bool {
 fn path(entry: &Plan) -> String {
     let file = rcl_plan::made_from(&entry.scenario.file);
     literal(&format!("./{file}"))
+}
+
+/// Puts the values of the options in their places.
+fn settings(text: &str, login: &Login) -> String {
+    let user = login.user.as_deref().map_or("null".into(), literal);
+    let verify = login.verify.as_deref().unwrap_or("known");
+    let become_user = login.sudo_user.as_deref().unwrap_or("root");
+    text.replace("@value user", &user)
+        .replace("@value verify", &literal(verify))
+        .replace("@value becomeUser", &literal(become_user))
+}
+
+/// Declares the secrets of the wrapper and those of its scenarios.
+fn declare_secrets(text: &mut String, login: &Login, secrets: &[(&str, String)]) {
+    for (given, name) in [
+        (login.identity, "identity"),
+        (login.password, "password"),
+        (login.sudo_password, "becomePassword"),
+    ] {
+        if given {
+            let _ = writeln!(text, "secret @{name}@: string");
+        }
+    }
+    for (name, ty) in secrets {
+        let _ = writeln!(text, "secret {name}: {ty}");
+    }
+}
+
+/// Gives a scenario its secrets.
+fn using(text: &mut String, secrets: &[(&str, String)]) {
+    if !secrets.is_empty() {
+        text.push_str("            using:\n");
+        for (name, _) in secrets {
+            let _ = writeln!(text, "                {name}: {name}");
+        }
+    }
 }
 
 /// The sessions of a group over the hosts, and the target of its steps.
