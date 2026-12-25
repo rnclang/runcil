@@ -100,7 +100,7 @@ hosts() {
 
     case="$kind: a canceled run"
     expect 1 "$@" ./host '{"name": "Ann"}' cancel
-    says out '"status":"canceled"'
+    says out '"code":"RCL5004","message":"the call was ended: the run was canceled"'
 }
 
 case="a host in C"
