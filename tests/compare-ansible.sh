@@ -5,7 +5,8 @@
 # The playbooks run on this machine and write only below a temporary directory.
 #
 # A case is a directory. Each .yml file in it that starts with a play is a
-# playbook, and gets the directory for its files in the variable out.
+# playbook, unless another one imports it, and gets the directory for its files
+# in the variable out.
 #   runs     one variable for each run, such as flag=true
 #   systems  if it exists, a run for each system of the list below, whose names
 #            both tools get in place of the facts of this machine
@@ -116,6 +117,7 @@ for name; do
     for playbook in "$case"/*.yml; do
         grep -q '^- hosts:' "$playbook" || continue
         file=${playbook##*/}
+        if grep -q "^- import_playbook: $file\$" "$case"/*.yml; then continue; fi
         label=$name/${file%.yml}
         out=$work/out
         rm -rf "$out"

@@ -1,4 +1,5 @@
 - hosts: localhost
+  connection: local
   gather_facts: false
   vars:
     name: first
@@ -18,10 +19,12 @@
 
 # It gathers facts and does nothing.
 - hosts: localhost
+  connection: local
 
 - import_playbook: more.yml
 
 - hosts: localhost
+  connection: local
   gather_facts: false
   vars:
     name: last
