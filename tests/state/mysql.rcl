@@ -19,6 +19,16 @@ mysql.database "new_app" as sameDatabase:
 
 mysql.database "new_app" as otherDatabase, optionFile: options, characterSet: "latin1"
 mysql.database "new_app" as sameOtherDatabase, optionFile: options, characterSet: "latin1"
+mysql.database "new_app" as order, optionFile: options, collation: "latin1_bin"
+mysql.database "new_app" as sameOrder, optionFile: options, characterSet: "latin1", collation: "latin1_bin"
+
+# This collation belongs to another character set.
+mysql.database "new_app" as unfit:
+    optionFile: options
+    collation: "utf8mb4_bin"
+
+    policy:
+        allowFail: true
 
 mysql.user "App `x` 'y'" as user:
     optionFile: options
@@ -74,6 +84,10 @@ mysql.user "boss" as sameNoOption, optionFile: options, host: "%", grants: {"*.*
 mysql.user "boss" as lessBoss, optionFile: options, host: "%", grants: {"*.*": ["SELECT"]}
 mysql.user "boss" as sameLessBoss, optionFile: options, host: "%", grants: {"*.*": ["SELECT"]}
 
+mysql.user "boss" as passing, optionFile: options, host: "%", grants: {"*.*": ["SELECT", "GRANT OPTION"]}
+mysql.user "boss" as bossAgain, optionFile: options, host: "%", grants: {"*.*": ["ALL", "GRANT OPTION"]}
+mysql.user "boss" as sameBossAgain, optionFile: options, host: "%", grants: {"*.*": ["ALL", "GRANT OPTION"]}
+
 mysql.password "App `x` 'y'" as password:
     optionFile: options
     using:
@@ -119,9 +133,9 @@ mysql.user "boss" as removed, optionFile: options, host: "%", state: "absent"
 mysql.user "boss" as removedAgain, optionFile: options, host: "%", state: "absent"
 
 outputs:
-    databases: [database.changed, sameDatabase.changed, otherDatabase.changed, sameOtherDatabase.changed]
+    databases: [database.changed, sameDatabase.changed, otherDatabase.changed, sameOtherDatabase.changed, order.changed, sameOrder.changed, unfit.failed]
     users: [user.changed, sameUser.changed, otherUser.changed, sameOtherUser.changed, lessUser.changed, sameLessUser.changed]
-    boss: [boss.changed, sameBoss.changed, noOption.changed, sameNoOption.changed, lessBoss.changed, sameLessBoss.changed]
+    boss: [boss.changed, sameBoss.changed, noOption.changed, sameNoOption.changed, lessBoss.changed, sameLessBoss.changed, passing.changed, bossAgain.changed, sameBossAgain.changed]
     passwords: [password.changed, samePassword.changed, otherPassword.changed, sameOtherPassword.changed]
     socket: [socket.changed, sameSocket.changed]
     nobody: nobody.failed

@@ -349,6 +349,11 @@ mysql() {
     inside mkdir /runcil
     $docker cp --quiet "$work/mysql" "$box:/runcil/mysql"
     $docker cp --quiet "$dir/options" "$box:/runcil/options"
+    # What people turn on for themselves must neither show a password nor
+    # change the answers.
+    printf '[mysql]\nverbose\ntable\nvertical\nauto-vertical-output\nforce\nsafe-updates\n' |
+        cat "$dir/options" - >"$dir/more"
+    $docker cp --quiet "$dir/more" "$box:/runcil/more"
     sql() {
         inside sh -c 'c=mysql; command -v mariadb >/dev/null 2>&1 && c=mariadb; exec $c --defaults-extra-file=/runcil/options --default-character-set=utf8mb4 -r -N "$@"' sh -e "$1"
     }
@@ -364,7 +369,7 @@ mysql() {
     sql "create database my_app; create table my_app.t (a int); $socket"
     run() {
         $docker exec --env FIRST="geheim-eins'\\\"" --env SECOND="geheim пароль" "$box" /runcil/mysql "$@" \
-            --options /runcil/options --secret-env first=FIRST --secret-env second=SECOND >"$dir/out" 2>"$dir/err" ||
+            --options /runcil/more --secret-env first=FIRST --secret-env second=SECOND >"$dir/out" 2>"$dir/err" ||
             fail "mysql $*: the program failed"
     }
     login() {
@@ -372,9 +377,9 @@ mysql() {
     }
     expected=$(jq -cS . <<'JSON'
 {
-  "databases": [true, false, true, false],
+  "databases": [true, false, true, false, true, false, true],
   "users": [true, false, true, false, true, false],
-  "boss": [true, false, true, false, true, false],
+  "boss": [true, false, true, false, true, false, true, true, false],
   "passwords": [true, false, true, false],
   "socket": [true, false],
   "nobody": true,
@@ -386,6 +391,7 @@ JSON
     want "the accounts after a dry run" "$(sql "select count(*) from mysql.user where user like 'App%' or user = 'boss'")" 0
     run
     want "accounts, passwords and databases" "$(jq -cS . "$dir/out")" "$expected"
+    want "passwords in the output" "$(cat "$dir/out" "$dir/err" | grep -c 'geheim\|67656865696d' || true)" 0
     want "the rights" "$(sql "show grants for \`App \`\`x\`\` 'y'\`@localhost" | sed 's/ TO .*//' | sort | tr '\n' ';')" \
         'GRANT SELECT ON `my\_app`.*;GRANT SELECT, DELETE ON `my_app`.`t`;GRANT USAGE ON *.*;'
     want "a login" "$(login "App \`x\` 'y'" "geheim пароль")" in
