@@ -20,6 +20,7 @@ mod lint;
 mod output;
 mod print;
 mod prompt;
+mod provenance;
 mod remote;
 mod run;
 mod secrets;
@@ -307,7 +308,7 @@ command does not wait for that. runcil attach shows it.
     (
         "build",
         "usage: runcil build [-o file] [--target os/arch] [--emit kind]
-                    [--link mode] [--offline] scenario.rcl
+                    [--link mode] [--manifest file] [--offline] scenario.rcl
 
 Selects the source for the target, checks it with the profile of the target
 and builds a program.
@@ -320,6 +321,10 @@ and builds a program.
   --emit kind        plan, llvm-ir, llvm-bc or bin, the default
   --link mode        merged, the default, or objects. RUNCIL_LINK sets
                      another default
+  --manifest file    Also write what the program is and what it was built
+                     from, as JSON: digests of the program, of the pack and
+                     of the files of the project. The same build gives the
+                     same bytes, so a signature can cover it
   --offline          Never fetch a kit or a pack
   --no-cache         Do not use the build cache
   --lang native      Reserved for other target languages; native is its only

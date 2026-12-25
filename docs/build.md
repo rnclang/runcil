@@ -14,7 +14,7 @@ runcil build --emit llvm-ir deploy.rcl        # ./deploy.ll
 ## Options
 
 ```text
-runcil build [-o file] [--target os/arch] [--emit kind] [--link mode] [--offline] [--no-cache] scenario.rcl
+runcil build [-o file] [--target os/arch] [--emit kind] [--link mode] [--manifest file] [--offline] [--no-cache] scenario.rcl
 ```
 
 | Option | Meaning |
@@ -23,6 +23,7 @@ runcil build [-o file] [--target os/arch] [--emit kind] [--link mode] [--offline
 | `--target os/arch` | The target, from the table below. Without it, this machine |
 | `--emit kind` | `plan`, the plan as JSON; `llvm-ir`, the module as text; `llvm-bc`, the module as bitcode; `bin`, the program, the default |
 | `--link mode` | `merged` or `objects`, below. Without it, the variable `RUNCIL_LINK`, and without that, `merged` |
+| `--manifest file` | Also write a file that says what the program is and what it was built from (section "The manifest of a build") |
 | `--offline` | Never download a kit or a pack. `RUNCIL_OFFLINE=1` does the same |
 | `--no-cache` | Take no program from the build cache and put none into it. The build works in a new directory of the cache directory and removes it |
 | `--lang native` | Reserved for other target languages. `native` is its only value |
@@ -93,6 +94,74 @@ nothing. After `runcil run scenario.rcl`, `runcil build --link objects`
 writes the same bytes that `run` executed. `runcil build` without
 `--link` makes a merged program, which is another entry. `--emit` writes
 nothing into the cache.
+
+## The manifest of a build
+
+A team that builds a program in CI and starts it as root on its servers wants
+to know there what the program is. `--manifest` writes this next to the
+program:
+
+```sh
+runcil build -o site --target linux/amd64 --manifest site.manifest.json site.rcl
+```
+
+```json
+{
+  "version": 1,
+  "program": {
+    "sha256": "5f0c…",
+    "size": 3125248
+  },
+  "target": "linux/amd64",
+  "link": "merged",
+  "tool": "runcil 0.3.1",
+  "language": 1,
+  "pack": "b81e…",
+  "verified": true,
+  "entry": "site.rcl",
+  "files": {
+    "site.rcl": "9a4d…",
+    "templates/site.conf": "03bb…"
+  }
+}
+```
+
+| Field | Value |
+|---|---|
+| `version` | The version of this form |
+| `program` | The SHA-256 and the size in bytes of the program |
+| `target`, `link` | The target and the link mode |
+| `tool` | The name and the version of the tool |
+| `language` | The language version |
+| `pack` | The SHA-256 of the archive of the pack, as in `toolchain.lock`. For a pack from `RUNCIL_TOOLCHAIN` it is that of its `pack.json` |
+| `verified` | `false` if the kit or the pack came from `RUNCIL_TOOLCHAIN`: no released archive vouches for it |
+| `entry`, `files` | The entry file, and the SHA-256 of every file of the project that is in the program, as in the [record of a run](https://github.com/rnclang/rnclang/blob/master/spec/tool.md) |
+
+With `--manifest`, `runcil` compares the files of the kit and of the pack with
+their digests before it builds, and a damaged one ends the command.
+
+The manifest has no time, no path of the machine that built it and no digest of
+the kit, which is another one on each system. So a second build gives the same
+manifest, also on another machine, and a person can check a program by building
+it again. `runcil` does not read git: a team that wants the commit in the
+signed data signs it too.
+
+`runcil` signs nothing. Sign the manifest with the tool of your releases. With
+`ssh-keygen` it is:
+
+```sh
+ssh-keygen -Y sign -f release_key -n runcil-build site.manifest.json
+```
+
+A server that has the public key in `allowed_signers` checks the signature, and
+then the digest of the program:
+
+```sh
+ssh-keygen -Y verify -f allowed_signers -I release@example.com \
+    -n runcil-build -s site.manifest.json.sig < site.manifest.json &&
+    echo "$(jq -r .program.sha256 site.manifest.json)  site" | sha256sum -c &&
+    ./site
+```
 
 ## Link modes
 

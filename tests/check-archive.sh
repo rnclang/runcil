@@ -97,7 +97,14 @@ compare first second
 # Build the object-mode program from scratch for an independent comparison.
 offline "$runcil" build --link objects --no-cache -o objects hello.rcl
 cmp "$cached" objects
-offline "$runcil" build -o merged hello.rcl
+offline "$runcil" build --manifest merged.json -o merged hello.rcl
+# A build in another directory without the cache gives the same manifest.
+mkdir manifest
+cp hello.rcl manifest/
+(cd manifest && offline "$runcil" build --no-cache --manifest merged.json -o merged hello.rcl)
+cmp merged.json manifest/merged.json
+cmp merged manifest/merged
+grep -F '"verified": true' merged.json
 capture objects ./objects --name World
 capture merged ./merged --name World
 compare first objects

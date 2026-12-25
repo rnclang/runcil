@@ -212,6 +212,101 @@ fn build_takes_the_program_of_run_from_the_cache() {
 }
 
 #[test]
+fn a_manifest_of_a_build_describes_its_program() {
+    use sha2::{Digest, Sha256};
+    let world = World::new("manifest");
+    let digest = |path: &Path| {
+        Sha256::digest(fs::read(path).expect("read"))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let build = |output: &str, more: &[&str]| {
+        let manifest = format!("{output}.json");
+        let mut args = vec!["build", "-o", output, "--manifest", &manifest];
+        args.extend(more);
+        args.push("hello.rcl");
+        let out = world.runcil(&args);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        fs::read_to_string(world.dir.join(manifest)).expect("read the manifest")
+    };
+    let first = build("one", &[]);
+    let program = world.dir.join("one");
+    let value: serde_json::Value = serde_json::from_str(&first).expect("JSON");
+    let want = serde_json::json!({
+        "version": 1,
+        "program": {
+            "sha256": digest(&program),
+            "size": fs::metadata(&program).expect("metadata").len(),
+        },
+        "target": rcl_toolchain::Target::host().expect("a host").name(),
+        "link": "merged",
+        "tool": format!("runcil {}", env!("CARGO_PKG_VERSION")),
+        "language": 1,
+        "pack": digest(&world.dir.join("packs/host/pack.json")),
+        "verified": false,
+        "entry": "hello.rcl",
+        "files": {"hello.rcl": digest(&world.dir.join("hello.rcl"))},
+    });
+    assert_eq!(value, want);
+
+    // The second program comes from the cache, the third from a new build.
+    assert_eq!(build("two", &[]), first);
+    assert_eq!(build("three", &["--no-cache"]), first);
+    assert_ne!(build("objects", &["--link=objects"]), first);
+    let pack = world.dir.join("packs/host/pack.json");
+    let old = fs::read_to_string(&pack).expect("read");
+    fs::write(&pack, old + "\n").expect("write");
+    let packed = build("pack", &[]);
+    assert_ne!(packed, first);
+    let source = world.dir.join("hello.rcl");
+    let old = fs::read_to_string(&source).expect("read");
+    fs::write(&source, old + "\n").expect("write");
+    assert_ne!(build("source", &[]), packed);
+
+    // Each row: the arguments, the status and the message.
+    for (args, status, message) in [
+        (
+            &["build", "-o", "same", "--manifest=./same", "hello.rcl"][..],
+            2,
+            "runcil: ./same: the program and its manifest are the same file",
+        ),
+        (
+            &["build", "-o", "x", "--manifest", "hello.rcl", "hello.rcl"],
+            2,
+            "runcil: hello.rcl: input and output are the same file",
+        ),
+        (
+            &["build", "-o", "x", "--manifest", "RUNCIL.yaml", "hello.rcl"],
+            2,
+            "runcil: RUNCIL.yaml: runcil.yaml is a file of the project",
+        ),
+        (
+            &["build", "--emit=llvm-ir", "--manifest=m", "hello.rcl"],
+            2,
+            "runcil: --manifest describes a program, so it needs --emit bin",
+        ),
+    ] {
+        let out = world.runcil(args);
+        let error = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(status), "{error}");
+        assert!(error.contains(message), "{error}");
+    }
+    assert!(!world.dir.join("same").exists());
+
+    // A pack whose file differs from its digest gives no manifest.
+    let old = fs::read_to_string(&pack).expect("read");
+    let files = format!(r#""files": {{"rt.bc": "{}"}}"#, "0".repeat(64));
+    fs::write(&pack, old.replace(r#""files": {}"#, &files)).expect("write");
+    fs::write(world.dir.join("packs/host/rt.bc"), "x").expect("write");
+    let out = world.runcil(&["build", "-o", "damaged", "--manifest=m", "hello.rcl"]);
+    let error = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{error}");
+    assert!(error.contains("the toolchain is damaged"), "{error}");
+    assert!(!world.dir.join("damaged").exists());
+}
+
+#[test]
 fn no_cache_builds_into_a_work_directory_every_time() {
     let world = World::new("no-cache");
     for _ in 0..2 {
