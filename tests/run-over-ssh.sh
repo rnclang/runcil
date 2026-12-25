@@ -197,20 +197,28 @@ secret token: string
 
 exec.read ["hostname"] as host
 exec ["grep", "-qx", "not-a-[r]eal-token"], stdin: token, readOnly: true
-exec ["sleep", "3"]:
+exec ["sh", "-c", "until [ -e \"$$0\" ]; do sleep 0.1; done", "/tmp/step-$n"]:
     each: n in ["1", "2", "3", "4"]
     title: "Step $n"
     readOnly: true
 
 output: "$name of $(host.text)"
 EOF
+# A step ends when the test lets it, so the time that Docker needs for a
+# command does not matter.
+let_go() {
+    $docker exec "$RCL_TEST_SSH_PREFIX-$1" touch "/tmp/step-$2"
+}
 # Ends every process of the server that holds a connection of the user.
 cut_off() {
     $docker exec "$RCL_TEST_SSH_PREFIX-$1" sh -c '
+        killed=
         for p in /proc/[0-9]*; do
-            grep -q "^sshd[^ ]*: rcl" "$p/cmdline" 2>/dev/null && kill -9 "${p#/proc/}"
+            if grep -q "^sshd[^ ]*: rcl" "$p/cmdline" 2>/dev/null; then
+                kill -9 "${p#/proc/}" && killed=1
+            fi
         done
-        true'
+        [ -n "$killed" ]' || fail "no process of $1 holds a connection"
 }
 wait_for() {
     tries=0
@@ -231,11 +239,15 @@ for server in jump alpine; do
     RUNCIL_SECRET_token=not-a-real-token "$runcil" run --remote "$server" \
         "$work/remote.rcl" --name "a b" >"$work/out" 2>"$work/err" &
     run=$!
+    let_go "$server" 1
     wait_for "Step 1"
     cut_off "$server"
     wait_for "connected to $server again"
+    let_go "$server" 2
     wait_for "Step 2"
     cut_off "$server"
+    let_go "$server" 3
+    let_go "$server" 4
     wait "$run" || status=$?
     [ "$status" = 0 ] || fail "the run on $server ended with the status $status"
     steps "$work/err"

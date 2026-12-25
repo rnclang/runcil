@@ -1,10 +1,11 @@
 name: Real systems
 
 # Runs the state operations on real systems: packages, users and groups in
-# containers, services with OpenRC and systemd. The test needs the mirrors of
-# the distributions, so it is not a part of CI. It runs every night, by hand,
-# and for a pull request that changes the operations, the packs or the test:
-# spec.lock pins the operations, and ci.yml the runtime.
+# containers, services with OpenRC and systemd, and the recipe of docs/pull.md
+# with the systemd of the runner. The test needs the mirrors of the
+# distributions, so it is not a part of CI. It runs every night, by hand, and
+# for a pull request that changes the operations, the packs, the recipe or the
+# test: spec.lock pins the operations, and ci.yml the runtime.
 on:
   schedule:
     - cron: "53 3 * * *"
@@ -14,6 +15,9 @@ on:
       - spec.lock
       - tests/run-state.sh
       - tests/state/**
+      - docs/pull.md
+      - examples/pull/**
+      - tests/run-pull.sh
       - .github/workflows/ci.yml
       - .github/workflows/real-systems.yml
 
@@ -86,3 +90,8 @@ jobs:
           sudo modprobe -a ip_tables iptable_filter iptable_nat ip6table_filter
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           SYSTEMD=1 bash tests/run-state.sh "$PWD/target/debug/runcil" linux/amd64
+
+      - name: Let the runner follow a repository
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sudo --preserve-env=RUNCIL_TOOLCHAIN bash tests/run-pull.sh "$PWD/target/debug/runcil"

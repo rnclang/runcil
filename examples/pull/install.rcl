@@ -1,0 +1,159 @@
+## Makes this machine follow the signed tags of a Git repository.
+##
+## docs/pull.md describes the parts and their limits.
+
+import "std/systemd" as systemd
+
+## The address of the repository for git fetch.
+param repository: string
+
+## The keys that may sign a release, in the form of allowed_signers of OpenSSH.
+param signers: string
+
+## The part of the tags before the number, as in production/42.
+param track: string = "production"
+
+## The scenario of the repository that a release runs.
+param entry: string = "site.rcl"
+
+## The name of this machine in hosts.yaml of the repository. Without it, the
+## scenario gets no arguments.
+param host: string = ""
+
+## The time between two runs of the timer.
+param every: string = "30min"
+
+directory "/etc/site-pull":
+    title: "Make the directory of the settings"
+    mode: 0o700
+
+file "/etc/site-pull/signers":
+    title: "Write the trusted keys"
+    content: signers
+    mode: 0o600
+
+file "/etc/site-pull/settings":
+    title: "Write the settings"
+    mode: 0o600
+    content: f|
+        repository=$(quote.sh(repository))
+        track=$(quote.sh(track))
+        entry=$(quote.sh(entry))
+        host=$(quote.sh(host))
+
+directory "/usr/local/lib/site-pull":
+    title: "Make the directory of the script"
+    mode: 0o755
+
+file "/usr/local/lib/site-pull/pull.sh":
+    title: "Write the script"
+    mode: 0o755
+    content: |
+        #!/bin/sh
+        set -eu
+        etc=/etc/site-pull
+        . "$etc/settings"
+        cd /var/lib/site-pull
+
+        export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+        if [ -e "$etc/key" ]; then
+            export GIT_SSH_COMMAND="ssh -i $etc/key -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$etc/known_hosts"
+        fi
+        # Git chooses the program that verifies by the text of the signature. Only
+        # SSH counts here.
+        repo() {
+            git -C source.git -c transfer.fsckObjects=true \
+                -c gpg.program=false -c gpg.x509.program=false \
+                -c gpg.ssh.allowedSignersFile="$etc/signers" "$@"
+        }
+
+        # Without an answer of the source, the machine works with the tags that
+        # it has.
+        failed=0
+        git init --quiet --bare source.git
+        repo fetch --quiet --no-tags "$repository" "+refs/tags/$track/*:refs/tags/$track/*" || failed=1
+
+        # The newest tag with a good signature. The number has to grow, and the
+        # name has to be the one that was signed.
+        current=$(cat current 2>/dev/null || echo 0)
+        new=
+        for tag in $(repo for-each-ref --sort=-version:refname --format='%(refname:strip=2)' "refs/tags/$track/"); do
+            number=${tag#"$track/"}
+            case $number in '' | 0* | *[!0-9]* | ??????????*) continue ;; esac
+            [ "$number" -gt "$current" ] || break
+            if name=$(repo tag --verify --format='%(tag)' "$tag") && [ "$name" = "$tag" ]; then
+                new=$number
+                break
+            fi
+            echo "refused: $tag has no good signature for this name" >&2
+            failed=1
+        done
+
+        if [ -n "$new" ]; then
+            rm -rf "releases/$new"
+            mkdir -p "releases/$new"
+            repo archive --output="$PWD/release.tar" "$track/$new"
+            tar -xf release.tar -C "releases/$new"
+            rm release.tar
+            echo "$new" >current.new
+            mv current.new current
+            [ "$current" = 0 ] || rm -rf "releases/$current"
+            current=$new
+            echo "release: $track/$new"
+        fi
+        [ "$current" != 0 ] || exit "$failed"
+
+        cd "releases/$current"
+        set -- "$entry"
+        if [ -n "$host" ]; then
+            runcil inventory args --inventory hosts.yaml --host "$host" "$entry" >../args.yaml
+            set -- "$entry" --args-file ../args.yaml
+        fi
+        if [ -z "$new" ]; then
+            status=0
+            runcil run --dry-run --exit-code "$@" || status=$?
+            case $status in
+            0) exit "$failed" ;;
+            4 | 5) ;;
+            *) exit "$status" ;;
+            esac
+        fi
+        runcil run "$@"
+        exit "$failed"
+
+systemd.unit "site-pull.service":
+    title: "Write the service"
+    content: f|
+        [Unit]
+        Description=Run the newest signed release of the scenarios
+        Wants=network-online.target
+        After=network-online.target
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/lib/site-pull/pull.sh
+        StateDirectory=site-pull
+        StateDirectoryMode=0700
+        CacheDirectory=site-pull
+        CacheDirectoryMode=0700
+        Environment=HOME=/var/lib/site-pull XDG_CACHE_HOME=/var/cache/site-pull
+        TimeoutStartSec=1h
+
+systemd.unit "site-pull.timer":
+    title: "Write the timer"
+    content: f|
+        [Unit]
+        Description=Follow the signed releases of the scenarios
+
+        [Timer]
+        OnBootSec=2min
+        OnUnitInactiveSec=$every
+        RandomizedDelaySec=5min
+
+        [Install]
+        WantedBy=timers.target
+
+service "site-pull.timer":
+    title: "Start the timer"
+    state: "started"
+    enabled: true
