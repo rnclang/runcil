@@ -4943,11 +4943,12 @@ const ROWS: &[Row] = &[
         name: "wait_for with a delay in a loop",
         files: &[(
             "a.yml",
-            "- hosts: all\n  gather_facts: no\n  tasks:\n    - wait_for: {port: \"{{ item }}\", delay: 10, timeout: 30}\n      loop: [80, 443]\n      ignore_errors: yes\n",
+            "- hosts: all\n  gather_facts: no\n  tasks:\n    - wait_for: {port: \"{{ item }}\", delay: 10, timeout: 30, sleep: 0}\n      loop: [80, 443]\n      ignore_errors: yes\n",
         )],
         paths: &["a.yml"],
         status: 0,
         has: &[
+            "a.yml:4: note: sleep: 0 of wait_for becomes a pause of one second",
             "    each: item in [80, 443]\n",
             "        sleep 10s\n",
             "        net.check \"127.0.0.1\":\n            port: item\n            connectTimeout: 5s\n            policy:\n                allowFail: true\n                attempts: 20\n                delay: 1s\n                timeout: 20s\n",

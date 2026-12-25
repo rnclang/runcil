@@ -2691,6 +2691,12 @@ fn wait_for(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, R
         }
     };
     // The time of Ansible begins before the delay.
+    if between == 0 {
+        p.note(
+            line,
+            "sleep: 0 of wait_for becomes a pause of one second between two attempts".into(),
+        );
+    }
     let between = between.max(1);
     let timeout = timeout - before;
     if timeout <= 0 {
