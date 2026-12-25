@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs the state operations of the prelude on real systems: package,
 # package.upgrade, user and user.group in containers with every package
-# manager, std/postgres and std/mysql with real servers, and service in a
+# manager, std/system and std/iptables in containers of the same systems,
+# std/postgres and std/mysql with real servers, and service in a
 # container with OpenRC and, with SYSTEMD=1, on this machine. The conformance
 # cases answer these calls with recorded texts, so only this test notices that
 # a tool takes other options or prints something else. After each step the
@@ -60,7 +61,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for name in package upgrade users service postgres mysql; do
+for name in package upgrade users service machine postgres mysql; do
     "$runcil" build --target "$target" -o "$work/$name" "$sources/$name.rcl"
 done
 
@@ -259,6 +260,58 @@ services() {
     want "the actions of the service" "$(inside cat /run/runcil-state.log | paste -sd ' ' -)" "$service_log"
 }
 
+# The host name, the time zone and the firewall, in a container that may change
+# its own kernel settings and has a network of its own.
+machine() {
+    local image=$1 expected own zone
+    box=$prefix-machine-$(echo "$image" | tr -c 'a-z0-9.\n' '-')
+    programs=/runcil
+    $docker run --detach --privileged --name "$box" "$image" sleep 3600 >/dev/null
+    inside mkdir /runcil
+    $docker cp --quiet "$work/machine" "$box:/runcil/machine"
+    case $image in
+        debian* | ubuntu*) inside sh -c 'apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install iptables netbase tzdata' ;;
+        rockylinux:8) inside dnf --quiet --assumeyes install iptables tzdata ;;
+        rockylinux* | fedora*) inside dnf --quiet --assumeyes install iptables-nft tzdata util-linux ;;
+        amazonlinux*) inside yum --quiet --assumeyes install iptables tzdata util-linux ;;
+        opensuse*) inside zypper --quiet --non-interactive install iptables timezone ;;
+        alpine*) inside apk add --quiet iptables tzdata ;;
+        archlinux*) inside pacman --sync --refresh --noconfirm --needed iptables tzdata ;;
+    esac >"$dir/out" 2>"$dir/err" || fail "the packages for the test of the machine"
+    # Docker puts a file of its own over this one, which nobody can replace.
+    inside umount /etc/hostname
+    # The rules of another program, which have to stay.
+    inside sh -c 'iptables -N other && iptables -A other -j ACCEPT && iptables -A FORWARD -j other'
+    own=$(inside sh -c 'uname -n; iptables -S')
+    plan machine >/dev/null
+    want "the machine after a dry run" "$(inside sh -c 'uname -n; iptables -S')" "$own"
+    want "a name, a time zone and rules" "$(step machine)" \
+        '{"name":[true,false],"rules":[true,false,true,false,true,true],"zone":[true,false,true]}'
+    want "the name of the machine" "$(inside sh -c 'uname -n; cat /etc/hostname' | paste -sd ' ' -)" \
+        "runcil-1.example.com runcil-1.example.com"
+    zone=$(inside env TZ=Europe/Berlin date +%z)
+    want "the time zone" "$(inside date +%z)" "$zone"
+    [ "$zone" != +0000 ] || fail "the test does not know the time zone"
+    expected=$(cat <<'RULES'
+-P INPUT DROP
+-P FORWARD ACCEPT
+-P OUTPUT ACCEPT
+-A FORWARD -j other
+-A INPUT -i lo -j ACCEPT
+-A INPUT -p tcp -m tcp --dport 22 -j runcil
+-A other -j ACCEPT
+-A runcil -s 10.0.0.0/8 -m comment --comment "the \"office\" of $c" -j ACCEPT
+-N other
+-N runcil
+RULES
+    )
+    want "the rules" "$(inside iptables -S | sort)" "$(echo "$expected" | sort)"
+    want "the rules of another table" "$(inside iptables -t nat -S PREROUTING)" \
+        "$(printf '%s\n' '-P PREROUTING ACCEPT' '-A PREROUTING -p tcp -m tcp --dport 80 -j REDIRECT --to-ports 8080')"
+    want "the rules for IPv6" "$(inside ip6tables -S INPUT)" "$(printf '%s\n' '-P INPUT DROP' '-A INPUT -p ipv6-icmp -j ACCEPT')"
+    want "the file" "$(inside sed -n '1p;$p' /etc/runcil.rules | paste -sd ' ' -)" "# Two tables. COMMIT"
+}
+
 system() {
     local image=$1 shadow=$3
     tool=$2
@@ -266,6 +319,8 @@ system() {
     box=$prefix-$(echo "$image" | tr -c 'a-z0-9.\n' '-')
     dir=$work/files-$box
     mkdir "$dir"
+    machine "$image"
+    box=$prefix-$(echo "$image" | tr -c 'a-z0-9.\n' '-')
     $docker run --detach --name "$box" "$image" sleep 3600 >/dev/null
     inside mkdir /runcil
     for name in package upgrade users service; do

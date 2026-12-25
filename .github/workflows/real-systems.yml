@@ -82,5 +82,7 @@ jobs:
 
       - name: Run the state operations
         run: |
+          # Amazon Linux 2 and openSUSE have the older variant of iptables.
+          sudo modprobe -a ip_tables iptable_filter iptable_nat ip6table_filter
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           SYSTEMD=1 bash tests/run-state.sh "$PWD/target/debug/runcil" linux/amd64
