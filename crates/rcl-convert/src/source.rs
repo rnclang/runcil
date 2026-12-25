@@ -301,6 +301,12 @@ pub fn without_marks(text: &str, mark: &str, from: &str) -> (String, Vec<Origin>
 }
 
 impl File {
+    /// Whether the file has a step, so that another one can invoke it.
+    pub fn has_steps(&self) -> bool {
+        let mut steps = self.steps.iter();
+        steps.any(|item| matches!(item, Item::Step(_) | Item::Group(_)))
+    }
+
     /// The mark for the declaration of `name`.
     fn mark(&self, out: &mut String, level: usize, name: &str) {
         let (file, line) = match self.names.get(name) {

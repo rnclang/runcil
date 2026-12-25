@@ -100,8 +100,9 @@ fn seat(own: &Elevation, outer: &Elevation) -> Result<Seat, Reason> {
 #[derive(Debug, Clone)]
 pub(crate) struct Ask {
     way: Vec<Elevation>,
-    /// It has `delegate_to: localhost`.
-    local: bool,
+    /// It has `delegate_to: localhost`, or its play works on this machine and
+    /// is one of several.
+    pub(crate) local: bool,
     /// The file and the line of the first such step.
     at: (String, usize),
 }

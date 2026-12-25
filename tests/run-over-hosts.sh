@@ -229,7 +229,8 @@ EOF
 echo 'text: from the group' >"$work/ansible/group_vars/web.yml"
 echo 'rack: a1' >"$work/ansible/host_vars/web1.yml"
 
-# play status [option...]: runs the playbook over the hosts.
+# play status [option...]: runs the playbook $book over the hosts.
+book=site.yml
 play() {
     want=$1
     shift
@@ -238,7 +239,7 @@ play() {
         SSH_AUTH_SOCK='' \
         "$runcil" run --inventory "$work/ansible/hosts" --verify new \
         --identity-file "$work/keys/id_ed25519" "$@" \
-        "$work/ansible/site.yml" >"$work/out" 2>"$work/err" || status=$?
+        "$work/ansible/$book" >"$work/out" 2>"$work/err" || status=$?
     [ "$status" = "$want" ] || fail "the status is $status, not $want"
 }
 
@@ -265,5 +266,48 @@ servers
 play 1
 has 'RCL6103 InvalidExternalData at .*ansible/hosts:3:1$'
 content web1 'from the group'
+
+# plays [task]: writes a playbook with three plays. The task is one more of
+# the first play.
+plays() {
+    cat >"$work/ansible/plays.yml" <<EOF
+- hosts: web1
+  become: true
+  tasks:
+    - copy: {content: "first play\n", dest: /etc/runcil-login}
+${1:-}
+- hosts: localhost
+  tasks:
+    - copy: {content: "{{ inventory_hostname }}\n", dest: $work/here}
+- hosts: web1,web2
+  become: true
+  tasks:
+    - copy: {content: "{{ inventory_hostname }} {{ text }}\n", dest: /etc/runcil-host}
+EOF
+}
+
+case="the plays of a playbook are one run"
+book=plays.yml
+servers
+echo 'text: from three plays' >"$work/ansible/group_vars/web.yml"
+plays
+play 0
+content web1 'from three plays'
+content web2 'from three plays'
+[ "$(cat "$work/here")" = localhost ] || fail "the local play did not run"
+got=$($docker exec "$prefix-web1" cat /etc/runcil-login)
+[ "$got" = 'first play' ] || fail "the first play gives '$got'"
+for name in localhost web1 web2; do has "^  changed +$name\$"; done
+play 0
+for name in localhost web1 web2; do has "^  unchanged +$name\$"; done
+
+case="a play on which a host failed is the last one"
+echo 'text: after a failure' >"$work/ansible/group_vars/web.yml"
+plays '    - command: "false"'
+play 1 --limit web
+content web1 'from three plays'
+content web2 'from three plays'
+has '^  failed +web1 \(RCL5101\)$'
+has '^  not started +web2$'
 
 echo "run-over-hosts.sh: every run behaves as expected"

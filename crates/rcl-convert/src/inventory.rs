@@ -57,6 +57,8 @@ struct Inventory<'a> {
     keys: BTreeMap<String, String>,
     /// The hosts that the result does not have.
     left_out: BTreeSet<String>,
+    /// See [`over::Inventory::local`].
+    local: BTreeSet<String>,
     /// The files with the variables.
     files: Vec<PathBuf>,
     /// The place of an `ansible_become_user` that the run takes.
@@ -147,18 +149,24 @@ pub fn for_run(
     project: &Project,
     given: &Given,
     playbooks: &[PathBuf],
+    local: &BTreeSet<String>,
 ) -> Result<over::Inventory, Error> {
-    let (inv, out) = read(project, &given.path, &given.text, playbooks, Some(given))?;
+    let run = Some((given, local));
+    let (inv, out) = read(project, &given.path, &given.text, playbooks, run)?;
     let groups = inv.groups.keys().cloned().collect();
     let kept = inv
         .hosts
         .keys()
         .filter(|host| !inv.left_out.contains(*host));
-    let hosts = kept.map(|host| (host.clone(), inv.or_ungrouped(host)));
+    let hosts = kept.map(|host| match inv.local.contains(host) {
+        true => (host.clone(), BTreeSet::new()),
+        false => (host.clone(), inv.or_ungrouped(host)),
+    });
     let mut files = vec![given.path.clone()];
     files.extend(inv.files.iter().cloned());
     Ok(over::Inventory {
         hosts: hosts.collect(),
+        local: inv.local.clone(),
         text: out.text,
         places: out.places,
         groups,
@@ -173,11 +181,11 @@ fn read<'a>(
     path: &Path,
     text: &str,
     playbooks: &[PathBuf],
-    run: Option<&'a Given>,
+    run: Option<(&'a Given, &BTreeSet<String>)>,
 ) -> Result<(Inventory<'a>, Out), Error> {
     let mut inv = Inventory {
         shown: path.to_string_lossy().into_owned(),
-        run,
+        run: run.map(|(given, _)| given),
         ..Inventory::default()
     };
     // Ansible has these two groups in every inventory.
@@ -194,6 +202,12 @@ fn read<'a>(
         inv.read_yaml(text)?;
     } else {
         inv.read_ini(text)?;
+    }
+    for name in run.iter().flat_map(|(_, local)| local.iter()) {
+        if !inv.hosts.contains_key(name) {
+            inv.hosts.insert(name.clone(), (Vars::new(), 1));
+            inv.local.insert(name.clone());
+        }
     }
     let own = path.parent().unwrap_or(Path::new("."));
     let mut dirs = vec![own.to_path_buf()];
@@ -676,7 +690,7 @@ impl Inventory<'_> {
             // The hosts without another group are in this one. A file has no
             // such group, so the host gets its variables.
             let ungrouped = "ungrouped".to_owned();
-            if order.is_empty() {
+            if order.is_empty() && !self.local.contains(&host) {
                 order.push(&ungrouped);
             }
             order.sort_by_key(|g| (depths[*g], priority(&self.groups[*g].vars), (*g).clone()));

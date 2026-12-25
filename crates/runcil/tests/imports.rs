@@ -618,19 +618,29 @@ fn the_manifest_accepts_for_a_check_what_a_run_does_not_need() {
     assert!(!err.contains("ansible.accept"), "{err}");
 }
 
-/// The error of a playbook without a play stands at its line, as in a check.
+/// The plays of a playbook and of those that it imports are one scenario. An
+/// error of an imported playbook stands at its line there, as in a check.
 #[test]
-fn a_run_of_a_playbook_without_a_play() {
-    let files = [
-        ("site.yml", "- import_playbook: web.yml\n"),
-        ("web.yml", "- hosts: localhost\n  tasks: [{command: a}]\n"),
-    ];
-    let dir = Temp::new("only-imports", &files);
+fn a_run_of_an_imported_playbook() {
+    let site = "- import_playbook: web.yml\n- import_playbook: db.yml\n";
+    let db = "- hosts: localhost\n  tasks: [{command: b}]\n";
+    let web = |task: &str| format!("- hosts: localhost\n  tasks:\n    - {task}\n");
+    let good = web("command: a");
+    let files = [("site.yml", site), ("web.yml", &*good), ("db.yml", db)];
+    let dir = Temp::new("imports", &files);
+    let (status, err) = runcil(&dir.0, &["check", "site.yml"]);
+    assert_eq!(status, 0, "{err}");
+    // The run comes to the program, which only a toolchain can build.
+    let (status, err) = runcil(&dir.0, &["run", "--dry-run", "site.yml"]);
+    assert_eq!(status, 1, "{err}");
+    assert!(err.contains("no released toolchain"), "{err}");
+    let bad = web("command: a\n      loop_with: b");
+    let files = [("site.yml", site), ("web.yml", &*bad), ("db.yml", db)];
+    let dir = Temp::new("wrong-import", &files);
     for command in ["check", "run"] {
         let (status, err) = runcil(&dir.0, &[command, "site.yml"]);
         assert_eq!(status, 3, "{err}");
-        let head = "site.yml:1:1: error RCL2110: not converted: a run has one play";
-        assert!(err.starts_with(head), "{err}");
+        assert!(err.starts_with("web.yml:3:"), "{err}");
     }
 }
 
@@ -708,7 +718,7 @@ const HOSTS: &str = "[web]\nweb1 port=80\n";
 fn a_run_over_an_inventory_that_starts_nothing() {
     let play = |hosts: &str| PLAY.replace("web", hosts);
     let root = "the task has no become: true, and it would work as root: with --ask-become-password, the whole session of a host works through sudo";
-    let rows: [(&str, &str, &[&str], &str); 18] = [
+    let rows: [(&str, &str, &[&str], &str); 20] = [
         (
             PLAY,
             HOSTS,
@@ -792,7 +802,23 @@ fn a_run_over_an_inventory_that_starts_nothing() {
             &PLAY.replace("become: true", "delegate_to: localhost"),
             HOSTS,
             &["--inventory=hosts", "--become"],
-            "runcil: site.yml:3: the task has delegate_to: localhost, and with --become ",
+            "runcil: site.yml:3: the task works on this machine, and with --become ",
+        ),
+        // A task of a local play among others, and hosts of the second play.
+        (
+            &(PLAY.replace(
+                "true\n    - command",
+                "true\n    - become: true\n      command",
+            ) + "- hosts: localhost\n  tasks: [{command: b}]\n"),
+            HOSTS,
+            &["--inventory=hosts", "--become"],
+            "runcil: site.yml:8: the task works on this machine, and with --become ",
+        ),
+        (
+            &(PLAY.to_owned() + &play("web db")),
+            HOSTS,
+            &["--inventory=hosts"],
+            "runcil: site.yml:6: hosts has \"web db\": write a comma between two entries",
         ),
         (
             &PLAY.replace("become: true", "become: true\n      become_user: app"),
@@ -858,6 +884,19 @@ fn a_run_over_an_inventory_that_starts() {
         assert_eq!(status, 1, "{name}: {err}");
         assert!(err.contains(missing) && err.contains(note), "{name}: {err}");
     }
+    // Each play has its own hosts, and one can be for this machine.
+    let local = "- hosts: localhost\n  tasks: [{command: b}]\n";
+    let site = PLAY.to_owned() + &PLAY.replace("web", "db") + local;
+    let files = [
+        ("site.yml", &*site),
+        ("hosts", HOSTS),
+        ("runcil.yaml", "language: 1\n"),
+    ];
+    let dir = Temp::new("starts-plays", &files);
+    let (status, err) = runcil(&dir.0, &["run", "--inventory=hosts", "site.yml"]);
+    let note = "runcil: site.yml:6: the inventory has no host and no group db\n";
+    assert_eq!(status, 1, "{err}");
+    assert!(err.contains(missing) && err.contains(note), "{err}");
     // The tasks of the module say themselves that they have become: true.
     let files = [
         (

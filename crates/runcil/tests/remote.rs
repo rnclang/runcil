@@ -6,7 +6,7 @@
 //! `run`.
 
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -190,7 +190,7 @@ fn until(what: &str, done: impl Fn() -> bool) {
 #[test]
 fn a_run_on_another_machine_looks_like_one_here() {
     let far = Far::new("plain", &[]);
-    for (index, status) in [0, 1, 4].into_iter().enumerate() {
+    for (index, status) in [0, 1, 4, 5, 6].into_iter().enumerate() {
         let option = format!("--status={status}");
         let args = [
             "run",
@@ -221,7 +221,7 @@ fn a_run_on_another_machine_looks_like_one_here() {
             }
         }
     }
-    assert_eq!(far.home("starts"), "start\n".repeat(3));
+    assert_eq!(far.home("starts"), "start\n".repeat(5));
     // The program works in the home directory, with the umask of the login and
     // an empty input.
     let umask = Command::new("sh").args(["-c", "umask"]).output().unwrap();
@@ -620,7 +620,8 @@ fn a_report_that_is_gone_starts_nothing() {
 
 /// The id that a message of `run` names.
 fn id_in(text: &str) -> String {
-    let (_, rest) = text.split_once("runcil attach far ").expect(text);
+    let (_, rest) = text.split_once("runcil attach ").expect(text);
+    let (_, rest) = rest.split_once(' ').expect(text);
     rest.lines().next().unwrap().to_owned()
 }
 
@@ -643,16 +644,12 @@ fn a_run_outlives_the_tool() {
                 .any(|r| r.join("process").exists() && !r.join("status").exists())
                 && far.runs().len() >= runs
         });
-        std::thread::sleep(Duration::from_millis(1500));
+        let mut shown = BufReader::new(child.stderr.take().unwrap());
+        let mut all = String::new();
+        while !all.ends_with("step 1\n") && shown.read_line(&mut all).unwrap() > 0 {}
         // SAFETY: kill(2) touches no memory, and the child is not reaped.
         unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-        let mut all = String::new();
-        child
-            .stderr
-            .take()
-            .unwrap()
-            .read_to_string(&mut all)
-            .unwrap();
+        shown.read_to_string(&mut all).unwrap();
         assert_eq!(child.wait().unwrap().code(), Some(1), "{all}");
         assert!(all.contains("The run goes on at far"), "{all}");
         assert!(all.contains("step 1\n"), "{all}");
@@ -720,6 +717,68 @@ fn a_run_outlives_the_tool() {
         assert!(all.contains(want), "{args:?}: {all}");
         assert_eq!(output.status.code(), Some(2), "{args:?}: {all}");
     }
+}
+
+/// A run on the machine of the tool needs no `ssh`. It has the directory and
+/// the environment of the tool, and outlives the processes of its terminal.
+#[test]
+fn a_run_on_this_machine_outlives_its_terminal() {
+    let far = Far::new("local", &[]);
+    // The unit of systemd that runs this test is not its subject.
+    let stub = |name: &str, says: &str| {
+        let text = format!("#!/bin/sh\necho {says}\n");
+        executable(&far.dir.join("bin").join(name), &text);
+    };
+    stub("systemctl", "KillMode=process");
+    stub("loginctl", "Linger=yes");
+    let command = |args: &[&str]| {
+        let mut command = far.command(args);
+        command
+            .env("HOME", far.dir.join("home"))
+            .env_remove("XDG_STATE_HOME");
+        command
+    };
+    let args = ["run", "--remote=local", "hello.rcl", "--steps=600"];
+    let mut child = command(&args)
+        .process_group(0)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until("the run does not start", || {
+        far.runs().iter().any(|run| run.join("process").exists())
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    // SAFETY: kill(2) touches no memory, and the child is not reaped. The
+    // signal goes to its group, as from a terminal that closes.
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGHUP) };
+    let mut all = String::new();
+    let mut err = child.stderr.take().unwrap();
+    err.read_to_string(&mut all).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(1), "{all}");
+    assert!(all.contains("The run goes on here.\n"), "{all}");
+    let id = id_in(&all);
+    assert!(all.contains(&format!("runcil attach local {id}")), "{all}");
+    let run = far.runs().remove(0);
+    let size = || fs::metadata(run.join("report")).unwrap().len();
+    let before = size();
+    until("the run has ended with the tool", || size() > before);
+
+    let canceled = command(&["cancel", "local", &id]).output().unwrap();
+    assert_eq!(canceled.status.code(), Some(0), "{}", report(&canceled));
+    let shown = command(&["attach", "local"]).output().unwrap();
+    let all = report(&shown);
+    assert!(all.starts_with("step 1\nstep 2\n"), "{all}");
+    assert!(all.ends_with("\ncanceled\n"), "{all}");
+    assert_eq!(shown.status.code(), Some(1), "{all}");
+    assert_eq!(far.home("starts"), "start\n");
+    let world = far.home("world");
+    let dir = far.world.dir.canonicalize().unwrap();
+    assert!(
+        world.ends_with(&format!("\n{}\n", dir.display())),
+        "{world}"
+    );
+    assert!(!far.dir.join("calls").exists(), "ssh was called");
 }
 
 /// A connection that takes nothing holds the tool no longer than until a

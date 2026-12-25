@@ -342,6 +342,14 @@ fn errors_of_the_language() {
             "1:11: error RCL6103: language is an integer",
         ),
         ("language:\n", "1:9: error RCL6103: language is an integer"),
+        (
+            "language: 1\ntool: 0.3\n",
+            "2:7: error RCL6103: tool is a string: put 0.3 in quotes",
+        ),
+        (
+            "language: 1\ntool: \">=0.3\"\n",
+            "2:7: error: \">=0.3\" is no range of versions",
+        ),
     ];
     for (text, want) in rows {
         let errors = Manifest::parse(text.as_bytes()).expect_err(text);
@@ -354,6 +362,42 @@ fn errors_of_the_language() {
         errors[0].to_string(),
         "2:3: error RCL6101: the file is not valid UTF-8"
     );
+}
+
+/// The table of project.md, section 2.1, with the versions around it.
+#[test]
+fn the_versions_of_the_tool_that_a_project_accepts() {
+    for (range, inside, outside) in [
+        ("^1.4", &["1.4.0", "1.99.0"][..], &["1.3.9", "2.0.0"][..]),
+        ("^1", &["1.0.0", "1.9.9"], &["0.9.9", "2.0.0"]),
+        ("^0.4", &["0.4.0", "0.4.17"], &["0.3.9", "0.5.0", "1.4.0"]),
+        ("^0.0.3", &["0.0.3"], &["0.0.2", "0.0.4", "0.1.3"]),
+        ("^0.0", &["0.0.0", "0.0.9"], &["0.1.0", "1.0.0"]),
+        ("^0", &["0.0.0", "0.9.0"], &["1.0.0"]),
+        ("^1.2.3", &["1.2.3", "1.3.0"], &["1.2.2", "2.2.3"]),
+        (
+            "1.4.2",
+            &["1.4.2", "1.4.2-rc.1", "1.4.2+x-y"],
+            &["1.4.1", "1.4.3"],
+        ),
+    ] {
+        let text = format!("language: 1\ntool: \"{range}\"\n");
+        let parse = |version| Manifest::parse_for(text.as_bytes(), Some(version));
+        for version in inside {
+            assert!(parse(version).is_ok(), "{range} {version}");
+        }
+        for version in outside {
+            let errors = parse(version).expect_err(version);
+            let want = format!(
+                "2:7: error RCL2111: the project needs the version {range} of runcil, and this is \
+                 {version}"
+            );
+            let shown: Vec<_> = errors.iter().map(ToString::to_string).collect();
+            assert_eq!(shown, [want]);
+        }
+        // A program that was built before has its tool in it.
+        assert!(Manifest::parse_for(text.as_bytes(), None).is_ok());
+    }
 }
 
 #[test]

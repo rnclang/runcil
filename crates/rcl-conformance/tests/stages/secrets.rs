@@ -415,6 +415,11 @@ fn others(places: &Places<'_>) -> Vec<Scenario> {
         "template word:\n    param text: string\n\n    text: \"$(parse[int](text))\"\n\nvalues:\n    n: render(word, token)\n",
     );
     add(
+        "a template that takes no line break",
+        false,
+        "template word:\n    param text: string\n\n    text: \"x = $text\"\n\nvalues:\n    n: render(word, \"$token\\n\")\n",
+    );
+    add(
         "a match step that no case fits",
         false,
         "match token:\n    \"other\":\n        message \"x\"\n",

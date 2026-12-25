@@ -22,15 +22,24 @@ pub enum Needs {
 
 /// The level of a rule. A level changes how advice is reported, and not
 /// what a directive matches.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     /// The rule does not run.
     Off,
     /// The rule reports advice.
-    #[default]
     Advice,
     /// The rule reports its advice as errors.
     Error,
+}
+
+impl Level {
+    /// The level of the rule `name` in a project that does not name it.
+    pub fn default_of(name: &str) -> Level {
+        match rule(name) {
+            Some(rule) if rule.code.off_by_default() => Level::Off,
+            _ => Level::Advice,
+        }
+    }
 }
 
 impl FromStr for Level {
@@ -178,6 +187,21 @@ pub static RULES: &[Rule] = &[
         code: Code::HidesPreludeName,
         needs: Needs::Check,
         find: prelude::hides_prelude_name,
+    },
+    Rule {
+        code: Code::UnencodedInsertion,
+        needs: Needs::Check,
+        find: check::unencoded_insertion,
+    },
+    Rule {
+        code: Code::PromptWithoutDefault,
+        needs: Needs::Check,
+        find: check::prompt_without_default,
+    },
+    Rule {
+        code: Code::UnguardedReboot,
+        needs: Needs::Check,
+        find: check::unguarded_reboot,
     },
 ];
 

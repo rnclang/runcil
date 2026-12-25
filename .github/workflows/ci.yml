@@ -144,7 +144,7 @@ jobs:
     env:
       # The revision of rnclang/runtime whose packs this job builds: the one
       # that crates/rcl-llvm/tests/pack comes from.
-      RUNTIME_REVISION: 7d767f779c620232882b4967d43fb411cbee8848
+      RUNTIME_REVISION: 5c7441253c3c43d9d91d5598a6ce165ccd9940fb
       HOST: ${{ matrix.host }}
       TARGETS: ${{ matrix.targets }}
       BUILD: ${{ matrix.build }}
@@ -258,6 +258,11 @@ jobs:
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           cargo test --locked -p rcl-conformance -- --nocapture
+
+      - name: Run a program that was built before
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/run-built.sh "$PWD/target/debug/runcil"
 
       # Docker is on the Linux runner only.
       - name: Run scenarios on real SSH servers

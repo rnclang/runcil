@@ -12,7 +12,8 @@
 #   NAME.rcl if it exists, the scenario to run for the playbook NAME.yml. It
 #            imports the files of Ansible, and nothing is converted before
 #   direct   if it exists, Runcil runs the playbook only as it is, because
-#            convert does not read the variables of the hosts
+#            convert does not read the variables of the hosts, and writes a
+#            scenario for each play
 #   bin/     programs that stand in for those of the system. OUT is the
 #            directory out
 #

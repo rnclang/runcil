@@ -26,6 +26,15 @@ pub struct Remark {
     pub text: String,
 }
 
+/// A play of a playbook that is the entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Play {
+    /// The name of its module.
+    pub module: String,
+    /// Where it runs.
+    pub hosts: Hosts,
+}
+
 /// The files of Ansible that the entry and the imports of a project name.
 #[derive(Default)]
 pub(super) struct Converted {
@@ -35,8 +44,8 @@ pub(super) struct Converted {
     pub runs_here: bool,
     /// The inventory of a run of the entry.
     pub given: Option<Given>,
-    /// Where the play of the entry runs.
-    pub hosts: Option<Hosts>,
+    /// The plays of the entry.
+    pub plays: Vec<Play>,
     /// Which tasks of the entry work through `sudo`.
     pub sudo: Sudo,
     /// The inventory for the program, or why a run cannot have it.
@@ -177,11 +186,18 @@ impl Converted {
         self.refused
             .extend(module.refused.iter().map(|line| remark(&root, line)));
         if entry {
-            self.hosts = module.hosts;
             self.sudo = module.sudo;
             self.inventory = module.inventory;
         }
         let own = |path: &Path| format!("{}//{}", name.path, path.to_string_lossy());
+        if entry {
+            let plays = module.plays.into_iter();
+            let plays = plays.map(|(path, hosts)| Play {
+                module: own(&path),
+                hosts,
+            });
+            self.plays = plays.collect();
+        }
         let made = Name::project(own(&module.files[0].0));
         for (path, bytes) in module.files {
             reader.add(own(&path), bytes);
@@ -196,6 +212,13 @@ impl Converted {
         }
         self.modules.insert(name.path, made.clone());
         Ok(made)
+    }
+
+    /// The module of a play for `path`, an import of the wrapper that names it.
+    pub fn play(&mut self, path: &str, reader: &mut Reader<'_>) -> Result<Name, Problem> {
+        let path = path.strip_prefix("./").unwrap_or(path);
+        self.module(Name::project(rcl_plan::made_from(path).into()), reader)?;
+        Ok(Name::project(path.into()))
     }
 
     fn add(&mut self, file: &str, bytes: &[u8]) {

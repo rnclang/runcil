@@ -56,9 +56,9 @@ Commands:
   run --remote host [options] scenario.rcl [arguments]
                         Run a scenario on another machine, where it goes on
                         if the connection is lost, and show its report here
-  attach host [id]      Show a run on another machine: the newest one, or the
-                        one with the id
-  cancel host id        Ask a run on another machine to end
+  attach host [id]      Show a run that --remote started: the newest one, or
+                        the one with the id
+  cancel host id        Ask a run that --remote started to end
   build [options] scenario.rcl
                         Build a scenario into a program for this machine or
                         another target
@@ -234,12 +234,17 @@ invalid arguments or an unreadable file, and 3 for a source error.
     (
         "run",
         "usage: runcil run [options] scenario.rcl [arguments of the scenario]
+       runcil run [options] program [arguments of the program]
 
 Checks the scenario for this machine as the build target, with its profile,
 builds it into a program in the build cache, and replaces itself with the
 program. The
 program gets the arguments after the path, and its exit status is the
 status of run. An unchanged scenario starts without a new build.
+
+A program that runcil build wrote runs without a build. It gets its secrets
+from the runcil.yaml of its directory or of the nearest one above, or of
+the one that --project-root names.
 
   --link mode        objects, the default, or merged. RUNCIL_LINK sets
                      another default
@@ -249,7 +254,8 @@ status of run. An unchanged scenario starts without a new build.
 
   --remote host      Run the program on this machine, which ssh reaches as
                      [user@]host. The run goes on there if the connection is
-                     lost. runcil attach shows it again
+                     lost. runcil attach shows it again. With local, the run
+                     is on this machine and outlives the terminal
   --remote-dir dir   The directory for programs and reports on that machine
                      (default ~/.local/state/runcil/remote)
 
@@ -260,11 +266,11 @@ status of run. An unchanged scenario starts without a new build.
 The options of a program can also stand before the path: --args-file,
 --events, --progress, --verbose, --dry-run, --exit-code, --secret-env,
 --secret-file, --secret-fd, --secrets-fd, --inventory, --limit,
---reconnect-timeout, --run-handlers, --tags, --skip-tags, --list-tags,
---history, --no-history and --otlp.
+--reconnect-timeout, --run-handlers, --run-label, --tags, --skip-tags,
+--list-tags, --describe, --history, --no-history and --otlp.
 
 A secret that no option gives comes from its entry under secrets in
-runcil.yaml at the root of the project: env, file or command. Then
+runcil.yaml at the root of the project: env, file, command or vault. Then
 RUNCIL_SECRET_name and a question on the terminal follow.
 
 With --inventory, a scenario without a parameter of the type Inventory runs
@@ -290,7 +296,8 @@ path, such a run takes:
 
 Shows a run that runcil run --remote started on the machine host, from its
 beginning until it ends, and ends with its status. Without an id it takes the
-run that started last. A run that has ended can be shown for 30 days.
+run that started last. A run that has ended can be shown for 30 days. The host
+local is this machine.
 
 Ctrl+C ends attach and not the run.
 
@@ -301,9 +308,9 @@ Ctrl+C ends attach and not the run.
         "cancel",
         "usage: runcil cancel [--remote-dir dir] host id
 
-Asks a run on the machine host to end, as Ctrl+C does for a run on this
-machine: the running step ends, and the cleanup of the scenario runs. The
-command does not wait for that. runcil attach shows it.
+Asks a run that runcil run --remote started on the machine host to end, as
+Ctrl+C does for a run in a terminal: the running step ends, and the cleanup of
+the scenario runs. The command does not wait for that. runcil attach shows it.
 
   --remote-dir dir   The directory that run --remote-dir named
 ",
@@ -617,7 +624,7 @@ pub fn version(args: &[&str]) -> Result<u8, Failure> {
     }
     let mut text = format!(
         "runcil {}\nlanguage {LANGUAGE}\nspecification {}\n",
-        env!("CARGO_PKG_VERSION"),
+        rcl_project::VERSION,
         rcl_llvm::SPEC_COMMIT
     );
     if let Ok(lock) = rcl_toolchain::Lock::parse(rcl_toolchain::LOCK) {

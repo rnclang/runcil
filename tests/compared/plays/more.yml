@@ -1,0 +1,19 @@
+- hosts: localhost
+  gather_facts: false
+  vars:
+    port: 9090
+    names: [a, b]
+  tasks:
+    - copy:
+        content: "{{ item }} {{ port }}\n"
+        dest: "{{ out }}/{{ item }}"
+      loop: "{{ names }}"
+
+- hosts: 127.0.0.1
+  connection: local
+  gather_facts: false
+  tasks:
+    - file:
+        path: "{{ out }}/dir"
+        state: directory
+        mode: "0750"

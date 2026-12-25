@@ -74,6 +74,10 @@ struct Shared {
     run: bool,
     /// Where the play that is being converted runs.
     hosts: crate::Hosts,
+    /// The types on which the plays of a playbook agree, by the variables.
+    agreed: HashMap<String, Ty>,
+    /// The variables that the tasks which were read set.
+    facts: crate::plays::Facts,
 }
 
 impl Project {
@@ -86,6 +90,23 @@ impl Project {
     /// Whether the module runs on this machine, right after the conversion.
     pub fn is_run(&self) -> bool {
         self.shared.borrow().run
+    }
+
+    /// Notes types for variables of several plays.
+    pub fn agree(&self, types: HashMap<String, Ty>) {
+        self.shared.borrow_mut().agreed = types;
+    }
+
+    /// The variables that the tasks set which were read up to now.
+    pub(crate) fn facts(&self) -> crate::plays::Facts {
+        self.shared.borrow().facts.clone()
+    }
+
+    /// Notes variables that tasks set, and those from `include_vars`.
+    pub(crate) fn sets(&self, names: &[String], included: &[String]) {
+        let facts = &mut self.shared.borrow_mut().facts;
+        facts.set.extend(names.iter().cloned());
+        facts.included.extend(included.iter().cloned());
     }
 
     /// Notes where the next play runs.
@@ -422,9 +443,12 @@ impl Project {
         (!sealed.is_empty()).then(|| sealed.join(" or "))
     }
 
-    /// The type of the values that the inventories have for a variable.
+    /// The type of the values that the inventories, or the other plays of the
+    /// playbook, have for a variable.
     pub fn inventory_type(&self, name: &str) -> Option<Ty> {
-        self.shared.borrow().known.get(name).cloned().flatten()
+        let shared = self.shared.borrow();
+        let agreed = shared.agreed.get(name).cloned();
+        agreed.or_else(|| shared.known.get(name).cloned().flatten())
     }
 
     /// Whether an inventory of the input sets the variable.
@@ -544,6 +568,8 @@ pub struct Take {
     pub give: Give,
     /// The texts that the input has for it.
     pub given: Given,
+    /// Its documentation.
+    pub doc: Vec<String>,
 }
 
 /// A module that the converter wrote.
@@ -556,6 +582,10 @@ pub struct Module {
     pub takes: Vec<Take>,
     /// The variables that it sets.
     pub sets: Vec<String>,
+    /// See [`crate::plays::Early`].
+    pub(crate) early: crate::plays::Early,
+    /// The names in the `vars` of the role.
+    pub(crate) vars: Vec<String>,
     /// Those of them that it sets also where its caller gives them.
     pub(crate) replaces: Vec<String>,
     /// Its defaults that are values, because they read a secret.
@@ -1035,14 +1065,10 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
         p.outer.listeners = p.listeners(own, roles_of(project, role), &[]);
     }
     let file = p.role(role, &read);
-    for (_, node) in role.vars.iter() {
-        let entries = node.entries().unwrap_or_default();
-        sets.extend(
-            entries
-                .iter()
-                .filter_map(|(k, _)| k.text().map(str::to_owned)),
-        );
-    }
+    let entries = role.vars.iter().filter_map(|(_, node)| node.entries());
+    let vars = entries.flatten().filter_map(|(k, _)| k.text());
+    let vars: Vec<String> = vars.map(str::to_owned).collect();
+    sets.extend(vars.iter().cloned());
     let handlers = role
         .handlers
         .iter()
@@ -1052,7 +1078,14 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
             (name.to_owned(), shape(h))
         })
         .collect();
-    let done = close(p, file, path, role.name.clone(), sets, Some(handlers));
+    let done = close(
+        p,
+        file,
+        path,
+        role.name.clone(),
+        (sets, vars),
+        Some(handlers),
+    );
     project
         .shared
         .borrow_mut()
@@ -1061,13 +1094,14 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
     done
 }
 
-/// Writes the file of a unit and gives the module.
+/// Writes the file of a unit and gives the module. `sets` has the names that
+/// the unit sets, and those of them that are the `vars` of the role.
 fn close(
     mut p: Play<'_>,
     file: File,
     path: PathBuf,
     name: String,
-    sets: Vec<String>,
+    (sets, vars): (Vec<String>, Vec<String>),
     handlers: Option<Vec<(String, String)>>,
 ) -> Rc<Module> {
     p.project.report(&mut p.st.lines);
@@ -1076,10 +1110,7 @@ fn close(
             p.project.fail(e);
         }
     }
-    let steps = file
-        .steps
-        .iter()
-        .any(|i| matches!(i, Item::Step(_) | Item::Group(_)));
+    let steps = file.has_steps();
     if let Err(e) = p.project.write(&path, &file) {
         p.project.fail(e);
     }
@@ -1094,6 +1125,8 @@ fn close(
         takes: std::mem::take(&mut p.st.takes),
         replaces,
         sets,
+        early: std::mem::take(&mut p.early),
+        vars,
         fixed: std::mem::take(&mut p.st.fixed),
         role: handlers.is_some(),
         handlers: handlers.unwrap_or_default(),
@@ -1602,6 +1635,7 @@ impl Play<'_> {
             computed: false,
             given: Given::default(),
             give: Give::Secret,
+            doc: Vec::new(),
         });
         let binding = Binding::secret(ident);
         self.st.scopes[0].insert(name.to_owned(), binding.clone());
@@ -1897,6 +1931,7 @@ impl Play<'_> {
             ));
         }
         let key = key(dir);
+        let before = self.project.facts();
         let module = match self.project.module(&key) {
             Some(m) => m,
             None => {
@@ -1918,6 +1953,12 @@ impl Play<'_> {
             self.note(node.line, text);
             self.keeps(&module);
             return Ok(Vec::new());
+        }
+        if let Some(name) = module.vars.iter().find(|n| self.loses(n, &module, &before)) {
+            return Err(format!(
+                "the role {} has {name} in its vars, and a task before it sets {name}: in Ansible the value of the task wins. Give one of them another name",
+                module.name
+            ));
         }
         // Of several handlers with one name, Ansible runs the last one of
         // the play, also for the tasks of another role.
@@ -2291,7 +2332,7 @@ impl Play<'_> {
         for (input, list) in files {
             p.reading(input, |p| p.sets(list, &mut sets));
         }
-        let done = close(p, file, path, stem, sets, None);
+        let done = close(p, file, path, stem, (sets, Vec::new()), None);
         self.project
             .shared
             .borrow_mut()
@@ -2333,6 +2374,9 @@ impl Play<'_> {
             calls.find_map(|c| lost(&self.outer.listeners, c.role.as_deref(), &c.name))
         {
             return Err(format!("a task of {}: {reason}", module.name));
+        }
+        for (name, included) in &module.early {
+            self.read_before(name, *included);
         }
         self.settled(names, &module.replaces, &module.name)?;
         if let Some(name) = module

@@ -369,7 +369,7 @@ pub fn load(
 }
 
 /// The failure of a project that cannot be loaded.
-fn not_loaded(path: &Path, error: rcl_project::LoadError) -> Failure {
+pub fn not_loaded(path: &Path, error: rcl_project::LoadError) -> Failure {
     use rcl_project::LoadError;
     match error {
         LoadError::Entry(error) => unreadable(path, &error),
@@ -428,10 +428,8 @@ pub fn checked_plan(
 ) -> Result<Option<Input>, Failure> {
     let project = load(path, target, options)?;
     let mut login = run.and_then(|run| run.login).cloned();
-    if let Some((run, hosts)) = run.zip(project.hosts())
-        && !run.shows
-    {
-        works_here(hosts, &project, login.is_some())?;
+    if run.is_some_and(|run| !run.shows) {
+        works_here(&project, login.is_some())?;
     }
     let inventory = match &mut login {
         Some(login) => crate::inventory::select(login, &project)?,
@@ -449,7 +447,9 @@ pub fn checked_plan(
     };
 
     let entry = checked.plan;
-    let wrapper = Wrapper::new(&entry, login);
+    let wrapper = Wrapper::new(&entry, login, project.plays());
+    let inventory =
+        inventory.map(|plays| crate::inventory::program_text(&project, &wrapper, &plays));
     let (project, mut checked) = wrapped(path, &wrapper, target, options)?;
     wrapper.complete(&entry, &mut checked.plan);
     let mut input = Input::from((project, checked));
@@ -551,29 +551,38 @@ fn wrapped(
     Ok((project, checked))
 }
 
-/// Whether a run on this machine can have a play for `hosts` (tool.md, section
-/// "Files of Ansible as the entry"). `inventory` says that the run has one.
-fn works_here(
-    hosts: &rcl_project::Hosts,
-    project: &Project,
-    inventory: bool,
-) -> Result<(), Failure> {
-    let file = relative(&project.root().join(&hosts.file));
-    let place = format!("{}:{}", file.display(), hosts.line);
-    let reason = match (hosts.local, inventory) {
-        (true, false) | (false, true) => return Ok(()),
-        (true, true) => "the play works on this machine, so the run takes no --inventory".into(),
-        (false, false) => {
-            let hosts = match &hosts.entries {
+/// Whether a run can have the plays of the entry (tool.md, section "Files of
+/// Ansible as the entry"). `inventory` says that it has one. Without it, the
+/// run is on this machine.
+fn works_here(project: &Project, inventory: bool) -> Result<(), Failure> {
+    let plays = project.plays();
+    let remote = plays.iter().find(|play| !play.hosts.local);
+    let (hosts, reason) = match (remote, plays) {
+        (None, []) => return Ok(()),
+        (Some(_), _) if inventory => return Ok(()),
+        (None, _) if !inventory => return Ok(()),
+        (None, [play]) => (
+            &play.hosts,
+            "the play works on this machine, so the run takes no --inventory".to_owned(),
+        ),
+        (None, [play, ..]) => (
+            &play.hosts,
+            "every play works on this machine, so the run takes no --inventory".to_owned(),
+        ),
+        (Some(play), _) => {
+            let hosts = match &play.hosts.entries {
                 Some(entries) if !entries.is_empty() => format!("the hosts {}", entries.join(", ")),
                 _ => "other hosts".to_owned(),
             };
-            format!(
+            let reason = format!(
                 "the play is for {hosts}, and the run would change this machine: \
                  only a play with hosts: localhost or connection: local does that"
-            )
+            );
+            (&play.hosts, reason)
         }
     };
+    let file = relative(&project.root().join(&hosts.file));
+    let place = format!("{}:{}", file.display(), hosts.line);
     Err(Failure::Input(format!("{place}: {reason}")))
 }
 

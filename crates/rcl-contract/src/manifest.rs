@@ -3,7 +3,7 @@
 //! manifest"), and the prelude of the pinned specification.
 
 use crate::yaml::{self, Node};
-use crate::{Error, duration, keys, map, text_of};
+use crate::{Error, duration, flag, keys, map, text_of};
 
 /// A manifest: `package.yaml` of a package or of the prelude.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,60 @@ pub struct Operation {
     /// `once: session`: the engine performs the operation once for each
     /// session.
     pub once: bool,
+    /// The thing that the operation manages.
+    pub manages: Option<Manages>,
+}
+
+/// The key `manages` of an operation (`contracts/README.md`, section "The
+/// thing that an operation manages").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manages {
+    /// The kind, such as `file` or `std/cron/job`.
+    pub kind: String,
+    /// The arguments or parameters that name the thing, in their order.
+    pub key: Vec<String>,
+    /// Whether other steps can manage the rest of the thing.
+    pub part: bool,
+}
+
+/// The kinds of the prelude.
+const KINDS: [&str; 6] = ["file", "directory", "package", "service", "user", "group"];
+
+impl Manages {
+    /// The key `manages` of the operation `name` in `entry`. A kind that is
+    /// not one of the prelude stands behind the name of `package`.
+    pub(crate) fn read(
+        name: &str,
+        entry: &Node,
+        package: Option<&str>,
+    ) -> Result<Option<Manages>, Error> {
+        let Some(node) = entry.get("manages") else {
+            return Ok(None);
+        };
+        keys(node, &format!("{name}.manages"), &["kind", "key", "part"])?;
+        let kind = text_of(node, "kind")?;
+        let own = package
+            .and_then(|p| kind.strip_prefix(p)?.strip_prefix('/'))
+            .is_some_and(|k| !k.is_empty() && !k.contains('/'));
+        if !own && !KINDS.contains(&kind) {
+            return Err(Error(format!(
+                "{name}: the kind {kind} is not one of the prelude and does not stand behind the name of the package"
+            )));
+        }
+        let key: Option<Vec<String>> = node
+            .get("key")
+            .and_then(Node::as_seq)
+            .and_then(|key| key.iter().map(|k| k.as_str().map(str::to_owned)).collect());
+        let key = key.ok_or_else(|| Error(format!("{name}: the key of manages is no list")))?;
+        if (1..key.len()).any(|i| key[..i].contains(&key[i])) {
+            return Err(Error(format!("{name}: manages names a parameter twice")));
+        }
+        Ok(Some(Manages {
+            kind: kind.to_owned(),
+            key,
+            part: flag(node, "part")?,
+        }))
+    }
 }
 
 impl Manifest {
@@ -57,7 +111,7 @@ impl Manifest {
         let package = text_of(&node, "package")?.to_owned();
         let mut operations = Vec::new();
         for (name, entry) in map(&node, "operations")? {
-            operations.push(operation(name, entry)?);
+            operations.push(operation(&package, name, entry)?);
         }
         Ok(Manifest {
             package,
@@ -71,8 +125,8 @@ impl Manifest {
     }
 }
 
-fn operation(name: &str, entry: &Node) -> Result<Operation, Error> {
-    keys(entry, name, &["module", "timeout", "once"])?;
+fn operation(package: &str, name: &str, entry: &Node) -> Result<Operation, Error> {
+    keys(entry, name, &["module", "timeout", "once", "manages"])?;
     let module = text_of(entry, "module")?;
     let Some(module) = module.strip_prefix("./") else {
         return Err(Error(format!("{name}: the module does not start with ./")));
@@ -99,6 +153,7 @@ fn operation(name: &str, entry: &Node) -> Result<Operation, Error> {
         module: module.to_owned(),
         timeout,
         once,
+        manages: Manages::read(name, entry, Some(package))?,
     })
 }
 

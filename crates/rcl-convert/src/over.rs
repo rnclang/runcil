@@ -42,6 +42,9 @@ pub struct Inventory {
     pub places: Vec<Origin>,
     /// The hosts, each with all groups that it is in.
     pub hosts: BTreeMap<String, BTreeSet<String>>,
+    /// The hosts that Ansible adds for the plays on this machine. No group has
+    /// one, and only a play that names it works there.
+    pub local: BTreeSet<String>,
     /// The groups, also those without a host.
     pub groups: BTreeSet<String>,
     /// What the converter says about it.
@@ -104,8 +107,14 @@ impl Given {
         }
     }
 
-    /// The inventory for a run of the playbooks in the directories `dirs`.
-    pub(crate) fn read(&self, project: &Project, dirs: &[PathBuf]) -> Result<Inventory, Error> {
+    /// The inventory for a run of the playbooks in the directories `dirs`,
+    /// which have plays on this machine for the hosts `local`.
+    pub(crate) fn read(
+        &self,
+        project: &Project,
+        dirs: &[PathBuf],
+        local: &BTreeSet<String>,
+    ) -> Result<Inventory, Error> {
         if self.shows {
             return Ok(Inventory::default());
         }
@@ -121,7 +130,7 @@ impl Given {
             )));
         }
         if self.is_of_ansible() {
-            return inventory::for_run(project, self, dirs);
+            return inventory::for_run(project, self, dirs, local);
         }
         for dir in dirs {
             for name in ["group_vars", "host_vars"] {
@@ -134,7 +143,14 @@ impl Given {
                 }
             }
         }
-        self.names(&shown)
+        let mut out = self.names(&shown)?;
+        for name in local {
+            if !out.hosts.contains_key(name) {
+                out.hosts.insert(name.clone(), BTreeSet::new());
+                out.local.insert(name.clone());
+            }
+        }
+        Ok(out)
     }
 
     /// The hosts and the groups of an inventory file of Runcil. The program of
@@ -189,7 +205,11 @@ impl Inventory {
         if entries.is_empty() {
             return Err("hosts is no list of literal names, so the run has no hosts".into());
         }
-        let every: BTreeSet<&str> = self.hosts.keys().map(String::as_str).collect();
+        let every = self.hosts.keys().filter(|host| !self.local.contains(*host));
+        let every: BTreeSet<&str> = every.map(String::as_str).collect();
+        // Another play has no session for such a host.
+        let known =
+            |name: &str| self.hosts.contains_key(name) && (play.local || every.contains(name));
         let mut selected = BTreeSet::new();
         let mut excluded = BTreeSet::new();
         let mut kept = every.clone();
@@ -206,15 +226,15 @@ impl Inventory {
             }
             let found: BTreeSet<&str> = match name {
                 "all" | "*" => every.clone(),
-                _ if self.hosts.contains_key(name) => [name].into(),
+                _ if known(name) => [name].into(),
                 _ => {
                     let within = |(_, groups): &(&String, &BTreeSet<String>)| groups.contains(name);
                     let hosts = self.hosts.iter().filter(within);
                     hosts.map(|(host, _)| host.as_str()).collect()
                 }
             };
-            let known = found.len() + usize::from(self.groups.contains(name)) > 0;
-            if !known && name != "all" && name != "*" {
+            let empty = found.is_empty() && !self.groups.contains(name);
+            if empty && name != "all" && name != "*" {
                 // Between two entries `:` has no other meaning, so what stands
                 // behind an address looks like a name.
                 let number = name.bytes().all(|b| b.is_ascii_digit());
@@ -238,7 +258,10 @@ impl Inventory {
             selected = every;
         }
         let hosts = selected.into_iter();
-        let hosts = hosts.filter(|host| kept.contains(host) && !excluded.contains(host));
+        let hosts = hosts.filter(|host| {
+            let kept = kept.contains(host) || self.local.contains(*host);
+            kept && !excluded.contains(host)
+        });
         Ok(Selected {
             hosts: hosts.map(str::to_owned).collect(),
             unknown,

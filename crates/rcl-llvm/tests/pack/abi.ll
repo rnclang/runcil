@@ -97,6 +97,13 @@ declare void @rcl_is_missing(ptr, ptr)
 declare void @rcl_is_null(ptr, ptr)
 declare void @rcl_is_type(ptr, ptr, ptr)
 declare void @rcl_le(ptr, ptr, ptr)
+declare void @rcl_library_cancel(ptr)
+declare ptr @rcl_library_create(ptr, ptr, ptr)
+declare void @rcl_library_describe(ptr, ptr, ptr, ptr)
+declare void @rcl_library_destroy(ptr)
+declare void @rcl_library_hosts(ptr)
+declare i32 @rcl_library_perform(ptr)
+declare void @rcl_library_result(ptr, ptr)
 declare void @rcl_list_concat(ptr, i64, ptr)
 declare i32 @rcl_list_index(ptr, i32, ptr, ptr, ptr)
 declare void @rcl_list_new(ptr, i64, ptr)
@@ -107,6 +114,7 @@ declare i32 @rcl_match(ptr, i32, ptr, ptr, ptr, i64, ptr, ptr, i64, ptr, ptr)
 declare void @rcl_narrow(ptr, ptr, ptr)
 declare void @rcl_ne(ptr, ptr, ptr)
 declare void @rcl_not(ptr, ptr)
+declare i32 @rcl_one_line(ptr, i32, ptr, ptr)
 declare void @rcl_rec_get(ptr, i64, ptr)
 declare void @rcl_rec_new(ptr, ptr, ptr)
 declare i32 @rcl_render(ptr, i32, ptr, ptr, ptr)
@@ -161,6 +169,6 @@ declare void @rcl_v_unknown(ptr)
 @rcl_session_ssh = external constant <{ ptr, ptr }>
 @rcl_session_sudo = external constant <{ ptr, ptr }>
 ; The layout that this module is made for: the SHA-256 of abi.json. Only a pack with the same layout defines the symbol.
-@rcl_layout_2f39655ef468d23e8656c7a8a7e9da0eff7cd43108ba7bdb679069938490e841 = external constant i8
-@rcl_layout = internal constant ptr @rcl_layout_2f39655ef468d23e8656c7a8a7e9da0eff7cd43108ba7bdb679069938490e841
+@rcl_layout_a2ec3c17f0599ba5d7076d06a02073f649f40b55648b9b34152ee2340ff263b5 = external hidden constant i8
+@rcl_layout = internal constant ptr @rcl_layout_a2ec3c17f0599ba5d7076d06a02073f649f40b55648b9b34152ee2340ff263b5
 @llvm.used = appending global [1 x ptr] [ptr @rcl_layout], section "llvm.metadata"

@@ -1,0 +1,34 @@
+- hosts: localhost
+  gather_facts: false
+  vars:
+    name: first
+    port: 8080
+  tasks:
+    - copy:
+        content: "{{ name }} {{ port }}\n"
+        dest: "{{ out }}/first"
+      notify: tell
+    - command: "false"
+      when: broken | bool
+  handlers:
+    - name: tell
+      copy:
+        content: "the handler of the first play\n"
+        dest: "{{ out }}/handler"
+
+# It gathers facts and does nothing.
+- hosts: localhost
+
+- import_playbook: more.yml
+
+- hosts: localhost
+  gather_facts: false
+  vars:
+    name: last
+  tasks:
+    - stat:
+        path: "{{ out }}/handler"
+      register: told
+    - copy:
+        content: "{{ name }} {{ told.stat.exists }}\n"
+        dest: "{{ out }}/last"

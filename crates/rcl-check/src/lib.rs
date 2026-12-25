@@ -20,6 +20,7 @@ mod command;
 mod consts;
 mod expr;
 mod flow;
+mod inserted;
 mod invoke;
 mod module;
 mod operation;
@@ -118,6 +119,18 @@ pub struct Notes {
     /// The lists in brackets whose only element means the same without the
     /// brackets (language.md, section 39.6).
     pub single: BTreeSet<u32>,
+    /// The template files that insert strings without a call of `json` or
+    /// `yaml`, by the paths after `source`.
+    pub plain: BTreeMap<u32, PlainInsertions>,
+}
+
+/// The strings that a template inserts as they are.
+#[derive(Debug, Clone)]
+pub struct PlainInsertions {
+    /// The first of them in the file, or in a section if the file has none.
+    pub first: rcl_plan::Pos,
+    /// Their number.
+    pub count: usize,
 }
 
 /// Check the scenario and its template tests without evaluating a test.
@@ -296,7 +309,7 @@ struct Checker<'a> {
     prelude: HashMap<String, module::PreludeOperation<'a>>,
     /// The standard packages that this file imports, by their aliases: the
     /// operations of each, with their modules if the file can invoke them.
-    packages: HashMap<String, HashMap<String, Option<module::PreludeOperation<'a>>>>,
+    packages: module::Packages<'a>,
     /// The aliases of the imports of the prelude (language.md, section
     /// 28.8).
     prelude_aliases: HashSet<String>,
@@ -425,6 +438,8 @@ struct Checker<'a> {
     /// is, for a key of a map (secrets.md, section 5). The string takes it,
     /// so its parts do not see it.
     insertions: Option<rcl_contract::Sink>,
+    /// What the template that is checked inserts.
+    inserted: inserted::Inserted,
     notes: Notes,
 }
 
@@ -510,6 +525,7 @@ impl<'a> Checker<'a> {
             secrets: Vec::new(),
             shapes: HashMap::new(),
             insertions: None,
+            inserted: inserted::Inserted::default(),
             notes: Notes::default(),
         }
     }
@@ -1035,9 +1051,7 @@ impl<'a> Checker<'a> {
 /// writes (inventory.md, section 5). No file of a project has it.
 pub const WRAPPER: &str = "<inventory>";
 
-/// The record types of the prelude that every file names without an import
-/// (language.md, section 28.8). `Error` and `FileInfo` have no plain name.
-pub const PRELUDE_TYPES: [&str; 4] = ["Host", "Inventory", "HostFacts", "OsRelease"];
+pub use rcl_plan::PRELUDE_TYPES;
 
 /// The prelude type of a parameter that `--inventory` and `--limit` bind,
 /// with the name of its contract.
@@ -1064,9 +1078,11 @@ pub const PROGRAM_OPTIONS: &[&str] = &[
     "max-failures",
     "reconnect-timeout",
     "run-handlers",
+    "run-label",
     "tags",
     "skip-tags",
     "list-tags",
+    "describe",
     "history",
     "no-history",
     "otlp",

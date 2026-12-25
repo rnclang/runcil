@@ -1599,6 +1599,45 @@ fn an_import_of_a_package_that_std_does_not_have_is_rcl2102() {
 }
 
 #[test]
+fn a_manifest_names_parameters_of_the_module_that_manages_a_thing() {
+    let entry = "import \"std/fixture\"\n\nfixture.line \"/etc/hosts\"\n";
+    let line = "primary param path: string\n\nmessage path\n";
+    let check_key = |key: &str| {
+        let manifest = format!(
+            "package: std/fixture\nlanguage: 1\noperations:\n  line:\n    module: ./line.rcl\n    manages: {{kind: file, key: [{key}], part: true}}\n"
+        );
+        let files = [
+            ("std/fixture/package.yaml", manifest.as_str()),
+            ("std/fixture/line.rcl", line),
+        ];
+        check(entry, &files)
+    };
+    let plan = check_key("path").unwrap().plan;
+    let op = plan.scenario.steps.iter().find_map(|step| match step {
+        rcl_plan::Step::Operation(op) => op.module.as_ref(),
+        _ => None,
+    });
+    let manages = op
+        .expect("an invocation")
+        .manages
+        .as_ref()
+        .expect("a thing");
+    assert_eq!(
+        (manages.kind.as_str(), manages.key.as_slice(), manages.part),
+        ("file", ["path".to_owned()].as_slice(), true)
+    );
+    let errors = check_key("path, name").unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, Code::PackageNotAvailable);
+    assert_eq!((errors[0].position.line, errors[0].position.column), (1, 8));
+    assert!(
+        errors[0].message.contains("\"name\""),
+        "{}",
+        errors[0].message
+    );
+}
+
+#[test]
 fn an_alias_of_every_import_is_a_name_of_its_own() {
     // Each row: the source, and the line and the column of the second name.
     for (source, line, column) in [

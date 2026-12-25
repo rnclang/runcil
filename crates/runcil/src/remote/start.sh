@@ -16,7 +16,7 @@ if [ ! -e "$rr_run/report" ]; then
 	rr_files || rr_fail "the directory $rr_run cannot be written"
 	# rr_try ARGUMENT...: lets the program check its command line.
 	rr_try() {
-		rr_e=$("$rr_dir/programs/$rr_digest" --runcil:check "$@" 2>&1 </dev/null)
+		rr_e=$(cd "${rr_home:-.}" 2>&1 && "$rr_dir/programs/$rr_digest" --runcil:check "$@" 2>&1 </dev/null)
 	}
 	rr_check rr_try
 	rr_i=$?
@@ -60,14 +60,15 @@ if [ ! -e "$rr_run/report" ]; then
 		# rr_exec ARGUMENT...: becomes the program. The shell with this process
 		# id has said who it is before.
 		rr_exec() {
-			sh -c "$rr_begin" "$rr_run" "$rr_dir/programs/$rr_digest" "$@"
+			sh -c "$rr_begin" "$rr_run" "$rr_home" "$rr_dir/programs/$rr_digest" "$@"
 		}
 		rr_begin=$rr_functions'
 rr_who $$
 printf "%s\n%s\n" $$ "$rr_t" >"$0/process"
 exec </dev/null >"$0/output" 2>>"$0/report"
 umask '$rr_umask'
-cd || cd /
+if [ -n "$1" ]; then cd "$1" || exit; else cd || cd /; fi
+shift
 exec "$@"'
 		[ "$rr_secrets" != 1 ] || rr_begin="exec 3<&0
 $rr_begin"

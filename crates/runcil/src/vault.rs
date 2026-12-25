@@ -57,7 +57,10 @@ pub struct Vault<'a> {
 struct Server {
     /// The address without a `/` at its end.
     address: String,
-    token: String,
+    /// The token. A proxy of Vault can add its own.
+    token: Option<String>,
+    /// The secret id of the login, which no message may show.
+    secret_id: Option<String>,
     namespace: Option<String>,
     roots: RootCerts,
 }
@@ -117,54 +120,64 @@ impl Server {
         let address = get("VAULT_ADDR")?.ok_or("the variable VAULT_ADDR is not set")?;
         let address = address.trim_end_matches('/').to_owned();
         parse(&address).ok_or("VAULT_ADDR is not a URL such as https://vault.example.com:8200")?;
-        let token = match get("VAULT_TOKEN")? {
-            Some(token) => token,
-            None => token_file(variables)?,
-        };
         let namespace = get("VAULT_NAMESPACE")?;
-        for (name, value) in [
-            ("the token of Vault", Some(&token)),
-            ("VAULT_NAMESPACE", namespace.as_ref()),
-        ] {
-            if value.is_some_and(|value| !value.bytes().all(|b| b.is_ascii_graphic())) {
-                return Err(format!(
-                    "{name} has a character that a request cannot hold, such as a space or a line feed"
-                ));
-            }
-        }
-        Ok(Server {
+        in_header("VAULT_NAMESPACE", namespace.as_deref())?;
+        let mut server = Server {
             address,
-            token,
+            token: None,
+            secret_id: None,
             namespace,
             roots: roots(variables)?,
-        })
+        };
+        let token = match (get("VAULT_TOKEN")?, get("VAULT_ROLE_ID")?) {
+            (Some(token), _) => Some(token),
+            (None, Some(role)) => Some(server.login(variables, &role)?),
+            (None, None) => token_file(variables)?,
+        };
+        in_header("the token of Vault", token.as_deref())?;
+        server.token = token;
+        Ok(server)
+    }
+
+    /// The token of a login with AppRole.
+    fn login(&mut self, variables: Variables<'_>, role: &str) -> Result<String, String> {
+        let get = |name| variable(variables, name);
+        self.secret_id = match (get("VAULT_SECRET_ID")?, get("VAULT_SECRET_ID_FILE")?) {
+            (Some(_), Some(_)) => {
+                return Err("VAULT_SECRET_ID and VAULT_SECRET_ID_FILE are both set".to_owned());
+            }
+            (Some(id), None) => Some(id),
+            (None, Some(path)) => match text_of(&PathBuf::from(&path))? {
+                Some(id) => Some(id),
+                None => {
+                    return Err(format!(
+                        "the file {path} that VAULT_SECRET_ID_FILE names does not exist or is empty"
+                    ));
+                }
+            },
+            (None, None) => None,
+        };
+        let mount = get("VAULT_APPROLE_MOUNT")?.unwrap_or_else(|| "approle".to_owned());
+        let path = format!("auth/{}/login", mount.trim_matches('/'));
+        let mut body = serde_json::Map::new();
+        body.insert("role_id".to_owned(), role.into());
+        if let Some(id) = &self.secret_id {
+            body.insert("secret_id".to_owned(), id.as_str().into());
+        }
+        let body = Value::Object(body).to_string();
+        let answer = self.request(variables, &path, Some(&body))?;
+        let token = answer
+            .as_ref()
+            .and_then(|a| a["auth"]["client_token"].as_str());
+        match token {
+            Some(token) if !token.is_empty() => Ok(token.to_owned()),
+            _ => Err(format!("the answer of Vault for {path} has no token")),
+        }
     }
 
     /// The fields of the secret at `path`.
     fn read(&self, variables: Variables<'_>, path: &str, kv: u8) -> Result<Value, String> {
-        let url = format!("{}/v1/{}", self.address, encoded(path));
-        let mut url = parse(&url).ok_or_else(|| format!("{path} is no path of Vault"))?;
-        let mut moved = false;
-        let (status, body) = loop {
-            let no_answer = |why: String| format!("Vault gave no answer for {path}: {why}");
-            let mut response = self.get(variables, &url).map_err(no_answer)?;
-            let status = response.status().as_u16();
-            // A server that is not the active one sends the tool to that one.
-            if matches!(status, 307 | 308) && !moved {
-                let to = response.headers().get("location");
-                let to = to.and_then(|to| to.to_str().ok()).unwrap_or_default();
-                url = follow(&url, to).map_err(no_answer)?;
-                moved = true;
-                continue;
-            }
-            let body = response.body_mut().with_config().limit(LARGEST_ANSWER);
-            let body = body.read_to_vec().map_err(|e| no_answer(reason(&e)))?;
-            break (status, body);
-        };
-        let body: Option<Value> = serde_json::from_slice(&body).ok();
-        if status != 200 {
-            return Err(self.refused(path, status, body.as_ref()));
-        }
+        let body = self.request(variables, path, None)?;
         let fields = body.and_then(|mut body| {
             let data = body.get_mut("data")?.take();
             match (kv, data) {
@@ -177,10 +190,45 @@ impl Server {
         })
     }
 
-    fn get(
+    /// The answer with the status 200 to a `GET` of `path`, or to a `POST` of
+    /// `body`. `None` if it is no JSON.
+    fn request(
+        &self,
+        variables: Variables<'_>,
+        path: &str,
+        body: Option<&str>,
+    ) -> Result<Option<Value>, String> {
+        let url = format!("{}/v1/{}", self.address, encoded(path));
+        let mut url = parse(&url).ok_or_else(|| format!("{path} is no path of Vault"))?;
+        let mut moved = false;
+        let (status, answer) = loop {
+            let no_answer = |why: String| format!("Vault gave no answer for {path}: {why}");
+            let mut response = self.send(variables, &url, body).map_err(no_answer)?;
+            let status = response.status().as_u16();
+            // A server that is not the active one sends the tool to that one.
+            if matches!(status, 307 | 308) && !moved {
+                let to = response.headers().get("location");
+                let to = to.and_then(|to| to.to_str().ok()).unwrap_or_default();
+                url = follow(&url, to).map_err(no_answer)?;
+                moved = true;
+                continue;
+            }
+            let answer = response.body_mut().with_config().limit(LARGEST_ANSWER);
+            let answer = answer.read_to_vec().map_err(|e| no_answer(reason(&e)))?;
+            break (status, answer);
+        };
+        let answer: Option<Value> = serde_json::from_slice(&answer).ok();
+        match status {
+            200 => Ok(answer),
+            _ => Err(self.refused(path, status, answer.as_ref(), body.is_some())),
+        }
+    }
+
+    fn send(
         &self,
         variables: Variables<'_>,
         url: &Uri,
+        body: Option<&str>,
     ) -> Result<ureq::http::Response<ureq::Body>, String> {
         let proxy = proxy(variables, url)?;
         let agent = http::agent(self.roots.clone(), |config| {
@@ -191,18 +239,26 @@ impl Server {
                 .proxy(proxy)
                 .user_agent(concat!("runcil/", env!("CARGO_PKG_VERSION")))
         });
-        let mut request = agent
-            .get(url)
-            .header("X-Vault-Token", &self.token)
-            .header("X-Vault-Request", "true");
-        if let Some(namespace) = &self.namespace {
-            request = request.header("X-Vault-Namespace", namespace);
-        }
-        request.call().map_err(|e| reason(&e))
+        let headers = [
+            ("X-Vault-Request", Some("true")),
+            ("X-Vault-Token", self.token.as_deref()),
+            ("X-Vault-Namespace", self.namespace.as_deref()),
+        ];
+        let headers = headers.into_iter().filter_map(|(k, v)| Some((k, v?)));
+        let sent = match body {
+            None => headers
+                .fold(agent.get(url), |request, (k, v)| request.header(k, v))
+                .call(),
+            Some(body) => headers
+                .fold(agent.post(url), |request, (k, v)| request.header(k, v))
+                .header("Content-Type", "application/json")
+                .send(body),
+        };
+        sent.map_err(|e| reason(&e))
     }
 
     /// The message for an answer with another status than 200.
-    fn refused(&self, path: &str, status: u16, body: Option<&Value>) -> String {
+    fn refused(&self, path: &str, status: u16, body: Option<&Value>, login: bool) -> String {
         let errors = body.and_then(|body| body.get("errors")?.as_array());
         let texts: Vec<&str> = errors
             .into_iter()
@@ -211,7 +267,10 @@ impl Server {
             .collect();
         // The server writes the text, so it may be long, hold escape sequences
         // of a terminal, or repeat what it got.
-        let text = texts.join("; ").replace(&self.token, "...");
+        let mut text = texts.join("; ");
+        for hidden in self.token.iter().chain(&self.secret_id) {
+            text = text.replace(hidden, "...");
+        }
         let words: Vec<&str> = text
             .split(|c: char| c.is_whitespace() || c.is_control())
             .filter(|word| !word.is_empty())
@@ -223,12 +282,19 @@ impl Server {
         }
         let text = match (text.is_empty(), status) {
             (false, _) => format!(": {text}"),
-            (true, 404) => {
+            (true, 404) if !login => {
                 ": it has no such secret, or the engine has another version than kv says".to_owned()
             }
             (true, _) => String::new(),
         };
-        format!("Vault answered the request for {path} with the status {status}{text}")
+        let token = match (&self.token, login) {
+            (None, false) => {
+                ". The request had no token: VAULT_TOKEN and VAULT_ROLE_ID are not set, and there \
+                 is no token in ~/.vault-token"
+            }
+            _ => "",
+        };
+        format!("Vault answered the request for {path} with the status {status}{text}{token}")
     }
 }
 
@@ -288,28 +354,40 @@ fn encoded(path: &str) -> String {
     out
 }
 
-/// The token that the client of Vault keeps after a login.
-fn token_file(variables: Variables<'_>) -> Result<String, String> {
-    const NONE: &str =
-        "the variable VAULT_TOKEN is not set, and there is no token in ~/.vault-token";
-    let home = variables("HOME").filter(|home| !home.is_empty());
-    let path = PathBuf::from(home.ok_or(NONE)?).join(".vault-token");
-    let text = match read(&path, 64 << 10) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(NONE.to_owned()),
+/// Refuses a value that no header of a request can hold.
+fn in_header(name: &str, value: Option<&str>) -> Result<(), String> {
+    if value.is_some_and(|value| !value.bytes().all(|b| b.is_ascii_graphic())) {
+        return Err(format!(
+            "{name} has a character that a request cannot hold, such as a space or a line feed"
+        ));
+    }
+    Ok(())
+}
+
+/// The token that the client of Vault keeps after a login, if there is one.
+fn token_file(variables: Variables<'_>) -> Result<Option<String>, String> {
+    match variables("HOME").filter(|home| !home.is_empty()) {
+        Some(home) => text_of(&PathBuf::from(home).join(".vault-token")),
+        None => Ok(None),
+    }
+}
+
+/// The text of a file without the white space around it. `None` if there is
+/// no file or no text.
+fn text_of(path: &std::path::Path) -> Result<Option<String>, String> {
+    let bytes = match read(path, 64 << 10) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(format!(
                 "the file {} cannot be read: {error}",
                 path.display()
             ));
         }
-        Ok(text) => text,
+        Ok(bytes) => bytes,
     };
-    let text =
-        String::from_utf8(text).map_err(|_| format!("the file {} is not UTF-8", path.display()))?;
-    match text.trim() {
-        "" => Err(NONE.to_owned()),
-        token => Ok(token.to_owned()),
-    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("the file {} is not UTF-8", path.display()))?;
+    Ok(Some(text.trim().to_owned()).filter(|text| !text.is_empty()))
 }
 
 fn read(path: &std::path::Path, limit: u64) -> io::Result<Vec<u8>> {

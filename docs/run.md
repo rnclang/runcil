@@ -14,6 +14,7 @@ runcil run --events json deploy.rcl --host web01
 
 ```text
 runcil run [options] scenario.rcl [arguments of the scenario]
+runcil run [options] program [arguments of the program]
 ```
 
 | Option | Meaning |
@@ -226,6 +227,26 @@ A restart of the machine ends the run, and `attach` says so. On a machine whose
 `systemd` ends all programs of a user at the logout (`KillUserProcesses=yes`),
 only root can start such a run.
 
+### The same on this computer
+
+`local` in the place of the host starts such a run on this computer, without
+`ssh`. It is for a long scenario on a server where you are logged in: a lost
+login or a closed terminal does not end it.
+
+```sh
+runcil run --remote=local upgrade.rcl --release 1.4
+runcil attach local
+```
+
+- Relative paths in the arguments start at the current directory, and the
+  program has the variables of your shell, as in every run on this computer.
+- `run --remote=local` also takes a program that was built before.
+- With `systemd`, a run can end together with the unit that started it: a
+  service, unless it has `KillMode=process`, or the programs of a user, which
+  end with the last logout unless `loginctl enable-linger` keeps them. `runcil`
+  says so and starts nothing then. `systemd-run --scope runcil run ...` starts it
+  in a unit of its own.
+
 ## Send a run to OpenTelemetry
 
 With `--otlp` a run also goes to a collector of OpenTelemetry. The run is a trace,
@@ -281,7 +302,8 @@ secrets:
 ```
 
 A program that `build` wrote reads no manifest, so it has only the other
-three sources. `run` turns the entries of the manifest into options of the
+three sources when it starts by itself ([Programs that were built
+before](#programs-that-were-built-before)). `run` turns the entries of the manifest into options of the
 program:
 
 | Entry | Option | Notes |
@@ -310,16 +332,30 @@ the secret in it, without `data/`. An engine of version 1 needs `kv: 1`.
 | Variable | Meaning |
 |---|---|
 | `VAULT_ADDR` | The address of the server, such as `https://vault.example.com:8200` |
-| `VAULT_TOKEN` | The token. Without it, `run` reads `~/.vault-token`, where `vault login` keeps it |
+| `VAULT_TOKEN` | The token |
+| `VAULT_ROLE_ID` | The id of a role of AppRole. Without `VAULT_TOKEN`, `run` logs in with it |
+| `VAULT_SECRET_ID` or `VAULT_SECRET_ID_FILE` | The secret id for this login, or a file with it. A role can do without |
+| `VAULT_APPROLE_MOUNT` | The path of AppRole on the server. Without it `approle` |
 | `VAULT_NAMESPACE` | The namespace, if the server has them |
 | `VAULT_CACERT` | A file with the certificate of your authority, in PEM. Without it, `run` trusts the certificate store of the machine: the file that `SSL_CERT_FILE` names or the one of the system |
 
 On macOS, an authority that is only in the keychain is not in that store.
-Name its file with `VAULT_CACERT`. A token is the only way to log in, so a job
-of CI logs in before it starts `run`. A lease is not renewed, and an engine
-that makes a new secret for every request, such as the one for databases, is
+Name its file with `VAULT_CACERT`.
+
+A person logs in with `vault login`, which keeps the token in
+`~/.vault-token`. `run` reads that file if there is neither `VAULT_TOKEN` nor
+`VAULT_ROLE_ID`. A service or a job of CI uses AppRole: every run gets a new
+token, so none has to be renewed between the runs. For another way to log in,
+such as a certificate or the identity of a cloud, start a proxy of Vault on the
+machine and name it with `VAULT_ADDR`. Without any token, `run` sends its
+requests without one, and the proxy adds its own if `use_auto_auth_token` is
+set.
+
+`run` reads all secrets before the first step, so a token that expires during
+the run does no harm. It neither renews nor revokes a token. A lease is not
+renewed, and an engine that makes a new secret for every request, such as the one for databases, is
 no source. The message of an error names the secret, its path and the status,
-and holds neither the token nor a value.
+and holds neither the token, the secret id nor a value.
 
 `run` starts no command and asks no server for a secret that an option gives,
 for a name that the scenario does not declare, and for `--help`, `--version`
@@ -330,6 +366,44 @@ first starts the program once to check its command line. If an option is
 unknown, an argument is missing or a tag does not exist, `run` reports it,
 starts no command and connects to no server. It leaves this check out if the argument file or the
 inventory is standard input or a pipe, which can be read only once.
+
+### Programs that were built before
+
+A machine can run a program that `runcil build` wrote elsewhere, for example in
+CI. It needs no sources, no kit and no pack. `run` takes the program in the place
+of the scenario, builds nothing and gives it the secrets of a manifest:
+
+```sh
+runcil run /opt/app/deploy --environment production
+```
+
+- The manifest is the nearest `runcil.yaml` from the directory of the program
+  upward, or the one in the directory that `--project-root` names. Only its key
+  `secrets` counts. An entry for a secret that the program does not have is no
+  error, so several programs can share a manifest.
+- `run` asks the program for its parameters and secrets with `--describe`. A
+  program of another version of Runcil that does not describe itself is refused.
+- The options of the program stand before or after its path. Options about the
+  build, such as `--link` and `--offline`, are refused. So is `--remote`, except
+  `--remote=local`.
+
+`run` tells a program from a scenario by its first bytes, so its name plays no
+role.
+
+A service manager can also give the secrets to the program itself, without
+`runcil` on the machine. systemd does it with a credential, a file that only this
+service reads:
+
+```ini
+[Service]
+Type=oneshot
+LoadCredentialEncrypted=registry-token
+ExecStart=/opt/app/deploy --secret-file registryToken=%d/registry-token
+```
+
+systemd looks for the encrypted file in `/etc/credstore.encrypted`, among other
+directories. `systemd-creds encrypt - /etc/credstore.encrypted/registry-token`
+writes it from standard input.
 
 ## Supplied arguments and parameter values
 
@@ -385,6 +459,24 @@ ssh web02 ./site --args-file web02.yaml
 - The inventory is a file of Runcil. [`runcil convert`](convert.md) writes one from
   an inventory of Ansible.
 
+## What a scenario manages
+
+An operation that manages a thing on a machine, such as a file or a job of cron,
+names it in its event `started`. The events are on standard error, and `jq` can
+list the things of a run:
+
+```console
+$ runcil run --events json site.rcl 2>&1 >/dev/null | jq -c '.manages[]?'
+{"kind":"file","key":["/etc/app.conf"]}
+{"kind":"file","key":["/etc/hosts"],"part":true}
+```
+
+With `part`, other steps can manage the rest of the thing, here the other lines
+of the file. With `--dry-run` the list has the things of a run that changes
+nothing, and a name that only a real run finds out is `{"$unknown":true}`. A
+name that is not public is `{"$redacted":true}`. A step that is skipped has no
+event `started`, so its thing is not in the list.
+
 ## What the program gets
 
 The program takes the place of `runcil` in the same process. It has the
@@ -404,6 +496,54 @@ invalid command line or `runcil.yaml` with 2, and a failed build with 1.
 Standard output
 holds the output of the scenario and nothing else. In a dry run it holds the
 report of the dry run instead.
+
+## Runs that no person watches
+
+A service, a timer or a CI job starts the scenario, reads its exit status and
+often starts it again. The program has a few options for such a caller.
+
+| Status | Meaning |
+|---|---|
+| 0 | The run succeeded |
+| 1 | The run failed or was canceled |
+| 2 | The command line, an argument or a secret is wrong. Nothing ran |
+| 4 | `--dry-run --exit-code`: the run would change something |
+| 5 | `--dry-run --exit-code`: the dry run cannot say whether something would change |
+| 6 | The machine of the program has to be restarted. Restart it and run the scenario again |
+
+`reboot` on a remote machine restarts it and waits. On the machine of the
+program it ends the run in order, with the status 6. The step needs a guard
+that a restart makes false, or every run asks for a restart:
+
+```rcl
+fs.stat "/run/reboot-required" as marker
+
+reboot when marker.output != null
+
+message "The machine runs the new kernel"
+```
+
+A caller that restarts the machine by itself should limit the number of
+restarts.
+
+| Option | Meaning |
+|---|---|
+| `--describe` | Print the parameters, the secrets, the tags and the options of the program as one JSON object, and run nothing |
+| `--run-label commit=abc123` | Write a label into the record of the run and into its trace of OpenTelemetry. The option can stand several times |
+| `--run-handlers restart` | Run handlers that a failed run left pending: their names, their positions, or `all` |
+
+`runcil lint` finds steps that do not work without a person. The rule
+`prompt-without-default` is off by default, because a scenario for a person
+asks on purpose. A project whose scenarios run from a service makes these
+rules errors in `runcil.yaml`:
+
+```yaml
+language: 1
+lint:
+  prompt-without-default: error
+  unconditional-process: error
+  unguarded-reboot: error
+```
 
 ## The build cache
 

@@ -7,11 +7,11 @@ use std::fmt::Write as _;
 
 use rcl_plan::{
     Arg, CliOption, Each, Expr, ExprKind, Form, Group, Handler, Hooks, Invoked, Level, Limit,
-    MatchStep, ModuleId, Operation, Origin, Plan, Pos, Scenario, Sequence, Session, SessionKind,
-    Settings, Step, Tag, Type, VarId, VarKind, Variable,
+    Manages, MatchStep, Module, ModuleId, Operation, Origin, Plan, Pos, Scenario, Sequence,
+    Session, SessionKind, Settings, Step, Tag, Type, VarId, VarKind, Variable,
 };
 
-use super::{Error, Gen, Row, Word, len};
+use super::{Error, Gen, Row, Word, len, len_of};
 
 /// What tells two `rcl_module` tables apart: the module, the name of the
 /// head, whether it is an operation, and its default deadline in
@@ -460,6 +460,7 @@ impl<'a> Gen<'a> {
             Origin::Forks => "forks",
             Origin::MaxFailures => "maxFailures",
             Origin::User => "user",
+            Origin::Plays => "plays",
             Origin::Prompt(_) => "prompt",
         };
         let code = self.pack.abi.param_origins.get(name).copied();
@@ -467,9 +468,9 @@ impl<'a> Gen<'a> {
         let mut row = vec![("origin", Word::Int(code))];
         match origin {
             Origin::Given => {
-                let variables = &plan.modules[hosts.module as usize].variables;
                 let mut rows = Vec::new();
-                for option in &hosts.command_line {
+                for rcl_plan::HostsOption { module, option } in &hosts.command_line {
+                    let variables = &plan.modules[*module as usize].variables;
                     rows.push(self.option(option, &variables[option.param as usize], 0)?);
                 }
                 let name = format!("{}params.given", self.case);
@@ -1194,6 +1195,39 @@ impl<'a> Gen<'a> {
         ])
     }
 
+    /// The `rcl_manages` of an operation that is `module`.
+    fn managed(&mut self, module: &Module, manages: &Manages) -> Result<Word, Error> {
+        let mut indexes = Vec::new();
+        for key in &manages.key {
+            let index = module.param(key);
+            let index =
+                index.ok_or_else(|| Error(format!("no parameter {key} names {}", manages.kind)))?;
+            indexes.push(format!("i64 {index}"));
+        }
+        let mut row = vec![
+            ("kind", Word::Ptr(self.strings.get(&manages.kind))),
+            ("kind_len", Word::Int(len(&manages.kind))),
+        ];
+        if !indexes.is_empty() {
+            let name = self.name("key");
+            let _ = writeln!(
+                self.tables,
+                "@{name} = private unnamed_addr constant [{} x i64] [{}]",
+                indexes.len(),
+                indexes.join(", ")
+            );
+            row.push(("key", Word::Ptr(name)));
+            row.push(("key_count", Word::Int(len_of(&indexes))));
+        }
+        if manages.part {
+            row.push(("part", Word::Int(1)));
+        }
+        let (ty, value) = self.row("rcl_manages", &row)?;
+        let name = self.name("manages");
+        let _ = writeln!(self.tables, "@{name} = private constant {ty} {value}");
+        Ok(Word::Ptr(name))
+    }
+
     /// The `rcl_module` of an invocation: one for each pair of a module
     /// and a name. The tables of the module itself are written once, by
     /// [`Gen::module_tables`].
@@ -1258,6 +1292,9 @@ impl<'a> Gen<'a> {
         }
         if invoked.once {
             row.push(("once", Word::Int(1)));
+        }
+        if let Some(manages) = &invoked.manages {
+            row.push(("manages", self.managed(module, manages)?));
         }
         if timeout != Word::Null {
             row.push(("timeout", timeout));

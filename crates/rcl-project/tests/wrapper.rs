@@ -39,7 +39,7 @@ fn wrapped(entry: &str, login: &Login) -> (Plan, String) {
     let limits = Limits::default();
     let project = Project::memory(entry, &[], &target(), limits).unwrap();
     let entry_plan = plan(&project, Some(login.os.as_deref().unwrap_or("linux")));
-    let wrapper = Wrapper::new(&entry_plan, login);
+    let wrapper = Wrapper::new(&entry_plan, login, &[]);
     let project = Project::wrapped_memory(&wrapper, entry, &[], &target(), limits).unwrap();
     let mut plan = plan(&project, None);
     wrapper.complete(&entry_plan, &mut plan);
@@ -107,14 +107,15 @@ fn the_wrapper_says_where_its_values_come_from() {
     let (plan, _) = wrapped(ENTRY, &all);
     assert_eq!((&*plan.files[0], plan.entry()), (WRAPPER, Some("main.rcl")));
     let Hosts {
-        module,
+        modules,
         command_line,
         origins,
     } = plan.hosts.unwrap();
-    let module = &plan.modules[module as usize];
+    let module = &plan.modules[modules[0] as usize];
     assert_eq!(&*module.scenario.file, "main.rcl");
     let options: Vec<_> = command_line
         .iter()
+        .map(|o| &o.option)
         .map(|o| (&*o.option, &*module.variables[o.param as usize].name))
         .collect();
     let same = ["user", "port", "self", "h"].map(|n| (n, n));
@@ -151,8 +152,12 @@ fn the_wrapper_says_where_its_values_come_from() {
 #[test]
 fn a_wrapper_names_its_module_and_its_own_parameters() {
     type Change = fn(&mut Hosts);
-    let changes: [(&str, Change); 4] = [
-        ("another module", |h| h.module = 1),
+    let changes: [(&str, Change); 6] = [
+        ("another module", |h| h.modules = vec![1]),
+        ("no module", |h| h.modules.clear()),
+        ("an option of a module that does not run", |h| {
+            h.command_line[0].module = 1;
+        }),
         ("a parameter that is no parameter", |h| {
             h.origins.insert(10_000, Origin::Given);
         }),
@@ -162,7 +167,7 @@ fn a_wrapper_names_its_module_and_its_own_parameters() {
             h.origins.insert(given, Origin::Prompt("Password".into()));
         }),
         ("an option of another module", |h| {
-            h.command_line[0].param = 10_000
+            h.command_line[0].option.param = 10_000
         }),
     ];
     for (name, change) in changes {
@@ -187,6 +192,70 @@ fn a_run_without_options_works_as_the_user_of_the_host() {
     assert_eq!(sessions, [["ssh/ssh"], ["ssh/ssh"]], "{source}");
     assert!(!source.contains("secret"), "{source}");
     assert!(!source.contains("output:"), "{source}");
+}
+
+/// The wrapper runs each play of a playbook in a group of its own.
+#[test]
+fn a_playbook_with_several_plays() {
+    let dir = env!("CARGO_TARGET_TMPDIR");
+    let dir = std::path::Path::new(dir).join(format!("plays-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let playbook = "- hosts: web
+  tasks:
+    - command: \"deploy {{ release }} {{ inventory_hostname }}\"
+- hosts: localhost
+  tasks:
+    - command: \"notify {{ release }} {{ channel }}\"
+- hosts: db
+  tasks:
+    - wait_for: {port: \"{{ service_port }}\"}
+    - command: \"echo {{ args }}\"
+";
+    let entry = dir.join("site.yml");
+    std::fs::write(&entry, playbook).unwrap();
+    let options = rcl_project::Options {
+        inventory: Some(rcl_project::Given {
+            path: dir.join("hosts.yaml"),
+            text: "hosts:\n  web1: {groups: [web]}\n  db1: {groups: [db]}\n".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for bits in 0..1u32 << 8 {
+        let login = login(bits);
+        let project = Project::load(&entry, &target(), &options).unwrap();
+        let entry_plan = plan(&project, Some(login.os.as_deref().unwrap_or("linux")));
+        let wrapper = Wrapper::new(&entry_plan, &login, project.plays());
+        let project = Project::wrapped(&entry, &wrapper, &target(), &options).unwrap();
+        let mut plan = plan(&project, None);
+        wrapper.complete(&entry_plan, &mut plan);
+        plan.validate().unwrap();
+        assert_eq!(plan.entry(), Some("site.yml"));
+
+        let hosts = plan.hosts.as_ref().unwrap();
+        let files = hosts.modules.iter().map(|id| &plan.modules[*id as usize]);
+        let files: Vec<&str> = files.map(|m| &*m.scenario.file).collect();
+        let want = [1, 2, 3].map(|n| format!("site.yml//site-{n}.rcl"));
+        assert_eq!(files, want);
+        let of = |module: u32| hosts.modules.iter().position(|id| *id == module);
+        let options = hosts.command_line.iter();
+        let options = options.map(|o| (&*o.option.option, of(o.module).unwrap()));
+        let options: Vec<_> = options.filter(|(name, _)| *name != "host").collect();
+        let want = [("release", 0), ("channel", 1), ("service-port", 2)];
+        assert_eq!(options[..3], want);
+        let count = |want: &Origin| hosts.origins.values().filter(|o| *o == want).count();
+        assert_eq!((count(&Origin::Plays), count(&Origin::Given)), (1, 1));
+
+        // The play on this machine has no session.
+        let groups = plan.scenario.steps.iter().filter_map(|step| match step {
+            Step::Group(group) => Some(group.steps.sessions.len()),
+            _ => None,
+        });
+        let some = 1 + usize::from(login.sudo);
+        assert_eq!(groups.collect::<Vec<_>>(), [some, some, 0, some]);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Only a parameter of the prelude type takes the hosts itself.

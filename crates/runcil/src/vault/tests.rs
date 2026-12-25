@@ -14,7 +14,8 @@ use super::{Vault, encoded, follow, goes_direct, parse, proxy};
 
 const TOKEN: &str = "hvs.not-a-real-token";
 
-/// A server that answers by the path of the request and keeps every head.
+/// A server that answers by the path of the request and keeps every head,
+/// with the body after it.
 struct Server {
     address: String,
     heads: Arc<Mutex<Vec<String>>>,
@@ -66,6 +67,14 @@ fn answer<S: Read + Write>(stream: S, answers: Answers, heads: &Mutex<Vec<String
         }
     }
     let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+    let length = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(": ")?;
+        name.eq_ignore_ascii_case("content-length")
+            .then(|| value.parse::<usize>().expect("a length"))
+    });
+    let mut body = vec![0; length.unwrap_or_default()];
+    stream.read_exact(&mut body).expect("the body");
+    head.push_str(&String::from_utf8(body).expect("UTF-8"));
     heads.lock().expect("the heads").push(head);
     let (status, body) = answers(&path);
     // The first line of the body of a redirect is its place.
@@ -304,12 +313,22 @@ fn the_environment_names_the_server_and_the_token() {
     let server = Server::start(vault);
     let field = source("app/db", "password", 2);
     let file = [("VAULT_TOKEN", ""), ("HOME", home.as_str())];
-    let none = "the variable VAULT_TOKEN is not set, and there is no token in ~/.vault-token";
-    assert_eq!(ask(&server.address, &file, &field), Err(none.into()));
+    // A proxy of Vault adds a token of its own.
+    let token = || {
+        server
+            .heads()
+            .last()
+            .expect("a head")
+            .contains("x-vault-token")
+    };
+    assert!(ask(&server.address, &file, &field).is_ok());
+    assert!(!token());
     dir.file(".vault-token", " \n");
-    assert_eq!(ask(&server.address, &file, &field), Err(none.into()));
+    assert!(ask(&server.address, &file, &field).is_ok());
+    assert!(!token());
     dir.file(".vault-token", &format!("{TOKEN}\n"));
     assert!(ask(&server.address, &file, &field).is_ok());
+    assert!(token());
 
     for (name, value, want) in [
         ("VAULT_ADDR", "", "the variable VAULT_ADDR is not set"),
@@ -506,5 +525,147 @@ fn what_goes_without_a_proxy() {
         ("2.3", "10.1.2.3", 443, false),
     ] {
         assert_eq!(goes_direct(entry, host, port), direct, "{entry} {host}");
+    }
+}
+
+/// Variables of the environment and two texts of a test.
+type Row<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
+
+const SECRET_ID: &str = "not-a-real-secret-id";
+
+fn with_login(path: &str) -> (&'static str, String) {
+    match path {
+        "/v1/auth/approle/login" | "/v1/auth/machines/web/login" => (
+            "200 OK",
+            format!(r#"{{"auth":{{"client_token":"{TOKEN}"}}}}"#),
+        ),
+        "/v1/auth/refused/login" => (
+            "400 Bad Request",
+            format!(r#"{{"errors":["invalid secret id {SECRET_ID}"]}}"#),
+        ),
+        "/v1/auth/none/login" => ("404 Not Found", r#"{"errors":[]}"#.to_owned()),
+        "/v1/auth/empty/login" => ("200 OK", r#"{"auth":null}"#.to_owned()),
+        "/v1/secret/data/denied" => (
+            "403 Forbidden",
+            r#"{"errors":["permission denied"]}"#.to_owned(),
+        ),
+        path => vault(path),
+    }
+}
+
+/// A login with AppRole gives the token of every request (secrets.md,
+/// section 8.1).
+#[test]
+fn a_machine_logs_in_with_approle() {
+    let dir = Dir::new("approle");
+    let file = dir.file("secret-id", &format!("{SECRET_ID}\n"));
+    dir.file(".vault-token", "hvs.of-a-person");
+    let home = dir.0.display().to_string();
+    let both = format!(r#"{{"role_id":"web","secret_id":"{SECRET_ID}"}}"#);
+    let rows: [Row; 4] = [
+        (&[("VAULT_SECRET_ID", SECRET_ID)], "approle", &both),
+        (&[("VAULT_SECRET_ID_FILE", &file)], "approle", &both),
+        (
+            &[
+                ("VAULT_SECRET_ID", SECRET_ID),
+                ("VAULT_APPROLE_MOUNT", "machines/web"),
+                ("VAULT_NAMESPACE", "team"),
+            ],
+            "machines/web",
+            &both,
+        ),
+        // A role can do without a secret id.
+        (&[], "approle", r#"{"role_id":"web"}"#),
+    ];
+    for (more, mount, body) in rows {
+        let server = Server::start(with_login);
+        let role = [
+            ("VAULT_TOKEN", ""),
+            ("VAULT_ROLE_ID", "web"),
+            ("HOME", &home),
+        ];
+        let all = [&role, more].concat();
+        let environment = environment(&server.address, &all);
+        let mut vault = Vault::new(&environment);
+        vault
+            .field(&source("app/db", "password", 2))
+            .expect("a value");
+        vault
+            .field(&source("app/db", "password", 1))
+            .expect("a value");
+        let heads = server.heads();
+        assert_eq!(heads.len(), 3, "one login: {heads:#?}");
+        let login = format!("POST /v1/auth/{mount}/login HTTP/1.1\r\n");
+        assert!(heads[0].starts_with(&login), "{}", heads[0]);
+        assert!(
+            heads[0].ends_with(&format!("\r\n\r\n{body}")),
+            "{}",
+            heads[0]
+        );
+        assert!(!heads[0].contains("x-vault-token"), "{}", heads[0]);
+        for head in &heads {
+            let named = head.contains("x-vault-namespace: team\r\n");
+            assert_eq!(named, more.len() == 3, "{head}");
+        }
+        for head in &heads[1..] {
+            assert!(
+                head.contains(&format!("x-vault-token: {TOKEN}\r\n")),
+                "{head}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_login_that_fails_shows_no_secret_id() {
+    let server = Server::start(with_login);
+    let path = "app/db";
+    let rows: [Row; 6] = [
+        (
+            &[
+                ("VAULT_SECRET_ID", SECRET_ID),
+                ("VAULT_APPROLE_MOUNT", "refused"),
+            ],
+            path,
+            "Vault answered the request for auth/refused/login with the status 400: invalid \
+             secret id ...",
+        ),
+        (
+            &[("VAULT_APPROLE_MOUNT", "none")],
+            path,
+            "Vault answered the request for auth/none/login with the status 404",
+        ),
+        (
+            &[("VAULT_APPROLE_MOUNT", "empty")],
+            path,
+            "the answer of Vault for auth/empty/login has no token",
+        ),
+        (
+            &[
+                ("VAULT_SECRET_ID", SECRET_ID),
+                ("VAULT_SECRET_ID_FILE", "x"),
+            ],
+            path,
+            "VAULT_SECRET_ID and VAULT_SECRET_ID_FILE are both set",
+        ),
+        (
+            &[("VAULT_SECRET_ID_FILE", "/nowhere/id")],
+            path,
+            "the file /nowhere/id that VAULT_SECRET_ID_FILE names does not exist or is empty",
+        ),
+        (
+            &[("VAULT_ROLE_ID", "")],
+            "denied",
+            "Vault answered the request for secret/data/denied with the status 403: permission \
+             denied. The request had no token: VAULT_TOKEN and VAULT_ROLE_ID are not set, and \
+             there is no token in ~/.vault-token",
+        ),
+    ];
+    for (more, path, want) in rows {
+        let role = [("VAULT_TOKEN", ""), ("VAULT_ROLE_ID", "web")];
+        let mut all: Vec<_> = role.to_vec();
+        all.extend(more);
+        let error = ask(&server.address, &all, &source(path, "password", 2)).expect_err(want);
+        assert_eq!(error, want);
     }
 }

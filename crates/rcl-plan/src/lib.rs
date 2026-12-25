@@ -61,6 +61,8 @@ mod session;
 mod tags;
 mod ty;
 
+pub use public_type::{PRELUDE_TYPES, prelude_type};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
@@ -173,19 +175,29 @@ impl Plan {
 }
 
 /// The scenario that the wrapper of a run over an inventory runs on each
-/// host, and where the wrapper gets its values (inventory.md, section 5).
-/// The program of the wrapper has the command line of that scenario.
+/// host, or one for each play of a playbook, and where the wrapper gets its
+/// values (inventory.md, sections 5 and 8.4). The program of the wrapper has
+/// the command line of that scenario, or of all plays.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hosts {
-    /// The module of the scenario.
-    pub module: ModuleId,
-    /// The command line of the scenario. Each `param` is a variable of the
-    /// module.
-    pub command_line: Vec<CliOption>,
+    /// The modules of the scenarios, in the order in which they run.
+    pub modules: Vec<ModuleId>,
+    /// The command line.
+    pub command_line: Vec<HostsOption>,
     /// The parameters and the secrets of the wrapper that no option and no
     /// source of a secret gives.
     pub origins: BTreeMap<VarId, Origin>,
+}
+
+/// An option of a run over an inventory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostsOption {
+    /// A module that has the parameter: `param` is a variable of it.
+    pub module: ModuleId,
+    /// The option.
+    pub option: CliOption,
 }
 
 /// Where a parameter or a secret of the wrapper gets its value.
@@ -202,6 +214,8 @@ pub enum Origin {
     MaxFailures,
     /// The name of the user that runs the program.
     User,
+    /// The names of the hosts of each play.
+    Plays,
     /// The answer to a question on the terminal.
     Prompt(String),
 }
@@ -224,6 +238,16 @@ pub struct Module {
     /// argument for it, a parameter gets its default in the scope of the
     /// module (`language.md`, section 13.14).
     pub scenario: Scenario,
+}
+
+impl Module {
+    /// The index of the parameter `name` in the parameters of the scenario.
+    pub fn param(&self, name: &str) -> Option<usize> {
+        self.scenario.params.iter().position(|param| {
+            let variable = self.variables.get(param.var as usize);
+            variable.is_some_and(|v| v.name == name)
+        })
+    }
 }
 
 /// The module that a step invokes, and the name of the head that invokes
@@ -251,6 +275,24 @@ pub struct Invoked {
     /// invocation on the same session (`language.md`, section 13.16).
     #[serde(default, skip_serializing_if = "is_false")]
     pub once: bool,
+    /// The thing that such an operation manages, the key `manages` of its
+    /// manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manages: Option<Manages>,
+}
+
+/// The thing that an operation manages (`contracts/README.md`, section "The
+/// thing that an operation manages").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manages {
+    /// The kind, such as `file` or `std/cron/job`.
+    pub kind: String,
+    /// The parameters of the module that name the thing, in their order.
+    pub key: Vec<String>,
+    /// Whether other steps can manage the rest of the thing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub part: bool,
 }
 
 /// A static resource, named by its path. Its bytes are not in the plan: a
@@ -1742,7 +1784,7 @@ impl Plan {
     /// inventory it is the scenario inside the wrapper, because the wrapper
     /// is no file of the project.
     pub fn entry(&self) -> Option<&str> {
-        let module = |hosts: &Hosts| self.modules.get(hosts.module as usize);
+        let module = |hosts: &Hosts| self.modules.get(*hosts.modules.first()? as usize);
         let file = match self.hosts.as_ref().and_then(module) {
             Some(module) => &module.scenario.file,
             None => &**self.files.first()?,
@@ -1996,15 +2038,24 @@ impl<'a> Validator<'a> {
             };
             self.var_of(var, kind)?;
         }
-        let Some(module) = modules.get(hosts.module as usize) else {
-            fail!(
-                "the wrapper runs the module {}, which is not in the plan",
-                hosts.module
-            );
-        };
-        self.variables = &module.variables;
+        if hosts.modules.is_empty() {
+            fail!("the wrapper runs no module");
+        }
+        for id in &hosts.modules {
+            if modules.get(*id as usize).is_none() {
+                fail!("the wrapper runs the module {id}, which is not in the plan");
+            }
+        }
         for option in &hosts.command_line {
-            self.var_of(option.param, VarKind::Param)?;
+            let Some(place) = hosts.modules.iter().find(|id| **id == option.module) else {
+                fail!(
+                    "the wrapper runs no module {}, which has the option {:?}",
+                    option.module,
+                    option.option.option
+                );
+            };
+            self.variables = &modules[*place as usize].variables;
+            self.var_of(option.option.param, VarKind::Param)?;
         }
         Ok(())
     }
@@ -2209,6 +2260,12 @@ impl<'a> Validator<'a> {
                         }
                         if invoked.once && !module.scenario.params.is_empty() {
                             fail!("{} is performed once but takes parameters", op.at);
+                        }
+                        if let Some(manages) = &invoked.manages {
+                            let known = |key: &String| module.param(key).is_some();
+                            if !invoked.operation || !manages.key.iter().all(known) {
+                                fail!("{} manages a thing that no parameter names", op.at);
+                            }
                         }
                         output = output.or(module.scenario.output.as_ref().map(|o| &o.ty));
                     }

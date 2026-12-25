@@ -184,13 +184,25 @@ impl<'a> Gen<'a> {
             ("selection", Word::Ptr(SELECTION.to_owned())),
         ];
         if let Some(hosts) = &plan.hosts {
-            let entry = self
-                .modules
-                .iter()
-                .find(|((module, ..), _)| *module == hosts.module)
-                .map(|(_, table)| table.clone())
-                .ok_or_else(|| Error("the wrapper does not invoke its scenario".to_owned()))?;
-            row.push(("select", Word::Ptr(entry)));
+            let mut entries: Vec<String> = Vec::new();
+            for id in &hosts.modules {
+                let tables = self.modules.iter().filter(|((module, ..), _)| module == id);
+                let before = entries.len();
+                entries.extend(tables.map(|(_, table)| format!("ptr @{table}")));
+                if entries.len() == before {
+                    return Err(Error("the wrapper does not invoke its scenario".to_owned()));
+                }
+            }
+            entries.sort();
+            let name = format!("{}select", self.case);
+            let count = entries.len();
+            let _ = writeln!(
+                self.tables,
+                "@{name} = private unnamed_addr constant [{count} x ptr] [{}]",
+                entries.join(", ")
+            );
+            row.push(("select", Word::Ptr(name)));
+            row.push(("select_count", Word::Int(count as u64)));
         }
         Ok(row)
     }

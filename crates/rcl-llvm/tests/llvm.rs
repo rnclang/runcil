@@ -3,7 +3,7 @@
 //! not know a name of the plan, and the steps of a build up to `lld`.
 //!
 //! `tests/pack` holds `pack.json`, `abi.json` and `abi.ll` of the pack
-//! `darwin-arm64` of rnclang/runtime at 7d767f779c62. `RCL_UPDATE=1`
+//! `darwin-arm64` of rnclang/runtime at 5c7441279c62. `RCL_UPDATE=1`
 //! writes the golden files again.
 
 use std::io::Write;
@@ -1058,6 +1058,15 @@ output: allServers
     assert!(ir.contains("list[{host?: string, port?: int}]"));
 }
 
+/// A type of the prelude has its plain name in the help, and not its fields.
+#[test]
+fn parameter_help_names_the_types_of_the_prelude() {
+    let source = "param hosts: Inventory\nparam main: Host? = null\noutput: hosts.hosts\n";
+    let ir = generate(&plan(source), &pack()).unwrap();
+    assert!(ir.contains("c\"Inventory"));
+    assert!(ir.contains("c\"Host?"));
+}
+
 #[test]
 fn record_declarations_emit_one_layout_per_parameter_type() {
     let source = "type T:\n    key: int\n    extra?: string?\n\nparam a: T\nparam b: map[list[T]]\noutput: a.key\n";
@@ -1234,6 +1243,11 @@ fn an_operation_that_is_a_module_marks_its_row() {
     let invoked = first.module.as_mut().expect("a module invocation");
     invoked.operation = true;
     invoked.name = "files/prune".to_owned();
+    invoked.manages = Some(rcl_plan::Manages {
+        kind: "directory".to_owned(),
+        key: vec!["dir".to_owned()],
+        part: true,
+    });
     invoked.timeout = Some(rcl_plan::Expr {
         ty: rcl_plan::Type::Duration,
         at: first.at.clone(),
@@ -1257,6 +1271,18 @@ fn an_operation_that_is_a_module_marks_its_row() {
         "{ir}"
     );
     assert_eq!(ir.matches("@params.m0 = ").count(), 1);
+    // One table names the thing: its kind, and the first parameter.
+    let things: Vec<&str> = ir.lines().filter(|l| l.contains("@manages.")).collect();
+    assert_eq!(things.len(), 2, "{things:?}");
+    assert!(things[0].ends_with(", i64 1, i64 1 }"), "{}", things[0]);
+    let name = things[0].split(' ').next().unwrap();
+    assert!(
+        rows[0].ends_with(&format!(", ptr {name} }}")),
+        "{}",
+        rows[0]
+    );
+    assert!(rows[1].ends_with(", i64 0 }"), "{}", rows[1]);
+    assert!(ir.contains("constant [1 x i64] [i64 0]"), "{ir}");
     assemble(&llvm_as(), "operation-module", &ir).expect("valid module");
 }
 

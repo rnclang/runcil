@@ -31,6 +31,101 @@ const LARGEST: usize = 16 << 10;
 /// The variable that gives a secret without another source.
 const VARIABLE: &str = "RUNCIL_SECRET_";
 
+/// What the command line of a program depends on: its parameters and its
+/// secrets.
+pub struct Interface {
+    /// Whether an option of the scenario takes no value, by its name without
+    /// the hyphens.
+    flags: HashMap<String, bool>,
+    /// The names of the secrets, in the order of their declarations.
+    secrets: Vec<String>,
+    /// The values that the whole program needs. In a run over an inventory
+    /// these are also the secrets of the wrapper.
+    values: Vec<Wanted>,
+}
+
+/// A value that a program needs.
+struct Wanted {
+    name: String,
+    bytes: bool,
+    /// The question of the wrapper that asks for it.
+    question: Option<String>,
+}
+
+impl Interface {
+    /// The interface of a program that the tool builds from `plan`.
+    pub fn of(plan: &Plan) -> Interface {
+        let mut flags = HashMap::new();
+        let mut names = Vec::new();
+        for (scenario, variables) in scenarios(plan) {
+            flags.extend(scenario.params.iter().map(|param| {
+                let variable = &variables[param.var as usize];
+                let ty = match &variable.ty {
+                    Type::Nullable(inner) => inner,
+                    ty => ty,
+                };
+                (rcl_check::option_name(&variable.name), *ty == Type::Bool)
+            }));
+            for secret in &scenario.secrets {
+                let name = &variables[secret.var as usize].name;
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        }
+        let hosts = plan.hosts.as_ref();
+        let values = plan.scenario.secrets.iter().map(|secret| {
+            let variable = &plan.variables[secret.var as usize];
+            let origin = hosts.and_then(|hosts| hosts.origins.get(&secret.var));
+            Wanted {
+                name: variable.name.clone(),
+                bytes: is_bytes(&variable.ty),
+                question: match origin {
+                    Some(Origin::Prompt(question)) => Some(question.clone()),
+                    _ => None,
+                },
+            }
+        });
+        Interface {
+            values: values.collect(),
+            flags,
+            secrets: names,
+        }
+    }
+
+    /// The interface of a program that describes itself with this JSON
+    /// (tool.md, section "Description"). `None` for another text.
+    pub fn described(text: &[u8]) -> Option<Interface> {
+        let description: serde_json::Value = serde_json::from_slice(text).ok()?;
+        if description["version"] != 1 {
+            return None;
+        }
+        let mut flags = HashMap::new();
+        for param in description["params"].as_array()? {
+            // A parameter that only the argument file gives has no option.
+            if let Some(option) = param["option"].as_str() {
+                let ty = param["type"].as_str()?;
+                let name = option.strip_prefix("--")?;
+                flags.insert(name.to_owned(), ty.trim_end_matches('?') == "bool");
+            }
+        }
+        let secrets = description["secrets"].as_array()?.iter();
+        let values = secrets.map(|secret| {
+            Some(Wanted {
+                name: secret["name"].as_str()?.to_owned(),
+                bytes: secret["type"].as_str()? == "bytes",
+                question: None,
+            })
+        });
+        let values = values.collect::<Option<Vec<_>>>()?;
+        Some(Interface {
+            flags,
+            secrets: values.iter().map(|value| value.name.clone()).collect(),
+            values,
+        })
+    }
+}
+
 /// What `run` adds to the command line of a program.
 #[derive(Default)]
 pub struct Sources {
@@ -47,21 +142,20 @@ pub struct Sources {
 
 impl Sources {
     /// Runs the commands of the manifest, asks Vault, and gives the options
-    /// for the secrets of `plan`. `args` is the command line of the program. The
+    /// for the secrets of a program. `args` is the command line of the program. The
     /// errors are reported together, in the order of the declarations.
     ///
     /// A command can ask for a touch of a key. So `check` looks at the
     /// command line before the first one starts (secrets.md, section 8).
     pub fn obtain(
-        plan: &Plan,
+        program: &Interface,
         manifest: &Manifest,
         root: &Path,
         args: &[&str],
         check: &dyn Fn() -> Result<(), Failure>,
     ) -> Result<Sources, Failure> {
         let mut sources = Sources::default();
-        let (scenario, variables) = entry(plan);
-        let line = CommandLine::of(scenario, variables, args);
+        let line = CommandLine::of(program, args);
         if line.prints {
             return Ok(sources);
         }
@@ -70,10 +164,7 @@ impl Sources {
         let mut failed = HashMap::new();
         let environment = |name: &str| std::env::var_os(name);
         let mut vault = Vault::new(&environment);
-        let secrets = scenario.secrets.iter();
-        let names: Vec<&str> = secrets
-            .map(|secret| variables[secret.var as usize].name.as_str())
-            .collect();
+        let names: Vec<&str> = program.secrets.iter().map(String::as_str).collect();
         if let Some(fd) = line.more.and_then(|number| number.parse().ok()) {
             // A value of an option comes before that of the manifest. So the
             // names are read here, and the program reads them once more. The
@@ -163,16 +254,18 @@ impl Sources {
     }
 }
 
-/// The entry scenario with its variables. In a run over an inventory it is
-/// the scenario inside the wrapper: the wrapper declares the secrets of that
-/// scenario again, and asks for its own.
-fn entry(plan: &Plan) -> (&Scenario, &[Variable]) {
-    let hosts = plan.hosts.as_ref();
-    let module = hosts.and_then(|hosts| plan.modules.iter().find(|m| m.id == hosts.module));
-    match module {
-        Some(module) => (&module.scenario, &module.variables),
-        None => (&plan.scenario, &plan.variables),
-    }
+/// The entry scenario with its variables. In a run over an inventory these are
+/// the scenarios inside the wrapper: the wrapper declares their secrets again,
+/// and asks for its own.
+fn scenarios(plan: &Plan) -> Vec<(&Scenario, &[Variable])> {
+    let Some(hosts) = &plan.hosts else {
+        return vec![(&plan.scenario, &plan.variables)];
+    };
+    let modules = plan.modules.iter();
+    modules
+        .filter(|module| hosts.modules.contains(&module.id))
+        .map(|module| (&module.scenario, &*module.variables))
+        .collect()
 }
 
 /// Why the source of an option gives no value, as far as it can be seen
@@ -319,13 +412,12 @@ fn held(value: &[u8]) -> io::Result<PipeReader> {
 /// order are those of a program on this machine (secrets.md, section 8), and
 /// so are the errors.
 pub fn gather(
-    plan: &Plan,
+    interface: &Interface,
     manifest: &Manifest,
     root: &Path,
     args: &[&str],
 ) -> Result<String, Failure> {
-    let (scenario, variables) = entry(plan);
-    let line = CommandLine::of(scenario, variables, args);
+    let line = CommandLine::of(interface, args);
     // The program on the machine gets another descriptor, so it does not see
     // these errors.
     let wrong = |what: &str| Err(Failure::Refused(format!("runcil: --secrets-fd {what}")));
@@ -342,17 +434,20 @@ pub fn gather(
             return wrong("is given twice");
         }
     }
-    let sources = Sources::obtain(plan, manifest, root, args, &|| Ok(()))?;
+    let sources = Sources::obtain(interface, manifest, root, args, &|| Ok(()))?;
     let mut values = serde_json::Map::new();
     let mut errors = Vec::new();
     // The wrapper of a run over an inventory has the secrets of the scenario
     // and its own, such as the key of the login.
-    for secret in &plan.scenario.secrets {
-        let Variable { name, ty, .. } = &plan.variables[secret.var as usize];
+    for Wanted {
+        name,
+        bytes,
+        question,
+    } in &interface.values
+    {
         // A question of the wrapper, such as the one of `--ask-password`, has
         // no other source, and the program there has no terminal for it.
-        let hosts = plan.hosts.as_ref();
-        if let Some(Origin::Prompt(question)) = hosts.and_then(|h| h.origins.get(&secret.var)) {
+        if let Some(question) = question {
             match asked(question) {
                 Ok(value) => drop(values.insert(name.clone(), value.into())),
                 Err(error) => errors.push(format!("runcil: {question}: {error}")),
@@ -368,7 +463,7 @@ pub fn gather(
             values.insert(name.clone(), value.clone());
             continue;
         }
-        match value(name, given.or(added), is_bytes(ty)) {
+        match value(name, given.or(added), *bytes) {
             Ok(value) => drop(values.insert(name.clone(), value)),
             Err(error) => errors.push(format!("runcil: the secret {name}: {error}")),
         }
@@ -477,14 +572,13 @@ pub enum Moving<'a> {
     File(&'static str, &'a str),
 }
 
-/// Takes the command line `args` of the program of `plan` apart.
-pub fn moved<'a>(plan: &Plan, args: &[&'a str]) -> Moved<'a> {
-    let (scenario, variables) = entry(plan);
-    let line = CommandLine::of(scenario, variables, args);
+/// Takes the command line `args` of the program with `interface` apart.
+pub fn moved<'a>(interface: &Interface, args: &[&'a str]) -> Moved<'a> {
+    let line = CommandLine::of(interface, args);
     let mut moved = Moved {
         rest: Vec::new(),
         secrets: Vec::new(),
-        asks: !line.prints && (!plan.scenario.secrets.is_empty() || line.more.is_some()),
+        asks: !line.prints && (!interface.values.is_empty() || line.more.is_some()),
         progress: false,
     };
     let mut at = 0;
@@ -534,7 +628,7 @@ struct CommandLine<'a> {
 impl<'a> CommandLine<'a> {
     /// Reads the arguments as the program does (tool.md, section "The
     /// command line of a scenario"). The program reports the errors.
-    fn of(scenario: &Scenario, variables: &[Variable], args: &[&'a str]) -> CommandLine<'a> {
+    fn of(program: &Interface, args: &[&'a str]) -> CommandLine<'a> {
         let mut line = CommandLine {
             secrets: HashMap::new(),
             prints: false,
@@ -542,18 +636,7 @@ impl<'a> CommandLine<'a> {
             more: None,
             options: Vec::new(),
         };
-        let flags: HashMap<String, bool> = scenario
-            .params
-            .iter()
-            .map(|param| {
-                let variable = &variables[param.var as usize];
-                let ty = match &variable.ty {
-                    Type::Nullable(inner) => inner,
-                    ty => ty,
-                };
-                (rcl_check::option_name(&variable.name), *ty == Type::Bool)
-            })
-            .collect();
+        let flags = &program.flags;
         let mut args = args.iter().copied().enumerate();
         while let Some((at, arg)) = args.next() {
             let Some(body) = arg.strip_prefix("--") else {
@@ -588,7 +671,7 @@ impl<'a> CommandLine<'a> {
                 line.options.push((at..end, name, value));
             }
             match name {
-                "help" | "version" | "list-tags"
+                "help" | "version" | "list-tags" | "describe"
                     if inline.is_none() && !flags.contains_key(name) =>
                 {
                     line.prints = true;
@@ -611,7 +694,50 @@ impl<'a> CommandLine<'a> {
 mod tests {
     use std::io::Read;
 
-    use super::{LARGEST, held, output};
+    use super::{CommandLine, Interface, LARGEST, held, output};
+
+    /// The description has what the tool needs to read the command line.
+    #[test]
+    fn a_program_describes_its_command_line() {
+        let text = r#"{
+            "version": 1,
+            "params": [
+                {"name": "dryStart", "option": "--dry-start", "type": "bool?"},
+                {"name": "release", "option": "--release", "type": "string"},
+                {"name": "ports", "type": "list[int]"}
+            ],
+            "secrets": [{"name": "token", "type": "string"}, {"name": "key", "type": "bytes"}]
+        }"#;
+        let program = Interface::described(text.as_bytes()).expect("a description");
+        assert_eq!(program.secrets, ["token", "key"]);
+        let args = [
+            "--dry-start",
+            "--secret-env=token=A",
+            "--release",
+            "--secret-env=key=B",
+            "--",
+            "--help",
+        ];
+        let line = CommandLine::of(&program, &args);
+        // The last option is the value of the one before it.
+        assert_eq!(
+            line.secrets.into_iter().collect::<Vec<_>>(),
+            [("token", ("secret-env", "A"))]
+        );
+        assert!(!line.prints);
+        assert!(CommandLine::of(&program, &["--release", "x", "--help"]).prints);
+
+        for other in [
+            "",
+            "deploy 1.2",
+            "{}",
+            r#"{"version": 2, "params": [], "secrets": []}"#,
+            r#"{"version": 1, "params": []}"#,
+            r#"{"version": 1, "params": [], "secrets": [{}]}"#,
+        ] {
+            assert!(Interface::described(other.as_bytes()).is_none(), "{other}");
+        }
+    }
 
     #[test]
     fn a_pipe_holds_the_largest_output() {

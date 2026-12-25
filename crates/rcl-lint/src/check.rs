@@ -9,7 +9,8 @@ use std::sync::LazyLock;
 use rcl_contract::{Argument, Change, Contract, Literal, Operation, Sink, manifest};
 use rcl_diag::{Code, Span};
 use rcl_syntax::ast::{
-    ArgValue, BinOp, Call, Decl, Defaults, Expr, Fields, GroupPart, Invoke, Item, Key, Property,
+    ArgValue, BinOp, Call, Decl, Defaults, Expr, Fields, GroupPart, Hook, Invoke, Item, Key,
+    Property,
 };
 
 use crate::tree::{Node, Tree, properties, value};
@@ -166,6 +167,89 @@ pub(crate) fn unconditional_process(tree: &Tree<'_>, out: &mut Vec<Finding>) {
             Some(start),
             None,
         ));
+    });
+}
+
+/// `RCL7021`: a prompt without a default needs a person at a terminal.
+pub(crate) fn prompt_without_default(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    tree.walk(&mut |node, scope| {
+        let Node::Invoke(invoke) = node else { return };
+        let prompt = tree
+            .contracted(invoke)
+            .filter(|op| ["prompt", "prompt.secret"].contains(&op.name.as_str()));
+        let Some(op) = prompt else { return };
+        // The source of a `forward` can have the field.
+        let forwards = properties(invoke).any(|p| matches!(p, Property::Forward(_)));
+        if forwards
+            || value(properties(invoke), "default").is_some()
+            || tree.defaulted(invoke, scope, "default").is_some()
+        {
+            return;
+        }
+        let start = invoke.head[0].span.start;
+        out.push(tree.finding(
+            Code::PromptWithoutDefault,
+            start,
+            format!(
+                "{} has no default, so the step fails without a person at a terminal",
+                op.name
+            ),
+            Some(start),
+            None,
+        ));
+    });
+}
+
+/// `RCL7022`: a reboot that every run reaches.
+pub(crate) fn unguarded_reboot(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    // What a run can leave out. The walk visits it before the steps in it.
+    let mut left_out: Vec<Span> = Vec::new();
+    tree.walk(&mut |node, _| {
+        let mut conditions = |property: &Property, whole: Span| match property {
+            // A step that is skipped runs no hook either.
+            Property::When { .. } => left_out.push(whole),
+            Property::Hook {
+                kind: Hook::OnFailure,
+                body,
+            } => left_out.push(body.span),
+            _ => {}
+        };
+        match node {
+            Node::Group(group) => {
+                let parts = group.parts.iter().filter_map(|part| match part {
+                    GroupPart::Property(property) => Some(property.as_ref()),
+                    _ => None,
+                });
+                for property in group.prefixes.iter().map(|p| &p.property).chain(parts) {
+                    conditions(property, group.span);
+                }
+            }
+            Node::Match(step) => left_out.push(step.span),
+            Node::Handler(handler) => left_out.push(handler.body.span),
+            Node::Invoke(invoke) => {
+                for property in properties(invoke) {
+                    conditions(property, invoke.span);
+                }
+                let at = invoke.head[0].span.start;
+                let reboots = tree
+                    .contracted(invoke)
+                    .is_some_and(|op| op.name == "reboot");
+                if reboots && !left_out.iter().any(|s| (s.start..s.end).contains(&at)) {
+                    out.push(
+                        tree.finding(
+                            Code::UnguardedReboot,
+                            at,
+                            "every run comes to this reboot: the step has no guard, and nothing \
+                         around it can leave it out"
+                                .into(),
+                            Some(at),
+                            None,
+                        ),
+                    );
+                }
+            }
+            Node::Binding(_) => {}
+        }
     });
 }
 
@@ -754,4 +838,44 @@ pub(crate) fn deprecated(tree: &Tree<'_>, out: &mut Vec<Finding>) {
             }
         }
     });
+}
+
+/// `RCL7020`: a template file of JSON or YAML inserts a string without `json`
+/// or `yaml`.
+pub(crate) fn unencoded_insertion(tree: &Tree<'_>, out: &mut Vec<Finding>) {
+    let Some(notes) = tree.notes else { return };
+    for decl in &tree.file.declarations {
+        let Decl::Template(template) = decl else {
+            continue;
+        };
+        let ArgValue::Expr(Expr::Str(path)) = &template.body.value else {
+            continue;
+        };
+        let language = match path.literal() {
+            _ if template.body.key.name != "source" => continue,
+            Some(path) if path.ends_with(".json.rclt") => "JSON",
+            Some(path) if path.ends_with(".yaml.rclt") || path.ends_with(".yml.rclt") => "YAML",
+            _ => continue,
+        };
+        let at = template.body.value.span().start;
+        let Some(plain) = notes.plain.get(&at) else {
+            continue;
+        };
+        let (inserts, are, them) = match plain.count {
+            1 => ("inserts a string".to_owned(), "it is", "it"),
+            n => (format!("inserts {n} strings"), "they are", "them"),
+        };
+        out.push(tree.finding(
+            Code::UnencodedInsertion,
+            at,
+            format!(
+                "the template {} {inserts} into {language} as {are}, first at {}:{}: a quote, a \
+                 colon or # in {them} changes the document. Write $(json(...)) without quotes \
+                 around it, or build the data and write it with json or yaml",
+                template.name.name, plain.first.file, plain.first.line
+            ),
+            Some(template.header.start),
+            None,
+        ));
+    }
 }
