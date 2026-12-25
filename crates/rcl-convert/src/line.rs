@@ -99,6 +99,7 @@ impl Play<'_> {
                 }
             }
         }
+        self.unquote(&mut parts, |parts, at| one_word(parts, at, " "));
         let words = shell_words(&parts).ok_or(OPEN)?;
         unexpanded(&words)?;
         Ok(words)
@@ -139,12 +140,34 @@ impl Play<'_> {
                 open.push(c.code.clone());
             }
         }
+        let quoted = |at: usize, part: &Part| {
+            matches!(part, Part::Code(c) if self.st.quoted.contains_key(&c.code))
+                && quoted_word(&parts, at, " ")
+        };
+        raw |= parts.iter().enumerate().any(|(at, p)| quoted(at, p));
         if !raw {
             for code in open {
                 self.one_word(&code, line);
             }
+            self.unquote(&mut parts, |_, _| false);
         }
         Ok((parts, raw))
+    }
+
+    /// Takes away the filter `quote` where an insertion is one word without it.
+    /// `inside` says that a place stands between quotes, where the shell reads
+    /// those of the filter as a part of the text.
+    fn unquote(&self, parts: &mut [Part], inside: fn(&[Part], usize) -> bool) {
+        for at in 0..parts.len() {
+            if let Part::Code(c) = &parts[at]
+                && let Some((code, level)) = self.st.quoted.get(&c.code)
+                && !inside(parts, at)
+            {
+                let mut c = c.clone();
+                (c.code, c.level) = (code.clone(), *level);
+                parts[at] = Part::Code(c);
+            }
+        }
     }
 
     /// Says once in a file that a value stays one word.
@@ -207,6 +230,15 @@ impl Play<'_> {
                     parts.splice(at..=at, inner);
                 }
                 None => at += 1,
+            }
+        }
+        for part in &mut parts {
+            if let Part::Code(c) = part
+                && self.st.quoted.contains_key(&c.code)
+            {
+                // The value is one word, whatever its text is.
+                c.given = Given::default();
+                c.given.all = true;
             }
         }
         Ok((parts, lists))

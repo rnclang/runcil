@@ -33,6 +33,7 @@ mod source;
 mod sources;
 mod system_vars;
 mod template;
+mod tree;
 mod typed;
 mod undefined;
 mod uses;

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::jinja::{self, Args, Expr, Op, Piece};
 use crate::sources::each_item;
-use crate::template::{self, Node as Block};
+use crate::tree::{self, Node as Block};
 use crate::typed::{Field, Ty};
 use crate::yaml::{Kind, Node};
 
@@ -164,6 +164,8 @@ pub fn record(name: &str, uses: &HashMap<String, Uses>) -> Option<Ty> {
 pub struct Files<'a> {
     /// The texts of the templates that the value of `src` can name.
     pub template: &'a dyn Fn(&str) -> Vec<String>,
+    /// The text of a file that a template includes.
+    pub part: tree::Files<'a>,
     /// The tasks of a file by the name in `include_tasks`.
     pub tasks: &'a dyn Fn(&str) -> Option<Node>,
     /// The types of the variables that the playbook or the role sets.
@@ -270,7 +272,11 @@ fn keys(
             && let Some(src) = v.get("src").and_then(Node::text)
         {
             for template in (files.template)(src) {
-                file_text(&template, None, files.known, out);
+                let read = jinja::template(&template, jinja::Blocks::default());
+                if let Ok((blocks, pieces)) = read {
+                    let blocks = tree::outline(pieces, blocks, files.part);
+                    in_blocks(&blocks, None, files.known, out);
+                }
             }
         }
         // A file that no loop reaches is read for itself.
@@ -362,7 +368,8 @@ fn in_pieces(
 ) {
     let want = want.filter(|_| pieces.len() == 1);
     let pieces: Vec<_> = pieces.into_iter().map(|piece| (piece, 1)).collect();
-    in_blocks(&template::outline(&pieces), want, known, out);
+    let blocks = tree::outline(pieces, jinja::Blocks::default(), &|_| None);
+    in_blocks(&blocks, want, known, out);
 }
 
 /// The uses in a template, in which the value of each `set` stands in place of
@@ -757,7 +764,8 @@ fn filter_type(filter: &str, args: &Args, want: Option<&Ty>) -> Option<Ty> {
         },
         "join" | "unique" | "sort" | "first" | "last" => Some(Ty::strings()),
         "default" | "d" => want.cloned(),
-        "to_json" | "to_yaml" | "length" | "count" => None,
+        "length" | "count" => None,
+        filter if crate::expr::DATA.contains(&filter) => None,
         _ => Some(Ty::Str),
     }
 }
@@ -781,6 +789,7 @@ mod tests {
         let known = Known::from([("shells".to_owned(), Ty::Bool)]);
         let files = Files {
             template: &|_| vec![template.into()],
+            part: &|_| None,
             tasks: &|_| crate::yaml::parse(user).ok(),
             known: &known,
         };

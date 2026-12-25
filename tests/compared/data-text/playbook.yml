@@ -1,0 +1,18 @@
+# Values as JSON, words for a shell, and an if without else.
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    app: {hosts: [a, b], limits: {cpu: 2, mem: 1.5}, name: web, tls: true}
+    empty: []
+    words: "two words"
+    up: true
+    down: false
+  tasks:
+    - template: {src: data.j2, dest: "{{ out }}/data"}
+    - copy: {dest: "{{ out }}/json", content: "{{ app | to_nice_json }}\n"}
+    - copy: {dest: "{{ out }}/two", content: "{{ app | to_nice_json(indent=2, sort_keys=False) }}\n"}
+    - copy: {dest: "{{ out }}/if", content: "a{{ 'x' if down }}b{{ 1 if up }}{{ true if up }}\n"}
+    - shell: "printf %s {{ words | quote }} > {{ (out ~ '/shell') | quote }}"
+    - shell: "printf '%s|' \"{{ words | quote }}\" {{ 'a b' | quote }} {{ app.name | quote }} > {{ out }}/inside"
+    - command: "touch {{ (out ~ '/with space') | quote }}"

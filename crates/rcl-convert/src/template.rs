@@ -8,10 +8,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::disk;
-use crate::jinja::{self, Args, Expr, Order, Piece};
+use crate::jinja::{self, Args, Expr, Order};
 use crate::play::{Binding, Play, Reason, ident, template_file};
-use crate::sets::Names;
 use crate::source::{self, Section, Template, Value};
+use crate::tree::{Node, tree};
 use crate::typed::{Absent, Code, Given, Part, Ty, Typed, inserted, known, level};
 
 /// What the template that is being converted takes from the scenario. A
@@ -31,36 +31,6 @@ pub struct Render {
     numbers: bool,
     /// The line of the template with the tag that is being converted.
     at: usize,
-}
-
-/// A part of a template with its blocks. The numbers are lines of the
-/// template, counted from 1.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Node {
-    Text(String, usize),
-    Insert(Expr, usize),
-    /// The branches of an `if`, each with its condition. `else` has none. The
-    /// lines are those of their tags.
-    If(Vec<(Option<Expr>, Vec<Node>)>, Vec<usize>),
-    /// `for name in list if test`. With a `key`, `list` is a mapping.
-    For {
-        at: usize,
-        name: String,
-        key: Option<(String, Order)>,
-        list: Expr,
-        test: Option<Expr>,
-        body: Vec<Node>,
-    },
-}
-
-impl Node {
-    /// The line where the node starts.
-    fn at(&self) -> usize {
-        match self {
-            Node::Text(_, at) | Node::Insert(_, at) | Node::For { at, .. } => *at,
-            Node::If(_, lines) => lines.first().copied().unwrap_or(1),
-        }
-    }
 }
 
 /// A line of the converted template, or an insertion of lines.
@@ -198,194 +168,6 @@ fn ends_once(lines: &[Line]) -> bool {
         Some((Line::Insertion(i), before)) => i.once && ends_once(before),
         Some((Line::Parts(p, _), _)) => p.iter().any(filled) && !ends_open(p),
         None => false,
-    }
-}
-
-fn tree(pieces: &[(Piece, usize)]) -> Result<Vec<Node>, Reason> {
-    let mut reader = Reader {
-        pieces,
-        at: 0,
-        strict: true,
-    };
-    let (nodes, end) = reader.block(0, &mut Names::default())?;
-    match end {
-        None => Ok(nodes),
-        Some((tag, line)) => Err(format!("{{% {tag} %}} at line {line} has no beginning")),
-    }
-}
-
-/// The nodes of a template for the search for its variables. What is not
-/// converted is left out.
-pub(crate) fn outline(pieces: &[(Piece, usize)]) -> Vec<Node> {
-    let mut reader = Reader {
-        pieces,
-        at: 0,
-        strict: false,
-    };
-    let mut names = Names::default();
-    let mut out = Vec::new();
-    while let Ok((nodes, end)) = reader.block(0, &mut names) {
-        out.extend(nodes);
-        if end.is_none() {
-            break;
-        }
-    }
-    out
-}
-
-type End = Option<(String, usize)>;
-
-/// Reads the pieces of a template. If it is not `strict`, it leaves out what is
-/// not converted.
-struct Reader<'a> {
-    pieces: &'a [(Piece, usize)],
-    at: usize,
-    strict: bool,
-}
-
-impl Reader<'_> {
-    /// The value, or none in place of an error that does not count.
-    fn or_skip<T>(&self, result: Result<T, Reason>) -> Result<Option<T>, Reason> {
-        match result {
-            Ok(value) => Ok(Some(value)),
-            Err(_) if !self.strict => Ok(None),
-            Err(reason) => Err(reason),
-        }
-    }
-
-    /// The nodes up to a tag that ends or continues the block, and that tag.
-    /// `names` has what the template has set.
-    fn block(&mut self, depth: usize, names: &mut Names) -> Result<(Vec<Node>, End), Reason> {
-        if depth > 32 {
-            return Err("the blocks of the template are nested too deeply".into());
-        }
-        let mut out = Vec::new();
-        while let Some((piece, line)) = self.pieces.get(self.at) {
-            self.at += 1;
-            let (tag, line) = match piece {
-                Piece::Text(t) => {
-                    out.push(Node::Text(t.clone(), *line));
-                    continue;
-                }
-                Piece::Insert(e) => {
-                    let value = self.or_skip(names.fill(e))?;
-                    out.extend(value.map(|e| Node::Insert(e, *line)));
-                    continue;
-                }
-                Piece::Tag(tag, line) => (tag.as_str(), *line),
-            };
-            let word = tag.split_whitespace().next().unwrap_or_default();
-            let rest = tag[word.len()..].trim();
-            match word {
-                "else" | "elif" | "endif" | "endfor" => {
-                    return Ok((out, Some((tag.to_owned(), line))));
-                }
-                "if" => out.push(self.branches(rest, line, depth, names)?),
-                "set" => {
-                    let set = names.set(rest, line);
-                    self.or_skip(set)?;
-                }
-                "for" => out.extend(self.repeated(rest, line, depth, names)?),
-                _ => {
-                    self.or_skip(Err::<(), _>(format!(
-                        "the tag {word} of Jinja2 at line {line} of the template is not converted"
-                    )))?;
-                }
-            }
-        }
-        Ok((out, None))
-    }
-
-    /// The condition of an `if` or `elif` at `line`.
-    fn test(&self, word: &str, text: &str, line: usize, names: &Names) -> Result<Expr, Reason> {
-        let test = jinja::parse(text).map_err(|e| {
-            format!("the tag {{% {word} {text} %}} at line {line} is not converted: {e}")
-        });
-        let test = test.and_then(|e| names.fill(&e));
-        Ok(self.or_skip(test)?.unwrap_or(Expr::Bool(true)))
-    }
-
-    /// An `if` with the condition `test`, up to its end.
-    fn branches(
-        &mut self,
-        test: &str,
-        line: usize,
-        depth: usize,
-        names: &mut Names,
-    ) -> Result<Node, Reason> {
-        let mut branches = Vec::new();
-        let mut ends = Vec::new();
-        let mut lines = vec![line];
-        let mut test = Some(self.test("if", test, line, names)?);
-        loop {
-            let mut own = names.clone();
-            let (body, end) = self.block(depth + 1, &mut own)?;
-            ends.push((test.clone(), own));
-            branches.push((test.take(), body));
-            let (tag, line) = end.ok_or(format!("the if at line {line} is not closed"))?;
-            if let Some(next) = tag.strip_prefix("elif ") {
-                test = Some(self.test("elif", next.trim(), line, names)?);
-            } else if tag != "else" {
-                break;
-            }
-            lines.push(line);
-        }
-        *names = std::mem::take(names).after(ends, line)?;
-        Ok(Node::If(branches, lines))
-    }
-
-    /// A `for` with `head` behind the word, up to its end. Without a list that
-    /// is converted, only the body counts.
-    fn repeated(
-        &mut self,
-        head: &str,
-        line: usize,
-        depth: usize,
-        names: &Names,
-    ) -> Result<Vec<Node>, Reason> {
-        let head = jinja::for_loop(head)
-            .map_err(|e| format!("the for at line {line} of the template is not converted: {e}"));
-        let head = self.or_skip(head)?;
-        let bound = head.iter().flat_map(|head| {
-            let key = head.key.as_ref().map(|(key, _)| key.as_str());
-            [Some(head.name.as_str()), key].into_iter().flatten()
-        });
-        // A name that the body sets is new in each pass.
-        let mut own = names.in_loop(&bound.collect::<Vec<_>>());
-        let head = match head {
-            Some(head) => {
-                let test = head.test.map(|t| own.fill(&t)).transpose();
-                let test = self.or_skip(test)?.flatten();
-                let list = self.or_skip(names.fill(&head.list))?;
-                list.map(|list| (head.name, head.key, list, test))
-            }
-            None => None,
-        };
-        let mut body = Vec::new();
-        loop {
-            let (nodes, end) = self.block(depth + 1, &mut own)?;
-            body.extend(nodes);
-            match end {
-                Some((tag, _)) if tag == "endfor" => break,
-                Some((tag, line)) => {
-                    self.or_skip(Err::<(), _>(format!(
-                        "{{% {tag} %}} at line {line} in a for is not converted"
-                    )))?;
-                }
-                None => return Err(format!("the for at line {line} is not closed")),
-            }
-        }
-        Ok(match head {
-            Some((name, key, list, test)) => vec![Node::For {
-                at: line,
-                name,
-                key,
-                list,
-                test,
-                body,
-            }],
-            None => body,
-        })
     }
 }
 
@@ -852,7 +634,8 @@ impl Play<'_> {
                 Node::Text(t, _) => out.push(Part::Text(t.clone())),
                 Node::Insert(e, at) => {
                     self.at(*at);
-                    let t = self.expr(e, Some(&Ty::Str), line)?;
+                    let t = self.inserted(e, line)?;
+                    self.note_quotes(&t.code, line);
                     if let Some(render) = self.st.render.as_mut() {
                         render.numbers |= matches!(t.ty, Ty::Int | Ty::Float | Ty::Bool);
                     }
@@ -1205,10 +988,12 @@ impl Play<'_> {
         if !jinja::has_marks(&text) {
             return self.text_resource(stem, &text, &found);
         }
+        let dirs = self.search();
+        let files = |name: &str| disk::text(&template_file(&dirs, name)?).ok();
         // Jinja2 drops the last line break of a template.
-        let pieces = jinja::lined_pieces(text.strip_suffix('\n').unwrap_or(&text), blocks)
+        let (blocks, pieces) = jinja::template(text.strip_suffix('\n').unwrap_or(&text), blocks)
             .map_err(|e| format!("the template {src} is not converted: {e}"))?;
-        let nodes = tree(&pieces).map_err(of)?;
+        let nodes = tree(pieces, blocks, &files).map_err(of)?;
         let before = self.st.render.replace(Render::default());
         let body = self
             .lines(&nodes, None, line)
@@ -1218,7 +1003,7 @@ impl Play<'_> {
             0 => of(reason),
             at => format!("{}, line {at}", of(reason)),
         })?;
-        if pieces.iter().all(|(p, _)| matches!(p, Piece::Text(_))) {
+        if nodes.iter().all(|n| matches!(n, Node::Text(..))) {
             let text = known(&body.parts(0).unwrap_or_default()).unwrap_or_default();
             return self.text_resource(stem, &text, &found);
         }

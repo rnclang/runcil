@@ -782,37 +782,80 @@ fn header(text: &str, mut blocks: Blocks) -> Result<(Blocks, usize), Error> {
 /// The pieces of a string of a playbook. The line break after a tag and a
 /// comment goes, as in a template file.
 pub fn pieces(text: &str) -> Result<Vec<Piece>, Error> {
-    Ok(plain(pieces_with(text, Escapes::Kept, Blocks::default())?))
+    let (blocks, header) = header(text, Blocks::default())?;
+    let mut pieces = plain(split(text, header, Escapes::Kept, blocks)?);
+    // Ansible gives a result the line breaks at the end of the string, and
+    // `{% endraw %}` has taken one.
+    let breaks = |text: &str| text.len() - text.trim_end_matches('\n').len();
+    if let Some(Piece::Text(last)) = pieces.last_mut() {
+        let missing = breaks(text).saturating_sub(breaks(last));
+        last.push_str(&"\n".repeat(missing));
+    }
+    Ok(pieces)
 }
 
 /// The pieces of a template file, and of a condition with `{{ }}`.
 pub fn file_pieces(text: &str) -> Result<Vec<Piece>, Error> {
-    Ok(plain(lined_pieces(text, Blocks::default())?))
+    Ok(plain(template(text, Blocks::default())?.1))
 }
 
-/// [`file_pieces`], each with the line where it starts, counted from 1. The
-/// options in the first line of the text go before `blocks`.
-pub fn lined_pieces(text: &str, blocks: Blocks) -> Result<Vec<(Piece, usize)>, Error> {
-    pieces_with(text, Escapes::Read, blocks)
+/// The pieces of the file of a template, each with the line where it starts,
+/// counted from 1. The options in its first line go before `blocks`.
+pub fn template(text: &str, blocks: Blocks) -> Result<(Blocks, Vec<(Piece, usize)>), Error> {
+    let (blocks, header) = header(text, blocks)?;
+    Ok((blocks, split(text, header, Escapes::Read, blocks)?))
+}
+
+/// The pieces of a file that a template includes. Such a file has no line with
+/// options.
+pub fn part(text: &str, blocks: Blocks) -> Result<Vec<(Piece, usize)>, Error> {
+    split(text, 0, Escapes::Read, blocks)
 }
 
 fn plain(pieces: Vec<(Piece, usize)>) -> Vec<Piece> {
     pieces.into_iter().map(|(piece, _)| piece).collect()
 }
 
-fn pieces_with(text: &str, escapes: Escapes, blocks: Blocks) -> Result<Vec<(Piece, usize)>, Error> {
-    let (blocks, header) = header(text, blocks)?;
+/// Where `{% endraw %}` starts.
+fn end_of_raw(text: &str) -> Option<usize> {
+    let sign = |c: char| c == '-' || c == '+';
+    text.match_indices("{%").map(|(at, _)| at).find(|at| {
+        let tag = &text[at + 2..];
+        let tag = tag.strip_prefix(sign).unwrap_or(tag).trim_start();
+        tag.strip_prefix("endraw").is_some_and(|rest| {
+            let rest = rest.trim_start();
+            rest.strip_prefix(sign).unwrap_or(rest).starts_with("%}")
+        })
+    })
+}
+
+/// Splits the text from the byte `from` on.
+fn split(
+    text: &str,
+    from: usize,
+    escapes: Escapes,
+    blocks: Blocks,
+) -> Result<Vec<(Piece, usize)>, Error> {
     let mut out: Vec<(Piece, usize)> = Vec::new();
-    let mut rest = &text[header..];
+    let mut rest = &text[from..];
     let mut strip = false;
+    // Only `{% endraw %}` is a mark.
+    let mut raw = false;
     // Whether `rest` starts a line.
     let mut starts = true;
     let line_of = |rest: &str| text[..text.len() - rest.len()].matches('\n').count() + 1;
     loop {
-        let next = MARKS
+        let marks = MARKS
             .iter()
-            .filter_map(|(open, close)| Some((rest.find(open)?, *open, *close)))
-            .min();
+            .filter_map(|(open, close)| Some((rest.find(open)?, *open, *close)));
+        let next = match raw {
+            true => Some((
+                end_of_raw(rest).ok_or_else(|| Error("the tag raw is not closed".into()))?,
+                "{%",
+                "%}",
+            )),
+            false => marks.min(),
+        };
         let (mut before, found) = match next {
             Some((at, open, close)) => (&rest[..at], Some((at, open, close))),
             None => (rest, None),
@@ -862,6 +905,7 @@ fn pieces_with(text: &str, escapes: Escapes, blocks: Blocks) -> Result<Vec<(Piec
             body = b;
         } else if open != "{{"
             && blocks.trim
+            && body.trim() != "raw"
             && let Some(after) = rest.strip_prefix('\n')
         {
             rest = after;
@@ -871,10 +915,11 @@ fn pieces_with(text: &str, escapes: Escapes, blocks: Blocks) -> Result<Vec<(Piec
             "{{" => out.push((Piece::Insert(parse_with(body, escapes)?), line)),
             "{%" => {
                 let tag = body.trim();
-                if tag == "raw" {
-                    return Err(Error("the tag raw".into()));
+                match tag {
+                    "raw" => raw = true,
+                    "endraw" if raw => raw = false,
+                    _ => out.push((Piece::Tag(tag.to_owned(), line), line)),
                 }
-                out.push((Piece::Tag(tag.to_owned(), line), line));
             }
             _ => {}
         }
@@ -1009,11 +1054,20 @@ mod tests {
                 vec![text("a"), tag("if b", 2), text("c")],
             ),
             ("{{ '}}' }}", vec![Piece::Insert(Expr::Str("}}".into()))]),
+            // The line break after raw stays, and the one after endraw goes.
+            (
+                "a\n{% raw %}\n{{ b }} {% if %}\n{% endraw %}\nc",
+                vec![text("a\n"), text("\n{{ b }} {% if %}\n"), text("c")],
+            ),
+            (
+                "{%- raw -%}\n {{ b }}\n {%- endraw -%}\n{{ c }}",
+                vec![text("{{ b }}"), name("c")],
+            ),
         ];
         for (input, want) in rows {
             assert_eq!(pieces(input), Ok(want), "{input:?}");
         }
         assert!(pieces("{{ a").is_err());
-        assert!(pieces("{% raw %}x{% endraw %}").is_err());
+        assert!(pieces("{% raw %}x").is_err());
     }
 }

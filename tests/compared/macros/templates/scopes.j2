@@ -1,0 +1,17 @@
+{% set x = 'early' %}
+{% macro m() %}{{ x }}{{ v }}{% endmacro %}
+1 {{ m() }}
+{% set x = 'late' %}
+2 {{ m() }}
+{% for x in ['loop'] %}
+{% set v = 'inner' %}
+3 {{ m() }} {{ x }} {{ v }}
+{% endfor %}
+{% if v == 'V' %}
+{% set x = 'branch' %}
+4 {{ m() }}
+{% endif %}
+5 {{ m() }}
+{% include 'caller.j2' %}
+
+6 {{ m() }} {{ x }}

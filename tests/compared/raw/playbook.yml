@@ -1,0 +1,17 @@
+# Texts that Jinja2 does not read.
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    format: "{% raw %}{{ .Names }}{% endraw %}"
+    name: web
+  tasks:
+    - template: {src: raw.j2, dest: "{{ out }}/raw"}
+    - template: {src: only.j2, dest: "{{ out }}/only"}
+    - template: {src: spaces.j2, dest: "{{ out }}/spaces", lstrip_blocks: true}
+    - copy:
+        dest: "{{ out }}/text"
+        content: "{% raw %}\n{{ a }}\n{% endraw %}\n{{ name }} {% raw %}\\n $x {% if %}{% endraw %}\n"
+    - command: {argv: [printf, "%s %s", "{{ format }}", "{% raw %}{{.}}{% endraw %} {{ name }}"]}
+      register: printed
+    - copy: {dest: "{{ out }}/printed", content: "{{ printed.stdout }}\n"}

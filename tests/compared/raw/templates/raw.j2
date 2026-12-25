@@ -1,0 +1,16 @@
+a
+{% raw %}
+{{ x }} $HOME ${HOME}
+{% endraw %}
+b
+  {% raw %}
+c {% if %}
+  {% endraw %}
+d {% raw %}{{ y }}{# no comment #}{% endraw %} {{ name }}
+{%- raw -%}
+  t
+  {%- endraw -%}
+  f
+{% for i in ['1', '2'] %}
+{% raw %}{{ i }}{% endraw %} {{ i }}
+{% endfor %}

@@ -1,0 +1,3 @@
+{% set x = 'included' %}
+{% macro own() %}{{ x }}{% endmacro %}
+in {{ m() }} {{ own() }} {{ x }}

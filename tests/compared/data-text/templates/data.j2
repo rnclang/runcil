@@ -1,0 +1,8 @@
+app = {{ app | to_nice_json }}
+hosts = {{ app.hosts | to_nice_json(indent=1) }}
+empty = {{ empty | to_nice_json }}{{ empty | to_json }}
+{{ words | quote }} {{ "it's" | quote }} {{ 5 | quote }} {{ 'a=b' | quote }}
+{% if up %}
+nested {{ 'n' if down }}{{ 'yes' if up }}{{ 'a' if down else 'b' if down }}.
+{% endif %}
+{{ 'last' if down }}

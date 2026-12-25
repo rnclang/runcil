@@ -1,0 +1,12 @@
+- name: Write the name with {{ role_name }}
+  copy:
+    dest: "{{ out }}/text"
+    content: "{{ role_name }} {{ ansible_role_name | upper }}\n"
+  notify: Tell
+- template:
+    src: name.j2
+    dest: "{{ out }}/template"
+- file:
+    path: "{{ out }}/{{ role_name }}.d"
+    state: directory
+  when: role_name == 'web'

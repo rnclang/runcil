@@ -1,0 +1,7 @@
+{% set before = 'B' %}
+{% import 'lib.j2' as lib with context %}
+{% from 'lib.j2' import wrap, two as second %}
+{% set after = 'A' %}
+{{ lib.wrap('a') }}
+{{ wrap('b') }}{{ second() }}
+{{ lib.names(hosts) }}

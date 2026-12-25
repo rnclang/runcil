@@ -5421,6 +5421,173 @@ const ROWS: &[Row] = &[
         lacks: &["file \"/etc"],
     },
     Row {
+        name: "macros and other files of a template",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {v: V}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n",
+            ),
+            (
+                "templates/a.j2",
+                "{% macro m(x, y='d', z=none) %}\n{% if z is not none %}\nz {{ z }}\n{% endif %}\n{{ x }} {{ y }}\n{% endmacro %}\n{{ m(v) }}{{ m(1, y=2, z='3') }}{{ m(own) }}\n",
+            ),
+            (
+                "templates/b.j2",
+                "{% import 'lib.j2' as lib with context %}\n{% from 'lib.j2' import m as other %}\n{{ lib.m('a') }}{{ other('b') }}\n{% include 'part.j2' %}\n",
+            ),
+            (
+                "templates/lib.j2",
+                "{% set w = 'W' %}\n{% macro m(x) %}\nm {{ x }}{{ w }}\n{% endmacro %}\n{% macro bad() %}{% do x %}{% endmacro %}\n",
+            ),
+            (
+                "templates/part.j2",
+                "part {{ v }} {{ port | default(80) }}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "$v d\n",
+            "param own: string",
+            "param port: int = 80",
+            "m aW\nm bW\n\npart $v $port",
+        ],
+        lacks: &["{%", "param x", "param y"],
+    },
+    Row {
+        name: "forms of macros and files that stay in the playbook",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {f: part.j2, l: [a]}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n    - template: {src: c.j2, dest: /etc/c}\n    - template: {src: d.j2, dest: /etc/d}\n    - template: {src: e.j2, dest: /etc/e}\n    - template: {src: f.j2, dest: /etc/f}\n    - template: {src: g.j2, dest: /etc/g}\n    - template: {src: h.j2, dest: /etc/h}\n    - template: {src: i.j2, dest: /etc/i}\n    - template: {src: j.j2, dest: /etc/j}\n",
+            ),
+            (
+                "templates/a.j2",
+                "{% macro m(x) %}{{ x }}{% endmacro %}\n{{ m('a') | upper }}\n",
+            ),
+            (
+                "templates/b.j2",
+                "{% macro m(x) %}{{ m(x) }}{% endmacro %}\n{{ m('a') }}\n",
+            ),
+            (
+                "templates/c.j2",
+                "{% macro m(x) %}{{ varargs }}{% endmacro %}\n{{ m('a') }}\n",
+            ),
+            (
+                "templates/d.j2",
+                "{% macro m(x) %}{{ x }}{% endmacro %}\n{{ m('a', 'b') }}\n",
+            ),
+            (
+                "templates/e.j2",
+                "{% macro m(x) %}{{ x }}{% endmacro %}\n{{ m() }}\n",
+            ),
+            (
+                "templates/f.j2",
+                "{% macro m() %}{{ f }}{% endmacro %}\n{% for f in l %}\n{{ m() }}\n{% endfor %}\n",
+            ),
+            ("templates/g.j2", "g\n{% include f %}\n"),
+            ("templates/h.j2", "h\n{% include 'none.j2' %}\n"),
+            (
+                "templates/i.j2",
+                "{% from 'lib.j2' import m %}\n{{ m() }}\n",
+            ),
+            ("templates/j.j2", "j\n{% include 'j.j2' %}\n"),
+            ("templates/lib.j2", "{% macro m() %}{{ f }}{% endmacro %}\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: the call of the macro m at line 2 of the template is converted only alone between {{ and }}",
+            "a.yml:6: not converted: the macro m reads itself, which is not converted",
+            "a.yml:7: not converted: the value of varargs is not converted",
+            "a.yml:8: not converted: the call of the macro m at line 2 has too many arguments",
+            "a.yml:9: not converted: the parameter x of a macro has no value",
+            "a.yml:10: not converted: the value of f reads f, which is the name of a loop there, so it is not converted",
+            "a.yml:11: not converted: the include at line 2 of the template is converted only for one fixed name",
+            "a.yml:12: not converted: the include at line 2 of the template names none.j2, which is not in templates/",
+            "a.yml:13: not converted: f is no name of the imported file, which sees no variables without with context",
+            "a.yml:14: not converted: the file j.j2 reads itself, which is not converted",
+        ],
+        lacks: &["file \"/etc"],
+    },
+    Row {
+        name: "texts between raw and endraw",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars:\n    names: \"{% raw %}{{ .Names }}{% endraw %}\"\n  tasks:\n    - command: \"docker ps --format '{{ names }}'\"\n    - copy: {dest: /etc/a, content: \"{% raw %}{{ $x }}{% endraw %}\\n\"}\n    - template: {src: b.j2, dest: /etc/b}\n    - template: {src: c.j2, dest: /etc/c}\n",
+            ),
+            (
+                "templates/b.j2",
+                "{% raw %}\n{{ $a }}\n{% endraw %}\nb {{ names }}\n",
+            ),
+            ("templates/c.j2", "{% raw %}\nopen\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "names: \"{{ .Names }}\"",
+            "content: |\n        {{ $x }}\n",
+            "{{ $$a }}\nb $names",
+            "a.yml:9: not converted: the template c.j2 is not converted: the tag raw is not closed",
+        ],
+        lacks: &["raw %}"],
+    },
+    Row {
+        name: "the name of a role, also of one in a collection",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  roles: [web]\n  tasks:\n    - debug: {msg: \"{{ role_name }}\"}\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- copy: {dest: /etc/a, content: \"{{ role_name }} {{ ansible_role_name }}\"}\n- template: {src: b.j2, dest: /etc/b}\n",
+            ),
+            (
+                "roles/web/templates/b.j2",
+                "# {{ ansible_role_name }}\n{% if role_name == 'db' %}\nno\n{% endif %}\n",
+            ),
+            ("galaxy.yml", "namespace: acme\nname: tools\n"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "content: \"web acme.tools.web\"",
+            "# acme.tools.web\n",
+            "a.yml:5: not converted: the variable role_name of Ansible is not converted",
+        ],
+        lacks: &["param role", "\nno\n"],
+    },
+    Row {
+        name: "filters that write data and words of a shell",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  vars: {d: {b: 1, a: x}, s: {a: 1, b: 2}, up: yes}\n  tasks:\n    - copy: {dest: /etc/a, content: \"{{ d | to_nice_json }}\"}\n    - copy: {dest: /etc/b, content: \"{{ s | to_nice_json(2) }}\"}\n    - copy: {dest: /etc/c, content: \"{{ d | to_nice_yaml(indent=2, width=100, sort_keys=False) }}\"}\n    - shell: \"echo {{ word | quote }} | cat\"\n    - debug: {msg: \"a {{ 'b' if up }}\"}\n    - copy: {dest: /etc/d, content: \"{{ d | to_yaml(explicit_start=True) }}\"}\n    - debug: {msg: \"{{ 'b' if up }}\"}\n    - command: \"echo {{ word | quote }}\"\n    - copy: {dest: /etc/e, content: \"echo {{ word | quote }} {{ 'a b' | quote }}\"}\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "content: json(d, indent: 4)",
+            "a.yml:5: note: the filter to_nice_json sorts the keys in Ansible, and the scenario keeps their order",
+            "content: json(s, indent: 2)",
+            "content: yaml(d)",
+            "a.yml:7: note: the filter to_nice_yaml gives the same data as with Ansible in another layout, so a file changes once",
+            "sh \"echo $word | cat\"",
+            "exec \"echo $word\"",
+            "content: \"echo $(quote.sh(word)) 'a b'\"",
+            "a.yml:13: note: quote.sh puts every text between quotes",
+            "message \"a $(\"b\" if up else \"\")\"",
+            "a.yml:10: not converted: the option explicit_start of the filter to_yaml is not converted",
+            "a.yml:11: not converted: an if without else is not converted: write the other value",
+        ],
+        lacks: &[
+            "a.yml:6: note: the filter",
+            "a.yml:8: note: quote",
+            "a.yml:12: note: quote",
+        ],
+    },
+    Row {
         name: "loops of a template over the entries of a mapping",
         files: &[
             (
@@ -7322,10 +7489,7 @@ const REPORTED: &[(&str, &str)] = &[
         "r.stdout is version('1.2', '>', strict=true)",
         "strict of the test version is not converted",
     ),
-    (
-        "name | to_nice_json",
-        "the filter to_nice_json is not converted",
-    ),
+    ("name | urlize", "the filter urlize is not converted"),
     (
         "hosts | map('batch', 2)",
         "the filter batch is not converted",
