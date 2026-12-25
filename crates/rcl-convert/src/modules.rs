@@ -7,6 +7,7 @@ use rcl_value::func::regex;
 use rcl_value::value::Value as Data;
 
 use crate::args::{Arg, Args, Form, plain_words, shell_words};
+use crate::databases;
 use crate::expr::{both, checked_pattern, either};
 use crate::jinja;
 use crate::line::unexpanded;
@@ -41,7 +42,7 @@ pub struct Op {
 }
 
 impl Op {
-    fn host(step: Step) -> Op {
+    pub fn host(step: Step) -> Op {
         Op {
             step,
             host: true,
@@ -95,7 +96,7 @@ pub enum Out {
 }
 
 /// The modules of the subset, by their short names.
-const MODULES: [&str; 38] = [
+const MODULES: [&str; 42] = [
     "apt",
     "dnf",
     "yum",
@@ -134,11 +135,18 @@ const MODULES: [&str; 38] = [
     "ini_file",
     "git",
     "mount",
+    "postgresql_user",
+    "postgresql_db",
+    "mysql_user",
+    "mysql_db",
 ];
 
 /// The short name of a module of the subset, or `None` for any other
 /// module. `ansible.builtin.copy` is `copy`.
 pub fn short_name(module: &str) -> Option<&'static str> {
+    if let Some(short) = databases::short_name(module) {
+        return Some(short);
+    }
     let short = module
         .strip_prefix("ansible.builtin.")
         .or_else(|| module.strip_prefix("ansible.legacy."))
@@ -283,6 +291,10 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         "git" => git(p, args, line)?,
         "mount" => mount(p, args, line)?,
         "unarchive" => unarchive(p, args, line)?,
+        "postgresql_user" => databases::postgresql_user(p, args, line)?,
+        "postgresql_db" => databases::postgresql_db(p, args, line)?,
+        "mysql_user" => databases::mysql_user(p, args, line)?,
+        "mysql_db" => databases::mysql_db(p, args, line)?,
         "setup" => {
             if !args.entries.is_empty() {
                 return Err("setup with options is not converted".into());
@@ -314,7 +326,12 @@ fn literal_bool(p: &mut Play<'_>, a: &Arg, name: &str, line: usize) -> Result<bo
 
 /// Refuses the options that have no argument in the step, unless they are
 /// off.
-fn only_off(p: &mut Play<'_>, args: &mut Args, names: &[&str], line: usize) -> Result<(), Reason> {
+pub(crate) fn only_off(
+    p: &mut Play<'_>,
+    args: &mut Args,
+    names: &[&str],
+    line: usize,
+) -> Result<(), Reason> {
     for name in names {
         if opt_bool(p, args, &[name], line)? == Some(true) {
             return Err(format!("{name} of {} is not converted", args.module));
@@ -325,13 +342,13 @@ fn only_off(p: &mut Play<'_>, args: &mut Args, names: &[&str], line: usize) -> R
 
 /// Whether the task has `state: absent`, or `removed` as a package manager
 /// says.
-fn removes(args: &Args) -> bool {
+pub(crate) fn removes(args: &Args) -> bool {
     let mut entries = args.entries.iter();
     entries.any(|(k, v)| k == "state" && matches!(v.literal_text(), Some("absent" | "removed")))
 }
 
 /// The literal Boolean of the option `names`, if the call has it.
-fn opt_bool(
+pub(crate) fn opt_bool(
     p: &mut Play<'_>,
     args: &mut Args,
     names: &[&str],
@@ -343,7 +360,7 @@ fn opt_bool(
     }
 }
 
-fn required(
+pub(crate) fn required(
     p: &mut Play<'_>,
     args: &mut Args,
     names: &[&str],
@@ -368,7 +385,7 @@ fn required_path(
     p.path(&a, line)
 }
 
-fn optional_string(
+pub(crate) fn optional_string(
     p: &mut Play<'_>,
     args: &mut Args,
     names: &[&str],
@@ -420,7 +437,7 @@ fn optional_bool(
 
 /// The `state` of an operation whose words are those of the module. A state
 /// that a variable decides is passed on.
-fn state(
+pub(crate) fn state(
     p: &mut Play<'_>,
     args: &mut Args,
     default: &str,

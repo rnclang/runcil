@@ -1,11 +1,11 @@
 #!/bin/bash
 # Runs the state operations of the prelude on real systems: package,
 # package.upgrade, user and user.group in containers with every package
-# manager, std/postgres with real servers, and service in a container with
-# OpenRC and, with SYSTEMD=1, on this machine. The conformance cases answer
-# these calls with recorded texts, so only this test notices that a tool takes
-# other options or prints something else. After each step the system itself is
-# asked what is true.
+# manager, std/postgres and std/mysql with real servers, and service in a
+# container with OpenRC and, with SYSTEMD=1, on this machine. The conformance
+# cases answer these calls with recorded texts, so only this test notices that
+# a tool takes other options or prints something else. After each step the
+# system itself is asked what is true.
 #
 # usage: run-state.sh runcil target
 #
@@ -36,7 +36,14 @@ alpine:3.20.0 apk shadow
 alpine:3.22.0 apk shadow
 archlinux:base pacman shadow
 postgres:13 postgres
-postgres:18-alpine postgres"
+postgres:18-alpine postgres
+mysql:8.0 mysql
+mysql:8.4 mysql
+mysql:9 mysql
+mariadb:10.6 mysql
+mariadb:10.11 mysql
+mariadb:11.8 mysql
+mariadb:12 mysql"
 
 old_tree=https://archive.archlinux.org/packages/t/tree/tree-2.2.1-1-x86_64.pkg.tar.zst
 
@@ -53,7 +60,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for name in package upgrade users service postgres; do
+for name in package upgrade users service postgres mysql; do
     "$runcil" build --target "$target" -o "$work/$name" "$sources/$name.rcl"
 done
 
@@ -327,11 +334,76 @@ JSON
     want "passwords in pg_stat_statements" "$(inside psql -U postgres -XAtqc "select count(*) from pg_stat_statements where query ~ 'geheim|67656865696d'")" 0
 }
 
+mysql() {
+    local expected socket sql
+    box=$prefix-$(echo "$1" | tr -c 'a-z0-9.\n' '-')
+    dir=$work/files-$box
+    programs=/runcil
+    mkdir "$dir"
+    # The server logs every statement, and its logs must not have the
+    # passwords.
+    $docker run --detach --name "$box" --env MYSQL_ROOT_PASSWORD=x "$1" \
+        --general-log=1 --slow-query-log=1 --long-query-time=0 --log-output=TABLE \
+        --log-bin=log --server-id=1 >/dev/null
+    printf '[client]\nuser=root\npassword=x\n' >"$dir/options"
+    inside mkdir /runcil
+    $docker cp --quiet "$work/mysql" "$box:/runcil/mysql"
+    $docker cp --quiet "$dir/options" "$box:/runcil/options"
+    sql() {
+        inside sh -c 'c=mysql; command -v mariadb >/dev/null 2>&1 && c=mariadb; exec $c --defaults-extra-file=/runcil/options --default-character-set=utf8mb4 -r -N "$@"' sh -e "$1"
+    }
+    for _ in $(seq 90); do
+        # The server listens on TCP only when its setup is over.
+        inside sh -c 'c=mysql; command -v mariadb >/dev/null 2>&1 && c=mariadb; exec $c -h 127.0.0.1 -uroot -px -e "select 1"' >/dev/null 2>&1 && break
+        sleep 1
+    done
+    case $1 in
+    mariadb*) socket="create user socket@localhost identified via unix_socket" ;;
+    *) socket="install plugin auth_socket soname 'auth_socket.so'; create user socket@localhost identified with auth_socket" ;;
+    esac
+    sql "create database my_app; create table my_app.t (a int); $socket"
+    run() {
+        $docker exec --env FIRST="geheim-eins'\\\"" --env SECOND="geheim пароль" "$box" /runcil/mysql "$@" \
+            --options /runcil/options --secret-env first=FIRST --secret-env second=SECOND >"$dir/out" 2>"$dir/err" ||
+            fail "mysql $*: the program failed"
+    }
+    login() {
+        inside env MYSQL_PWD="$2" sh -c 'c=mysql; command -v mariadb >/dev/null 2>&1 && c=mariadb; exec $c "$@"' sh "-u$1" -N -e "select 'in'" 2>&1 | tail -1
+    }
+    expected=$(jq -cS . <<'JSON'
+{
+  "databases": [true, false, true, false],
+  "users": [true, false, true, false, true, false],
+  "boss": [true, false, true, false, true, false],
+  "passwords": [true, false, true, false],
+  "socket": [true, false],
+  "nobody": true,
+  "removed": [true, false, true, false]
+}
+JSON
+    )
+    run --dry-run
+    want "the accounts after a dry run" "$(sql "select count(*) from mysql.user where user like 'App%' or user = 'boss'")" 0
+    run
+    want "accounts, passwords and databases" "$(jq -cS . "$dir/out")" "$expected"
+    want "the rights" "$(sql "show grants for \`App \`\`x\`\` 'y'\`@localhost" | sed 's/ TO .*//' | sort | tr '\n' ';')" \
+        'GRANT SELECT ON `my\_app`.*;GRANT SELECT, DELETE ON `my_app`.`t`;GRANT USAGE ON *.*;'
+    want "a login" "$(login "App \`x\` 'y'" "geheim пароль")" in
+    want "a login instead of the socket" "$(login socket "geheim-eins'\\\"")" in
+    # In hexadecimal digits too: 67656865696d. The texts below do not have the
+    # word themselves.
+    local word="regexp concat('gehe', 'im|676568', '65696d')"
+    want "passwords in the general log" "$(sql "select count(*) from mysql.general_log where convert(argument using utf8mb4) $word")" 0
+    want "passwords in the slow log" "$(sql "select count(*) from mysql.slow_log where convert(sql_text using utf8mb4) $word")" 0
+    want "passwords in the history" "$(sql "select count(*) from performance_schema.events_statements_history_long where sql_text $word")" 0
+    want "passwords in the binary log" "$(inside sh -c 'cat $(ls -d /var/lib/mysql/log.0* 2>/dev/null)' | grep -a -c 'geheim\|67656865696d' || true)" 0
+}
+
 pids=
 while read -r image tool shadow; do
     log=$work/log-$(echo "$image" | tr -c 'a-z0-9.\n' '-')
-    if [ "$tool" = postgres ]; then
-        (postgres "$image") </dev/null >"$log" 2>&1 &
+    if [ "$tool" = postgres ] || [ "$tool" = mysql ]; then
+        ("$tool" "$image") </dev/null >"$log" 2>&1 &
     else
         (system "$image" "$tool" "$shadow") </dev/null >"$log" 2>&1 &
     fi
