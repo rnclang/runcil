@@ -20,7 +20,10 @@ mysql.database "new_app" as sameDatabase:
 mysql.database "new_app" as otherDatabase, optionFile: options, characterSet: "latin1"
 mysql.database "new_app" as sameOtherDatabase, optionFile: options, characterSet: "latin1"
 mysql.database "new_app" as order, optionFile: options, collation: "latin1_bin"
-mysql.database "new_app" as sameOrder, optionFile: options, characterSet: "latin1", collation: "latin1_bin"
+mysql.database "new_app" as sameOrder:
+    optionFile: options
+    characterSet: "latin1"
+    collation: "latin1_bin"
 
 # This collation belongs to another character set.
 mysql.database "new_app" as unfit:
@@ -84,9 +87,20 @@ mysql.user "boss" as sameNoOption, optionFile: options, host: "%", grants: {"*.*
 mysql.user "boss" as lessBoss, optionFile: options, host: "%", grants: {"*.*": ["SELECT"]}
 mysql.user "boss" as sameLessBoss, optionFile: options, host: "%", grants: {"*.*": ["SELECT"]}
 
-mysql.user "boss" as passing, optionFile: options, host: "%", grants: {"*.*": ["SELECT", "GRANT OPTION"]}
-mysql.user "boss" as bossAgain, optionFile: options, host: "%", grants: {"*.*": ["ALL", "GRANT OPTION"]}
-mysql.user "boss" as sameBossAgain, optionFile: options, host: "%", grants: {"*.*": ["ALL", "GRANT OPTION"]}
+mysql.user "boss" as passing:
+    optionFile: options
+    host: "%"
+    grants: {"*.*": ["SELECT", "GRANT OPTION"]}
+
+mysql.user "boss" as bossAgain:
+    optionFile: options
+    host: "%"
+    grants: {"*.*": ["ALL", "GRANT OPTION"]}
+
+mysql.user "boss" as sameBossAgain:
+    optionFile: options
+    host: "%"
+    grants: {"*.*": ["ALL", "GRANT OPTION"]}
 
 mysql.password "App `x` 'y'" as password:
     optionFile: options
