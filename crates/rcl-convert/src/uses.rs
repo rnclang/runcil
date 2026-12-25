@@ -328,13 +328,22 @@ fn file_text(text: &str, want: Option<&Ty>, known: &Known, out: &mut HashMap<Str
 fn in_pieces(pieces: &[Piece], want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
     let alone = pieces.len() == 1;
     // The loops that are open: the variable, the list, and the uses around.
-    let mut loops: Vec<(String, Expr, HashMap<String, Uses>)> = Vec::new();
+    // Between them the names that a `set` gives, without uses.
+    let mut loops: Vec<(String, Expr, Around)> = Vec::new();
+    // The conditions that are open. A name that a `set` below one gives can
+    // also be a variable of the playbook.
+    let mut ifs = 0;
     for piece in pieces {
         match piece {
             Piece::Text(_) => {}
             Piece::Insert(e) => walk(e, want.filter(|_| alone), known, out),
             Piece::Tag(tag, _) => {
                 let tag = tag.trim();
+                match tag.split_whitespace().next() {
+                    Some("if") => ifs += 1,
+                    Some("endif") => ifs -= 1,
+                    _ => {}
+                }
                 if let Some(test) = tag.strip_prefix("if ").or(tag.strip_prefix("elif ")) {
                     if let Ok(e) = jinja::parse(test) {
                         walk(&e, Some(&Ty::Bool), known, out);
@@ -343,11 +352,22 @@ fn in_pieces(pieces: &[Piece], want: Option<&Ty>, known: &Known, out: &mut HashM
                     tag.strip_prefix("for ").and_then(|t| t.split_once(" in "))
                     && let Ok(e) = jinja::parse(list)
                 {
-                    loops.push((name.trim().to_owned(), e, std::mem::take(out)));
-                } else if tag == "endfor"
-                    && let Some((name, list, around)) = loops.pop()
+                    let around = Around::Uses(std::mem::take(out));
+                    loops.push((name.trim().to_owned(), e, around));
+                } else if let Some((name, value)) =
+                    tag.strip_prefix("set ").and_then(|t| t.split_once('='))
+                    && let Ok(e) = jinja::parse(value)
                 {
-                    close(&name, &list, around, known, out);
+                    let around = Around::Set { always: ifs <= 0 };
+                    loops.push((name.trim().to_owned(), e, around));
+                } else if tag == "endfor" {
+                    while let Some((name, list, around)) = loops.pop() {
+                        let ends = matches!(around, Around::Uses(_));
+                        close(&name, &list, around, known, out);
+                        if ends {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -357,14 +377,32 @@ fn in_pieces(pieces: &[Piece], want: Option<&Ty>, known: &Known, out: &mut HashM
     }
 }
 
-/// Ends the loop over `list`: `out` holds the uses in its body.
-fn close(
-    name: &str,
-    list: &Expr,
-    around: HashMap<String, Uses>,
-    known: &Known,
-    out: &mut HashMap<String, Uses>,
-) {
+/// What an open name of a template belongs to.
+enum Around {
+    /// A loop, with the uses around it.
+    Uses(HashMap<String, Uses>),
+    /// A `set`. `always` says that no condition stands around it.
+    Set { always: bool },
+}
+
+/// Ends the loop over `list`: `out` holds the uses in its body. For a `set`,
+/// `list` is the value of the name.
+fn close(name: &str, list: &Expr, around: Around, known: &Known, out: &mut HashMap<String, Uses>) {
+    let around = match around {
+        Around::Uses(around) => around,
+        Around::Set { always } => {
+            let field = format!("{name}.");
+            let before = (!always).then(|| out.clone());
+            let ty = out.get(name).and_then(|u| u.ty.clone());
+            let fields = out.keys().any(|k| k.starts_with(&field));
+            let record = element(name, out);
+            let ty = ty.or(fields.then_some(record));
+            if let Some(before) = before {
+                *out = before;
+            }
+            return walk(list, ty.as_ref(), known, out);
+        }
+    };
     let ty = Ty::List(Box::new(element(name, out)));
     let inner = std::mem::replace(out, around);
     for (name, uses) in inner {

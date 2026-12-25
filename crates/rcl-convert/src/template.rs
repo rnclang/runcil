@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::disk;
 use crate::jinja::{self, Expr, Piece};
 use crate::play::{Play, Reason, ident, template_file};
+use crate::sets::Names;
 use crate::source::{self, Section, Template, Value};
 use crate::typed::{Absent, Code, Given, Part, Ty, Typed, inserted, known, level};
 
@@ -201,7 +202,7 @@ fn ends_once(lines: &[Line]) -> bool {
 
 fn tree(pieces: &[(Piece, usize)]) -> Result<Vec<Node>, Reason> {
     let mut at = 0;
-    let (nodes, end) = block(pieces, &mut at, 0)?;
+    let (nodes, end) = block(pieces, &mut at, 0, &mut Names::default())?;
     match end {
         None => Ok(nodes),
         Some((tag, line)) => Err(format!("{{% {tag} %}} at line {line} has no beginning")),
@@ -211,10 +212,12 @@ fn tree(pieces: &[(Piece, usize)]) -> Result<Vec<Node>, Reason> {
 type End = Option<(String, usize)>;
 
 /// The nodes up to a tag that ends or continues the block, and that tag.
+/// `names` has what the template has set.
 fn block(
     pieces: &[(Piece, usize)],
     at: &mut usize,
     depth: usize,
+    names: &mut Names,
 ) -> Result<(Vec<Node>, End), Reason> {
     if depth > 32 {
         return Err("the blocks of the template are nested too deeply".into());
@@ -228,7 +231,7 @@ fn block(
                 continue;
             }
             Piece::Insert(e) => {
-                out.push(Node::Insert(e.clone(), *line));
+                out.push(Node::Insert(names.fill(e)?, *line));
                 continue;
             }
             Piece::Tag(tag, line) => (tag.as_str(), *line),
@@ -245,23 +248,29 @@ fn block(
             }
             "if" => {
                 let mut branches = Vec::new();
+                let mut ends = Vec::new();
                 let mut lines = vec![line];
-                let mut test = Some(parse(rest)?);
+                let mut test = Some(names.fill(&parse(rest)?)?);
                 loop {
-                    let (body, end) = block(pieces, at, depth + 1)?;
+                    let mut own = names.clone();
+                    let (body, end) = block(pieces, at, depth + 1, &mut own)?;
+                    ends.push((test.clone(), own));
                     branches.push((test.take(), body));
                     let (tag, line) = end.ok_or(format!("the if at line {line} is not closed"))?;
                     if let Some(next) = tag.strip_prefix("elif ") {
-                        test = Some(jinja::parse(next).map_err(|e| {
+                        let next = jinja::parse(next).map_err(|e| {
                             format!("the tag {{% {tag} %}} at line {line} is not converted: {e}")
-                        })?);
+                        })?;
+                        test = Some(names.fill(&next)?);
                     } else if tag != "else" {
                         break;
                     }
                     lines.push(line);
                 }
+                *names = std::mem::take(names).after(ends);
                 out.push(Node::If(branches, lines));
             }
+            "set" => names.set(rest, line)?,
             "for" => {
                 let (name, list) = rest
                     .split_once(" in ")
@@ -271,11 +280,14 @@ fn block(
                         "the for at line {line} has several names, which is not converted"
                     ));
                 }
+                // A name that the body sets is new in each pass.
+                let mut own = names.in_loop(&[name.trim()]);
                 let (list, test) = match parse(list)? {
-                    Expr::If(list, test, None) => (*list, Some(*test)),
+                    Expr::If(list, test, None) => (*list, Some(own.fill(&test)?)),
                     list => (list, None),
                 };
-                let (body, end) = block(pieces, at, depth + 1)?;
+                let list = names.fill(&list)?;
+                let (body, end) = block(pieces, at, depth + 1, &mut own)?;
                 match end {
                     Some((tag, _)) if tag == "endfor" => {}
                     Some((tag, line)) => {
@@ -879,7 +891,16 @@ impl Play<'_> {
             });
         }
         let hint = section_name(list);
-        let (items, ty) = self.loop_list(list, line)?;
+        let (mut items, ty) = self.loop_list(list, line)?;
+        // The list of a section stands outside its condition.
+        if let Some(g) = guard.filter(|g| g.yes.iter().any(|known| reads(&items.code, known))) {
+            items.code = if g.yes.contains(&items.code) {
+                format!("{} ?? []", items.code)
+            } else {
+                format!("{} if {} else []", items.at(level::ELSE), g.at(level::ELSE))
+            };
+            items.level = level::ELSE;
+        }
         let (each, when, lines) = self.with_local(name, ty, |p, own| {
             let test = test.map(|t| p.truth(t, line)).transpose()?;
             let known = test.as_ref().map(|t| t.yes.clone()).unwrap_or_default();
@@ -964,7 +985,12 @@ impl Play<'_> {
 
     /// The content for a template: the call of `render`, or the resource of a
     /// file without marks of Jinja2.
-    pub fn rendered(&mut self, src: &str, line: usize) -> Result<String, Reason> {
+    pub fn rendered(
+        &mut self,
+        src: &str,
+        blocks: jinja::Blocks,
+        line: usize,
+    ) -> Result<String, Reason> {
         let found = template_file(&self.search(), src).ok_or_else(|| {
             format!("the template {src} is not in templates/ next to the playbook")
         })?;
@@ -981,7 +1007,7 @@ impl Play<'_> {
             return self.text_resource(stem, &text, &found);
         }
         // Jinja2 drops the last line break of a template.
-        let pieces = jinja::lined_pieces(text.strip_suffix('\n').unwrap_or(&text))
+        let pieces = jinja::lined_pieces(text.strip_suffix('\n').unwrap_or(&text), blocks)
             .map_err(|e| format!("the template {src} is not converted: {e}"))?;
         let nodes = tree(&pieces).map_err(of)?;
         let before = self.st.render.replace(Render::default());
@@ -1178,6 +1204,15 @@ fn push_text(line: &mut Vec<Part>, text: &str) {
         Some(Part::Text(t)) => t.push_str(text),
         _ => line.push(Part::Text(text.to_owned())),
     }
+}
+
+/// Whether the source `code` has the reference `path`, and not only a longer
+/// name with the same letters.
+fn reads(code: &str, path: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices(path).any(|(i, _)| {
+        !code[..i].ends_with(|c| part(c) || c == '.') && !code[i + path.len()..].starts_with(part)
+    })
 }
 
 /// The name of a section from the names in its list or its condition.

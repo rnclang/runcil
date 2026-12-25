@@ -1075,11 +1075,15 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
         Some(a) => Some(p.cond(&a, line)?).filter(|f| f.constant() != Some(true)),
         None => None,
     };
-    // Ansible removes the line break after a tag and keeps the spaces before
-    // it, unless these options say otherwise.
-    for (key, usual) in [("trim_blocks", true), ("lstrip_blocks", false)] {
-        if module == "template" && opt_bool(p, args, &[key], line)?.is_some_and(|v| v != usual) {
-            return Err(format!("{key}: {} is not converted", !usual));
+    let mut blocks = crate::jinja::Blocks::default();
+    if module == "template" {
+        for (key, option) in [
+            ("trim_blocks", &mut blocks.trim),
+            ("lstrip_blocks", &mut blocks.lstrip),
+        ] {
+            if let Some(on) = opt_bool(p, args, &[key], line)? {
+                *option = on;
+            }
         }
     }
     let mut step = Step::new("file", Some(dest.clone()));
@@ -1097,7 +1101,7 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
                 .literal_text()
                 .ok_or("a src that is not literal is not converted")?;
             let content = if module == "template" {
-                p.rendered(src, line)?
+                p.rendered(src, blocks, line)?
             } else {
                 p.resource(src)?
             };
