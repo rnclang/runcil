@@ -1985,6 +1985,9 @@ impl<'a> Play<'a> {
                 if let Some(c) = changed.filter(|_| !read_only && !looks) {
                     policy.push(Prop::expr("changedWhen", c));
                 }
+            } else if looks {
+                // They belong to the step behind it, and a pause does not fail.
+                policy.clear();
             } else if changed_when.as_ref().is_some_and(|c| c != "false") || !policy.is_empty() {
                 // Such a step never changes something, in Ansible too.
                 return Err(format!("the policies of {} are not converted", step.head));

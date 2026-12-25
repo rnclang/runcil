@@ -34,7 +34,7 @@ pub struct Op {
     /// The result of the task is that of this step and of the last one
     /// together.
     pub counts: bool,
-    /// It only looks at the machine for the steps after it.
+    /// It only prepares the steps after it: it looks at the machine, or waits.
     pub looks: bool,
     /// Policies of its own, for a module that tries again by itself.
     pub policy: Vec<Prop>,
@@ -2690,9 +2690,12 @@ fn wait_for(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, R
             )
         }
     };
-    // Ansible looks once, also if the time is over at once.
+    // The time of Ansible begins before the delay.
     let between = between.max(1);
-    let timeout = timeout.max(1);
+    let timeout = timeout - before;
+    if timeout <= 0 {
+        return Err("a wait_for whose timeout is over before it looks for the first time is not converted: it always fails".into());
+    }
     let attempts = timeout.saturating_add(between - 1) / between;
     let mut policy = vec![
         Prop::expr("attempts", attempts.to_string()),
@@ -2705,7 +2708,12 @@ fn wait_for(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, R
         ..Op::host(step)
     };
     Ok(if before > 0 {
-        vec![pause(before), wait]
+        // With a loop, Ansible waits before each item.
+        let first = Op {
+            looks: true,
+            ..pause(before)
+        };
+        vec![first, wait]
     } else {
         vec![wait]
     })
