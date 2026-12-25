@@ -1,0 +1,18 @@
+## Greets a name in a file.
+##
+## A scenario for tests/run-library.sh.
+
+param name: string
+param times: int = 1
+secret token: string
+
+file "./greeting":
+    content: "Hello, $name\n"
+    mode: 0o600
+
+exec ["sh", "-c", 'test "${#TOKEN}" = 6 && sleep 1']:
+    env: "TOKEN": token
+
+output:
+    name: name
+    times: times

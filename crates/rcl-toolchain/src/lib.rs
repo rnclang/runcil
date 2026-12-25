@@ -107,10 +107,51 @@ const TARGETS: [TargetInfo; 4] = [
     },
 ];
 
+/// The packs that link only libraries, for hosts with glibc. The packs of
+/// [`TARGETS`] for Linux have musl.
+const GLIBC: [TargetInfo; 2] = [
+    TargetInfo {
+        name: "linux/amd64",
+        pack: "linux-amd64-gnu",
+        rust: "x86_64-unknown-linux-gnu",
+        kit: "x86_64-unknown-linux-gnu",
+    },
+    TargetInfo {
+        name: "linux/arm64",
+        pack: "linux-arm64-gnu",
+        rust: "aarch64-unknown-linux-gnu",
+        kit: "aarch64-unknown-linux-gnu",
+    },
+];
+
 impl Target {
     /// Every target, in a fixed order.
     pub fn all() -> impl Iterator<Item = Target> {
         TARGETS.iter().map(Target)
+    }
+
+    /// Every target with each of its packs: those of [`Target::all`], and
+    /// then those for hosts with glibc.
+    pub fn packs() -> impl Iterator<Item = Target> {
+        TARGETS.iter().chain(&GLIBC).map(Target)
+    }
+
+    /// The same target with the pack for hosts with glibc. `None` for macOS.
+    pub fn glibc(self) -> Option<Target> {
+        GLIBC.iter().find(|t| t.name == self.0.name).map(Target)
+    }
+
+    /// Whether its pack is for hosts with glibc.
+    fn is_glibc(self) -> bool {
+        self.glibc() == Some(self)
+    }
+
+    /// The name with the C library, if it is not the one of a program.
+    pub fn label(self) -> String {
+        match self.is_glibc() {
+            true => format!("{}-glibc", self.0.name),
+            false => self.0.name.to_owned(),
+        }
     }
 
     /// The target named `os/arch`.
@@ -144,7 +185,7 @@ impl Target {
 
     /// The target whose pack has the Rust target `rust`.
     pub fn by_rust(rust: &str) -> Option<Target> {
-        Target::all().find(|t| t.rust() == rust)
+        Target::packs().find(|t| t.rust() == rust)
     }
 
     /// `os/arch`.
@@ -281,7 +322,7 @@ impl Part {
     /// that this `runcil` does not know shows its Rust target.
     pub fn label(&self) -> String {
         match (self.kind, Target::by_rust(&self.system)) {
-            (Kind::Pack, Some(t)) => t.name().to_owned(),
+            (Kind::Pack, Some(t)) => t.label(),
             _ => self.system.clone(),
         }
     }
@@ -406,16 +447,16 @@ pub struct Toolchain {
 impl Archive {
     /// The target of a pack, or the machine of a kit.
     fn target(&self) -> Option<Target> {
-        Target::all().find(|t| match self.kind {
-            Kind::Pack => t.pack_archive() == self.name,
-            Kind::Kit => t.kit_archive() == self.name,
-        })
+        match self.kind {
+            Kind::Pack => Target::packs().find(|t| t.pack_archive() == self.name),
+            Kind::Kit => Target::all().find(|t| t.kit_archive() == self.name),
+        }
     }
 
     /// What [`Part::label`] gives for the part of the archive.
     pub fn label(&self) -> String {
         match (self.kind, self.target()) {
-            (Kind::Pack, Some(t)) => t.name().to_owned(),
+            (Kind::Pack, Some(t)) => t.label(),
             (Kind::Kit, Some(t)) => t.kit_host().to_owned(),
             (_, None) => self.name.clone(),
         }
@@ -674,7 +715,9 @@ impl Toolchain {
             }
             (Source::Cache, Some(archive)) => {
                 let target = archive.target().filter(|_| archive.kind == Kind::Pack);
-                let option = target.map_or_else(String::new, |t| format!(" --target {t}"));
+                let libc = |t: Target| if t.is_glibc() { " --libc glibc" } else { "" };
+                let option =
+                    target.map_or_else(String::new, |t| format!(" --target {t}{}", libc(t)));
                 format!("`runcil toolchain fetch{option}` replaces a damaged part")
             }
         }

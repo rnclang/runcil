@@ -9,20 +9,22 @@ apart from the system library on macOS.
 runcil build deploy.rcl                       # ./deploy, for this machine
 runcil build -o deploy-arm --target linux/arm64 deploy.rcl
 runcil build --emit llvm-ir deploy.rcl        # ./deploy.ll
+runcil build --emit library deploy.rcl        # ./libdeploy.so and ./deploy.h
 ```
 
 ## Options
 
 ```text
-runcil build [-o file] [--target os/arch] [--emit kind] [--link mode] [--manifest file] [--offline] [--no-cache] scenario.rcl
+runcil build [-o file] [--target os/arch] [--emit kind] [--link mode] [--libc name] [--manifest file] [--offline] [--no-cache] scenario.rcl
 ```
 
 | Option | Meaning |
 |---|---|
-| `-o file` | The output. Without it, the name of the scenario without `.rcl`, in the working directory. With `--emit`, the name ends with `.plan.json`, `.ll` or `.bc` |
+| `-o file` | The output. Without it, the name of the scenario without `.rcl`, in the working directory. With `--emit`, the name ends with `.plan.json`, `.ll` or `.bc`, and a library is `lib<name>.so` or `lib<name>.dylib` |
 | `--target os/arch` | The target, from the table below. Without it, this machine |
-| `--emit kind` | `plan`, the plan as JSON; `llvm-ir`, the module as text; `llvm-bc`, the module as bitcode; `bin`, the program, the default |
-| `--link mode` | `merged` or `objects`, below. Without it, the variable `RUNCIL_LINK`, and without that, `merged` |
+| `--emit kind` | `plan`, the plan as JSON; `llvm-ir`, the module as text; `llvm-bc`, the module as bitcode; `library`, a shared library for a program that runs the scenario itself ([Library](library.md)); `bin`, the program, the default |
+| `--link mode` | `merged` or `objects`, below. Without it, the variable `RUNCIL_LINK`, and without that, `merged`. A library has one link mode |
+| `--libc name` | `glibc`, the default, or `musl`: the C library of the program that loads a library for Linux |
 | `--manifest file` | Also write a file that says what the program is and what it was built from (section "The manifest of a build") |
 | `--offline` | Never download a kit or a pack. `RUNCIL_OFFLINE=1` does the same |
 | `--no-cache` | Take no program from the build cache and put none into it. The build works in a new directory of the cache directory and removes it |
@@ -208,7 +210,7 @@ fetches parts once `toolchain.lock` of the checkout names published archives.
 
 ```text
 runcil toolchain list                         The parts that are present, and the missing ones
-runcil toolchain fetch [--target os/arch | --all] [--offline]
+runcil toolchain fetch [--target os/arch [--libc name] | --all] [--offline]
                                               Download the kit and the packs ahead of time
 runcil toolchain install <file>...            Install archives that were copied by hand
 runcil toolchain verify                       Check the files of every part against its manifest
@@ -216,6 +218,11 @@ runcil toolchain clean [--all]                Remove the parts of the cache that
 runcil licenses [--target os/arch]            Print the notices of the runtime in a program for a target
 runcil licenses --self                        Print the notices of runcil itself, in a release
 ```
+
+A target for Linux has two packs. The one with musl links programs, and
+libraries for programs with musl. `toolchain list` shows the other one as
+`linux/amd64-glibc`, and `toolchain fetch --libc glibc` downloads it ahead of
+time.
 
 On a machine without network, `runcil toolchain fetch --offline` names the
 files to copy, and `runcil toolchain install` checks and unpacks them.

@@ -125,13 +125,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # targets: the packs, by their Rust targets. build: the targets of
+          # targets: the packs, by their Rust targets. Those with -gnu are for
+          # libraries only, and need a machine of their target. build: the targets of
           # runcil build. run: the programs that the runner starts, the
           # arm64 Linux one under user-mode emulation and the amd64 macOS
           # one under Rosetta.
           - os: ubuntu-latest
             host: x86_64-unknown-linux-gnu
-            targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+            targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu
             build: linux/amd64 linux/arm64
             run: linux/amd64 linux/arm64
           - os: macos-15
@@ -199,7 +200,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: runtime/target/packs
-          key: packs-${{ matrix.host }}-${{ env.RUNTIME_REVISION }}
+          key: packs-${{ matrix.targets }}-${{ env.RUNTIME_REVISION }}
 
       # ring in the runtime compiles C. A clang of LLVM builds for every
       # target, and these flags spare it the headers of musl. ring sets them
@@ -234,7 +235,7 @@ jobs:
           # packs that speak the world protocol.
           for target in $TARGETS; do
             case "$HOST $target" in
-              *apple*linux*) ;;
+              *apple*linux* | *-gnu) ;;
               *) cargo xtask pack --target "$target" --variant test > /dev/null ;;
             esac
           done
@@ -265,6 +266,11 @@ jobs:
           sh tests/run-built.sh "$PWD/target/debug/runcil"
 
       # Docker is on the Linux runner only.
+      - name: Build a scenario as a library and run it in a program in C
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/run-library.sh "$PWD/target/debug/runcil"
+
       - name: Run scenarios on real SSH servers
         if: runner.os == 'Linux'
         run: |

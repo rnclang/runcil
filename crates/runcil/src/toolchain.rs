@@ -43,6 +43,7 @@ pub fn toolchain(args: &[&str]) -> Result<u8, Failure> {
         .ok_or_else(|| Failure::Usage("toolchain needs a command".to_owned()))?;
     let mut offline = false;
     let mut target = None;
+    let mut libc = None;
     let mut all = false;
     let mut files = Vec::new();
     let mut rest = rest.iter();
@@ -56,6 +57,12 @@ pub fn toolchain(args: &[&str]) -> Result<u8, Failure> {
                     .ok_or_else(|| Failure::Usage("--target needs os/arch".to_owned()))?;
                 target = Some(Target::parse(name).map_err(|e| Failure::Usage(e.0))?);
             }
+            ("fetch", "--libc") => {
+                let name = rest
+                    .next()
+                    .ok_or_else(|| Failure::Usage("--libc needs glibc or musl".to_owned()))?;
+                libc = Some(crate::build::parse_libc(name)?);
+            }
             ("install", file) if !file.starts_with('-') => files.push(PathBuf::from(file)),
             _ => {
                 return Err(Failure::Usage(format!(
@@ -64,9 +71,9 @@ pub fn toolchain(args: &[&str]) -> Result<u8, Failure> {
             }
         }
     }
-    if all && target.is_some() {
+    if all && (target.is_some() || libc.is_some()) {
         return Err(Failure::Usage(
-            "toolchain fetch takes --target or --all, not both".to_owned(),
+            "toolchain fetch takes --all, or --target and --libc, not both".to_owned(),
         ));
     }
     let cache = crate::build::cache_dir()?;
@@ -87,9 +94,13 @@ pub fn toolchain(args: &[&str]) -> Result<u8, Failure> {
         }
         "fetch" => {
             let targets: Vec<Target> = if all {
-                Target::all().collect()
+                Target::packs().collect()
             } else {
-                vec![target.map_or_else(Target::host, Ok)?]
+                let target = target.map_or_else(Target::host, Ok)?;
+                vec![match libc {
+                    Some(libc) => crate::build::with_libc(target, libc)?,
+                    None => target,
+                }]
             };
             let parts = toolchain.fetch(&targets)?;
             let rows: Vec<[String; 4]> = parts.iter().map(part_row).collect();

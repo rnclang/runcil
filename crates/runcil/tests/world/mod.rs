@@ -85,7 +85,8 @@ impl World {
   "link": {{
     "flavor": "gnu",
     "merged": ["{{input}}", "{{pack}}/rt.bc", "-o", "{{output}}"],
-    "objects": ["{{input}}", "{{pack}}/rt.a", "-o", "{{output}}"]
+    "objects": ["{{input}}", "{{pack}}/rt.a", "-o", "{{output}}"],
+    "library": ["{{input}}", "--export={{symbol}}:{{name}}", "-o", "{{output}}"]
   }}
 }}
 "#
@@ -128,6 +129,7 @@ for arg in "$@"; do
     case "$arg" in
     *rt.a) mode=objects ;;
     *rt.bc) mode=merged ;;
+    --export=*) mode="library ${{arg#*=}}" ;;
     esac
 done
 echo "lld $mode" >> '{calls}'

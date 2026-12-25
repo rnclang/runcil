@@ -63,7 +63,11 @@ fn compare(root: &Path, mut lock: Lock, work: &Path) -> Result<Lock> {
     for kind in [Kind::Pack, Kind::Kit] {
         let address = lock.address(kind).unwrap_or_default().to_owned();
         let mut digests = sums(&address, work)?;
-        let mut names: Vec<String> = Target::all().map(|t| archive_name(kind, t)).collect();
+        let targets: Vec<Target> = match kind {
+            Kind::Pack => Target::packs().collect(),
+            Kind::Kit => Target::all().collect(),
+        };
+        let mut names: Vec<String> = targets.iter().map(|t| archive_name(kind, *t)).collect();
         names.sort();
         for name in names {
             let digest = digests
@@ -84,9 +88,12 @@ fn compare(root: &Path, mut lock: Lock, work: &Path) -> Result<Lock> {
         network: Network::default(),
     };
     let mut parts = Vec::new();
-    for target in Target::all() {
-        println!("download the pack for {target} and the kit for {target}");
+    for target in Target::packs() {
+        println!("download the pack for {}", target.label());
         parts.push(toolchain.pack(target).map_err(|e| e.0)?);
+    }
+    for target in Target::all() {
+        println!("download the kit for {target}");
         parts.push(toolchain.kit_of(target).map_err(|e| e.0)?);
     }
     check(root, &parts)?;
@@ -269,7 +276,9 @@ mod tests {
                     [
                         "pack-darwin-amd64.tar.zst",
                         "pack-darwin-arm64.tar.zst",
+                        "pack-linux-amd64-gnu.tar.zst",
                         "pack-linux-amd64.tar.zst",
+                        "pack-linux-arm64-gnu.tar.zst",
                         "pack-linux-arm64.tar.zst",
                         "kit-aarch64-apple-darwin.tar.zst",
                         "kit-aarch64-unknown-linux-gnu.tar.zst",

@@ -811,7 +811,7 @@ fn build_without_a_toolchain() {
             &["build", "--emit", "exe", "good.rcl"],
             &[],
             2,
-            "runcil: --emit exe: the kind is plan, llvm-ir, llvm-bc or bin\n",
+            "runcil: --emit exe: the kind is plan, llvm-ir, llvm-bc, bin or library\n",
         ),
         (
             &["build", "--link=fast", "good.rcl"],

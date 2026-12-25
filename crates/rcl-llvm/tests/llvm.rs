@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use rcl_contract::Profile;
-use rcl_llvm::{BITCODE, IR, LinkMode, Pack, Stop, Tools, build, generate, link_args};
+use rcl_llvm::{
+    BITCODE, IR, Library, LinkMode, Pack, Stop, Tools, build, build_library, generate,
+    generate_library, library_args, link_args,
+};
 use rcl_plan::Plan;
 
 fn dir() -> PathBuf {
@@ -716,6 +719,67 @@ fn link_arguments_come_from_the_pack() {
     assert_eq!(parts.dir, None);
     let e = link_args(&parts, LinkMode::Merged).expect_err("no directory");
     assert!(e.0.contains("has no directory"), "{e}");
+}
+
+#[test]
+fn a_library_exports_the_name_that_it_gets() {
+    let pack = pack();
+    let library = Library {
+        symbol: "site_library",
+        file: "libsite.dylib",
+    };
+    let args = library_args(&pack, library).expect("the arguments");
+    for text in ["-dylib", "_site_library", "@rpath/libsite.dylib"] {
+        assert!(args.iter().any(|arg| arg == text), "{text} {args:?}");
+    }
+    assert!(!args.iter().any(|arg| arg.contains('{')), "{args:?}");
+
+    // A pack for glibc links only libraries, and an old pack links none.
+    let mut glibc = pack.clone();
+    glibc.link.merged.clear();
+    let e = link_args(&glibc, LinkMode::Merged).expect_err("no program");
+    assert!(e.0.ends_with(" links no program"), "{e}");
+    let mut old = pack.clone();
+    old.link.library.clear();
+    let e = library_args(&old, library).expect_err("no library");
+    assert!(e.0.ends_with(" links no library"), "{e}");
+}
+
+#[test]
+fn a_library_has_a_table_in_the_place_of_main() {
+    let pack = pack();
+    let module = |source: &str| {
+        let store = rcl_plan::ResourceStore::default();
+        let ir = generate_library(&plan(source), &pack, &store, "site_library").expect("a module");
+        assert!(!ir.contains("@main("), "{ir}");
+        ir.split_once("@library.description")
+            .expect("the part of a library")
+            .1
+            .to_owned()
+    };
+    let own = module("message \"Hello, world\"\n");
+    assert_eq!(own.matches("\ndefine ptr @site_library()").count(), 1);
+    assert_eq!(own.matches("\ndefine internal ").count(), 3);
+    assert!(own.contains("ptr @rcl_library_create(ptr @program, ptr null, ptr %request)"));
+    // Only then the library holds the code that reads an inventory.
+    let over = module("param inventory: Inventory\n\nmessage \"$(len(inventory.hosts))\"\n");
+    assert!(over.contains("(ptr @program, ptr @rcl_library_hosts, ptr %request)"));
+
+    let work = Work::new("library");
+    let store = rcl_plan::ResourceStore::default();
+    let ir = generate_library(&plan("message \"x\"\n"), &pack, &store, "x_library").unwrap();
+    let tools = Tools {
+        llvm_as: llvm_as(),
+        lld: work.0.join("missing-lld"),
+    };
+    let library = Library {
+        symbol: "x_library",
+        file: "libx.dylib",
+    };
+    // The module is one for llvm-as, and only the next tool is not there.
+    let e = build_library(&ir, &pack, &tools, library, &work.0).expect_err("no lld");
+    assert!(e.0.starts_with("missing-lld ("), "{e}");
+    assert!(work.0.join(BITCODE).exists());
 }
 
 #[test]

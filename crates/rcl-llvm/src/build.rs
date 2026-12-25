@@ -47,6 +47,15 @@ impl LinkMode {
     }
 }
 
+/// A shared library that a build makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Library<'a> {
+    /// The function that it exports.
+    pub symbol: &'a str,
+    /// The name of its file, under which a host on macOS finds it.
+    pub file: &'a str,
+}
+
 /// Where a build stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
@@ -84,16 +93,39 @@ pub fn build(
     stop: Stop,
     work: &Path,
 ) -> Result<PathBuf, Error> {
+    assemble(ir, tools, work)?;
+    match stop {
+        Stop::Bitcode => Ok(work.join(BITCODE)),
+        Stop::Program => link(pack, tools, link_args(pack, mode)?, work),
+    }
+}
+
+/// Builds the module `ir`, which [`generate_library`](crate::generate_library)
+/// wrote for `pack`, into a shared library, as [`build`] builds a program.
+///
+/// # Errors
+///
+/// Those of [`build`], and a pack that links no library.
+pub fn build_library(
+    ir: &str,
+    pack: &Pack,
+    tools: &Tools,
+    library: Library<'_>,
+    work: &Path,
+) -> Result<PathBuf, Error> {
+    assemble(ir, tools, work)?;
+    link(pack, tools, library_args(pack, library)?, work)
+}
+
+fn assemble(ir: &str, tools: &Tools, work: &Path) -> Result<(), Error> {
     let path = work.join(IR);
     std::fs::write(&path, ir).map_err(|e| Error(format!("{}: {e}", path.display())))?;
-    run(&tools.llvm_as, &[IR, "-o", BITCODE], work)?;
-    if stop == Stop::Bitcode {
-        return Ok(work.join(BITCODE));
-    }
-    let args = link_args(pack, mode)?;
-    let mut all = vec!["-flavor".to_owned(), pack.link.flavor.clone()];
-    all.extend(args);
-    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    run(&tools.llvm_as, &[IR, "-o", BITCODE], work)
+}
+
+fn link(pack: &Pack, tools: &Tools, args: Vec<String>, work: &Path) -> Result<PathBuf, Error> {
+    let mut all = vec!["-flavor", &pack.link.flavor];
+    all.extend(args.iter().map(String::as_str));
     run(&tools.lld, &all, work)?;
     Ok(work.join(PROGRAM))
 }
@@ -110,9 +142,36 @@ pub fn build(
 /// A pack without a directory, or with a flavor that this crate does not
 /// know.
 pub fn link_args(pack: &Pack, mode: LinkMode) -> Result<Vec<String>, Error> {
+    let template = match mode {
+        LinkMode::Merged => &pack.link.merged,
+        LinkMode::Objects => &pack.link.objects,
+    };
+    arguments(pack, template, "program", |arg| arg)
+}
+
+/// The arguments of `lld` for a shared library, as [`link_args`] gives those
+/// for a program.
+///
+/// # Errors
+///
+/// Those of [`link_args`], and a pack that links no library.
+pub fn library_args(pack: &Pack, library: Library<'_>) -> Result<Vec<String>, Error> {
+    arguments(pack, &pack.link.library, "library", |arg| {
+        arg.replace("{symbol}", library.symbol)
+            .replace("{name}", library.file)
+    })
+}
+
+/// The arguments of `template`. `fill` replaces what only its kind has.
+fn arguments(
+    pack: &Pack,
+    template: &[String],
+    kind: &str,
+    fill: impl Fn(String) -> String,
+) -> Result<Vec<String>, Error> {
     let dir = pack.dir.as_ref().ok_or_else(|| {
         Error(format!(
-            "the pack {} has no directory, so a program cannot be linked",
+            "the pack {} has no directory, so a {kind} cannot be linked",
             pack.name
         ))
     })?;
@@ -126,17 +185,14 @@ pub fn link_args(pack: &Pack, mode: LinkMode) -> Result<Vec<String>, Error> {
             )));
         }
     };
+    if template.is_empty() {
+        return Err(Error(format!("the pack {} links no {kind}", pack.name)));
+    }
     let dir = dir.display().to_string();
-    let template = match mode {
-        LinkMode::Merged => &pack.link.merged,
-        LinkMode::Objects => &pack.link.objects,
-    };
     let mut args: Vec<String> = strip.iter().map(|a| (*a).to_owned()).collect();
     args.extend(template.iter().map(|a| {
         // The directory itself can contain the text of a placeholder.
-        a.replace("{input}", BITCODE)
-            .replace("{output}", PROGRAM)
-            .replace("{pack}", &dir)
+        fill(a.replace("{input}", BITCODE).replace("{output}", PROGRAM)).replace("{pack}", &dir)
     }));
     Ok(args)
 }

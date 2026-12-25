@@ -99,7 +99,7 @@ fn parts(
         network: Network::default(),
     };
     let mut parts = vec![toolchain.kit_of(target).map_err(|e| e.0)?];
-    for target in Target::all() {
+    for target in Target::packs() {
         parts.push(toolchain.pack(target).map_err(|e| e.0)?);
     }
     crate::lock::check(root, &parts)?;
@@ -177,7 +177,8 @@ mod tests {
             .filter(|a| a.kind == Kind::Pack || a.name == target.kit_archive())
             .map(|a| format!("{top}/lib/runcil/{}/{}", a.digest, a.kind.manifest()))
             .collect();
-        assert_eq!(want.len(), 5);
+        // The kit, the packs of the four targets, and two for glibc.
+        assert_eq!(want.len(), 7);
         want.push(format!("{top}/bin/runcil"));
         want.push(format!("{top}/LICENSE"));
         want.push(format!("{top}/licenses/crates/ureq-3/LICENSE-MIT"));

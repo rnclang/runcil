@@ -11,6 +11,8 @@
 //! command-line table, and `main`, which calls `rcl_run`.
 //! [`generate_tests`] writes a separate program with the selected template
 //! tests and their dependencies. Its entry point calls `rcl_run_tests`.
+//! [`generate_library`] writes the module of a shared library, which has a
+//! function with the table of spec/library.md in the place of `main`.
 //! [`generate_cases`] writes the program that holds the conformance cases
 //! of a file. Its entry point calls `rcl_run_case`.
 //! It keeps the positions of map keys for diagnostics, joins the parts of
@@ -31,9 +33,13 @@ mod ir;
 mod module;
 mod pack;
 
-pub use build::{BITCODE, IR, LinkMode, PROGRAM, Stop, Tools, build, link_args};
+pub use build::{
+    BITCODE, IR, Library, LinkMode, PROGRAM, Stop, Tools, build, build_library, library_args,
+    link_args,
+};
 pub use module::{
-    Case, TestFile, generate, generate_cases, generate_tests, generate_with_resources,
+    Case, TestFile, generate, generate_cases, generate_library, generate_tests,
+    generate_with_resources,
 };
 pub use pack::{Abi, Function, Link, Operation, Pack, Table, TableField};
 

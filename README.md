@@ -166,7 +166,9 @@ $ scp motd-setup web01:
 $ ssh web01 ./motd-setup --name web01 --path /etc/motd
 ```
 
-[Build](docs/build.md) lists the targets and the options.
+[Build](docs/build.md) lists the targets and the options. A scenario can also
+become a [library](docs/library.md), which another program runs in its own
+process.
 
 ### Test, format and lint
 
@@ -214,7 +216,7 @@ describes the file and the options.
 | `lint` | Checks and gives [advice](https://github.com/rnclang/rnclang/blob/master/spec/language.md#407-the-lint-rules) |
 | `test` | Runs the tests of templates |
 | `run` | Runs a scenario. See [Run](docs/run.md) |
-| `build` | Builds a program. See [Build](docs/build.md) |
+| `build` | Builds a program, or a [library](docs/library.md). See [Build](docs/build.md) |
 | `attach`, `cancel` | Shows a run that `run --remote` started on another machine, or asks it to end |
 | `history` | Lists the records of earlier runs and shows one of them |
 | `doc` | Writes a reference of the parameters in Markdown, JSON or HTML. See [Reference](docs/doc.md) |

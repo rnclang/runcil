@@ -8,7 +8,7 @@ it.
 
 | Step | Where | What | Publishes |
 |---|---|---|---|
-| 1 | rnclang/runtime, rnclang/runcil | The version of the runtime, the pin of `runcil`, then the tag `v<version>` in the runtime | The four packs |
+| 1 | rnclang/runtime, rnclang/runcil | The version of the runtime, the pin of `runcil`, then the tag `v<version>` in the runtime | The six packs |
 | 2 | rnclang/runcil | The tag `kit-<rust version>` | The four kits |
 | 3 | rnclang/runcil | A pull request with `toolchain.lock` and the version | Nothing |
 | 4 | rnclang/runcil | The tag `v<version>` | `runcil` for four systems |
@@ -162,9 +162,10 @@ gh run list --repo rnclang/runtime --workflow pack.yml --branch v0.1.0
 gh release view v0.1.0 --repo rnclang/runtime
 ```
 
-The run is green, and the release has five files: `SHA256SUMS` and
-`pack-<os>-<arch>.tar.zst` for `linux` and `darwin`, `amd64` and `arm64`. It
-is immutable, as every release from now on:
+The run is green, and the release has seven files: `SHA256SUMS`,
+`pack-<os>-<arch>.tar.zst` for `linux` and `darwin`, `amd64` and `arm64`, and
+`pack-linux-<arch>-gnu.tar.zst` for libraries. It is immutable, as every
+release from now on:
 
 ```sh
 gh release view v0.1.0 --repo rnclang/runtime --json isImmutable
