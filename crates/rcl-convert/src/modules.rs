@@ -34,8 +34,10 @@ pub struct Op {
     /// The result of the task is that of this step and of the last one
     /// together.
     pub counts: bool,
-    /// It only looks at the machine for the steps after it.
+    /// It only prepares the steps after it: it looks at the machine, or waits.
     pub looks: bool,
+    /// Policies of its own, for a module that tries again by itself.
+    pub policy: Vec<Prop>,
 }
 
 impl Op {
@@ -49,6 +51,7 @@ impl Op {
             changed: None,
             counts: false,
             looks: false,
+            policy: Vec::new(),
         }
     }
 
@@ -62,6 +65,7 @@ impl Op {
             changed: None,
             counts: false,
             looks: false,
+            policy: Vec::new(),
         }
     }
 
@@ -75,6 +79,7 @@ impl Op {
             changed: None,
             counts: false,
             looks: false,
+            policy: Vec::new(),
         }
     }
 }
@@ -90,7 +95,7 @@ pub enum Out {
 }
 
 /// The modules of the subset, by their short names.
-const MODULES: [&str; 37] = [
+const MODULES: [&str; 38] = [
     "apt",
     "dnf",
     "yum",
@@ -114,6 +119,7 @@ const MODULES: [&str; 37] = [
     "fail",
     "assert",
     "pause",
+    "wait_for",
     "set_fact",
     "include_vars",
     "apt_repository",
@@ -237,6 +243,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         }
         "assert" => assert(p, args, line)?,
         "pause" => pause(p, args, line)?,
+        "wait_for" => wait_for(p, args, line)?,
         "set_fact" => {
             if args.has(&["cacheable"]) {
                 return Err("set_fact with cacheable is not converted".into());
@@ -2619,6 +2626,103 @@ fn pause(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reas
         "sleep",
         Some(format!("{n}{unit}")),
     ))])
+}
+
+/// `wait_for`: `net.check` for a port, `fs.stat` for a path, and `sleep`
+/// without both. Ansible tries again until its timeout, and here the policies
+/// of the step do that.
+fn wait_for(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    let mut number = |name: &'static str, default: i64| match args.get(&[name]) {
+        None => Ok(default),
+        Some(a) => {
+            // A number of the form key=value is a text.
+            let number = match a.scalar() {
+                Some(Scalar::Int(n)) => Some(*n),
+                _ => a.literal_text().and_then(|text| text.parse().ok()),
+            };
+            number.filter(|n| *n >= 0).ok_or_else(|| {
+                format!("{name} of wait_for that is not a literal number is not converted")
+            })
+        }
+    };
+    let timeout = number("timeout", 300)?;
+    let before = number("delay", 0)?;
+    let between = number("sleep", 1)?;
+    let connect = number("connect_timeout", 5)?;
+    let state = match args.get(&["state"]).as_ref().map(Arg::literal_text) {
+        None | Some(Some("started" | "present")) => true,
+        Some(Some("absent" | "stopped")) => false,
+        Some(Some(other)) => return Err(format!("the state {other} of wait_for is not converted")),
+        Some(None) => return Err("a computed state of wait_for is not converted".into()),
+    };
+    let pause = |seconds: i64| Op::plain(Step::new("sleep", Some(format!("{seconds}s"))));
+    let host = args.get(&["host"]);
+    let (port, path) = (args.get(&["port"]), args.get(&["path"]));
+    if args.has(&["msg"]) {
+        args.ignore(&["msg"]);
+        p.note(
+            line,
+            "msg of wait_for is left out: the failure has a message of its own".into(),
+        );
+    }
+    let (step, failed) = match (port, path) {
+        (None, None) => return Ok(vec![pause(before.saturating_add(timeout))]),
+        (Some(_), Some(_)) => return Err("wait_for takes a port or a path".into()),
+        (Some(_), None) if !state => {
+            return Err("a wait until a port is closed is not converted".into());
+        }
+        (Some(port), None) => {
+            let host = host.unwrap_or_else(|| Arg::string("127.0.0.1"));
+            let mut step = Step::new("net.check", Some(p.string(&host, line)?));
+            step.prop("port", p.int(&port, line)?);
+            step.prop("connectTimeout", format!("{}s", connect.max(1)));
+            (step, None)
+        }
+        (None, Some(path)) => {
+            let failed = if state {
+                "result.output is null"
+            } else {
+                "result.output has value"
+            };
+            (
+                Step::new("fs.stat", Some(p.path(&path, line)?)),
+                Some(failed),
+            )
+        }
+    };
+    // The time of Ansible begins before the delay.
+    if between == 0 {
+        p.note(
+            line,
+            "sleep: 0 of wait_for becomes a pause of one second between two attempts".into(),
+        );
+    }
+    let between = between.max(1);
+    let timeout = timeout - before;
+    if timeout <= 0 {
+        return Err("a wait_for whose timeout is over before it looks for the first time is not converted: it always fails".into());
+    }
+    let attempts = timeout.saturating_add(between - 1) / between;
+    let mut policy = vec![
+        Prop::expr("attempts", attempts.to_string()),
+        Prop::expr("delay", format!("{between}s")),
+        Prop::expr("timeout", format!("{timeout}s")),
+    ];
+    policy.extend(failed.map(|f| Prop::expr("failedWhen", f)));
+    let wait = Op {
+        policy,
+        ..Op::host(step)
+    };
+    Ok(if before > 0 {
+        // With a loop, Ansible waits before each item.
+        let first = Op {
+            looks: true,
+            ..pause(before)
+        };
+        vec![first, wait]
+    } else {
+        vec![wait]
+    })
 }
 
 /// The words of a text. An insertion belongs to the word that has it.

@@ -1,0 +1,20 @@
+- hosts: localhost
+  connection: local
+  gather_facts: no
+  tasks:
+    - copy: {dest: "{{ out }}/busy", content: ""}
+    - shell: "(sleep 2; echo ready > {{ out }}/ready; rm {{ out }}/busy) > /dev/null 2>&1 &"
+    - wait_for: {path: "{{ out }}/ready", timeout: 30}
+      register: appeared
+    - wait_for: {path: "{{ out }}/busy", state: absent, timeout: 30}
+      register: gone
+    - wait_for: {path: "{{ out }}/never", timeout: 2}
+      ignore_errors: yes
+      register: never
+    - wait_for: {host: 127.0.0.1, port: 1, timeout: 2, connect_timeout: 1}
+      ignore_errors: yes
+      register: closed
+    - wait_for: {timeout: 1}
+    - copy:
+        dest: "{{ out }}/results"
+        content: "{{ appeared is changed }} {{ gone is failed }} {{ never is failed }} {{ closed is failed }}\n"

@@ -147,6 +147,7 @@ declare void @rcl_v_unknown(ptr)
 @rcl_op_http_put = external constant <{ ptr, ptr }>
 @rcl_op_link = external constant <{ ptr, ptr }>
 @rcl_op_message = external constant <{ ptr, ptr }>
+@rcl_op_net_check = external constant <{ ptr, ptr }>
 @rcl_op_net_download = external constant <{ ptr, ptr }>
 @rcl_op_net_upload = external constant <{ ptr, ptr }>
 @rcl_op_probe = external constant <{ ptr, ptr }>
@@ -160,6 +161,6 @@ declare void @rcl_v_unknown(ptr)
 @rcl_session_ssh = external constant <{ ptr, ptr }>
 @rcl_session_sudo = external constant <{ ptr, ptr }>
 ; The layout that this module is made for: the SHA-256 of abi.json. Only a pack with the same layout defines the symbol.
-@rcl_layout_51dcfa202352f558c6217f63ece45f151b1c4ffb3bb9a69ab39842afe94d1759 = external constant i8
-@rcl_layout = internal constant ptr @rcl_layout_51dcfa202352f558c6217f63ece45f151b1c4ffb3bb9a69ab39842afe94d1759
+@rcl_layout_2f39655ef468d23e8656c7a8a7e9da0eff7cd43108ba7bdb679069938490e841 = external constant i8
+@rcl_layout = internal constant ptr @rcl_layout_2f39655ef468d23e8656c7a8a7e9da0eff7cd43108ba7bdb679069938490e841
 @llvm.used = appending global [1 x ptr] [ptr @rcl_layout], section "llvm.metadata"

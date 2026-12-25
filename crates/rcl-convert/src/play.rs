@@ -1784,7 +1784,16 @@ impl<'a> Play<'a> {
         }
         let until = node.get("until").map(Arg::of);
         let retries = node.get("retries").map(Arg::of);
-        if until.is_some() || retries.is_some() {
+        let again = until.is_some() || retries.is_some();
+        if (again || node.get("failed_when").is_some() && !never_fails)
+            && ops.iter().any(|op| !op.policy.is_empty())
+        {
+            return Err(
+                "until, retries and failed_when of a module that waits itself are not converted"
+                    .into(),
+            );
+        }
+        if again {
             let tries = match &retries {
                 Some(r) => match r.scalar() {
                     Some(Scalar::Int(n)) if *n >= 0 => n
@@ -1903,6 +1912,7 @@ impl<'a> Play<'a> {
                 changed: own_changed,
                 counts,
                 looks,
+                policy: own_policy,
             } = op;
             let when = match own {
                 // The task has the same condition.
@@ -1942,6 +1952,7 @@ impl<'a> Play<'a> {
                 props.push(Prop::expr("sensitive", "true"));
             }
             let mut policy = policy.clone();
+            policy.extend(own_policy);
             let head = step.head.as_str();
             // The output of a program that failed can be read then.
             if never_fails && matches!(kind_of(head), typed::Kind::Process | typed::Kind::Http) {
@@ -1974,6 +1985,9 @@ impl<'a> Play<'a> {
                 if let Some(c) = changed.filter(|_| !read_only && !looks) {
                     policy.push(Prop::expr("changedWhen", c));
                 }
+            } else if looks {
+                // They belong to the step behind it, and a pause does not fail.
+                policy.clear();
             } else if changed_when.as_ref().is_some_and(|c| c != "false") || !policy.is_empty() {
                 // Such a step never changes something, in Ansible too.
                 return Err(format!("the policies of {} are not converted", step.head));

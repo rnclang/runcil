@@ -1,0 +1,65 @@
+# A role, its password and a database of a PostgreSQL server. Every step stands
+# twice, and the second one has nothing to do.
+import "std/postgres" as postgres
+
+secret first: string
+secret second: string
+
+postgres.role "App 'Role'" as role:
+    createDatabase: true
+    connectionLimit: 5
+
+postgres.role "App 'Role'" as sameRole:
+    createDatabase: true
+    connectionLimit: 5
+
+postgres.password "App 'Role'" as password:
+    using:
+        password: first
+
+postgres.password "App 'Role'" as samePassword:
+    using:
+        password: first
+
+postgres.password "App 'Role'" as otherPassword:
+    using:
+        password: second
+
+postgres.role "App 'Role'" as changedRole:
+    login: false
+    createDatabase: false
+
+postgres.database "app-db" as database:
+    owner: "App 'Role'"
+    encoding: "UTF-8"
+    collate: "C"
+    ctype: "C"
+
+postgres.database "app-db" as sameDatabase:
+    owner: "App 'Role'"
+    encoding: "UTF-8"
+    collate: "C"
+    ctype: "C"
+
+postgres.database "app-db" as otherEncoding:
+    encoding: "LATIN1"
+    policy:
+        allowFail: true
+
+postgres.database "app-db" as moved, owner: "postgres"
+
+probe ["psql", "-XAtq", "-c", "SELECT rolcanlogin, rolcreatedb, rolconnlimit FROM pg_roles WHERE rolname LIKE 'App%'"] as roles
+probe ["psql", "-XAtq", "-c", "SELECT pg_get_userbyid(datdba), pg_encoding_to_char(encoding), datcollate FROM pg_database WHERE datname = 'app-db'"] as databases
+
+postgres.database "app-db" as dropped, state: "absent"
+postgres.database "app-db" as gone, state: "absent"
+postgres.role "App 'Role'" as removed, state: "absent"
+postgres.role "App 'Role'" as removedAgain, state: "absent"
+
+outputs:
+    roles: [role.changed, sameRole.changed, changedRole.changed]
+    passwords: [password.changed, samePassword.changed, otherPassword.changed]
+    databases: [database.changed, sameDatabase.changed, moved.changed]
+    refused: (otherEncoding.error.message if otherEncoding.error has value else "")
+    after: [trim(roles.stdout), trim(databases.stdout)]
+    removed: [dropped.changed, gone.changed, removed.changed, removedAgain.changed]

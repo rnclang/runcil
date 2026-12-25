@@ -1966,6 +1966,27 @@
     },
     {
       "args": [
+        "host",
+        "port",
+        "connectTimeout"
+      ],
+      "name": "net/net.check",
+      "result": [
+        "status",
+        "outcome",
+        "succeeded",
+        "failed",
+        "skipped",
+        "changed",
+        "attempts",
+        "duration",
+        "error",
+        "output"
+      ],
+      "symbol": "rcl_op_net_check"
+    },
+    {
+      "args": [
         "url",
         "to",
         "sha256",

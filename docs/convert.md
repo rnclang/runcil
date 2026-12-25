@@ -219,6 +219,7 @@ where an item of a loop or the default of a parameter holds it.
 | `fail` | `fail` | `msg` |
 | `assert` | `fail` with the opposite condition | `that`, `fail_msg`. See "Assertions" |
 | `pause` | `sleep` | `seconds`, `minutes`. A prompt is reported |
+| `wait_for` | `net.check`, `fs.stat` or `sleep` | `host` and `port` for a port that opens, `path` for a file that appears or, with `state: absent`, goes away. A link counts as a file even if it points nowhere. `timeout`, `sleep`, `delay` and `connect_timeout` are literal numbers, and become the policies of the step. The time of `delay` is a part of `timeout`, as in Ansible, and a task that has no time left after it is reported, because it always fails. A task without `port` and `path` only waits. A port that closes, `drained` and `search_regex` are reported. `msg` is left out, with a note |
 | `set_fact` | `values` | the variables; with a loop or `cacheable` it is reported. With a condition the value is `x if condition else y`, where `y` is the value from before, or null. `when: x is not defined` becomes `x ?? value` |
 | `include_vars` | `values` | one file, or one that the system chooses. See "Variables of the system" |
 | `meta` | a `group` with handlers | `flush_handlers`, `noop`. See "Handlers" |
