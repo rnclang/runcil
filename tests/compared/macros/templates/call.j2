@@ -1,0 +1,33 @@
+{% macro line(name, value='none', suffix=name) %}
+[{{ name }}={{ value }} {{ suffix }}]
+{% endmacro %}
+{% macro option(key, value=none, comment='') %}
+{% if comment %}
+# {{ comment }}
+{% endif %}
+{% if value is not none %}
+{{ key }} {{ value }}
+{% else %}
+#{{ key }}
+{% endif %}
+{% endmacro %}
+{% macro host(h, note) -%}
+  {{ h.name }}{% if h.port is defined %}:{{ h.port }}{% endif %}{% if note is defined %} ({{ note }}){% endif %}
+{%- endmacro %}
+{% macro all(list) %}
+{% for h in list %}
+{{ host(h) }}
+{% for t in h.tags %}
+  tag {{ t }}
+{% endfor %}
+{% endfor %}
+{% endmacro %}
+x {{ line(1) }} y
+{{ line('a', suffix='s') }}
+{{ line('b', 'c') -}}
+{{ option('port', 22, 'The port') }}{{ option('user') }}{{ option('quiet', 'yes') }}
+{{ all(hosts) }}
+{% for h in hosts %}
+- {{ host(h, note='n' ~ loop_name | default('!')) }}
+{% endfor %}
+end

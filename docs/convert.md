@@ -617,6 +617,9 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `string` | an insertion |
 | `bool` | the Boolean itself, or `lower(x) in ["yes", "on", "1", "true"]` |
 | `to_json`, `to_yaml` | `json`, `yaml`. The text has other spaces than that of Python |
+| `to_nice_json` | `json(value, indent: 4)`, or the literal `indent`. A mapping keeps the order of its keys, and Ansible sorts them |
+| `to_nice_yaml` | `yaml`. The layout differs, and a note says so. The options for the layout, such as `width`, have no effect |
+| `quote` | `quote.sh`, which puts every text between quotes. In `command` and `shell` the insertion alone: it is one word already. Between other quotes, such as `"{{ x \| quote }}"`, it is reported: a shell reads its quotes as a part of the text there |
 | `from_json`, `from_yaml` | `json.decode`, `yaml.decode`, whose fields are compared with a value |
 | `b64encode`, `b64decode` | `base64.encode`, `base64.decode` |
 | `split`, `x.split(...)`, `x.strip()`, `x.lower()`, `x.upper()`, `x.replace(a, b)`, `x.startswith(a)`, `x.endswith(a)` | `split`, or `regex.split` without a separator; `trim`, `lower`, `upper`, `replace`, `startsWith`, `endsWith`. Other methods of Python are reported |
@@ -636,7 +639,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 
 Every other filter, test and function is reported, except for the tests in an
 assertion that name a type. So are lookups,
-methods of Python, `if` without `else`, `//`, `%` and `**`, a comparison of a
+methods of Python, `if` without `else` outside of a text, `//`, `%` and `**`, a comparison of a
 number with a text, and a list or a mapping in a text.
 
 **Conditions.** A text is true if it is not empty and a list if it has an
@@ -717,6 +720,7 @@ left out shows a message in place of its work.
 | `ansible_architecture`, `ansible_system` | `system.machine`, `system.kernel` |
 | `ansible_connection`, compared with other connections than `ssh` and `local` | nothing: Runcil works over ssh or on the machine itself, so the answer is known, and a note says so |
 | `ansible_service_mgr`, compared with `systemd` | `systemd.output != null` of a step `fs.stat "/run/systemd/system" as systemd` at the start, with a note |
+| `role_name`, `ansible_role_name` in a role | The name of the role as a text. `ansible_role_name` of a role in a collection starts with the name of the collection |
 | `inventory_hostname`, `group_names`, `ansible_host` | `host.name`, `host.groups`, `host.address ?? host.name` of the parameter `host: Host`, which a run over an inventory gives |
 | `inventory_hostname in groups['web']` | `"web" in host.groups` |
 
@@ -724,13 +728,12 @@ Every other fact is reported, with `hostvars` and the other uses of `groups`.
 
 ## Templates
 
-A file of `templates/` that has only expressions, `{% if %}`, `{% for %}` and
-`{% set %}` becomes a file `templates/<name>.rclt` and a `template` of the
-scenario. The template gets every value that it reads as a parameter. A block
-that holds whole lines becomes a section, and a block inside a line an
-expression. A section gives no line where the block of Ansible writes nothing.
-A file without marks of Jinja2 becomes a resource, and so does one that has
-only comments `{# #}`: these go, as in every template.
+A file of `templates/` becomes a file `templates/<name>.rclt` and a `template`
+of the scenario. The template gets every value that it reads as a parameter. A
+block that holds whole lines becomes a section, and a block inside a line an
+expression. A section gives no line where the block of Ansible writes nothing. A
+file without marks of Jinja2 becomes a resource, and so does one that has only
+comments `{# #}`: these go, as in every template.
 
 - The module `template` removes the line break after a tag, and the
   converted template does the same. So a line that ends with a tag is joined
@@ -746,6 +749,13 @@ only comments `{# #}`: these go, as in every template.
   section with `each: key, value in options` for a map, and with a list of the
   entries for a mapping whose keys the input gives. `dictsort` with arguments is
   reported, and so is a loop inside of a line over a map of mappings.
+- The text of a macro stands at the place of each call, with the values of the
+  arguments. The call has to be alone between `{{` and `}}`. A macro that calls
+  itself, or that uses `varargs`, `kwargs` or `caller`, is reported.
+- `{% include %}` with a fixed name gives the text of the file at its place, and
+  `{% import %}` and `{% from %}` give its macros. The result has no file for
+  them.
+- `{% raw %}` gives its text as it is, in a playbook too.
 - The lines of a block have the spaces that Ansible writes. `$[...]` puts its
   spaces before every line, and Ansible indents only the first line of a value.
   So the spaces stand in the text of the section where a value in it can bring a
@@ -756,7 +766,7 @@ only comments `{# #}`: these go, as in every template.
   value is empty. A file for which the converter cannot tell the number, such as
   one that has only blocks and an empty line after them, gets a note.
 - `{{ ansible_managed }}` is the text `Ansible managed`.
-- Every other tag, such as `macro`, `include` and `raw`, the variable
+- Every other tag, such as `call`, `extends` and `filter`, the variable
   `loop`, and a template that is not in the directory of the playbook make
   their task not converted.
 

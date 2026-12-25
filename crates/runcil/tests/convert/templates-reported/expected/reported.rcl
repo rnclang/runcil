@@ -6,6 +6,9 @@ type LimitsItem:
     key: string
     value: int
 
+template macro_conf:
+    source: "./templates/macro.conf.rclt"
+
 template items_conf:
     param limits_items: list[LimitsItem]
 
@@ -19,11 +22,9 @@ values:
     users: ["alice", "bob"]
     limits: {soft: 1024}
 
-# - name: A macro
-#   template:
-#     src: macro.conf.j2
-#     dest: /etc/macro.conf
-fail "Not converted: the tag macro of Jinja2 at line 1 of the template is not converted, in the template macro.conf.j2 (reported.yml:8)"
+file "/etc/macro.conf":
+    title: "A macro"
+    content: render(macro_conf)
 
 # - name: The index of a loop
 #   template:
@@ -45,7 +46,7 @@ fail "Not converted: hostvars is not converted: a scenario that reads other host
 #   template:
 #     src: include.conf.j2
 #     dest: /etc/include.conf
-fail "Not converted: the tag include of Jinja2 at line 1 of the template is not converted, in the template include.conf.j2 (reported.yml:28)"
+fail "Not converted: the include at line 1 of the template names common.conf.j2, which is not in templates/, in the template include.conf.j2 (reported.yml:28)"
 
 # - name: A template that is not there
 #   template:

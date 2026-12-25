@@ -745,6 +745,31 @@ pub(crate) fn role_names(list: &[Node]) -> Vec<String> {
         .collect()
 }
 
+/// The name of the role in `dir`. The `full` one of a role in a collection
+/// starts with the name of the collection.
+pub(crate) fn name_of(project: &Project, dir: &Path, full: bool) -> String {
+    let part = |dir: Option<&Path>| Some(dir?.file_name()?.to_string_lossy().into_owned());
+    // The directory of a role can be a link with another name.
+    let place = key(dir);
+    let name = part(Some(dir)).or_else(|| part(Some(&place)));
+    let name = name.unwrap_or_default();
+    let collection = || {
+        let home = place.parent().filter(|d| d.ends_with("roles"))?.parent()?;
+        let space = home.parent()?;
+        if space.parent()?.ends_with("ansible_collections") {
+            return Some(format!("{}.{}", part(Some(space))?, part(Some(home))?));
+        }
+        let file = disk::relative(&home.join("galaxy.yml"));
+        let (_, about) = disk::is_file(&file).then(|| project.load(&file))??;
+        let word = |key| Some(about.get(key)?.text()?.to_owned());
+        Some(format!("{}.{}", word("namespace")?, word("name")?))
+    };
+    match full.then(collection).flatten() {
+        Some(collection) => format!("{collection}.{name}"),
+        None => name,
+    }
+}
+
 /// Whether Ansible runs the role with this [`key`] every time that a play names
 /// it.
 fn duplicates(project: &Project, key: &Path) -> bool {
@@ -1135,6 +1160,7 @@ impl Play<'_> {
         let dirs = self.search();
         let files = crate::uses::Files {
             template: &|src| template_texts(&dirs, src),
+            part: &|name| disk::words(crate::play::template_file(&dirs, name)?),
             tasks: &|name| {
                 let (_, node) = self.load_tasks(&self.find_tasks(name)?)?;
                 Some(node)

@@ -13,6 +13,23 @@ use crate::options::expanded;
 use crate::play::{Play, Reason};
 use crate::typed::{Absent, Code, Given, Part, Ty, level, shown};
 
+/// The reason for `"{{ x | quote }}"`. Python leaves the quotes out for a text
+/// that needs none, and `quote.sh` does not.
+const QUOTED: &str = "the filter quote stands between quotes, where a shell reads its quotes as a part of the text: remove the filter or the quotes around it";
+
+/// An error if the filter `quote` gives the value `code` and the line `before`
+/// it has an open quote. A single quote can be an apostrophe, so only one
+/// beside the value counts.
+pub(crate) fn between_quotes(before: &[Part], code: &str) -> Result<(), Reason> {
+    let before = shown(before);
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    let double = line.matches('"').count() - line.matches("\\\"").count();
+    if code.contains("quote.sh(") && (double % 2 == 1 || line.ends_with('\'')) {
+        return Err(QUOTED.into());
+    }
+    Ok(())
+}
+
 /// A value that no line has, to find the place of an insertion again.
 const MARK: Part = Part::Words(String::new());
 
@@ -99,6 +116,7 @@ impl Play<'_> {
                 }
             }
         }
+        self.unquote(&mut parts, |parts, at| one_word(parts, at, " "))?;
         let words = shell_words(&parts).ok_or(OPEN)?;
         unexpanded(&words)?;
         Ok(words)
@@ -139,12 +157,38 @@ impl Play<'_> {
                 open.push(c.code.clone());
             }
         }
+        let mut plain = parts.clone();
+        self.unquote(&mut plain, |parts, at| quoted_word(parts, at, " "))?;
         if !raw {
+            parts = plain;
             for code in open {
                 self.one_word(&code, line);
             }
         }
         Ok((parts, raw))
+    }
+
+    /// Takes away the filter `quote`: an insertion is one word without it.
+    /// `inside` says that a place stands between quotes, where the shell reads
+    /// those of the filter as a part of the text.
+    fn unquote(
+        &self,
+        parts: &mut [Part],
+        inside: fn(&[Part], usize) -> bool,
+    ) -> Result<(), Reason> {
+        for at in 0..parts.len() {
+            if let Part::Code(c) = &parts[at]
+                && let Some((code, level)) = self.st.quoted.get(&c.code)
+            {
+                if inside(parts, at) {
+                    return Err(QUOTED.into());
+                }
+                let mut c = c.clone();
+                (c.code, c.level) = (code.clone(), *level);
+                parts[at] = Part::Code(c);
+            }
+        }
+        Ok(())
     }
 
     /// Says once in a file that a value stays one word.
@@ -207,6 +251,15 @@ impl Play<'_> {
                     parts.splice(at..=at, inner);
                 }
                 None => at += 1,
+            }
+        }
+        for part in &mut parts {
+            if let Part::Code(c) = part
+                && self.st.quoted.contains_key(&c.code)
+            {
+                // The value is one word, whatever its text is.
+                c.given = Given::default();
+                c.given.all = true;
             }
         }
         Ok((parts, lists))

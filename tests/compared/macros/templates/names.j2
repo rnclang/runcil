@@ -1,0 +1,4 @@
+{% import 'lib.j2' as lib %}
+{% macro inner() %}x{{ lib.two() }}{% endmacro %}
+{% macro outer() %}{{ inner() }}{% endmacro %}
+{% macro guards(a) %}{{ v | default('no v') }} {{ v is defined }} {{ a | default('no a') }}{% endmacro %}

@@ -1,0 +1,5 @@
+{% macro show() %}{{ x }}{% endmacro %}
+own {{ show() }}
+{% for i in [1] %}
+{{ show() }} {{ i }}
+{% endfor %}

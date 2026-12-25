@@ -1,0 +1,11 @@
+{% set word = 'W' %}
+text of the file
+{% macro wrap(x) %}
+({{ x }} {{ word }})
+{% endmacro %}
+{% macro two() %}2{{ word }}{% endmacro %}
+{% macro names(list) %}
+{% for h in list %}
+{{ two() }} {{ h.name }} {{ v }} {{ before }} {{ after | default('no') }}
+{% endfor %}
+{% endmacro %}

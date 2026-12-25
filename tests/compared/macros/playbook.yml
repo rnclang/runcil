@@ -1,0 +1,15 @@
+# Macros of a template and the files that it includes and imports.
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    v: V
+    hosts:
+      - {name: one, port: 1, tags: [x, y]}
+      - {name: two, tags: []}
+  tasks:
+    - template: {src: call.j2, dest: "{{ out }}/call"}
+    - template: {src: scopes.j2, dest: "{{ out }}/scopes"}
+    - template: {src: include.j2, dest: "{{ out }}/include"}
+    - template: {src: import.j2, dest: "{{ out }}/import"}
+    - template: {src: nested.j2, dest: "{{ out }}/nested"}

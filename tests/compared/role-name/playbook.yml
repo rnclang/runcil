@@ -1,0 +1,6 @@
+# The name of a role in its tasks, templates and handlers.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  roles:
+    - web

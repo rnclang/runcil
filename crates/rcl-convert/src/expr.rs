@@ -458,6 +458,11 @@ impl Play<'_> {
             self.note(line, "ansible_check_mode is false: no value says that a run is a dry run, and a dry run leaves out what changes the machine".to_owned());
             return Ok(Typed::bool(false));
         }
+        if let ("role_name" | "ansible_role_name", Some(_)) = (name, &self.role) {
+            let full = name == "ansible_role_name";
+            let name = crate::roles::name_of(self.project, &self.dir, full);
+            return Ok(Typed::text(&name));
+        }
         if let Some(fact) = name.strip_prefix("ansible_") {
             return self.fact(fact);
         }
@@ -704,7 +709,12 @@ impl Play<'_> {
             match piece {
                 Piece::Text(t) => out.push(Part::Text(t.clone())),
                 Piece::Insert(e) => {
-                    let value = self.expr(e, Some(&Ty::Str), line)?;
+                    let value = self.inserted(e, line)?;
+                    // A command line gives its pieces one by one, and it has
+                    // rules of its own for quotes.
+                    if pieces.len() > 1 {
+                        self.note_quotes(&out, &value.code, line)?;
+                    }
                     bare = matches!(value.ty, Ty::Int | Ty::Float | Ty::Bool);
                     out.extend(value.into_parts()?);
                 }
@@ -1977,6 +1987,9 @@ impl Play<'_> {
         if name == "split" {
             return self.method(e, name, args, line);
         }
+        if DATA.contains(&name) {
+            return self.data_text(e, name, args, line);
+        }
         if !args.named.is_empty() {
             return Err(unknown(format!("the filter {name} with named arguments")));
         }
@@ -2135,17 +2148,18 @@ impl Play<'_> {
                     _ => Err("bool is converted only for a text and an integer".into()),
                 }
             }
-            ("to_json" | "to_yaml", 0) => {
-                let t = self.expr(e, None, line)?.present()?;
-                if !data(&t.ty) {
-                    return Err(format!("{name} is converted only for data"));
+            ("quote", 0) => {
+                let t = self.expr(e, text, line)?.present()?;
+                if t.ty == Ty::Int {
+                    return self.string_of(t);
                 }
-                let function = if name == "to_json" { "json" } else { "yaml" };
-                if t.ty == Ty::Empty {
-                    return Err(format!("{name} of an empty list is not converted"));
+                let t = self.string_of(t)?;
+                if let Some(known) = &t.known {
+                    return Ok(Typed::text(&quoted(known)));
                 }
-                let t = self.closed(t, "value")?;
-                call(format!("{function}({})", t.code), Ty::Str)
+                let code = format!("quote.sh({})", t.code);
+                self.st.quoted.insert(code.clone(), (t.code, t.level));
+                call(code, Ty::Str)
             }
             ("from_json" | "from_yaml", 0) => {
                 let t = self.string_arg(e, line)?;
@@ -2337,6 +2351,105 @@ impl Play<'_> {
         Ok(Typed::joined([vec![Part::Text(spaces)], parts].concat()))
     }
 
+    /// Says that a text has quotes that Ansible leaves out. `before` is what
+    /// stands before the value `code`.
+    pub(crate) fn note_quotes(
+        &mut self,
+        before: &[Part],
+        code: &str,
+        line: usize,
+    ) -> Result<(), Reason> {
+        if !code.contains("quote.sh(") {
+            return Ok(());
+        }
+        crate::line::between_quotes(before, code)?;
+        self.note(line, "quote.sh puts every text between quotes, and the filter quote only one that needs them: a shell reads the same".into());
+        Ok(())
+    }
+
+    /// The value of `{{ e }}` in a text. An `if` without `else` writes nothing
+    /// where its condition is false.
+    pub(crate) fn inserted(&mut self, e: &Expr, line: usize) -> Result<Typed, Reason> {
+        fn closed(e: &Expr) -> Expr {
+            let text = |e: Expr| Expr::Filter(Box::new(e), "string".into(), Args::default());
+            match e {
+                Expr::If(a, test, b) => {
+                    let b = match b {
+                        Some(b) => text(closed(b)),
+                        None => Expr::Str(String::new()),
+                    };
+                    Expr::If(Box::new(text(closed(a))), test.clone(), Some(Box::new(b)))
+                }
+                e => e.clone(),
+            }
+        }
+        fn open(e: &Expr) -> bool {
+            match e {
+                Expr::If(a, _, b) => open(a) || b.as_ref().is_none_or(|b| open(b)),
+                _ => false,
+            }
+        }
+        match open(e) {
+            true => self.expr(&closed(e), Some(&Ty::Str), line),
+            false => self.expr(e, Some(&Ty::Str), line),
+        }
+    }
+
+    /// A value as JSON or YAML. The options of the filters change only the
+    /// layout.
+    fn data_text(
+        &mut self,
+        e: &Expr,
+        name: &str,
+        args: &Args,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        let nice = name.contains("nice");
+        let is_json = name.ends_with("json");
+        let mut indent = nice.then_some(4);
+        let mut sorts = nice;
+        let first = args.list.iter().map(|e| ("indent", e));
+        for (option, value) in first.chain(args.named.iter().map(|(n, e)| (n.as_str(), e))) {
+            match (option, value) {
+                ("indent", Expr::Int(n @ 1..=16)) => indent = Some(*n),
+                ("sort_keys", Expr::Bool(on)) => sorts = *on,
+                ("ensure_ascii" | "allow_unicode" | "default_flow_style", Expr::Bool(_))
+                | ("width", Expr::Int(_)) => {}
+                _ => {
+                    return Err(unknown(format!("the option {option} of the filter {name}")));
+                }
+            }
+        }
+        if args.list.len() > 1 || !nice && !args.list.is_empty() {
+            return Err(unknown(format!("the filter {name} with these arguments")));
+        }
+        let t = self.expr(e, None, line)?.present()?;
+        if !data(&t.ty) {
+            return Err(format!("{name} is converted only for data"));
+        }
+        if t.ty == Ty::Empty {
+            let end = if is_json { "" } else { "\n" };
+            // The code can be a sum of empty lists.
+            return Ok(Typed::text(&format!("[]{end}")));
+        }
+        let t = self.closed(t, "value")?;
+        if !is_json {
+            self.note(line, format!(
+                "the filter {name} gives the same data as with Ansible in another layout, so a file changes once"
+            ));
+        } else if sorts && !in_order(&t.ty) {
+            self.note(line, format!(
+                "the filter {name} sorts the keys in Ansible, and the scenario keeps their order"
+            ));
+        }
+        let code = match (is_json, indent) {
+            (false, _) => format!("yaml({})", t.code),
+            (true, None) => format!("json({})", t.code),
+            (true, Some(n)) => format!("json({}, indent: {n})", t.code),
+        };
+        Ok(Typed::new(code, Ty::Str, level::ATOM))
+    }
+
     /// The string that Ansible makes of a value.
     fn string_of(&mut self, t: Typed) -> Result<Typed, Reason> {
         let t = t.present()?;
@@ -2367,6 +2480,7 @@ impl Play<'_> {
         {
             match (name, value) {
                 ("boolean", Expr::Bool(b)) => also_false = *b,
+                ("default_value", _) if args.list.is_empty() => {}
                 _ => return Err("default with these arguments is not converted".into()),
             }
         }
@@ -2387,7 +2501,7 @@ impl Play<'_> {
             }
         }
         let empty = Expr::Str(String::new());
-        let other = args.list.first().unwrap_or(&empty);
+        let other = crate::sets::fallback(args).unwrap_or(&empty);
         let omit = matches!(other, Expr::Name(n) if n == "omit");
         if omit {
             return self.omitted(e, want, line);
@@ -2555,7 +2669,7 @@ fn element_at(b: Typed, index: &Expr) -> Result<Typed, Reason> {
 }
 
 /// The filters of the list in docs/convert.md.
-const LISTED: [&str; 24] = [
+const LISTED: [&str; 27] = [
     "list",
     "lower",
     "upper",
@@ -2571,11 +2685,14 @@ const LISTED: [&str; 24] = [
     "string",
     "bool",
     "to_json",
+    "to_nice_json",
     "from_json",
     "to_yaml",
+    "to_nice_yaml",
     "from_yaml",
     "b64encode",
     "b64decode",
+    "quote",
     "unique",
     "sort",
     "regex_replace",
@@ -2732,6 +2849,29 @@ pub(crate) fn either(a: Typed, b: Typed) -> Typed {
 }
 
 /// Whether a value of the type can be written as JSON.
+/// Whether the keys of each mapping stand in the order of their names.
+fn in_order(ty: &Ty) -> bool {
+    match ty {
+        Ty::List(t) | Ty::Map(t) => in_order(t),
+        Ty::Record(fields) => {
+            fields.is_sorted_by(|a, b| a.name <= b.name) && fields.iter().all(|f| in_order(&f.ty))
+        }
+        _ => true,
+    }
+}
+
+/// The text as one word of a shell, as `shlex.quote` of Python writes it.
+fn quoted(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.to_owned();
+    }
+    format!("'{}'", text.replace('\'', "'\"'\"'"))
+}
+
+/// The filters that write data as a text.
+pub(crate) const DATA: [&str; 4] = ["to_json", "to_nice_json", "to_yaml", "to_nice_yaml"];
+
 fn data(ty: &Ty) -> bool {
     match ty {
         Ty::Str | Ty::Int | Ty::Bool | Ty::Float | Ty::Any | Ty::Empty => true,

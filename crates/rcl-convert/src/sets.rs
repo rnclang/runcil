@@ -39,23 +39,75 @@ enum Held {
     Hidden(String),
     /// The value is not converted.
     Unknown,
+    /// A parameter of a macro that the call leaves out.
+    Missing,
 }
 
 /// What the names of `set` stand for at a place of the template.
 #[derive(Debug, Clone, Default)]
-pub struct Names(HashMap<String, Held>);
+pub struct Names {
+    held: HashMap<String, Held>,
+    /// No other name can be read: the file is imported without the variables
+    /// of the playbook.
+    closed: bool,
+}
 
 impl Names {
+    /// The names of a file that an `import` without context reads.
+    pub fn closed() -> Names {
+        Names {
+            held: HashMap::new(),
+            closed: true,
+        }
+    }
+
+    /// Gives a parameter of a macro its value.
+    pub fn bind(&mut self, name: &str, value: Expr) {
+        self.held.insert(name.to_owned(), Held::Value(value));
+    }
+
+    /// Leaves out a parameter of a macro.
+    pub fn leave_out(&mut self, name: &str) {
+        self.held.insert(name.to_owned(), Held::Missing);
+    }
+
+    /// Makes an error of each use of the name.
+    pub fn forget(&mut self, name: &str) {
+        self.held.insert(name.to_owned(), Held::Unknown);
+    }
+
+    /// The names for a macro that a loop with the names `loops` calls. The
+    /// macro does not see these, and its text stands inside of the loop.
+    pub fn hiding(&self, loops: &[String]) -> Names {
+        let mut out = self.in_loop(loops);
+        for name in loops {
+            let held = self.held.get(name).cloned();
+            let held = held.filter(|h| !matches!(h, Held::Value(e) if reads(e, &|n| loops.iter().any(|l| l == n)).is_some()));
+            match held {
+                Some(held) => out.held.insert(name.clone(), held),
+                None if self.closed => out.held.remove(name),
+                None => out.held.insert(name.clone(), Held::Hidden(name.clone())),
+            };
+        }
+        out
+    }
+
     /// Reads `name = value`, which stands behind the word `set` at `line`.
     pub fn set(&mut self, tag: &str, line: usize) -> Result<(), Reason> {
         let held = self.value(tag, line);
-        let name = tag.split('=').next().unwrap_or_default().trim();
-        let (held, result) = match held {
-            Ok(value) => (Held::Value(value), Ok(())),
-            Err(reason) => (Held::Unknown, Err(reason)),
-        };
-        self.0.insert(name.to_owned(), held);
-        result
+        let names = tag.split('=').next().unwrap_or_default();
+        match held {
+            Ok(value) => {
+                self.bind(names.trim(), value);
+                Ok(())
+            }
+            Err(reason) => {
+                for name in names.split(',') {
+                    self.forget(name.trim_matches(['(', ')', ' ']));
+                }
+                Err(reason)
+            }
+        }
     }
 
     fn value(&self, tag: &str, line: usize) -> Result<Expr, Reason> {
@@ -86,14 +138,23 @@ impl Names {
         Ok(value)
     }
 
+    /// Whether the expression is a name without a value: a parameter that the
+    /// call of a macro leaves out, or a name that the file does not see.
+    fn leaves_out(&self, e: &Expr) -> bool {
+        matches!(e, Expr::Name(n) if match self.held.get(n) {
+            None => self.closed,
+            held => matches!(held, Some(Held::Missing)),
+        })
+    }
+
     /// Whether the expression is a name that the template sets.
     fn sets(&self, e: &Expr) -> bool {
-        matches!(e, Expr::Name(n) if self.0.contains_key(n))
+        matches!(e, Expr::Name(n) if self.held.contains_key(n))
     }
 
     /// The expression with the values in place of their names.
     pub fn fill(&self, e: &Expr) -> Result<Expr, Reason> {
-        if self.0.is_empty() {
+        if self.held.is_empty() && !self.closed {
             return Ok(e.clone());
         }
         let one = |e: &Expr| self.fill(e).map(Box::new);
@@ -108,8 +169,16 @@ impl Names {
             })
         };
         Ok(match e {
-            Expr::Name(n) => match self.0.get(n) {
+            Expr::Name(n) => match self.held.get(n) {
+                None if self.closed => {
+                    return Err(format!(
+                        "{n} is no name of the imported file, which sees no variables without with context"
+                    ));
+                }
                 None => e.clone(),
+                Some(Held::Missing) => {
+                    return Err(format!("the parameter {n} of a macro has no value"));
+                }
                 Some(Held::Value(value)) => value.clone(),
                 Some(Held::Hidden(other)) => {
                     return Err(format!(
@@ -130,20 +199,59 @@ impl Names {
             Expr::Attr(a, n) => Expr::Attr(one(a)?, n.clone()),
             Expr::Index(a, i) => Expr::Index(one(a)?, one(i)?),
             Expr::Neg(a) => Expr::Neg(one(a)?),
-            Expr::Not(a) => Expr::Not(one(a)?),
-            Expr::And(a, b) => Expr::And(one(a)?, one(b)?),
-            Expr::Or(a, b) => Expr::Or(one(a)?, one(b)?),
+            Expr::Not(a) => match self.fill(a)? {
+                Expr::Bool(b) => Expr::Bool(!b),
+                a => Expr::Not(Box::new(a)),
+            },
+            // A part that is never read can be a parameter without a value.
+            Expr::And(a, b) => match self.fill(a)? {
+                Expr::Bool(false) => Expr::Bool(false),
+                Expr::Bool(true) => self.fill(b)?,
+                a => Expr::And(Box::new(a), one(b)?),
+            },
+            Expr::Or(a, b) => match self.fill(a)? {
+                Expr::Bool(true) => Expr::Bool(true),
+                Expr::Bool(false) => self.fill(b)?,
+                a => Expr::Or(Box::new(a), one(b)?),
+            },
             Expr::Op(op, a, b) => Expr::Op(*op, one(a)?, one(b)?),
-            Expr::If(a, b, c) => {
-                Expr::If(one(a)?, one(b)?, c.as_ref().map(|c| one(c)).transpose()?)
+            Expr::If(a, test, b) => match (self.fill(test)?, b) {
+                (Expr::Bool(true), _) => self.fill(a)?,
+                (Expr::Bool(false), Some(b)) => self.fill(b)?,
+                // The value is never read, so it can be a name without one.
+                (Expr::Bool(false), None) => Expr::If(
+                    Box::new(Expr::Str(String::new())),
+                    Box::new(Expr::Bool(false)),
+                    None,
+                ),
+                (test, b) => Expr::If(
+                    one(a)?,
+                    Box::new(test),
+                    b.as_ref().map(|b| one(b)).transpose()?,
+                ),
+            },
+            Expr::Filter(a, n, more)
+                if self.leaves_out(a) && matches!(n.as_str(), "default" | "d") =>
+            {
+                match fallback(more) {
+                    Some(default) => self.fill(default)?,
+                    None => Expr::Str(String::new()),
+                }
             }
+            Expr::Test(a, n, _) if self.leaves_out(a) && n == "defined" => Expr::Bool(false),
+            Expr::Test(a, n, _) if self.leaves_out(a) && n == "undefined" => Expr::Bool(true),
             Expr::Filter(a, n, more) if self.sets(a) && matches!(n.as_str(), "default" | "d") => {
                 or_default(&self.fill(a)?, n, &args(more)?)
             }
             Expr::Filter(a, n, more) => Expr::Filter(one(a)?, n.clone(), args(more)?),
-            Expr::Test(a, n, _) if self.sets(a) && n == "defined" => defined(&self.fill(a)?),
+            Expr::Test(a, n, _) if self.sets(a) && matches!(n.as_str(), "defined" | "none") => {
+                tested(&self.fill(a)?, n)
+            }
             Expr::Test(a, n, _) if self.sets(a) && n == "undefined" => {
-                Expr::Not(Box::new(defined(&self.fill(a)?)))
+                match tested(&self.fill(a)?, "defined") {
+                    Expr::Bool(b) => Expr::Bool(!b),
+                    a => Expr::Not(Box::new(a)),
+                }
             }
             Expr::Test(a, n, more) => Expr::Test(one(a)?, n.clone(), args(more)?),
             // The name of a function is no variable.
@@ -155,15 +263,20 @@ impl Names {
     }
 
     /// The names in the body of a loop with the variables `own`.
-    pub fn in_loop(&self, own: &[&str]) -> Names {
-        let hides = |n: &str| own.contains(&n) || n == "loop";
+    pub fn in_loop(&self, own: &[String]) -> Names {
+        let hides = |n: &str| own.iter().any(|o| o == n) || n == "loop";
         let mut out = self.clone();
-        out.0.retain(|name, _| !hides(name));
-        for held in out.0.values_mut() {
+        out.held.retain(|name, _| !hides(name));
+        for held in out.held.values_mut() {
             if let Held::Value(value) = held
                 && let Some(name) = reads(value, &hides)
             {
                 *held = Held::Hidden(name);
+            }
+        }
+        if self.closed {
+            for name in own {
+                out.bind(name, Expr::Name(name.clone()));
             }
         }
         out
@@ -174,21 +287,22 @@ impl Names {
     pub fn after(self, branches: Vec<(Option<Expr>, Names)>, line: usize) -> Result<Names, Reason> {
         let mut changed: Vec<String> = branches
             .iter()
-            .flat_map(|(_, names)| names.0.keys().cloned())
+            .flat_map(|(_, names)| names.held.keys().cloned())
             .collect();
         changed.sort();
         changed.dedup();
         let mut out = self.clone();
         for name in changed {
             // Where no branch sets the name, it is what it was.
-            let before = |names: &Names| match names.0.get(&name) {
+            let before = |names: &Names| match names.held.get(&name) {
                 Some(held) => held.clone(),
+                None if names.closed => Held::Missing,
                 None => Held::Value(Expr::Name(name.clone())),
             };
             let same = |held: &Held| match (held, before(&self)) {
                 (Held::Value(a), Held::Value(b)) => *a == b,
                 (Held::Hidden(a), Held::Hidden(b)) => *a == b,
-                (Held::Unknown, Held::Unknown) => true,
+                (Held::Unknown, Held::Unknown) | (Held::Missing, Held::Missing) => true,
                 _ => false,
             };
             if branches.iter().all(|(_, names)| same(&before(names))) {
@@ -199,7 +313,8 @@ impl Names {
                 value =
                     match (test, before(names), value) {
                         (None, own, _) => own,
-                        (Some(_), Held::Unknown, _) | (Some(_), _, Held::Unknown) => Held::Unknown,
+                        (Some(_), Held::Unknown | Held::Missing, _)
+                        | (Some(_), _, Held::Unknown | Held::Missing) => Held::Unknown,
                         (Some(_), Held::Hidden(n), _) | (Some(_), _, Held::Hidden(n)) => {
                             Held::Hidden(n)
                         }
@@ -211,13 +326,19 @@ impl Names {
                     return Err(format!("the if at line {line} of the template {TOO_LONG}"));
                 }
             }
-            out.0.insert(name, value);
+            out.held.insert(name, value);
         }
         Ok(out)
     }
 }
 
 const TOO_LONG: &str = "gives a value that is too long for one expression";
+
+/// The value that the filter `default` with these arguments gives.
+pub(crate) fn fallback(args: &Args) -> Option<&Expr> {
+    let named = || args.named.iter().find(|(n, _)| n == "default_value");
+    args.list.first().or_else(|| named().map(|(_, e)| e))
+}
 
 /// Whether an expression has a value wherever Ansible does not fail.
 fn has_value(e: &Expr) -> bool {
@@ -229,29 +350,31 @@ fn has_value(e: &Expr) -> bool {
         | Expr::Or(..)
         | Expr::If(..) => false,
         Expr::Filter(_, n, more) if matches!(n.as_str(), "default" | "d") => {
-            more.list.first().is_none_or(has_value)
+            fallback(more).is_none_or(has_value)
         }
         Expr::Filter(_, n, _) => !OPEN.contains(&n.as_str()),
         _ => true,
     }
 }
 
-/// The test `defined` for the value of a `set`. The value of a name that has
-/// no value has none either.
-fn defined(e: &Expr) -> Expr {
-    let Expr::If(yes, test, Some(no)) = e else {
-        return match has_value(e) {
-            true => Expr::Bool(true),
-            false => Expr::Test(Box::new(e.clone()), "defined".into(), Args::default()),
+/// The test `defined` or `none` for the value of a `set`. The value of a name
+/// that has no value has none either.
+fn tested(e: &Expr, test: &str) -> Expr {
+    let Expr::If(yes, when, Some(no)) = e else {
+        return match (test, e) {
+            ("none", Expr::None) => Expr::Bool(true),
+            ("none", e) if is_literal(e) => Expr::Bool(false),
+            ("defined", e) if has_value(e) => Expr::Bool(true),
+            _ => Expr::Test(Box::new(e.clone()), test.to_owned(), Args::default()),
         };
     };
     let not = |e: Expr| Box::new(Expr::Not(Box::new(e)));
     // Twice `not` makes a Boolean of any value.
     let (isnt, is) = (
-        not(test.as_ref().clone()),
-        not(Expr::Not(Box::new(test.as_ref().clone()))),
+        not(when.as_ref().clone()),
+        not(Expr::Not(Box::new(when.as_ref().clone()))),
     );
-    match (defined(yes), defined(no)) {
+    match (tested(yes, test), tested(no, test)) {
         (yes, no) if yes == no => yes,
         (Expr::Bool(true), Expr::Bool(false)) => *is,
         (Expr::Bool(false), Expr::Bool(true)) => *isnt,
@@ -259,8 +382,22 @@ fn defined(e: &Expr) -> Expr {
         (Expr::Bool(false), no) => Expr::And(isnt, Box::new(no)),
         (yes, Expr::Bool(true)) => Expr::Or(isnt, Box::new(yes)),
         (yes, Expr::Bool(false)) => Expr::And(is, Box::new(yes)),
-        (yes, no) => Expr::If(Box::new(yes), test.clone(), Some(Box::new(no))),
+        (yes, no) => Expr::If(Box::new(yes), when.clone(), Some(Box::new(no))),
     }
+}
+
+/// Whether the expression is a value and not the way to one.
+fn is_literal(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Str(_)
+            | Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::Bool(_)
+            | Expr::None
+            | Expr::List(_)
+            | Expr::Dict(_)
+    )
 }
 
 /// The filter `default` for the value of a `set`: it stands for the values that
@@ -279,7 +416,7 @@ fn or_default(e: &Expr, filter: &str, args: &Args) -> Expr {
 }
 
 /// The expressions below an expression.
-fn parts(e: &Expr) -> Vec<&Expr> {
+pub(crate) fn parts(e: &Expr) -> Vec<&Expr> {
     match e {
         Expr::Name(_)
         | Expr::Str(_)

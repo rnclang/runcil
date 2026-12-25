@@ -1,0 +1,14 @@
+top
+{% include 'part.j2' %}
+after
+{% for i in [1, 2] %}
+{% set s = i * 2 %}
+{% include 'part.j2' %}
+
+{% endfor %}
+{% include 'sub/header.j2' %}
+end
+{% for x in ['a', 'b'] %}
+{% include 'own.j2' %}
+
+{% endfor %}

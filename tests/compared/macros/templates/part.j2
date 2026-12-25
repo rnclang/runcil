@@ -1,0 +1,6 @@
+part {{ i | default(0) }} {{ s | default(0) }} {{ v }}
+{% set leak = 'leaked' %}
+{% for h in hosts %}
+line {{ h.name }}
+{% endfor %}
+line

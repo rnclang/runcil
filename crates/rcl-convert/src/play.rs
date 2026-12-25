@@ -186,6 +186,9 @@ pub struct State {
     pub(crate) omitted: HashSet<String>,
     /// The values in commands that have a note, which stands once in a file.
     pub(crate) one_word: HashSet<String>,
+    /// The values that `quote` puts between quotes, by their expression with
+    /// `quote.sh`: the expression without it, and its precedence.
+    pub(crate) quoted: HashMap<String, (String, u8)>,
     /// The values of the play that read other variables, by the name of the
     /// scenario. Ansible evaluates such a value where it is used.
     lazy: HashMap<String, Lazy>,

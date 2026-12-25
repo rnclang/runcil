@@ -1,0 +1,4 @@
+- name: Tell
+  copy:
+    dest: "{{ out }}/handler"
+    content: "{{ role_name }}\n"
