@@ -60,6 +60,10 @@ fn named(filter: &str, args: &[Expr]) -> Result<(String, Args), Reason> {
     }
 }
 
+/// The argument that the converter gives to its own `dict2items`: whether the
+/// order of the keys ignores the case.
+pub(crate) const FOLDED: &str = "folded keys";
+
 impl Play<'_> {
     pub(crate) fn list_filter(
         &mut self,
@@ -168,7 +172,7 @@ impl Play<'_> {
                     ));
                 }
                 let other = self.expr(other, Some(&list.ty), line)?.present()?;
-                if list.ty.common(&other.ty).is_none() {
+                if list.ty.same(&other.ty).is_none() {
                     return Err(format!("the lists of {filter} have different types"));
                 }
                 self.note(line, format!(
@@ -244,12 +248,47 @@ impl Play<'_> {
         Ok((out?, own))
     }
 
+    /// The filter `dict2items` for a map.
+    fn items_of_map(&mut self, map: &Typed, value: &Ty, line: usize) -> Result<Typed, Reason> {
+        let other = value
+            .stand_in()
+            .ok_or("dict2items of a mapping of mappings is not converted")?;
+        self.note(line, format!("the entries of {} come in the order of their keys, and Ansible keeps the order of the input", map.code));
+        let x = self.iteration();
+        let field = |name: &str, ty: Ty| Field {
+            name: name.into(),
+            ty,
+            optional: false,
+        };
+        let item = Ty::Record(vec![field("key", Ty::Str), field("value", value.clone())]);
+        Ok(Typed {
+            secret: map.secret,
+            ..Typed::new(
+                format!(
+                    "[{{key: {x}, value: {}[{x}] ?? {other}}} for {x} in keys({})]",
+                    map.at(level::ATOM),
+                    map.code
+                ),
+                Ty::List(Box::new(item)),
+                level::ATOM,
+            )
+        })
+    }
+
     /// The filter `dict2items` for a mapping whose keys the input gives.
     fn items_of(&mut self, e: &Expr, args: &Args, line: usize) -> Result<Typed, Reason> {
-        if !args.list.is_empty() || !args.named.is_empty() {
+        let folded = match args.named.as_slice() {
+            [] => None,
+            [(name, Expr::Bool(folded))] if name == FOLDED => Some(*folded),
+            _ => return Err("the filter dict2items with arguments is not converted".into()),
+        };
+        if !args.list.is_empty() {
             return Err("the filter dict2items with arguments is not converted".into());
         }
         let map = self.expr(e, None, line)?.present()?;
+        if let Ty::Map(value) = &map.ty {
+            return self.items_of_map(&map, value, line);
+        }
         let Ty::Record(fields) = &map.ty else {
             return Err(
                 "dict2items is converted only for a mapping whose keys the input gives".into(),
@@ -257,6 +296,12 @@ impl Play<'_> {
         };
         let mut ty: Option<Ty> = None;
         let mut items = Vec::new();
+        let mut fields: Vec<&Field> = fields.iter().collect();
+        match folded {
+            None => {}
+            Some(true) => fields.sort_by_key(|f| f.name.to_lowercase()),
+            Some(false) => fields.sort_by_key(|f| &f.name),
+        }
         for f in fields {
             let value = Expr::Attr(Box::new(e.clone()), f.name.clone());
             let value = self.expr(&value, None, line)?.present()?;

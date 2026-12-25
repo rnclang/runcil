@@ -645,35 +645,168 @@ pub fn has_marks(text: &str) -> bool {
 /// The first line of a template with options for Jinja2.
 pub const HEADER: &str = "#jinja2:";
 
+/// The head of a loop: `name in list if test`, or `key, name in list` over the
+/// entries of a mapping, which is `list` then.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loop {
+    /// The name of an element, or of the value of an entry.
+    pub name: String,
+    /// The name of the key, and the order of the entries.
+    pub key: Option<(String, Order)>,
+    /// The list or the mapping.
+    pub list: Expr,
+    /// The condition.
+    pub test: Option<Expr>,
+}
+
+/// The order of the entries of a mapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    /// `.items()`: as they stand in the input.
+    Input,
+    /// `dictsort`: by their keys, without regard to the case.
+    Folded,
+    /// `.items() | sort`: by their keys.
+    Sorted,
+}
+
+/// Reads what stands behind the word `for`.
+pub fn for_loop(text: &str) -> Result<Loop, Error> {
+    let (names, list) = text
+        .split_once(" in ")
+        .ok_or_else(|| Error("the loop has no list".into()))?;
+    let names = names.trim();
+    let names = names
+        .strip_prefix('(')
+        .map_or(names, |n| n.strip_suffix(')').unwrap_or(n));
+    let names: Vec<&str> = names.split(',').map(str::trim).collect();
+    if !names.iter().all(|n| crate::value::is_name(n)) {
+        return Err(Error("the names of the loop are not read".into()));
+    }
+    let (list, test) = match parse(list)? {
+        Expr::If(list, test, None) => (*list, Some(*test)),
+        list => (list, None),
+    };
+    match names.as_slice() {
+        [name] => Ok(Loop {
+            name: (*name).to_owned(),
+            key: None,
+            list,
+            test,
+        }),
+        [key, name] => {
+            let (list, order) = entries(list).ok_or_else(|| {
+                Error("a loop with two names is converted only over .items() or dictsort of a mapping".into())
+            })?;
+            Ok(Loop {
+                name: (*name).to_owned(),
+                key: Some(((*key).to_owned(), order)),
+                list,
+                test,
+            })
+        }
+        _ => Err(Error(
+            "a loop with more than two names is not converted".into(),
+        )),
+    }
+}
+
+/// The mapping whose entries the expression gives.
+fn entries(e: Expr) -> Option<(Expr, Order)> {
+    match e {
+        Expr::Call(f, args) if args == Args::default() => match *f {
+            Expr::Attr(map, method) if method == "items" => Some((*map, Order::Input)),
+            _ => None,
+        },
+        Expr::Filter(e, filter, args) if args == Args::default() => match filter.as_str() {
+            "dictsort" => Some((*e, Order::Folded)),
+            "list" => entries(*e),
+            "sort" => entries(*e).map(|(map, _)| (map, Order::Sorted)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What happens to the white space around `{% %}` and `{# #}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Blocks {
+    /// The line break after a tag goes.
+    pub trim: bool,
+    /// The spaces before a tag go, if nothing else stands before it on its
+    /// line.
+    pub lstrip: bool,
+}
+
+impl Default for Blocks {
+    /// The options of Ansible.
+    fn default() -> Self {
+        Blocks {
+            trim: true,
+            lstrip: false,
+        }
+    }
+}
+
+/// The options of the first line of a template and the length of that line.
+fn header(text: &str, mut blocks: Blocks) -> Result<(Blocks, usize), Error> {
+    let Some(rest) = text.strip_prefix(HEADER) else {
+        return Ok((blocks, 0));
+    };
+    let Some(end) = rest.find('\n') else {
+        return Err(Error(format!("nothing follows the line {HEADER}")));
+    };
+    for pair in rest[..end].split(',') {
+        let (key, value) = pair
+            .split_once(':')
+            .map(|(k, v)| (k.trim(), v.trim()))
+            .ok_or_else(|| Error(format!("the line {HEADER} has an option without a value")))?;
+        let on = match value {
+            "True" => Some(true),
+            "False" => Some(false),
+            _ => None,
+        };
+        match (key, on) {
+            ("trim_blocks", Some(on)) => blocks.trim = on,
+            ("lstrip_blocks", Some(on)) => blocks.lstrip = on,
+            _ => {
+                return Err(Error(format!(
+                    "the option {key}: {value} of the line {HEADER} is not converted"
+                )));
+            }
+        }
+    }
+    Ok((blocks, HEADER.len() + end + 1))
+}
+
 /// The pieces of a string of a playbook. The line break after a tag and a
 /// comment goes, as in a template file.
 pub fn pieces(text: &str) -> Result<Vec<Piece>, Error> {
-    Ok(plain(pieces_with(text, Escapes::Kept)?))
+    Ok(plain(pieces_with(text, Escapes::Kept, Blocks::default())?))
 }
 
 /// The pieces of a template file, and of a condition with `{{ }}`.
 pub fn file_pieces(text: &str) -> Result<Vec<Piece>, Error> {
-    Ok(plain(lined_pieces(text)?))
+    Ok(plain(lined_pieces(text, Blocks::default())?))
 }
 
-/// [`file_pieces`], each with the line where it starts, counted from 1.
-pub fn lined_pieces(text: &str) -> Result<Vec<(Piece, usize)>, Error> {
-    pieces_with(text, Escapes::Read)
+/// [`file_pieces`], each with the line where it starts, counted from 1. The
+/// options in the first line of the text go before `blocks`.
+pub fn lined_pieces(text: &str, blocks: Blocks) -> Result<Vec<(Piece, usize)>, Error> {
+    pieces_with(text, Escapes::Read, blocks)
 }
 
 fn plain(pieces: Vec<(Piece, usize)>) -> Vec<Piece> {
     pieces.into_iter().map(|(piece, _)| piece).collect()
 }
 
-fn pieces_with(text: &str, escapes: Escapes) -> Result<Vec<(Piece, usize)>, Error> {
-    if text.starts_with(HEADER) {
-        return Err(Error(format!(
-            "the options of the line {HEADER} are not converted: write the text for the usual options of Ansible and remove the line"
-        )));
-    }
+fn pieces_with(text: &str, escapes: Escapes, blocks: Blocks) -> Result<Vec<(Piece, usize)>, Error> {
+    let (blocks, header) = header(text, blocks)?;
     let mut out: Vec<(Piece, usize)> = Vec::new();
-    let mut rest = text;
+    let mut rest = &text[header..];
     let mut strip = false;
+    // Whether `rest` starts a line.
+    let mut starts = true;
     let line_of = |rest: &str| text[..text.len() - rest.len()].matches('\n').count() + 1;
     loop {
         let next = MARKS
@@ -703,6 +836,12 @@ fn pieces_with(text: &str, escapes: Escapes) -> Result<Vec<(Piece, usize)>, Erro
             inside = after;
         } else if let Some(after) = inside.strip_prefix('+') {
             inside = after;
+        } else if blocks.lstrip && open != "{{" {
+            let line = before.rfind('\n').map(|i| i + 1);
+            let own = line.or(starts.then_some(0));
+            if let Some(own) = own.filter(|i| before[*i..].trim().is_empty()) {
+                before = &before[..own];
+            }
         }
         if !before.is_empty() {
             out.push((Piece::Text(before.to_owned()), start));
@@ -715,13 +854,18 @@ fn pieces_with(text: &str, escapes: Escapes) -> Result<Vec<(Piece, usize)>, Erro
         let mut body = &inside[..end];
         rest = &inside[end + 2..];
         strip = false;
+        starts = false;
         if let Some(b) = body.strip_suffix('-') {
             body = b;
             strip = true;
         } else if let Some(b) = body.strip_suffix('+') {
             body = b;
-        } else if open != "{{" {
-            rest = rest.strip_prefix('\n').unwrap_or(rest);
+        } else if open != "{{"
+            && blocks.trim
+            && let Some(after) = rest.strip_prefix('\n')
+        {
+            rest = after;
+            starts = true;
         }
         match open {
             "{{" => out.push((Piece::Insert(parse_with(body, escapes)?), line)),

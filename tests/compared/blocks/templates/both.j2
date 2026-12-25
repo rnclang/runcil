@@ -1,0 +1,25 @@
+#jinja2: trim_blocks: False, lstrip_blocks: True
+# A template
+start
+    {% for n in names %}
+    name {{ n }}
+        {% if n == "a" %}
+        first
+        {% endif %}
+    {% endfor %}
+  {# a comment #}
+x {% if flag %}y {% endif %}z
+  {%+ if flag %}
+kept
+  {%+ endif %}
+  {%- if flag %} minus{% endif %}
+
+	{% if flag %}
+a tab
+	{% endif %}
+    {% for n in none_of_them %}
+    {{ n }}
+    {% endfor %}
+  {{ port }}
+    {% if port == 80 %}web{% endif %}
+end

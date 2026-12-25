@@ -1,0 +1,16 @@
+{% if item == 'high' %}
+{%   set value = 10 %}
+{%   set word = 'ten' %}
+{% elif item == 'low' %}
+{%   set value = 1 %}
+{%   set word = 'one' %}
+{% else %}
+{%   set value = 0 %}
+{%   set word = 'zero' %}
+{% endif %}
+value = {{ value }}
+{% if value > 0 %}
+word = {{ word }}
+{% endif %}
+{% set value = value * 2 %}
+twice = {{ value }}

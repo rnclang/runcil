@@ -1,0 +1,19 @@
+{% set url = 'http://' ~ host ~ ':' ~ port %}
+{% set port = port + 1 %}
+url {{ url }} and {{ port }}
+{% set twice = url ~ '/' ~ url %}
+{{ twice | upper }} {{ twice | length }}
+{% set list = names | join(', ') %}
+[{{ list }}]
+{%- set tight = 'x' -%}
+ {{ tight }}
+    {% set indented = 3 %}
+three {{ indented * 2 }}
+{% if port > 80 %}
+{% set big = 'yes' %}
+big {{ big }}
+{% endif %}
+after {{ big | default('no') }}
+{% if port > 90 %}{% set much = 'yes' %}{% endif %}
+much {{ much | default('no') }}
+end

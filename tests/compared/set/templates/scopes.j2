@@ -1,0 +1,21 @@
+{% set last = 'none' %}
+{% for n in names %}
+{% set line = n ~ '-' ~ last %}
+{% set last = n %}
+{{ line }} {{ last }}
+{% endfor %}
+last {{ last }}
+{% set item = 'outer' %}
+{% for item in names if item != 'b' %}
+{{ item }}
+{% endfor %}
+{{ item }}
+{% for u in users %}
+{% set own = u.port | default(port) %}
+{% if own == port %}
+{% set text = 'default' %}
+{% else %}
+{% set text = 'own' %}
+{% endif %}
+  {{ u.name }} {{ own }} {{ text }}
+{% endfor %}

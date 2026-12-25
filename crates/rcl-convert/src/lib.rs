@@ -28,6 +28,7 @@ mod over;
 mod play;
 mod results;
 mod roles;
+mod sets;
 mod source;
 mod sources;
 mod system_vars;

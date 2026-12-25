@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use crate::jinja::{self, Args, Expr, Op, Piece};
 use crate::sources::each_item;
+use crate::template::{self, Node as Block};
 use crate::typed::{Field, Ty};
 use crate::yaml::{Kind, Node};
 
@@ -21,9 +22,20 @@ pub struct Uses {
     pub omitted: bool,
     /// The type that a use needs.
     pub ty: Option<Ty>,
+    /// A condition reads the variable. Every value counts as true or false.
+    pub truth: bool,
+    /// The variable stands in a text or a list.
+    pub shown: bool,
 }
 
 impl Uses {
+    /// The type that the uses show. A variable that only conditions read is a
+    /// Boolean.
+    pub fn kind(&self) -> Option<Ty> {
+        let guess = if self.shown { Ty::Str } else { Ty::Bool };
+        self.ty.clone().or(self.truth.then_some(guess))
+    }
+
     /// Adds what another part of the input says about the variable.
     fn merge(&mut self, other: Uses) {
         self.ty = match (self.ty.take(), other.ty) {
@@ -36,6 +48,8 @@ impl Uses {
             (a, b) => a.or(b),
         };
         self.tested |= other.tested;
+        self.truth |= other.truth;
+        self.shown |= other.shown;
         self.omitted |= other.omitted;
         for d in other.defaults {
             if !self.defaults.contains(&d) {
@@ -50,7 +64,10 @@ impl Uses {
 pub fn joined(a: &Ty, b: &Ty) -> Ty {
     match (a, b) {
         (Ty::List(a), Ty::List(b)) => Ty::List(Box::new(joined(a, b))),
-        (Ty::Str, r @ Ty::Record(_)) => r.clone(),
+        (Ty::Str, r @ (Ty::Record(_) | Ty::Map(_))) => r.clone(),
+        (Ty::Map(a), Ty::Map(b)) => Ty::Map(Box::new(joined(a, b))),
+        // A loop over the entries says that the keys can be others.
+        (Ty::Record(_) | Ty::Bool, m @ Ty::Map(_)) => m.clone(),
         (Ty::Record(a), Ty::Record(b)) => {
             let mut out: Vec<Field> = a
                 .iter()
@@ -112,7 +129,7 @@ fn element(name: &str, out: &mut HashMap<String, Uses>) -> Ty {
         let path = format!("{prefix}{field}");
         let uses = out.get(&path).cloned().unwrap_or_default();
         let ty = match element(&path, out) {
-            Ty::Str => uses.ty.unwrap_or(Ty::Str),
+            Ty::Str => uses.kind().unwrap_or(Ty::Str),
             record => record,
         };
         fields.push(Field {
@@ -129,6 +146,18 @@ fn element(name: &str, out: &mut HashMap<String, Uses>) -> Ty {
         return Ty::Str;
     }
     Ty::Record(fields)
+}
+
+/// The type of a variable whose fields the uses read, and that nothing reads
+/// as a whole text.
+pub fn record(name: &str, uses: &HashMap<String, Uses>) -> Option<Ty> {
+    let prefix = format!("{name}.");
+    let mut own: HashMap<String, Uses> = uses
+        .iter()
+        .filter(|(k, _)| k.as_str() == name || k.starts_with(&prefix))
+        .map(|(k, u)| (k.clone(), u.clone()))
+        .collect();
+    Some(element(name, &mut own)).filter(|ty| matches!(ty, Ty::Record(_)))
 }
 
 /// The files that a playbook or a role names.
@@ -263,7 +292,7 @@ fn conditions(node: &Node, known: &Known, out: &mut HashMap<String, Uses>) {
         if t.contains("{{") {
             file_text(t, Some(&Ty::Bool), known, out);
         } else if let Ok(e) = jinja::parse(t) {
-            walk(&e, Some(&Ty::Bool), known, out);
+            truth(&e, known, out);
         }
     }
 }
@@ -313,7 +342,7 @@ fn assertions(node: &Node, known: &Known, out: &mut HashMap<String, Uses>) {
 /// The uses in a string of a playbook.
 fn text(text: &str, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
     if let Ok(pieces) = jinja::pieces(text) {
-        in_pieces(&pieces, want, known, out);
+        in_pieces(pieces, want, known, out);
     }
 }
 
@@ -321,56 +350,71 @@ fn text(text: &str, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, 
 /// escapes.
 fn file_text(text: &str, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
     if let Ok(pieces) = jinja::file_pieces(text) {
-        in_pieces(&pieces, want, known, out);
+        in_pieces(pieces, want, known, out);
     }
 }
 
-fn in_pieces(pieces: &[Piece], want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
-    let alone = pieces.len() == 1;
-    // The loops that are open: the variable, the list, and the uses around.
-    let mut loops: Vec<(String, Expr, HashMap<String, Uses>)> = Vec::new();
-    for piece in pieces {
-        match piece {
-            Piece::Text(_) => {}
-            Piece::Insert(e) => walk(e, want.filter(|_| alone), known, out),
-            Piece::Tag(tag, _) => {
-                let tag = tag.trim();
-                if let Some(test) = tag.strip_prefix("if ").or(tag.strip_prefix("elif ")) {
-                    if let Ok(e) = jinja::parse(test) {
-                        walk(&e, Some(&Ty::Bool), known, out);
-                    }
-                } else if let Some((name, list)) =
-                    tag.strip_prefix("for ").and_then(|t| t.split_once(" in "))
-                    && let Ok(e) = jinja::parse(list)
-                {
-                    loops.push((name.trim().to_owned(), e, std::mem::take(out)));
-                } else if tag == "endfor"
-                    && let Some((name, list, around)) = loops.pop()
-                {
-                    close(&name, &list, around, known, out);
-                }
-            }
-        }
-    }
-    while let Some((name, list, around)) = loops.pop() {
-        close(&name, &list, around, known, out);
-    }
-}
-
-/// Ends the loop over `list`: `out` holds the uses in its body.
-fn close(
-    name: &str,
-    list: &Expr,
-    around: HashMap<String, Uses>,
+fn in_pieces(
+    pieces: Vec<Piece>,
+    want: Option<&Ty>,
     known: &Known,
     out: &mut HashMap<String, Uses>,
 ) {
-    let ty = Ty::List(Box::new(element(name, out)));
-    let inner = std::mem::replace(out, around);
-    for (name, uses) in inner {
-        out.entry(name).or_default().merge(uses);
+    let want = want.filter(|_| pieces.len() == 1);
+    let pieces: Vec<_> = pieces.into_iter().map(|piece| (piece, 1)).collect();
+    in_blocks(&template::outline(&pieces), want, known, out);
+}
+
+/// The uses in a template, in which the value of each `set` stands in place of
+/// its name.
+fn in_blocks(blocks: &[Block], want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
+    for block in blocks {
+        match block {
+            Block::Text(..) => {}
+            Block::Insert(e, _) => {
+                walk(e, want, known, out);
+                shown(e, out);
+            }
+            Block::If(branches, _) => {
+                for (test, body) in branches {
+                    if let Some(test) = test {
+                        truth(test, known, out);
+                    }
+                    in_blocks(body, None, known, out);
+                }
+            }
+            Block::For {
+                name,
+                key,
+                list,
+                test,
+                body,
+                ..
+            } => {
+                let mut inner = HashMap::new();
+                if let Some(test) = test {
+                    truth(test, known, &mut inner);
+                }
+                in_blocks(body, None, known, &mut inner);
+                let used = inner.get(name).and_then(|u| u.ty.clone());
+                let one = Box::new(match element(name, &mut inner) {
+                    Ty::Str if key.is_some() => used.unwrap_or(Ty::Str),
+                    ty => ty,
+                });
+                let ty = match key {
+                    Some((key, _)) => {
+                        element(key, &mut inner);
+                        Ty::Map(one)
+                    }
+                    None => Ty::List(one),
+                };
+                for (name, uses) in inner {
+                    out.entry(name).or_default().merge(uses);
+                }
+                walk(list, Some(&ty), known, out);
+            }
+        }
     }
-    walk(list, Some(&ty), known, out);
 }
 
 /// Whether the condition `when` holds only if the variable in `list`, such as
@@ -446,6 +490,46 @@ pub(crate) fn operand_type(e: &Expr) -> Option<Ty> {
     }
 }
 
+/// The uses in a condition, where a value counts as true or false.
+fn truth(e: &Expr, known: &Known, out: &mut HashMap<String, Uses>) {
+    match e {
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            truth(a, known, out);
+            truth(b, known, out);
+        }
+        Expr::Not(a) => truth(a, known, out),
+        e => match name(e) {
+            Some(path) => {
+                walk(e, None, known, out);
+                out.entry(path).or_default().truth = true;
+            }
+            None => walk(e, Some(&Ty::Bool), known, out),
+        },
+    }
+}
+
+/// The variables that stand in a text or a list as they are.
+fn shown(e: &Expr, out: &mut HashMap<String, Uses>) {
+    match e {
+        Expr::List(items) => items.iter().for_each(|e| shown(e, out)),
+        Expr::If(a, _, b) => {
+            shown(a, out);
+            if let Some(b) = b {
+                shown(b, out);
+            }
+        }
+        Expr::Op(Op::Concat | Op::Add, a, b) => {
+            shown(a, out);
+            shown(b, out);
+        }
+        e => {
+            if let Some(path) = name(e) {
+                out.entry(path).or_default().shown = true;
+            }
+        }
+    }
+}
+
 fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Uses>) {
     match e {
         Expr::Name(n) => {
@@ -471,13 +555,13 @@ fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Us
             walk(a, None, known, out);
             walk(b, None, known, out);
         }
-        Expr::Not(a) => walk(a, Some(&Ty::Bool), known, out),
+        Expr::Not(a) => truth(a, known, out),
         // The value is one of the operands, which have one type. The left side of `and` before an `or` is a condition.
         Expr::Or(a, b) => {
             let (left, right) = (operand_type(a), operand_type(b));
             match a.as_ref() {
                 Expr::And(test, a) => {
-                    walk(test, Some(&Ty::Bool), known, out);
+                    truth(test, known, out);
                     walk(a, right.as_ref().or(want), known, out);
                 }
                 a => walk(a, right.as_ref().or(want), known, out),
@@ -491,7 +575,7 @@ fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Us
         }
         Expr::If(a, test, b) => {
             walk(a, want, known, out);
-            walk(test, Some(&Ty::Bool), known, out);
+            truth(test, known, out);
             if let Some(b) = b {
                 walk(b, want, known, out);
             }
@@ -552,7 +636,7 @@ fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Us
                         uses.ty = Some(ty);
                     }
                 }
-                if let Some(list @ Ty::List(_)) = &want {
+                if let Some(list @ (Ty::List(_) | Ty::Map(_))) = &want {
                     let ty = uses.ty.take();
                     uses.ty = Some(ty.map_or_else(|| list.clone(), |t| joined(&t, list)));
                 }
@@ -652,7 +736,17 @@ fn list_type(filter: &str, args: &Args, want: Option<&Ty>) -> Ty {
 /// The type that a filter needs before it.
 fn filter_type(filter: &str, args: &Args, want: Option<&Ty>) -> Option<Ty> {
     match filter {
-        "dict2items" => None,
+        // The loop over the list says what the values are.
+        "dict2items" => match want {
+            Some(Ty::List(item)) => match item.as_ref() {
+                Ty::Record(fields) => {
+                    let value = fields.iter().find(|f| f.name == "value");
+                    Some(Ty::Map(Box::new(value.map_or(Ty::Str, |f| f.ty.clone()))))
+                }
+                _ => None,
+            },
+            _ => None,
+        },
         "ternary" => Some(Ty::Bool),
         filter if crate::lists::FILTERS.contains(&filter) => Some(list_type(filter, args, want)),
         "int" => Some(Ty::Int),
@@ -732,37 +826,38 @@ mod tests {
         let mut out = HashMap::new();
         let template = "{{ a | default(80) }} {{ b }} {{ c | int + 1 }}{% if d %}x{% endif %}\
             {% for x in e %}{{ x }}{% endfor %}{{ f | default('x') }}{{ f | default('y') }}\
-            {{ 'z' if g is defined and h == 'q' else i }}{{ j | default([]) }}";
+            {{ 'z' if g is defined and h == 'q' else i }}{{ j | default([]) }}\
+            {% if k %}{{ k }}{% endif %}{% if l and not m %}{% for x in l %}{{ x }}{% endfor %}\
+            {% endif %}{% for n, v in o.items() if v %}{{ n }}{{ v }}{% endfor %}\
+            {% for n, v in p | dictsort %}{% for x in v.names %}{{ x }}{% endfor %}{% endfor %}";
         text(template, None, &Known::new(), &mut out);
-        let uses = |defaults: Vec<Expr>, tested, ty| Uses {
-            defaults,
-            tested,
-            omitted: false,
-            ty,
+        let string = |s: &str| Expr::Str(s.into());
+        let map = |ty| Some(Ty::Map(Box::new(ty)));
+        let names = Field {
+            name: "names".into(),
+            ty: Ty::strings(),
+            optional: false,
         };
         let rows = [
-            ("a", uses(vec![Expr::Int(80)], false, Some(Ty::Int))),
-            ("b", uses(vec![], false, None)),
-            ("c", uses(vec![], false, Some(Ty::Int))),
-            ("d", uses(vec![], false, Some(Ty::Bool))),
-            ("e", uses(vec![], false, Some(Ty::strings()))),
-            (
-                "f",
-                uses(
-                    vec![Expr::Str("x".into()), Expr::Str("y".into())],
-                    false,
-                    Some(Ty::Str),
-                ),
-            ),
-            ("g", uses(vec![], true, None)),
-            ("h", uses(vec![], false, Some(Ty::Str))),
-            (
-                "j",
-                uses(vec![Expr::List(vec![])], false, Some(Ty::strings())),
-            ),
+            ("a", vec![Expr::Int(80)], false, Some(Ty::Int)),
+            ("b", vec![], false, None),
+            ("c", vec![], false, Some(Ty::Int)),
+            ("d", vec![], false, Some(Ty::Bool)),
+            ("e", vec![], false, Some(Ty::strings())),
+            ("f", vec![string("x"), string("y")], false, Some(Ty::Str)),
+            ("g", vec![], true, None),
+            ("h", vec![], false, Some(Ty::Str)),
+            ("j", vec![Expr::List(vec![])], false, Some(Ty::strings())),
+            ("k", vec![], false, Some(Ty::Str)),
+            ("l", vec![], false, Some(Ty::strings())),
+            ("m", vec![], false, Some(Ty::Bool)),
+            ("o", vec![], false, map(Ty::Str)),
+            ("p", vec![], false, map(Ty::Record(vec![names]))),
         ];
-        for (name, want) in rows {
-            assert_eq!(out.get(name), Some(&want), "{name}");
+        for (name, defaults, tested, ty) in rows {
+            let got = out.get(name).expect(name);
+            let got = (&got.defaults, got.tested, got.kind());
+            assert_eq!(got, (&defaults, tested, ty), "{name}");
         }
     }
 }

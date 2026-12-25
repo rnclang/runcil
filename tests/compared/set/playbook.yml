@@ -1,0 +1,17 @@
+# Names that a template sets.
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    names: [a, b, c]
+    users: [{name: ann, port: 1}, {name: bob}]
+    port: 80
+    host: example.com
+    level: high
+    sizes: [{name: s, up: true}, {name: m, up: false}]
+  tasks:
+    - template: {src: set.j2, dest: "{{ out }}/set"}
+    - template: {src: scopes.j2, dest: "{{ out }}/scopes"}
+    - template: {src: defined.j2, dest: "{{ out }}/defined"}
+    - template: {src: branches.j2, dest: "{{ out }}/{{ item }}"}
+      loop: [high, low, other]

@@ -1,0 +1,20 @@
+# The options of the line #jinja2: and of the module template.
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    names: [a, b]
+    none_of_them: []
+    flag: true
+    port: 80
+  tasks:
+    - template: {src: lstrip.j2, dest: "{{ out }}/lstrip"}
+    - template: {src: trim.j2, dest: "{{ out }}/trim"}
+    - template: {src: both.j2, dest: "{{ out }}/both"}
+    - template: {src: plain.j2, dest: "{{ out }}/plain"}
+    - template: {src: plain.j2, dest: "{{ out }}/plain-lstrip", lstrip_blocks: true}
+    - template: {src: flat.j2, dest: "{{ out }}/flat-trim", trim_blocks: false}
+    - template: {src: plain.j2, dest: "{{ out }}/plain-both", lstrip_blocks: true, trim_blocks: false}
+    # The line of the template goes before the option of the module.
+    - template: {src: both.j2, dest: "{{ out }}/both-trim", trim_blocks: true, lstrip_blocks: false}
+    - template: {src: header.j2, dest: "{{ out }}/header"}

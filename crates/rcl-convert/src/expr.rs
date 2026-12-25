@@ -128,6 +128,7 @@ fn literal(e: &Expr) -> bool {
     match e {
         Expr::Str(_) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) => true,
         Expr::List(items) => items.iter().all(literal),
+        Expr::Dict(entries) => entries.is_empty(),
         _ => false,
     }
 }
@@ -192,7 +193,10 @@ impl Play<'_> {
                     };
                     fields.push((k.clone(), self.expr(v, None, line)?));
                 }
-                record_of(fields)
+                match want {
+                    Some(Ty::Map(t)) => self.map_of(fields, t),
+                    _ => record_of(fields),
+                }
             }
             Expr::Attr(base, name) => self.attr(base, name, line),
             Expr::Index(base, index) => self.index(base, index, line),
@@ -405,7 +409,7 @@ impl Play<'_> {
             Ty::Str => one(t.at(level::SUM), "!=", "==", "\"\""),
             Ty::Int => one(t.at(level::SUM), "!=", "==", "0"),
             Ty::Float => one(t.at(level::SUM), "!=", "==", "0.0"),
-            Ty::List(_) => one(format!("len({})", t.code), ">", "==", "0"),
+            Ty::List(_) | Ty::Map(_) => one(format!("len({})", t.code), ">", "==", "0"),
             Ty::Any => {
                 return Err("a condition on a value of a decoded document is not converted: compare it with a value".into());
             }
@@ -488,11 +492,13 @@ impl Play<'_> {
             }
             _ => {
                 let use_ = self.uses.get(name).cloned().unwrap_or_default();
-                let ty = match (self.project.inventory_type(name), &use_.ty) {
+                let ty = match (self.project.inventory_type(name), &use_.kind()) {
                     (Some(Ty::Empty), _) => Ty::strings(),
                     (Some(a), Some(b)) => crate::uses::joined(&a, b),
                     (Some(ty), None) => ty,
-                    (None, ty) => ty.as_ref().or(want).unwrap_or(&Ty::Str).clone(),
+                    (None, Some(ty)) => ty.clone(),
+                    (None, None) => crate::uses::record(name, &self.uses)
+                        .unwrap_or_else(|| want.unwrap_or(&Ty::Str).clone()),
                 };
                 let default = match use_.defaults.as_slice() {
                     [one] if literal(one) && !use_.tested => {
@@ -645,7 +651,14 @@ impl Play<'_> {
             Arg::Map(entries) => {
                 let mut fields = Vec::new();
                 for (k, v) in entries {
-                    fields.push((k.text.clone(), self.arg(v, None, line)?));
+                    let want = match want {
+                        Some(Ty::Map(t)) => Some(t.as_ref()),
+                        _ => None,
+                    };
+                    fields.push((k.text.clone(), self.arg(v, want, line)?));
+                }
+                if let Some(Ty::Map(t)) = want {
+                    return self.map_of(fields, t);
                 }
                 let mut record = record_of(fields)?;
                 let others = entries.iter().filter(|(k, _)| !k.string);
@@ -789,6 +802,55 @@ impl Play<'_> {
         })
     }
 
+    /// A map. Its values have one type: where the input has texts, numbers and
+    /// Booleans, they are the texts that Ansible writes.
+    pub(crate) fn map_of(
+        &mut self,
+        entries: Vec<(String, Typed)>,
+        element: &Ty,
+    ) -> Result<Typed, Reason> {
+        let mut names = Vec::new();
+        let mut values = Vec::new();
+        for (name, value) in entries {
+            names.push(name);
+            values.push(value.present()?);
+        }
+        let mut types = values.iter().map(|v| v.ty.clone());
+        let common = match types.next() {
+            None => Some(element.clone()),
+            Some(first) => types.try_fold(first, |a, b| a.common(&b)),
+        };
+        let ty = match common {
+            Some(ty) => crate::uses::with_optional(&ty, element),
+            None if values.iter().all(|v| v.ty.is_scalar()) => {
+                values = values
+                    .into_iter()
+                    .map(|v| Ok(Typed::joined(v.into_parts()?)))
+                    .collect::<Result<_, Reason>>()?;
+                Ty::Str
+            }
+            None => return Err("the values of the mapping have different types".into()),
+        };
+        let secret = values.iter().any(|v| v.secret);
+        let codes = names.iter().zip(&values).map(|(name, v)| {
+            let key = if is_name(name) {
+                name.clone()
+            } else {
+                source::string(name)
+            };
+            format!("{key}: {}", v.code)
+        });
+        let codes: Vec<String> = codes.collect();
+        Ok(Typed {
+            secret,
+            ..Typed::new(
+                format!("{{{}}}", codes.join(", ")),
+                Ty::Map(Box::new(ty.closed())),
+                level::ATOM,
+            )
+        })
+    }
+
     /// A mapping with an empty list gets a declared type, because nothing
     /// else says what the elements of the list are.
     pub(crate) fn closed(&mut self, t: Typed, hint: &str) -> Result<Typed, Reason> {
@@ -865,6 +927,7 @@ impl Play<'_> {
             Ty::Empty => "list[string]".into(),
             Ty::List(t) => format!("list[{}]", self.type_text(t, hint)?),
             Ty::Record(fields) => self.declare_type(hint, fields)?,
+            Ty::Map(t) => format!("map[{}]", self.type_text(t, hint)?),
             _ => return Err("a value of this type is not converted".into()),
         })
     }
@@ -911,6 +974,21 @@ impl Play<'_> {
                     secret: b.secret,
                     given: b.given.field(name),
                     ..Typed::new(code, field.ty.clone(), level::ATOM)
+                })
+            }
+            Ty::Map(ty) => {
+                let b = b.present()?;
+                let key = source::string(name);
+                let code = format!("{}[{key}]", b.at(level::ATOM));
+                let known = self.is_known(&code);
+                Ok(Typed {
+                    absent: if known {
+                        Absent::Never
+                    } else {
+                        Absent::Undefined(format!("the key {name}"))
+                    },
+                    secret: b.secret,
+                    ..Typed::new(code, *ty, level::ATOM)
                 })
             }
             Ty::Any => {
@@ -1193,7 +1271,7 @@ impl Play<'_> {
             }
             (Ty::List(_) | Ty::Empty, Ty::List(_) | Ty::Empty) if op == Op::Add => {
                 let ty =
-                    a.ty.common(&b.ty)
+                    a.ty.same(&b.ty)
                         .ok_or("two lists with elements of different types are not joined")?;
                 Ok(Typed {
                     given: a.given.clone().or(b.given.clone()),
@@ -1813,9 +1891,12 @@ impl Play<'_> {
             "number" => matches!(t.ty, Ty::Int | Ty::Float),
             "integer" => t.ty == Ty::Int,
             "float" => t.ty == Ty::Float,
-            "mapping" => matches!(t.ty, Ty::Record(_)),
+            "mapping" => matches!(t.ty, Ty::Record(_) | Ty::Map(_)),
             // A text and a mapping can be iterated too.
-            _ => matches!(t.ty, Ty::Str | Ty::Empty | Ty::List(_) | Ty::Record(_)),
+            _ => matches!(
+                t.ty,
+                Ty::Str | Ty::Empty | Ty::List(_) | Ty::Record(_) | Ty::Map(_)
+            ),
         };
         if !fits {
             return Err(format!(
@@ -1968,7 +2049,7 @@ impl Play<'_> {
             ("length" | "count", 0) => {
                 let t = self.expr(e, list, line)?.present()?;
                 match t.ty {
-                    Ty::Str | Ty::List(_) => call(format!("len({})", t.code), Ty::Int),
+                    Ty::Str | Ty::List(_) | Ty::Map(_) => call(format!("len({})", t.code), Ty::Int),
                     Ty::Empty => call("0".into(), Ty::Int),
                     _ => Err("length is converted only for a text and a list".into()),
                 }
@@ -2593,6 +2674,9 @@ pub(crate) fn replaced(test: &Typed, then: Typed, before: Typed) -> Option<Typed
 
 /// `a and b`.
 pub(crate) fn both(a: Typed, b: Typed) -> Typed {
+    if a.code == b.code {
+        return a;
+    }
     let code = match (a.constant(), b.constant()) {
         (Some(false), _) | (_, Some(false)) => return Typed::bool(false),
         (Some(true), _) => return b,
@@ -2651,7 +2735,7 @@ pub(crate) fn either(a: Typed, b: Typed) -> Typed {
 fn data(ty: &Ty) -> bool {
     match ty {
         Ty::Str | Ty::Int | Ty::Bool | Ty::Float | Ty::Any | Ty::Empty => true,
-        Ty::List(t) => data(t),
+        Ty::List(t) | Ty::Map(t) => data(t),
         Ty::Record(fields) => fields.iter().all(|f| data(&f.ty)),
         _ => false,
     }

@@ -1,0 +1,13 @@
+#jinja2:trim_blocks:False
+start
+{% for n in names %}
+name {{ n }}
+{% if n == "a" %}
+first
+{% endif %}
+{% endfor %}
+{# a comment #}
+x {% if flag %}y {% endif %}z
+{% if port == 80 %}web{% endif %}
+end
+

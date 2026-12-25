@@ -1,0 +1,25 @@
+{% set host = host %}
+{% if host is defined %}
+host {{ host }}
+{% endif %}
+{% for s in sizes %}
+{% if s.up %}
+{% set size = s.name %}
+{% endif %}
+{{ s.name }} {{ size | default('none') }} {{ 'set' if size is defined else 'not set' }} {{ size is defined }}
+{% endfor %}
+{% if missing is undefined %}
+{% set missing = 'new' %}
+{% endif %}
+now {{ missing }}
+{% if level == 'high' %}
+{% set mark = users[0].port | default(3) %}
+{% elif level == 'low' %}
+{% set mark = 2 %}
+{% endif %}
+{% if mark is defined %}
+mark
+{% endif %}
+{{ mark | default(5) }}
+{% set other = users[1].port | default(7) %}
+other {{ other }} {{ other is defined }}

@@ -612,7 +612,7 @@ jobs:
       # long runs are at night (nightly.yml). The prebuilt cargo-fuzz targets
       # musl by default, which has no sanitizer runtime here.
       - name: Fuzz the lexer for a few seconds
-        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu lex -- -max_total_time=15
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu lex -- -max_total_time=15 -timeout=10
 
       - name: Fuzz the parser for a few seconds
         run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu parse -- -max_total_time=15 -timeout=10

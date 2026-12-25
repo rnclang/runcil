@@ -5268,25 +5268,323 @@ const ROWS: &[Row] = &[
         files: &[
             (
                 "a.yml",
-                "- hosts: all\n  gather_facts: no\n  vars: {port: 80}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n    - copy: {dest: /etc/c, content: \"#jinja2: lstrip_blocks: True\\ntext\\n\"}\n",
+                "- hosts: all\n  gather_facts: no\n  vars: {port: 80, names: [a]}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n    - template: {src: c.j2, dest: /etc/c}\n    - template: {src: d.j2, dest: /etc/d, lstrip_blocks: yes}\n",
             ),
             (
                 "templates/a.j2",
-                "#jinja2: trim_blocks: False\n{% if true %}\nA\n{% endif %}\nB\n",
+                "#jinja2: trim_blocks: False\n{% if true %}\nA\n{% endif %}\nB {{ port }}\n",
             ),
             (
                 "templates/b.j2",
+                "#jinja2:lstrip_blocks:True, trim_blocks: True\n  {% for n in names %}\n{{ n }}\n  {% endfor %}\n",
+            ),
+            (
+                "templates/c.j2",
+                "#jinja2: trim_blocks: True\n  {{ port }}\n  {# text #}\nend\n",
+            ),
+            (
+                "templates/d.j2",
+                "  {% for n in names %}\n  {{ n }}\n  {%+ endfor %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["text: n\n", "each: n in names"],
+        lacks: &["#jinja2", "{%"],
+    },
+    Row {
+        name: "options of a template that stay in the playbook",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {port: 80}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n    - template: {src: c.j2, dest: /etc/c}\n    - template: {src: d.j2, dest: /etc/d}\n    - copy: {dest: /etc/e, content: \"#jinja2: variable_start_string: '[%'\\ntext\\n\"}\n",
+            ),
+            (
+                "templates/a.j2",
                 "#jinja2: variable_start_string: '[%', variable_end_string: '%]'\nport = [% port %]\n",
+            ),
+            ("templates/b.j2", "#jinja2: trim_blocks\n{{ port }}\n"),
+            ("templates/c.j2", "#jinja2: trim_blocks: port\n{{ port }}\n"),
+            ("templates/d.j2", "#jinja2: trim_blocks: True"),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: the template a.j2 is not converted: the option variable_start_string: '[%' of the line #jinja2: is not converted",
+            "a.yml:6: not converted: the template b.j2 is not converted: the line #jinja2: has an option without a value",
+            "a.yml:7: not converted: the template c.j2 is not converted: the option trim_blocks: port of the line #jinja2: is not converted",
+            "a.yml:8: not converted: the template d.j2 is not converted: nothing follows the line #jinja2:",
+            "a.yml:9: not converted: ",
+        ],
+        lacks: &["file \"/etc"],
+    },
+    Row {
+        name: "names that a template sets",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars:\n    names: [a, b]\n    port: 80\n    level: low\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n    - template: {src: c.j2, dest: /etc/c}\n",
+            ),
+            (
+                "templates/a.j2",
+                "{% set next = port + 1 %}\nnext {{ next }}\n{% set next = next * 2 %}\ntwice {{ next }}\n",
+            ),
+            (
+                "templates/b.j2",
+                "{% if level == 'high' %}\n{% set n = 9 %}\n{% elif level == 'low' %}\n{% set n = 1 %}\n{% else %}\n{% set n = 5 %}\n{% endif %}\nn {{ n }}\n",
+            ),
+            (
+                "templates/c.j2",
+                "{% set last = 'none' %}\n{% for n in names %}\n{% set last = n ~ '.' %}\nin {{ last }}\n{% endfor %}\nafter {{ last }}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["render(", "in $n."],
+        lacks: &["param next", "param last", "param n:", "{%"],
+    },
+    Row {
+        name: "values of set that can be missing",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {level: low}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n",
+            ),
+            (
+                "templates/a.j2",
+                "{% set own = 'text' %}\n{% if own is defined %}\nown {{ own }}\n{% endif %}\n{% if level == 'high' %}\n{% set some = 1 %}\n{% endif %}\nsome {{ some | default(2) }} {{ some is defined }}\n",
+            ),
+            (
+                "templates/b.j2",
+                "{% for x in xs %}\n{{ x.key }}\n{% endfor %}\n{% set xs = 'local' %}\n{{ xs }}\n{% set alias = source %}\n{{ alias | default('fallback') }}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "own text\n",
+            "param xs: list[X]",
+            "type X:\n    key: string",
+            "param source: string = \"fallback\"",
+        ],
+        lacks: &["param alias", "param own", "{%"],
+    },
+    Row {
+        name: "forms of set that stay in the playbook",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {names: [a, b], n: 1}\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n    - template: {src: c.j2, dest: /etc/c}\n    - template: {src: d.j2, dest: /etc/d}\n    - template: {src: e.j2, dest: /etc/e}\n    - template: {src: f.j2, dest: /etc/f}\n    - template: {src: g.j2, dest: /etc/g}\n    - template: {src: h.j2, dest: /etc/h}\n",
+            ),
+            (
+                "templates/g.j2",
+                "{% set _ = names.sort() %}\n{{ names | join(',') }}\n",
+            ),
+            (
+                "templates/h.j2",
+                "{% set x = n %}\n{% if x == 0 %}{% set x = 1 %}{% endif %}\n{% if x == 0 %}{% set x = 1 %}{% endif %}\n{% if x == 0 %}{% set x = 1 %}{% endif %}\n{% if x == 0 %}{% set x = 1 %}{% endif %}\n{% if x == 0 %}{% set x = 1 %}{% endif %}\n{% if x == 0 %}{% set x = 1 %}{% endif %}\n{% if x == 0 %}{% set x = 1 %}{% endif %}\n{{ x }}\n",
+            ),
+            (
+                "templates/a.j2",
+                "a\n{% set x %}\ntext\n{% endset %}\n{{ x }}\n",
+            ),
+            ("templates/b.j2", "{% set x, y = names %}\n{{ x }}\n"),
+            (
+                "templates/c.j2",
+                "{% set ns = namespace(x=1) %}\n{% set ns.x = 2 %}\n{{ ns.x }}\n",
+            ),
+            (
+                "templates/d.j2",
+                "{% set all = [] %}\n{% for n in names %}\n{% set _ = all.append(n) %}\n{% endfor %}\n{{ all | join(',') }}\n",
+            ),
+            (
+                "templates/e.j2",
+                "{% set x = n ~ '!' %}\n{% for n in names %}\n{{ x }}{{ n }}\n{% endfor %}\n",
+            ),
+            (
+                "templates/f.j2",
+                "{% set x = 'a' ~ n %}\n{% set x = x ~ x ~ x ~ x ~ x %}\n{% set x = x ~ x ~ x ~ x ~ x %}\n{% set x = x ~ x ~ x ~ x ~ x %}\n{% set x = x ~ x ~ x ~ x ~ x %}\n{{ x }}\n",
             ),
         ],
         paths: &["a.yml"],
         status: 1,
         has: &[
-            "a.yml:5: not converted: the template a.j2 is not converted: the options of the line #jinja2: are not converted",
-            "a.yml:6: not converted: the template b.j2",
-            "a.yml:7: not converted: ",
+            "a.yml:5: not converted: the set at line 2 of the template with a block is not converted",
+            "a.yml:6: not converted: the set at line 1 of the template with several names is not converted",
+            "a.yml:7: not converted: the set at line 2 of the template for a field of a namespace is not converted",
+            "a.yml:8: not converted: the set at line 3 of the template calls append, which changes a value, and that is not converted",
+            "a.yml:9: not converted: the value of x reads n, which is the name of a loop there, so it is not converted",
+            "a.yml:10: not converted: the set at line 4 of the template gives a value that is too long for one expression",
+            "a.yml:11: not converted: the set at line 1 of the template calls sort, which changes a value, and that is not converted",
+            "a.yml:12: not converted: the if at line 8 of the template gives a value that is too long for one expression",
         ],
         lacks: &["file \"/etc"],
+    },
+    Row {
+        name: "loops of a template over the entries of a mapping",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars:\n    known: {Port: 22, host: 1, Alias: 3}\n    free: {}\n    users: [{name: ann, env: {B: x, a: y}}]\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - template: {src: b.j2, dest: /etc/b}\n",
+            ),
+            (
+                "templates/a.j2",
+                "{% for k, v in known.items() %}\n{{ k }} {{ v }}\n{% endfor %}\n{% for k, v in known | dictsort if v > 1 %}\n{{ k }}={{ v }}\n{% endfor %}\n{% for u in users %}\n{{ u.name }}{% for k, v in u.env | dictsort %} {{ k }}:{{ v }}{% endfor %}\n\n{% endfor %}\n",
+            ),
+            (
+                "templates/b.j2",
+                "{% if free %}\nsome\n{% for k, v in free.items() %}\n{{ k }} {{ v }}\n{% endfor %}\n{% endif %}\nin a line:{% for k, v in free.items() | sort %} {{ k }}={{ v }}{% endfor %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "known_items: [{\n            key: \"Port\"\n            value: known.Port\n        }, {\n            key: \"host\"",
+            "known_items_2: [{\n            key: \"Alias\"\n            value: known.Alias\n        }, {\n            key: \"host\"",
+            "[{key: \"a\", value: u.env.a}, {key: \"B\", value: u.env.B}]",
+            "param free: map[string] = {}",
+            "each: k, v in free",
+            "for k in keys(free)]",
+            "free[k] ?? \"\"",
+            "the entries of free come in the order of their keys, and Ansible keeps the order of the input",
+        ],
+        lacks: &["{%"],
+    },
+    Row {
+        name: "mappings in the defaults of a role that a loop reads",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  roles:\n    - {role: r, given: {b: 2, a: x}}\n",
+            ),
+            (
+                "roles/r/defaults/main.yml",
+                "given: {}\nnumbers: {b: 2, a: 1}\nmixed: {port: 22, root: no, user: ann}\nunset:\nnames:\nplain:\nlimits: {}\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- template: {src: a.j2, dest: /etc/a}\n- debug: {msg: \"{{ item.key }} {{ item.value }}\"}\n  loop: \"{{ limits | dict2items }}\"\n",
+            ),
+            (
+                "roles/r/templates/a.j2",
+                "{% for k, v in given.items() %}\n{{ k }} {{ v }}\n{% endfor %}\n{% for k, v in numbers.items() %}\n{{ k }} {{ v }}\n{% endfor %}\n{% for k, v in mixed.items() %}\n{{ k }} {{ v }}\n{% endfor %}\n{% if unset %}\n{% for k, v in unset.items() %}\n{{ k }} {{ v }}\n{% endfor %}\n{% endif %}\n{% if names %}\n{% for n in names %}\n{{ n }}\n{% endfor %}\n{% endif %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "param given: map[string] = {}",
+            "given: {b: \"2\", a: \"x\"}",
+            "param numbers: map[int] = {b: 2, a: 1}",
+            "param mixed: map[string] = {port: \"22\", root: \"False\", user: \"ann\"}",
+            "param unset: map[string]? = null",
+            "unset: unset ?? {}",
+            "param names: list[string]? = null",
+            "names: names ?? []",
+            "each: item in [{key: i, value: limits[i] ?? \"\"} for i in keys(limits)]",
+        ],
+        lacks: &["{%"],
+    },
+    Row {
+        name: "loops over mappings that stay in the playbook",
+        files: &[
+            ("a.yml", "- hosts: all\n  gather_facts: no\n  roles: [r]\n"),
+            (
+                "roles/r/defaults/main.yml",
+                "one: {}\ntwo: {a: 1}\nthree: {}\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- template: {src: a.j2, dest: /etc/a}\n- template: {src: b.j2, dest: /etc/b}\n- template: {src: c.j2, dest: /etc/c}\n- template: {src: d.j2, dest: /etc/d}\n",
+            ),
+            (
+                "roles/r/templates/a.j2",
+                "{% for k, v in two %}\n{{ k }}\n{% endfor %}\n",
+            ),
+            (
+                "roles/r/templates/b.j2",
+                "{% for a, b, c in one.items() %}\n{{ a }}\n{% endfor %}\n",
+            ),
+            (
+                "roles/r/templates/c.j2",
+                "{% for k, v in one | dictsort(false, 'value') %}\n{{ k }}\n{% endfor %}\n",
+            ),
+            (
+                "roles/r/templates/d.j2",
+                "all:{% for k, v in three.items() %} {{ k }}={{ v.name }}{% endfor %}\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "main.yml:1: not converted: the for at line 1 of the template is not converted: a loop with two names is converted only over .items() or dictsort of a mapping",
+            "main.yml:2: not converted: the for at line 1 of the template is not converted: a loop with more than two names is not converted",
+            "main.yml:3: not converted: the for at line 1 of the template is not converted: a loop with two names",
+            "main.yml:4: not converted: a loop over a mapping of mappings is converted only for whole lines",
+        ],
+        lacks: &["file \"/etc"],
+    },
+    Row {
+        name: "types that the uses of a variable show",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n    - debug: {msg: \"{{ [unit] if unit else [] }}\"}\n      when: only\n    - service: {name: a, enabled: \"{{ start }}\"}\n      when: start\n",
+            ),
+            (
+                "templates/a.j2",
+                "{% if key %}\n{{ key | b64encode }}\n{% endif %}\n{% if many %}\n{% for m in many %}\n{{ m }}\n{% endfor %}\n{% endif %}\nlog {{ app.log.path }} {{ app.port | default(80) }}{% if app.tls is defined %} {{ app.tls }}{% endif %}\n\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "param key: string",
+            "param many: list[string]",
+            "param only: bool",
+            "param unit: string",
+            "param start: bool",
+            "param app: App",
+            "type Log:\n    path: string",
+            "    log: Log\n    port?: int\n    tls?: string",
+        ],
+        lacks: &["{%"],
+    },
+    Row {
+        name: "variables with one option, and lists of different mappings",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  gather_facts: no\n  vars:\n    a: [{name: x, on: 1}]\n    b: [{name: y, port: 2}]\n  tasks:\n    - debug: {msg: \"{{ db_url }} {{ dbUrl }} {{ skipTags }}\"}\n    - debug: {msg: \"{{ item.name }}\"}\n      loop: \"{{ a + b }}\"\n",
+        )],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "param db_url: string",
+            "param dbUrl_2: string",
+            "param skipTags_2: string",
+            "a.yml:8: not converted: two lists with elements of different types are not joined",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a loop of a template over a list that can be missing",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - template: {src: a.j2, dest: /etc/a}\n",
+            ),
+            (
+                "templates/a.j2",
+                "{% if notes is defined %}\nnotes:\n{% for n in notes %}\n  {{ n.key }}\n{% endfor %}\n{% endif %}\n{% if names is defined and names | length > 1 %}\n{% for n in names | sort %}\n  {{ n }}\n{% endfor %}\n{% endif %}\nend\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "each: n in notes ?? []",
+            "each: n in sort(names) if names has value and len(names) > 1 else []",
+        ],
+        lacks: &["{%"],
     },
     Row {
         name: "a backslash in a string of an expression",
@@ -6651,6 +6949,24 @@ const SECRETS: &[&str] = &[
     "{{ {'a': pw} | to_json }}",
     "{{ 'a' if pw == 'b' else 'c' }}",
 ];
+
+/// A variable can have the name of any option of a program.
+#[test]
+fn a_parameter_has_no_option_of_the_tool() {
+    let names = rcl_check::PROGRAM_OPTIONS
+        .iter()
+        .map(|o| o.replace('-', "_"));
+    let names: Vec<String> = names.map(|name| format!("{{{{ {name} }}}}")).collect();
+    let play = format!(
+        "- hosts: all\n  gather_facts: no\n  tasks:\n    - debug:\n        msg: \"{}\"\n",
+        names.join(" ")
+    );
+    let (dir, status, scenario, report) = convert_text("options", &play);
+    assert_eq!(status, 0, "{report}");
+    let (status, text) = runcil(&dir.join("out"), &["check", "a.rcl"]);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(status, 0, "{text}\n{scenario}");
+}
 
 #[test]
 fn a_secret_stands_only_where_a_run_protects_it() {
