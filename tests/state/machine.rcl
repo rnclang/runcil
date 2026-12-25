@@ -1,0 +1,68 @@
+# The host name, the time zone and the firewall of a machine. Every step
+# stands twice, and the second one has nothing to do.
+import "std/iptables" as iptables
+import "std/system" as system
+
+system.hostName "runcil-1.example.com" as name
+system.hostName "runcil-1.example.com" as sameName
+
+system.timeZone "Europe/Berlin" as zone
+system.timeZone "Europe/Berlin" as sameZone
+
+system.timeZone "Mars/Olympus" as noZone:
+    policy:
+        allowFail: true
+
+values:
+    first: |
+        # Two tables.
+        *nat
+        :PREROUTING ACCEPT
+        -A PREROUTING -p tcp --dport http -j REDIRECT --to-ports 8080
+        COMMIT
+        *filter
+        :INPUT DROP [0:0]
+        :runcil - [0:0]
+        -A INPUT -i lo -j ACCEPT
+        -A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+        -A INPUT -p tcp --dport ssh -j runcil
+        -A runcil -s 10.0.0.0/8 -m comment --comment "the \"office\" of $c" -j ACCEPT
+        COMMIT
+    # The same rules in another form, and one rule less.
+    second: |
+        *filter
+        :INPUT DROP
+        :runcil -
+        -A INPUT -i lo -j ACCEPT
+        -A INPUT -p tcp -m tcp --dport 22 -j runcil
+        -A runcil -s 10.0.0.0/255.0.0.0 -m comment --comment "the \"office\" of $c" -j ACCEPT
+        COMMIT
+
+iptables.rules first as rules, path: "/etc/runcil.rules"
+iptables.rules first as sameRules, path: "/etc/runcil.rules"
+iptables.rules second as other
+iptables.rules second as sameOther
+
+iptables.rules as wrong:
+    rules: |
+        *filter
+        :INPUT ACCEPT
+        -A INPUT -p tcp --dport nonsense -j ACCEPT
+        COMMIT
+
+    policy:
+        allowFail: true
+
+iptables.rules as six:
+    ipv6: true
+
+    rules: |
+        *filter
+        :INPUT DROP
+        -A INPUT -p ipv6-icmp -j ACCEPT
+        COMMIT
+
+output:
+    name: [name.changed, sameName.changed]
+    zone: [zone.changed, sameZone.changed, noZone.failed]
+    rules: [rules.changed, sameRules.changed, other.changed, sameOther.changed, wrong.failed, six.changed]
