@@ -1,6 +1,6 @@
 # The pinned data of the specification. Written by `cargo xtask spec update`.
 repository https://github.com/rnclang/rnclang
-commit be0c93df933eaff0fefec1521bc80f137747f7be
+commit ca0e44cbaebaab407202b44e59ad20c93ee0931c
 take spec std conformance examples
 file 79aa0f5a450320474e20e52e160a1feff02059e7d59bc76b0638b39c42d40a89 conformance/README.md
 file 8292ceb4d85639fd060b38f04a97384b37126884b51523cec511129eeeba5a2b conformance/check/accepted.yaml
