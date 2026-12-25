@@ -40,7 +40,8 @@ git config --global user.name test
 git config --global user.email test@example.com
 git config --global gpg.format ssh
 for key in good bad; do ssh-keygen -q -t ed25519 -N '' -C '' -f "$work/$key"; done
-site=$work/site
+# systemd would expand the percent sign and the dollar sign of a command line.
+site="$work/the site 100%n \$HOME"
 git init -q "$site"
 
 # commit text [step]: a commit whose scenario writes text and performs step.
@@ -74,8 +75,12 @@ pull() {
 
 ln -s "$runcil" "$link"
 mkdir -p "/etc/systemd/system/$service.d"
-printf '[Service]\nEnvironment=RUNCIL_TOOLCHAIN=%s\n' "$RUNCIL_TOOLCHAIN" \
-    >"/etc/systemd/system/$service.d/toolchain.conf"
+# This gpg calls every signature good, as the real one does with a key of root.
+mkdir "$work/bin"
+printf '#!/bin/sh\ncat >/dev/null\necho "[GNUPG:] NEWSIG"\necho "[GNUPG:] GOODSIG 1 root"\n' >"$work/bin/gpg"
+chmod +x "$work/bin/gpg"
+printf '[Service]\nEnvironment="RUNCIL_TOOLCHAIN=%s" "PATH=%s"\n' "$RUNCIL_TOOLCHAIN" "$work/bin:$PATH" \
+    >"/etc/systemd/system/$service.d/test.conf"
 cat >"$work/pull.yaml" <<END
 repository: $site
 host: web02
@@ -111,6 +116,14 @@ pull 1 'one rack-4' 1
 
 case="an old release under a new number"
 git -C "$site" update-ref refs/tags/production/3 "$(git -C "$site" rev-parse production/1)"
+pull 1 'one rack-4' 1
+
+case="a signature of OpenPGP"
+tag=$(printf 'object %s\ntype commit\ntag %s\ntagger test <test@example.com> 1700000000 +0000\n\n%s\n' \
+    "$(git -C "$site" rev-parse HEAD)" production/4 \
+    $'x\n-----BEGIN PGP SIGNATURE-----\n\nx\n-----END PGP SIGNATURE-----' |
+    git -C "$site" hash-object -t tag -w --stdin)
+git -C "$site" update-ref refs/tags/production/4 "$tag"
 pull 1 'one rack-4' 1
 
 case="a good release above the bad ones"

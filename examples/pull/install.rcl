@@ -32,6 +32,15 @@ file "/etc/site-pull/signers":
     content: signers
     mode: 0o600
 
+file "/etc/site-pull/settings":
+    title: "Write the settings"
+    mode: 0o600
+    content: f|
+        repository=$(quote.sh(repository))
+        track=$(quote.sh(track))
+        entry=$(quote.sh(entry))
+        host=$(quote.sh(host))
+
 directory "/usr/local/lib/site-pull":
     title: "Make the directory of the script"
     mode: 0o755
@@ -41,27 +50,27 @@ file "/usr/local/lib/site-pull/pull.sh":
     mode: 0o755
     content: |
         #!/bin/sh
-        # usage: pull.sh repository track entry [host]
         set -eu
-        repository=$1
-        track=$2
-        entry=$3
-        host=${4:-}
         etc=/etc/site-pull
+        . "$etc/settings"
         cd /var/lib/site-pull
 
         export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
         if [ -e "$etc/key" ]; then
             export GIT_SSH_COMMAND="ssh -i $etc/key -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$etc/known_hosts"
         fi
+        # Git chooses the program that verifies by the text of the signature. Only
+        # SSH counts here.
         repo() {
-            git -C source.git -c transfer.fsckObjects=true -c gpg.format=ssh \
+            git -C source.git -c transfer.fsckObjects=true \
+                -c gpg.program=false -c gpg.x509.program=false \
                 -c gpg.ssh.allowedSignersFile="$etc/signers" "$@"
         }
 
-        # Without an answer of the source, the machine keeps its release.
+        # Without an answer of the source, the machine works with the tags that
+        # it has.
         failed=0
-        [ -d source.git ] || git init --quiet --bare source.git
+        git init --quiet --bare source.git
         repo fetch --quiet --no-tags "$repository" "+refs/tags/$track/*:refs/tags/$track/*" || failed=1
 
         # The newest tag with a good signature. The number has to grow, and the
@@ -122,7 +131,7 @@ systemd.unit "site-pull.service":
 
         [Service]
         Type=oneshot
-        ExecStart=/usr/local/lib/site-pull/pull.sh "$repository" "$track" "$entry" "$host"
+        ExecStart=/usr/local/lib/site-pull/pull.sh
         StateDirectory=site-pull
         StateDirectoryMode=0700
         CacheDirectory=site-pull

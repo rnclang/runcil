@@ -94,8 +94,8 @@ The script takes the tag with the highest number that is good:
 - The number is higher than the last one. It has at most 9 digits and no zero
   at the beginning.
 
-A tag that is not good is refused, and the machine keeps its release. The same
-holds if the repository does not answer. In both cases the service ends as
+A tag that is not good is refused. If the repository does not answer, the script
+works with the tags that it already has. In both cases the service ends as
 failed, so that `systemctl --failed` shows it, but the machine is still
 compared with its release and repaired.
 
@@ -112,8 +112,15 @@ cat /var/lib/site-pull/current
 runcil history --last
 ```
 
-Before you run a scenario by hand on the machine, stop the timer with
-`systemctl stop site-pull.timer`. Start it again after that.
+Before you run a scenario by hand on the machine, stop the timer, and wait until
+a run that is at work has ended:
+
+```sh
+systemctl stop site-pull.timer
+while [ "$(systemctl is-active site-pull.service)" = activating ]; do sleep 1; done
+```
+
+Start the timer again after that.
 
 ## Limits
 
@@ -130,6 +137,8 @@ Before you run a scenario by hand on the machine, stop the timer with
   root too.
 - **A restart.** A scenario must not restart the service `site-pull` or the
   machine: this ends its own run. Restarting the timer is fine.
+- **A new machine** has no last number. Until its first release, somebody who can
+  write to the repository can hide the new releases from it and show an old one.
 - **Reports.** Nobody is told about a failure. Let your monitoring look at the
   state of the service.
 
@@ -137,9 +146,11 @@ Before you run a scenario by hand on the machine, stop the timer with
 
 ```sh
 systemctl disable --now site-pull.timer
+systemctl stop site-pull.service
 rm /etc/systemd/system/site-pull.service /etc/systemd/system/site-pull.timer
 systemctl daemon-reload
 rm -r /etc/site-pull /usr/local/lib/site-pull /var/lib/site-pull /var/cache/site-pull
 ```
 
-What the scenarios made on the machine stays.
+The second command ends a run that is at work. What the scenarios made on the
+machine stays.
