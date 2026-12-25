@@ -117,7 +117,8 @@ Success: 1 ok, 0 changed, 0 skipped, 0 failed in 0.0s
 
 Parameters are options of the command line. `runcil run motd.rcl --help`
 shows them with their comments. [Run](docs/run.md) describes the build cache,
-secrets and argument files.
+secrets and argument files. [A machine that follows a repository](docs/pull.md)
+shows how a server runs its scenario by itself, with a timer of systemd.
 
 ### Run a part of it
 

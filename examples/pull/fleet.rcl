@@ -1,0 +1,17 @@
+## Makes every host of an inventory follow the signed tags of a repository.
+
+import "./install.rcl" as install
+
+param self: Host
+
+## The address of the repository for git fetch.
+param repository: string
+
+## The keys that may sign a release, in the form of allowed_signers of OpenSSH.
+param signers: string
+
+install:
+    title: "Install the timer on $(self.name)"
+    repository: repository
+    signers: signers
+    host: self.name
