@@ -7,7 +7,7 @@
 #![allow(dead_code)] // Each test program uses a part of it.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -46,9 +46,20 @@ pub fn host() -> (&'static str, &'static str) {
     }
 }
 
+/// Writes a script. Another process does it: a test in another thread can start
+/// a process at any moment, which inherits the open files of this one, and
+/// Linux does not start a program that is open for writing.
 pub fn executable(path: &Path, text: &str) {
-    fs::write(path, text).expect("write a script");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start sh");
+    let mut input = writer.stdin.take().expect("a pipe");
+    input.write_all(text.as_bytes()).expect("write a script");
+    drop(input);
+    assert!(writer.wait().expect("wait for sh").success());
 }
 
 impl World {
