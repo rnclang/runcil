@@ -307,6 +307,46 @@ for source in collect collect-map records empty-list empty-map collect-duplicate
     compare "$source-merged" "$source-objects"
 done
 
+# The arguments that an inventory gives one host: the groups in the order of
+# their names, then the host. A run on the host takes them as a file.
+mkdir hosts
+cat >hosts/site.rcl <<'EOF'
+param workers: int
+param zone: string = "none"
+param release: string
+param self: Host
+
+output: "$(self.name) $workers $zone $release"
+EOF
+cat >hosts/hosts.yaml <<'EOF'
+hosts:
+  web1: {groups: [web, all], vars: {workers: 8, other: 1}}
+  web2: {address: 10.0.0.2, groups: [web, all]}
+  bad: {vars: {workers: "8"}}
+groups:
+  all: {vars: {workers: 1, zone: a}}
+  web: {vars: {workers: 4, zone: b}}
+EOF
+args=(inventory args --inventory hosts/hosts.yaml)
+for host in web1:8 web2:4; do
+    name=${host%:*}
+    capture "args-$name" "$runcil" "${args[@]}" --host "$name" hosts/site.rcl
+    test "$(cat "args-$name.status")" = 0
+    grep -Fxq "runcil: $name: no value for release, which the scenario requires: a run has to get it in another way" "args-$name.log"
+    capture "run-$name" "$runcil" run hosts/site.rcl --args-file "args-$name.out" --release 1.2
+    test "$(cat "run-$name.out")" = "\"$name ${host#*:} b 1.2\""
+done
+capture args-json "$runcil" "${args[@]}" --host web1 --format json hosts/site.rcl
+cp args-json.out args.json
+capture run-json "$runcil" run hosts/site.rcl --args-file args.json --release 1.2
+compare run-web1 run-json
+capture args-bad "$runcil" "${args[@]}" --host bad hosts/site.rcl
+test "$(cat args-bad.status)" = 1
+grep -Fxq 'runcil: hosts/hosts.yaml: bad: RCL6103 /workers: expected int, found String' args-bad.log
+capture args-none "$runcil" "${args[@]}" --host web hosts/site.rcl
+test "$(cat args-none.status)" = 2
+grep -Fxq 'runcil: hosts/hosts.yaml: the inventory has no host web' args-none.log
+
 # Read a later binding through a nested record and use it in a collection.
 cat >inventory.rcl <<'EOF'
 param env: string

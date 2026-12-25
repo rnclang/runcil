@@ -109,7 +109,85 @@ values:
 output: @outputs@
 "#;
 
+/// The scenario of [`Wrapper::arguments`]. Each list has an entry if the
+/// inventory has the host.
+const ARGUMENTS: &str = r#"import @path as entry
+
+param inventory: Inventory
+param host: string
+
+values:
+    found: collect
+        each: h in inventory.hosts
+        when: h.name == host
+        item: @merged
+    bound: [bind[entry.Args](a) for a in found]
+
+output:
+    names: [keys(a) for a in found]
+    text: [@text for a in found]
+    fits: len(bound)
+"#;
+
 impl Wrapper {
+    /// A scenario that opens no session and gives the arguments of one host
+    /// for the scenario `entry`: those that the wrapper takes from the
+    /// inventory (inventory.md, section 5.3), as the text of an argument
+    /// file, in JSON or in YAML.
+    pub fn arguments(entry: &Plan, json: bool) -> Wrapper {
+        let params = params(entry);
+        let names = list(params.iter().map(|(name, _)| *name));
+        let hosts: Vec<String> = params
+            .iter()
+            .filter(|(_, ty)| is_host(ty))
+            .map(|(name, _)| format!("{}: h", literal(name)))
+            .collect();
+        let merged = match hosts.is_empty() {
+            true => format!("pick(h.vars, {names})"),
+            false => format!(
+                "merge(pick(h.vars, {names}), map[any] {{{}}})",
+                hosts.join(", ")
+            ),
+        };
+        let text = if json {
+            "json(a, indent: 2)"
+        } else {
+            "yaml(a)"
+        };
+        Wrapper {
+            source: ARGUMENTS
+                .replace("@path", &path(entry))
+                .replace("@merged", &merged)
+                .replace("@text", text),
+            identity: String::new(),
+            origins: Vec::new(),
+        }
+    }
+
+    /// Lets the arguments of `entry` in the checked plan of
+    /// [`Wrapper::arguments`] miss a required parameter: an inventory does not
+    /// have to give all of them. Returns the names of those parameters.
+    pub fn leave_out(entry: &Plan, plan: &mut Plan) -> Vec<String> {
+        let names: Vec<&str> = params(entry).iter().map(|(name, _)| *name).collect();
+        for ty in &mut plan.types {
+            let is_args = ty.name.starts_with("module.") && ty.name.ends_with(".args");
+            if is_args
+                && ty
+                    .fields
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .eq(names.iter().copied())
+            {
+                ty.fields.iter_mut().for_each(|f| f.optional = true);
+            }
+        }
+        let params = entry.scenario.params.iter();
+        params
+            .filter(|p| p.default.is_none())
+            .map(|p| entry.variables[p.var as usize].name.clone())
+            .collect()
+    }
+
     /// The wrapper of the scenario `entry`, which passed the check, for the
     /// options `login`.
     pub fn new(entry: &Plan, login: &Login) -> Wrapper {
@@ -120,13 +198,7 @@ impl Wrapper {
             .map(|s| &entry.variables[s.var as usize])
             .map(|v| (v.name.as_str(), v.ty.source_name()))
             .collect();
-        let params: Vec<(&str, &Type)> = entry
-            .scenario
-            .params
-            .iter()
-            .map(|p| &entry.variables[p.var as usize])
-            .map(|v| (v.name.as_str(), &v.ty))
-            .collect();
+        let params = params(entry);
         let names = Names {
             taken: params
                 .iter()
@@ -134,15 +206,13 @@ impl Wrapper {
                 .chain(secrets.iter().map(|(name, _)| *name))
                 .collect(),
         };
-        let host = |ty: &Type| matches!(ty, Type::Record(name) if name == "core/Host");
-        let file = rcl_plan::made_from(&entry.scenario.file);
 
         let mut text = PARAMS
-            .replace("@path", &literal(&format!("./{file}")))
+            .replace("@path", &path(entry))
             .replace("@value names", &list(params.iter().map(|(n, _)| *n)))
             .replace(
                 "@value hostParams",
-                &list(params.iter().filter(|(_, ty)| host(ty)).map(|(n, _)| *n)),
+                &list(params.iter().filter(|(_, ty)| is_host(ty)).map(|(n, _)| *n)),
             )
             .replace(
                 "@value user",
@@ -266,6 +336,25 @@ impl Wrapper {
             origins: origins.collect(),
         });
     }
+}
+
+/// The parameters of the scenario `entry` with their types.
+fn params(entry: &Plan) -> Vec<(&str, &Type)> {
+    let params = entry.scenario.params.iter();
+    params
+        .map(|p| &entry.variables[p.var as usize])
+        .map(|v| (v.name.as_str(), &v.ty))
+        .collect()
+}
+
+fn is_host(ty: &Type) -> bool {
+    matches!(ty, Type::Record(name) if name == "core/Host")
+}
+
+/// The path of `entry` in an import of a file next to it, as a literal.
+fn path(entry: &Plan) -> String {
+    let file = rcl_plan::made_from(&entry.scenario.file);
+    literal(&format!("./{file}"))
 }
 
 /// The sessions of a group over the hosts, and the target of its steps.
