@@ -363,8 +363,8 @@ mysql() {
         sleep 1
     done
     case $1 in
-    mariadb*) socket="create user socket@localhost identified via unix_socket" ;;
-    *) socket="install plugin auth_socket soname 'auth_socket.so'; create user socket@localhost identified with auth_socket" ;;
+    mariadb*) socket="create user socket@localhost identified via unix_socket; install soname 'auth_ed25519'; create user kept@localhost identified via ed25519 using password('one') or mysql_native_password using password('two')" ;;
+    *) socket="install plugin auth_socket soname 'auth_socket.so'; create user socket@localhost identified with auth_socket; create user kept@localhost identified with sha256_password by 'one'" ;;
     esac
     sql "create database my_app; create table my_app.t (a int); $socket"
     run() {
@@ -382,6 +382,7 @@ mysql() {
   "boss": [true, false, true, false, true, false, true, true, false],
   "passwords": [true, false, true, false],
   "socket": [true, false],
+  "kept": true,
   "nobody": true,
   "removed": [true, false, true, false]
 }

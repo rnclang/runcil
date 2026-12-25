@@ -1,6 +1,6 @@
 # Accounts, passwords and databases of a MySQL or MariaDB server. Every step
 # stands twice, and the second one has nothing to do. The table my_app.t and
-# the account "socket", which logs in without a password, exist.
+# the accounts "socket", which logs in without a password, and "kept" exist.
 import "std/mysql" as mysql
 
 param options: string
@@ -132,6 +132,16 @@ mysql.password "socket" as sameSocket:
     using:
         password: first
 
+# The server cannot compare what it keeps for this account.
+mysql.password "kept" as kept:
+    optionFile: options
+
+    using:
+        password: second
+
+    policy:
+        allowFail: true
+
 mysql.password "nobody" as nobody:
     optionFile: options
 
@@ -152,5 +162,6 @@ outputs:
     boss: [boss.changed, sameBoss.changed, noOption.changed, sameNoOption.changed, lessBoss.changed, sameLessBoss.changed, passing.changed, bossAgain.changed, sameBossAgain.changed]
     passwords: [password.changed, samePassword.changed, otherPassword.changed, sameOtherPassword.changed]
     socket: [socket.changed, sameSocket.changed]
+    kept: kept.failed
     nobody: nobody.failed
     removed: [dropped.changed, gone.changed, removed.changed, removedAgain.changed]
