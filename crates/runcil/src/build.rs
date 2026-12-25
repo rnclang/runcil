@@ -138,6 +138,9 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         _ => Stop::Program,
     };
     let set = Toolset::resolve(&toolchain, options.target)?;
+    if options.manifest.is_some() {
+        set.verify()?;
+    }
     let ir = rcl_llvm::generate_with_resources(&plan, &set.pack, &input.store).map_err(llvm)?;
     let read = |path: &Path| std::fs::read(path).map_err(|e| unreadable(path, &e));
     // Only a program goes into the cache.
@@ -210,6 +213,21 @@ impl Toolset {
             lld: program("lld")?,
         };
         Ok(Toolset { parts, pack, tools })
+    }
+
+    /// Compares the files of both parts with their digests. A build does not:
+    /// a part of the cache was checked when it was unpacked.
+    fn verify(&self) -> Result<(), Failure> {
+        let parts = [&self.parts.kit, &self.parts.pack];
+        let problems: Vec<String> = parts.iter().flat_map(|part| part.verify()).collect();
+        if problems.is_empty() {
+            return Ok(());
+        }
+        Err(Failure::Error(format!(
+            "the toolchain is damaged, so the build has no manifest:\n  {}\n\
+             Run runcil toolchain verify.",
+            problems.join("\n  ")
+        )))
     }
 
     /// The key of the program of the module `ir` in the build cache.
@@ -389,7 +407,9 @@ fn check_reserved(root: &Path, name: &str, output: &Path) -> Result<(), Failure>
     if file.exists() {
         return check_output(&file, output);
     }
-    if output.file_name().is_some_and(|n| n == name) && same(parent(output), root) {
+    // Some disks ignore the case of a name.
+    let is_name = |n: &std::ffi::OsStr| n.eq_ignore_ascii_case(name);
+    if output.file_name().is_some_and(is_name) && same(parent(output), root) {
         return Err(Failure::Input(format!(
             "{}: {name} is a file of the project, choose another path with -o",
             output.display()

@@ -134,8 +134,11 @@ runcil build -o site --target linux/amd64 --manifest site.manifest.json site.rcl
 | `tool` | The name and the version of the tool |
 | `language` | The language version |
 | `pack` | The SHA-256 of the archive of the pack, as in `toolchain.lock`. For a pack from `RUNCIL_TOOLCHAIN` it is that of its `pack.json` |
-| `verified` | `false` if the kit or the pack came from `RUNCIL_TOOLCHAIN`, where `runcil` checks no digest |
+| `verified` | `false` if the kit or the pack came from `RUNCIL_TOOLCHAIN`: no released archive vouches for it |
 | `entry`, `files` | The entry file, and the SHA-256 of every file of the project that is in the program, as in the [record of a run](https://github.com/rnclang/rnclang/blob/master/spec/tool.md) |
+
+With `--manifest`, `runcil` compares the files of the kit and of the pack with
+their digests before it builds, and a damaged one ends the command.
 
 The manifest has no time, no path of the machine that built it and no digest of
 the kit, which is another one on each system. So a second build gives the same
