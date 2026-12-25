@@ -96,7 +96,7 @@ pub enum Out {
 }
 
 /// The modules of the subset, by their short names.
-const MODULES: [&str; 42] = [
+const MODULES: [&str; 43] = [
     "apt",
     "dnf",
     "yum",
@@ -130,6 +130,7 @@ const MODULES: [&str; 42] = [
     "reboot",
     "sysctl",
     "timezone",
+    "hostname",
     "unarchive",
     "cron",
     "ini_file",
@@ -286,6 +287,7 @@ pub fn call(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Res
         "yum_repository" => yum_repository(p, args, line)?,
         "sysctl" => sysctl(p, args, line)?,
         "timezone" => timezone(p, args, line)?,
+        "hostname" => hostname(p, args, line)?,
         "cron" => cron(p, args, line)?,
         "ini_file" => ini_file(p, args, line)?,
         "git" => git(p, args, line)?,
@@ -1879,9 +1881,6 @@ fn authorized_key(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
     Ok(vec![Op::host(step)])
 }
 
-/// Sets another time zone than the system has.
-const TIMEZONE: &str = r#"[ "$(timedatectl show -p Timezone --value)" = "$1" ] || { timedatectl set-timezone "$1" && echo changed; }"#;
-
 /// `sysctl`: `sysctl.value`.
 fn sysctl(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     only_off(p, args, &["ignoreerrors"], line)?;
@@ -2126,22 +2125,29 @@ fn unpack_with_mode(
     Ok(vec![Op::command(step)])
 }
 
-/// `timezone`: `timedatectl`, if the system has another zone.
+/// `timezone`: `system.timeZone`.
 fn timezone(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
     if args.has(&["hwclock", "rtc"]) {
         return Err("hwclock of timezone is not converted".into());
     }
     let name = required(p, args, &["name"], line)?;
+    let alias = p.import("std/system");
+    let step = Step::new(&format!("{alias}.timeZone"), Some(name));
+    Ok(vec![Op::host(step)])
+}
+
+/// `hostname`: `system.hostName`, which writes the file and the kernel itself,
+/// so it needs no strategy.
+fn hostname(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reason> {
+    args.ignore(&["use"]);
+    let name = required(p, args, &["name"], line)?;
     p.note(
         line,
-        "the step calls timedatectl, so it needs systemd: without it Ansible writes /etc/localtime itself".into(),
+        "the facts of the machine keep the old host name for the rest of the run".into(),
     );
-    let words = ["sh", "-c", TIMEZONE, "sh"].map(source::string);
-    let step = Step::new("exec", Some(format!("[{}, {name}]", words.join(", "))));
-    Ok(vec![Op {
-        changed: Some("result.text != \"\"".into()),
-        ..Op::command(step)
-    }])
+    let alias = p.import("std/system");
+    let step = Step::new(&format!("{alias}.hostName"), Some(name));
+    Ok(vec![Op::host(step)])
 }
 
 /// `cron`: `cron.job`, which finds the entries of Ansible by their comment
