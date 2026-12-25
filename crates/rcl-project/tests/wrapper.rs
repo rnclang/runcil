@@ -47,6 +47,33 @@ fn wrapped(entry: &str, login: &Login) -> (Plan, String) {
     (plan, wrapper.source)
 }
 
+#[test]
+fn the_arguments_of_a_host_can_miss_a_required_parameter() {
+    // The second entry has names of the source around it, and no host.
+    let other = "param found: string\nparam h: int = 1\nparam a: bool\nmessage found\n";
+    for (entry, required) in [
+        (ENTRY, &["user", "self"][..]),
+        (other, &["found", "a"]),
+        ("message \"x\"\n", &[]),
+    ] {
+        for json in [false, true] {
+            let limits = Limits::default();
+            let project = Project::memory(entry, &[], &target(), limits).unwrap();
+            let entry_plan = plan(&project, Some("linux"));
+            let wrapper = Wrapper::arguments(&entry_plan, json);
+            let project = Project::wrapped_memory(&wrapper, entry, &[], &target(), limits).unwrap();
+            let mut plan = plan(&project, None);
+            assert_eq!(Wrapper::leave_out(&entry_plan, &mut plan), required);
+            plan.validate().unwrap();
+            let mut args = plan.types.iter().filter(|t| t.name.ends_with(".args"));
+            let fields = &args.next().expect("the type of the arguments").fields;
+            assert_eq!(fields.len(), entry_plan.scenario.params.len());
+            assert!(fields.iter().all(|f| f.optional), "{fields:?}");
+            assert!(plan.scenario.secrets.is_empty(), "it asks for no secret");
+        }
+    }
+}
+
 /// Every option of a run over an inventory, one bit each.
 fn login(bits: u32) -> Login {
     let is = |bit: u32| bits & 1 << bit != 0;

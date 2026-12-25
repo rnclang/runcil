@@ -8,6 +8,7 @@
 // The macros panic if the reader of the output has ended. See `print`.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod arguments;
 mod build;
 mod cache;
 mod convert;
@@ -61,6 +62,8 @@ Commands:
   build [options] scenario.rcl
                         Build a scenario into a program for this machine or
                         another target
+  inventory args --inventory file --host name scenario.rcl
+                        Print the arguments that an inventory gives one host
   convert path... -o dir
                         Convert Ansible playbooks into Runcil source
   history [--history dir] [--last | id]
@@ -115,7 +118,7 @@ pub mod status {
 }
 
 /// The help of each command.
-const HELP: [(&str, &str); 15] = [
+const HELP: [(&str, &str); 16] = [
     (
         "check",
         "usage: runcil check [options] path...
@@ -339,6 +342,37 @@ scenario for the same target and link mode links nothing.
 ",
     ),
     (
+        "inventory",
+        "usage: runcil inventory args --inventory file --host name [options]
+                             scenario.rcl
+
+Prints the arguments that a run over the inventory gives one host for the
+scenario: the values in vars of the host and of its groups that name a
+parameter, and the host itself for a parameter of the type Host. The output
+is an argument file. A program that runs on the host takes it with
+--args-file.
+
+  --inventory file         The inventory. - reads it from standard input
+  --host name              The name of a host of the inventory
+  --format yaml|json       The form of the output (default yaml)
+  --os name                The profile of the hosts, linux (default) or
+                           darwin, as for a run over an inventory
+  --offline                Never fetch a kit or a pack
+  --no-cache               Do not use the build cache
+  --project-root dir       Limit file references to this directory
+  --max-file-size size     Limit each file (default 256MiB)
+  --max-project-size size  Limit the project (default 1GiB)
+
+A value that does not fit its parameter is an error, as in a run. A required
+parameter without a value is reported on standard error: a run has to get it
+in another way. Nothing connects to the host.
+
+Exit with 0 on success, 1 for a value that does not fit, 2 for invalid
+options, an error of the inventory or a host that it does not have, and 3 for
+an error in the scenario.
+",
+    ),
+    (
         "history",
         "usage: runcil history [--history dir] [--last | id]
 
@@ -503,6 +537,7 @@ fn start(args: &[&str]) -> Result<u8, Failure> {
                 "cancel" => remote::cancel(rest),
                 "build" => build::build(rest),
                 "history" => history::history(rest),
+                "inventory" => arguments::inventory(rest),
                 "convert" => convert::convert(rest),
                 "cache" => cache::cache(rest),
                 "version" => version(rest),

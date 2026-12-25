@@ -844,6 +844,42 @@ fn build_without_a_toolchain() {
             1,
             no_toolchain,
         ),
+        (
+            &["inventory", "args", "--inventory=h", "--host=a", "good.rcl"],
+            &[],
+            1,
+            no_toolchain,
+        ),
+        (
+            &["inventory", "args", "--host=a", "good.rcl"],
+            &[],
+            2,
+            "runcil: inventory args needs --inventory\n",
+        ),
+        (
+            &["inventory", "args", "--inventory=h", "good.rcl"],
+            &[],
+            2,
+            "runcil: inventory args needs --host\n",
+        ),
+        (
+            &["inventory", "args", "--host=a", "--host=b", "good.rcl"],
+            &[],
+            2,
+            "runcil: --host is given twice\n",
+        ),
+        (
+            &["inventory", "args", "--format=toml", "good.rcl"],
+            &[],
+            2,
+            "runcil: --format \"toml\" is neither yaml nor json\n",
+        ),
+        (
+            &["inventory", "list"],
+            &[],
+            2,
+            "runcil: unknown command \"list\" of inventory\n",
+        ),
     ];
     for (args, env, status, stderr) in rows {
         let env: Vec<(&str, &str)> = env

@@ -236,6 +236,35 @@ impl Program {
         read(&program)
     }
 
+    /// Generate, link if needed, run the program to its end and give what it
+    /// wrote.
+    pub fn output(
+        &self,
+        arg0: &str,
+        args: &[&str],
+        emit: impl FnOnce(&rcl_llvm::Pack) -> Result<String, rcl_llvm::Error>,
+    ) -> Result<std::process::Output, Failure> {
+        let dir = cache_dir()?;
+        let cache = open_cache(&dir)?;
+        let toolchain = crate::toolchain::open(&dir, self.offline, self.progress)?;
+        let set = Toolset::resolve(&toolchain, self.target)?;
+        let ir = emit(&set.pack).map_err(llvm)?;
+        let build = |work: &Path| set.build(&ir, self.link, Stop::Program, work);
+        let start = |program: &Path| {
+            Command::new(program)
+                .arg0(arg0)
+                .args(args)
+                .stdin(Stdio::inherit())
+                .output()
+                .map_err(|e| not_started(program, &e))
+        };
+        if self.no_cache {
+            return cache.scratch(|work| start(&build(work)?));
+        }
+        let (program, _held) = cache.hold(&set.key(&ir, self.link), build)?;
+        start(&program)
+    }
+
     /// Generate, link if needed and replace the current process. `sources`
     /// gives the options for the secrets, right before the program starts. It
     /// gets a function that lets the program check its command line.

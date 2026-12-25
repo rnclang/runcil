@@ -347,6 +347,44 @@ With `--name one`, this writes `{"name":"one"}`. Change the last line to
 `output: params` to include `"port":80`. Passing `--port 80` explicitly
 includes the field in both records.
 
+## The arguments of one host of an inventory
+
+A run over an inventory gives each host the values in `vars` of its groups and
+of the host itself. `runcil inventory args` prints them for one host and one
+scenario, as an argument file. It opens no connection.
+
+```sh
+runcil inventory args --inventory hosts.yaml --host web02 site.rcl
+```
+
+```yaml
+workers: 8
+zone: b
+```
+
+Use it to see which value wins, or for a program that runs on the host itself
+and has no inventory there:
+
+```sh
+runcil build -o site --target linux/amd64 site.rcl
+runcil inventory args --inventory hosts.yaml --host web02 site.rcl > web02.yaml
+scp site web02.yaml web02:
+ssh web02 ./site --args-file web02.yaml
+```
+
+- The output has the values whose names are parameters of the scenario. A
+  parameter of the type `Host` gets the host itself. A default is not in the
+  output, because the program has it.
+- A value that does not fit its parameter is the error `RCL6103`, as in a run.
+- A required parameter without a value is named on standard error. The command
+  still succeeds: the run on the host can get the value on its command line.
+- `--format json` prints JSON. The name of an argument file with JSON has to end
+  in `.json`.
+- The scenario is checked with the profile `linux`, or with that of `--os`, as
+  for a run over an inventory.
+- The inventory is a file of Runcil. [`runcil convert`](convert.md) writes one from
+  an inventory of Ansible.
+
 ## What the program gets
 
 The program takes the place of `runcil` in the same process. It has the

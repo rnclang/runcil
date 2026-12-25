@@ -426,7 +426,6 @@ pub fn checked_plan(
     options: &rcl_project::Options,
     run: Option<&Run<'_>>,
 ) -> Result<Option<Input>, Failure> {
-    let contracts = rcl_contract::spec();
     let project = load(path, target, options)?;
     let mut login = run.and_then(|run| run.login).cloned();
     if let Some((run, hosts)) = run.zip(project.hosts())
@@ -442,10 +441,74 @@ pub fn checked_plan(
     // The steps of a scenario in the wrapper work on the hosts, and they
     // have one profile (inventory.md, section 5.5).
     let os = login.map(|l| l.os.clone().unwrap_or_else(|| "linux".to_owned()));
+    let Some(checked) = checked_entry(path, &project, target, os)? else {
+        return Ok(None);
+    };
+    let Some(login) = login else {
+        return Ok(Some(Input::from((project, checked))));
+    };
+
+    let entry = checked.plan;
+    let wrapper = Wrapper::new(&entry, login);
+    let (project, mut checked) = wrapped(path, &wrapper, target, options)?;
+    wrapper.complete(&entry, &mut checked.plan);
+    let mut input = Input::from((project, checked));
+    input.wrapper = Some(wrapper);
+    input.inventory = inventory;
+    Ok(Some(input))
+}
+
+/// What `inventory args` builds for a scenario.
+pub struct HostArguments {
+    pub plan: rcl_plan::Plan,
+    pub store: rcl_plan::ResourceStore,
+    /// The parameters of the scenario without a default.
+    pub required: Vec<String>,
+}
+
+/// Checks an entry as for a run over an inventory whose hosts have the profile
+/// `os`, and writes the scenario that gives the arguments of one host.
+pub fn host_arguments(
+    path: &Path,
+    target: &Target,
+    options: &rcl_project::Options,
+    os: Option<String>,
+    json: bool,
+) -> Result<Option<HostArguments>, Failure> {
+    let project = load(path, target, options)?;
+    let os = os.unwrap_or_else(|| "linux".to_owned());
+    let Some(checked) = checked_entry(path, &project, target, Some(os))? else {
+        return Ok(None);
+    };
+    if project.takes_inventory() {
+        return Err(Failure::Input(format!(
+            "{}: the scenario takes the whole inventory, and no host has arguments of its own",
+            path.display()
+        )));
+    }
+    let entry = checked.plan;
+    let wrapper = Wrapper::arguments(&entry, json);
+    let (project, mut checked) = wrapped(path, &wrapper, target, options)?;
+    Ok(Some(HostArguments {
+        required: Wrapper::leave_out(&entry, &mut checked.plan),
+        plan: checked.plan,
+        store: project.into_resources(),
+    }))
+}
+
+/// Checks the entry `path` of `project`, and prints its errors. `os` is the
+/// profile of the hosts of an inventory.
+fn checked_entry(
+    path: &Path,
+    project: &Project,
+    target: &Target,
+    os: Option<String>,
+) -> Result<Option<rcl_check::Checked>, Failure> {
+    let contracts = rcl_contract::spec();
     let checked = match project.check_profiles(&contracts, &profiles_of(target, os)?) {
         Ok(checked) => checked,
         Err(diags) => {
-            report_project(&project, path, diags);
+            report_project(project, path, diags);
             return Ok(None);
         }
     };
@@ -462,16 +525,20 @@ pub fn checked_plan(
             path.display()
         )));
     }
-    let Some(login) = login else {
-        return Ok(Some(Input::from((project, checked))));
-    };
+    Ok(Some(checked))
+}
 
-    let entry = checked.plan;
-    let wrapper = Wrapper::new(&entry, login);
+/// The project of the entry `path` inside of `wrapper`, and its plan.
+fn wrapped(
+    path: &Path,
+    wrapper: &Wrapper,
+    target: &Target,
+    options: &rcl_project::Options,
+) -> Result<(Project, rcl_check::Checked), Failure> {
     let project =
-        Project::wrapped(path, &wrapper, target, options).map_err(|e| not_loaded(path, e))?;
-    let mut checked = project
-        .check_profiles(&contracts, &profiles_of(target, None)?)
+        Project::wrapped(path, wrapper, target, options).map_err(|e| not_loaded(path, e))?;
+    let checked = project
+        .check_profiles(&rcl_contract::spec(), &profiles_of(target, None)?)
         .map_err(|diags| {
             // The entry scenario passed the check, so this is an error of
             // this program.
@@ -481,11 +548,7 @@ pub fn checked_plan(
                 lines.join("; ")
             ))
         })?;
-    wrapper.complete(&entry, &mut checked.plan);
-    let mut input = Input::from((project, checked));
-    input.wrapper = Some(wrapper);
-    input.inventory = inventory;
-    Ok(Some(input))
+    Ok((project, checked))
 }
 
 /// Whether a run on this machine can have a play for `hosts` (tool.md, section
