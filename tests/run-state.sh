@@ -1,10 +1,11 @@
 #!/bin/bash
 # Runs the state operations of the prelude on real systems: package,
 # package.upgrade, user and user.group in containers with every package
-# manager, and service in a container with OpenRC and, with SYSTEMD=1, on this
-# machine. The conformance cases answer these calls with recorded texts, so
-# only this test notices that a tool takes other options or prints something
-# else. After each step the system itself is asked what is true.
+# manager, std/postgres with real servers, and service in a container with
+# OpenRC and, with SYSTEMD=1, on this machine. The conformance cases answer
+# these calls with recorded texts, so only this test notices that a tool takes
+# other options or prints something else. After each step the system itself is
+# asked what is true.
 #
 # usage: run-state.sh runcil target
 #
@@ -21,7 +22,8 @@ prefix=runcil-state-$$
 unit=/etc/systemd/system/runcil-state.service
 
 # Image, package manager, and the package with useradd. The images are old
-# where a tag for that exists, so that their packages have newer versions.
+# where a tag for that exists, so that their packages have newer versions. An
+# image with a server has the name of its test instead of a package manager.
 systems="debian:12.5 apt passwd
 debian:13 apt passwd
 ubuntu:noble-20240423 apt passwd
@@ -32,7 +34,9 @@ amazonlinux:2 yum shadow-utils
 opensuse/leap:15.6 zypper shadow
 alpine:3.20.0 apk shadow
 alpine:3.22.0 apk shadow
-archlinux:base pacman shadow"
+archlinux:base pacman shadow
+postgres:13 postgres
+postgres:18-alpine postgres"
 
 old_tree=https://archive.archlinux.org/packages/t/tree/tree-2.2.1-1-x86_64.pkg.tar.zst
 
@@ -49,7 +53,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for name in package upgrade users service; do
+for name in package upgrade users service postgres; do
     "$runcil" build --target "$target" -o "$work/$name" "$sources/$name.rcl"
 done
 
@@ -278,10 +282,59 @@ system() {
     upgrade
 }
 
+postgres() {
+    local expected secrets
+    box=$prefix-$(echo "$1" | tr -c 'a-z0-9.\n' '-')
+    dir=$work/files-$box
+    programs=/runcil
+    mkdir "$dir"
+    # The server logs every statement, and its log must not have the passwords.
+    $docker run --detach --name "$box" --env POSTGRES_PASSWORD=x "$1" \
+        -c shared_preload_libraries=pg_stat_statements -c log_statement=all \
+        -c log_min_duration_statement=0 >/dev/null
+    for _ in $(seq 60); do
+        # The server listens on TCP only when its setup is over.
+        inside psql -h 127.0.0.1 -U postgres -c 'select 1' >/dev/null 2>&1 && break
+        sleep 1
+    done
+    inside psql -U postgres -qc 'create extension pg_stat_statements'
+    inside mkdir /runcil
+    $docker cp --quiet "$work/postgres" "$box:/runcil/postgres"
+    secrets=(--secret-env first=FIRST --secret-env second=SECOND)
+    run() {
+        $docker exec --user postgres --env FIRST="geheim-eins'" --env SECOND="geheim zwei \\" \
+            "$box" /runcil/postgres "$@" "${secrets[@]}" >"$dir/out" 2>"$dir/err" ||
+            fail "postgres $*: the program failed"
+    }
+    expected=$(jq -cS . <<'JSON'
+{
+  "roles": [true, false, true],
+  "passwords": [true, false, true],
+  "databases": [true, false, true],
+  "refused": "postgres.database: app-db has the encoding UTF8, and that cannot change",
+  "after": ["f|f|5", "postgres|UTF8|C"],
+  "removed": [true, false, true, false]
+}
+JSON
+    )
+    run --dry-run
+    want "the roles after a dry run" "$(inside psql -U postgres -XAtqc "select count(*) from pg_roles where rolname like 'App%'")" 0
+    run
+    want "a role, a password and a database" "$(jq -cS . "$dir/out")" "$expected"
+    $docker logs "$box" >"$dir/log" 2>&1
+    # In hexadecimal digits too: 67656865696d.
+    want "passwords in the log" "$(grep -c 'geheim\|67656865696d' "$dir/log" || true)" 0
+    want "passwords in pg_stat_statements" "$(inside psql -U postgres -XAtqc "select count(*) from pg_stat_statements where query ~ 'geheim|67656865696d'")" 0
+}
+
 pids=
 while read -r image tool shadow; do
     log=$work/log-$(echo "$image" | tr -c 'a-z0-9.\n' '-')
-    (system "$image" "$tool" "$shadow") </dev/null >"$log" 2>&1 &
+    if [ "$tool" = postgres ]; then
+        (postgres "$image") </dev/null >"$log" 2>&1 &
+    else
+        (system "$image" "$tool" "$shadow") </dev/null >"$log" 2>&1 &
+    fi
     pids="$pids $!:$image:$log"
 done <<<"$systems"
 
