@@ -360,13 +360,7 @@ pub fn mysql_user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
     if opt_bool(p, args, &["append_privs"], line)? == Some(true) {
         return Err("append_privs of mysql_user is not converted: mysql.user gives exactly the rights that the step names for an object, so name all of them".into());
     }
-    let off = [
-        "host_all",
-        "subtract_privs",
-        "encrypted",
-        "force_context",
-        "locked",
-    ];
+    let off = ["host_all", "subtract_privs", "encrypted", "force_context"];
     only_off(p, args, &off, line)?;
     let without = [
         "plugin",
@@ -378,6 +372,7 @@ pub fn mysql_user(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<
         "attributes",
         "session_vars",
         "password_expire",
+        "locked",
         "password_expire_interval",
     ];
     unused(p, args, &without, line)?;
@@ -544,7 +539,11 @@ pub fn mysql_db(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op
     let names = match args.get(&["name", "db"]).ok_or("mysql_db needs name")? {
         Arg::List(items) => items,
         a => match a.literal_text() {
-            Some(text) => text.split(',').map(|n| Arg::string(n.trim())).collect(),
+            // A name under !unsafe stays one, also with braces in it.
+            Some(text) => text
+                .split(',')
+                .map(|n| a.clone().reshaped(|_| n.trim().to_owned()))
+                .collect(),
             None => vec![a],
         },
     };
@@ -563,6 +562,12 @@ pub fn mysql_db(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op
             continue;
         }
         let code = match p.left_out(&a, &Ty::Str, line)? {
+            // The field of some items is missing.
+            Some(t) if t.given.texts.iter().any(|text| old_name(text)) => format!(
+                "{} if {} has value else null",
+                new_name(&t.code),
+                t.at(level::SUM)
+            ),
             Some(t) => t.code,
             None => character_set(p, &a, line)?,
         };
@@ -593,15 +598,22 @@ pub fn mysql_db(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op
     Ok(ops)
 }
 
-/// A character set or a collation. The servers read `utf8` as `utf8mb3`, and
-/// `mysql.database` wants the name that says so.
+/// Whether a character set or a collation is one of `utf8`. The servers read
+/// it as `utf8mb3`, and `mysql.database` wants the name that says so.
+fn old_name(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text == "utf8" || text.starts_with("utf8_")
+}
+
+/// The expression that gives the new name for the text of `code`.
+fn new_name(code: &str) -> String {
+    format!("regex.replace({code}, '(?i)^utf8(_|$)', 'utf8mb3$1')")
+}
+
+/// A character set or a collation.
 fn character_set(p: &mut Play<'_>, a: &Arg, line: usize) -> Result<String, Reason> {
-    let old = |text: &str| {
-        let text = text.to_ascii_lowercase();
-        text == "utf8" || text.starts_with("utf8_")
-    };
     if let Some(text) = a.literal_text() {
-        return Ok(source::string(&if old(text) {
+        return Ok(source::string(&if old_name(text) {
             format!("utf8mb3{}", &text[4..])
         } else {
             text.to_owned()
@@ -610,12 +622,10 @@ fn character_set(p: &mut Play<'_>, a: &Arg, line: usize) -> Result<String, Reaso
     let t = p.open_text(a, line)?;
     // The default of the expression, or a text that the input gives.
     let written = matches!(a.scalar(), Some(Scalar::Template(_)))
-        && a.raw().is_some_and(|raw| raw.split(['\'', '"']).any(old));
-    if written || t.given.texts.iter().any(|text| old(text)) {
-        return Ok(format!(
-            "regex.replace({}, '(?i)^utf8(_|$)', 'utf8mb3$1')",
-            t.code
-        ));
+        && a.raw()
+            .is_some_and(|raw| raw.split(['\'', '"']).any(old_name));
+    if written || t.given.texts.iter().any(|text| old_name(text)) {
+        return Ok(new_name(&t.code));
     }
     Ok(t.code)
 }

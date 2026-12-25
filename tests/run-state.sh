@@ -344,7 +344,7 @@ mysql() {
     # passwords.
     $docker run --detach --name "$box" --env MYSQL_ROOT_PASSWORD=x "$1" \
         --general-log=1 --slow-query-log=1 --long-query-time=0 --log-output=TABLE \
-        --log-bin=log --server-id=1 >/dev/null
+        --log-bin=log --server-id=1 --performance-schema=ON >/dev/null
     printf '[client]\nuser=root\npassword=x\n' >"$dir/options"
     inside mkdir /runcil
     $docker cp --quiet "$work/mysql" "$box:/runcil/mysql"
@@ -366,6 +366,7 @@ mysql() {
     mariadb*) socket="create user socket@localhost identified via unix_socket; install soname 'auth_ed25519'; create user kept@localhost identified via ed25519 using password('one') or mysql_native_password using password('two')" ;;
     *) socket="install plugin auth_socket soname 'auth_socket.so'; create user socket@localhost identified with auth_socket; create user kept@localhost identified with sha256_password by 'one'" ;;
     esac
+    sql "update performance_schema.setup_consumers set enabled = 'YES' where name like 'events_statements_%'"
     sql "create database my_app; create table my_app.t (a int); $socket"
     run() {
         $docker exec --env FIRST="geheim-eins'\\\"" --env SECOND="geheim пароль" "$box" /runcil/mysql "$@" \
@@ -400,10 +401,13 @@ JSON
     # In hexadecimal digits too: 67656865696d. The texts below do not have the
     # word themselves.
     local word="regexp concat('gehe', 'im|676568', '65696d')"
+    want "statements in the logs and the history" "$(sql "select (select count(*) > 0 from mysql.general_log where argument like '%my\\_app%'), (select count(*) > 0 from mysql.slow_log where sql_text like '%my\\_app%'), (select count(*) > 0 from performance_schema.events_statements_history_long where sql_text like '%my\\_app%')" | tr '\t' ' ')" "1 1 1"
     want "passwords in the general log" "$(sql "select count(*) from mysql.general_log where convert(argument using utf8mb4) $word")" 0
     want "passwords in the slow log" "$(sql "select count(*) from mysql.slow_log where convert(sql_text using utf8mb4) $word")" 0
     want "passwords in the history" "$(sql "select count(*) from performance_schema.events_statements_history_long where sql_text $word")" 0
-    want "passwords in the binary log" "$(inside sh -c 'cat $(ls -d /var/lib/mysql/log.0* 2>/dev/null)' | grep -a -c 'geheim\|67656865696d' || true)" 0
+    inside sh -c 'cat /var/lib/mysql/log.0*' >"$dir/binary" || fail "there is no binary log"
+    grep -a -q my_app "$dir/binary" || fail "the binary log has no statement"
+    want "passwords in the binary log" "$(grep -a -c 'geheim\|67656865696d' "$dir/binary" || true)" 0
 }
 
 pids=
