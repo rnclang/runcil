@@ -14,5 +14,6 @@
     - copy: {dest: "{{ out }}/two", content: "{{ app | to_nice_json(indent=2, sort_keys=False) }}\n"}
     - copy: {dest: "{{ out }}/if", content: "a{{ 'x' if down }}b{{ 1 if up }}{{ true if up }}\n"}
     - shell: "printf %s {{ words | quote }} > {{ (out ~ '/shell') | quote }}"
-    - shell: "printf '%s|' \"{{ words | quote }}\" {{ 'a b' | quote }} {{ app.name | quote }} > {{ out }}/inside"
+    - shell: "printf '%s|' {{ 'a b' | quote }} {{ app.name | quote }} > {{ out }}/inside"
+    - copy: {dest: "{{ out }}/none", content: "{{ ([] + []) | to_nice_json }}\n"}
     - command: "touch {{ (out ~ '/with space') | quote }}"

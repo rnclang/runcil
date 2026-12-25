@@ -619,7 +619,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `to_json`, `to_yaml` | `json`, `yaml`. The text has other spaces than that of Python |
 | `to_nice_json` | `json(value, indent: 4)`, or the literal `indent`. A mapping keeps the order of its keys, and Ansible sorts them |
 | `to_nice_yaml` | `yaml`. The layout differs, and a note says so. The options for the layout, such as `width`, have no effect |
-| `quote` | `quote.sh`, which puts every text between quotes. In `command` and `shell` the insertion alone: it is one word already |
+| `quote` | `quote.sh`, which puts every text between quotes. In `command` and `shell` the insertion alone: it is one word already. Between other quotes, such as `"{{ x \| quote }}"`, it is reported: a shell reads its quotes as a part of the text there |
 | `from_json`, `from_yaml` | `json.decode`, `yaml.decode`, whose fields are compared with a value |
 | `b64encode`, `b64decode` | `base64.encode`, `base64.decode` |
 | `split`, `x.split(...)`, `x.strip()`, `x.lower()`, `x.upper()`, `x.replace(a, b)`, `x.startswith(a)`, `x.endswith(a)` | `split`, or `regex.split` without a separator; `trim`, `lower`, `upper`, `replace`, `startsWith`, `endsWith`. Other methods of Python are reported |

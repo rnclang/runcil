@@ -104,14 +104,51 @@ struct Macro {
     /// The parameters with their defaults.
     params: Vec<(String, Option<Expr>)>,
     body: Pieces,
-    /// The file of the macro, if it is not the template itself.
+    /// What the macro sees. None for one of the same text: it sees the values
+    /// that the names of the text have at the call.
     home: Option<Rc<Home>>,
+    /// It comes from a file that the template imports.
+    foreign: bool,
 }
 
-/// What a macro of another file sees.
+/// What a macro sees at the place where it stands.
 struct Home {
     names: Names,
     macros: HashMap<String, Macro>,
+    modules: HashMap<String, HashMap<String, Macro>>,
+    /// The number of open loops whose variables it sees.
+    seen: usize,
+}
+
+impl Home {
+    /// The macros, each of which sees what this place sees.
+    fn macros(self: &Rc<Self>) -> HashMap<String, Macro> {
+        let bound = |m: &Macro| {
+            let mut m = m.clone();
+            m.home.get_or_insert_with(|| Rc::clone(self));
+            m
+        };
+        let macros = self.macros.iter();
+        macros.map(|(name, m)| (name.clone(), bound(m))).collect()
+    }
+}
+
+/// A text that is being read, to find one that reads itself.
+#[derive(Clone)]
+enum Active {
+    Macro(Pieces),
+    File(String),
+}
+
+impl PartialEq for Active {
+    fn eq(&self, other: &Active) -> bool {
+        match (self, other) {
+            // Two macros can have the same name in different files.
+            (Active::Macro(a), Active::Macro(b)) => Rc::ptr_eq(a, b),
+            (Active::File(a), Active::File(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// Reads the pieces of a template. If it is not `strict`, it leaves out what is
@@ -126,14 +163,16 @@ struct Reader<'a> {
     depth: usize,
     macros: HashMap<String, Macro>,
     /// The files that `import` gives a name.
-    modules: HashMap<String, Rc<Home>>,
-    /// The names outside of all loops and macros, which a macro sees. None
-    /// where nothing is open.
+    modules: HashMap<String, HashMap<String, Macro>>,
+    /// The names outside of the loops of this text, which a macro of it sees.
+    /// None where no loop is open.
     outside: Option<Names>,
-    /// The names of the loops that are open.
+    /// The names of the loops that are open, also around this text.
     loops: Vec<String>,
+    /// The number of the loops around this text.
+    seen: usize,
     /// The macros and the files that are being read.
-    active: Vec<String>,
+    active: Vec<Active>,
     count: Rc<Cell<usize>>,
 }
 
@@ -150,14 +189,33 @@ impl<'a> Reader<'a> {
             modules: HashMap::new(),
             outside: None,
             loops: Vec::new(),
+            seen: 0,
             active: Vec::new(),
             count: Rc::default(),
         }
     }
 
-    /// A reader of other pieces, which `what` names, inside of this one.
-    fn inner(&self, pieces: Pieces, what: String, depth: usize) -> Result<Reader<'a>, Reason> {
-        if self.active.contains(&what) {
+    /// What a macro sees that stands in this text outside of its loops.
+    fn home(&self, names: &Names) -> Rc<Home> {
+        Rc::new(Home {
+            names: self.outside.as_ref().unwrap_or(names).clone(),
+            macros: self.macros.clone(),
+            modules: self.modules.clone(),
+            seen: self.seen,
+        })
+    }
+
+    /// A reader of other pieces inside of this one, with the macros that `home`
+    /// sees. `what` names the pieces.
+    fn inner(
+        &self,
+        pieces: Pieces,
+        what: &str,
+        part: Active,
+        depth: usize,
+        home: &Rc<Home>,
+    ) -> Result<Reader<'a>, Reason> {
+        if self.active.contains(&part) {
             return Err(format!("{what} reads itself, which is not converted"));
         }
         self.count.set(self.count.get() + 1);
@@ -165,7 +223,7 @@ impl<'a> Reader<'a> {
             return Err("the template calls too many macros".into());
         }
         let mut active = self.active.clone();
-        active.push(what);
+        active.push(part);
         Ok(Reader {
             pieces,
             at: 0,
@@ -173,10 +231,11 @@ impl<'a> Reader<'a> {
             blocks: self.blocks,
             files: self.files,
             depth,
-            macros: self.macros.clone(),
-            modules: self.modules.clone(),
-            outside: self.outside.clone(),
+            macros: home.macros(),
+            modules: home.modules.clone(),
+            outside: None,
             loops: self.loops.clone(),
+            seen: self.loops.len(),
             active,
             count: Rc::clone(&self.count),
         })
@@ -430,7 +489,7 @@ impl<'a> Reader<'a> {
         let (name, found) = match f {
             Expr::Name(name) => (name, self.macros.get(name)?),
             Expr::Attr(of, name) => match of.as_ref() {
-                Expr::Name(module) => (name, self.modules.get(module)?.macros.get(name)?),
+                Expr::Name(module) => (name, self.modules.get(module)?.get(name)?),
                 _ => return None,
             },
             _ => return None,
@@ -477,6 +536,7 @@ impl<'a> Reader<'a> {
             params,
             body: self.pieces[body].into(),
             home: None,
+            foreign: false,
         };
         self.macros.insert(name, found);
         Ok(())
@@ -513,14 +573,10 @@ impl<'a> Reader<'a> {
         names: &Names,
     ) -> Result<Vec<Node>, Reason> {
         let of = |what: String| format!("the call of the macro {name} at line {line} {what}");
-        // A macro sees the names of its file, and not those of the place that
-        // calls it.
-        let outside = match &called.home {
-            Some(home) => home.names.clone(),
-            None => self.outside.clone().unwrap_or_else(|| names.clone()),
-        };
-        let outside = outside.hiding(&self.loops);
-        let mut own = outside.clone();
+        // A macro sees the names around its own place, and not those of the
+        // place that calls it.
+        let home = called.home.clone().unwrap_or_else(|| self.home(names));
+        let mut own = home.names.hiding(&self.loops[home.seen..]);
         for special in ["varargs", "kwargs", "caller"] {
             own.forget(special);
         }
@@ -548,16 +604,13 @@ impl<'a> Reader<'a> {
             }
         }
         let what = format!("the macro {name}");
-        let mut reader = self.inner(Rc::clone(&called.body), what, depth + 1)?;
-        reader.outside = Some(outside);
-        if let Some(home) = &called.home {
-            reader.macros.clone_from(&home.macros);
-            reader.modules.clear();
-        }
+        let body = &called.body;
+        let part = Active::Macro(Rc::clone(body));
+        let mut reader = self.inner(Rc::clone(body), &what, part, depth + 1, &home)?;
         let nodes = reader.whole(&mut own)?;
-        Ok(match called.home {
-            Some(_) => nodes.into_iter().map(|n| n.moved(line)).collect(),
-            None => nodes,
+        Ok(match called.foreign {
+            true => nodes.into_iter().map(|n| n.moved(line)).collect(),
+            false => nodes,
         })
     }
 
@@ -568,6 +621,7 @@ impl<'a> Reader<'a> {
         name: &str,
         line: usize,
         depth: usize,
+        names: &Names,
     ) -> Result<Reader<'a>, Reason> {
         let Ok(Expr::Str(name)) = jinja::parse(name) else {
             return Err(format!(
@@ -587,7 +641,9 @@ impl<'a> Reader<'a> {
         // Jinja2 drops the last line break of each file.
         let pieces = jinja::part(text.strip_suffix('\n').unwrap_or(&text), self.blocks)
             .map_err(|e| format!("the file {name} of the template is not converted: {e}"))?;
-        self.inner(pieces.into(), format!("the file {name}"), depth + 1)
+        let what = format!("the file {name}");
+        let home = self.home(names);
+        self.inner(pieces.into(), &what, Active::File(name), depth + 1, &home)
     }
 
     /// The nodes of the file that `{% include %}` names.
@@ -599,15 +655,7 @@ impl<'a> Reader<'a> {
         names: &Names,
     ) -> Result<Vec<Node>, Reason> {
         let name = rest.strip_suffix("with context").unwrap_or(rest);
-        let mut reader = self.file("include", name, line, depth)?;
-        // The macros of this template do not see what the file sets.
-        let home = Rc::new(Home {
-            names: self.outside.clone().unwrap_or_else(|| names.clone()),
-            macros: self.macros.clone(),
-        });
-        for m in reader.macros.values_mut() {
-            m.home.get_or_insert_with(|| Rc::clone(&home));
-        }
+        let mut reader = self.file("include", name, line, depth, names)?;
         // What the file sets stays in it.
         let nodes = reader.whole(&mut names.clone())?;
         Ok(nodes.into_iter().map(|n| n.moved(line)).collect())
@@ -630,7 +678,7 @@ impl<'a> Reader<'a> {
         let rest = with.or(without).unwrap_or(rest).trim();
         let between = if word == "import" { " as " } else { " import " };
         let (file, wanted) = rest.rsplit_once(between).ok_or_else(of)?;
-        let mut reader = self.file(word, file.trim(), line, depth)?;
+        let mut reader = self.file(word, file.trim(), line, depth, names)?;
         reader.macros.clear();
         reader.modules.clear();
         // Only the macros and the values that the template reads count.
@@ -643,28 +691,23 @@ impl<'a> Reader<'a> {
         let home = Rc::new(Home {
             names: inside,
             macros: reader.macros,
+            modules: reader.modules,
+            seen: self.loops.len(),
         });
-        let own = |m: &Macro| {
-            let mut m = m.clone();
-            m.home.get_or_insert_with(|| Rc::clone(&home));
-            m
-        };
+        let mut macros = home.macros();
+        for m in macros.values_mut() {
+            m.foreign = true;
+        }
         if word == "import" {
             names.forget(wanted.trim());
-            let macros = home.macros.iter().map(|(n, m)| (n.clone(), own(m)));
-            let module = Home {
-                names: Names::closed(),
-                macros: macros.collect(),
-            };
-            self.modules
-                .insert(wanted.trim().to_owned(), Rc::new(module));
+            self.modules.insert(wanted.trim().to_owned(), macros);
             return Ok(());
         }
         for one in wanted.split(',').map(str::trim).filter(|w| !w.is_empty()) {
             let (name, alias) = one.split_once(" as ").unwrap_or((one, one));
-            match home.macros.get(name.trim()) {
+            match macros.get(name.trim()) {
                 Some(m) => {
-                    self.macros.insert(alias.trim().to_owned(), own(m));
+                    self.macros.insert(alias.trim().to_owned(), m.clone());
                 }
                 None => names.forget(alias.trim()),
             }

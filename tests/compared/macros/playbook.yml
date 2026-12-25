@@ -12,3 +12,4 @@
     - template: {src: scopes.j2, dest: "{{ out }}/scopes"}
     - template: {src: include.j2, dest: "{{ out }}/include"}
     - template: {src: import.j2, dest: "{{ out }}/import"}
+    - template: {src: nested.j2, dest: "{{ out }}/nested"}

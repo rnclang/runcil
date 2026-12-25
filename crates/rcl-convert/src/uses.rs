@@ -621,9 +621,7 @@ fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Us
             if matches!(filter.as_str(), "default" | "d")
                 && let Some(n) = name(a)
             {
-                let default = args
-                    .list
-                    .first()
+                let default = crate::sets::fallback(args)
                     .cloned()
                     .unwrap_or(Expr::Str(String::new()));
                 if !matches!(**a, Expr::Name(_)) {

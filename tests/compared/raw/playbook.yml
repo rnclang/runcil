@@ -12,6 +12,8 @@
     - copy:
         dest: "{{ out }}/text"
         content: "{% raw %}\n{{ a }}\n{% endraw %}\n{{ name }} {% raw %}\\n $x {% if %}{% endraw %}\n"
+    - copy: {dest: "{{ out }}/comment", content: "a{# raw #}\nb\n{# note #}\n\n"}
+    - copy: {dest: "{{ out }}/ends", content: "{{ name }} {% raw %}a\n{% endraw %}\n\n"}
     - command: {argv: [printf, "%s %s", "{{ format }}", "{% raw %}{{.}}{% endraw %} {{ name }}"]}
       register: printed
     - copy: {dest: "{{ out }}/printed", content: "{{ printed.stdout }}\n"}

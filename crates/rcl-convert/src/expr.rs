@@ -691,9 +691,10 @@ impl Play<'_> {
             .map_err(|r| self.about(text, r))?;
         let secret = std::mem::replace(&mut self.st.sensitive, around);
         self.st.sensitive |= secret;
-        let value = Typed::joined(parts);
-        self.note_quotes(&value.code, line);
-        Ok(Typed { secret, ..value })
+        Ok(Typed {
+            secret,
+            ..Typed::joined(parts)
+        })
     }
 
     /// The parts of a text from its pieces.
@@ -709,6 +710,11 @@ impl Play<'_> {
                 Piece::Text(t) => out.push(Part::Text(t.clone())),
                 Piece::Insert(e) => {
                     let value = self.inserted(e, line)?;
+                    // A command line gives its pieces one by one, and it has
+                    // rules of its own for quotes.
+                    if pieces.len() > 1 {
+                        self.note_quotes(&out, &value.code, line)?;
+                    }
                     bare = matches!(value.ty, Ty::Int | Ty::Float | Ty::Bool);
                     out.extend(value.into_parts()?);
                 }
@@ -2345,12 +2351,20 @@ impl Play<'_> {
         Ok(Typed::joined([vec![Part::Text(spaces)], parts].concat()))
     }
 
-    /// The string that Ansible makes of a value.
-    /// Says that a text has quotes that Ansible leaves out.
-    pub(crate) fn note_quotes(&mut self, code: &str, line: usize) {
-        if code.contains("quote.sh(") {
-            self.note(line, "quote.sh puts every text between quotes, and the filter quote only one that needs them: a shell reads the same".into());
+    /// Says that a text has quotes that Ansible leaves out. `before` is what
+    /// stands before the value `code`.
+    pub(crate) fn note_quotes(
+        &mut self,
+        before: &[Part],
+        code: &str,
+        line: usize,
+    ) -> Result<(), Reason> {
+        if !code.contains("quote.sh(") {
+            return Ok(());
         }
+        crate::line::between_quotes(before, code)?;
+        self.note(line, "quote.sh puts every text between quotes, and the filter quote only one that needs them: a shell reads the same".into());
+        Ok(())
     }
 
     /// The value of `{{ e }}` in a text. An `if` without `else` writes nothing
@@ -2415,7 +2429,8 @@ impl Play<'_> {
         }
         if t.ty == Ty::Empty {
             let end = if is_json { "" } else { "\n" };
-            return Ok(Typed::text(&format!("{}{end}", t.code)));
+            // The code can be a sum of empty lists.
+            return Ok(Typed::text(&format!("[]{end}")));
         }
         let t = self.closed(t, "value")?;
         if !is_json {
@@ -2435,6 +2450,7 @@ impl Play<'_> {
         Ok(Typed::new(code, Ty::Str, level::ATOM))
     }
 
+    /// The string that Ansible makes of a value.
     fn string_of(&mut self, t: Typed) -> Result<Typed, Reason> {
         let t = t.present()?;
         if t.ty == Ty::Str {
@@ -2464,6 +2480,7 @@ impl Play<'_> {
         {
             match (name, value) {
                 ("boolean", Expr::Bool(b)) => also_false = *b,
+                ("default_value", _) if args.list.is_empty() => {}
                 _ => return Err("default with these arguments is not converted".into()),
             }
         }
@@ -2484,7 +2501,7 @@ impl Play<'_> {
             }
         }
         let empty = Expr::Str(String::new());
-        let other = args.list.first().unwrap_or(&empty);
+        let other = crate::sets::fallback(args).unwrap_or(&empty);
         let omit = matches!(other, Expr::Name(n) if n == "omit");
         if omit {
             return self.omitted(e, want, line);

@@ -1,0 +1,16 @@
+{% set p = 'file' %}
+{% macro outer(p) %}
+{% macro inner() %}({{ p }}){% endmacro %}
+{% macro again(q=p) %}{{ q }}{{ inner() }}{{ beside() }}{% endmacro %}
+{{ inner() }} {{ again() }} {{ again('q') }}
+{% endmacro %}
+{% macro beside() %}[{{ p }}]{% endmacro %}
+{{ outer('one') }}
+{{ outer(p='two') }}
+{% from 'names.j2' import outer as inner, guards %}
+{{ inner() }} {{ guards() }}
+{% import 'names.j2' as names %}
+{% macro through() %}{{ names.outer() }}{{ names.guards(v) }}{% endmacro %}
+{{ through() }}
+{% macro shown(x, c=false) %}<{{ x if c }}{{ x | default(default_value='guest') }}>{% endmacro %}
+{{ shown() }} {{ shown('y', true) }}

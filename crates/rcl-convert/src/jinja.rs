@@ -783,7 +783,14 @@ fn header(text: &str, mut blocks: Blocks) -> Result<(Blocks, usize), Error> {
 /// comment goes, as in a template file.
 pub fn pieces(text: &str) -> Result<Vec<Piece>, Error> {
     let (blocks, header) = header(text, Blocks::default())?;
-    let mut pieces = plain(split(text, header, Escapes::Kept, blocks)?);
+    let mut pieces: Vec<Piece> = Vec::new();
+    for piece in plain(split(text, header, Escapes::Kept, blocks)?) {
+        // A comment and a raw block leave texts that follow each other.
+        match (pieces.last_mut(), piece) {
+            (Some(Piece::Text(last)), Piece::Text(next)) => last.push_str(&next),
+            (_, piece) => pieces.push(piece),
+        }
+    }
     // Ansible gives a result the line breaks at the end of the string, and
     // `{% endraw %}` has taken one.
     let breaks = |text: &str| text.len() - text.trim_end_matches('\n').len();
@@ -905,7 +912,7 @@ fn split(
             body = b;
         } else if open != "{{"
             && blocks.trim
-            && body.trim() != "raw"
+            && !(open == "{%" && body.trim() == "raw")
             && let Some(after) = rest.strip_prefix('\n')
         {
             rest = after;
@@ -1048,7 +1055,8 @@ mod tests {
                     text("z"),
                 ],
             ),
-            ("a {# {{ b }} #}\nc", vec![text("a "), text("c")]),
+            ("a {# {{ b }} #}\nc", vec![text("a c")]),
+            ("a{# raw #}\nb{# c #}\n\n", vec![text("ab\n\n")]),
             (
                 "a \n{%- if b -%}\n  c",
                 vec![text("a"), tag("if b", 2), text("c")],
@@ -1057,7 +1065,7 @@ mod tests {
             // The line break after raw stays, and the one after endraw goes.
             (
                 "a\n{% raw %}\n{{ b }} {% if %}\n{% endraw %}\nc",
-                vec![text("a\n"), text("\n{{ b }} {% if %}\n"), text("c")],
+                vec![text("a\n\n{{ b }} {% if %}\nc")],
             ),
             (
                 "{%- raw -%}\n {{ b }}\n {%- endraw -%}\n{{ c }}",

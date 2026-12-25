@@ -635,7 +635,7 @@ impl Play<'_> {
                 Node::Insert(e, at) => {
                     self.at(*at);
                     let t = self.inserted(e, line)?;
-                    self.note_quotes(&t.code, line);
+                    self.note_quotes(&out, &t.code, line)?;
                     if let Some(render) = self.st.render.as_mut() {
                         render.numbers |= matches!(t.ty, Ty::Int | Ty::Float | Ty::Bool);
                     }
@@ -772,6 +772,10 @@ impl Play<'_> {
                 }
             }
             for part in self.inline(std::slice::from_ref(node), line)? {
+                if let Part::Code(c) = &part {
+                    self.at(node.at());
+                    crate::line::between_quotes(&out.rest, &c.code)?;
+                }
                 out.push(part, node.at());
             }
         }

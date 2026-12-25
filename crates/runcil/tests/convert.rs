@@ -5534,6 +5534,28 @@ const ROWS: &[Row] = &[
         lacks: &["raw %}"],
     },
     Row {
+        name: "the filter quote between other quotes",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  gather_facts: no\n  vars_prompt: [{name: word}]\n  tasks:\n    - shell: 'printf %s \"{{ word | quote }}\" | cat'\n    - command: 'printf %s \"{{ word | quote }}\"'\n    - copy: {dest: /etc/a, content: 'A=\"{{ word | quote }}\"'}\n    - template: {src: b.j2, dest: /etc/b}\n",
+            ),
+            (
+                "templates/b.j2",
+                "\"a\" {{ word | quote }}\nB='{{ word | quote }}'\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 1,
+        has: &[
+            "a.yml:5: not converted: the filter quote stands between quotes",
+            "a.yml:6: not converted: the filter quote stands between quotes",
+            "a.yml:7: not converted: the filter quote stands between quotes",
+            "a.yml:8: not converted: the filter quote stands between quotes, where a shell reads its quotes as a part of the text: remove the filter or the quotes around it, in the template b.j2, line 2",
+        ],
+        lacks: &["quote.sh("],
+    },
+    Row {
         name: "the name of a role, also of one in a collection",
         files: &[
             (

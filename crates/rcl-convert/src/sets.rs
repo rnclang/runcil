@@ -83,8 +83,11 @@ impl Names {
         for name in loops {
             let held = self.held.get(name).cloned();
             let held = held.filter(|h| !matches!(h, Held::Value(e) if reads(e, &|n| loops.iter().any(|l| l == n)).is_some()));
-            let held = held.unwrap_or_else(|| Held::Hidden(name.clone()));
-            out.held.insert(name.clone(), held);
+            match held {
+                Some(held) => out.held.insert(name.clone(), held),
+                None if self.closed => out.held.remove(name),
+                None => out.held.insert(name.clone(), Held::Hidden(name.clone())),
+            };
         }
         out
     }
@@ -135,10 +138,13 @@ impl Names {
         Ok(value)
     }
 
-    /// Whether the expression is a parameter that the call of a macro leaves
-    /// out.
+    /// Whether the expression is a name without a value: a parameter that the
+    /// call of a macro leaves out, or a name that the file does not see.
     fn leaves_out(&self, e: &Expr) -> bool {
-        matches!(e, Expr::Name(n) if matches!(self.held.get(n), Some(Held::Missing)))
+        matches!(e, Expr::Name(n) if match self.held.get(n) {
+            None => self.closed,
+            held => matches!(held, Some(Held::Missing)),
+        })
     }
 
     /// Whether the expression is a name that the template sets.
@@ -212,6 +218,12 @@ impl Names {
             Expr::If(a, test, b) => match (self.fill(test)?, b) {
                 (Expr::Bool(true), _) => self.fill(a)?,
                 (Expr::Bool(false), Some(b)) => self.fill(b)?,
+                // The value is never read, so it can be a name without one.
+                (Expr::Bool(false), None) => Expr::If(
+                    Box::new(Expr::Str(String::new())),
+                    Box::new(Expr::Bool(false)),
+                    None,
+                ),
                 (test, b) => Expr::If(
                     one(a)?,
                     Box::new(test),
@@ -221,7 +233,7 @@ impl Names {
             Expr::Filter(a, n, more)
                 if self.leaves_out(a) && matches!(n.as_str(), "default" | "d") =>
             {
-                match more.list.first() {
+                match fallback(more) {
                     Some(default) => self.fill(default)?,
                     None => Expr::Str(String::new()),
                 }
@@ -284,6 +296,7 @@ impl Names {
             // Where no branch sets the name, it is what it was.
             let before = |names: &Names| match names.held.get(&name) {
                 Some(held) => held.clone(),
+                None if names.closed => Held::Missing,
                 None => Held::Value(Expr::Name(name.clone())),
             };
             let same = |held: &Held| match (held, before(&self)) {
@@ -321,6 +334,12 @@ impl Names {
 
 const TOO_LONG: &str = "gives a value that is too long for one expression";
 
+/// The value that the filter `default` with these arguments gives.
+pub(crate) fn fallback(args: &Args) -> Option<&Expr> {
+    let named = || args.named.iter().find(|(n, _)| n == "default_value");
+    args.list.first().or_else(|| named().map(|(_, e)| e))
+}
+
 /// Whether an expression has a value wherever Ansible does not fail.
 fn has_value(e: &Expr) -> bool {
     match e {
@@ -331,7 +350,7 @@ fn has_value(e: &Expr) -> bool {
         | Expr::Or(..)
         | Expr::If(..) => false,
         Expr::Filter(_, n, more) if matches!(n.as_str(), "default" | "d") => {
-            more.list.first().is_none_or(has_value)
+            fallback(more).is_none_or(has_value)
         }
         Expr::Filter(_, n, _) => !OPEN.contains(&n.as_str()),
         _ => true,
