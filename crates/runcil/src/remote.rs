@@ -791,7 +791,7 @@ fn uuid() -> Result<String, Failure> {
     Ok(parts.join("-"))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut text, b| {
         let _ = write!(text, "{b:02x}");
         text

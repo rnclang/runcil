@@ -9,6 +9,7 @@ use rcl_cache::{Cache, Inputs, Key};
 use rcl_llvm::{LinkMode, Pack, Stop, Tools};
 use rcl_toolchain::{Parts, Target, Toolchain};
 
+use crate::provenance::manifest;
 use crate::source::{checked_plan, count_notes, unreadable};
 use crate::{Failure, status, toolchain};
 
@@ -54,6 +55,7 @@ impl Emit {
 /// The options of `build`.
 struct Options {
     output: Option<PathBuf>,
+    manifest: Option<PathBuf>,
     target: Target,
     emit: Emit,
     link: LinkMode,
@@ -103,6 +105,16 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
     for name in [rcl_project::MANIFEST, rcl_project::LOCK] {
         check_reserved(&input.root, name, &output)?;
     }
+    if let Some(manifest) = &options.manifest {
+        check_output(&options.path, manifest)?;
+        for file in &input.files {
+            check_output(&input.root.join(file), manifest)?;
+        }
+        for name in [rcl_project::MANIFEST, rcl_project::LOCK] {
+            check_reserved(&input.root, name, manifest)?;
+        }
+        check_apart(&output, manifest)?;
+    }
     let plan = input.checked.plan;
     if options.emit == Emit::Plan {
         write(&output, plan.to_json().as_bytes(), false)?;
@@ -137,6 +149,12 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         cache.scratch(|work| read(&set.build(&ir, options.link, stop, work)?))?
     };
     write(&output, &bytes, options.emit == Emit::Bin)?;
+    if let Some(path) = &options.manifest {
+        // Two names can be one file on a disk that ignores the case.
+        check_apart(&output, path)?;
+        let text = manifest(&plan, &set, options.target, options.link, &bytes);
+        write(path, text.as_bytes(), false)?;
+    }
     Ok(status::OK)
 }
 
@@ -248,6 +266,7 @@ pub fn parse_link(value: &str) -> Result<LinkMode, Failure> {
 /// Reads the command line of `build`.
 fn options(args: &[&str]) -> Result<Options, Failure> {
     let mut output = None;
+    let mut manifest = None;
     let mut target = None;
     let mut emit = Emit::Bin;
     let mut link = None;
@@ -271,6 +290,7 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
         };
         match name {
             "-o" => output = Some(PathBuf::from(value()?)),
+            "--manifest" => manifest = Some(PathBuf::from(value()?)),
             "--target" => target = Some(Target::parse(value()?).map_err(|e| Failure::Usage(e.0))?),
             "--emit" => {
                 let v = value()?;
@@ -310,9 +330,15 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
         }
         _ => return Err(Failure::Usage("build takes one scenario".to_owned())),
     };
+    if manifest.is_some() && emit != Emit::Bin {
+        return Err(Failure::Usage(
+            "--manifest describes a program, so it needs --emit bin".to_owned(),
+        ));
+    }
     let link = link_mode(link, LinkMode::Merged)?;
     Ok(Options {
         output,
+        manifest,
         target: match target {
             Some(target) => target,
             None => Target::host()?,
@@ -363,21 +389,40 @@ fn check_reserved(root: &Path, name: &str, output: &Path) -> Result<(), Failure>
     if file.exists() {
         return check_output(&file, output);
     }
-    let dir = match output.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => Path::new("."),
-    };
-    let same = |a: &Path, b: &Path| {
-        a.canonicalize()
-            .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
-    };
-    if output.file_name().is_some_and(|n| n == name) && same(dir, root) {
+    if output.file_name().is_some_and(|n| n == name) && same(parent(output), root) {
         return Err(Failure::Input(format!(
             "{}: {name} is a file of the project, choose another path with -o",
             output.display()
         )));
     }
     Ok(())
+}
+
+/// The manifest of a build is another file than its program.
+fn check_apart(program: &Path, manifest: &Path) -> Result<(), Failure> {
+    let one =
+        program.file_name() == manifest.file_name() && same(parent(program), parent(manifest));
+    if one || same(program, manifest) {
+        return Err(Failure::Input(format!(
+            "{}: the program and its manifest are the same file",
+            manifest.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The directory of the file `path`.
+fn parent(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+/// Whether both paths are there and name one file.
+fn same(a: &Path, b: &Path) -> bool {
+    a.canonicalize()
+        .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
 }
 
 /// Writes the output `path`.
