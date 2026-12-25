@@ -1,0 +1,35 @@
+{% if none_yet %}
+extra:
+{% for k, v in none_yet.items() %}
+  {{ k }}: {{ v }}
+{% endfor %}
+{% endif %}
+{% for k, v in numbers | dictsort %}
+{{ k }} {{ v }}
+{% endfor %}
+{% for k, v in mixed | dictsort %}
+{{ k }} {{ v }}
+{% endfor %}
+{% for group, hosts in hosts_of | dictsort %}
+[{{ group }}]
+{% for h in hosts %}
+{{ h }}
+{% endfor %}
+{% endfor %}
+{% for k, v in given | dictsort %}
+{{ k }}={{ v }}
+{% endfor %}
+line{% for k, v in given | dictsort %} {{ k }}={{ v }}{% endfor %} end
+{% if unset %}
+{% for k, v in unset.items() %}
+{{ k }}
+{% endfor %}
+{% else %}
+unset
+{% endif %}
+{% for n in names or [] %}
+{{ n }}
+{% endfor %}
+{% for u in ([unit] if unit else []) %}
+Requires={{ u }}
+{% endfor %}

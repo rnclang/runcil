@@ -1,0 +1,3 @@
+- template: {src: opts.j2, dest: "{{ out }}/opts"}
+- copy: {dest: "{{ out }}/limit-{{ item.key }}", content: "{{ item.key }}={{ item.value }}\n"}
+  loop: "{{ limits | dict2items }}"

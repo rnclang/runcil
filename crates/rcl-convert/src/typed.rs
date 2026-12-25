@@ -24,6 +24,8 @@ pub enum Ty {
     Empty,
     /// A record.
     Record(Vec<Field>),
+    /// A map: a mapping whose keys only a run knows.
+    Map(Box<Ty>),
     /// The result of an operation.
     Result(Kind),
     /// `r.stat` of the result of the module `stat`.
@@ -91,6 +93,7 @@ impl Ty {
         match self {
             Ty::List(t) => **t == Ty::Empty || t.open(),
             Ty::Record(fields) => fields.iter().any(|f| f.ty == Ty::Empty || f.ty.open()),
+            Ty::Map(t) => **t == Ty::Empty || t.open(),
             _ => false,
         }
     }
@@ -100,6 +103,7 @@ impl Ty {
         match self {
             Ty::Empty => Ty::strings(),
             Ty::List(t) => Ty::List(Box::new(t.closed())),
+            Ty::Map(t) => Ty::Map(Box::new(t.closed())),
             Ty::Record(fields) => Ty::Record(
                 fields
                     .iter()
@@ -165,6 +169,7 @@ impl Ty {
             (a, b) if a == b => Some(a.clone()),
             (Ty::Empty, l @ Ty::List(_)) | (l @ Ty::List(_), Ty::Empty) => Some(l.clone()),
             (Ty::List(a), Ty::List(b)) => Some(Ty::List(Box::new(a.common(b)?))),
+            (Ty::Map(a), Ty::Map(b)) => Some(Ty::Map(Box::new(a.common(b)?))),
             (Ty::Record(a), Ty::Record(b)) => {
                 let mut fields = Vec::new();
                 for f in a {
@@ -188,6 +193,21 @@ impl Ty {
             }
             _ => None,
         }
+    }
+}
+
+impl Ty {
+    /// The value that stands where a map has no entry. The converter reads
+    /// only keys that the map has, so no run gets it.
+    pub fn stand_in(&self) -> Option<&'static str> {
+        Some(match self {
+            Ty::Str => "\"\"",
+            Ty::Int => "0",
+            Ty::Float => "0.0",
+            Ty::Bool => "false",
+            Ty::List(_) | Ty::Empty => "[]",
+            _ => return None,
+        })
     }
 }
 
@@ -598,7 +618,9 @@ impl Typed {
             Ty::List(_) | Ty::Empty => {
                 Err("a list in a text is not converted: join it with a separator".into())
             }
-            Ty::Record(_) => Err("a mapping in a text is not converted: write its fields".into()),
+            Ty::Record(_) | Ty::Map(_) => {
+                Err("a mapping in a text is not converted: write its fields".into())
+            }
             Ty::Distribution | Ty::Family => Err(format!(
                 "Ansible writes the name of a system differently in a text: use {} with its own values",
                 t.code

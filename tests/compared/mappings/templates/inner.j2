@@ -1,0 +1,6 @@
+{% for u in users %}
+[{{ u.name }}]
+{% for k, v in u.env | dictsort %}
+{{ k }} = {{ v }}
+{% endfor %}
+{% endfor %}

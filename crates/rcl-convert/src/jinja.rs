@@ -645,6 +645,89 @@ pub fn has_marks(text: &str) -> bool {
 /// The first line of a template with options for Jinja2.
 pub const HEADER: &str = "#jinja2:";
 
+/// The head of a loop: `name in list if test`, or `key, name in list` over the
+/// entries of a mapping, which is `list` then.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loop {
+    /// The name of an element, or of the value of an entry.
+    pub name: String,
+    /// The name of the key, and the order of the entries.
+    pub key: Option<(String, Order)>,
+    /// The list or the mapping.
+    pub list: Expr,
+    /// The condition.
+    pub test: Option<Expr>,
+}
+
+/// The order of the entries of a mapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    /// `.items()`: as they stand in the input.
+    Input,
+    /// `dictsort`: by their keys, without regard to the case.
+    Folded,
+    /// `.items() | sort`: by their keys.
+    Sorted,
+}
+
+/// Reads what stands behind the word `for`.
+pub fn for_loop(text: &str) -> Result<Loop, Error> {
+    let (names, list) = text
+        .split_once(" in ")
+        .ok_or_else(|| Error("the loop has no list".into()))?;
+    let names = names.trim();
+    let names = names
+        .strip_prefix('(')
+        .map_or(names, |n| n.strip_suffix(')').unwrap_or(n));
+    let names: Vec<&str> = names.split(',').map(str::trim).collect();
+    if !names.iter().all(|n| crate::value::is_name(n)) {
+        return Err(Error("the names of the loop are not read".into()));
+    }
+    let (list, test) = match parse(list)? {
+        Expr::If(list, test, None) => (*list, Some(*test)),
+        list => (list, None),
+    };
+    match names.as_slice() {
+        [name] => Ok(Loop {
+            name: (*name).to_owned(),
+            key: None,
+            list,
+            test,
+        }),
+        [key, name] => {
+            let (list, order) = entries(list).ok_or_else(|| {
+                Error("a loop with two names is converted only over .items() or dictsort of a mapping".into())
+            })?;
+            Ok(Loop {
+                name: (*name).to_owned(),
+                key: Some(((*key).to_owned(), order)),
+                list,
+                test,
+            })
+        }
+        _ => Err(Error(
+            "a loop with more than two names is not converted".into(),
+        )),
+    }
+}
+
+/// The mapping whose entries the expression gives.
+fn entries(e: Expr) -> Option<(Expr, Order)> {
+    match e {
+        Expr::Call(f, args) if args == Args::default() => match *f {
+            Expr::Attr(map, method) if method == "items" => Some((*map, Order::Input)),
+            _ => None,
+        },
+        Expr::Filter(e, filter, args) if args == Args::default() => match filter.as_str() {
+            "dictsort" => Some((*e, Order::Folded)),
+            "list" => entries(*e),
+            "sort" => entries(*e).map(|(map, _)| (map, Order::Sorted)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// What happens to the white space around `{% %}` and `{# #}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Blocks {

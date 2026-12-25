@@ -2619,7 +2619,7 @@ fn printed(p: &Play<'_>, t: Typed) -> Result<Typed, Reason> {
             };
             Typed::new(code, Ty::Str, level)
         }
-        Ty::List(_) | Ty::Record(_) => {
+        Ty::List(_) | Ty::Record(_) | Ty::Map(_) => {
             let t = t.present()?;
             Typed::new(
                 format!("json({})", t.code),

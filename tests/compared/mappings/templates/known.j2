@@ -1,0 +1,18 @@
+{% for key, value in options.items() %}
+{{ key }} {{ value }}
+{% endfor %}
+{% for key, value in options | dictsort %}
+sorted {{ key }}={{ value }}
+{% endfor %}
+{% for key, value in options.items() | sort %}
+plain {{ key }}={{ value }}
+{% endfor %}
+{% for key, value in options.items() if value != 'no' %}
+  {{ key | lower }}
+{% endfor %}
+sizes{% for k, v in sizes.items() %} {{ k }}:{{ v }}{% endfor %}
+
+{% for _, v in sizes.items() %}
+{{ v + 1 }}
+{% endfor %}
+end

@@ -54,7 +54,7 @@ pub(crate) struct Binding {
     pub partly: bool,
     /// A task with the tag `never` gave the name, so a run without `--tags`
     /// does not have it.
-    on_request: bool,
+    pub(crate) on_request: bool,
 }
 
 impl Binding {
@@ -90,7 +90,7 @@ impl Binding {
         }
     }
 
-    fn new(ident: String, ty: Ty) -> Binding {
+    pub(crate) fn new(ident: String, ty: Ty) -> Binding {
         Binding {
             ident,
             ty,
@@ -434,7 +434,7 @@ pub(crate) fn magic(name: &str) -> bool {
 
 /// Words that a scenario cannot use as names of values, parameters,
 /// handlers or sessions.
-pub(crate) const RESERVED: [&str; 71] = [
+pub(crate) const RESERVED: [&str; 75] = [
     "true",
     "false",
     "null",
@@ -505,8 +505,27 @@ pub(crate) const RESERVED: [&str; 71] = [
     "list_tags",
     "history",
     "no_history",
+    "otlp",
+    "progress",
+    "reconnect_timeout",
+    "secrets_fd",
     "steps",
 ];
+
+/// The words of a name as the option of a parameter has them: `dbUrl` and
+/// `db_url` are both `--db-url`.
+fn option_words(name: &str) -> String {
+    let mut out = String::new();
+    let mut small = false;
+    for c in name.chars() {
+        if c.is_ascii_uppercase() && small {
+            out.push('_');
+        }
+        small = c.is_ascii_lowercase() || c.is_ascii_digit();
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
 
 /// An identifier for `name`: letters, digits and single underscores, not
 /// at the ends, and no reserved word.
@@ -732,6 +751,7 @@ impl<'a> Play<'a> {
         while RESERVED.contains(&candidate.as_str())
             || self.st.used.contains(&candidate)
             || self.project.is_key(&candidate)
+            || self.option_taken(&candidate)
             || taken && candidate == base
         {
             n += 1;
@@ -750,11 +770,20 @@ impl<'a> Play<'a> {
         candidate
     }
 
+    /// Whether the tool or another parameter has the option that `name` would
+    /// have.
+    fn option_taken(&self, name: &str) -> bool {
+        let own = option_words(name);
+        let mut params = self.st.file.params.iter();
+        RESERVED.contains(&own.as_str()) || params.any(|p| option_words(&p.name) == own)
+    }
+
     /// The name of the parameter for the variable `name`. An inventory gives
     /// its value under a key, which is the name then.
     pub(crate) fn param_name(&mut self, name: &str, line: usize) -> String {
         let key = self.project.key(name);
-        let Some(key) = key.filter(|key| !self.st.used.contains(key)) else {
+        let free = |key: &String| !self.st.used.contains(key) && !self.option_taken(key);
+        let Some(key) = key.filter(free) else {
             return self.fresh(name, line, "variable");
         };
         self.st.used.insert(key.clone());
@@ -796,9 +825,17 @@ impl<'a> Play<'a> {
     /// Binds the name of a loop of a template.
     pub(crate) fn push_local(&mut self, name: &str, ident: &str, ty: Ty, given: Given) {
         let binding = Binding {
-            fact: true,
             given,
             ..Binding::new(ident.to_owned(), ty)
+        };
+        self.push_binding(name, binding);
+    }
+
+    /// The same for a name that stands for an expression.
+    pub(crate) fn push_binding(&mut self, name: &str, binding: Binding) {
+        let binding = Binding {
+            fact: true,
+            ..binding
         };
         self.st
             .scopes
@@ -1052,6 +1089,12 @@ impl<'a> Play<'a> {
                     values.push(self.arg(item, None, line)?);
                 }
                 self.list_of(values, name)?
+            }
+            Arg::Map(_) if self.defaults => {
+                // A loop over its entries makes it a map.
+                let used = self.uses.get(name).and_then(|u| u.ty.clone());
+                let map = used.filter(|t| matches!(t, Ty::Map(_)));
+                self.arg(a, map.as_ref(), line)?
             }
             _ => self.arg(a, None, line)?,
         };
@@ -1721,7 +1764,7 @@ impl<'a> Play<'a> {
         let mut ty = lists[0].ty.clone();
         for l in &lists[1..] {
             ty = ty
-                .common(&l.ty)
+                .same(&l.ty)
                 .ok_or("the elements of the loop have different types")?;
         }
         let codes: Vec<&str> = lists.iter().map(|l| l.code.as_str()).collect();
@@ -2954,13 +2997,41 @@ impl<'a> Play<'a> {
         out: &mut Vec<(String, Value)>,
         last: bool,
     ) -> bool {
-        if matches!(arg, Arg::List(items) if items.is_empty()) {
+        let used = self.uses.get(name).and_then(|u| u.ty.as_ref());
+        let empty = match arg {
+            Arg::List(items) => items.is_empty(),
+            Arg::Map(entries) => entries.is_empty() && matches!(used, Some(Ty::Map(_))),
+            Arg::Scalar { .. } => false,
+        };
+        if empty {
             self.st.pending.remove(name);
-            if let Err(reason) = self.empty_list(line, name) {
+            let map = matches!(arg, Arg::Map(_));
+            if let Err(reason) = self.empty(line, name, map) {
                 self.report(
                     line,
                     format!("the value of {name} is not converted: {reason}"),
                 );
+            }
+            return true;
+        }
+        // A list or a mapping without a value counts as an empty one.
+        let other = match used {
+            Some(Ty::List(_)) => Some("[]"),
+            Some(Ty::Map(_)) => Some("{}"),
+            _ => None,
+        };
+        if self.defaults
+            && arg.scalar() == Some(&Scalar::Null)
+            && let (Some(other), Some(ty)) = (other, used.cloned())
+        {
+            self.st.pending.remove(name);
+            match self.declare(name, ty, None, true, line) {
+                Ok(b) => {
+                    self.document(&b.ident, line);
+                    let absent = Absent::Null(other);
+                    self.st.scopes[0].insert(name.to_owned(), Binding { absent, ..b });
+                }
+                Err(reason) => self.unread_value(line, name, shown_type(arg), &reason),
             }
             return true;
         }
@@ -3206,16 +3277,18 @@ impl<'a> Play<'a> {
         }
     }
 
-    /// Declares a parameter for an empty list of the play: the list does not
-    /// say what its elements are, but a use can.
-    fn empty_list(&mut self, line: usize, name: &str) -> Result<Binding, Reason> {
+    /// Declares a parameter for an empty list or mapping of the play: it does
+    /// not say what its elements are, but a use can.
+    fn empty(&mut self, line: usize, name: &str, map: bool) -> Result<Binding, Reason> {
         let used = self.uses.get(name).and_then(|u| u.ty.clone());
         let ty = match (self.hint(name), used) {
+            (Some(Ty::Map(a)), Some(Ty::Map(b))) => Ty::Map(Box::new(crate::uses::joined(&a, &b))),
+            (Some(ty @ Ty::Map(_)), _) | (_, Some(ty @ Ty::Map(_))) if map => ty,
             (Some(a @ Ty::List(_)), Some(b @ Ty::List(_))) => crate::uses::joined(&a, &b),
             (Some(ty @ Ty::List(_)), _) | (_, Some(ty @ Ty::List(_))) => ty,
             _ => Ty::strings(),
         };
-        let default = Some("[]".into());
+        let default = Some(if map { "{}" } else { "[]" }.into());
         if !self.defaults {
             return self.parameter(name, ty, default, false, line);
         }

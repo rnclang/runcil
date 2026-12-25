@@ -1045,7 +1045,7 @@ pub(crate) const INVENTORY: &str = "core/Inventory";
 
 /// All options of a built program, including the ones reserved for later
 /// parts of the language (tool.md, "Options of a program").
-const PROGRAM_OPTIONS: &[&str] = &[
+pub const PROGRAM_OPTIONS: &[&str] = &[
     "help",
     "version",
     "args-file",

@@ -477,7 +477,8 @@ reads such a value. A default that reads a value of `vars/main.yml` is reported,
 and so is one that reads a variable which a task sets again. A default that
 reads a secret becomes a value of the module, with a note.
 
-An empty list as the default does not say what it holds. The loops over it do:
+An empty list or mapping as the default does not say what it holds. The loops
+over it do:
 `item.name` gives its elements a field `name`, and `item.state |
 default('present')` an optional field `state`. The converter declares a type
 with these fields. A field that nothing gives a type is a string. A default with
@@ -625,7 +626,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `select`, `reject`, `selectattr`, `rejectattr` | `[x for x in list when x.admin]`, for each test that is converted alone and for `equalto`, `in`, `>` and the other comparisons |
 | `flatten`, `flatten(levels=1)` | `flatten`, once for each level. Ansible also leaves out the texts `null` and `None` |
 | `union`, `intersect`, `difference` | `unique` of `concat`, or of a list expression. Ansible gives the elements in any order, and a note says so |
-| `dict2items` | A list of `{key: ..., value: ...}`, for a mapping whose keys the input gives and whose values have one type |
+| `dict2items` | A list of `{key: ..., value: ...}`, for a mapping whose values have one type: in the order of the input where the input gives the keys, and else in the order of the keys |
 | `item.name \| default(item)` | `item.name`: an element is a mapping, and a note says that a text is not accepted. For a list of texts it is `item` |
 | `basename`, `dirname` | `regex.replace` with a pattern |
 | `unique`, `sort` | `unique`, `sort`. `sort` puts capital letters first, where Jinja2 ignores the case; a note says so |
@@ -651,6 +652,22 @@ empty list of the playbook becomes a parameter with the default `[]`, because
 the list does not say what its elements are: they are strings, unless a use
 needs another type. A list of mappings with different keys gets a `type` with
 optional fields.
+
+A variable that only conditions read is a `bool`, and one that also stands in a
+text or a list is a `string`. A variable whose fields are read, such as
+`app.port`, gets a `type` with these fields.
+
+**Mappings.** A mapping becomes a record, whose keys are fixed. A default of a
+role that a loop reads with `.items()`, `dictsort` or `dict2items` becomes a
+`map`, so that the run or the caller can give other keys:
+`param options: map[string] = {Port: "22"}`. The values of a map have one type.
+Where the default has texts, numbers and Booleans, they become the texts that
+Ansible writes. A list or a mapping without a value, such as `options:`, becomes
+a parameter that can be null and counts as an empty one.
+
+A map has no order of its own: a loop goes through its keys in ascending order.
+Ansible keeps the order of the input, and a note says so. The values of a play
+keep their order, because the input gives the keys.
 
 **Results.**
 
@@ -725,6 +742,10 @@ only comments `{# #}`: these go, as in every template.
   or for a field of a `namespace` is reported, and so are a value that changes
   with a method such as `append`, a value that reads a name which a loop uses
   again, and one that grows too long.
+- `{% for key, value in options.items() %}` and `options | dictsort` become a
+  section with `each: key, value in options` for a map, and with a list of the
+  entries for a mapping whose keys the input gives. `dictsort` with arguments is
+  reported, and so is a loop inside of a line over a map of mappings.
 - The lines of a block have the spaces that Ansible writes. `$[...]` puts its
   spaces before every line, and Ansible indents only the first line of a value.
   So the spaces stand in the text of the section where a value in it can bring a
@@ -736,8 +757,8 @@ only comments `{# #}`: these go, as in every template.
   one that has only blocks and an empty line after them, gets a note.
 - `{{ ansible_managed }}` is the text `Ansible managed`.
 - Every other tag, such as `macro`, `include` and `raw`, the variable
-  `loop`, a loop over the items of a mapping, and a template that is not in
-  the directory of the playbook make their task not converted.
+  `loop`, and a template that is not in the directory of the playbook make
+  their task not converted.
 
 ## Inventories
 

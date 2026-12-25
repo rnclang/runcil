@@ -1,0 +1,10 @@
+none_yet: {}
+numbers: {b: 2, a: 1}
+mixed: {port: 22, root: false, user: ann}
+hosts_of: {web: [w1, w2], db: [d1]}
+unset:
+names:
+limits: {soft: 1, hard: 2}
+unit: docker.service
+# The caller gives this one.
+given: {}

@@ -1673,6 +1673,7 @@ impl Play<'_> {
                 | Ty::Any
                 | Ty::Empty
                 | Ty::List(_)
+                | Ty::Map(_)
                 | Ty::Record(_) => Ok(Hint {
                     given: t.given,
                     nullable: matches!(t.absent, Absent::Undefined(_)),
@@ -2711,6 +2712,14 @@ impl Play<'_> {
                 ));
             }
         }
+        if let (Ty::Map(element), Ty::Record(fields)) = (&take.ty, &t.ty) {
+            return self.entries_of(&t, fields, element).ok_or_else(|| {
+                format!(
+                    "the module {} takes {name} as a map of values of one type, and the values here have another",
+                    module.name
+                )
+            });
+        }
         let fits = t.ty == take.ty
             || (t.ty == Ty::Empty && matches!(take.ty, Ty::List(_)))
             || take.ty == Ty::Any
@@ -2725,6 +2734,42 @@ impl Play<'_> {
             "the module {} takes {name} with another type than the value here",
             module.name
         ))
+    }
+
+    /// The entries of a mapping whose keys the input gives, as the value of a
+    /// map.
+    fn entries_of(
+        &self,
+        t: &Typed,
+        fields: &[crate::typed::Field],
+        element: &Ty,
+    ) -> Option<String> {
+        let mut codes = Vec::new();
+        for f in fields {
+            if f.optional {
+                return None;
+            }
+            let key = if crate::value::is_name(&f.name) {
+                f.name.clone()
+            } else {
+                crate::source::string(&f.name)
+            };
+            let code = if crate::value::is_name(&f.name) {
+                format!("{}.{key}", t.at(crate::typed::level::ATOM))
+            } else {
+                format!("{}[{key}]", t.at(crate::typed::level::ATOM))
+            };
+            let value = Typed::new(code, f.ty.clone(), crate::typed::level::ATOM);
+            let value = if f.ty == *element || element.common(&f.ty).as_ref() == Some(element) {
+                value.code
+            } else if *element == Ty::Str && f.ty.is_scalar() {
+                Typed::joined(value.into_parts().ok()?).code
+            } else {
+                return None;
+            };
+            codes.push(format!("{key}: {value}"));
+        }
+        Some(format!("{{{}}}", codes.join(", ")))
     }
 
     /// Takes the parameters of the module of a role over into this file.

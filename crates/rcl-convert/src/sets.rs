@@ -10,7 +10,7 @@ use crate::play::Reason;
 
 /// The methods of Python that change their list or mapping. A value with one
 /// cannot be put where it is read.
-const CHANGES: [&str; 11] = [
+const CHANGES: [&str; 12] = [
     "add",
     "append",
     "clear",
@@ -21,6 +21,7 @@ const CHANGES: [&str; 11] = [
     "remove",
     "reverse",
     "setdefault",
+    "sort",
     "update",
 ];
 
@@ -28,11 +29,16 @@ const CHANGES: [&str; 11] = [
 /// again, doubles it each time.
 const LARGEST: usize = 400;
 
+/// The filters that can give an undefined value.
+const OPEN: [&str; 6] = ["attr", "first", "last", "max", "min", "random"];
+
 #[derive(Debug, Clone)]
 enum Held {
     Value(Expr),
     /// The value reads this name, and a loop has given it another meaning.
     Hidden(String),
+    /// The value is not converted.
+    Unknown,
 }
 
 /// What the names of `set` stand for at a place of the template.
@@ -42,6 +48,17 @@ pub struct Names(HashMap<String, Held>);
 impl Names {
     /// Reads `name = value`, which stands behind the word `set` at `line`.
     pub fn set(&mut self, tag: &str, line: usize) -> Result<(), Reason> {
+        let held = self.value(tag, line);
+        let name = tag.split('=').next().unwrap_or_default().trim();
+        let (held, result) = match held {
+            Ok(value) => (Held::Value(value), Ok(())),
+            Err(reason) => (Held::Unknown, Err(reason)),
+        };
+        self.0.insert(name.to_owned(), held);
+        result
+    }
+
+    fn value(&self, tag: &str, line: usize) -> Result<Expr, Reason> {
         let of = |what: &str| format!("the set at line {line} of the template {what}");
         let (name, value) = tag
             .split_once('=')
@@ -64,10 +81,14 @@ impl Names {
         }
         let value = self.fill(&value)?;
         if size(&value) > LARGEST {
-            return Err(of("gives a value that is too long for one expression"));
+            return Err(of(TOO_LONG));
         }
-        self.0.insert(name.to_owned(), Held::Value(value));
-        Ok(())
+        Ok(value)
+    }
+
+    /// Whether the expression is a name that the template sets.
+    fn sets(&self, e: &Expr) -> bool {
+        matches!(e, Expr::Name(n) if self.0.contains_key(n))
     }
 
     /// The expression with the values in place of their names.
@@ -95,6 +116,9 @@ impl Names {
                         "the value of {n} reads {other}, which is the name of a loop there, so it is not converted"
                     ));
                 }
+                Some(Held::Unknown) => {
+                    return Err(format!("the value of {n} is not converted"));
+                }
             },
             Expr::Str(_) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::None => e.clone(),
             Expr::List(l) => Expr::List(all(l)?),
@@ -113,7 +137,14 @@ impl Names {
             Expr::If(a, b, c) => {
                 Expr::If(one(a)?, one(b)?, c.as_ref().map(|c| one(c)).transpose()?)
             }
+            Expr::Filter(a, n, more) if self.sets(a) && matches!(n.as_str(), "default" | "d") => {
+                or_default(&self.fill(a)?, n, &args(more)?)
+            }
             Expr::Filter(a, n, more) => Expr::Filter(one(a)?, n.clone(), args(more)?),
+            Expr::Test(a, n, _) if self.sets(a) && n == "defined" => defined(&self.fill(a)?),
+            Expr::Test(a, n, _) if self.sets(a) && n == "undefined" => {
+                Expr::Not(Box::new(defined(&self.fill(a)?)))
+            }
             Expr::Test(a, n, more) => Expr::Test(one(a)?, n.clone(), args(more)?),
             // The name of a function is no variable.
             Expr::Call(f, more) => match f.as_ref() {
@@ -140,7 +171,7 @@ impl Names {
 
     /// The names after an `if`. `self` are those before it. Each branch has its
     /// condition, or none for `else`, and the names at its end.
-    pub fn after(self, branches: Vec<(Option<Expr>, Names)>) -> Names {
+    pub fn after(self, branches: Vec<(Option<Expr>, Names)>, line: usize) -> Result<Names, Reason> {
         let mut changed: Vec<String> = branches
             .iter()
             .flat_map(|(_, names)| names.0.keys().cloned())
@@ -157,6 +188,7 @@ impl Names {
             let same = |held: &Held| match (held, before(&self)) {
                 (Held::Value(a), Held::Value(b)) => *a == b,
                 (Held::Hidden(a), Held::Hidden(b)) => *a == b,
+                (Held::Unknown, Held::Unknown) => true,
                 _ => false,
             };
             if branches.iter().all(|(_, names)| same(&before(names))) {
@@ -167,6 +199,7 @@ impl Names {
                 value =
                     match (test, before(names), value) {
                         (None, own, _) => own,
+                        (Some(_), Held::Unknown, _) | (Some(_), _, Held::Unknown) => Held::Unknown,
                         (Some(_), Held::Hidden(n), _) | (Some(_), _, Held::Hidden(n)) => {
                             Held::Hidden(n)
                         }
@@ -174,10 +207,74 @@ impl Names {
                             Expr::If(Box::new(own), Box::new(test.clone()), Some(Box::new(other))),
                         ),
                     };
+                if matches!(&value, Held::Value(value) if size(value) > LARGEST) {
+                    return Err(format!("the if at line {line} of the template {TOO_LONG}"));
+                }
             }
             out.0.insert(name, value);
         }
-        out
+        Ok(out)
+    }
+}
+
+const TOO_LONG: &str = "gives a value that is too long for one expression";
+
+/// Whether an expression has a value wherever Ansible does not fail.
+fn has_value(e: &Expr) -> bool {
+    match e {
+        Expr::Name(_)
+        | Expr::Attr(..)
+        | Expr::Index(..)
+        | Expr::And(..)
+        | Expr::Or(..)
+        | Expr::If(..) => false,
+        Expr::Filter(_, n, more) if matches!(n.as_str(), "default" | "d") => {
+            more.list.first().is_none_or(has_value)
+        }
+        Expr::Filter(_, n, _) => !OPEN.contains(&n.as_str()),
+        _ => true,
+    }
+}
+
+/// The test `defined` for the value of a `set`. The value of a name that has
+/// no value has none either.
+fn defined(e: &Expr) -> Expr {
+    let Expr::If(yes, test, Some(no)) = e else {
+        return match has_value(e) {
+            true => Expr::Bool(true),
+            false => Expr::Test(Box::new(e.clone()), "defined".into(), Args::default()),
+        };
+    };
+    let not = |e: Expr| Box::new(Expr::Not(Box::new(e)));
+    // Twice `not` makes a Boolean of any value.
+    let (isnt, is) = (
+        not(test.as_ref().clone()),
+        not(Expr::Not(Box::new(test.as_ref().clone()))),
+    );
+    match (defined(yes), defined(no)) {
+        (yes, no) if yes == no => yes,
+        (Expr::Bool(true), Expr::Bool(false)) => *is,
+        (Expr::Bool(false), Expr::Bool(true)) => *isnt,
+        (Expr::Bool(true), no) => Expr::Or(is, Box::new(no)),
+        (Expr::Bool(false), no) => Expr::And(isnt, Box::new(no)),
+        (yes, Expr::Bool(true)) => Expr::Or(isnt, Box::new(yes)),
+        (yes, Expr::Bool(false)) => Expr::And(is, Box::new(yes)),
+        (yes, no) => Expr::If(Box::new(yes), test.clone(), Some(Box::new(no))),
+    }
+}
+
+/// The filter `default` for the value of a `set`: it stands for the values that
+/// can be missing.
+fn or_default(e: &Expr, filter: &str, args: &Args) -> Expr {
+    let only_missing = args.named.is_empty() && args.list.len() < 2;
+    match e {
+        Expr::If(yes, test, Some(no)) => Expr::If(
+            Box::new(or_default(yes, filter, args)),
+            test.clone(),
+            Some(Box::new(or_default(no, filter, args))),
+        ),
+        e if only_missing && has_value(e) => e.clone(),
+        e => Expr::Filter(Box::new(e.clone()), filter.to_owned(), args.clone()),
     }
 }
 

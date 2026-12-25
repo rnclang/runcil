@@ -1,0 +1,16 @@
+# Loops over the keys and values of a mapping.
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    options: {Port: "22", X11Forwarding: "no", AcceptEnv: "LANG LC_*"}
+    sizes: {small: 1, large: 100}
+    users:
+      - {name: ann, env: {B: "2", A: "1"}}
+      - {name: bob, env: {B: "4", A: "3"}}
+  tasks:
+    - template: {src: known.j2, dest: "{{ out }}/known"}
+    - template: {src: inner.j2, dest: "{{ out }}/inner"}
+  roles:
+    - role: opts
+      given: {b: "2", a: "1"}
