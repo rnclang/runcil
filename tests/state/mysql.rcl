@@ -1,0 +1,167 @@
+# Accounts, passwords and databases of a MySQL or MariaDB server. Every step
+# stands twice, and the second one has nothing to do. The table my_app.t and
+# the accounts "socket", which logs in without a password, and "kept" exist.
+import "std/mysql" as mysql
+
+param options: string
+secret first: string
+secret second: string
+
+mysql.database "new_app" as database:
+    optionFile: options
+    characterSet: "utf8mb4"
+    collation: "utf8mb4_bin"
+
+mysql.database "new_app" as sameDatabase:
+    optionFile: options
+    characterSet: "utf8mb4"
+    collation: "utf8mb4_bin"
+
+mysql.database "new_app" as otherDatabase, optionFile: options, characterSet: "latin1"
+mysql.database "new_app" as sameOtherDatabase, optionFile: options, characterSet: "latin1"
+mysql.database "new_app" as order, optionFile: options, collation: "latin1_bin"
+mysql.database "new_app" as sameOrder:
+    optionFile: options
+    characterSet: "latin1"
+    collation: "latin1_bin"
+
+# This collation belongs to another character set.
+mysql.database "new_app" as unfit:
+    optionFile: options
+    collation: "utf8mb4_bin"
+
+    policy:
+        allowFail: true
+
+mysql.user "App `x` 'y'" as user:
+    optionFile: options
+    grants:
+        "my_app.*": ["ALL"]
+        "*.*": ["process", "replication client"]
+
+mysql.user "App `x` 'y'" as sameUser:
+    optionFile: options
+    grants:
+        "my_app.*": ["ALL"]
+        "*.*": ["process", "replication client"]
+
+mysql.user "App `x` 'y'" as otherUser:
+    optionFile: options
+    grants:
+        "my_app.*": ["SELECT", "INSERT", "GRANT OPTION"]
+        "my_app.t": ["ALL"]
+        "*.*": []
+
+mysql.user "App `x` 'y'" as sameOtherUser:
+    optionFile: options
+    grants:
+        "my_app.*": ["SELECT", "INSERT", "GRANT OPTION"]
+        "my_app.t": ["ALL"]
+        "*.*": []
+
+mysql.user "App `x` 'y'" as lessUser:
+    optionFile: options
+    grants:
+        "my_app.*": ["SELECT"]
+        "my_app.t": ["SELECT", "DELETE"]
+
+mysql.user "App `x` 'y'" as sameLessUser:
+    optionFile: options
+    grants:
+        "my_app.*": ["SELECT"]
+        "my_app.t": ["SELECT", "DELETE"]
+
+mysql.user "boss" as boss:
+    optionFile: options
+    host: "%"
+    grants: {"*.*": ["ALL", "GRANT OPTION"]}
+
+mysql.user "boss" as sameBoss:
+    optionFile: options
+    host: "%"
+    grants: {"*.*": ["ALL", "GRANT OPTION"]}
+
+mysql.user "boss" as noOption, optionFile: options, host: "%", grants: {"*.*": ["ALL"]}
+mysql.user "boss" as sameNoOption, optionFile: options, host: "%", grants: {"*.*": ["ALL"]}
+
+mysql.user "boss" as lessBoss, optionFile: options, host: "%", grants: {"*.*": ["SELECT"]}
+mysql.user "boss" as sameLessBoss, optionFile: options, host: "%", grants: {"*.*": ["SELECT"]}
+
+mysql.user "boss" as passing:
+    optionFile: options
+    host: "%"
+    grants: {"*.*": ["SELECT", "GRANT OPTION"]}
+
+mysql.user "boss" as bossAgain:
+    optionFile: options
+    host: "%"
+    grants: {"*.*": ["ALL", "GRANT OPTION"]}
+
+mysql.user "boss" as sameBossAgain:
+    optionFile: options
+    host: "%"
+    grants: {"*.*": ["ALL", "GRANT OPTION"]}
+
+mysql.password "App `x` 'y'" as password:
+    optionFile: options
+    using:
+        password: first
+
+mysql.password "App `x` 'y'" as samePassword:
+    optionFile: options
+    using:
+        password: first
+
+mysql.password "App `x` 'y'" as otherPassword:
+    optionFile: options
+    using:
+        password: second
+
+mysql.password "App `x` 'y'" as sameOtherPassword:
+    optionFile: options
+    using:
+        password: second
+
+mysql.password "socket" as socket:
+    optionFile: options
+    using:
+        password: first
+
+mysql.password "socket" as sameSocket:
+    optionFile: options
+    using:
+        password: first
+
+# The server cannot compare what it keeps for this account.
+mysql.password "kept" as kept:
+    optionFile: options
+
+    using:
+        password: second
+
+    policy:
+        allowFail: true
+
+mysql.password "nobody" as nobody:
+    optionFile: options
+
+    using:
+        password: first
+
+    policy:
+        allowFail: true
+
+mysql.database "new_app" as dropped, optionFile: options, state: "absent"
+mysql.database "new_app" as gone, optionFile: options, state: "absent"
+mysql.user "boss" as removed, optionFile: options, host: "%", state: "absent"
+mysql.user "boss" as removedAgain, optionFile: options, host: "%", state: "absent"
+
+outputs:
+    databases: [database.changed, sameDatabase.changed, otherDatabase.changed, sameOtherDatabase.changed, order.changed, sameOrder.changed, unfit.failed]
+    users: [user.changed, sameUser.changed, otherUser.changed, sameOtherUser.changed, lessUser.changed, sameLessUser.changed]
+    boss: [boss.changed, sameBoss.changed, noOption.changed, sameNoOption.changed, lessBoss.changed, sameLessBoss.changed, passing.changed, bossAgain.changed, sameBossAgain.changed]
+    passwords: [password.changed, samePassword.changed, otherPassword.changed, sameOtherPassword.changed]
+    socket: [socket.changed, sameSocket.changed]
+    kept: kept.failed
+    nobody: nobody.failed
+    removed: [dropped.changed, gone.changed, removed.changed, removedAgain.changed]
