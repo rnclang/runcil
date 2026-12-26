@@ -1018,8 +1018,9 @@ fn service(
 }
 
 /// The notes that hold for every such task. The report has each of them once.
-pub(crate) const GENERAL: [&str; 7] = [
+pub(crate) const GENERAL: [&str; 8] = [
     CREATES_NOTHING,
+    ONLY_THE_LAST,
     THROUGH_LINKS,
     ENDS_EARLY,
     SEVERAL_LINES,
@@ -1045,6 +1046,20 @@ pub(crate) const WITH_THEIR_BLOCK: &str = "the steps of rescue and always run wi
 
 /// The note about a directory that does not exist, once in a report too.
 pub(crate) const CREATES_NOTHING: &str = "the directory of a dest with a slash at its end has to exist here, and Ansible creates it: this holds for every copy and template";
+
+/// The note about the directories above one that a task creates.
+pub(crate) const ONLY_THE_LAST: &str = "mode, owner and group of a directory do not reach the directories that the step creates above it, which get the mode 0o755, and in Ansible they do: this holds for every directory";
+
+/// Whether the step gives a directory something that Ansible also gives to
+/// those above it, and one of these can be missing. `/srv` is there on every
+/// system, so `/srv/web` has no such directory.
+fn reaches_up(path: &str, step: &Step) -> bool {
+    let given = step.get("owner").is_some()
+        || step.get("group").is_some()
+        || step.get("mode").is_some_and(|mode| mode != "0o755");
+    let shallow = path.starts_with("\"/") && !path.contains('$') && path.matches('/').count() <= 2;
+    given && !shallow
+}
 
 /// The path of the file `name` for a `dest` that names a directory with a
 /// slash at its end.
@@ -1231,9 +1246,12 @@ fn file(p: &mut Play<'_>, args: &mut Args, line: usize) -> Result<Vec<Op>, Reaso
     let step = match state.as_str() {
         "touch" => return touch(p, args, path, line),
         "directory" => {
-            let mut step = Step::new("directory", Some(path));
+            let mut step = Step::new("directory", Some(path.clone()));
             attributes(p, args, &mut step, line)?;
             fits_directory(&step)?;
+            if reaches_up(&path, &step) {
+                p.note(line, ONLY_THE_LAST.to_owned());
+            }
             step
         }
         "link" => {

@@ -629,6 +629,16 @@ mod tests {
     }
 
     #[test]
+    fn a_time_counts_only_where_the_case_names_the_path() {
+        let other = made(&["/a f 644 0 1 5", "/b f 644 0 1 5", "/d d 755 0 3 9"]);
+        let times = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect();
+        assert_eq!(states(1, &made(&BASE), &other, &times(&["/a"])), []);
+        let found = states(1, &made(&BASE), &other, &times(&["/d"]));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].effect, "/d: time");
+    }
+
+    #[test]
     fn the_order_of_the_calls_counts() {
         let list = |calls: &[&str]| calls.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
         let found = calls(1, &list(&["a", "b"]), &list(&["b", "a"]));

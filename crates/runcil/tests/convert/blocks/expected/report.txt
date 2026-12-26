@@ -1,1 +1,2 @@
+blocks.yml:10: note: mode, owner and group of a directory do not reach the directories that the step creates above it, which get the mode 0o755, and in Ansible they do: this holds for every directory
 blocks.yml:38: not converted: migration is set inside the block at line 21, and a group keeps its names
