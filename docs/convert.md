@@ -791,6 +791,9 @@ template.
   the section `last_line`: `{{ extra_config }}` at the end gives no line if the
   value is empty. A file for which the converter cannot tell the number, such as
   one that has only blocks and an empty line after them, gets a note.
+- A value with a line break in a line that has other text, such as
+  `User={{ user }}`, fails with `RCL4014` when the program runs. Ansible writes
+  the second line to the file. An insertion alone on its line takes every text.
 - `{{ ansible_managed }}` is the text `Ansible managed`.
 - Every other tag, such as `call`, `extends` and `filter`, the variable
   `loop`, and a template that is not in the directory of the playbook make

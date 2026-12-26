@@ -34,6 +34,7 @@ impl Checker<'_> {
             ExprKind::Narrow { value: operand, .. }
             | ExprKind::Widen { value: operand }
             | ExprKind::Parse { text: operand }
+            | ExprKind::Line { text: operand }
             | ExprKind::Neg { operand }
             | ExprKind::Test { operand, .. }
             | ExprKind::Not { operand } => {

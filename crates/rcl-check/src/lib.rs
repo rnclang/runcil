@@ -23,6 +23,7 @@ mod expr;
 mod flow;
 mod inserted;
 mod invoke;
+mod line;
 mod module;
 mod operation;
 mod order;
@@ -440,6 +441,9 @@ struct Checker<'a> {
     /// is, for a key of a map (secrets.md, section 5). The string takes it,
     /// so its parts do not see it.
     insertions: Option<rcl_contract::Sink>,
+    /// The values that a template inserts beside other text of a line, by
+    /// their place, with the dollar signs of their insertions.
+    lines: HashMap<Span, Span>,
     /// What the template that is checked inserts.
     inserted: inserted::Inserted,
     notes: Notes,
@@ -527,6 +531,7 @@ impl<'a> Checker<'a> {
             secrets: Vec::new(),
             shapes: HashMap::new(),
             insertions: None,
+            lines: HashMap::new(),
             inserted: inserted::Inserted::default(),
             notes: Notes::default(),
         }
