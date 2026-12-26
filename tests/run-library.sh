@@ -111,9 +111,9 @@ hosts "$(uname -s)"
 case="an inventory"
 printf 'hosts:\n  web01: {address: 10.0.0.11}\n  web02: {address: 10.0.0.12}\n' >"$work/inventory.yaml"
 expect 0 "$runcil" build --emit library -o "$file" hosts.rcl
-expect 0 ./host '{}' --inventory inventory.yaml --limit web02
+expect 0 ./host '{}' --inventory=inventory.yaml --limit=web02
 says out 'result {"status":0,"output":["web02"]'
-expect 2 ./host '{}' --inventory -
+expect 2 ./host '{}' --inventory=-
 [ "$(uname -s)" = Linux ] || exit 0
 
 case="a host in C with musl"

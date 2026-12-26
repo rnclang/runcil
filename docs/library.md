@@ -82,6 +82,8 @@ and a run that is canceled.
 - `perform` returns when the run has ended, with the exit status that a program
   would have. A host that does other work meanwhile calls it on a thread.
 - `cancel` ends a run from another thread or from the function for the events.
+- `options` takes the options of a program, each with its value in one text,
+  such as `--limit=web02`.
 - A host in C++ includes the header inside `extern "C" { }`.
 - There are no wrappers for other languages yet. A language that can call
   functions of C can use the interface as it is.
