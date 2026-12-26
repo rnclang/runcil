@@ -1562,6 +1562,65 @@ fn a_source_template_needs_the_project_loader() {
 }
 
 #[test]
+fn an_insertion_beside_other_text_takes_one_line() {
+    fn lines(expr: &rcl_plan::Expr, out: &mut Vec<(u32, u32)>) {
+        if matches!(expr.kind, rcl_plan::ExprKind::Line { .. }) {
+            out.push((expr.at.line, expr.at.column));
+        }
+        expr.children().into_iter().for_each(|e| lines(e, out));
+    }
+    // Each row: the lines of the text, and the dollar signs of the insertions
+    // that are checked. The text starts at line 7 and column 9.
+    let rows: [(&str, &[(u32, u32)]); 30] = [
+        ("$a", &[]),
+        ("  $(a)  ", &[]),
+        ("x\n$a\ny", &[]),
+        ("x$a", &[(7, 10)]),
+        ("$(a).", &[(7, 9)]),
+        ("$a$b", &[(7, 9), (7, 11)]),
+        ("\t$a", &[(7, 10)]),
+        ("$$$a", &[(7, 11)]),
+        ("n = $n", &[]),
+        ("x$(a if c else b)", &[(7, 10), (7, 10)]),
+        // The literal ends the line before its insertion.
+        ("x$(\"\\n$a\" if c else \"-$b\")", &[(7, 31)]),
+        // A literal that an operator or `join` puts together with others.
+        ("$(a + b)", &[]),
+        ("x$(a + b)", &[(7, 10), (7, 10)]),
+        ("$(\"u=\" + a)", &[(7, 9)]),
+        ("$(a + \"\\n\")", &[]),
+        ("x$(\"\\n\" + a)", &[]),
+        ("x$(\"\\n\" + a)y", &[(7, 10)]),
+        ("x$(join([\"\\nn $a\" for i in [n]], \"\"))", &[(7, 23)]),
+        ("x$(join([\"$a\\n\" for i in [n]], \"\"))", &[(7, 19)]),
+        ("$(join([\"$a\\n\" for i in [n]], \"\"))", &[]),
+        ("$(join([a, b], \"\\n\"))", &[]),
+        ("$([a, b] |> join(\"\\n\"))", &[]),
+        ("$(join([a, b], \", \"))", &[(7, 9), (7, 9)]),
+        ("x$(join([\"a\\n\" if c else \"b\"], \"\"))", &[]),
+        ("x$(join([a, b] if c else [], \"\"))", &[(7, 10)]),
+        // Fragments have lines of their own.
+        ("$[[b]]\n  $a\n$[[b]]", &[]),
+        ("$[[b]]\nx$a", &[(8, 10)]),
+        // The author asks for the lines of `json`.
+        ("x$(json([a], indent: 2))", &[]),
+        ("x$([a] |> json(indent: 2))", &[]),
+        ("x$(yaml(a))", &[(7, 10)]),
+    ];
+    for (text, want) in rows {
+        let text = text.replace('\n', "\n        ");
+        let source = format!(
+            "template t:\n    param a: string\n    param b: string\n    param c: bool\n    param n: int\n    text: f|\n        {text}\n\noutput: render(t, \"\", \"\", true, 1)\n"
+        );
+        let plan = check_all(&source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        round_trip(&source, &plan);
+        let mut got = Vec::new();
+        lines(&plan.templates[0].body, &mut got);
+        assert_eq!(got, want, "{source}");
+    }
+}
+
+#[test]
 fn pipeline_stages_use_the_same_plan_as_nested_calls() {
     for (stages, calls) in [
         ("raw |> trim |> len()", "len(trim(raw))"),

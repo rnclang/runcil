@@ -559,7 +559,8 @@ impl Checker<'_> {
         expected: Option<&Type>,
     ) -> Option<Expr> {
         let value = self.unrefined(expr, place, expected)?;
-        Some(self.narrow(value))
+        let value = self.narrow(value);
+        Some(self.one_line(ungroup(expr).span(), value))
     }
 
     // Only the literal itself can acquire a different type, through any
@@ -1974,6 +1975,7 @@ impl Checker<'_> {
                 let v = self.name(id, place)?;
                 self.stream_place(id.span, &v, Streams::None)?;
                 let v = self.narrow(v);
+                let v = self.one_line(id.span, v);
                 (self.require_present(v, id.span), id.span)
             }
             Piece::Insert { expr, .. } => (self.expr(expr, place, None), expr.span()),

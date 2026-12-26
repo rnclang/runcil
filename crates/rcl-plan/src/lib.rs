@@ -1156,7 +1156,7 @@ impl Expr {
             | ExprKind::Bool { .. }
             | ExprKind::Var { .. } => {}
             ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => out.push(&**value),
-            ExprKind::Parse { text } => out.push(text),
+            ExprKind::Parse { text } | ExprKind::Line { text } => out.push(text),
             ExprKind::Neg { operand }
             | ExprKind::Test { operand, .. }
             | ExprKind::Not { operand } => out.push(operand),
@@ -1214,7 +1214,7 @@ impl Expr {
             | ExprKind::Bool { .. }
             | ExprKind::Var { .. } => {}
             ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => out.push(&mut **value),
-            ExprKind::Parse { text } => out.push(text),
+            ExprKind::Parse { text } | ExprKind::Line { text } => out.push(text),
             ExprKind::Neg { operand }
             | ExprKind::Test { operand, .. }
             | ExprKind::Not { operand } => out.push(operand),
@@ -1372,6 +1372,12 @@ pub enum ExprKind {
     /// `parse[T](text)`. The type of the expression is the requested scalar type.
     Parse {
         /// The checked string argument.
+        text: Box<Expr>,
+    },
+    /// A string that a template inserts beside other text of a line. A line
+    /// feed or a carriage return in it is `RCL4014`, at the dollar sign.
+    Line {
+        /// The string to insert.
         text: Box<Expr>,
     },
     /// `-operand`, with checked signed negation.
@@ -2759,6 +2765,12 @@ impl<'a> Validator<'a> {
                         text.ty,
                         expr.ty
                     );
+                }
+                self.expr_in(text, scope)
+            }
+            ExprKind::Line { text } => {
+                if text.ty != Type::String || expr.ty != Type::String {
+                    fail!("{} has a line of a template that is no string", expr.at);
                 }
                 self.expr_in(text, scope)
             }
