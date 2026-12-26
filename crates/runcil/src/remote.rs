@@ -10,6 +10,7 @@ mod call;
 mod screen;
 pub mod signals;
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{IsTerminal, Write as _};
@@ -17,6 +18,7 @@ use std::os::fd::AsFd as _;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
+use rcl_project::Manifest;
 use rcl_toolchain::Target;
 use sha2::{Digest, Sha256};
 
@@ -71,6 +73,11 @@ pub struct Args<'a> {
     pub secrets: bool,
     /// Whether the terminal of this tool shows no colors.
     pub no_color: bool,
+    /// Whether the program prints a text, such as its help, and runs nothing.
+    pub prints: bool,
+    /// The variables of this tool that hold secrets. No process of the
+    /// scenario gets them (secrets.md, section 8).
+    pub hidden: Vec<OsString>,
 }
 
 /// An argument of the program.
@@ -175,13 +182,19 @@ impl Place {
         }
     }
 
+    /// A call before the run has started.
+    fn call(&self, script: &str, large: bool) -> Result<Call, Failure> {
+        self.host.call(script, large, &[]).map_err(Failure::Input)
+    }
+
     fn strange(&self, word: &str) -> Failure {
         self.failed(&format!("the answer {word:?} is not known"))
     }
 
     /// Asks the machine what it is, and whether it can hold a run.
     pub fn target(&self) -> Result<Target, Failure> {
-        let mut call = self.host.call(&self.script(&[], "", PROBE), false)?;
+        let script = self.script(&[], "", PROBE);
+        let mut call = self.call(&script, false)?;
         call.finish();
         let (word, system) = self.answer(&mut call)?.map_err(|b| self.broken(b))?;
         if word != "system" {
@@ -211,10 +224,10 @@ impl Place {
         ];
         let script = self.script(&values, "", UPLOAD);
         let show = show && std::io::stderr().is_terminal();
-        let mut best = 0;
+        let mut best = None;
         let mut stuck = 0;
         loop {
-            let mut call = self.host.call(&script, true)?;
+            let mut call = self.call(&script, true)?;
             let result = self.copy(&mut call, program, &mut best, &mut stuck, show);
             if show {
                 progress("");
@@ -227,7 +240,7 @@ impl Place {
             };
             stuck += 1;
             // Without one good connection there is nothing to go on with.
-            if stuck >= COPIES || best == 0 && stuck > 1 {
+            if stuck >= COPIES || best.is_none() && stuck > 1 {
                 return Err(self.broken(Broken::Lost(why)));
             }
             std::thread::sleep(Duration::from_secs(DELAYS[stuck.min(DELAYS.len()) - 1]));
@@ -235,13 +248,13 @@ impl Place {
     }
 
     /// One try of [`Place::upload`]. Gives whether the machine has the whole
-    /// program. `best` is the largest number of bytes that it had, and
-    /// `stuck` starts again when there are more.
+    /// program. `best` is the largest number of bytes that it had, once it has
+    /// answered, and `stuck` starts again when there are more.
     fn copy(
         &self,
         call: &mut Call,
         program: &[u8],
-        best: &mut usize,
+        best: &mut Option<usize>,
         stuck: &mut usize,
         show: bool,
     ) -> Result<Result<bool, Broken>, Failure> {
@@ -251,8 +264,8 @@ impl Place {
             Ok((word, rest)) if word == "from" => rest.parse().unwrap_or(0),
             Ok((word, _)) => return Err(self.strange(&word)),
         };
-        if from > *best {
-            *best = from;
+        if best.is_none_or(|best| from > best) {
+            *best = Some(from);
             *stuck = 0;
         }
         let mut done = from;
@@ -304,6 +317,7 @@ impl Place {
                 ("rr_from", &from),
                 ("rr_secrets", flag(program.args.secrets)),
                 ("rr_plain", flag(program.args.no_color)),
+                ("rr_prints", flag(program.args.prints)),
             ];
             match may_start(watch.started, watch.sent, SystemTime::now()) {
                 true => self.script(&values, &functions, START),
@@ -313,6 +327,8 @@ impl Place {
         let mut watch = Watch::new(self, Some(id.clone()));
         watch.files = &program.args.files;
         watch.secrets = program.args.secrets.then_some(secrets);
+        watch.hidden = &program.args.hidden;
+        watch.screen.says_nothing(!show);
         watch.follow(&script)
     }
 
@@ -329,7 +345,7 @@ impl Place {
     /// Asks the run `id` to end.
     fn cancel(&self, id: &str) -> Result<u8, Failure> {
         let script = self.script(&[("rr_id", id)], "", CANCEL);
-        let mut call = self.host.call(&script, false)?;
+        let mut call = self.call(&script, false)?;
         call.finish();
         let (word, _) = self.answer(&mut call)?.map_err(|b| self.broken(b))?;
         match word.as_str() {
@@ -360,21 +376,23 @@ impl Place {
 
 impl<'a> Args<'a> {
     /// The command line `args` for the program with `interface` on another
-    /// machine.
-    /// The files that it names come from this computer. `inventory` is the
+    /// machine. The files that it names come from this computer. `inventory` is the
     /// text of one that this tool read, and `show` is whether the report is
     /// for a person.
     pub fn new(
         interface: &secrets::Interface,
+        manifest: &Manifest,
         args: &[&'a str],
         inventory: Option<String>,
         show: bool,
     ) -> Result<Args<'a>, Failure> {
-        let moved = secrets::moved(interface, args);
+        let moved = secrets::moved(interface, manifest, args);
         let terminal = show && std::io::stderr().is_terminal();
         let mut out = Args {
             check: moved.secrets,
             secrets: moved.asks,
+            prints: moved.prints,
+            hidden: moved.hidden,
             no_color: std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
             ..Args::default()
         };
@@ -484,6 +502,8 @@ struct Watch<'a> {
     files: &'a [Copied],
     /// Gives the secrets once.
     secrets: Option<&'a dyn Fn() -> Result<String, Failure>>,
+    /// Variables that no process of the scenario gets.
+    hidden: &'a [OsString],
     /// The secrets, in one line.
     line: Option<String>,
     /// The directory of the run on the machine.
@@ -512,6 +532,7 @@ impl<'a> Watch<'a> {
             id,
             files: &[],
             secrets: None,
+            hidden: &[],
             line: None,
             dir: String::new(),
             sent: None,
@@ -528,12 +549,15 @@ impl<'a> Watch<'a> {
     /// Calls the machine with `script` until the run has ended.
     fn follow(&mut self, script: &dyn Fn(&Watch<'_>) -> String) -> Result<u8, Failure> {
         loop {
-            let mut call = self.place.host.call(&script(self), false)?;
-            let broken = match self.listen(&mut call)? {
-                Ok(end) => return self.end(end),
-                Err(broken) => broken,
+            let call = self.place.host.call(&script(self), false, self.hidden);
+            let broken = match call {
+                Ok(mut call) => match self.listen(&mut call)? {
+                    Ok(end) => return self.end(end),
+                    Err(broken) => broken,
+                },
+                Err(why) if self.sent.is_some() || self.started => Broken::Lost(why),
+                Err(why) => return Err(Failure::Input(why)),
             };
-            drop(call);
             match broken {
                 Broken::Lost(why) if self.sent.is_some() || self.started => self.wait(why)?,
                 Broken::Signal if self.sent.is_some() || self.started => return Err(self.left()),

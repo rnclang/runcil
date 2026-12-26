@@ -560,6 +560,10 @@ pub struct Moved<'a> {
     pub secrets: Vec<&'a str>,
     /// Whether the program gets values of secrets.
     pub asks: bool,
+    /// Whether the program prints a text, such as its help, and runs nothing.
+    pub prints: bool,
+    /// The variables of this tool that hold secrets.
+    pub hidden: Vec<OsString>,
     /// Whether an option chooses the form of the progress.
     pub progress: bool,
 }
@@ -572,14 +576,38 @@ pub enum Moving<'a> {
     File(&'static str, &'a str),
 }
 
+/// The variables that hold secrets: those that an option or the manifest
+/// names, and every one with the prefix. A program on this machine takes them
+/// out of the environment of its processes, but one that gets the values with
+/// `--secrets-fd` does not know their names.
+fn hidden(interface: &Interface, manifest: &Manifest, line: &CommandLine<'_>) -> Vec<OsString> {
+    let given = |name: &String| match (line.secrets.get(name.as_str()), manifest.secrets.get(name))
+    {
+        (Some(&("secret-env", variable)), _) => Some(variable.into()),
+        (None, Some(SecretSource::Env(variable))) => Some(variable.into()),
+        _ => None,
+    };
+    let prefixed = std::env::vars_os().map(|(name, _)| name);
+    let prefixed = prefixed.filter(|name| name.as_encoded_bytes().starts_with(VARIABLE.as_bytes()));
+    interface
+        .secrets
+        .iter()
+        .filter_map(given)
+        .chain(prefixed)
+        .collect()
+}
+
 /// Takes the command line `args` of the program with `interface` apart.
-pub fn moved<'a>(interface: &Interface, args: &[&'a str]) -> Moved<'a> {
+/// `manifest` can name more variables that hold secrets.
+pub fn moved<'a>(interface: &Interface, manifest: &Manifest, args: &[&'a str]) -> Moved<'a> {
     let line = CommandLine::of(interface, args);
     let mut moved = Moved {
         rest: Vec::new(),
         secrets: Vec::new(),
         asks: !line.prints && (!interface.values.is_empty() || line.more.is_some()),
         progress: false,
+        prints: line.prints,
+        hidden: hidden(interface, manifest, &line),
     };
     let mut at = 0;
     for (place, name, value) in line.options {
@@ -606,6 +634,11 @@ pub fn moved<'a>(interface: &Interface, args: &[&'a str]) -> Moved<'a> {
     moved
 }
 
+/// Whether the arguments ask the program for events as JSON.
+pub fn events_json(interface: &Interface, args: &[&str]) -> bool {
+    CommandLine::of(interface, args).json
+}
+
 /// What the command line of a program says about its secrets, and about the
 /// time to obtain them.
 struct CommandLine<'a> {
@@ -614,6 +647,8 @@ struct CommandLine<'a> {
     /// Whether the program prints its help, its version or its tags, and
     /// runs nothing.
     prints: bool,
+    /// Whether the report is a stream of events as JSON.
+    json: bool,
     /// Whether the arguments or the hosts come from something that can be
     /// read only once. Then the program cannot check them before its run.
     once: bool,
@@ -632,6 +667,7 @@ impl<'a> CommandLine<'a> {
         let mut line = CommandLine {
             secrets: HashMap::new(),
             prints: false,
+            json: false,
             once: false,
             more: None,
             options: Vec::new(),
@@ -683,6 +719,7 @@ impl<'a> CommandLine<'a> {
                     }
                 }
                 "args-file" | "inventory" => line.once |= value.is_some_and(read_once),
+                "events" => line.json = value == Some("json"),
                 _ => {}
             }
         }
@@ -694,7 +731,7 @@ impl<'a> CommandLine<'a> {
 mod tests {
     use std::io::Read;
 
-    use super::{CommandLine, Interface, LARGEST, held, output};
+    use super::{CommandLine, Interface, LARGEST, events_json, held, output};
 
     /// The description has what the tool needs to read the command line.
     #[test]
@@ -726,6 +763,16 @@ mod tests {
         );
         assert!(!line.prints);
         assert!(CommandLine::of(&program, &["--release", "x", "--help"]).prints);
+        // A value can be `--`, which then ends nothing.
+        for (args, json) in [
+            (&["--release", "--", "--events=json"][..], true),
+            (&["--release=--", "--events", "json"], true),
+            (&["--events=lines"], false),
+            (&["--release", "--events=json"], false),
+            (&["--", "--events=json"], false),
+        ] {
+            assert_eq!(events_json(&program, args), json, "{args:?}");
+        }
 
         for other in [
             "",

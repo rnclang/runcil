@@ -9,8 +9,9 @@ use rcl_project::VaultField;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use ureq::http::Uri;
+use ureq::tls::RootCerts;
 
-use super::{Vault, encoded, follow, goes_direct, parse, proxy};
+use super::{Vault, encoded, follow, goes_direct, parse, proxy, roots};
 
 const TOKEN: &str = "hvs.not-a-real-token";
 
@@ -433,12 +434,33 @@ fn a_server_is_trusted_by_its_authority_only() {
     assert!(error.ends_with("it was sent from https to http"), "{error}");
 }
 
+/// The store of the machine and the roots of the tool count together. A file
+/// of `VAULT_CACERT` counts alone.
+#[test]
+fn the_store_does_not_replace_the_roots_of_the_tool() {
+    let own = webpki_root_certs::TLS_SERVER_ROOT_CERTS.len();
+    let dir = Dir::new("roots");
+    let (_, authority) = trusted(vault);
+    let file = dir.file("ca.pem", &authority);
+    for (more, want) in [
+        (&[("SSL_CERT_FILE", file.as_str())][..], own + 1),
+        (&[("VAULT_CACERT", &file)], 1),
+    ] {
+        match roots(&environment("", more)).expect("roots") {
+            RootCerts::Specific(found) => assert_eq!(found.len(), want, "{more:?}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 #[test]
 fn the_place_of_a_redirect() {
     let from: Uri = "https://a:8200/v1/x".parse().expect("a URL");
     for (to, want) in [
         ("https://b:8200/v1/x", Some("https://b:8200/v1/x")),
         ("/v1/y", Some("https://a:8200/v1/y")),
+        ("https://b/v1/x?x=1", Some("https://b/v1/x?x=1")),
+        ("/v1/y?x=1", Some("https://a:8200/v1/y?x=1")),
         ("http://a:8200/v1/x", None),
         ("//b/v1/x", None),
         ("https://me:x@b/v1/x", None),

@@ -38,6 +38,12 @@ impl<W: Write> Screen<W> {
         }
     }
 
+    /// Whether the report is a stream of events, if the command line says it.
+    /// Without this call its first byte decides.
+    pub fn says_nothing(&mut self, events: bool) {
+        self.events = Some(events);
+    }
+
     /// The next bytes of the report. There is no place to report an error of
     /// standard error.
     pub fn report(&mut self, bytes: &[u8]) {

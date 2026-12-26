@@ -17,7 +17,7 @@ use crate::build::{Toolset, cache_dir, link_mode, llvm, open_cache, parse_link};
 use crate::inventory;
 use crate::print::message;
 use crate::remote;
-use crate::secrets::{Interface, Sources};
+use crate::secrets::{Interface, Sources, events_json};
 use crate::source::{self, checked_plan, count_notes};
 use crate::{Failure, status};
 
@@ -139,7 +139,8 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         }
     };
 
-    let show = !events_json(&options.program) && !events_json(options.scenario);
+    let interface = Interface::of(&input.checked.plan);
+    let show = !events_json(&interface, &given);
     if show {
         input.run_notes.iter().for_each(|note| message(note));
         count_notes(options.path, input.notes);
@@ -158,10 +159,9 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         let program = build.bytes(show.then_some(path), |pack| {
             rcl_llvm::generate_with_resources(&input.checked.plan, pack, &input.store)
         })?;
-        let interface = Interface::of(&input.checked.plan);
         let program = remote::Program {
             bytes: &program,
-            args: remote::Args::new(&interface, &args, input.inventory, show)?,
+            args: remote::Args::new(&interface, &input.manifest, &args, input.inventory, show)?,
         };
         return place.run(&program, show, &|| {
             crate::secrets::gather(&interface, &input.manifest, &input.root, &args)
@@ -195,15 +195,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         &args,
         show.then_some(path),
         |pack| rcl_llvm::generate_with_resources(&input.checked.plan, pack, &input.store),
-        |check| {
-            Sources::obtain(
-                &Interface::of(&input.checked.plan),
-                &input.manifest,
-                &input.root,
-                &args,
-                check,
-            )
-        },
+        |check| Sources::obtain(&interface, &input.manifest, &input.root, &args, check),
     )
 }
 
@@ -372,7 +364,7 @@ fn built(path: &Path, options: &Options<'_>) -> Result<u8, Failure> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .map_err(|e| not_started(path, &e))?;
+        .map_err(|e| Failure::Input(format!("{} cannot be started: {e}", path.display())))?;
     let described = output.status.success().then_some(&output.stdout);
     let interface = described.and_then(|text| Interface::described(text));
     let interface = interface.ok_or_else(|| {
@@ -389,10 +381,10 @@ fn built(path: &Path, options: &Options<'_>) -> Result<u8, Failure> {
         // The machine says whether it can hold a run.
         place.target()?;
         let bytes = std::fs::read(&program).map_err(|e| source::unreadable(path, &e))?;
-        let show = !events_json(&options.program) && !events_json(options.scenario);
+        let show = !events_json(&interface, &args);
         let program = remote::Program {
             bytes: &bytes,
-            args: remote::Args::new(&interface, &args, None, show)?,
+            args: remote::Args::new(&interface, &manifest, &args, None, show)?,
         };
         return place.run(&program, show, &|| {
             crate::secrets::gather(&interface, &manifest, &root, &args)
@@ -555,19 +547,6 @@ pub fn shows(args: &[&str]) -> bool {
         }
         value =
             !value && arg.starts_with("--") && !arg.contains('=') && !FLAG_OPTIONS.contains(arg);
-    }
-    false
-}
-
-/// Whether the arguments ask for events as JSON, before a `--`.
-fn events_json(args: &[&str]) -> bool {
-    let mut args = args.iter().take_while(|a| **a != "--");
-    while let Some(arg) = args.next() {
-        match *arg {
-            "--events=json" => return true,
-            "--events" if args.next() == Some(&"json") => return true,
-            _ => {}
-        }
     }
     false
 }

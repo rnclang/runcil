@@ -359,7 +359,18 @@ fn a_manifest_of_a_build_describes_its_program() {
     });
     assert_eq!(value, want);
 
-    // The second program comes from the cache, the third from a new build.
+    // A program of the cache is not taken: nobody knows whether it is from
+    // the files that the manifest vouches for.
+    let out = world.runcil(&["build", "-o", "cached", "hello.rcl"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let [cached] = &world.entries()[..] else {
+        panic!("{:?}", world.entries());
+    };
+    let old = fs::read_to_string(cached).expect("read");
+    let other = old.replace("arg", "gra");
+    assert_ne!(other, old);
+    fs::remove_file(cached).expect("remove");
+    executable(cached, &other);
     assert_eq!(build("two", &[]), first);
     assert_eq!(build("three", &["--no-cache"]), first);
     assert_ne!(build("objects", &["--link=objects"]), first);
@@ -724,6 +735,7 @@ type FailRow<'a> = (&'a [&'a str], Vec<(&'a str, &'a str)>, i32, String);
 #[test]
 fn run_fails_before_the_program_starts() {
     let world = World::new("fails");
+    fs::write(world.dir.join("program"), "\x7fELF").expect("write");
     let open = world.dir.join("open");
     fs::create_dir_all(&open).expect("mkdir");
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("chmod");
@@ -787,6 +799,12 @@ fn run_fails_before_the_program_starts() {
             vec![],
             2,
             "runcil: missing.rcl: No such file or directory".to_owned(),
+        ),
+        (
+            &["run", "./program"],
+            vec![],
+            2,
+            "runcil: ./program cannot be started: Permission denied".to_owned(),
         ),
         (
             &["run", "syntax.rcl"],

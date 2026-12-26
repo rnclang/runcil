@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -88,6 +88,7 @@ if [ "$1" = --runcil:check ]; then
     exit 0
 fi
 echo start >>"$HOME/starts"
+env >"$HOME/env"
 trap 'echo canceled >&2; exit 1' TERM
 steps=5 status=0
 for arg; do
@@ -299,6 +300,46 @@ fn a_copy_that_was_cut_off_goes_on() {
     assert_eq!(report(&output), steps(5));
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(far.home("starts"), "start\n");
+
+    // The first connection worked, so there is something to go on with.
+    let far = Far::new("copy-late", &["pass", "drop 100", "refuse", "pass"]);
+    let output = far.runcil(&["run", "--remote=far", "hello.rcl"]);
+    assert_eq!(report(&output), steps(5));
+    assert_eq!(output.status.code(), Some(0));
+}
+
+/// A stream of events has no place for a line of the tool, also if the
+/// connection is lost before its first byte.
+#[test]
+fn nothing_stands_between_events() {
+    let far = Far::new("events", &[]);
+    let cut = format!("cut {}", far.ready() + "started\n".len());
+    for (more, lines) in [(&["--events=json"][..], 0), (&[], 3)] {
+        far.plan(&["pass", "pass", &cut, "refuse"]);
+        let output = far.runcil(&[&["run", "--remote=far", "hello.rcl"], more].concat());
+        let all = report(&output);
+        assert_eq!(all.matches("runcil: ").count(), lines, "{all}");
+        assert!(all.ends_with(&steps(5)), "{all}");
+        assert_eq!(output.status.code(), Some(0), "{all}");
+    }
+}
+
+/// ksh93 closes a descriptor that an earlier `exec` opened. POSIX lets a shell
+/// do so.
+#[test]
+fn a_shell_that_keeps_no_descriptor_gives_the_secrets() {
+    let ksh = Path::new("/bin/ksh");
+    if !ksh.exists() {
+        return;
+    }
+    let far = Far::new("ksh", &[]);
+    let shell = "#!/bin/ksh\nexec /bin/ksh \"$@\"\n";
+    executable(&far.dir.join("bin/sh"), shell);
+    fs::write(far.world.dir.join("login.rcl"), "secret token: string\n").unwrap();
+    let mut command = far.command(&["run", "--remote=far", "login.rcl", "--secret-env=token=T"]);
+    let output = command.env("T", "x").output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", report(&output));
+    assert_eq!(far.home("secrets"), "{\"token\":\"x\"}\n");
 }
 
 #[test]
@@ -386,6 +427,13 @@ fn an_error_before_the_start_ends_the_command() {
         assert_eq!(output.status.code(), Some(2));
         assert_eq!(far.home("starts"), "start\n");
     }
+
+    // There is no program `ssh`.
+    let mut command = far.command(&["run", "--remote=far", "hello.rcl"]);
+    let output = command.env("PATH", far.dir.join("home")).output().unwrap();
+    let all = report(&output);
+    assert!(all.contains("the program ssh did not start"), "{all}");
+    assert_eq!(output.status.code(), Some(2), "{all}");
 
     // Others can enter the directory, or it only has the bits that let nobody
     // in, as in a home directory of Alpine.
@@ -658,7 +706,10 @@ fn a_run_outlives_the_tool() {
     let id = start();
     let canceled = far.runcil(&["cancel", "far", &id]);
     assert_eq!(canceled.status.code(), Some(0), "{}", report(&canceled));
-    // With the id, and the newest one.
+    // With the id, and the newest one. A program that only prints a text is
+    // no run.
+    let version = far.runcil(&["run", "--remote=far", "hello.rcl", "--version"]);
+    assert!(text(&version.stdout).contains("arg --version\n"));
     for args in [&["attach", "far", &id][..], &["attach", "far"]] {
         let shown = far.runcil(args);
         let all = report(&shown);
@@ -779,6 +830,33 @@ fn a_run_on_this_machine_outlives_its_terminal() {
         "{world}"
     );
     assert!(!far.dir.join("calls").exists(), "ssh was called");
+
+    // The program does not know the names of the variables that held secrets,
+    // so it cannot take them out of the environment of its processes.
+    let source = "secret token: string\nsecret key: string\nsecret other: string\n";
+    fs::write(far.world.dir.join("login.rcl"), source).unwrap();
+    let manifest = "language: 1\nsecrets:\n  key: {env: KEY}\n";
+    fs::write(far.world.dir.join("runcil.yaml"), manifest).unwrap();
+    let output = command(&[
+        "run",
+        "--remote=local",
+        "login.rcl",
+        "--secret-env=token=TOKEN",
+    ])
+    .envs([
+        ("TOKEN", "hidden 1"),
+        ("KEY", "hidden 2"),
+        ("PLAIN", "seen"),
+    ])
+    .env("RUNCIL_SECRET_other", "hidden 3")
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", report(&output));
+    let want = r#"{"key":"hidden 2","other":"hidden 3","token":"hidden 1"}"#;
+    assert_eq!(far.home("secrets"), format!("{want}\n"));
+    let env = far.home("env");
+    assert!(env.contains("PLAIN=seen\n"), "{env}");
+    assert!(!env.contains("hidden"), "{env}");
 }
 
 /// A connection that takes nothing holds the tool no longer than until a
