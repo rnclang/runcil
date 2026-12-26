@@ -572,6 +572,16 @@ fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Resu
             "the playbook {name} became scenarios of its own: run them in the order of this playbook"
         );
         project.report(&mut vec![line]);
+        if path.parent() != Some(dir) && plays::has_variables(&path) {
+            project.report(&mut vec![Line {
+                file: shown.to_owned(),
+                line: node.line,
+                kind: Kind::NotConverted,
+                text: format!(
+                    "the group_vars and host_vars next to the playbook {name} are not read: move them next to this one or to the inventory"
+                ),
+            }]);
+        }
         let shown = path.to_string_lossy().into_owned();
         let text =
             std::fs::read_to_string(&path).map_err(|e| Error::new(format!("{shown}: {e}")))?;
@@ -658,6 +668,9 @@ fn playbook(project: &Project, path: &Path, text: &str, imported: bool) -> Resul
     let Some(stem) = project.playbook(path, &stem, imported) else {
         return Ok(());
     };
+    if !imported {
+        project.begins();
+    }
     let input = Playbook::read(project, path, text)?;
     let count = input.plays.iter().filter(|p| !imports(p)).count();
     let mut number = 0;
@@ -675,7 +688,15 @@ fn playbook(project: &Project, path: &Path, text: &str, imported: bool) -> Resul
         } else {
             format!("{stem}-{number}.rcl")
         };
-        input.play(project, i, Path::new(&name))?;
+        let before = project.facts();
+        let done = input.play(project, i, Path::new(&name))?;
+        let lost = done.lost(&before).into_iter().map(|name| Line {
+            file: input.shown.clone(),
+            line: node.line,
+            kind: Kind::NotConverted,
+            text: plays::unseen(name),
+        });
+        project.report(&mut lost.collect());
     }
     Ok(())
 }

@@ -1533,6 +1533,7 @@ impl Checker<'_> {
                 Some((Code::DuplicateDeclaration, "is declared twice in each"))
             } else if PREDECLARED.contains(&name.name.as_str())
                 || (!self.isolated && crate::session::RESERVED.contains(&name.name.as_str()))
+                || self.alias(&name.name)
                 || self.sessions.contains_key(&name.name)
                 || self.names.get(&name.name).is_some_and(|decl| {
                     place == Place::End

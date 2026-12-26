@@ -132,6 +132,8 @@ pub struct State {
     pub(crate) used: HashSet<String>,
     pub(crate) vars: Vec<(String, Arg)>,
     pub(crate) item: Option<(String, Binding)>,
+    /// The names of all loops of the file. No import can have one of them.
+    pub(crate) loops: HashSet<String>,
     /// The tags of the file: the symbol and the text of the input.
     pub(crate) tags: HashMap<String, String>,
     /// The task that is converted has the tag `never`.
@@ -612,6 +614,8 @@ pub struct Play<'a> {
     pub(crate) uses: HashMap<String, Uses>,
     /// See [`crate::plays::Early`].
     pub(crate) early: crate::plays::Early,
+    /// See [`crate::plays::Changes`].
+    pub(crate) changes: crate::plays::Changes,
     /// The words in the files of the play or of the role, by their paths.
     pub(crate) words: HashMap<String, HashSet<String>>,
     /// How often each of these words stands in the file.
@@ -668,6 +672,7 @@ impl<'a> Play<'a> {
             segment: None,
             uses: HashMap::new(),
             early: HashMap::new(),
+            changes: crate::plays::Changes::default(),
             words: HashMap::new(),
             counts: HashMap::new(),
             tasks_dir: None,
@@ -1550,6 +1555,7 @@ impl<'a> Play<'a> {
         {
             Some(l) => {
                 let name = loop_name(node.get("loop_control"))?;
+                not_read("the loop sets", &name, &inh.reads)?;
                 let tested = node.get("when").is_some_and(|w| uses::tests(w, l));
                 Some(self.each(l, node.get("with_items").is_some(), &name, tested)?)
             }
@@ -1742,6 +1748,7 @@ impl<'a> Play<'a> {
         };
         let ident = self.fresh(name, l.line, "loop variable");
         self.st.used.remove(&ident);
+        self.st.loops.insert(ident.clone());
         let binding = Binding {
             secret: list.secret,
             given: list.given.element(),
@@ -1911,6 +1918,10 @@ impl<'a> Play<'a> {
             if expected.as_deref() != Some(c.code.as_str())
                 && let Some(failed) = until_failed(&c, kind, judged)
             {
+                let runs = matches!(kind, typed::Kind::Process | typed::Kind::Http);
+                if runs && !judged && failed != "true" {
+                    self.note(line, modules::TRIES_AGAIN.to_owned());
+                }
                 policy.push(Prop::expr("failedWhen", failed));
             }
         }
@@ -2446,6 +2457,9 @@ impl<'a> Play<'a> {
         let always = node.get("always");
         let block_end = list_end(node, "block", end);
         let hooks = rescue.is_some() || always.is_some();
+        if hooks && node.get("block").is_some_and(has_tags) {
+            self.note(node.line, modules::WITH_THEIR_BLOCK.to_owned());
+        }
         // A group keeps the names of its steps, so a block whose names are
         // read after it stays a list of steps.
         if !hooks && (name.is_none() || !self.private(node)) {
@@ -2537,8 +2551,8 @@ impl<'a> Play<'a> {
     /// Whether nothing outside of the block reads a name that a task in it
     /// sets.
     fn private(&self, block: &Node) -> bool {
-        let mut names = Vec::new();
-        self.sets(block, &mut names);
+        let (mut names, included) = self.names_below(block);
+        names.extend(included);
         let inside = self.counted(block);
         let path = &*self.input.path;
         let count = |n: &String| self.counts.get(path)?.get(n).copied();
@@ -3347,6 +3361,7 @@ impl<'a> Play<'a> {
         let mut alias = base.to_owned();
         let mut n = 1;
         while self.st.used.contains(&alias)
+            || self.st.loops.contains(&alias)
             || RESERVED.contains(&alias.as_str())
             || self.project.is_key(&alias)
         {
@@ -3614,6 +3629,13 @@ fn reads_ident(code: &str, ident: &str) -> bool {
         let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
         !code[..at].ends_with(word) && !code[at + ident.len()..].starts_with(word)
     })
+}
+
+/// Whether a task of the list `node` has a tag of its own, also one in a
+/// block.
+fn has_tags(node: &Node) -> bool {
+    let mut tasks = node.items().unwrap_or_default().iter();
+    tasks.any(|task| task.get("tags").is_some() || task.get("block").is_some_and(has_tags))
 }
 
 /// The name of the loop variable by the keyword `loop_control`.

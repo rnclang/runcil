@@ -7042,6 +7042,230 @@ const ROWS: &[Row] = &[
         ],
         lacks: &[],
     },
+    Row {
+        name: "a value for a role that reads a variable which the role sets",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {version: \"1\", path: \"/srv/{{ version }}\"}\n  roles: [{role: rb}]\n",
+            ),
+            (
+                "roles/rb/tasks/main.yml",
+                "- command: one {{ path }}\n- include_role: {name: rc}\n- command: two {{ path }}\n",
+            ),
+            ("roles/rc/tasks/main.yml", "- set_fact: {version: \"2\"}\n"),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "p.yml:4: not converted: the value of path reads version, which has another value inside rb: Ansible evaluates it again for every task. Give one of the variables version another name",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a value for a role with a task that has the variable in its vars",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {version: \"1\", path: \"/srv/{{ version }}\", other: \"/opt/{{ version }}\"}\n  roles: [{role: rb}, {role: rc}]\n",
+            ),
+            (
+                "roles/rb/tasks/main.yml",
+                "- command: one {{ path }}\n  vars: {version: \"3\"}\n",
+            ),
+            (
+                "roles/rc/tasks/main.yml",
+                "- command: one {{ other }}\n- command: two {{ version }}\n  vars: {version: \"3\"}\n",
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "p.yml:4: not converted: the value of path reads version, which has another value inside rb",
+            "rc:\n    other: other\n",
+        ],
+        lacks: &["another value inside rc"],
+    },
+    Row {
+        name: "a condition around tasks with vars of their own",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {state: absent, wanted: \"{{ state == 'present' }}\"}\n  roles: [{role: app, when: state == 'present'}]\n  tasks:\n    - import_tasks: t.yml\n      when: wanted\n    - include_tasks: t.yml\n      when: wanted\n",
+            ),
+            (
+                "t.yml",
+                "- command: one\n- command: two\n  vars: {state: present}\n",
+            ),
+            (
+                "roles/app/tasks/main.yml",
+                "- command: one\n- command: two\n  vars: {state: present}\n",
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "p.yml:4: not converted: app sets state, which the condition of the step reads",
+            "p.yml:6: not converted: t sets state, which the condition of the step reads",
+        ],
+        lacks: &["p.yml:8: not converted"],
+    },
+    Row {
+        name: "a loop inside a condition that reads the outer one",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - include_tasks: t.yml\n      loop: [a, b]\n",
+            ),
+            (
+                "t.yml",
+                "- when: item == 'a'\n  block:\n    - command: x {{ item }}\n      loop: [c, a]\n",
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "t.yml:3: not converted: the loop sets item, which the condition of an enclosing block reads: write the condition on the tasks",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a variable that a task of an earlier play sets",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  roles: [r]\n- hosts: all\n  gather_facts: no\n  vars: {port: 1}\n  tasks:\n    - command: x {{ port }}\n- import_playbook: q.yml\n",
+            ),
+            (
+                "q.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {port: 1, free: 2}\n  tasks:\n    - command: x {{ port }}\n- hosts: all\n  gather_facts: no\n  vars: {free: 2}\n  tasks:\n    - command: x {{ free }}\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- set_fact: {port: 9}\n- command: x {{ port }}\n",
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "p.yml:4: not converted: the play reads port, which a task of an earlier play sets: a play does not see the variables of another one",
+            "q.yml:1: not converted: the play reads port, which a task of an earlier play sets",
+        ],
+        lacks: &["reads free", "q.yml:6: not converted"],
+    },
+    Row {
+        name: "two playbooks of one command know nothing of each other",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - command: a\n      register: port\n    - command: x {{ port.stdout }}\n",
+            ),
+            (
+                "q.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {port: 1}\n  tasks:\n    - command: x {{ port }}\n",
+            ),
+        ],
+        paths: &["p.yml", "q.yml"],
+        status: 0,
+        has: &["exec \"x $port\"\n"],
+        lacks: &["an earlier play"],
+    },
+    Row {
+        name: "tags of tasks in a block with always",
+        files: &[(
+            "p.yml",
+            "- hosts: all\n  gather_facts: no\n  tasks:\n    - block:\n        - command: one\n          tags: x\n      always:\n        - command: cleanup\n    - block:\n        - command: two\n          tags: x\n      rescue:\n        - command: undo\n",
+        )],
+        paths: &["p.yml"],
+        status: 0,
+        has: &[
+            "p.yml:4: note: the steps of rescue and always run with their block, whatever tags a run selects",
+        ],
+        lacks: &["p.yml:9: note: the steps of rescue"],
+    },
+    Row {
+        name: "a block with always and one tag",
+        files: &[(
+            "p.yml",
+            "- hosts: all\n  gather_facts: no\n  tasks:\n    - block:\n        - command: one\n      always:\n        - command: cleanup\n      tags: x\n",
+        )],
+        paths: &["p.yml"],
+        status: 0,
+        has: &["always:\n"],
+        lacks: &["the steps of rescue and always"],
+    },
+    Row {
+        name: "variables next to an imported playbook",
+        files: &[
+            (
+                "p.yml",
+                "- import_playbook: sub/one.yml\n- import_playbook: two.yml\n",
+            ),
+            (
+                "two.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks: [{command: a}]\n",
+            ),
+            (
+                "sub/one.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - command: x {{ g | default(1) }}\n",
+            ),
+            ("sub/group_vars/all.yml", "g: sub\n"),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "p.yml:1: not converted: the group_vars and host_vars next to the playbook sub/one.yml are not read: move them next to this one or to the inventory",
+        ],
+        lacks: &["p.yml:2: not converted"],
+    },
+    Row {
+        name: "the last element of a list that can be empty",
+        files: &[(
+            "p.yml",
+            "- hosts: all\n  gather_facts: no\n  tasks:\n    - command: a\n      register: r\n    - command: rm {{ r.stdout_lines | last }}\n    - command: b {{ r.stdout_lines | last | default('d') }} {{ r.stdout_lines | first | default('e') }}\n    - command: c {{ r.stdout.split('/') | last }}\n",
+        )],
+        paths: &["p.yml"],
+        status: 0,
+        has: &[
+            "exec \"rm $(lines(r.text)[len(lines(r.text)) - 1])\"\n",
+            "$(last(lines(r.text)) ?? \"d\") $(first(lines(r.text)) ?? \"e\")",
+            "$(last(split(r.text, \"/\")) ?? \"\")",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "mappings with different keys inside a loop",
+        files: &[(
+            "p.yml",
+            "- hosts: all\n  gather_facts: no\n  vars:\n    users: {ann: {uid: 1, groups: [a, b], o: {p: 1}}, bob: {uid: 2, o: {q: 2}}}\n    deep: [{name: a, o: {p: 1}}, {name: b, o: {q: 1}}]\n    even: {ann: {uid: 1}, bob: {uid: 2}}\n  tasks:\n    - command: a {{ item.key }} {{ item.value.groups | default([]) | join(',') }} {{ item.value.o.q | default(0) }}\n      loop: \"{{ users | dict2items }}\"\n    - command: b {{ item.o.p | default(0) }}\n      loop: \"{{ deep }}\"\n    - command: c {{ item.value.uid }}\n      loop: \"{{ even | dict2items }}\"\n",
+        )],
+        paths: &["p.yml"],
+        status: 0,
+        has: &[
+            "type User:\n    uid: int\n    groups?: list[string]\n    o: O\n",
+            "value: User {uid: users.bob.uid, o: O {q: users.bob.o.q}}\n",
+            "Deep {name: \"a\", o: {p: 1}},\n",
+            "{key: \"ann\", value: even.ann}",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a search without a match, and until for a failed command",
+        files: &[(
+            "p.yml",
+            "- hosts: all\n  gather_facts: no\n  vars: {x: abc}\n  tasks:\n    - command: a {{ x | regex_search('z+') }}\n    - command: b {{ x | regex_search('y+') }}\n    - command: c\n      register: r\n      until: r.rc == 1\n      retries: 3\n    - command: d\n      register: s\n      until: s.rc == 0\n      retries: 3\n",
+        )],
+        paths: &["p.yml"],
+        status: 0,
+        has: &[
+            "p.yml:5: note: regex_search without a match gives an empty text here and None in Ansible",
+            "p.yml:7: note: the step is tried again as long as it fails, and Ansible stops where until is true, also after a failure",
+        ],
+        lacks: &[
+            "p.yml:6: note: regex_search",
+            "p.yml:11: note: the step is tried",
+        ],
+    },
 ];
 
 #[test]

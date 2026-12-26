@@ -779,7 +779,7 @@ impl Play<'_> {
         }
         let mut codes: Vec<String> = values.iter().map(|v| v.code.clone()).collect();
         if let Ty::Record(fields) = &ty
-            && (ty.open() || fields.iter().any(|f| f.optional))
+            && (ty.open() || ty.varies())
         {
             // Records with other fields have a common type only by name.
             if codes.iter().any(|c| !c.starts_with('{')) {
@@ -1217,6 +1217,48 @@ impl Play<'_> {
                 level::ATOM,
             )
         })
+    }
+
+    /// The filter `first` or `last` before `default`: the list can be empty.
+    fn end_of(&mut self, base: &Expr, name: &str, line: usize) -> Result<Typed, Reason> {
+        let list = self.expr(base, None, line)?;
+        let (Ty::List(t), Absent::Never) = (&list.ty, &list.absent) else {
+            return self.filter(base, name, &Args::default(), None, line);
+        };
+        Ok(Typed {
+            absent: Absent::Undefined(format!("the {name} element")),
+            given: list.given.element(),
+            ..Typed::new(format!("{name}({})", list.code), (**t).clone(), level::ATOM)
+        })
+    }
+
+    /// The value `t` as one of the record type `to`, which has more fields.
+    pub(crate) fn widened(&mut self, t: &Typed, to: &Ty, hint: &str) -> Result<String, Reason> {
+        const OTHER: &str =
+            "mappings with different keys are not converted here: give all of them the same keys";
+        if t.ty == *to {
+            return Ok(t.code.clone());
+        }
+        let (Ty::Record(own), Ty::Record(all)) = (&t.ty, to) else {
+            return Err(OTHER.into());
+        };
+        let name = self.declare_type(hint, all)?;
+        let mut fields = Vec::new();
+        for field in own {
+            let wanted = all.iter().find(|f| f.name == field.name).ok_or(OTHER)?;
+            // An optional field of the value would need its own test.
+            if field.optional {
+                return Err(OTHER.into());
+            }
+            let value = Typed::new(
+                format!("{}.{}", t.at(level::ATOM), field.name),
+                field.ty.clone(),
+                level::ATOM,
+            );
+            let code = self.widened(&value, &wanted.ty, &field.name)?;
+            fields.push(format!("{}: {code}", field.name));
+        }
+        Ok(format!("{name} {{{}}}", fields.join(", ")))
     }
 
     fn index(&mut self, base: &Expr, index: &Expr, line: usize) -> Result<Typed, Reason> {
@@ -2083,17 +2125,26 @@ impl Play<'_> {
                 if name == "first" {
                     return of(format!("{}[0]", t.at(level::ATOM)), *element);
                 }
-                if is_name(&t.code) {
-                    return of(format!("{0}[len({0}) - 1]", t.code), *element);
+                // split gives at least one element.
+                let parts = match e {
+                    Expr::Filter(_, name, args) => name == "split" && !args.list.is_empty(),
+                    Expr::Call(function, args) => {
+                        matches!(&**function, Expr::Attr(_, name) if name == "split")
+                            && !args.list.is_empty()
+                    }
+                    _ => false,
+                };
+                if *element == Ty::Str && parts {
+                    return Ok(Typed::new(
+                        format!("last({}) ?? \"\"", t.code),
+                        Ty::Str,
+                        level::ELSE,
+                    ));
                 }
-                if *element != Ty::Str {
-                    return Err("last is converted only for a list of texts".into());
-                }
-                Ok(Typed::new(
-                    format!("last({}) ?? \"\"", t.code),
-                    Ty::Str,
-                    level::ELSE,
-                ))
+                of(
+                    format!("{}[len({}) - 1]", t.at(level::ATOM), t.code),
+                    *element,
+                )
             }
             ("int", 0) => {
                 // The division of Python, cut to an integer, is the one of
@@ -2259,6 +2310,7 @@ impl Play<'_> {
                 if want == Some(&Ty::Bool) {
                     return call(format!("regex.matches({}, {pattern})", t.code), Ty::Bool);
                 }
+                self.note(line, crate::modules::NOTHING_FOUND.to_owned());
                 call(
                     format!("(regex.find({}, {pattern}) ?? [\"\"])[0]", t.code),
                     Ty::Str,
@@ -2523,6 +2575,13 @@ impl Play<'_> {
         // an unknown variable takes the type of its default.
         let t = match e {
             Expr::Index(list, n) if matches!(**n, Expr::Int(0..)) => self.element(list, n, line)?,
+            Expr::Filter(list, name, args)
+                if matches!(name.as_str(), "first" | "last")
+                    && args.list.is_empty()
+                    && args.named.is_empty() =>
+            {
+                self.end_of(list, name, line)?
+            }
             _ => self.expr(e, hint.as_ref(), line)?,
         };
         let out = match &t.absent {

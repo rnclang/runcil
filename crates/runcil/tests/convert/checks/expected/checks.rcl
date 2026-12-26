@@ -43,7 +43,7 @@ sudo.exec "df --output=avail -m /srv" as space:
 
 fail "There are less than 500 MB left in /srv":
     title: "Check the free space"
-    when: parse[int](last(lines(space.text)) ?? "") <= 500
+    when: parse[int](lines(space.text)[len(lines(space.text)) - 1]) <= 500
 
 fail "Assertion failed: app_port not in app_ports_in_use":
     title: "Check the ports"

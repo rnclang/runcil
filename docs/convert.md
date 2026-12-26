@@ -128,6 +128,10 @@ does. No parameter and no condition is written for a tag.
   out of a run with `--tags`. One note says so in a file with tags.
 - A task with a tag runs with `--tags` where `include_tasks` or `include_role`
   around it has no tag. Ansible does not reach such a task, and a note says so.
+- The steps of `rescue` and `always` run with their block, whatever tags a run
+  selects. Ansible selects each of these tasks by its own tags, so it can leave
+  a cleanup out with `--tags`, and run it alone with `--skip-tags`. A note says
+  so if a task in the block has a tag of its own.
 - `--tags` with a tag that no step has is an error in Runcil, and so is a
   selection in which a step reads the result of a step that is left out.
   Ansible runs nothing for such a tag, and gives such a result as skipped.
@@ -497,6 +501,13 @@ because Ansible shares the names of a role with the whole play:
   parameter like any other;
 - a variable is given to a role that also sets it, unless the role sets it only
   where it is not defined;
+- the value of a variable for a role reads another one, which has a new value
+  in the role: from `set_fact`, `register` or `include_vars`, from the vars of
+  the role, or in the `vars` of a task that reads the first one. Ansible
+  evaluates the value again for every task, and the module gets it once;
+- the condition of a role, an import or a block reads a variable that has a new
+  value inside, also as the name of a loop. Ansible asks the condition again for
+  every task;
 - a role runs at two places, only one of them has a value for a default of a
   role inside it, and the module was converted for the other one;
 - a role and the play, or two roles, have different handlers with one name:
@@ -559,7 +570,10 @@ because Ansible does not give them to the tasks of the file.
 
 `import_playbook` converts the other playbook into scenarios of its own. A
 note says at which place of the order they run. `when`, `vars` and `tags` on it
-are reported.
+are reported, and so are files of `group_vars/` and `host_vars/` next to a
+playbook of another directory. A play that reads a variable which a task of an
+earlier play sets is reported too: Ansible keeps such a variable for the whole
+run, and each scenario has its own.
 
 ## Sources with a computed name
 
@@ -612,7 +626,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `default(omit)` | the option gets a value that can be missing, such as `item.mode`, or `args.mode` for a parameter. A text for `groups` is split at its commas |
 | `lower`, `upper`, `trim`, `replace`, `join`, `split`, `length` | `lower`, `upper`, `trim`, `replace`, `join`, `split`, `len`. `split` needs its separator. `lower` and `upper` change only the letters of ASCII |
 | `list` | the list itself. A text or a mapping is reported |
-| `first`, `last` | `x[0]` and `x[len(x) - 1]`, or `last(...) ?? ""` |
+| `first`, `last` | `x[0]` and `x[len(x) - 1]`, which fail for an empty list as in Ansible. `last \| default(d)` becomes `last(x) ?? d`. After `split` it is `last(...) ?? ""`, because that list has an element |
 | `int` | `parse[int](x)`. It fails for a text that is no number, where Jinja2 gives 0, for `24.04`, where it gives 24, and for a number between spaces |
 | `string` | an insertion |
 | `bool` | the Boolean itself, or `lower(x) in ["yes", "on", "1", "true"]` |
@@ -635,7 +649,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `unique`, `sort` | `unique`, `sort`. `sort` puts capital letters first, where Jinja2 ignores the case; a note says so |
 | `comment` | The text with the signs of a comment, for a text that the input gives, such as `ansible_managed`. The styles and the arguments of Ansible, except `newline` and the counts |
 | `indent` | `regex.replace` that puts the spaces in front of every line but the first one, with literal arguments |
-| `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. A pattern outside of the subset of RE2 that Runcil has is reported. `$` is the end of the text; in Python it is also the place in front of a line break at the end, and a note says so |
+| `regex_replace`, `regex_search` | `regex.replace`; `regex.find`, or `regex.matches` in a condition. Without a match `regex_search` gives an empty text, and in Ansible `None`; a note says so. A pattern outside of the subset of RE2 that Runcil has is reported. `$` is the end of the text; in Python it is also the place in front of a line break at the end, and a note says so |
 
 Every other filter, test and function is reported, except for the tests in an
 assertion that name a type. So are lookups,
@@ -696,7 +710,8 @@ condition there. `until` becomes `failedWhen` with the opposite
 condition, or nothing where it asks whether the command succeeded. A command
 that failed still fails the task in Ansible when the condition is true:
 `failedWhen` starts with `result.failed or` then, unless the condition is false
-for each command that failed.
+for each command that failed. Ansible makes no further try there, and Runcil
+does; a note says so.
 
 **Facts.** A play that reads a fact gets the step `facts as system` at its
 start.

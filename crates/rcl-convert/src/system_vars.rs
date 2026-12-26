@@ -15,6 +15,7 @@ use crate::play::{
     Binding, Found, Inherit, Input, Play, Reason, WAIT, names_read, names_set, not_read,
     source_file,
 };
+use crate::plays::Facts;
 use crate::roles::Give;
 use crate::source::{self, Item, Value};
 use crate::typed::{Absent, Given, Ty, Typed, level};
@@ -216,18 +217,59 @@ impl Play<'_> {
         out
     }
 
-    /// The names that the tasks below `node` set: with `register`, with
-    /// `set_fact`, and with `include_vars`.
-    pub(crate) fn sets(&self, node: &Node, out: &mut Vec<String>) {
+    /// The names that the tasks below `node` set with `register` and
+    /// `set_fact`, and those that they set with `include_vars`.
+    pub(crate) fn names_below(&self, node: &Node) -> (Vec<String>, Vec<String>) {
         let mut set = Vec::new();
         names_set(node, &mut set);
         let mut included = Vec::new();
         for (_, vars) in self.included_vars(node) {
             included.extend(names_of(&vars).map(str::to_owned));
         }
-        self.project.sets(&set, &included);
-        out.append(&mut set);
-        out.append(&mut included);
+        (set, included)
+    }
+
+    /// Adds the names that the tasks below `node` set to `out`, and notes
+    /// what the tasks change.
+    pub(crate) fn sets(&mut self, node: &Node, out: &mut Vec<String>) {
+        let (set, included) = self.names_below(node);
+        let facts = Facts {
+            set: set.iter().cloned().collect(),
+            included: included.iter().cloned().collect(),
+        };
+        self.project.sets(&facts);
+        self.changes.facts.add(&facts);
+        self.hidden_below(node);
+        out.extend(set);
+        out.extend(included);
+    }
+
+    /// Notes the names that have another value inside a task or a block below
+    /// `node`, or inside a role that `node` names.
+    fn hidden_below(&mut self, node: &Node) {
+        for item in node.items().unwrap_or_default() {
+            self.hidden_below(item);
+        }
+        let entries = node.entries().unwrap_or_default();
+        let mut names = Vec::new();
+        for (key, value) in entries {
+            match key.text().unwrap_or_default() {
+                "vars" => names.extend(names_of(value).map(str::to_owned)),
+                "block" | "rescue" | "always" | "dependencies" => self.hidden_below(value),
+                key if key == "loop" || key.starts_with("with_") => {
+                    let name = node.get("loop_control").and_then(|c| c.get("loop_var"));
+                    let name = name.and_then(Node::text).unwrap_or("item");
+                    names.push(name.to_owned());
+                }
+                _ => {}
+            }
+        }
+        if !names.is_empty() {
+            let words = self.file_words(node);
+            for name in names {
+                self.changes.hides(&name, &words);
+            }
+        }
     }
 
     /// `include_vars`: the variables of the files as a `values` block.

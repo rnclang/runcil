@@ -85,7 +85,11 @@ impl Inserted {
     }
 
     fn plain(&self, expr: &Expr, out: &mut Vec<Pos>) {
-        if expr.ty == Type::String {
+        let text = match &expr.ty {
+            Type::Nullable(ty) => **ty == Type::String,
+            ty => *ty == Type::String,
+        };
+        if text {
             out.push(expr.at.clone());
         }
     }

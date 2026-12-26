@@ -73,6 +73,55 @@ impl Facts {
     fn reaches(&self, name: &str, included: bool) -> bool {
         self.set.contains(name) || !included && self.included.contains(name)
     }
+
+    pub(crate) fn add(&mut self, other: &Facts) {
+        self.set.extend(other.set.iter().cloned());
+        self.included.extend(other.included.iter().cloned());
+    }
+}
+
+/// The variables that a file of tasks changes, with the modules that it
+/// invokes. What its caller computed from one of them before is an old value
+/// then, and Ansible computes it again for every task.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Changes {
+    pub facts: Facts,
+    /// The `vars` of the roles, which all tasks of the role have.
+    pub vars: HashSet<String>,
+    /// Those that have another value only inside a task, a block, a loop, an
+    /// include or a role: its `vars`, and the name of a loop. Each has the
+    /// words of what is inside.
+    pub inside: HashMap<String, HashSet<String>>,
+}
+
+impl Changes {
+    pub(crate) fn add(&mut self, other: &Changes) {
+        self.facts.add(&other.facts);
+        self.vars.extend(other.vars.iter().cloned());
+        for (name, words) in &other.inside {
+            self.hides(name, words);
+        }
+    }
+
+    /// Notes that `name` has another value for a part with these words.
+    pub(crate) fn hides(&mut self, name: &str, words: &HashSet<String>) {
+        let all = self.inside.entry(name.to_owned()).or_default();
+        all.extend(words.iter().cloned());
+    }
+
+    fn everywhere(&self, name: &str) -> bool {
+        self.facts.reaches(name, false) || self.vars.contains(name)
+    }
+
+    /// Whether some task has another value of `name`.
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.everywhere(name) || self.inside.contains_key(name)
+    }
+
+    /// Whether a task that reads `reader` can have another value of `name`.
+    pub(crate) fn reach(&self, name: &str, reader: &str) -> bool {
+        self.everywhere(name) || self.inside.get(name).is_some_and(|w| w.contains(reader))
+    }
 }
 
 /// The variables that a play or a module reads where none of its own tasks
@@ -138,6 +187,30 @@ pub(crate) struct Done {
     pub steps: bool,
 }
 
+impl Done {
+    /// The variables that the play reads and gets from an earlier play in
+    /// Ansible. `before` has those that the tasks of the earlier plays set.
+    pub(crate) fn lost(&self, before: &Facts) -> Vec<&String> {
+        let takes = self.takes.iter().map(|(take, _)| take);
+        // A role that sets the variable itself takes none.
+        let takes = takes.filter(|t| t.give != Give::Nothing || t.default.is_none());
+        let names = takes.map(|take| (&take.name, &false));
+        let read = self.early.iter().chain(names);
+        let read = read.filter(|(name, included)| before.reaches(name, **included));
+        let mut lost: Vec<&String> = read.map(|(name, _)| name).collect();
+        lost.sort();
+        lost.dedup();
+        lost
+    }
+}
+
+/// The line of the report about such a variable.
+pub(crate) fn unseen(name: &str) -> String {
+    format!(
+        "the play reads {name}, which a task of an earlier play sets: a play does not see the variables of another one"
+    )
+}
+
 /// The plays of a playbook and of those that it imports, in their order.
 struct Reading<'a> {
     project: &'a Project,
@@ -159,7 +232,7 @@ fn refusal(file: &str, line: usize, text: impl Into<String>) -> Line {
 }
 
 /// Whether variables of hosts or groups stand next to the playbook.
-fn has_variables(playbook: &Path) -> bool {
+pub(crate) fn has_variables(playbook: &Path) -> bool {
     let dir = playbook.parent().unwrap_or(Path::new("."));
     ["group_vars", "host_vars"]
         .iter()
@@ -366,16 +439,8 @@ impl Entry {
                 // A role that sets the variable itself takes none.
                 .filter(|(take, _)| take.give != Give::Nothing || take.default.is_none())
         };
-        let names = takes().map(|(take, _)| (&take.name, &false));
-        let read = done.early.iter().chain(names);
-        let read = read.filter(|(name, included)| before.reaches(name, **included));
-        let mut lost: Vec<&String> = read.map(|(name, _)| name).collect();
-        lost.sort();
-        lost.dedup();
-        let mut out: Vec<String> = lost
-            .iter()
-            .map(|name| format!("the play reads {name}, which a task of an earlier play sets: a play does not see the variables of another one"))
-            .collect();
+        let lost = done.lost(before);
+        let mut out: Vec<String> = lost.iter().map(|name| unseen(name)).collect();
         let mut call = Call {
             path: format!("./{}", place.file.to_string_lossy()),
             mark: source::mark(place.shown, place.line),
