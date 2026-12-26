@@ -37,7 +37,7 @@ struct Shared {
     out: Conversion,
     /// The files of the input in the order in which they were read.
     inputs: Vec<String>,
-    /// The templates and the resources of the result by their paths, also
+    /// The templates and the files of `@embed` by their paths, also
     /// those of a file that is not finished: the bytes, and the file of the
     /// input if the lines keep their origins.
     claims: HashMap<PathBuf, (Vec<u8>, Option<PathBuf>)>,
@@ -1123,7 +1123,7 @@ fn close(
     handlers: Option<Vec<(String, String)>>,
 ) -> Rc<Module> {
     p.project.report(&mut p.st.lines);
-    for (file, bytes) in p.st.resources.drain(..) {
+    for (file, bytes) in p.st.embedded.drain(..) {
         if let Err(e) = p.project.add(p.out.join(file), bytes) {
             p.project.fail(e);
         }

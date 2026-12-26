@@ -969,7 +969,7 @@ impl<'a> Checker<'a> {
             form: (op.contract == "core" && op.name == "probe").then_some(Form::Probe),
             module: invoked,
             at: self.pos(head),
-            tags: self.plan_tags(&inv.directives),
+            tags: self.plan_tags(&inv.annotations),
             target: session.and_then(|s| s.id),
             result_type,
             name: alias,

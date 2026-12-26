@@ -10,11 +10,11 @@ use rcl_diag::Span;
 mod decl;
 pub use decl::*;
 
-/// A source file: `UnitDirective* Import* Decl* Item* Output? EOF`.
+/// A source file: `UnitAnnotation* Import* Decl* Item* Output? EOF`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct File {
-    /// The directives of the whole file, such as `@unit.build`.
-    pub directives: Vec<Directive>,
+    /// The annotations of the whole file, such as `@unit.build`.
+    pub annotations: Vec<Annotation>,
     /// Imports and declarations, in source order.
     pub declarations: Vec<Decl>,
     /// The `values` blocks and steps in source order.
@@ -85,8 +85,8 @@ impl std::fmt::Display for TypeRef {
 /// A `param` declaration or an entry of a `params` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
-    /// The directives before the parameter.
-    pub directives: Vec<Directive>,
+    /// The annotations before the parameter.
+    pub annotations: Vec<Annotation>,
     /// The `params` header for an entry in a block.
     pub group: Option<Span>,
     /// The `primary` keyword, when present.
@@ -161,8 +161,8 @@ pub enum Item {
 /// A group of steps, with its parts in source order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
-    /// The directives before the group.
-    pub directives: Vec<Directive>,
+    /// The annotations before the group.
+    pub annotations: Vec<Annotation>,
     /// The prefix properties before the group, as written.
     pub prefixes: Vec<Prefix>,
     /// The title in the head (short form S1), when written there. A
@@ -230,8 +230,8 @@ pub struct On {
 /// A `match` step, including an optional name for its result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchStep {
-    /// The directives before the step.
-    pub directives: Vec<Directive>,
+    /// The annotations before the step.
+    pub annotations: Vec<Annotation>,
     /// The expression after `match`.
     pub subject: Expr,
     /// The name after `as`.
@@ -311,8 +311,8 @@ pub struct Values {
 /// `name: value` in a `values` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
-    /// The directives before the binding.
-    pub directives: Vec<Directive>,
+    /// The annotations before the binding.
+    pub annotations: Vec<Annotation>,
     /// The name that the binding declares.
     pub name: Ident,
     /// The value.
@@ -321,15 +321,15 @@ pub struct Binding {
     pub span: Span,
 }
 
-/// A directive, such as `@build(os): "linux"` or `@tags(install)`
-/// (language.md, chapter 40): a static statement about its owner or about
-/// the file. It is no property of its owner.
+/// An owner annotation, such as `@build(os): "linux"` or `@tags(install)`,
+/// or a file annotation (language.md, chapter 40): a static statement about
+/// its owner or about the file. It is no property of its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Directive {
+pub struct Annotation {
     /// The `@`.
     pub at: Span,
-    /// Which directive it is.
-    pub kind: DirectiveKind,
+    /// Which annotation it is.
+    pub kind: AnnotationKind,
     /// The words of the name, such as `nolint`, or `unit` and `build`.
     pub name: Vec<Ident>,
     /// The arguments in parentheses, when written.
@@ -345,9 +345,9 @@ pub struct Directive {
     pub span: Span,
 }
 
-/// The directives of the language (language.md, section 40.2).
+/// The annotations of the language (language.md, section 40.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DirectiveKind {
+pub enum AnnotationKind {
     /// `@build`: the owner is built only for the targets of its condition.
     Build,
     /// `@unit.build`: the same for the whole file.
@@ -359,9 +359,27 @@ pub enum DirectiveKind {
     Tags,
     /// `@unit.tags`: the same for every step of the file.
     UnitTags,
+    /// `@embed`: the text of a file of the project (chapter 23).
+    Embed,
+    /// `@embed.bytes`: its bytes.
+    EmbedBytes,
 }
 
-/// The arguments of a directive in parentheses.
+/// The value annotations `@embed("./x")` and `@embed.bytes("./x")`
+/// (language.md, chapter 23): the content of a file of the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedFile {
+    /// Whether the value is `bytes`, and not a `string`.
+    pub bytes: bool,
+    /// The path, a string literal without insertions.
+    pub path: Str,
+    /// From `(` to `)`.
+    pub args: Span,
+    /// From the `@` to the `)`.
+    pub span: Span,
+}
+
+/// The arguments of an annotation in parentheses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbols {
     /// The symbols in source order.
@@ -420,8 +438,8 @@ impl Prefix {
 /// An invocation with its header, guard and properties.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invoke {
-    /// The directives before the invocation.
-    pub directives: Vec<Directive>,
+    /// The annotations before the invocation.
+    pub annotations: Vec<Annotation>,
     /// The prefix properties before the invocation, as written. The
     /// checker reads them through [`Invoke::properties`].
     pub prefixes: Vec<Prefix>,
@@ -622,8 +640,8 @@ impl Property {
 /// (language.md, section 13.8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
-    /// The `@nolint` directives before the output of a file or of a case.
-    pub directives: Vec<Directive>,
+    /// The `@nolint` annotations before the output of a file or of a case.
+    pub annotations: Vec<Annotation>,
     /// The word `output` or `outputs`.
     pub key: Span,
     /// Whether the word is `outputs`. The value is then a block of fields.
@@ -741,8 +759,8 @@ impl Elements {
 /// An element of a list block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Element {
-    /// The `@nolint` directives before the dash (language.md, section 40.2).
-    pub directives: Vec<Directive>,
+    /// The `@nolint` annotations before the dash (language.md, section 40.2).
+    pub annotations: Vec<Annotation>,
     /// The value after the dash.
     pub value: Expr,
 }
@@ -888,6 +906,8 @@ pub enum Expr {
     Name(Ident),
     /// A named function call.
     Call(Box<Call>),
+    /// A file of the project.
+    Embed(Box<EmbeddedFile>),
     /// A collection built by iteration.
     Collect(Box<Collect>),
     /// A block that chooses a value by its subject.
@@ -1024,6 +1044,7 @@ impl Expr {
             Expr::Str(s) => s.span,
             Expr::Name(id) => id.span,
             Expr::Call(call) => call.span,
+            Expr::Embed(file) => file.span,
             Expr::Collect(collect) => collect.span,
             Expr::Match(value) => value.span,
             Expr::Fields(fields) | Expr::Record(fields) => fields.span,

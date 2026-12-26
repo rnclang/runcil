@@ -21,11 +21,11 @@ use std::sync::Arc;
 
 use ansible::{Converted, generated};
 use path::{Files, Name, Problem, Reader};
-use rcl_check::{Checked, Module};
+use rcl_check::{Checked, Embeds, Module};
 use rcl_contract::{Contract, Profile, Profiles, Target};
 use rcl_diag::{Code, Diagnostic, Source};
 use rcl_plan::{Resource, ResourceStore};
-use rcl_syntax::ast::Decl;
+use rcl_syntax::ast::{Decl, EmbeddedFile, Str};
 
 pub use ansible::{Play, Remark, is_ansible, is_role};
 pub use manifest::{
@@ -480,15 +480,13 @@ impl Project {
                     Err(problem) => problems.push(problem.diagnostic(at, &path)),
                 }
             }
-            let (resources, external) = assets(
-                &modules[current],
-                &mut reader,
-                &mut loaded,
-                &mut store,
-                &mut problems,
-            );
-            modules[current].resources = resources;
-            modules[current].external = external;
+            let mut assets = Assets {
+                reader: &mut reader,
+                loaded: &mut loaded,
+                store: &mut store,
+                problems: &mut problems,
+            };
+            assets.load(&mut modules[current]);
             modules[current].imports = imports;
             modules[current].packages = packages;
             modules.extend(next);
@@ -525,7 +523,7 @@ impl Project {
         &self.converted.run_notes
     }
 
-    /// Bytes of a static resource or an external template, keyed by its
+    /// Bytes of a file of `@embed` or an external template, keyed by its
     /// normalized name within the project.
     pub fn asset(&self, name: &str) -> Option<&[u8]> {
         let name = Name::project(name.to_owned());
@@ -533,7 +531,7 @@ impl Project {
     }
 
     /// The names of the files that were read from the project: its modules,
-    /// external templates and static resources. The files of `std/` that it
+    /// external templates and the files of `@embed`. The files of `std/` that it
     /// uses are compiled into the tool and are not among them, and neither is
     /// the wrapper of a run over an inventory.
     pub fn files(&self) -> impl Iterator<Item = &str> {
@@ -715,7 +713,7 @@ impl Project {
     }
 
     /// Check all reachable files. Select only the entry's tests. The lint
-    /// directives name the rules of diagnostics.yaml.
+    /// annotations name the rules of diagnostics.yaml.
     ///
     /// # Errors
     ///
@@ -743,12 +741,12 @@ impl Project {
     }
 
     /// [`Project::check_profiles`] with the lint rules of `registry`, which the
-    /// directives `@nolint` of every kept owner must name (language.md,
+    /// annotations `@nolint` of every kept owner must name (language.md,
     /// section 40.6).
     ///
     /// # Errors
     ///
-    /// As for [`Project::check`], with the errors of the directives.
+    /// As for [`Project::check`], with the errors of the annotations.
     pub fn check_with(
         &self,
         contracts: &[Contract],
@@ -801,22 +799,22 @@ impl Project {
             rcl_diag::sort(&mut problems);
             return Err(problems);
         }
-        let mut directives = Vec::new();
+        let mut annotations = Vec::new();
         for module in &self.modules {
             let owners = rcl_lint::owners(&self.module_unit(module, contracts));
             let (errors, _) = rcl_lint::validate(&owners, registry, &module.parsed.source);
-            directives.extend(errors);
+            annotations.extend(errors);
         }
         let mut result = rcl_check::check_project_with(&self.modules, contracts, profiles);
         if let Ok(checked) = &mut result {
             checked.plan.sources = self.sources();
             checked.plan.origins = self.converted.origins.clone();
         }
-        if directives.is_empty() {
+        if annotations.is_empty() {
             return result;
         }
         let mut diagnostics = result.err().unwrap_or_default();
-        diagnostics.extend(directives);
+        diagnostics.extend(annotations);
         rcl_diag::sort(&mut diagnostics);
         diagnostics.dedup();
         Err(diagnostics)
@@ -859,6 +857,7 @@ fn module(
     let module = Module {
         parsed,
         imports: Vec::new(),
+        embeds: Embeds::new(),
         resources: Vec::new(),
         external: HashMap::new(),
         packages: Vec::new(),
@@ -867,79 +866,115 @@ fn module(
     (module, selected)
 }
 
-/// Read static references under the same prefix, root and byte limits as
-/// local imports. No parsing or expression evaluation is needed for paths.
-fn assets(
-    module: &Module,
-    reader: &mut Reader<'_>,
-    loaded: &mut HashMap<Name, Resource>,
-    store: &mut ResourceStore,
-    problems: &mut Vec<Diagnostic>,
-) -> (Vec<Resource>, HashMap<String, rcl_syntax::TemplateFile>) {
-    use rcl_syntax::ast::{ArgValue, Expr};
-    let parsed = &module.parsed;
-    let mut resources = Vec::new();
-    let mut external = HashMap::new();
-    for decl in &parsed.file.declarations {
-        let mut read = |literal: &rcl_syntax::ast::Str, text: bool, external: bool| {
-            let path = literal.literal()?;
-            let at = parsed.source.position(literal.span.start);
-            let result = path::resolve(module, &path).and_then(|name| {
-                if !loaded.contains_key(&name) {
-                    let bytes = reader.read(&name)?;
-                    let resource = store.insert(name.path.clone(), bytes.into());
-                    loaded.insert(name.clone(), resource);
-                }
-                Ok(name)
-            });
-            match result {
-                Ok(name) => {
-                    let resource = &loaded[&name];
-                    let data = store.get(resource).expect("a loaded asset");
-                    if text && std::str::from_utf8(data).is_err() {
-                        problems.push(Diagnostic::new(
-                            Code::InvalidText,
-                            at,
-                            "the referenced text is not UTF-8",
-                        ));
-                    } else if external && data.starts_with(b"\xef\xbb\xbf") {
-                        problems.push(Diagnostic::new(
-                            Code::InvalidCharacter,
-                            Source::new(name.path, "").position(0),
-                            "unexpected byte order mark in a template",
-                        ));
-                    }
-                    Some(resource.clone())
-                }
-                Err(problem) => {
-                    problems.push(problem.diagnostic(at, &path));
-                    None
-                }
+/// Reads the files that value annotations and templates name, under the same
+/// prefix, root and byte limits as local imports. No expression is evaluated
+/// for a path.
+struct Assets<'a, 'r> {
+    reader: &'a mut Reader<'r>,
+    loaded: &'a mut HashMap<Name, Resource>,
+    store: &'a mut ResourceStore,
+    problems: &'a mut Vec<Diagnostic>,
+}
+
+impl Assets<'_, '_> {
+    /// Reads all files of a module.
+    fn load(&mut self, module: &mut Module) {
+        use rcl_syntax::ast::{ArgValue, Expr};
+        let standard = module.standard;
+        let parsed = &module.parsed;
+        let mut embeds = Embeds::new();
+        let mut resources = Vec::new();
+        let mut external = HashMap::new();
+        self.embedded(
+            &parsed.source,
+            &parsed.embeds,
+            standard,
+            &mut embeds,
+            &mut resources,
+        );
+        for decl in &parsed.file.declarations {
+            let Decl::Template(t) = decl else { continue };
+            let ArgValue::Expr(Expr::Str(literal)) = &t.body.value else {
+                continue;
+            };
+            if t.body.key.name != "source" {
+                continue;
             }
-        };
-        match decl {
-            Decl::Resources(block) => {
-                for asset in &block.assets {
-                    if let Some(resource) = read(&asset.path, asset.kind.name == "text", false) {
-                        resources.push(resource);
-                    }
-                }
+            let Some(resource) = self.read(&parsed.source, literal, standard) else {
+                continue;
+            };
+            let bytes = self.store.get(&resource).expect("a loaded external file");
+            if bytes.starts_with(b"\xef\xbb\xbf") {
+                self.problems.push(Diagnostic::new(
+                    Code::InvalidCharacter,
+                    Source::new(resource.path.clone(), "").position(0),
+                    "unexpected byte order mark in a template",
+                ));
             }
-            Decl::Template(t) if t.body.key.name == "source" => {
-                if let ArgValue::Expr(Expr::Str(s)) = &t.body.value
-                    && let Some(resource) = read(s, false, false)
-                {
-                    let bytes = store.get(&resource).expect("a loaded external file");
-                    external.insert(
-                        t.name.name.clone(),
-                        rcl_syntax::parse_template(&resource.path, bytes),
-                    );
-                }
+            let file = rcl_syntax::parse_template(&resource.path, bytes);
+            // A path in the template is relative to the template.
+            self.embedded(
+                &file.source,
+                &file.embeds,
+                standard,
+                &mut embeds,
+                &mut resources,
+            );
+            external.insert(t.name.name.clone(), file);
+        }
+        module.embeds = embeds;
+        module.resources = resources;
+        module.external = external;
+    }
+
+    fn embedded(
+        &mut self,
+        source: &Source,
+        files: &[EmbeddedFile],
+        standard: bool,
+        embeds: &mut Embeds,
+        resources: &mut Vec<Resource>,
+    ) {
+        for file in files {
+            let Some(resource) = self.read(source, &file.path, standard) else {
+                continue;
+            };
+            let bytes = self.store.get(&resource).expect("a loaded file");
+            if !file.bytes && std::str::from_utf8(bytes).is_err() {
+                self.problems.push(Diagnostic::new(
+                    Code::InvalidText,
+                    source.position(file.path.span.start),
+                    "the file is not UTF-8: @embed.bytes gives its bytes",
+                ));
             }
-            _ => {}
+            let key = (source.name().to_owned(), file.span.start);
+            embeds.insert(key, resource.path.clone());
+            resources.push(resource);
         }
     }
-    (resources, external)
+
+    /// Reads the file that `literal` names, relative to the file `source`,
+    /// which holds the literal.
+    fn read(&mut self, source: &Source, literal: &Str, standard: bool) -> Option<Resource> {
+        let path = literal.literal()?;
+        let result = path::resolve_from(source.name(), standard, &path).and_then(|name| {
+            if let Some(resource) = self.loaded.get(&name) {
+                return Ok(resource.clone());
+            }
+            let bytes = self.reader.read(&name)?;
+            let resource = self.store.insert(name.path.clone(), bytes.into());
+            self.loaded.insert(name, resource.clone());
+            Ok(resource)
+        });
+        match result {
+            Ok(resource) => Some(resource),
+            Err(problem) => {
+                let at = source.position(literal.span.start);
+                self.problems.push(problem.diagnostic(at, &path));
+                None
+            }
+        }
+    }
 }
 
 impl Problem {

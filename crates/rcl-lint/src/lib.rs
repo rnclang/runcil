@@ -1,11 +1,11 @@
 //! Advice on Runcil source: the lint rules, their levels and the lint
-//! directives that suppress their advice (language.md, sections 40.6 and
+//! annotations that suppress their advice (language.md, sections 40.6 and
 //! 40.7, and design/architecture.md, section 9).
 //!
 //! A rule reports advice, a code `RCL7xxx` of diagnostics.yaml, and each
-//! piece of advice is about one owner of directives, as a whole or about
+//! piece of advice is about one owner of annotations, as a whole or about
 //! one of its properties. [`RULES`] lists the rules that runcil implements,
-//! and [`lint`] runs them on a selected file and applies its directives.
+//! and [`lint`] runs them on a selected file and applies its annotations.
 //! A rule that needs the syntax reads the tree alone. No rule changes what
 //! the check accepts or what a run does, and no rule runs a command.
 
@@ -30,10 +30,10 @@ use rcl_syntax::ast::{Decl, File};
 pub use nolint::{Kind, Owner, locate, owners, suppress, validate};
 pub use rules::{Level, Needs, RULES, Rule, rule, runs};
 
-/// The rule of unused entries, which no directive can name.
+/// The rule of unused entries, which no annotation can name.
 pub const UNUSED: &str = "unused-nolint";
 
-/// A selected file, with what the rules and the directives read besides its
+/// A selected file, with what the rules and the annotations read besides its
 /// tree.
 pub struct Unit<'a> {
     parsed: &'a Parsed,
@@ -92,7 +92,7 @@ impl<'a> Unit<'a> {
     }
 }
 
-/// The names of the rules that a directive can name.
+/// The names of the rules that an annotation can name.
 #[derive(Debug, Clone)]
 pub struct Registry {
     names: HashSet<String>,
@@ -117,7 +117,7 @@ impl Registry {
         registry
     }
 
-    /// Whether a directive can name `rule`.
+    /// Whether an annotation can name `rule`.
     pub fn names(&self, rule: &str) -> bool {
         rule != UNUSED && self.names.contains(rule)
     }
@@ -139,9 +139,9 @@ pub struct Finding {
     pub at: Position,
     /// The text for a person. It is not part of the language.
     pub message: String,
-    /// The first token of the owner of directives that the advice is
-    /// about, after its directives and prefix properties. `None` for
-    /// advice about a construct that takes no directive, such as a handler.
+    /// The first token of the owner of annotations that the advice is
+    /// about, after its annotations and prefix properties. `None` for
+    /// advice about a construct that takes no annotation, such as a handler.
     pub owner: Option<u32>,
     /// The canonical path of the property that the advice is about, or
     /// `None` for the owner as a whole.
@@ -153,7 +153,7 @@ pub struct Finding {
 /// `more`, such as those of the rules of a conformance case, less the
 /// advice that a valid entry of `@nolint` matches, and the unused entries.
 /// `runs` says whether a rule runs, by its name, also for [`UNUSED`] and
-/// for the rules of `more`. A directive names the rules of `registry`.
+/// for the rules of `more`. An annotation names the rules of `registry`.
 pub fn lint(
     unit: &Unit<'_>,
     registry: &Registry,

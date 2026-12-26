@@ -36,7 +36,7 @@ impl Names<'_, '_, '_> {
         ));
     }
 
-    /// A record type or a type parameter. The directive of both stands before
+    /// A record type or a type parameter. The annotation of both stands before
     /// the record type, which starts at `owner`.
     fn record(&mut self, name: &Ident, owner: u32) {
         if TYPES.contains(&name.name.as_str()) {

@@ -4,10 +4,6 @@
 
 import "std/systemd" as systemd
 
-resources:
-    company_list: text "./files/company.list"
-    shop_service: text "./files/shop.service"
-
 handler reload_nginx:
     sudo.service.reload "nginx":
         title: "Reload nginx"
@@ -27,7 +23,7 @@ group "Run the handlers of pre_tasks":
     steps:
         sudo.file "/etc/apt/sources.list.d/company.list":
             title: "Add the repository of the company"
-            content: resources.company_list
+            content: @embed("./files/company.list")
             mode: 0o644
             notify: refresh_the_packages
 
@@ -48,7 +44,7 @@ group "Run the handlers after these steps":
 
         sudo.file "/etc/systemd/system/shop.service":
             title: "Install the unit"
-            content: resources.shop_service
+            content: @embed("./files/shop.service")
             mode: 0o644
             notify: [read_the_units_again, restart_the_shop_2]
 

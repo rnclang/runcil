@@ -9,7 +9,7 @@ use rcl_plan::{
     Expr, Handler, HandlerId, Hooks, ModuleId, Plan, Pos, Read, Scenario, Sequence, Session,
     SessionId, Settings, Step, Tag, VarId, Variable, reads,
 };
-use rcl_syntax::ast::{self, Directive, DirectiveKind, GroupPart, Item, Property, Symbol};
+use rcl_syntax::ast::{self, Annotation, AnnotationKind, GroupPart, Item, Property, Symbol};
 
 use crate::Checker;
 
@@ -19,21 +19,21 @@ const RESERVED: [&str; 3] = ["all", "tagged", "untagged"];
 /// The tag that makes a list a gate (execution.md, section 11.3).
 const NEVER: &str = "never";
 
-// ---- The directives --------------------------------------------------------
+// ---- The annotations --------------------------------------------------------
 
-/// The symbols of the lists of tags among `directives`.
-pub(crate) fn symbols(directives: &[Directive]) -> impl Iterator<Item = &Symbol> {
-    directives
+/// The symbols of the lists of tags among `annotations`.
+pub(crate) fn symbols(annotations: &[Annotation]) -> impl Iterator<Item = &Symbol> {
+    annotations
         .iter()
-        .filter(|d| matches!(d.kind, DirectiveKind::Tags | DirectiveKind::UnitTags))
+        .filter(|d| matches!(d.kind, AnnotationKind::Tags | AnnotationKind::UnitTags))
         .filter_map(|d| d.args.as_ref())
         .flat_map(|args| &args.symbols)
 }
 
 /// Every list of tags of a file, with whether it stands in a hook or in a
 /// handler.
-fn lists(file: &ast::File) -> Vec<(&Directive, bool)> {
-    let mut out: Vec<(&Directive, bool)> = file.directives.iter().map(|d| (d, false)).collect();
+fn lists(file: &ast::File) -> Vec<(&Annotation, bool)> {
+    let mut out: Vec<(&Annotation, bool)> = file.annotations.iter().map(|d| (d, false)).collect();
     for decl in &file.declarations {
         match decl {
             ast::Decl::Handler(handler) => items(&handler.body.items, true, &mut out),
@@ -42,12 +42,12 @@ fn lists(file: &ast::File) -> Vec<(&Directive, bool)> {
         }
     }
     items(&file.items, false, &mut out);
-    out.retain(|(d, _)| matches!(d.kind, DirectiveKind::Tags | DirectiveKind::UnitTags));
+    out.retain(|(d, _)| matches!(d.kind, AnnotationKind::Tags | AnnotationKind::UnitTags));
     out
 }
 
-fn items<'f>(list: &'f [Item], inside: bool, out: &mut Vec<(&'f Directive, bool)>) {
-    fn hook<'f>(property: &'f Property, out: &mut Vec<(&'f Directive, bool)>) {
+fn items<'f>(list: &'f [Item], inside: bool, out: &mut Vec<(&'f Annotation, bool)>) {
+    fn hook<'f>(property: &'f Property, out: &mut Vec<(&'f Annotation, bool)>) {
         if let Property::Hook { body, .. } = property {
             items(&body.items, true, out);
         }
@@ -56,7 +56,7 @@ fn items<'f>(list: &'f [Item], inside: bool, out: &mut Vec<(&'f Directive, bool)
         match item {
             Item::Values(_) => {}
             Item::Invoke(invoke) => {
-                out.extend(invoke.directives.iter().map(|d| (d, inside)));
+                out.extend(invoke.annotations.iter().map(|d| (d, inside)));
                 for prefix in &invoke.prefixes {
                     hook(&prefix.property, out);
                 }
@@ -65,7 +65,7 @@ fn items<'f>(list: &'f [Item], inside: bool, out: &mut Vec<(&'f Directive, bool)
                 }
             }
             Item::Group(group) => {
-                out.extend(group.directives.iter().map(|d| (d, inside)));
+                out.extend(group.annotations.iter().map(|d| (d, inside)));
                 for prefix in &group.prefixes {
                     hook(&prefix.property, out);
                 }
@@ -82,7 +82,7 @@ fn items<'f>(list: &'f [Item], inside: bool, out: &mut Vec<(&'f Directive, bool)
                 }
             }
             Item::Match(step) => {
-                out.extend(step.directives.iter().map(|d| (d, inside)));
+                out.extend(step.annotations.iter().map(|d| (d, inside)));
                 for case in &step.cases {
                     items(&case.items, inside, out);
                 }
@@ -91,12 +91,12 @@ fn items<'f>(list: &'f [Item], inside: bool, out: &mut Vec<(&'f Directive, bool)
     }
 }
 
-/// The tags that the directives of a file write, each once, in ascending
+/// The tags that the annotations of a file write, each once, in ascending
 /// order of the bytes.
 pub fn tags_of(file: &ast::File) -> BTreeSet<String> {
     lists(file)
         .into_iter()
-        .filter_map(|(directive, _)| directive.args.as_ref())
+        .filter_map(|(annotation, _)| annotation.args.as_ref())
         .flat_map(|args| &args.symbols)
         .map(|symbol| symbol.name.clone())
         .collect()
@@ -106,9 +106,9 @@ impl Checker<'_> {
     /// Reports `RCL2011` for a reserved name in a list of tags, and for a
     /// list before a step of a hook or of a handler.
     pub(crate) fn tag_lists(&mut self, file: &ast::File) {
-        for (directive, inside) in lists(file) {
+        for (annotation, inside) in lists(file) {
             if inside {
-                let word = directive.name.last().map_or(directive.at, |id| id.span);
+                let word = annotation.name.last().map_or(annotation.at, |id| id.span);
                 self.error(
                     Code::InvalidTag,
                     word,
@@ -117,7 +117,7 @@ impl Checker<'_> {
                 );
                 continue;
             }
-            let symbols = directive.args.iter().flat_map(|args| &args.symbols);
+            let symbols = annotation.args.iter().flat_map(|args| &args.symbols);
             for symbol in symbols.filter(|s| RESERVED.contains(&s.name.as_str())) {
                 self.error(
                     Code::InvalidTag,
@@ -129,8 +129,8 @@ impl Checker<'_> {
     }
 
     /// The tags of a list for the plan.
-    pub(crate) fn plan_tags(&self, directives: &[Directive]) -> Vec<Tag> {
-        symbols(directives)
+    pub(crate) fn plan_tags(&self, annotations: &[Annotation]) -> Vec<Tag> {
+        symbols(annotations)
             .map(|symbol| Tag {
                 name: symbol.name.clone(),
                 at: self.pos(symbol.span),

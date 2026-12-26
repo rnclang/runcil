@@ -261,7 +261,8 @@ fn value_names<'e>(
         | ast::Expr::Float(_)
         | ast::Expr::Duration(_)
         | ast::Expr::Bool(..)
-        | ast::Expr::Null(_) => {}
+        | ast::Expr::Null(_)
+        | ast::Expr::Embed(_) => {}
     }
 }
 
@@ -305,6 +306,7 @@ pub(super) fn first_variable(expr: &ast::Expr) -> Option<Span> {
             ast::Expr::Name(id) => found.push(id.span),
             ast::Expr::Str(s) => string_variables(s, &mut found, &mut pending),
             ast::Expr::Call(call) => call_variables(call, &mut found, &mut pending),
+            ast::Expr::Embed(file) => found.push(file.span),
             ast::Expr::Pipeline { input, stages, .. } => {
                 pending.push(input);
                 for stage in stages {
@@ -679,6 +681,15 @@ impl Checker<'_> {
             ast::Expr::Str(s) => self.string(s, place),
             ast::Expr::Name(id) => self.name(id, place),
             ast::Expr::Call(call) => self.call_expr(call, place, expected, &peers),
+            ast::Expr::Embed(file) if place == Place::FieldDefault => {
+                self.error(
+                    Code::NotConstant,
+                    file.span,
+                    "a field default is a constant, and a file of the project is none",
+                );
+                None
+            }
+            ast::Expr::Embed(file) => self.embedded(file),
             ast::Expr::Pipeline { input, stages, .. } => {
                 self.pipeline(input, stages, place, expected, &peers)
             }
@@ -1034,9 +1045,7 @@ impl Checker<'_> {
         brackets: Span,
         place: Place,
     ) -> Option<Expr> {
-        if parameter_record(base).is_some()
-            || matches!(base, ast::Expr::Name(id) if id.name == "resources")
-        {
+        if parameter_record(base).is_some() {
             let key = self.record_key(index, place)?;
             return self.field(whole, base, brackets, &key, place);
         }
@@ -2013,9 +2022,6 @@ impl Checker<'_> {
             );
             return None;
         }
-        if id.name == "resources" {
-            return Some(self.all_resources(id.span));
-        }
         if self.isolated
             && !self.names.contains_key(&id.name)
             && (crate::PREDECLARED.contains(&id.name.as_str())
@@ -2070,7 +2076,7 @@ impl Checker<'_> {
                 self.error(
                     Code::NotVisible,
                     id.span,
-                    "a default reads parameters, args and static resources, and not run",
+                    "a default reads parameters, args and files of the project, and not run",
                 );
                 None
             }
@@ -2271,12 +2277,6 @@ impl Checker<'_> {
         name: &ast::Ident,
         place: Place,
     ) -> Option<Expr> {
-        if place != Place::FieldDefault
-            && let ast::Expr::Name(root) = base
-            && root.name == "resources"
-        {
-            return self.resource(whole.span(), name);
-        }
         // A parameter through `params` or `args` reads the parameter.
         if place != Place::FieldDefault
             && !self.isolated

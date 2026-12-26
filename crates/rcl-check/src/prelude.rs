@@ -70,6 +70,7 @@ pub(crate) fn load<'m>(
                 loaded.push(Module {
                     parsed,
                     imports: Vec::new(),
+                    embeds: crate::embed::Embeds::new(),
                     resources: Vec::new(),
                     external: HashMap::new(),
                     packages: Vec::new(),

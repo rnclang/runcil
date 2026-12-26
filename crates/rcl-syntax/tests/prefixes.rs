@@ -1,8 +1,10 @@
-//! Tests of directives and prefix properties: where they attach, how prefix
+//! Tests of annotations and prefix properties: where they attach, how prefix
 //! properties join the properties of their owner, and their errors.
 
 use rcl_diag::Span;
-use rcl_syntax::ast::{ArgValue, Decl, Directive, Fields, Item, Key, ParamEntry, Property, Values};
+use rcl_syntax::ast::{
+    Annotation, ArgValue, Decl, Fields, Item, Key, ParamEntry, Property, Values,
+};
 use rcl_syntax::{Parsed, parse};
 
 fn text(parsed: &Parsed, span: Span) -> &str {
@@ -16,10 +18,10 @@ fn first_error(parsed: &Parsed) -> Option<(String, u32, u32)> {
         .map(|d| (d.code.to_string(), d.position.line, d.position.column))
 }
 
-/// `@name(args): payload` of each directive, from the tree. `@tags` has no
+/// `@name(args): payload` of each annotation, from the tree. `@tags` has no
 /// payload.
-fn spell(parsed: &Parsed, directives: &[Directive]) -> Vec<String> {
-    directives
+fn spell(parsed: &Parsed, annotations: &[Annotation]) -> Vec<String> {
+    annotations
         .iter()
         .map(|d| {
             let name: Vec<&str> = d.name.iter().map(|id| id.name.as_str()).collect();
@@ -35,53 +37,54 @@ fn spell(parsed: &Parsed, directives: &[Directive]) -> Vec<String> {
         .collect()
 }
 
-/// Each owner with directives, and its directives.
+/// Each owner with annotations, and its annotations.
 fn owners(parsed: &Parsed) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
-    let mut add = |owner: String, directives: &[Directive]| {
-        if !directives.is_empty() {
-            out.push((owner, spell(parsed, directives)));
+    let mut add = |owner: String, annotations: &[Annotation]| {
+        if !annotations.is_empty() {
+            out.push((owner, spell(parsed, annotations)));
         }
     };
     let file = &parsed.file;
-    add("file".into(), &file.directives);
-    let bindings = |values: &Values, add: &mut dyn FnMut(String, &[Directive])| {
+    add("file".into(), &file.annotations);
+    let bindings = |values: &Values, add: &mut dyn FnMut(String, &[Annotation])| {
         for binding in &values.bindings {
             add(
                 format!("binding {}", binding.name.name),
-                &binding.directives,
+                &binding.annotations,
             );
         }
     };
     for decl in &file.declarations {
         match decl {
             Decl::Import(import) => {
-                add(format!("import {}", import.alias.name), &import.directives)
+                add(format!("import {}", import.alias.name), &import.annotations)
             }
             Decl::Params(params) => {
-                add("params".into(), &params.directives);
+                add("params".into(), &params.annotations);
                 for entry in &params.entries {
                     if let ParamEntry::Named(param) = entry {
-                        add(format!("param {}", param.name.name), &param.directives);
+                        add(format!("param {}", param.name.name), &param.annotations);
                     }
                 }
             }
-            Decl::Record(record) => add(format!("type {}", record.name.name), &record.directives),
-            Decl::Defaults(defaults) => add("defaults".into(), &defaults.directives),
-            Decl::Resources(resources) => add("resources".into(), &resources.directives),
+            Decl::Record(record) => add(format!("type {}", record.name.name), &record.annotations),
+            Decl::Defaults(defaults) => add("defaults".into(), &defaults.annotations),
             Decl::Template(template) => add(
                 format!("template {}", template.name.name),
-                &template.directives,
+                &template.annotations,
             ),
-            Decl::Test(test) => add("test".into(), &test.directives),
+            Decl::Test(test) => add("test".into(), &test.annotations),
             Decl::Handler(handler) => add(
                 format!("handler {}", handler.name.name),
-                &handler.directives,
+                &handler.annotations,
             ),
-            Decl::Secret(secret) => add(format!("secret {}", secret.name.name), &secret.directives),
+            Decl::Secret(secret) => {
+                add(format!("secret {}", secret.name.name), &secret.annotations)
+            }
             Decl::Operation(operation) => add(
                 format!("operation {}", operation.name.name),
-                &operation.directives,
+                &operation.annotations,
             ),
             Decl::Session(_) | Decl::Sessions(..) => {}
         }
@@ -91,20 +94,20 @@ fn owners(parsed: &Parsed) -> Vec<(String, Vec<String>)> {
             Item::Values(values) => bindings(values, &mut add),
             Item::Invoke(invoke) => add(
                 format!("invoke {}", invoke.head[0].name),
-                &invoke.directives,
+                &invoke.annotations,
             ),
-            Item::Group(group) => add("group".into(), &group.directives),
-            Item::Match(step) => add("match".into(), &step.directives),
+            Item::Group(group) => add("group".into(), &group.annotations),
+            Item::Match(step) => add("match".into(), &step.annotations),
         }
     }
     out
 }
 
-/// An owner and the directives it holds, as written.
+/// An owner and the annotations it holds, as written.
 type Attached<'a> = (&'a str, &'a [&'a str]);
 
 #[test]
-fn directives_attach_to_the_construct_after_them() {
+fn annotations_attach_to_the_construct_after_them() {
     let rows: [(&str, &[Attached]); 6] = [
         (
             "@unit.build(os): [\"linux\", \"darwin\"]\n\
@@ -318,9 +321,9 @@ fn group_prefixes_stay_before_the_group() {
 }
 
 #[test]
-fn errors_of_directives_and_prefixes_stand_at_the_first_token_that_does_not_fit() {
+fn errors_of_annotations_and_prefixes_stand_at_the_first_token_that_does_not_fit() {
     for (source, code, line, column) in [
-        // Owners that take no directive or no prefix property.
+        // Owners that take no annotation or no prefix property.
         (
             "params:\n    @build(os): \"x\"\n    embed Base\n",
             "RCL1101",
@@ -328,12 +331,12 @@ fn errors_of_directives_and_prefixes_stand_at_the_first_token_that_does_not_fit(
             5,
         ),
         ("values:\n    @[when]: ready\n    dir: 1\n", "RCL1101", 2, 6),
-        ("@build(os): \"x\"\nsession web: ssh\n", "RCL1101", 2, 1),
+        ("@build(os): \"x\"\nsession web: ssh\n", "RCL1206", 1, 2),
         (
             "@nolint(rule): \"x\"\ndefaults for exec:\n    workdir: \"/\"\n",
-            "RCL1101",
-            2,
+            "RCL1206",
             1,
+            2,
         ),
         (
             "@[when]: ready\n\"Building\"\nexec \"make\"\n",
@@ -349,14 +352,15 @@ fn errors_of_directives_and_prefixes_stand_at_the_first_token_that_does_not_fit(
             5,
         ),
         ("exec \"make\"\n@unit.build: true\n", "RCL1101", 2, 2),
-        ("message \"$(@x)\"\n", "RCL1101", 1, 12),
+        ("message \"$(@x)\"\n", "RCL1101", 1, 14),
+        ("message \"$(@x())\"\n", "RCL1206", 1, 13),
         (
             "@[notify]: reload\ngroup \"g\":\n    steps:\n        exec \"make\"\n",
             "RCL1101",
             2,
             1,
         ),
-        // A directive and a prefix property each end their line.
+        // An annotation and a prefix property each end their line.
         (
             "@build(os): \"x\" exec \"make\"\nexec \"make\"\n",
             "RCL1101",
@@ -452,7 +456,7 @@ fn a_dropped_prefix_attaches_to_nothing() {
             assert_eq!(last.prefixes.len(), 1, "{source}");
         } else {
             assert!(
-                last.prefixes.is_empty() && last.directives.is_empty(),
+                last.prefixes.is_empty() && last.annotations.is_empty(),
                 "{source}"
             );
         }

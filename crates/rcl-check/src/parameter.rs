@@ -203,8 +203,11 @@ impl<'a> Checker<'a> {
                             infer: param.ty.is_none(),
                             primary: param.primary.is_some(),
                             marker: param.marker,
-                            // The documentation stands before the directives.
-                            doc_at: param.directives.first().map_or(param.name.span, |d| d.span),
+                            // The documentation stands before the annotations.
+                            doc_at: param
+                                .annotations
+                                .first()
+                                .map_or(param.name.span, |d| d.span),
                             file: self.parsed,
                             default: param.default.as_ref(),
                             inherited: None,

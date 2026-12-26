@@ -1,6 +1,6 @@
 //! Declarations before the first step of a source file.
 
-use super::{ArgValue, Directive, Expr, File, Ident, Param, Span, Str, TypeRef, Values};
+use super::{Annotation, ArgValue, Expr, File, Ident, Param, Span, Str, TypeRef, Values};
 
 /// A top-level declaration, including its original spelling.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,8 +20,6 @@ pub enum Decl {
     Record(Record),
     /// Arguments and policies shared by matching invocations.
     Defaults(Defaults),
-    /// Static resources of this file.
-    Resources(Resources),
     /// A reusable text or data template.
     Template(Box<Template>),
     /// A named sequence notified by operations in this scope.
@@ -43,7 +41,6 @@ impl Decl {
             Self::Sessions(header, _) => Some(*header),
             Self::Record(record) => Some(record.header),
             Self::Defaults(d) => Some(d.header),
-            Self::Resources(r) => Some(r.header),
             Self::Template(t) => Some(t.header),
             Self::Test(t) => Some(t.header),
             Self::Handler(h) => Some(h.body.header),
@@ -55,15 +52,15 @@ impl Decl {
 /// `operation name:` and its block (language.md, section 13.17).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Operation {
-    /// The directives before the operation.
-    pub directives: Vec<Directive>,
+    /// The annotations before the operation.
+    pub annotations: Vec<Annotation>,
     /// The name of the operation.
     pub name: Ident,
     /// From the word `operation` through the colon.
     pub header: Span,
     /// The block, as the file of a module: parameters, secrets, sessions,
     /// `defaults` and handlers, then `values` and steps, then the output.
-    /// It has no directives of its own and no other declarations.
+    /// It has no annotations of its own and no other declarations.
     pub body: File,
     /// The whole declaration.
     pub span: Span,
@@ -72,9 +69,9 @@ pub struct Operation {
 /// A `param` declaration, or a `params` block with its entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Params {
-    /// The directives before a `params` block. The directives before a
+    /// The annotations before a `params` block. The annotations before a
     /// single parameter belong to the parameter.
-    pub directives: Vec<Directive>,
+    pub annotations: Vec<Annotation>,
     /// The parameter, or the entries of the block.
     pub entries: Vec<ParamEntry>,
 }
@@ -82,8 +79,8 @@ pub struct Params {
 /// A named sequence of steps and values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handler {
-    /// The directives before a handler declaration.
-    pub directives: Vec<Directive>,
+    /// The annotations before a handler declaration.
+    pub annotations: Vec<Annotation>,
     /// The name after `handler`.
     pub name: Ident,
     /// The body, including the header starting with `handler`.
@@ -102,8 +99,8 @@ pub enum ParamEntry {
 /// `secret name: T`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Secret {
-    /// The directives before the secret.
-    pub directives: Vec<Directive>,
+    /// The annotations before the secret.
+    pub annotations: Vec<Annotation>,
     /// The name of the secret.
     pub name: Ident,
     /// The type, `string` or `bytes` in a valid scenario.
@@ -115,8 +112,8 @@ pub struct Secret {
 /// A session requirement or an entry of a sessions block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
-    /// The `@nolint` directives before it.
-    pub directives: Vec<super::Directive>,
+    /// The `@nolint` annotations before it.
+    pub annotations: Vec<super::Annotation>,
     /// From the keyword or name through the type.
     pub header: Span,
     /// The local session name.
@@ -130,8 +127,8 @@ pub struct Session {
 /// A record type declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
-    /// The directives before the record type.
-    pub directives: Vec<Directive>,
+    /// The annotations before the record type.
+    pub annotations: Vec<Annotation>,
     /// The declared type name.
     pub name: Ident,
     /// Names in square brackets, in declaration order.
@@ -178,8 +175,8 @@ pub struct Embed {
 /// An import, with its alias derived from the path when absent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Import {
-    /// The directives before the import.
-    pub directives: Vec<Directive>,
+    /// The annotations before the import.
+    pub annotations: Vec<Annotation>,
     /// Path without value insertions.
     pub path: Str,
     /// The local module name. Its span is the path for an implicit alias.
@@ -193,8 +190,8 @@ pub struct Import {
 /// A block of common settings. With no operation list only policies apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Defaults {
-    /// The directives before the declaration.
-    pub directives: Vec<Directive>,
+    /// The annotations before the declaration.
+    pub annotations: Vec<Annotation>,
     /// From `defaults` through the colon after the operation list.
     pub header: Span,
     /// Qualified names in source order. Empty without `for`.
@@ -205,33 +202,11 @@ pub struct Defaults {
     pub line: bool,
 }
 
-/// A block of resources local to a file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Resources {
-    /// The directives before the declaration.
-    pub directives: Vec<Directive>,
-    /// The opening line.
-    pub header: Span,
-    /// Entries in source order.
-    pub assets: Vec<Asset>,
-}
-
-/// A text or binary resource.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Asset {
-    /// Its name under `resources`.
-    pub name: Ident,
-    /// The word `text` or `bytes`.
-    pub kind: Ident,
-    /// The path literal.
-    pub path: Str,
-}
-
 /// A template, its local declarations and its single body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Template {
-    /// The directives before the template.
-    pub directives: Vec<Directive>,
+    /// The annotations before the template.
+    pub annotations: Vec<Annotation>,
     /// Its opening line, from `template` through the colon.
     pub header: Span,
     /// Name of the template.
@@ -302,8 +277,8 @@ pub struct Each {
 /// A named test, with its target, optional input and expected value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Test {
-    /// The directives before the test.
-    pub directives: Vec<Directive>,
+    /// The annotations before the test.
+    pub annotations: Vec<Annotation>,
     /// The opening line, starting at the `test` keyword.
     pub header: Span,
     /// A name without insertions.

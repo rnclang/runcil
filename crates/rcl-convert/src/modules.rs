@@ -1120,7 +1120,7 @@ fn copy(p: &mut Play<'_>, module: &str, args: &mut Args, line: usize) -> Result<
             let content = if module == "template" {
                 p.rendered(src, blocks, line)?
             } else {
-                p.resource(src)?
+                p.embedded_file(src)?
             };
             step.prop("content", content);
         }

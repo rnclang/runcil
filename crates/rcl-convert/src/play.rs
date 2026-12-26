@@ -125,8 +125,9 @@ pub struct State {
     pub file: File,
     /// The report lines of the play.
     pub lines: Vec<Line>,
-    /// Resource files to write: the path below the output and the bytes.
-    pub resources: Vec<(PathBuf, Vec<u8>)>,
+    /// The files of `@embed` and of templates: the path below the output and
+    /// the bytes.
+    pub embedded: Vec<(PathBuf, Vec<u8>)>,
     pub(crate) scopes: Vec<HashMap<String, Binding>>,
     pub(crate) hidden: HashMap<String, String>,
     pub(crate) used: HashSet<String>,
@@ -439,7 +440,7 @@ pub(crate) fn magic(name: &str) -> bool {
 
 /// Words that a scenario cannot use as names of values, parameters,
 /// handlers or sessions.
-pub(crate) const RESERVED: [&str; 77] = [
+pub(crate) const RESERVED: [&str; 76] = [
     "true",
     "false",
     "null",
@@ -468,7 +469,6 @@ pub(crate) const RESERVED: [&str; 77] = [
     "session",
     "type",
     "values",
-    "resources",
     "sessions",
     "defaults",
     "handler",
@@ -3377,10 +3377,9 @@ impl<'a> Play<'a> {
         alias
     }
 
-    /// The resource for the file `src` of a playbook: the name in
-    /// `resources`, after the file was read from `files/` or the directory
-    /// of the playbook.
-    pub fn resource(&mut self, src: &str) -> Result<String, Reason> {
+    /// `@embed` for the file `src` of a playbook, which was read from `files/`
+    /// or the directory of the playbook.
+    pub fn embedded_file(&mut self, src: &str) -> Result<String, Reason> {
         let rel = Path::new(src);
         if rel.is_absolute()
             || rel
@@ -3394,20 +3393,20 @@ impl<'a> Play<'a> {
             .ok_or_else(|| format!("the file {src} is not in files/ next to the playbook"))?;
         let bytes =
             disk::read(&found).map_err(|e| format!("the file {src} cannot be read: {e}"))?;
-        self.add_resource(rel, bytes, &found)
+        self.add_file(rel, bytes, &found)
     }
 
-    /// The resource for a template without marks of Jinja2.
-    pub(crate) fn text_resource(
+    /// `@embed` for a template without marks of Jinja2.
+    pub(crate) fn plain_text(
         &mut self,
         src: &str,
         text: &str,
         from: &Path,
     ) -> Result<String, Reason> {
-        self.add_resource(Path::new(src), text.as_bytes().to_vec(), from)
+        self.add_file(Path::new(src), text.as_bytes().to_vec(), from)
     }
 
-    fn add_resource(&mut self, rel: &Path, bytes: Vec<u8>, from: &Path) -> Result<String, Reason> {
+    fn add_file(&mut self, rel: &Path, bytes: Vec<u8>, from: &Path) -> Result<String, Reason> {
         let out = PathBuf::from("files").join(rel);
         if !self.project.claim(&self.out.join(&out), &bytes, None) {
             return Err(format!(
@@ -3417,33 +3416,14 @@ impl<'a> Play<'a> {
         }
         self.project.origin(self.out.join(&out), from, &[1]);
         let path = format!("./{}", out.to_string_lossy().replace('\\', "/"));
-        if let Some((name, _, _)) = self.st.file.resources.iter().find(|(_, _, p)| *p == path) {
-            return Ok(format!("resources.{name}"));
-        }
-        let kind = if std::str::from_utf8(&bytes).is_ok() {
-            "text"
-        } else {
-            "bytes"
+        let name = match std::str::from_utf8(&bytes) {
+            Ok(_) => "@embed",
+            Err(_) => "@embed.bytes",
         };
-        let stem = rel
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let base = param_ident(&stem);
-        let mut name = base.clone();
-        let mut n = 1;
-        while self.st.file.resources.iter().any(|(r, _, _)| *r == name) {
-            n += 1;
-            name = format!("{base}_{n}");
+        if !self.st.embedded.iter().any(|(p, _)| *p == out) {
+            self.st.embedded.push((out, bytes));
         }
-        self.st
-            .file
-            .resources
-            .push((name.clone(), kind.into(), path));
-        if !self.st.resources.iter().any(|(p, _)| *p == out) {
-            self.st.resources.push((out, bytes));
-        }
-        Ok(format!("resources.{name}"))
+        Ok(format!("{name}({})", source::string(&path)))
     }
 }
 

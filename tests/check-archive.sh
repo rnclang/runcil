@@ -2366,7 +2366,7 @@ for result in 0 1; do
     compare "conditions-$result-merged" "conditions-$result-objects"
 done
 
-# Prefix properties belong to the step after them; directives reach no plan.
+# Prefix properties belong to the step after them; annotations reach no plan.
 cat >prefixes.rcl <<'EOF'
 param enabled: bool = true
 
@@ -3052,30 +3052,24 @@ capture changed "$runcil" run card.rcl
 test "$(cat changed.status)" = 0
 test "$(cat changed.out)" = '"Grace"'
 
-# A module sees its own resources. Text keeps CRLF, a dollar sign and
-# the byte order mark. The plan holds metadata, and the module embeds
-# only the assets it reads, once per digest.
+# A path of @embed is relative to its module. Text keeps CRLF, a dollar sign
+# and the byte order mark. The plan holds metadata, and the program holds
+# only the files it reads, once per digest.
 mkdir -p files
 printf '$x\r\n' >files/note
 printf '\000\377' >files/binary
 printf '\357\273\277a\r\n' >bom
 printf 'unused content marker\n' >unused
 cat >files/page.rcl <<'EOF'
-resources:
-    note: text "./note"
-    raw: bytes "./note"
-    binary: bytes "./binary"
-    unused: text "../unused"
-
 template page:
-    param title: string = trim(resources.note)
-    text: "$title $(len(resources.raw)) $(len(resources.binary))"
+    param title: string = trim(@embed("./note"))
+    text: "$title $(len(@embed.bytes("./note"))) $(len(@embed.bytes("./binary")))"
+
+template spare:
+    text: @embed("../unused")
 EOF
 cat >assets.rcl <<'EOF'
 import "./files/page.rcl" as lib
-
-resources:
-    note: text "./bom"
 
 template title:
     text: render(lib.page)
@@ -3084,12 +3078,12 @@ test "asset":
     template: title
     expect: "$$x 4 2"
 
-param note: string = resources.note
+param note: string = @embed("./bom")
 
 output: [note, render(title)]
 EOF
 offline "$runcil" build --emit plan -o assets.json assets.rcl
-# Four resources, and six files that the program is built from.
+# Four files of @embed, and six files that the program is built from.
 test "$(grep -c '"sha256"' assets.json)" = 10
 if grep -Fq '$x' assets.json; then exit 1; fi
 offline "$runcil" build --emit llvm-ir -o assets.ll assets.rcl
@@ -3108,13 +3102,14 @@ test "$(cat assets-change.status)" = 0
 grep -Fq '"new 5 2"' assets-change.out
 capture assets-fail "$runcil" test --link merged assets.rcl
 test "$(cat assets-fail.status)" = 1
-grep -Fx 'assets.rcl:9:1: test "asset" failed' assets-fail.log
+grep -Fx 'assets.rcl:6:1: test "asset" failed' assets-fail.log
 mv files/note files/old
 capture embedded ./assets
 compare assets-run embedded
 
 # The record of a run names every file that the program was built from, each
-# with its SHA-256: the entry file, a module, a template file and a resource.
+# with its SHA-256: the entry file, a module, a template file and an embedded
+# file.
 # Two runs and a dry run give two records. With --no-history no file is
 # written.
 mkdir audit
@@ -3134,10 +3129,7 @@ EOF
 cat >main.rcl <<'EOF'
 import "./lib/greet.rcl" as greet
 
-resources:
-    version: text "./version"
-
-greet name: trim(resources.version)
+greet name: trim(@embed("./version"))
 EOF
 offline "$runcil" build -o program main.rcl
 unset RUNCIL_HISTORY

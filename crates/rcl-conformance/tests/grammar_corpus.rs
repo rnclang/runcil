@@ -114,7 +114,7 @@ fn is_constraint(diagnostic: &Diagnostic, expected: &Expected) -> bool {
     let named = matches!(expected, Expected::Reject(Some((code, ..))) if code == "RCL1205");
     match diagnostic.code.number() {
         1205 => !named,
-        number => (1201..=1204).contains(&number),
+        number => (1201..=1206).contains(&number),
     }
 }
 

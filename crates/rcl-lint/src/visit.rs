@@ -1,5 +1,5 @@
 //! A walk over the expressions of a selected file, each with the owner of
-//! directives and the property whose value holds it, and the names that
+//! annotations and the property whose value holds it, and the names that
 //! the file uses.
 
 use std::collections::HashSet;
@@ -11,7 +11,7 @@ use rcl_syntax::ast::{
 
 use crate::tree::Tree;
 
-/// Where an expression stands: the first token of the owner of directives
+/// Where an expression stands: the first token of the owner of annotations
 /// that holds it, and the canonical path of the property whose value holds
 /// it. Both are `None` outside an owner, and the path is `None` for the
 /// value of a binding or the default of a parameter.
@@ -145,7 +145,7 @@ pub(crate) fn roots<'a>(tree: &Tree<'a>, f: &mut dyn FnMut(Part<'a>, &Place)) {
             Decl::Sessions(_, sessions) => settings(sessions, f),
             Decl::Handler(handler) => items(tree, &handler.body.items, f),
             // The block of an operation is a tree of its own.
-            Decl::Import(_) | Decl::Resources(_) | Decl::Secret(_) | Decl::Operation(_) => {}
+            Decl::Import(_) | Decl::Secret(_) | Decl::Operation(_) => {}
         }
     }
     items(tree, &tree.file.items, f);
@@ -303,7 +303,8 @@ pub(crate) fn each<'a>(expr: &'a Expr, f: &mut dyn FnMut(Part<'a>)) {
         | Expr::Duration(_)
         | Expr::Bool(..)
         | Expr::Null(_)
-        | Expr::Name(_) => {}
+        | Expr::Name(_)
+        | Expr::Embed(_) => {}
         Expr::Str(s) => insertions(s, &mut |part| match part {
             Part::Expr(inner) => each(inner, f),
             Part::Name(_) | Part::Block(_) => f(part),
@@ -470,7 +471,7 @@ pub(crate) fn uses<'a>(tree: &Tree<'a>) -> HashSet<&'a str> {
                     types(&session.ty, &mut names);
                 }
             }
-            Decl::Import(_) | Decl::Resources(_) | Decl::Handler(_) | Decl::Operation(_) => {}
+            Decl::Import(_) | Decl::Handler(_) | Decl::Operation(_) => {}
         }
     }
     tree.walk(&mut |node, _| match node {

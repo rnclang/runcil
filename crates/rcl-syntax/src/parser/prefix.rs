@@ -1,38 +1,41 @@
-//! Directives and prefix properties: the lines that start with `@` before
+//! Annotations and prefix properties: the lines that start with `@` before
 //! their owner (language.md, sections 3.6 and 39.12, and chapter 40).
 
 use super::dotted::nest;
 use super::{Kind, PROPERTY_WORDS, Parser, Place, R, Stop, Token};
+use crate::annotation::{Owner, Payload, Place as AnnotationPlace, Takes, definition, of};
 use crate::ast::{
-    Directive, DirectiveKind, Expr, Hook, Prefix, Property, Selector, Symbol, Symbols,
+    Annotation, AnnotationKind, EmbeddedFile, Expr, Hook, Ident, Prefix, Property, Selector, Str,
+    Symbol, Symbols,
 };
 use rcl_diag::{Code, Span};
 
-/// What a construct takes before it (language.md, sections 39.12 and 40.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Owner {
-    /// An import, a parameter, a secret, a record type and a binding of
-    /// `values`: `@build` and `@nolint`, no prefix property.
-    Directives,
-    /// Another declaration: `@build`.
-    Build,
-    /// A `match` step: `@build` and `@tags`.
-    Match,
-    /// A group: every directive and the prefix properties of a group.
-    Group,
-    /// An invocation: every directive and every prefix property.
-    Invoke,
-    /// The output of a file or of a case, and a required session:
-    /// `@nolint`.
-    NoLint,
-    /// Any other construct takes nothing.
-    Nothing,
+/// An argument of an annotation. It is static in every place.
+enum Argument {
+    Symbol(Symbol),
+    Text(Str, Span),
 }
 
-/// The directives and prefix properties before an owner.
+impl Argument {
+    fn span(&self) -> Span {
+        match self {
+            Argument::Symbol(symbol) => symbol.span,
+            Argument::Text(_, span) => *span,
+        }
+    }
+
+    fn symbol(self) -> Option<Symbol> {
+        match self {
+            Argument::Symbol(symbol) => Some(symbol),
+            Argument::Text(..) => None,
+        }
+    }
+}
+
+/// The annotations and prefix properties before an owner.
 #[derive(Debug, Default)]
 pub(super) struct Chain {
-    pub(super) directives: Vec<crate::ast::Directive>,
+    pub(super) annotations: Vec<crate::ast::Annotation>,
     pub(super) prefixes: Vec<Prefix>,
 }
 
@@ -57,49 +60,55 @@ fn group_prefix(property: &Property) -> bool {
 }
 
 impl Parser<'_> {
-    /// Reads the directives and prefix properties at hand, each on lines of
-    /// its own. `steps` says if a step can stand here: only a step takes
-    /// `@tags` and prefix properties.
+    /// Reads the owner annotations and prefix properties at hand, each on
+    /// lines of its own. `steps` says if a step can stand here: only a step
+    /// takes prefix properties.
     pub(super) fn prefixes(&mut self, steps: bool) -> R<Chain> {
         let mut chain = Chain::default();
         while self.peek().kind == Kind::At {
             let at = self.peek().span;
             if self.nth(1).kind == Kind::LBracket {
                 if !steps {
-                    return Err(self.unexpected(self.nth(1), "the name of a directive"));
+                    return Err(self.unexpected(self.nth(1), "the name of an annotation"));
                 }
                 chain.prefixes.push(self.prefix()?);
             } else if !chain.prefixes.is_empty() {
-                // Directives come before the prefix properties (section 3.6).
+                // Annotations come before the prefix properties (section 3.6).
                 return Err(self.unexpected(self.nth(1), "a prefix property or its owner"));
-            } else if !steps && self.is_word(self.nth(1), "tags") {
-                // No step stands here (section 40.2).
-                return Err(self.unexpected(self.nth(1), "\"build\" or \"nolint\""));
             } else {
-                chain.directives.push(self.directive(false)?);
+                chain.annotations.extend(self.annotation(false)?);
             }
             self.attached(at);
         }
-        self.unique_entries(&chain.directives);
-        self.unique_tags(&chain.directives);
+        self.unique_entries(&chain.annotations);
+        self.unique_tags(&chain.annotations);
         Ok(chain)
     }
 
-    /// Reads the directives before the dash of a list element or before an
-    /// entry of `sessions`, which take `@nolint` and nothing else
-    /// (language.md, section 40.2).
-    pub(super) fn lint_directives(&mut self, owner: &str) -> R<Vec<Directive>> {
-        let mut directives = Vec::new();
-        while self.peek().kind == Kind::At {
-            let at = self.peek().span;
-            if !self.is_word(self.nth(1), "nolint") {
-                return Err(self.unexpected(self.nth(1), &format!("\"nolint\" before {owner}")));
+    /// Reads the annotations before `owner`, which takes no prefix property.
+    pub(super) fn annotations(&mut self, owner: Owner) -> R<Vec<Annotation>> {
+        let chain = self.prefixes(false)?;
+        Ok(self.fitting(chain.annotations, owner))
+    }
+
+    /// The annotations that can stand before `owner`. Another one is
+    /// `RCL1206` at its name (section 40.2).
+    fn fitting(&mut self, annotations: Vec<Annotation>, owner: Owner) -> Vec<Annotation> {
+        let mut kept = Vec::new();
+        for annotation in annotations {
+            let definition = of(annotation.kind);
+            if matches!(definition.place, AnnotationPlace::Owner(owners) if owners.contains(&owner))
+            {
+                kept.push(annotation);
+            } else {
+                self.issue(
+                    Code::WrongAnnotation,
+                    annotation.name[0].span,
+                    format!("@{} cannot stand before {}", definition.name, owner.name()),
+                );
             }
-            directives.push(self.directive(false)?);
-            self.attached(at);
         }
-        self.unique_entries(&directives);
-        Ok(directives)
+        kept
     }
 
     /// Reports an empty line or a comment line after the prefix at `at`:
@@ -122,104 +131,240 @@ impl Parser<'_> {
         }
     }
 
-    /// Checks that the construct at `token` takes `chain` before it.
-    /// `RCL1101` at the construct if it does not (section 3.6).
+    /// Checks that `owner`, the construct at `token`, takes `chain` before
+    /// it. A prefix property before another owner is `RCL1101` at the
+    /// construct (section 3.6).
     pub(super) fn owner(&mut self, chain: Option<Chain>, token: &Token, owner: Owner) -> R<Chain> {
         let Some(chain) = chain else {
             return Ok(Chain::default());
         };
-        let directives = chain.directives.iter().all(|d| match owner {
-            Owner::Group | Owner::Invoke => true,
-            Owner::Directives => d.kind != DirectiveKind::Tags,
-            Owner::Match => d.kind != DirectiveKind::NoLint,
-            Owner::Build => d.kind == DirectiveKind::Build,
-            Owner::NoLint => d.kind == DirectiveKind::NoLint,
-            Owner::Nothing => false,
-        });
         let prefixes = chain.prefixes.iter().all(|p| match owner {
-            Owner::Invoke => true,
+            Owner::Invocation => true,
             Owner::Group => group_prefix(&p.property),
             _ => false,
         });
-        if directives && prefixes {
-            Ok(chain)
-        } else {
-            Err(self.unexpected(token, "a construct that takes the prefixes before it"))
+        if !prefixes || owner == Owner::Nothing {
+            return Err(self.unexpected(token, "a construct that takes the prefixes before it"));
+        }
+        Ok(Chain {
+            annotations: self.fitting(chain.annotations, owner),
+            prefixes: chain.prefixes,
+        })
+    }
+
+    /// Reports `RCL1206` at `span`.
+    fn wrong(&mut self, span: Span, message: impl Into<String>) {
+        self.issue(Code::WrongAnnotation, span, message);
+    }
+
+    /// `"@" AnnotationName`: the words of the name, and the name in a text.
+    /// The first word of an owner annotation and of a value annotation is
+    /// not `unit`.
+    fn annotation_name(&mut self, unit: bool) -> R<(Vec<Ident>, String)> {
+        let first = self.peek();
+        if first.kind != Kind::Ident || !unit && self.is_word(first, "unit") {
+            return Err(self.unexpected(first, "the name of an annotation"));
+        }
+        self.bump();
+        let mut name = vec![self.ident(first)];
+        while self.peek().kind == Kind::Dot {
+            self.bump();
+            name.push(self.expect_ident("a name after the dot")?);
+        }
+        if unit && name.len() == 1 {
+            return Err(self.unexpected(self.peek(), "\".\" after unit"));
+        }
+        let words: Vec<&str> = name.iter().map(|id| id.name.as_str()).collect();
+        let text = words.join(".");
+        Ok((name, text))
+    }
+
+    /// `"(" AnnotationArgList ")"`, also without arguments if `empty`.
+    fn annotation_args(&mut self, empty: bool) -> R<(Vec<Argument>, Span)> {
+        let open = self.expect(Kind::LParen, "\"(\" before the arguments")?;
+        let mut list = Vec::new();
+        while !(self.peek().kind == Kind::RParen && (empty || !list.is_empty())) {
+            list.push(match self.peek().kind {
+                Kind::Str(_) | Kind::Raw(_) => {
+                    let span = self.peek().span;
+                    Argument::Text(self.static_string("the argument of an annotation")?, span)
+                }
+                Kind::Ident => Argument::Symbol(self.symbol()?),
+                _ => {
+                    let wanted = "a symbol or a string literal";
+                    return Err(self.unexpected(self.peek(), wanted));
+                }
+            });
+            if self.peek().kind != Kind::Comma {
+                break;
+            }
+            self.bump();
+        }
+        let close = self.expect(Kind::RParen, "\",\" or \")\"")?;
+        Ok((list, open.span.to(close.span)))
+    }
+
+    /// The first argument that `takes` does not name, with the reason.
+    fn misfit(takes: Takes, list: &[Argument]) -> Option<(Span, &'static str)> {
+        let fits = |argument: &Argument| match (takes, argument) {
+            (Takes::Selector, Argument::Symbol(symbol)) => !symbol.name.contains('-'),
+            (Takes::Symbols, Argument::Symbol(_)) | (Takes::Text, Argument::Text(..)) => true,
+            _ => false,
+        };
+        if let Some(argument) = list.iter().find(|a| !fits(a)) {
+            let wanted = match takes {
+                Takes::Selector => "takes the name of a field of the build target",
+                Takes::Symbols => "takes symbols",
+                Takes::Text => "takes a string literal",
+            };
+            return Some((argument.span(), wanted));
+        }
+        match takes {
+            Takes::Symbols => None,
+            Takes::Selector | Takes::Text => list.get(1).map(|a| (a.span(), "takes one argument")),
         }
     }
 
-    /// `"@" name Args? (":" payload)? NL`. `unit` admits `@unit.build` and
-    /// `@unit.tags`, which stand only at the start of a file (section 40.1).
-    pub(super) fn directive(&mut self, unit: bool) -> R<Directive> {
+    /// An owner annotation or, with `unit`, a file annotation, with the end
+    /// of its line. `None` if its definition does not fit (`RCL1206`), which
+    /// is reported.
+    pub(super) fn annotation(&mut self, unit: bool) -> R<Option<Annotation>> {
         let at = self.bump().span;
-        let token = self.peek();
-        let mut name = vec![self.ident(token)];
-        let kind = match self.text(token.span) {
-            "build" => DirectiveKind::Build,
-            "nolint" => DirectiveKind::NoLint,
-            "tags" => DirectiveKind::Tags,
-            "unit" if unit => {
+        let (name, text) = self.annotation_name(unit)?;
+        let args = match self.peek().kind {
+            Kind::LParen => Some(self.annotation_args(false)?),
+            _ => None,
+        };
+        let selector = match self.peek().kind {
+            Kind::LBracket if !unit => Some(self.selector()?),
+            _ => None,
+        };
+        let payload = match self.peek().kind {
+            Kind::Colon => {
                 self.bump();
-                self.expect(Kind::Dot, "\".\" after unit")?;
-                let next = self.peek();
-                name.push(self.ident(next));
-                match self.text(next.span) {
-                    "build" => DirectiveKind::UnitBuild,
-                    "tags" => DirectiveKind::UnitTags,
-                    _ => {
-                        return Err(self.unexpected(next, "the name of a directive of the file"));
-                    }
-                }
+                Some(match self.peek().kind {
+                    Kind::LBracket => self.build_values()?,
+                    _ => self.build_condition()?,
+                })
             }
-            _ => return Err(self.unexpected(token, "the name of a directive")),
+            _ => None,
         };
-        self.bump();
-        let tags = matches!(kind, DirectiveKind::Tags | DirectiveKind::UnitTags);
-        let args = if kind == DirectiveKind::NoLint || tags {
-            Some(self.symbols(true)?)
-        } else if self.peek().kind == Kind::LParen {
-            Some(self.symbols(false)?)
-        } else {
-            None
+        let span = at.to(Span::new(self.last_end, self.last_end));
+        self.expect(Kind::Newline, "the end of the line after the annotation")?;
+
+        let word = name[0].span;
+        let Some(definition) = definition(&text) else {
+            self.wrong(word, format!("no annotation has the name {text}"));
+            return Ok(None);
         };
-        let selector = if kind == DirectiveKind::NoLint && self.peek().kind == Kind::LBracket {
-            Some(self.selector()?)
-        } else {
-            None
-        };
-        if let Some(args) = args.as_ref().filter(|_| tags) {
-            self.unique_symbols(args);
-            let span = at.to(args.span);
-            self.expect(Kind::Newline, "the end of the line after the tags")?;
-            return Ok(Directive {
-                at,
-                kind,
-                name,
-                args: Some(args.clone()),
-                selector,
-                payload: None,
-                span,
-            });
+        if definition.place == AnnotationPlace::Value {
+            self.wrong(word, format!("@{text} stands in the place of a value"));
+            return Ok(None);
         }
-        self.expect(Kind::Colon, "\":\" before the payload of the directive")?;
-        let payload = if kind == DirectiveKind::NoLint {
-            self.reason()?
-        } else if args.is_some() {
-            self.build_values()?
-        } else {
-            self.build_condition()?
-        };
-        let span = at.to(payload.span());
-        self.expect(Kind::Newline, "the end of the line after the directive")?;
-        Ok(Directive {
+        let list = args.as_ref().map_or(&[][..], |(list, _)| list);
+        if let Some((span, wanted)) = Self::misfit(definition.takes, list) {
+            self.wrong(span, format!("@{text} {wanted}"));
+            return Ok(None);
+        }
+        if let Some(selector) = selector.as_ref().filter(|_| !definition.selector) {
+            self.wrong(selector.span, format!("@{text} names no property"));
+            return Ok(None);
+        }
+        if let Some(payload) = &payload {
+            let string = matches!(payload, Expr::Str(_));
+            let listed = matches!(payload, Expr::List { .. });
+            let wanted = match definition.payload {
+                Payload::Nothing => Some("ends after its arguments"),
+                Payload::Reason if !string => Some("needs a string literal that gives the reason"),
+                Payload::Condition if !list.is_empty() && !string && !listed => {
+                    Some("with a selector needs a string literal or a list of them")
+                }
+                Payload::Condition if list.is_empty() && listed => {
+                    Some("without a selector needs a condition")
+                }
+                Payload::Condition | Payload::Reason => None,
+            };
+            if let Some(wanted) = wanted {
+                self.wrong(payload.span(), format!("@{text} {wanted}"));
+                return Ok(None);
+            }
+        }
+        if definition.takes == Takes::Symbols && list.is_empty() {
+            self.wrong(word, format!("@{text} needs its arguments in parentheses"));
+            return Ok(None);
+        }
+        if definition.payload != Payload::Nothing && payload.is_none() {
+            let what = match definition.payload {
+                Payload::Reason => "a reason",
+                _ => "a condition",
+            };
+            self.wrong(word, format!("@{text} needs a colon and {what}"));
+            return Ok(None);
+        }
+        if definition.payload == Payload::Reason
+            && let Some(Expr::Str(reason)) = &payload
+        {
+            self.reason(reason, payload.as_ref().map_or(word, Expr::span));
+        }
+        let args = args.map(|(list, span)| Symbols {
+            symbols: list.into_iter().filter_map(Argument::symbol).collect(),
+            span,
+        });
+        if matches!(
+            definition.kind,
+            AnnotationKind::Tags | AnnotationKind::UnitTags
+        ) && let Some(args) = &args
+        {
+            self.unique_symbols(args);
+        }
+        Ok(Some(Annotation {
             at,
-            kind,
+            kind: definition.kind,
             name,
             args,
             selector,
-            payload: Some(payload),
+            payload,
             span,
-        })
+        }))
+    }
+
+    /// `ValueAnnotation`: an annotation in the place of a value. One that
+    /// does not fit its definition is reported, and `null` takes its place.
+    pub(super) fn value_annotation(&mut self) -> R<Expr> {
+        let at = self.bump().span;
+        let (name, text) = self.annotation_name(false)?;
+        let (list, args) = self.annotation_args(true)?;
+        let word = name[0].span;
+        let span = at.to(args);
+        let wrong = match definition(&text) {
+            None => Some((word, format!("no annotation has the name {text}"))),
+            Some(definition) if definition.place != AnnotationPlace::Value => Some((
+                word,
+                format!("@{text} stands on a line of its own, and gives no value"),
+            )),
+            Some(definition) => match Self::misfit(definition.takes, &list) {
+                Some((place, wanted)) => Some((place, format!("@{text} {wanted}"))),
+                None if list.is_empty() => {
+                    Some((word, format!("@{text} needs the path of a file")))
+                }
+                None => None,
+            },
+        };
+        if let Some((place, message)) = wrong {
+            self.wrong(place, message);
+            return Ok(Expr::Null(span));
+        }
+        let Some(Argument::Text(path, _)) = list.into_iter().next() else {
+            unreachable!("the definition takes one string literal");
+        };
+        let file = EmbeddedFile {
+            bytes: definition(&text).is_some_and(|d| d.kind == AnnotationKind::EmbedBytes),
+            path,
+            args,
+            span,
+        };
+        self.embeds.push(file.clone());
+        Ok(Expr::Embed(Box::new(file)))
     }
 
     /// A tag twice in one list: `RCL1201` at the second symbol (section
@@ -241,15 +386,15 @@ impl Parser<'_> {
 
     /// A second list of tags of one owner or of the file: `RCL1201` at its
     /// `@` (section 40.8).
-    pub(super) fn unique_tags(&mut self, directives: &[Directive]) {
-        let mut lists = directives
+    pub(super) fn unique_tags(&mut self, annotations: &[Annotation]) {
+        let mut lists = annotations
             .iter()
-            .filter(|d| matches!(d.kind, DirectiveKind::Tags | DirectiveKind::UnitTags));
+            .filter(|d| matches!(d.kind, AnnotationKind::Tags | AnnotationKind::UnitTags));
         lists.next();
-        for directive in lists {
+        for annotation in lists {
             self.issue(
                 Code::Repeated,
-                directive.at,
+                annotation.at,
                 "the tags are already given: write them in one list",
             );
         }
@@ -270,38 +415,30 @@ impl Parser<'_> {
         })
     }
 
-    /// The reason of `@nolint`: a string literal without an insertion
-    /// (`RCL1204`) that holds more than white space (`RCL1202`, language.md,
-    /// section 40.6).
-    fn reason(&mut self) -> R<Expr> {
-        let token = self.peek();
-        let reason = self.static_string("the reason of the directive")?;
-        if !reason.has_insertion()
-            && reason
-                .literal()
-                .unwrap_or_default()
-                .chars()
-                .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
-        {
+    /// The reason of `@nolint` holds more than white space (`RCL1202`,
+    /// language.md, section 40.6).
+    fn reason(&mut self, reason: &Str, span: Span) {
+        let blank = |c| matches!(c, ' ' | '\t' | '\n' | '\r');
+        let text = reason.literal().unwrap_or_default();
+        if !reason.has_insertion() && text.chars().all(blank) {
             self.issue(
                 Code::MissingPart,
-                token.span,
-                "the reason of the directive is empty: say why the rules do not apply",
+                span,
+                "the reason of the annotation is empty: say why the rules do not apply",
             );
         }
-        Ok(Expr::Str(Box::new(reason)))
     }
 
     /// Two entries of one owner with the same rule and the same selector,
-    /// also in two directives: `RCL1201` at the second symbol.
-    fn unique_entries(&mut self, directives: &[Directive]) {
+    /// also in two annotations: `RCL1201` at the second symbol.
+    fn unique_entries(&mut self, annotations: &[Annotation]) {
         let mut seen: Vec<(String, Option<String>)> = Vec::new();
-        for directive in directives {
-            if directive.kind != DirectiveKind::NoLint {
+        for annotation in annotations {
+            if annotation.kind != AnnotationKind::NoLint {
                 continue;
             }
-            let selector = directive.selector.as_ref().map(Selector::path);
-            for symbol in directive.args.iter().flat_map(|a| &a.symbols) {
+            let selector = annotation.selector.as_ref().map(Selector::path);
+            for symbol in annotation.args.iter().flat_map(|a| &a.symbols) {
                 let entry = (symbol.name.clone(), selector.clone());
                 if seen.contains(&entry) {
                     self.issue(
@@ -314,37 +451,6 @@ impl Parser<'_> {
                 }
             }
         }
-    }
-
-    /// `"(" Symbols ")"` for the rules of `@nolint` and for tags, or
-    /// `"(" ID ","? ")"` for the selector of `@build` when not `many`.
-    fn symbols(&mut self, many: bool) -> R<Symbols> {
-        let open = self.expect(Kind::LParen, "\"(\" before the arguments")?;
-        let mut symbols = Vec::new();
-        loop {
-            if many {
-                symbols.push(self.symbol()?);
-            } else {
-                let id = self.expect_ident("the name of a selector")?;
-                symbols.push(Symbol {
-                    name: id.name,
-                    span: id.span,
-                });
-            }
-            if self.peek().kind != Kind::Comma {
-                break;
-            }
-            self.bump();
-            if self.peek().kind == Kind::RParen || !many {
-                break;
-            }
-        }
-        let wanted = if many { "\",\" or \")\"" } else { "\")\"" };
-        let close = self.expect(Kind::RParen, wanted)?;
-        Ok(Symbols {
-            symbols,
-            span: open.span.to(close.span),
-        })
     }
 
     /// `Symbol = ID ("-" ID)*`. No space and no line break stands before or

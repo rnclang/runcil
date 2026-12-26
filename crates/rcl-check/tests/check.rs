@@ -4386,7 +4386,7 @@ fn prefix_properties_give_the_plan_of_the_canonical_form() {
             "defaults for exec:\n    workdir: \"/a\"\n\nexec \"make\", workdir: \"/b\"",
             "defaults for exec:\n    workdir: \"/a\"\n\nexec \"make\":\n    workdir: \"/b\"",
         ],
-        // A directive is no property: it reaches no plan (chapter 40).
+        // An annotation is no property: it reaches no plan (chapter 40).
         [
             "@nolint(exec-prefer-native): \"Legacy\"\nexec \"make\"",
             "@build: true\nexec \"make\"",
@@ -4405,7 +4405,7 @@ fn prefix_properties_give_the_plan_of_the_canonical_form() {
 }
 
 #[test]
-fn documentation_stays_with_a_parameter_across_its_directives() {
+fn documentation_stays_with_a_parameter_across_its_annotations() {
     let source = "## The port.\n@nolint(hardcoded-port): \"Fixed\"\nparam port: int = 80\nparams:\n    ## The host.\n    @build: true\n    host: string = \"web\"\n\noutput: {port: port, host: host}\n";
     let plan = check_all(source).unwrap();
     let docs: Vec<Option<&str>> = plan

@@ -312,7 +312,7 @@ impl<'a> Checker<'a> {
         let mut scenario = checker.scenario(&source.body, &sources);
         // The tags of the file hold for its operations too (language.md,
         // section 40.8).
-        scenario.tags = checker.plan_tags(&self.parsed.file.directives);
+        scenario.tags = checker.plan_tags(&self.parsed.file.annotations);
 
         let id = self.operations.0.borrow().next;
         let mut interface = checker.interface(&source.body, &sources, &scenario, Some(id));

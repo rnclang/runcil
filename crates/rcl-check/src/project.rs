@@ -13,7 +13,7 @@ use rcl_syntax::{
 };
 
 use crate::{
-    Checked, Checker,
+    Checked, Checker, Embeds,
     module::{Interface, Packages, has_scenario},
     order::order,
     profile::{self, Uses},
@@ -27,7 +27,9 @@ pub struct Module {
     pub parsed: Parsed,
     /// The index of the target of each import in source order.
     pub imports: Vec<usize>,
-    /// A resolved file for each resource declaration, in source order.
+    /// The files that its value annotations name.
+    pub embeds: Embeds,
+    /// The same files, for the plan.
     pub resources: Vec<rcl_plan::Resource>,
     /// External template bodies, keyed by their declaration names.
     pub external: HashMap<String, rcl_syntax::TemplateFile>,
@@ -315,13 +317,8 @@ pub fn check_project_with(
             .iter()
             .map(|(alias, &target)| (alias.clone(), Rc::clone(&exports[target])))
             .collect();
-        let (bindings, tests, parameters) = checker.declarations(
-            parsed,
-            imports,
-            i,
-            &modules[i].resources,
-            &modules[i].external,
-        );
+        let (bindings, tests, parameters) =
+            checker.declarations(parsed, imports, i, &modules[i].embeds, &modules[i].external);
         exports[i] = Rc::clone(&checker.catalog.local);
         templates.extend(bindings);
         let mut scenario = Some(checker.scenario(&parsed.file, &parameters));

@@ -21,7 +21,7 @@ impl Parser<'_> {
         }
     }
 
-    /// `BuildOr`: the condition of a directive without a selector.
+    /// `BuildOr`: the condition of an annotation without a selector.
     pub(super) fn build_condition(&mut self) -> R<Expr> {
         let depth = self.depth;
         self.enter()?;

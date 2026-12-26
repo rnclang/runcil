@@ -117,7 +117,7 @@ fn an_entry_matches_its_owner_and_its_selector_only() {
 }
 
 #[test]
-fn a_secret_a_type_and_a_session_own_their_directives() {
+fn a_secret_a_type_and_a_session_own_their_annotations() {
     let source = "@nolint(rule-a): \"Reason\"\nsecret token: string\n\n\
                   @nolint(rule-a): \"Reason\"\ntype Host:\n    rack: int\n\n\
                   @nolint(rule-a): \"Reason\"\nsession store: host\n\
@@ -140,7 +140,7 @@ fn an_entry_that_matches_nothing_is_reported_at_its_symbol() {
 }
 
 #[test]
-fn a_directive_names_registered_rules_and_given_properties() {
+fn a_annotation_names_registered_rules_and_given_properties() {
     let source = "@nolint(missing-title, unused-nolint, RCL7016)[env.HOME]: \"Reason\"\n\
                   @[env.PATH]: \"/bin\"\nexec \"make\"\n";
     let parsed = rcl_syntax::parse("main.rcl", source.as_bytes());

@@ -245,15 +245,15 @@ fn is_block(expr: &Expr) -> bool {
     }
 }
 
-/// Where the first token of a value stands. The directives of the first
+/// Where the first token of a value stands. The annotations of the first
 /// element of a list stand before its dash.
 fn first_token(value: &Expr) -> u32 {
     match value {
         Expr::Elements(block) => block
             .items
             .first()
-            .and_then(|element| element.directives.first())
-            .map_or(block.span.start, |directive| directive.span.start),
+            .and_then(|element| element.annotations.first())
+            .map_or(block.span.start, |annotation| annotation.span.start),
         _ => value.span().start,
     }
 }
@@ -619,7 +619,7 @@ impl<'a> Printer<'a> {
     // ---- Statements -----------------------------------------------------
 
     fn file(&mut self, file: &File) {
-        self.attached(&file.directives, &[], 0);
+        self.attached(&file.annotations, &[], 0);
         self.declarations(&file.declarations, 0);
         self.statements(&file.items, file.output.as_ref(), 0);
         self.comments_before(self.text.len() as u32 + 1, 0);
@@ -670,14 +670,14 @@ impl<'a> Printer<'a> {
             previous_block = block;
         }
         if let Some(output) = output {
-            self.attached(&output.directives, &[], indent);
+            self.attached(&output.annotations, &[], indent);
             self.output(output, indent);
         }
     }
 
     fn group(&mut self, group: &rcl_syntax::ast::Group, indent: usize) {
         use rcl_syntax::ast::GroupPart;
-        self.attached(&group.directives, &group.prefixes, indent);
+        self.attached(&group.annotations, &group.prefixes, indent);
         // The title stays where the author wrote it (format.md, section
         // 9.1). One space separates the words of the head.
         let head = self.settle(indent, group.header.end, &|p| {
@@ -717,7 +717,7 @@ impl<'a> Printer<'a> {
 
     fn param(&mut self, param: &Param, base: usize) {
         let inner = if param.group.is_some() { INDENT } else { 0 };
-        self.attached(&param.directives, &[], base + inner);
+        self.attached(&param.annotations, &[], base + inner);
         let primary = if param.primary.is_some() {
             "primary "
         } else {
@@ -764,7 +764,7 @@ impl<'a> Printer<'a> {
         }
         self.unit(indent, start, start + "values".len() as u32, "values:");
         for binding in &values.bindings {
-            self.attached(&binding.directives, &[], indent + INDENT);
+            self.attached(&binding.annotations, &[], indent + INDENT);
             let name = &binding.name;
             let head = format!("{}:", name.name);
             self.entry(indent + INDENT, &head, name.span, &binding.value, Slot::Key);
@@ -824,7 +824,7 @@ impl<'a> Printer<'a> {
     fn invoke(&mut self, invoke: &Invoke, indent: usize) -> bool {
         // A prefix property with a block below its line makes the step a
         // block (format.md, section 2).
-        let prefix_block = self.attached(&invoke.directives, &invoke.prefixes, indent);
+        let prefix_block = self.attached(&invoke.annotations, &invoke.prefixes, indent);
         let start = invoke.head[0].span.start;
         let end = invoke.span.end;
         let (guard, properties) = guard(invoke);
@@ -1239,7 +1239,7 @@ impl<'a> Printer<'a> {
     fn elements(&mut self, block: &Elements, indent: usize) {
         let indent = indent + INDENT;
         for element in &block.items {
-            self.attached(&element.directives, &[], indent);
+            self.attached(&element.annotations, &[], indent);
             let value = &element.value;
             let start = value.span().start;
             let dash = self.opener(first_token(value));
@@ -1247,7 +1247,7 @@ impl<'a> Printer<'a> {
                 // A bare name after the dash is a scalar. Keep an initial
                 // shorthand entry on the next line. The same goes for the
                 // first field below a comment: that comment has no place
-                // between a directive and the dash.
+                // between an annotation and the dash.
                 Expr::Fields(fields)
                     if !self.commented(dash.end, start)
                         && (fields.fields.len() == 1 || !fields.fields[0].shorthand()) =>
@@ -1696,6 +1696,7 @@ impl<'a> Printer<'a> {
                 format!("{base}[{}]", self.within(false, |p| p.expr(index)))
             }
             Expr::Call(call) => self.call(call),
+            Expr::Embed(file) => self.value_annotation(file),
             Expr::Pipeline { input, stages, .. } => {
                 let mut out = self.expr(input);
                 let mut end = input.span().end;

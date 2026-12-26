@@ -11,11 +11,11 @@
 
 use rcl_contract::Target;
 use rcl_diag::{Code, Diagnostic, Source, Span};
-use rcl_syntax::Parsed;
 use rcl_syntax::ast::{
-    BinOp, Decl, Directive, DirectiveKind, Expr, File, GroupPart, Item, ParamEntry, Prefix,
+    Annotation, AnnotationKind, BinOp, Decl, Expr, File, GroupPart, Item, ParamEntry, Prefix,
     Property, Suite, Values,
 };
+use rcl_syntax::{Kind, Parsed, Token};
 
 /// What selection found in a file.
 #[derive(Debug, Default)]
@@ -37,14 +37,14 @@ pub fn select(parsed: &mut Parsed, target: &Target) -> Selection {
         return selection;
     }
     let source = &parsed.source;
-    let mut directives = Vec::new();
-    collect_file(&parsed.file, &mut directives);
+    let mut annotations = Vec::new();
+    collect_file(&parsed.file, &mut annotations);
     let mut conditions = Conditions {
         source,
         diagnostics: Vec::new(),
     };
-    for directive in directives.iter().filter(|d| is_build(d)) {
-        conditions.directive(directive);
+    for annotation in annotations.iter().filter(|d| is_build(d)) {
+        conditions.annotation(annotation);
     }
     if !conditions.diagnostics.is_empty() {
         selection.diagnostics = conditions.diagnostics;
@@ -52,7 +52,7 @@ pub fn select(parsed: &mut Parsed, target: &Target) -> Selection {
     }
     selection.excluded = parsed
         .file
-        .directives
+        .annotations
         .iter()
         .find(|d| is_build(d) && !holds(d, target))
         .map(|d| d.at);
@@ -63,47 +63,100 @@ pub fn select(parsed: &mut Parsed, target: &Target) -> Selection {
         target,
         source,
         diagnostics: Vec::new(),
+        removed: Vec::new(),
     };
     pruner.file(&mut parsed.file);
     selection.diagnostics = pruner.diagnostics;
+    let removed: Vec<Span> = pruner
+        .removed
+        .iter()
+        .map(|&start| extent(&parsed.tokens, start))
+        .collect();
+    parsed.embeds.retain(|file| {
+        let start = file.span.start;
+        !removed.iter().any(|s| s.start <= start && start < s.end)
+    });
     selection
 }
 
-fn is_build(directive: &Directive) -> bool {
+/// From the first prefix of an owner, which starts at `start`, to the end of
+/// the owner: its line, and the block below it.
+fn extent(tokens: &[Token], start: u32) -> Span {
+    // An `IN` or an `OUT` can stand at the place of the `@`.
+    let mut first = tokens.partition_point(|t| t.span.start < start);
+    while tokens.get(first).is_some_and(|t| t.kind != Kind::At) {
+        first += 1;
+    }
+    let mut at = first;
+    let mut depth = 0usize;
+    // Whether the line at hand is one of a prefix.
+    let mut prefix = true;
+    while let Some(token) = tokens.get(at) {
+        match token.kind {
+            Kind::Eof => break,
+            Kind::Indent => depth += 1,
+            Kind::Dedent if depth == 0 => break,
+            Kind::Dedent => {
+                depth -= 1;
+                if depth == 0 && !prefix {
+                    break;
+                }
+            }
+            Kind::Newline if depth == 0 => {
+                let next = tokens.get(at + 1).map(|t| &t.kind);
+                if !prefix && next != Some(&Kind::Indent) {
+                    break;
+                }
+            }
+            _ if depth == 0 => {
+                let begins =
+                    at == first || matches!(tokens[at - 1].kind, Kind::Newline | Kind::Dedent);
+                if begins {
+                    prefix = token.kind == Kind::At;
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    let end = tokens.get(at).map_or(u32::MAX, |t| t.span.end);
+    Span::new(start, end)
+}
+
+fn is_build(annotation: &Annotation) -> bool {
     matches!(
-        directive.kind,
-        DirectiveKind::Build | DirectiveKind::UnitBuild
+        annotation.kind,
+        AnnotationKind::Build | AnnotationKind::UnitBuild
     )
 }
 
-// ---- Every directive of a file ---------------------------------------------
+// ---- Every annotation of a file ---------------------------------------------
 
-fn collect_file<'f>(file: &'f File, out: &mut Vec<&'f Directive>) {
-    out.extend(&file.directives);
+fn collect_file<'f>(file: &'f File, out: &mut Vec<&'f Annotation>) {
+    out.extend(&file.annotations);
     for decl in &file.declarations {
         match decl {
-            Decl::Import(import) => out.extend(&import.directives),
-            Decl::Secret(secret) => out.extend(&secret.directives),
+            Decl::Import(import) => out.extend(&import.annotations),
+            Decl::Secret(secret) => out.extend(&secret.annotations),
             Decl::Params(params) => {
-                out.extend(&params.directives);
+                out.extend(&params.annotations);
                 for entry in &params.entries {
                     if let ParamEntry::Named(param) = entry {
-                        out.extend(&param.directives);
+                        out.extend(&param.annotations);
                     }
                 }
             }
             Decl::Session(_) | Decl::Sessions(..) => {}
-            Decl::Record(record) => out.extend(&record.directives),
-            Decl::Defaults(defaults) => out.extend(&defaults.directives),
-            Decl::Resources(resources) => out.extend(&resources.directives),
-            Decl::Template(template) => out.extend(&template.directives),
+            Decl::Record(record) => out.extend(&record.annotations),
+            Decl::Defaults(defaults) => out.extend(&defaults.annotations),
+            Decl::Template(template) => out.extend(&template.annotations),
             Decl::Handler(handler) => {
-                out.extend(&handler.directives);
+                out.extend(&handler.annotations);
                 collect_items(&handler.body.items, out);
             }
-            Decl::Test(test) => out.extend(&test.directives),
+            Decl::Test(test) => out.extend(&test.annotations),
             Decl::Operation(operation) => {
-                out.extend(&operation.directives);
+                out.extend(&operation.annotations);
                 collect_file(&operation.body, out);
             }
         }
@@ -111,12 +164,12 @@ fn collect_file<'f>(file: &'f File, out: &mut Vec<&'f Directive>) {
     collect_items(&file.items, out);
 }
 
-fn collect_items<'f>(items: &'f [Item], out: &mut Vec<&'f Directive>) {
+fn collect_items<'f>(items: &'f [Item], out: &mut Vec<&'f Annotation>) {
     for item in items {
         match item {
             Item::Values(values) => collect_values(values, out),
             Item::Invoke(invoke) => {
-                out.extend(&invoke.directives);
+                out.extend(&invoke.annotations);
                 for prefix in &invoke.prefixes {
                     collect_property(&prefix.property, out);
                 }
@@ -125,17 +178,17 @@ fn collect_items<'f>(items: &'f [Item], out: &mut Vec<&'f Directive>) {
                 }
             }
             Item::Group(group) => {
-                out.extend(&group.directives);
+                out.extend(&group.annotations);
                 for prefix in &group.prefixes {
                     collect_property(&prefix.property, out);
                 }
                 for part in &group.parts {
                     match part {
                         GroupPart::Property(property) => collect_property(property, out),
-                        GroupPart::Defaults(defaults) => out.extend(&defaults.directives),
+                        GroupPart::Defaults(defaults) => out.extend(&defaults.annotations),
                         GroupPart::Values(values) => collect_values(values, out),
                         GroupPart::Handler(handler) => {
-                            out.extend(&handler.directives);
+                            out.extend(&handler.annotations);
                             collect_items(&handler.body.items, out);
                         }
                         GroupPart::Steps(steps) => collect_items(&steps.items, out),
@@ -144,7 +197,7 @@ fn collect_items<'f>(items: &'f [Item], out: &mut Vec<&'f Directive>) {
                 }
             }
             Item::Match(step) => {
-                out.extend(&step.directives);
+                out.extend(&step.annotations);
                 for case in &step.cases {
                     collect_items(&case.items, out);
                 }
@@ -153,13 +206,13 @@ fn collect_items<'f>(items: &'f [Item], out: &mut Vec<&'f Directive>) {
     }
 }
 
-fn collect_values<'f>(values: &'f Values, out: &mut Vec<&'f Directive>) {
+fn collect_values<'f>(values: &'f Values, out: &mut Vec<&'f Annotation>) {
     for binding in &values.bindings {
-        out.extend(&binding.directives);
+        out.extend(&binding.annotations);
     }
 }
 
-fn collect_property<'f>(property: &'f Property, out: &mut Vec<&'f Directive>) {
+fn collect_property<'f>(property: &'f Property, out: &mut Vec<&'f Annotation>) {
     if let Property::Hook { body, .. } = property {
         collect_items(&body.items, out);
     }
@@ -192,12 +245,12 @@ impl Conditions<'_> {
     }
 
     /// A condition of `@build` or `@unit.build` (language.md, section 40.4).
-    fn directive(&mut self, directive: &Directive) {
-        // The syntax gives every such directive its condition.
-        let Some(condition) = &directive.payload else {
+    fn annotation(&mut self, annotation: &Annotation) {
+        // The syntax gives every such annotation its condition.
+        let Some(condition) = &annotation.payload else {
             return;
         };
-        if let Some(selector) = directive.args.as_ref().and_then(|a| a.symbols.first()) {
+        if let Some(selector) = annotation.args.as_ref().and_then(|a| a.symbols.first()) {
             let Some(values) = Target::values(&selector.name) else {
                 self.error(
                     Code::UnknownField,
@@ -347,12 +400,12 @@ enum Value {
     Text(String),
 }
 
-/// Whether the condition of a checked `directive` holds for `target`.
-fn holds(directive: &Directive, target: &Target) -> bool {
-    let Some(condition) = &directive.payload else {
+/// Whether the condition of a checked `annotation` holds for `target`.
+fn holds(annotation: &Annotation, target: &Target) -> bool {
+    let Some(condition) = &annotation.payload else {
         return true;
     };
-    match directive.args.as_ref().and_then(|a| a.symbols.first()) {
+    match annotation.args.as_ref().and_then(|a| a.symbols.first()) {
         Some(selector) => {
             let value = target.field(&selector.name).unwrap_or_default();
             literals(condition).any(|l| text(l) == value)
@@ -410,15 +463,21 @@ struct Pruner<'s> {
     target: &'s Target,
     source: &'s Source,
     diagnostics: Vec<Diagnostic>,
+    /// The first prefix of each owner that was removed.
+    removed: Vec<u32>,
 }
 
 impl Pruner<'_> {
     /// Whether every condition before an owner holds.
-    fn keep(&self, directives: &[Directive]) -> bool {
-        directives
+    fn keep(&mut self, annotations: &[Annotation]) -> bool {
+        let kept = annotations
             .iter()
             .filter(|d| is_build(d))
-            .all(|d| holds(d, self.target))
+            .all(|d| holds(d, self.target));
+        if !kept && let Some(first) = annotations.first() {
+            self.removed.push(first.at.start);
+        }
+        kept
     }
 
     /// A block that needs an entry has none left (language.md, section
@@ -439,10 +498,10 @@ impl Pruner<'_> {
     /// Whether the declaration stays.
     fn decl(&mut self, decl: &mut Decl) -> bool {
         match decl {
-            Decl::Import(import) => self.keep(&import.directives),
-            Decl::Secret(secret) => self.keep(&secret.directives),
+            Decl::Import(import) => self.keep(&import.annotations),
+            Decl::Secret(secret) => self.keep(&secret.annotations),
             Decl::Params(params) => {
-                if !self.keep(&params.directives) {
+                if !self.keep(&params.annotations) {
                     return false;
                 }
                 let block = params.entries.iter().find_map(|entry| match entry {
@@ -450,7 +509,7 @@ impl Pruner<'_> {
                     ParamEntry::Embed(header, _) => Some(*header),
                 });
                 params.entries.retain(|entry| match entry {
-                    ParamEntry::Named(param) => self.keep(&param.directives),
+                    ParamEntry::Named(param) => self.keep(&param.annotations),
                     ParamEntry::Embed(..) => true,
                 });
                 if params.entries.is_empty() {
@@ -463,20 +522,19 @@ impl Pruner<'_> {
                 true
             }
             Decl::Session(_) | Decl::Sessions(..) => true,
-            Decl::Record(record) => self.keep(&record.directives),
-            Decl::Defaults(defaults) => self.keep(&defaults.directives),
-            Decl::Resources(resources) => self.keep(&resources.directives),
-            Decl::Template(template) => self.keep(&template.directives),
+            Decl::Record(record) => self.keep(&record.annotations),
+            Decl::Defaults(defaults) => self.keep(&defaults.annotations),
+            Decl::Template(template) => self.keep(&template.annotations),
             Decl::Handler(handler) => {
-                if !self.keep(&handler.directives) {
+                if !self.keep(&handler.annotations) {
                     return false;
                 }
                 self.suite(&mut handler.body, "the body of the handler");
                 true
             }
-            Decl::Test(test) => self.keep(&test.directives),
+            Decl::Test(test) => self.keep(&test.annotations),
             Decl::Operation(operation) => {
-                if !self.keep(&operation.directives) {
+                if !self.keep(&operation.annotations) {
                     return false;
                 }
                 self.file(&mut operation.body);
@@ -497,7 +555,7 @@ impl Pruner<'_> {
         match item {
             Item::Values(values) => self.values(values),
             Item::Invoke(invoke) => {
-                if !self.keep(&invoke.directives) {
+                if !self.keep(&invoke.annotations) {
                     return false;
                 }
                 for prefix in &mut invoke.prefixes {
@@ -509,7 +567,7 @@ impl Pruner<'_> {
                 true
             }
             Item::Group(group) => {
-                if !self.keep(&group.directives) {
+                if !self.keep(&group.annotations) {
                     return false;
                 }
                 for prefix in &mut group.prefixes {
@@ -520,11 +578,11 @@ impl Pruner<'_> {
                         self.property(property);
                         true
                     }
-                    GroupPart::Defaults(defaults) => self.keep(&defaults.directives),
+                    GroupPart::Defaults(defaults) => self.keep(&defaults.annotations),
                     GroupPart::Values(values) => self.values(values),
                     GroupPart::Sessions(..) | GroupPart::On(_) => true,
                     GroupPart::Handler(handler) => {
-                        if !self.keep(&handler.directives) {
+                        if !self.keep(&handler.annotations) {
                             return false;
                         }
                         self.suite(&mut handler.body, "the body of the handler");
@@ -538,7 +596,7 @@ impl Pruner<'_> {
                 true
             }
             Item::Match(step) => {
-                if !self.keep(&step.directives) {
+                if !self.keep(&step.annotations) {
                     return false;
                 }
                 for case in &mut step.cases {
@@ -554,7 +612,7 @@ impl Pruner<'_> {
 
     /// Whether the `values` block stays: it does while a binding is left.
     fn values(&mut self, values: &mut Values) -> bool {
-        values.bindings.retain(|b| self.keep(&b.directives));
+        values.bindings.retain(|b| self.keep(&b.annotations));
         if values.bindings.is_empty() {
             self.empty(values.span, "the values block");
             return false;

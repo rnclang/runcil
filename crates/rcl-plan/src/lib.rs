@@ -121,7 +121,7 @@ pub struct Plan {
     /// Every other scenario has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosts: Option<Hosts>,
-    /// The tags of the program: the symbols of the directives `@tags` and
+    /// The tags of the program: the symbols of the annotations `@tags` and
     /// `@unit.tags` of its files, each once, in ascending order of the bytes
     /// of the names (`tool.md`, section "Tags").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

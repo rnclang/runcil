@@ -11,13 +11,14 @@
 //! target names (constraint B8 of `design/backends.md` in rnclang/rnclang).
 //! It expands the built-in short forms against the supplied contracts.
 //! It knows the common fields of a result (`operations.md`, section 1.1)
-//! and the predeclared names `args`, `params`, `resources`, `result` and `run`.
+//! and the predeclared names `args`, `params`, `result` and `run`.
 //!
 //! Diagnostics are ordered by position and then by code. An expression with
 //! an error has no type and causes no second diagnostic.
 
 mod command;
 mod consts;
+mod embed;
 mod expr;
 mod flow;
 mod inserted;
@@ -30,7 +31,6 @@ mod prelude;
 mod profile;
 mod project;
 mod record;
-mod resource;
 mod script;
 mod secret;
 mod select;
@@ -57,6 +57,8 @@ use rcl_plan::{
     VarKind, Variable,
 };
 use rcl_syntax::Parsed;
+
+pub use embed::Embeds;
 use rcl_syntax::ast;
 
 /// Checks a parsed file against `contracts` and `profile`.
@@ -184,7 +186,7 @@ pub fn check_with_folding(
     let mut checker = Checker::new(parsed, contracts, &profiles, folding);
     let external = HashMap::new();
     let (templates, tests, parameters) =
-        checker.declarations(parsed, HashMap::new(), 0, &[], &external);
+        checker.declarations(parsed, HashMap::new(), 0, &Embeds::new(), &external);
     let scenario = checker.scenario(&parsed.file, &parameters);
     let mut diags = std::mem::take(&mut checker.diags);
     let entry_uses = std::mem::take(&mut checker.uses);
@@ -444,7 +446,7 @@ struct Checker<'a> {
 }
 
 /// The names that every scenario predeclares (language.md, section 28.8).
-const PREDECLARED: [&str; 5] = ["args", "params", "resources", "result", "run"];
+const PREDECLARED: [&str; 4] = ["args", "params", "result", "run"];
 
 impl<'a> Checker<'a> {
     fn new(
@@ -763,7 +765,7 @@ impl<'a> Checker<'a> {
         });
         let mut scenario = Scenario {
             file: self.file.clone(),
-            tags: self.plan_tags(&file.directives),
+            tags: self.plan_tags(&file.annotations),
             params,
             secrets: self.secrets.clone(),
             steps,

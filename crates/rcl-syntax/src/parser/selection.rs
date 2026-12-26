@@ -38,7 +38,7 @@ impl Parser<'_> {
         let cases = self.cases(header.end, Self::case_body);
         self.depth -= 1;
         Ok(MatchStep {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             subject,
             alias,
             header,

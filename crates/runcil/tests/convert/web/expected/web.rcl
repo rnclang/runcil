@@ -2,9 +2,6 @@
 ##
 ## Converted from web.yml:2. Ansible ran the play on the hosts web.
 
-resources:
-    nginx_site_conf: text "./files/nginx-site.conf"
-
 handler restart_nginx:
     sudo.service.restart "nginx":
         title: "restart nginx"
@@ -25,7 +22,7 @@ sudo.directory site_root:
 
 sudo.file "/etc/nginx/sites-available/default":
     title: "Write the site configuration"
-    content: resources.nginx_site_conf
+    content: @embed("./files/nginx-site.conf")
     mode: 0o644
     notify: restart_nginx
 

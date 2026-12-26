@@ -969,7 +969,7 @@ impl Play<'_> {
         Ok(name)
     }
 
-    /// The content for a template: the call of `render`, or the resource of a
+    /// The content for a template: the call of `render`, or `@embed` for a
     /// file without marks of Jinja2.
     pub fn rendered(
         &mut self,
@@ -990,7 +990,7 @@ impl Play<'_> {
         let stem = src.strip_suffix(".j2").unwrap_or(src);
         let of = |reason: String| format!("{reason}, in the template {src}");
         if !jinja::has_marks(&text) {
-            return self.text_resource(stem, &text, &found);
+            return self.plain_text(stem, &text, &found);
         }
         let dirs = self.search();
         let files = |name: &str| disk::text(&template_file(&dirs, name)?).ok();
@@ -1009,7 +1009,7 @@ impl Play<'_> {
         })?;
         if nodes.iter().all(|n| matches!(n, Node::Text(..))) {
             let text = known(&body.parts(0).unwrap_or_default()).unwrap_or_default();
-            return self.text_resource(stem, &text, &found);
+            return self.plain_text(stem, &text, &found);
         }
         let lines = body.origins();
         let body = body.block(0).map_err(of)?;
@@ -1135,7 +1135,7 @@ impl Play<'_> {
                 source: format!("./{}", file.to_string_lossy().replace('\\', "/")),
             };
             let known = self.st.file.templates.iter().find(|t| t.name == name);
-            let written = self.st.resources.iter().find(|(p, _)| *p == file);
+            let written = self.st.embedded.iter().find(|(p, _)| *p == file);
             let same = known.is_none_or(|t| *t == template)
                 && written.is_none_or(|(_, b)| b == body.as_bytes())
                 && self
@@ -1149,7 +1149,7 @@ impl Play<'_> {
                     self.st.file.templates.push(template);
                 }
                 if written.is_none() {
-                    self.st.resources.push((file, body.into_bytes()));
+                    self.st.embedded.push((file, body.into_bytes()));
                 }
                 break name;
             }

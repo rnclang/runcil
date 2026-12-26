@@ -1,4 +1,4 @@
-//! Tags (`language.md`, section 40.8): what the directives write, and what
+//! Tags (`language.md`, section 40.8): what the annotations write, and what
 //! the selection of a run needs to know about the names that a step reads
 //! (`execution.md`, section 11).
 
@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Expr, ExprKind, Plan, Pos, Sequence, Step, VarId, VarKind, Variable};
 
-/// A symbol of a directive `@tags` or `@unit.tags`.
+/// A symbol of an annotation `@tags` or `@unit.tags`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tag {

@@ -16,14 +16,15 @@ mod property;
 mod selection;
 
 pub(crate) use dotted::merge_keys;
-use prefix::{Chain, Owner};
+use prefix::Chain;
 
 use rcl_diag::{Code, Diagnostic, Position, Source, Span};
 
+use crate::annotation::Owner;
 use crate::ast::{
-    ArgValue, BinOp, Binding, Body, Construct, Decl, Directive, Element, Elements, Expr, Field,
-    Fields, File, Forward, Ident, Invoke, Item, Key, Marker, MarkerKind, Operation, Output, Param,
-    ParamEntry, Params, Piece, Prefix, Property, Str, TypeRef, Values,
+    Annotation, ArgValue, BinOp, Binding, Body, Construct, Decl, Element, Elements, EmbeddedFile,
+    Expr, Field, Fields, File, Forward, Ident, Invoke, Item, Key, Marker, MarkerKind, Operation,
+    Output, Param, ParamEntry, Params, Piece, Prefix, Property, Str, TypeRef, Values,
 };
 use crate::lexer::{Lexed, lex, lex_template};
 use crate::token::{Comment, Kind, StrLit, StrPart, Token};
@@ -39,6 +40,9 @@ pub struct Parsed {
     pub comments: Vec<Comment>,
     /// The tree. After an error it holds the statements that could be read.
     pub file: File,
+    /// The value annotations of the file that name a file of the project, in
+    /// source order.
+    pub embeds: Vec<EmbeddedFile>,
     /// The diagnostics of the lexer and the parser, in the order of their
     /// positions. The first one is normative.
     pub diagnostics: Vec<Diagnostic>,
@@ -57,7 +61,7 @@ const VAR_WORDS: [&str; 19] = [
 ];
 
 /// Words that cannot start the head of an invocation (`RootWord`).
-const ROOT_WORDS: [&str; 25] = [
+const ROOT_WORDS: [&str; 24] = [
     "import",
     "primary",
     "param",
@@ -66,7 +70,6 @@ const ROOT_WORDS: [&str; 25] = [
     "session",
     "type",
     "values",
-    "resources",
     "sessions",
     "defaults",
     "handler",
@@ -117,6 +120,8 @@ pub struct TemplateFile {
     pub source: Source,
     /// Its formatted text, absent on a syntax error.
     pub body: Option<Str>,
+    /// The value annotations that name a file of the project.
+    pub embeds: Vec<EmbeddedFile>,
     /// Diagnostics in source order.
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -126,12 +131,14 @@ pub fn parse_template(name: &str, bytes: &[u8]) -> TemplateFile {
     let lexed = lex_template(name, bytes);
     let mut parser = Parser::new(&lexed);
     let body = parser.string(&lexed.tokens[0]).ok();
+    let embeds = std::mem::take(&mut parser.embeds);
     let mut diagnostics = parser.diagnostics;
     diagnostics.extend(lexed.diagnostics);
     rcl_diag::sort(&mut diagnostics);
     TemplateFile {
         source: lexed.source,
         body: body.filter(|_| diagnostics.is_empty()),
+        embeds,
         diagnostics,
     }
 }
@@ -141,6 +148,7 @@ pub fn parse(name: &str, bytes: &[u8]) -> Parsed {
     let lexed = lex(name, bytes);
     let mut parser = Parser::new(&lexed);
     let file = parser.file();
+    let embeds = std::mem::take(&mut parser.embeds);
     let mut diagnostics = lexed.diagnostics.clone();
     diagnostics.append(&mut parser.diagnostics);
     rcl_diag::sort(&mut diagnostics);
@@ -149,6 +157,7 @@ pub fn parse(name: &str, bytes: &[u8]) -> Parsed {
         tokens: lexed.tokens,
         comments: lexed.comments,
         file,
+        embeds,
         diagnostics,
     }
 }
@@ -215,8 +224,10 @@ struct Parser<'a> {
     /// brackets. There a word such as `and` before a colon is the key of the
     /// next property, not an operator (language.md, section 39.3).
     line_keys: bool,
-    /// The directives of the whole file (language.md, section 40.1).
-    unit_directives: Vec<Directive>,
+    /// The annotations of the whole file (language.md, section 40.1).
+    unit_annotations: Vec<Annotation>,
+    /// The value annotations that name a file of the project.
+    embeds: Vec<EmbeddedFile>,
 }
 
 impl<'a> Parser<'a> {
@@ -229,7 +240,8 @@ impl<'a> Parser<'a> {
             depth: 0,
             last_end: 0,
             line_keys: false,
-            unit_directives: Vec::new(),
+            unit_annotations: Vec::new(),
+            embeds: Vec::new(),
         }
     }
 
@@ -497,13 +509,13 @@ impl<'a> Parser<'a> {
 
     // ---- Statements -----------------------------------------------------
 
-    /// `File = UnitDirective* Import* Decl* Item* Output? EOF`.
+    /// `File = UnitAnnotation* Import* Decl* Item* Output? EOF`.
     fn file(&mut self) -> File {
         let (declarations, items, output) = self.statements(Holder::File);
-        let directives = std::mem::take(&mut self.unit_directives);
-        self.unique_tags(&directives);
+        let annotations = std::mem::take(&mut self.unit_annotations);
+        self.unique_tags(&annotations);
         File {
-            directives,
+            annotations,
             declarations,
             items,
             output,
@@ -547,11 +559,11 @@ impl<'a> Parser<'a> {
         self.depth -= 1;
         let span = Span::new(start.start, self.last_end);
         Ok(Operation {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             name,
             header,
             body: File {
-                directives: Vec::new(),
+                annotations: Vec::new(),
                 declarations,
                 items,
                 output,
@@ -572,7 +584,7 @@ impl<'a> Parser<'a> {
         // 0: declarations may follow; 1: steps; 2: after the output.
         let mut phase = if holder == Holder::Suite { 1 } else { 0 };
         let mut has_primary = false;
-        // The directives and prefix properties before the next statement.
+        // The annotations and prefix properties before the next statement.
         let mut pending: Option<Chain> = None;
         loop {
             let token = self.peek();
@@ -604,7 +616,7 @@ impl<'a> Parser<'a> {
                     self.recover();
                 }
                 Kind::At if phase < 2 => {
-                    // A directive of the file stands before the first
+                    // An annotation of the file stands before the first
                     // import and declaration (language.md, section 40.1).
                     if top_level
                         && phase == 0
@@ -612,8 +624,8 @@ impl<'a> Parser<'a> {
                         && pending.is_none()
                         && self.is_word(self.nth(1), "unit")
                     {
-                        match self.directive(true) {
-                            Ok(directive) => self.unit_directives.push(directive),
+                        match self.annotation(true) {
+                            Ok(annotation) => self.unit_annotations.extend(annotation),
                             Err(Stop) => self.recover(),
                         }
                         continue;
@@ -629,14 +641,23 @@ impl<'a> Parser<'a> {
                 Kind::Ident => {
                     let word = self.text(token.span);
                     let owner = match word {
-                        "import" | "param" | "primary" | "secret" | "type" | "template"
-                        | "operation" => Owner::Directives,
-                        "params" | "defaults" | "resources" | "test" | "handler" => Owner::Build,
+                        "import" => Owner::Import,
+                        "param" | "primary" => Owner::Parameter,
+                        "params" => Owner::Params,
+                        "secret" => Owner::Secret,
+                        "type" => Owner::Type,
+                        "template" => Owner::Template,
+                        "test" => Owner::Test,
+                        "defaults" => Owner::Defaults,
+                        "handler" => Owner::Handler,
+                        "operation" => Owner::Operation,
+                        "session" => Owner::Session,
+                        "sessions" => Owner::Sessions,
+                        "values" => Owner::Values,
                         "match" => Owner::Match,
                         "group" => Owner::Group,
-                        "output" | "outputs" | "session" => Owner::NoLint,
-                        "sessions" | "values" => Owner::Nothing,
-                        _ if starts_invoke => Owner::Invoke,
+                        "output" | "outputs" => Owner::Output,
+                        _ if starts_invoke => Owner::Invocation,
                         _ => Owner::Nothing,
                     };
                     let chain = match self.owner(pending.take(), token, owner) {
@@ -647,19 +668,19 @@ impl<'a> Parser<'a> {
                         }
                     };
                     let Chain {
-                        directives,
+                        annotations,
                         prefixes,
                     } = chain;
                     let result = match word {
                         // An operation holds none of the declarations that a
                         // file exports (language.md, section 13.17).
-                        "import" | "type" | "resources" | "template" | "test" | "operation"
+                        "import" | "type" | "template" | "test" | "operation"
                             if holder == Holder::Operation =>
                         {
                             Err(self.unexpected(token, "a statement of the operation"))
                         }
                         "operation" if phase == 0 => self.operation().map(|mut o| {
-                            o.directives = directives;
+                            o.annotations = annotations;
                             declarations.push(Decl::Operation(Box::new(o)));
                         }),
                         "import"
@@ -669,25 +690,25 @@ impl<'a> Parser<'a> {
                                     .is_none_or(|d| matches!(d, Decl::Import(_))) =>
                         {
                             self.import().map(|mut i| {
-                                i.directives = directives;
+                                i.annotations = annotations;
                                 declarations.push(Decl::Import(i));
                             })
                         }
                         "param" | "primary" if phase == 0 => {
                             self.param(None, &mut has_primary, true).map(|mut p| {
-                                p.directives = directives;
+                                p.annotations = annotations;
                                 declarations.push(Decl::Params(Params {
-                                    directives: Vec::new(),
+                                    annotations: Vec::new(),
                                     entries: vec![ParamEntry::Named(Box::new(p))],
                                 }));
                             })
                         }
                         "secret" if phase == 0 => self.secret().map(|mut s| {
-                            s.directives = directives;
+                            s.annotations = annotations;
                             declarations.push(Decl::Secret(s));
                         }),
                         "session" if phase == 0 => self.required_session().map(|mut s| {
-                            s.directives = directives;
+                            s.annotations = annotations;
                             declarations.push(Decl::Session(Box::new(s)));
                         }),
                         "sessions" if phase == 0 => self.sessions().map(|(head, entries)| {
@@ -695,49 +716,45 @@ impl<'a> Parser<'a> {
                         }),
                         "params" if phase == 0 => self.params(&mut has_primary).map(|entries| {
                             declarations.push(Decl::Params(Params {
-                                directives,
+                                annotations,
                                 entries,
                             }));
                         }),
                         "type" if phase == 0 => self.record().map(|mut r| {
-                            r.directives = directives;
+                            r.annotations = annotations;
                             declarations.push(Decl::Record(r));
                         }),
                         "defaults" if phase == 0 => self.defaults().map(|mut defaults| {
-                            defaults.directives = directives;
+                            defaults.annotations = annotations;
                             declarations.push(Decl::Defaults(defaults));
-                        }),
-                        "resources" if phase == 0 => self.resources().map(|mut r| {
-                            r.directives = directives;
-                            declarations.push(Decl::Resources(r));
                         }),
                         "template" if phase == 0 => self.template().map(|t| {
                             declarations.extend(t.map(|mut t| {
-                                t.directives = directives;
+                                t.annotations = annotations;
                                 Decl::Template(Box::new(t))
                             }));
                         }),
                         "test" if phase == 0 => self.test_decl().map(|t| {
                             declarations.extend(t.map(|mut t| {
-                                t.directives = directives;
+                                t.annotations = annotations;
                                 Decl::Test(Box::new(t))
                             }));
                         }),
                         "handler" if phase == 0 => self.handler().map(|mut h| {
-                            h.directives = directives;
+                            h.annotations = annotations;
                             declarations.push(Decl::Handler(h));
                         }),
                         "group" if phase < 2 => {
                             phase = 1;
                             self.group(prefixes).map(|mut g| {
-                                g.directives = directives;
+                                g.annotations = annotations;
                                 items.push(Item::Group(Box::new(g)));
                             })
                         }
                         "match" if phase < 2 => {
                             phase = 1;
                             self.match_step().map(|mut m| {
-                                m.directives = directives;
+                                m.annotations = annotations;
                                 items.push(Item::Match(Box::new(m)));
                             })
                         }
@@ -748,7 +765,7 @@ impl<'a> Parser<'a> {
                         "output" if phase < 2 => {
                             phase = 2;
                             self.output().map(|mut o| {
-                                o.directives = directives;
+                                o.annotations = annotations;
                                 output = Some(o);
                             })
                         }
@@ -759,7 +776,7 @@ impl<'a> Parser<'a> {
                             phase = 2;
                             if self.nth(1).kind == Kind::Colon {
                                 self.outputs().map(|mut o| {
-                                    o.directives = directives;
+                                    o.annotations = annotations;
                                     output = Some(o);
                                 })
                             } else {
@@ -769,7 +786,7 @@ impl<'a> Parser<'a> {
                         _ if starts_invoke => {
                             phase = 1;
                             self.invoke(false, prefixes).map(|mut i| {
-                                i.directives = directives;
+                                i.annotations = annotations;
                                 items.push(Item::Invoke(Box::new(i)));
                             })
                         }
@@ -809,17 +826,17 @@ impl<'a> Parser<'a> {
         let header = start.to(colon);
         Ok(self
             .block(colon.end, |p| {
-                let chain = p.prefixes(false)?;
+                let annotations = p.annotations(Owner::Parameter)?;
                 if p.is_word(p.peek(), "embed")
                     && !matches!(p.nth(1).kind, Kind::Colon | Kind::Assign)
                 {
-                    if !chain.directives.is_empty() {
-                        return Err(p.unexpected(p.peek(), "a parameter after its directives"));
+                    if !annotations.is_empty() {
+                        return Err(p.unexpected(p.peek(), "a parameter after its annotations"));
                     }
                     return p.embed().map(|value| ParamEntry::Embed(header, value));
                 }
                 let mut param = p.param(Some(header), has_primary, true)?;
-                param.directives = chain.directives;
+                param.annotations = annotations;
                 Ok(ParamEntry::Named(Box::new(param)))
             })
             .unwrap_or_default())
@@ -881,7 +898,7 @@ impl<'a> Parser<'a> {
             .unwrap_or(name.span);
         self.expect(Kind::Newline, "the end of the line")?;
         Ok(Param {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             group,
             primary,
             marker,
@@ -988,9 +1005,9 @@ impl<'a> Parser<'a> {
             self.bump();
             let bindings = self
                 .block(colon, |p| {
-                    let chain = p.prefixes(false)?;
+                    let annotations = p.annotations(Owner::Binding)?;
                     let mut binding = p.binding(Place::Block)?;
-                    binding.directives = chain.directives;
+                    binding.annotations = annotations;
                     if !binding.value.ends_line() {
                         p.expect(Kind::Newline, "the end of the line")?;
                     }
@@ -1025,7 +1042,7 @@ impl<'a> Parser<'a> {
         self.expect(Kind::Colon, "\":\" after the name of a value")?;
         let value = self.value_expr(place)?;
         Ok(Binding {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             span: name.span.to(value.span()),
             name,
             value,
@@ -1053,7 +1070,7 @@ impl<'a> Parser<'a> {
             unreachable!("field_property gives fields");
         };
         Ok(Output {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             key: name.span,
             fields: true,
             ty: None,
@@ -1085,7 +1102,7 @@ impl<'a> Parser<'a> {
         };
         let value = self.value_expr(Place::after_key(!typed))?;
         Ok(Output {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             key,
             fields: false,
             span: key.to(value.span()),
@@ -1151,7 +1168,7 @@ impl<'a> Parser<'a> {
             }
         }
         let mut invoke = Invoke {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             prefixes,
             span: head[0].span.to(Span::new(self.last_end, self.last_end)),
             head,
@@ -1580,7 +1597,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the end of the line at hand opens a block of elements. A
-    /// directive in a block after a key belongs to an element.
+    /// annotation in a block after a key belongs to an element.
     fn starts_elements(&self) -> bool {
         self.peek().kind == Kind::Newline
             && self.nth(1).kind == Kind::Indent
@@ -1597,14 +1614,14 @@ impl<'a> Parser<'a> {
         let mut start = None;
         let items = self
             .block(colon, |p| {
-                let directives = p.lint_directives("a list element")?;
+                let annotations = p.annotations(Owner::Element)?;
                 let dash = p.expect(Kind::Dash, "a dash before the list element")?.span;
                 start.get_or_insert(dash);
                 let value = p.value_expr(Place::Element)?;
                 if !value.ends_line() {
                     p.expect(Kind::Newline, "the end of the element")?;
                 }
-                Ok(Element { directives, value })
+                Ok(Element { annotations, value })
             })
             .unwrap_or_default();
         self.depth -= 1;
@@ -1689,7 +1706,8 @@ impl<'a> Parser<'a> {
             | Kind::Raw(_)
             | Kind::LParen
             | Kind::LBracket
-            | Kind::LBrace => true,
+            | Kind::LBrace
+            | Kind::At => true,
             Kind::Ident => {
                 let word = self.text(token.span);
                 matches!(word, "true" | "false" | "null" | "not") || !VAR_WORDS.contains(&word)
@@ -1877,6 +1895,7 @@ impl<'a> Parser<'a> {
             }),
             Kind::LBrace => Ok(Expr::Record(Box::new(self.nested(|p| p.braces(false))?))),
             Kind::LBracket => self.nested(Self::list),
+            Kind::At => self.value_annotation(),
             _ => Err(self.unexpected(token, "a value")),
         }
     }

@@ -38,7 +38,7 @@ pub(super) struct Entry {
     pub usage: Option<String>,
     pub params: Vec<Parameter>,
     pub imports: Vec<Import>,
-    /// The tags that the directives of the file write.
+    /// The tags that the annotations of the file write.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     /// The operations that the file declares.
@@ -275,10 +275,10 @@ impl Selection {
             };
             operations.push(Operation {
                 name: name.clone(),
-                // The documentation stands before the directives.
+                // The documentation stands before the annotations.
                 doc: source.documentation(
                     operation
-                        .directives
+                        .annotations
                         .first()
                         .map_or(operation.header, |d| d.span),
                 ),
@@ -393,8 +393,8 @@ impl Selection {
                     id,
                     path: public.clone(),
                     name: name.clone(),
-                    // The documentation stands before the directives.
-                    doc: parsed.documentation(t.directives.first().map_or(t.header, |d| d.span)),
+                    // The documentation stands before the annotations.
+                    doc: parsed.documentation(t.annotations.first().map_or(t.header, |d| d.span)),
                     params,
                     output: Output {
                         ty: t

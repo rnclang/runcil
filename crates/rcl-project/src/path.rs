@@ -80,10 +80,15 @@ impl Name {
 /// names a file of the same project or of the same standard package.
 /// Resolve dot components before asking the file system to follow links.
 pub(super) fn resolve(module: &rcl_check::Module, path: &str) -> Result<Name, Problem> {
+    resolve_from(module.parsed.source.name(), module.standard, path)
+}
+
+/// [`resolve`] for a path in the file `source`, which can be a template file.
+pub(super) fn resolve_from(source: &str, standard: bool, path: &str) -> Result<Name, Problem> {
     if !path.starts_with("./") && !path.starts_with("../") {
         return Err(Problem::Outside);
     }
-    let mut parts: Vec<_> = module.parsed.source.name().split('/').collect();
+    let mut parts: Vec<_> = source.split('/').collect();
     parts.pop();
     for part in path.split('/') {
         match part {
@@ -96,7 +101,7 @@ pub(super) fn resolve(module: &rcl_check::Module, path: &str) -> Result<Name, Pr
         }
     }
     Ok(Name {
-        standard: module.standard,
+        standard,
         path: parts.join("/"),
     })
 }

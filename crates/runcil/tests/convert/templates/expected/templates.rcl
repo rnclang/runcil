@@ -13,9 +13,6 @@ param db_host: string
 param db_port: int = 5432
 param region: string? = null
 
-resources:
-    plain_conf: text "./files/plain.conf"
-
 template site_conf:
     param backends: list[Backend]
     param http_port: int
@@ -169,4 +166,4 @@ sudo.file "/etc/motd":
 
 sudo.file "/etc/plain.conf":
     title: "Write a file without marks"
-    content: resources.plain_conf
+    content: @embed("./files/plain.conf")
