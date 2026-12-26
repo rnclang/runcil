@@ -1018,13 +1018,30 @@ fn service(
 }
 
 /// The notes that hold for every such task. The report has each of them once.
-pub(crate) const GENERAL: [&str; 4] = [CREATES_NOTHING, THROUGH_LINKS, ENDS_EARLY, SEVERAL_LINES];
+pub(crate) const GENERAL: [&str; 7] = [
+    CREATES_NOTHING,
+    THROUGH_LINKS,
+    ENDS_EARLY,
+    SEVERAL_LINES,
+    NOTHING_FOUND,
+    TRIES_AGAIN,
+    WITH_THEIR_BLOCK,
+];
 
 /// The note about a symbolic link at the path of a file.
 pub(crate) const THROUGH_LINKS: &str = "if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes";
 
 /// The note about a loop with an item that fails, once in a report too.
 pub(crate) const ENDS_EARLY: &str = "a loop ends at the first item that fails, and in Ansible the other items run before the task fails: this holds for every loop. maxFailures lets more items run";
+
+/// The note about a search without a match.
+pub(crate) const NOTHING_FOUND: &str = "regex_search without a match gives an empty text here and None in Ansible: a comparison with a text and the text None can differ. This holds for every regex_search";
+
+/// The note about a failed task whose `until` is true.
+pub(crate) const TRIES_AGAIN: &str = "the step is tried again as long as it fails, and Ansible stops where until is true, also after a failure: this holds for every until that does not test for success";
+
+/// The note about the tags of the steps in `rescue` and `always`.
+pub(crate) const WITH_THEIR_BLOCK: &str = "the steps of rescue and always run with their block, whatever tags a run selects, and Ansible selects each task of them by its own tags: this holds for every block that has them";
 
 /// The note about a directory that does not exist, once in a report too.
 pub(crate) const CREATES_NOTHING: &str = "the directory of a dest with a slash at its end has to exist here, and Ansible creates it: this holds for every copy and template";

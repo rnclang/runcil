@@ -15,6 +15,7 @@ use crate::play::{
     Binding, Found, Inherit, Input, Play, Reason, WAIT, names_read, names_set, not_read,
     source_file,
 };
+use crate::plays::Facts;
 use crate::roles::Give;
 use crate::source::{self, Item, Value};
 use crate::typed::{Absent, Given, Ty, Typed, level};
@@ -216,18 +217,58 @@ impl Play<'_> {
         out
     }
 
-    /// The names that the tasks below `node` set: with `register`, with
-    /// `set_fact`, and with `include_vars`.
-    pub(crate) fn sets(&self, node: &Node, out: &mut Vec<String>) {
+    /// The names that the tasks below `node` set with `register` and
+    /// `set_fact`, and those that they set with `include_vars`.
+    pub(crate) fn names_below(&self, node: &Node) -> (Vec<String>, Vec<String>) {
         let mut set = Vec::new();
         names_set(node, &mut set);
         let mut included = Vec::new();
         for (_, vars) in self.included_vars(node) {
             included.extend(names_of(&vars).map(str::to_owned));
         }
-        self.project.sets(&set, &included);
-        out.append(&mut set);
-        out.append(&mut included);
+        (set, included)
+    }
+
+    /// Adds the names that the tasks below `node` set to `out`, and notes them
+    /// for the later plays.
+    pub(crate) fn sets(&self, node: &Node, out: &mut Vec<String>) {
+        let (set, included) = self.names_below(node);
+        self.project.sets(&Facts {
+            set: set.iter().cloned().collect(),
+            included: included.iter().cloned().collect(),
+        });
+        out.extend(set);
+        out.extend(included);
+    }
+
+    /// Notes what the task or the block `node` changes: the names that it
+    /// sets, and those that have another value only inside of it. The tasks
+    /// of a block note their own.
+    pub(crate) fn note_changes(&mut self, node: &Node) {
+        if node.get("block").is_none() {
+            let (set, included) = self.names_below(node);
+            self.changes.facts.set.extend(set);
+            self.changes.facts.included.extend(included);
+        }
+        let mut names: Vec<String> = node
+            .get("vars")
+            .map_or_else(Vec::new, |vars| names_of(vars).map(str::to_owned).collect());
+        let mut keys = node.entries().unwrap_or_default().iter();
+        let looped = keys.any(|(key, _)| {
+            let key = key.text().unwrap_or_default();
+            key == "loop" || key.starts_with("with_")
+        });
+        if looped {
+            let name = node.get("loop_control").and_then(|c| c.get("loop_var"));
+            let name = name.and_then(Node::text).unwrap_or("item");
+            names.push(name.to_owned());
+        }
+        if !names.is_empty() {
+            let words = self.file_words(node);
+            for name in names {
+                self.changes.hides(&name, &words);
+            }
+        }
     }
 
     /// `include_vars`: the variables of the files as a `values` block.

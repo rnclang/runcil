@@ -295,7 +295,7 @@ impl Play<'_> {
             );
         };
         let mut ty: Option<Ty> = None;
-        let mut items = Vec::new();
+        let mut values = Vec::new();
         let mut fields: Vec<&Field> = fields.iter().collect();
         match folded {
             None => {}
@@ -310,15 +310,27 @@ impl Play<'_> {
                 Some(ty) => ty.common(&value.ty),
             };
             ty = Some(common.ok_or("the values of dict2items have different types")?);
-            items.push(format!(
-                "{{key: {}, value: {}}}",
-                crate::source::string(&f.name),
-                value.code
-            ));
+            values.push((f.name.clone(), value));
         }
         let Some(ty) = ty else {
             return Err("dict2items of an empty mapping is not converted".into());
         };
+        let ty = ty.closed();
+        let hint = match e {
+            Expr::Name(name) | Expr::Attr(_, name) => name.as_str(),
+            _ => "value",
+        };
+        let mut items = Vec::new();
+        for (name, value) in values {
+            let code = match ty.varies() {
+                true => self.widened(&value, &ty, hint)?,
+                false => value.code,
+            };
+            items.push(format!(
+                "{{key: {}, value: {code}}}",
+                crate::source::string(&name),
+            ));
+        }
         let field = |name: &str, ty: Ty| Field {
             name: name.into(),
             ty,

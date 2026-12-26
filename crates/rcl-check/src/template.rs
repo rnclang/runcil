@@ -81,6 +81,8 @@ impl<'a> Checker<'a> {
         checker.record_names.clone_from(&self.record_names);
         checker.record_origins.clone_from(&self.record_origins);
         checker.imports.clone_from(&self.imports);
+        checker.packages.clone_from(&self.packages);
+        checker.prelude_aliases.clone_from(&self.prelude_aliases);
         checker.operations = self.operations.clone();
         checker.generics.clone_from(&self.generics);
         checker.failed_instances.clone_from(&self.failed_instances);

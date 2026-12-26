@@ -98,6 +98,16 @@ impl Ty {
         }
     }
 
+    /// Whether values of the type can have other fields than one another, at
+    /// any depth.
+    pub fn varies(&self) -> bool {
+        match self {
+            Ty::List(t) | Ty::Map(t) => t.varies(),
+            Ty::Record(fields) => fields.iter().any(|f| f.optional || f.ty.varies()),
+            _ => false,
+        }
+    }
+
     /// The type with strings as the elements of the empty lists in it.
     pub fn closed(&self) -> Ty {
         match self {

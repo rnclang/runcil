@@ -42,22 +42,24 @@ impl Inserted {
             }
             ExprKind::Conditional {
                 value, fallback, ..
-            } => {
-                self.part(value, out);
-                self.part(fallback, out);
-            }
+            } => self.one_of([&**value, &**fallback], out),
             ExprKind::Match { arms, .. } => {
-                arms.iter().for_each(|arm| self.part(&arm.value, out));
+                self.one_of(arms.iter().map(|arm| &arm.value), out);
             }
             ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => self.part(value, out),
             ExprKind::Binary {
-                op: BinaryOp::Concat | BinaryOp::Default | BinaryOp::Coalesce,
+                op: BinaryOp::Concat,
                 left,
                 right,
             } => {
                 self.part(left, out);
                 self.part(right, out);
             }
+            ExprKind::Binary {
+                op: BinaryOp::Default | BinaryOp::Coalesce,
+                left,
+                right,
+            } => self.one_of([&**left, &**right], out),
             ExprKind::Call { function, args, .. } => match (function.as_str(), args.as_slice()) {
                 ("json" | "yaml", _) => {}
                 // It takes only white space from the ends.
@@ -75,6 +77,15 @@ impl Inserted {
         }
     }
 
+    /// The insertion of one of several values counts once.
+    fn one_of<'e>(&self, values: impl IntoIterator<Item = &'e Expr>, out: &mut Vec<Pos>) {
+        let mut found = Vec::new();
+        for value in values {
+            self.part(value, &mut found);
+        }
+        out.extend(found.into_iter().next());
+    }
+
     /// The elements of a list that is written in the template.
     fn items(&self, list: &Expr, out: &mut Vec<Pos>) {
         match &list.kind {
@@ -85,7 +96,11 @@ impl Inserted {
     }
 
     fn plain(&self, expr: &Expr, out: &mut Vec<Pos>) {
-        if expr.ty == Type::String {
+        let text = match &expr.ty {
+            Type::Nullable(ty) => **ty == Type::String,
+            ty => *ty == Type::String,
+        };
+        if text {
             out.push(expr.at.clone());
         }
     }

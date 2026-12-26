@@ -1037,6 +1037,23 @@ fn a_module_is_checked_with_the_profile_of_each_invocation() {
 
 /// An alias is a name of the value name space, so it takes no predeclared one
 /// (language.md, section 28.8). The record `run` is the same in a module.
+/// A template sees the names of the imports of its file, also of standard
+/// packages, and a loop in it cannot take one.
+#[test]
+fn a_section_cannot_take_the_name_of_a_standard_import() {
+    for import in ["std/apt", "std/prelude"] {
+        let source = format!(
+            "import \"{import}\" as other\n\ntemplate t:\n    section s:\n        each: other in [\"a\"]\n        text: \"$other\"\n    text: \"x\"\n"
+        );
+        let errors = check(&source, &[]).unwrap_err();
+        assert_eq!(errors[0].code, Code::Shadowing, "{import}: {errors:?}");
+        assert_eq!(
+            (errors[0].position.line, errors[0].position.column),
+            (5, 15)
+        );
+    }
+}
+
 #[test]
 fn a_module_reads_the_record_run_and_no_alias_takes_its_name() {
     let module = ("run.rcl", "message run.id\n");

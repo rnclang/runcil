@@ -78,6 +78,8 @@ struct Shared {
     agreed: HashMap<String, Ty>,
     /// The variables that the tasks which were read set.
     facts: crate::plays::Facts,
+    /// The directories whose group_vars and host_vars went into an inventory.
+    with_variables: Vec<PathBuf>,
 }
 
 impl Project {
@@ -102,11 +104,25 @@ impl Project {
         self.shared.borrow().facts.clone()
     }
 
-    /// Notes variables that tasks set, and those from `include_vars`.
-    pub(crate) fn sets(&self, names: &[String], included: &[String]) {
-        let facts = &mut self.shared.borrow_mut().facts;
-        facts.set.extend(names.iter().cloned());
-        facts.included.extend(included.iter().cloned());
+    /// Notes that an inventory has the variables of these directories.
+    pub(crate) fn has_variables(&self, dirs: &[PathBuf]) {
+        let real = dirs.iter().map(|dir| real_dir(dir));
+        self.shared.borrow_mut().with_variables.extend(real);
+    }
+
+    /// Whether an inventory has the variables of the directory.
+    pub(crate) fn knows_variables(&self, dir: &Path) -> bool {
+        self.shared.borrow().with_variables.contains(&real_dir(dir))
+    }
+
+    /// Notes variables that tasks set.
+    pub(crate) fn sets(&self, facts: &crate::plays::Facts) {
+        self.shared.borrow_mut().facts.add(facts);
+    }
+
+    /// Another playbook begins, which gets nothing from the one before.
+    pub(crate) fn begins(&self) {
+        self.shared.borrow_mut().facts = crate::plays::Facts::default();
     }
 
     /// Notes where the next play runs.
@@ -584,6 +600,8 @@ pub struct Module {
     pub sets: Vec<String>,
     /// See [`crate::plays::Early`].
     pub(crate) early: crate::plays::Early,
+    /// See [`crate::plays::Changes`].
+    pub(crate) changes: crate::plays::Changes,
     /// The names in the `vars` of the role.
     pub(crate) vars: Vec<String>,
     /// Those of them that it sets also where its caller gives them.
@@ -1126,6 +1144,7 @@ fn close(
         replaces,
         sets,
         early: std::mem::take(&mut p.early),
+        changes: p.changed(&vars),
         vars,
         fixed: std::mem::take(&mut p.st.fixed),
         role: handlers.is_some(),
@@ -1145,6 +1164,15 @@ fn close(
     })
 }
 
+/// The directory without links, or as it is if it cannot be read.
+fn real_dir(dir: &Path) -> PathBuf {
+    let dir = match dir == Path::new("") {
+        true => Path::new("."),
+        false => dir,
+    };
+    disk::canonicalize(dir).unwrap_or_else(|_| dir.to_owned())
+}
+
 /// Whether the task is `include_tasks` or `include_role`.
 fn dynamic(node: &Node) -> bool {
     let mut keys = node.entries().unwrap_or_default().iter();
@@ -1157,7 +1185,7 @@ fn dynamic(node: &Node) -> bool {
 impl Play<'_> {
     /// The words of the tasks below `node`, and of the templates and the files
     /// of variables that they name.
-    fn file_words(&self, node: &Node) -> HashSet<String> {
+    pub(crate) fn file_words(&self, node: &Node) -> HashSet<String> {
         let mut out = HashSet::new();
         words_of(node, &mut out);
         out.extend(self.template_words(node));
@@ -1288,6 +1316,9 @@ impl Play<'_> {
         if !dynamic && each.is_some() {
             return Err(format!("Ansible does not accept a loop on {module}"));
         }
+        let mut inh = inh.clone();
+        self.condition_reads(node, &mut inh);
+        let inh = &inh;
         for key in [
             "become",
             "become_user",
@@ -1867,6 +1898,19 @@ impl Play<'_> {
         Ok(out)
     }
 
+    /// Adds the names that the condition of a role or of an import reads.
+    /// Ansible evaluates it for each task inside.
+    fn condition_reads(&self, node: &Node, inh: &mut Inherit) {
+        if let Some(w) = node
+            .get("when")
+            .filter(|_| !crate::play::evaluated_once(node))
+        {
+            let mut words = Vec::new();
+            crate::play::condition_words(&Arg::of(w), &mut words);
+            inh.reads.extend(self.reached(words));
+        }
+    }
+
     /// Reads the keywords of a role or of an include, and gives its condition.
     pub(crate) fn include_keywords(
         &mut self,
@@ -1887,12 +1931,7 @@ impl Play<'_> {
             let own = self.cond(&Arg::of(w), node.line)?;
             self.st.known.extend_from_slice(&own.yes);
             when.push(own);
-            if !crate::play::evaluated_once(node) {
-                let mut words = Vec::new();
-                crate::play::condition_words(&Arg::of(w), &mut words);
-                let words = self.reached(words);
-                inh.reads.extend(words);
-            }
+            self.condition_reads(node, inh);
         }
         Ok(crate::options::joined_and(&when))
     }
@@ -1943,6 +1982,7 @@ impl Play<'_> {
                 made?
             }
         };
+        self.takes_changes(&module);
         if !module.steps {
             let text = match module.sets.is_empty() {
                 true => format!("the role {name} has no tasks, so nothing invokes its module"),
@@ -2247,11 +2287,6 @@ impl Play<'_> {
             inner.known.extend_from_slice(&c.yes);
             inner.when.push(c);
             inner.conditional = true;
-            if !crate::play::evaluated_once(node) {
-                let mut words = Vec::new();
-                crate::play::condition_words(&Arg::of(w), &mut words);
-                inner.reads.extend(self.reached(words));
-            }
         }
         let name = node.get("name").and_then(Node::text);
         let about = match (title, name) {
@@ -2294,6 +2329,7 @@ impl Play<'_> {
                 self.make_tasks(key, files, outer)
             }
         };
+        self.takes_changes(&module);
         if !module.steps {
             self.keeps(&module);
             return Ok(Vec::new());
@@ -2353,6 +2389,48 @@ impl Play<'_> {
         }
     }
 
+    /// Notes what the tasks of a module change.
+    fn takes_changes(&mut self, module: &Module) {
+        self.project.sets(&module.changes.facts);
+        self.changes.add(&module.changes);
+    }
+
+    /// The changes of this file, for its module. `vars` are the names in the
+    /// `vars` of the role.
+    fn changed(&mut self, vars: &[String]) -> crate::plays::Changes {
+        let mut changes = std::mem::take(&mut self.changes);
+        for words in changes.inside.values_mut() {
+            let all = self.reached(words.drain().collect());
+            words.extend(all);
+        }
+        changes.vars.extend(vars.iter().cloned());
+        changes
+    }
+
+    /// An error if a value that this file gives to `module` reads a variable
+    /// with another value inside of it.
+    fn stays(&self, module: &Module) -> Result<(), Reason> {
+        for take in &module.takes {
+            let given = matches!(take.give, Give::Value | Give::Omitted)
+                && matches!(
+                    self.lookup(&take.name),
+                    Some(Found::Value(_) | Found::Bound(_))
+                );
+            if !given {
+                continue;
+            }
+            let read = self.reached(vec![take.name.clone()]);
+            let mut read = read.iter().filter(|n| **n != take.name);
+            if let Some(name) = read.find(|n| module.changes.reach(n, &take.name)) {
+                return Err(format!(
+                    "the value of {} reads {name}, which has another value inside {}: Ansible evaluates it again for every task. Give one of the variables {name} another name",
+                    take.name, module.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The step that invokes a module, with the arguments that this file has.
     #[allow(clippy::too_many_arguments, reason = "the parts of one step")]
     fn invoke(
@@ -2401,13 +2479,17 @@ impl Play<'_> {
             }
         }
         self.module_tags(module, inh, node)?;
-        for name in &module.sets {
-            if inh.reads.contains(name) {
-                return Err(format!(
-                    "{} sets {name}, which the condition of the step reads: Ansible evaluates the condition again for every task",
-                    module.name
-                ));
-            }
+        if let Some(name) = inh.reads.iter().find(|n| module.changes.has(n)) {
+            return Err(format!(
+                "{} sets {name}, which the condition of the step reads: Ansible evaluates the condition again for every task",
+                module.name
+            ));
+        }
+        self.stays(module)?;
+        // The module has these values of the names, and nothing around it.
+        let read: HashSet<String> = module.takes.iter().map(|t| t.name.clone()).collect();
+        for name in names {
+            self.changes.hides(name, &read);
         }
         let alias = self.module_alias(module);
         let free = |take: &Take| {
@@ -2888,11 +2970,15 @@ impl Play<'_> {
         let mut base = ident(&module.name);
         if OPERATIONS.contains(&base.as_str())
             || self.st.used.contains(&base)
+            || self.st.loops.contains(&base)
             || self.project.is_key(&base)
         {
             base = format!("{base}_{}", if module.role { "role" } else { "tasks" });
         }
-        let alias = self.free_ident(&base);
+        let mut alias = self.free_ident(&base);
+        while self.st.loops.contains(&alias) {
+            alias = self.free_ident(&base);
+        }
         self.st.file.imports.push((path, alias.clone()));
         alias
     }
