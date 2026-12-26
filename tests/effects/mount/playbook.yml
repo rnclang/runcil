@@ -1,0 +1,26 @@
+# File systems in memory: one that the playbook mounts, one that only the table
+# has, and one that goes away.
+- name: Mount file systems
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Mount a file system
+      mount:
+        path: /srv/data
+        src: tmpfs
+        fstype: tmpfs
+        opts: size=1m,mode=0750
+        state: mounted
+
+    - name: Name one in the table
+      mount:
+        path: /srv/later
+        src: tmpfs
+        fstype: tmpfs
+        opts: noauto
+        state: present
+
+    - name: Take one away
+      mount:
+        path: /srv/old
+        state: absent

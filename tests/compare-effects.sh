@@ -14,7 +14,9 @@
 #   playbook.yml  the playbook, for the hosts all. Every task has a name
 #   expect        what Ansible does, so that a case shows its subject
 #   systems       the systems of the machines: debian, alpine, rocky, and systemd,
-#                 which is Debian with systemd. Without the file it is debian
+#                 which is Debian with systemd. Without the file it is debian.
+#                 With ssh, both sides work on such a machine from another
+#                 one: Ansible from a container, and `runcil run` from here
 #   known         differences that are known, each with a reason and an issue,
 #                 or docs/convert.md if it is described there. One that does
 #                 not occur any more is an error. known.SYSTEM holds for one
@@ -44,9 +46,11 @@
 # Remove the tasks that the difference does not need, and put the directory into
 # tests/effects/ with a name that says what it shows.
 #
-# EFFECTS_CASES is the directory of the cases. DOCKER is the docker command,
-# and XTASK the command `cargo xtask`. With EFFECTS_REPORT, the states and the
-# logs of a case that fails go there. They hold paths and hashes and no contents.
+# EFFECTS_CASES is the directory of the cases. EFFECTS_SYSTEMS names the systems
+# to use, with spaces between them; without it all are. DOCKER is the docker
+# command, and XTASK the command `cargo xtask`. With EFFECTS_REPORT, the states
+# and the logs of a case that fails go there. They hold paths and hashes and no
+# contents.
 set -eu
 runcil=$1
 shift
@@ -56,10 +60,13 @@ machine=$tests/effects/machine
 cases=$(cd "${EFFECTS_CASES:-$tests/effects}" && pwd)
 work=$(mktemp -d)
 image=runcil-effects-$$
+network=runcil-effects-$$
 clear() {
     for side in ansible runcil direct; do
         $docker rm -f "runcil-effects-$$-$side" >/dev/null 2>&1 || true
     done
+    $docker rm -f "runcil-effects-$$-control" >/dev/null 2>&1 || true
+    $docker network rm "$network" >/dev/null 2>&1 || true
 }
 cleanup() {
     clear
@@ -86,11 +93,62 @@ xtask() {
 # build: the image of the system, which a run makes once
 build() {
     if [ ! -f "$work/image-$system" ]; then
-        $docker build --quiet --tag "$image:$system" --file "$machine/$system.Dockerfile" \
-            "$machine" >/dev/null
+        # The servers of several projects have to answer, and one can fail.
+        tries=1
+        until $docker build --quiet --tag "$image:$system" \
+            --file "$machine/$system.Dockerfile" "$machine" >/dev/null; do
+            [ "$tries" -lt 3 ] || fail "the image does not build"
+            tries=$((tries + 1))
+            sleep 20
+        done
         : >"$work/image-$system"
     fi
     target=$($docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image:$system")
+}
+
+# connect: what the sides need to work over SSH: a network without a way out, a
+# key, and the machine from which Ansible works
+connect() {
+    $docker network create --internal --subnet 10.187.65.0/24 "$network" >/dev/null
+    [ -f "$work/key" ] || ssh-keygen -q -t ed25519 -N '' -C runcil-effects -f "$work/key"
+    $docker create --name "runcil-effects-$$-control" --network "$network" --init \
+        "$image:$system" sleep infinity >/dev/null
+    $docker cp "$case/." "runcil-effects-$$-control:/effects/case" >/dev/null
+    $docker cp "$work/key" "runcil-effects-$$-control:/effects/key" >/dev/null
+    $docker start "runcil-effects-$$-control" >/dev/null
+    $docker exec "runcil-effects-$$-control" chown 0:0 /effects/key
+}
+
+# address SIDE: the address of its machine
+address() {
+    case $1 in
+    ansible) echo 10.187.65.11 ;;
+    runcil) echo 10.187.65.12 ;;
+    direct) echo 10.187.65.13 ;;
+    esac
+}
+
+# over SIDE RUN: a run over SSH. The machine has the calls, and the output and
+# the status come from the machine that works on it.
+over() {
+    $docker exec "$container" sh -c ': >/effects/calls'
+    if [ "$1" = ansible ]; then
+        $docker exec "runcil-effects-$$-control" /effects/run.sh ansible "$2" "$(address "$1")"
+        for part in log status; do
+            $docker cp "runcil-effects-$$-control:/effects/state/$2.$part" "$work/$1.$2.$part" \
+                >/dev/null
+        done
+    else
+        case $1 in runcil) source=$work/$name.scenario/playbook.rcl ;; *) source=$case/playbook.yml ;; esac
+        printf 'hosts:\n  machine: {address: %s, user: root}\n' "$(address "$1")" >"$work/hosts-$1.yaml"
+        mkdir -p "$work/$1.home"
+        status=0
+        HOME=$work/$1.home RUNCIL_CACHE=$work/cache SSH_AUTH_SOCK='' timeout -k 5 300 \
+            "$runcil" run --inventory "$work/hosts-$1.yaml" --verify new --identity-file "$work/key" \
+            --events json --no-history "$source" >"$work/$1.$2.log" 2>&1 </dev/null || status=$?
+        echo "$status" >"$work/$1.$2.status"
+    fi
+    $docker exec "$container" cp /effects/calls "/effects/state/$2.calls"
 }
 
 # start SIDE: a machine with the files of the case, before its first run
@@ -100,24 +158,34 @@ start() {
     # mount file systems and to make control groups.
     options=--init
     first='sleep infinity'
-    if [ "$system" = systemd ]; then
+    case $system in systemd | ssh)
         options='--privileged --cgroupns private --tmpfs /run --tmpfs /tmp'
         first=/usr/lib/systemd/systemd
-    fi
+        ;;
+    esac
+    # A machine that restarts keeps its address.
+    case $system in
+    ssh) options="$options --network $network --ip $(address "$1") --restart always" ;;
+    *) options="$options --network none" ;;
+    esac
     # shellcheck disable=SC2086
-    $docker create --name "$container" --hostname machine --network none \
+    $docker create --name "$container" --hostname machine \
         --memory 1g --memory-swap 1g --cpus 1 --pids-limit 256 \
         $options "$image:$system" $first >/dev/null
     $docker cp "$case/." "$container:/effects/case" >/dev/null
-    if [ "$1" != ansible ]; then
+    if [ "$system" != ssh ] && [ "$1" != ansible ]; then
         $docker cp "$work/$name.$1" "$container:/effects/program" >/dev/null
     fi
     $docker start "$container" >/dev/null
-    if [ "$system" = systemd ]; then
+    if [ "$first" != 'sleep infinity' ]; then
         # A unit that does not start in a container makes it "degraded".
         $docker exec "$container" timeout 60 sh -c \
             'until [ -S /run/systemd/private ]; do sleep 0.1; done
             systemctl is-system-running --wait >/dev/null || true'
+    fi
+    if [ "$system" = ssh ]; then
+        $docker exec --interactive "$container" sh -c \
+            'umask 077; mkdir -p /root/.ssh; cat >/root/.ssh/authorized_keys' <"$work/key.pub"
     fi
     if [ -f "$case/commands" ]; then
         while read -r command; do
@@ -141,10 +209,19 @@ perform() {
     container=runcil-effects-$$-$1
     case $1 in ansible) tool=ansible ;; *) tool=program ;; esac
     for run in 1 2; do
-        $docker exec "$container" /effects/run.sh "$tool" "$run"
+        if [ "$system" = ssh ]; then
+            over "$1" "$run"
+        else
+            $docker exec "$container" /effects/run.sh "$tool" "$run"
+        fi
         $docker exec "$container" /effects/snapshot.sh "$run"
     done
     $docker cp "$container:/effects/state" "$out/$1" >/dev/null
+    if [ "$system" = ssh ]; then
+        for run in 1 2; do
+            for part in log status; do mv "$work/$1.$run.$part" "$out/$1/$run.$part"; done
+        done
+    fi
     $docker rm -f "$container" >/dev/null
     for run in 1 2; do
         # A conversion, a build or a time limit that fails is no failure of a
@@ -191,6 +268,7 @@ one() {
             fail "the playbook does not build as it is"
         }
     fi
+    if [ "$system" = ssh ]; then connect; fi
     for side in ansible $sides; do start "$side"; done
     # The machines have nothing in common, so they work at the same time.
     jobs=
@@ -219,8 +297,11 @@ for name; do
         echo "compare-effects.sh: no case $name" >&2
         exit 2
     fi
-    { cat "$cases/$name/systems" 2>/dev/null || echo debian; } | sed "s/^/$name /"
+    { cat "$cases/$name/systems" 2>/dev/null || echo debian; } | while read -r system; do
+        case " ${EFFECTS_SYSTEMS:-$system} " in *" $system "*) echo "$name $system" ;; esac
+    done
 done >"$work/list"
+[ -s "$work/list" ] || { echo "compare-effects.sh: no case for $EFFECTS_SYSTEMS" >&2; exit 2; }
 failed=
 while read -r name system; do
     case=$cases/$name

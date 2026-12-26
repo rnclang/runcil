@@ -7,7 +7,7 @@
 //! | `N.files` | Every path of the machine before the first run (`0`) and after run `N`, as `find` prints it |
 //! | `N.hashes` | The SHA-256 of every regular file, as `sha256sum -z` prints it |
 //! | `N.attributes` | The path, the name and the value of every extended attribute, each with a NUL |
-//! | `N.lines` | What the programs of the machine say about it: a line for each package, and for each unit of systemd |
+//! | `N.lines` | What the programs of the machine say about it: a line for each package, and with systemd for each unit and each file system below `/srv` |
 //! | `N.calls` | The calls of the test commands during run `N`, in their order |
 //! | `N.outcome` | `success`, or `failed` and the title of the step that failed |
 //!

@@ -17,10 +17,11 @@ RUN apk add --no-cache bash coreutils findutils less python3 shadow \
     && echo /effects/repository >/etc/apk/repositories \
     && apk update \
     && python3 -m venv /opt/ansible \
-    && /opt/ansible/bin/pip install --no-cache-dir ansible-core==2.22.1 \
-    && /opt/ansible/bin/ansible-galaxy collection install community.general:==14.1.0 \
-        --collections-path /usr/share/ansible/collections \
-    && rm -rf /root/.ansible
+    && /opt/ansible/bin/pip install --no-cache-dir ansible-core==2.22.1
+
+# Version 14.1.0, from its source: the server of the collections can be down.
+ADD https://github.com/ansible-collections/community.general.git#cc761228a823927e5e9e85a6d8b0683aa0269ddd \
+    /usr/share/ansible/collections/ansible_collections/community/general
 
 # The tools of the accounts write the day of a change to /etc/shadow. With this
 # they take 2026-01-01, and a run over midnight gives no difference.

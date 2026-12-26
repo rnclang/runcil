@@ -1,0 +1,13 @@
+[Unit]
+Description=A new boot id for each start of the container
+DefaultDependencies=no
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'cat /proc/sys/kernel/random/uuid >/run/boot-id'
+ExecStart=mount --bind /run/boot-id /proc/sys/kernel/random/boot_id
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Notes each start of the machine
+Before=ssh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/note machine starts
+
+[Install]
+WantedBy=multi-user.target
