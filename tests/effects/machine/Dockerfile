@@ -8,5 +8,9 @@ RUN apt-get update \
     && python3 -m venv /opt/ansible \
     && /opt/ansible/bin/pip install --no-cache-dir ansible-core==2.22.1
 
+# The tools of the accounts write the day of a change to /etc/shadow. With this
+# they take 2026-01-01, and a run over midnight gives no difference.
+ENV SOURCE_DATE_EPOCH=1767225600
+
 COPY snapshot.sh run.sh call.sh serve.py /effects/
 RUN mkdir /effects/state /effects/tmp && : >/effects/calls

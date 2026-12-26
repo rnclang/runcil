@@ -223,8 +223,10 @@ fn calls(run: usize, ansible: &[String], other: &[String]) -> Vec<Difference> {
     if out.is_empty() && ansible != other {
         out.push(Difference {
             run,
-            effect: "calls: order".into(),
-            values: format!("ansible {ansible:?}, runcil {other:?}"),
+            // The order is a part of the effect, so that a known difference
+            // accepts this order and no other one.
+            effect: format!("calls: order {}", other.join(", ")),
+            values: format!("ansible {}", ansible.join(", ")),
         });
     }
     out
@@ -647,7 +649,7 @@ mod tests {
         let list = |calls: &[&str]| calls.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
         let found = calls(1, &list(&["a", "b"]), &list(&["b", "a"]));
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].effect, "calls: order");
+        assert_eq!(found[0].effect, "calls: order b, a");
     }
 
     #[test]
