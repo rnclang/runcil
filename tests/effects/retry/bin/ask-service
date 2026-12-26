@@ -1,0 +1,3 @@
+#!/bin/sh
+# Succeeds at the third call of a run.
+[ "$(tr '\0' '\n' </effects/calls | grep -c '^ask-service')" -ge 3 ]

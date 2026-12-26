@@ -1,0 +1,22 @@
+# One item of a loop fails. The rescue tasks run, then the tasks of always,
+# and the play goes on.
+- name: Deploy and recover
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Deploy or roll back
+      block:
+        - name: Deploy the parts
+          command: deploy {{ item }}
+          loop: [first, broken, last]
+        - name: Announce the release
+          command: announce
+      rescue:
+        - name: Roll back
+          command: roll-back
+      always:
+        - name: Unlock
+          command: unlock
+
+    - name: Finish
+      command: finish

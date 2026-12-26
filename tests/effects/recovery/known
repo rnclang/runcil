@@ -1,0 +1,4 @@
+# Ansible runs the other items of a loop after one that failed. The step ends
+# at the first failure: https://github.com/rnclang/runcil/issues/576
+runcil,direct 1 call "deploy last": count
+runcil,direct 2 call "deploy last": count

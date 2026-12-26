@@ -1,0 +1,8 @@
+# Ansible puts a file in the place of the link. The step writes the file behind
+# the link: https://github.com/rnclang/runcil/issues/535
+runcil,direct 1 /srv/current: type
+runcil,direct 1 /srv/current: written
+runcil,direct 1 /opt/app/config: content
+runcil,direct 1 /opt/app/config: written
+runcil,direct 2 /srv/current: type
+runcil,direct 2 /opt/app/config: content

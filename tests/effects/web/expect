@@ -1,0 +1,7 @@
+1 succeeds
+1 writes /srv/web/conf.d/sites.conf
+1 writes /srv/web/main.conf
+1 calls reload-web 1
+2 succeeds
+2 keeps /srv/web/main.conf
+2 calls reload-web 0

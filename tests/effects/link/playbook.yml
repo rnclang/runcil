@@ -1,0 +1,11 @@
+# The destination is a symbolic link to a file outside of the directory that
+# the task names.
+- name: Write a configuration over a link
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Write the current configuration
+      copy:
+        dest: /srv/current
+        content: "new\n"
+        mode: "0644"

@@ -1,0 +1,13 @@
+# A control of the comparison: one more file, outside of the directory of the task.
+- name: Do little
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Write a file
+      copy:
+        dest: /srv/one
+        content: "text\n"
+        mode: "0644"
+
+    - name: Note a call
+      command: note-it once

@@ -1,0 +1,3 @@
+# Injected by inject.sh, and the comparison has to find it:
+# https://github.com/rnclang/runcil/issues/738
+runcil,direct 1 call "note-it once": count
