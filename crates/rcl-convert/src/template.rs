@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::disk;
+use crate::expr::OF_RESULTS;
 use crate::jinja::{self, Args, Expr, Order};
 use crate::play::{Binding, Play, Reason, ident, template_file};
 use crate::source::{self, Section, Template, Value};
@@ -356,6 +357,8 @@ fn root(e: &Expr) -> Option<&str> {
         Expr::Attr(b, _) => root(b),
         Expr::Index(b, i) if matches!(**i, Expr::Int(_)) => root(b),
         Expr::Filter(b, filter, _) if filter == "dict2items" => root(b),
+        // A template cannot have a result, so it gets the answer.
+        Expr::Test(b, test, _) if OF_RESULTS.contains(&test.as_str()) => root(b),
         _ => None,
     }
 }
@@ -370,6 +373,7 @@ fn param_name(e: &Expr) -> String {
         Expr::Attr(b, n) => format!("{}_{n}", param_name(b)),
         Expr::Index(b, _) => format!("{}_item", param_name(b)),
         Expr::Filter(b, _, _) => format!("{}_items", param_name(b)),
+        Expr::Test(b, test, _) => format!("{}_{test}", param_name(b)),
         _ => "value".into(),
     }
 }

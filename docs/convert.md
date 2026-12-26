@@ -616,6 +616,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `x is version('1.2', '>=')` | `version.ge(x, "1.2")`, and `major >= 8` for a number. `1.2` and `1.2.0` are one version here, and in Ansible the longer one is later: a note says so where this can matter. A version with letters ends the run; reduce it with `regex_search` first. `strict` and `version_type` are reported |
 | `r is changed`, `r is failed`, `r is skipped` | `r.changed == true`, `r.failed`, `r.skipped` |
 | `r is succeeded` | `r.succeeded`; `not r.failed` for a step that can be skipped, because Ansible counts a skipped task as succeeded |
+| `r is failed` in a template | A parameter `r_failed: bool` of the template, which gets `r.failed` |
 | `r is failed` after a loop with `ignore_errors` | `len([i for i in r.iterations when i.failed]) > 0`: Ansible calls the loop failed if an item failed |
 | `r is skipped` after a loop | `r.skipped or len(r.iterations) == 0`: Ansible skips a loop without items |
 | `r is changed` after a command with `ignore_errors` | `r.exitCode has value`: for Ansible a command that failed has changed something. With a condition in `changed_when` it is reported |
@@ -624,7 +625,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 |---|---|
 | `default(d)` | the default of the parameter, else `x ?? d`. `default(d, true)` becomes `x if x != "" else d` |
 | `default(omit)` | the option gets a value that can be missing, such as `item.mode`, or `args.mode` for a parameter. A text for `groups` is split at its commas |
-| `lower`, `upper`, `trim`, `replace`, `join`, `split`, `length` | `lower`, `upper`, `trim`, `replace`, `join`, `split`, `len`. `split` needs its separator. `lower` and `upper` change only the letters of ASCII |
+| `lower`, `upper`, `trim`, `replace`, `join`, `split`, `length` | `lower`, `upper`, `trim`, `replace`, `join`, `split`, `len`. `split` needs its separator. `lower` and `upper` change only the letters of ASCII: a note says so, and a text of the playbook with another letter that Ansible would change is reported |
 | `list` | the list itself. A text or a mapping is reported |
 | `first`, `last` | `x[0]` and `x[len(x) - 1]`, which fail for an empty list as in Ansible. `last \| default(d)` becomes `last(x) ?? d`. After `split` it is `last(...) ?? ""`, because that list has an element |
 | `int` | `parse[int](x)`. It fails for a text that is no number, where Jinja2 gives 0, for `24.04`, where it gives 24, and for a number between spaces |

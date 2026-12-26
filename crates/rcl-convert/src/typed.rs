@@ -257,6 +257,15 @@ pub struct Given {
 }
 
 impl Given {
+    /// The texts without the spaces at both ends.
+    pub fn trimmed(&self) -> Given {
+        Given {
+            texts: self.texts.iter().map(|t| t.trim().to_owned()).collect(),
+            all: self.all,
+            ..Given::default()
+        }
+    }
+
     /// One text.
     pub fn text(s: &str) -> Given {
         Given {

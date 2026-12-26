@@ -31,7 +31,16 @@
 # runcil is the command as a full path, with RUNCIL_TOOLCHAIN set. Without a
 # case all of them run. To replay one: compare-effects.sh PATH/runcil web
 #
-# DOCKER is the docker command, and XTASK the command `cargo xtask`. With
+# Random playbooks show what no case thinks of. A seed gives the same playbook
+# each time, so a case that differs can be written and run again:
+#
+#   cargo xtask playbooks 17 1 DIR
+#   EFFECTS_CASES=DIR sh tests/compare-effects.sh PATH/runcil 17
+#
+# Remove the tasks that the difference does not need, and put the directory into
+# tests/effects/ with a name that says what it shows.
+#
+# EFFECTS_CASES is the directory of the cases. DOCKER is the docker command, and XTASK the command `cargo xtask`. With
 # EFFECTS_REPORT, the states and the logs of a case that fails go there. They
 # hold paths and hashes and no contents.
 set -eu
@@ -39,7 +48,8 @@ runcil=$1
 shift
 docker=${DOCKER:-docker}
 tests=$(cd "$(dirname "$0")" && pwd)
-cases=$tests/effects
+machine=$tests/effects/machine
+cases=$(cd "${EFFECTS_CASES:-$tests/effects}" && pwd)
 work=$(mktemp -d)
 image=runcil-effects:$$
 clear() {
@@ -67,7 +77,7 @@ xtask() {
     fi
 }
 
-$docker build --quiet --tag "$image" "$cases/machine" >/dev/null
+$docker build --quiet --tag "$image" "$machine" >/dev/null
 target=$($docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
 
 # start SIDE: a machine with the files of the case, before its first run
@@ -153,7 +163,15 @@ one() {
         }
     fi
     for side in ansible $sides; do start "$side"; done
-    for side in ansible $sides; do perform "$side"; done
+    # The machines have nothing in common, so they work at the same time.
+    jobs=
+    for side in ansible $sides; do
+        perform "$side" &
+        jobs="$jobs $!"
+    done
+    broken=
+    for job in $jobs; do wait "$job" || broken=1; done
+    if [ -n "$broken" ]; then fail "a machine gives no result"; fi
     # shellcheck disable=SC2086
     xtask effects "$case" "$out" $sides
     echo "$name: the same effects as Ansible, but for the known differences"
@@ -164,6 +182,7 @@ if [ $# -eq 0 ]; then
     for dir in */; do
         if [ -f "$dir/playbook.yml" ]; then set -- "$@" "${dir%/}"; fi
     done
+    [ $# -gt 0 ] || { echo "compare-effects.sh: no case in $cases" >&2; exit 2; }
 fi
 failed=
 for name; do
@@ -183,10 +202,11 @@ for name; do
         mkdir -p "$EFFECTS_REPORT"
         cp -R "$work/out/$name" "$EFFECTS_REPORT/"
         cp -R "$work/$name.scenario" "$EFFECTS_REPORT/$name/scenario" 2>/dev/null || true
+        cp -R "$case" "$EFFECTS_REPORT/$name/case"
         {
             "$runcil" --version
             $docker image inspect --format '{{.Id}}' "$image"
-            sed -n 's/^FROM //p; s/.*\(ansible-core==[0-9.]*\).*/\1/p' "$cases/machine/Dockerfile"
+            sed -n 's/^FROM //p; s/.*\(ansible-core==[0-9.]*\).*/\1/p' "$machine/Dockerfile"
         } >"$EFFECTS_REPORT/$name/versions"
     fi
 done

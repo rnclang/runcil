@@ -1018,8 +1018,9 @@ fn service(
 }
 
 /// The notes that hold for every such task. The report has each of them once.
-pub(crate) const GENERAL: [&str; 8] = [
+pub(crate) const GENERAL: [&str; 9] = [
     CREATES_NOTHING,
+    ONLY_ASCII,
     ONLY_THE_LAST,
     THROUGH_LINKS,
     ENDS_EARLY,
@@ -1046,6 +1047,9 @@ pub(crate) const WITH_THEIR_BLOCK: &str = "the steps of rescue and always run wi
 
 /// The note about a directory that does not exist, once in a report too.
 pub(crate) const CREATES_NOTHING: &str = "the directory of a dest with a slash at its end has to exist here, and Ansible creates it: this holds for every copy and template";
+
+/// The note about the letters that `lower` and `upper` change.
+pub(crate) const ONLY_ASCII: &str = "lower and upper change only the letters of ASCII, and in Ansible those of every language: this holds for every lower and upper";
 
 /// The note about the directories above one that a task creates.
 pub(crate) const ONLY_THE_LAST: &str = "mode, owner and group of a directory do not reach the directories that the step creates above it, which get the mode 0o755, and in Ansible they do: this holds for every directory";
