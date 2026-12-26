@@ -1886,7 +1886,7 @@ impl Play<'_> {
                 "Ansible changes the letter {c} too, and {name} changes only those of ASCII: write the text as it has to be"
             ));
         }
-        if t.known.is_none() && !t.given.all && !t.code.starts_with("system.") {
+        if t.known.is_none() && !t.given.all {
             self.note(line, ONLY_ASCII.to_owned());
         }
         Ok(())
@@ -2083,10 +2083,16 @@ impl Play<'_> {
                     return Ok(lowered(&t.code));
                 }
                 let t = self.string_of(t)?;
-                if name != "trim" {
-                    self.other_letters(&t, name, line)?;
+                let code = format!("{name}({})", t.code);
+                if name == "trim" {
+                    // The texts are still known to a filter that follows.
+                    return Ok(Typed {
+                        given: t.given.trimmed(),
+                        ..Typed::new(code, Ty::Str, level::ATOM)
+                    });
                 }
-                call(format!("{name}({})", t.code), Ty::Str)
+                self.other_letters(&t, name, line)?;
+                call(code, Ty::Str)
             }
             ("replace", 2) => {
                 let t = self.expr(e, text, line)?;

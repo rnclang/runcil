@@ -182,6 +182,7 @@ if [ $# -eq 0 ]; then
     for dir in */; do
         if [ -f "$dir/playbook.yml" ]; then set -- "$@" "${dir%/}"; fi
     done
+    [ $# -gt 0 ] || { echo "compare-effects.sh: no case in $cases" >&2; exit 2; }
 fi
 failed=
 for name; do

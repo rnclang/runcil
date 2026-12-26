@@ -7396,14 +7396,19 @@ const ROWS: &[Row] = &[
                 "q.yml",
                 "- hosts: all\n  gather_facts: no\n  tasks:\n    - command: /opt/a\n      register: a\n    - command: \"note {{ a.stdout | upper }}\"\n    - command: \"note {{ a.stdout | lower }}\"\n",
             ),
+            (
+                "trimmed.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {a: \" \u{e4}b\"}\n  tasks:\n    - command: \"note {{ a | trim | upper }}\"\n",
+            ),
         ],
-        paths: &["p.yml", "q.yml"],
+        paths: &["p.yml", "q.yml", "trimmed.yml"],
         status: 1,
         has: &[
             "p.yml:5: not converted: Ansible changes the letter \u{e4} too, and upper changes only those of ASCII",
             "exec \"note $(lower(a))\"",
             "exec \"note $(upper(b))\"",
             "q.yml:6: note: lower and upper change only the letters of ASCII",
+            "trimmed.yml:5: not converted: Ansible changes the letter \u{e4} too",
         ],
         // The report has the note once.
         lacks: &[
@@ -7412,6 +7417,24 @@ const ROWS: &[Row] = &[
             "p.yml:8: note: lower and upper",
             "q.yml:7: note: lower and upper",
         ],
+    },
+    Row {
+        // The report has the note once, so the first file has no reason for it.
+        name: "the letters of a fact, and of a result with the name of the facts",
+        files: &[
+            (
+                "named.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - command: /opt/a\n      register: system\n    - command: \"note {{ system.stdout | upper }}\"\n",
+            ),
+            (
+                "facts.yml",
+                "- hosts: all\n  tasks:\n    - command: \"note {{ ansible_architecture | upper }}\"\n",
+            ),
+        ],
+        paths: &["facts.yml", "named.yml"],
+        status: 0,
+        has: &["named.yml:6: note: lower and upper change only the letters of ASCII"],
+        lacks: &["facts.yml:3: note: lower and upper"],
     },
     Row {
         name: "a test of a result in a template",
