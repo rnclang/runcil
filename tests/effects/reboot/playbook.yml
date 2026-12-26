@@ -1,4 +1,5 @@
-# A restart in the middle of a play. The machine notes each of its starts.
+# A restart in the middle of a play. The machine notes each of its starts, and a
+# file system from the table is there again before a task could mount it.
 - name: Restart after a change
   hosts: all
   gather_facts: false
@@ -9,6 +10,14 @@
         content: "loop\n"
       register: setting
 
+    - name: Mount a file system
+      mount:
+        path: /srv/data
+        src: tmpfs
+        fstype: tmpfs
+        opts: size=1m,mode=0750
+        state: mounted
+
     - name: Note the change
       command: note changed
       when: setting is changed
@@ -16,6 +25,9 @@
     - name: Restart the machine
       reboot:
       when: setting is changed
+
+    - name: Look for the file system
+      command: mountpoint --quiet /srv/data
 
     - name: Go on
       command: note goes on
