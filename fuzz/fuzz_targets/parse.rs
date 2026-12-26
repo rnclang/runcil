@@ -23,6 +23,10 @@ fuzz_target!(|data: &[u8]| {
             && inside(s.ty.span)
             && s.settings.as_ref().is_none_or(|f| inside(f.span))
     };
+    for file in &parsed.embeds {
+        assert!(inside(file.span) && inside(file.args) && inside(file.path.span));
+        assert!(file.span.start < file.args.start && file.args.end == file.span.end);
+    }
     let mut items: Vec<_> = parsed.file.items.iter().collect();
     let mut declarations: Vec<_> = parsed.file.declarations.iter().collect();
     while let Some(decl) = declarations.pop() {
@@ -31,11 +35,6 @@ fuzz_target!(|data: &[u8]| {
         }
         match decl {
             Decl::Import(i) => assert!(inside(i.path.span) && inside(i.alias.span)),
-            Decl::Resources(files) => {
-                for file in &files.assets {
-                    assert!(inside(file.name.span) && inside(file.path.span));
-                }
-            }
             Decl::Params(params) => {
                 for entry in &params.entries {
                     match entry {

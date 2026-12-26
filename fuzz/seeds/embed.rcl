@@ -1,0 +1,3 @@
+param motd: string = @embed("./motd.txt")
+
+file "/opt/logo.png", content: @embed.bytes("./logo.png"), when: @embed(name) != @tags(a)
