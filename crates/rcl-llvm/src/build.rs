@@ -146,7 +146,7 @@ pub fn link_args(pack: &Pack, mode: LinkMode) -> Result<Vec<String>, Error> {
         LinkMode::Merged => &pack.link.merged,
         LinkMode::Objects => &pack.link.objects,
     };
-    arguments(pack, template, "program", |arg| arg)
+    arguments(pack, template, "program", &[])
 }
 
 /// The arguments of `lld` for a shared library, as [`link_args`] gives those
@@ -156,18 +156,16 @@ pub fn link_args(pack: &Pack, mode: LinkMode) -> Result<Vec<String>, Error> {
 ///
 /// Those of [`link_args`], and a pack that links no library.
 pub fn library_args(pack: &Pack, library: Library<'_>) -> Result<Vec<String>, Error> {
-    arguments(pack, &pack.link.library, "library", |arg| {
-        arg.replace("{symbol}", library.symbol)
-            .replace("{name}", library.file)
-    })
+    let names = [("symbol", library.symbol), ("name", library.file)];
+    arguments(pack, &pack.link.library, "library", &names)
 }
 
-/// The arguments of `template`. `fill` replaces what only its kind has.
+/// The arguments of `template`. `names` has the placeholders of its kind.
 fn arguments(
     pack: &Pack,
     template: &[String],
     kind: &str,
-    fill: impl Fn(String) -> String,
+    names: &[(&str, &str)],
 ) -> Result<Vec<String>, Error> {
     let dir = pack.dir.as_ref().ok_or_else(|| {
         Error(format!(
@@ -190,11 +188,35 @@ fn arguments(
     }
     let dir = dir.display().to_string();
     let mut args: Vec<String> = strip.iter().map(|a| (*a).to_owned()).collect();
-    args.extend(template.iter().map(|a| {
-        // The directory itself can contain the text of a placeholder.
-        fill(a.replace("{input}", BITCODE).replace("{output}", PROGRAM)).replace("{pack}", &dir)
-    }));
+    let mut values = vec![("input", BITCODE), ("output", PROGRAM), ("pack", &dir)];
+    values.extend(names);
+    args.extend(template.iter().map(|arg| expand(arg, &values)));
     Ok(args)
+}
+
+/// Puts the values in the place of `{name}`. A value itself can contain the
+/// text of a placeholder.
+fn expand(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once('{') {
+        out.push_str(before);
+        let found = values
+            .iter()
+            .find_map(|(name, value)| Some((value, after.strip_prefix(name)?.strip_prefix('}')?)));
+        rest = match found {
+            Some((value, after)) => {
+                out.push_str(value);
+                after
+            }
+            None => {
+                out.push('{');
+                after
+            }
+        };
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Runs `program` with `args` in `dir`, with an empty environment.

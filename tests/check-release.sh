@@ -31,10 +31,11 @@ runcil="$full/bin/runcil"
 "$runcil" toolchain list > parts
 cat parts
 test "$(grep -c '^kit .* release ' parts)" = 1
-test "$(grep -c '^pack .* release ' parts)" = 4
+# One for the programs of each target, and two for libraries with glibc.
+test "$(grep -c '^pack .* release ' parts)" = 6
 # The list also has the kits of the other three systems.
 test "$(grep -c '^kit .* missing ' parts)" = 3
-test "$(wc -l < parts)" -eq 8
+test "$(wc -l < parts)" -eq 10
 "$runcil" toolchain verify
 test -s "$full/LICENSE"
 test -s "$full/licenses/rust/COPYRIGHT-library.html"
@@ -47,6 +48,10 @@ for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64; do
     "$runcil" licenses --target "$target" > "$program.licenses"
     grep -q '^==> rust/COPYRIGHT-library.html <==$' "$program.licenses"
     ls -l "$program" "$program.licenses"
+    mkdir "$program-library"
+    "$runcil" build --emit library --target "$target" -o "$program-library/libhello.so" hello.rcl
+    grep -q '^const runcil_library \*hello_library(void);$' "$program-library/hello.h"
+    ls -l "$program-library"
 done
 "$runcil" build -o hello hello.rcl
 test "$(./hello --name Runcil)" = '"Runcil"'

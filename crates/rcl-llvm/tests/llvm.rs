@@ -734,6 +734,17 @@ fn a_library_exports_the_name_that_it_gets() {
     }
     assert!(!args.iter().any(|arg| arg.contains('{')), "{args:?}");
 
+    // The name of a file can contain the text of a placeholder.
+    let odd = Library {
+        symbol: "site_library",
+        file: "libsite.{pack}",
+    };
+    let args = library_args(&pack, odd).expect("the arguments");
+    assert!(
+        args.contains(&"@rpath/libsite.{pack}".to_owned()),
+        "{args:?}"
+    );
+
     // A pack for glibc links only libraries, and an old pack links none.
     let mut glibc = pack.clone();
     glibc.link.merged.clear();

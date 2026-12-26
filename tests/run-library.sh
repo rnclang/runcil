@@ -114,6 +114,7 @@ expect 0 "$runcil" build --emit library -o "$file" hosts.rcl
 expect 0 ./host '{}' --inventory=inventory.yaml --limit=web02
 says out 'result {"status":0,"output":["web02"]'
 expect 2 ./host '{}' --inventory=-
+says out 'a library has no input'
 [ "$(uname -s)" = Linux ] || exit 0
 
 case="a host in C with musl"
