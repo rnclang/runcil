@@ -1,0 +1,12 @@
+[Unit]
+Description=The service later of a test
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/note later starts
+ExecReload=/usr/local/bin/note later reloads
+ExecStop=/usr/local/bin/note later stops
+
+[Install]
+WantedBy=multi-user.target

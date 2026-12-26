@@ -1,24 +1,40 @@
 #!/bin/sh
-# Writes every path of this machine with its metadata, and the hash of every
-# regular file, to /effects/state/N.files and N.hashes. xtask/src/effects.rs
-# describes the format.
-#
-# These paths are left out: the virtual file systems, the three files that
-# Docker mounts into each container, and /effects, which holds the tools of the
-# test, the temporary files of Ansible and the program.
+# Writes the state of this machine to /effects/state/: every path with its
+# metadata (N.files), the hash of every regular file (N.hashes), the extended
+# attributes (N.attributes), and in lines (N.lines) the packages and, with
+# systemd, the units and what they do.
+# xtask/src/effects.rs describes the formats. /effects/ignore names the paths
+# that are left out.
 #
 # usage: snapshot.sh N
 set -eu
 out=/effects/state/$1
 
-every() {
-    find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /effects \
-        -o -path /etc/hosts -o -path /etc/hostname -o -path /etc/resolv.conf \) -prune \
-        -o "$@"
-}
+set -- -false
+while read -r path; do
+    case $path in /*) set -- "$@" -o -path "$path" ;; esac
+done </effects/ignore
 
-every -printf '%y\t%m\t%U\t%G\t%i\t%T@\0%l\0%p\0' >"$out.files"
+find / -xdev \( "$@" \) -prune -o -printf '%y\t%m\t%U\t%G\t%i\t%T@\0%l\0%p\0' >"$out.files"
 printf 'end\0' >>"$out.files"
-every -type f -print0 >"$out.list"
+find / -xdev \( "$@" \) -prune -o -type f -print0 >"$out.list"
 xargs -0 -r sha256sum -z <"$out.list" >"$out.hashes"
+find / -xdev \( "$@" \) -prune -o -print0 >"$out.list"
+python3 /effects/attributes.py <"$out.list" >"$out.attributes"
 rm "$out.list"
+
+{
+    if command -v dpkg-query >/dev/null; then
+        dpkg-query --show --showformat 'package ${Package} ${Version} ${db:Status-Status}\n'
+        apt-mark showmanual | sed 's/.*/package & is manual/'
+    elif command -v rpm >/dev/null; then
+        rpm --query --all --queryformat 'package %{NAME} %{VERSION}-%{RELEASE}\n'
+    else
+        apk info --verbose | sed 's/^/package /'
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl list-unit-files --no-legend --no-pager | awk '{ print "unit", $1, "is", $2 }'
+        systemctl list-units --all --plain --no-legend --no-pager --type service,socket,timer |
+            awk '{ print "unit", $1, $2, $3, $4 }'
+    fi
+} | sort >"$out.lines"

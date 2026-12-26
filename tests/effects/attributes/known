@@ -1,0 +1,3 @@
+# A new file gets the default ACL of its directory: docs/convert.md, "Modules"
+runcil,direct 1 /srv/shared/file: attributes
+runcil,direct 2 /srv/shared/file: attributes

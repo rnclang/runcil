@@ -243,6 +243,15 @@ where an item of a loop or the default of a parameter holds it.
 
 `apt_key` is reported: give the key to `apt.repository`.
 
+A new file in a directory with a default ACL gets that ACL, as from every
+program that creates a file there. Ansible moves the file there from another
+directory, so it has none.
+
+On Alpine, `user` and `user.group` call the tools of the package `shadow`, and
+Ansible calls `adduser` of BusyBox. The accounts are the same, and the other
+fields of `/etc/passwd`, `/etc/group` and `/etc/shadow` can differ. A home
+directory that BusyBox creates has the mode `2755`.
+
 ### Secrets
 
 What the converter computes from a secret is a secret too, such as

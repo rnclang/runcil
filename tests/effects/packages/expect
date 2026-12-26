@@ -1,0 +1,5 @@
+1 succeeds
+1 has /usr/bin/tree
+1 has /usr/bin/jq
+2 succeeds
+2 keeps /usr/bin/tree

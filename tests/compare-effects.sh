@@ -4,7 +4,8 @@
 # compares everything that the machines have, what the run wrote, the calls of
 # the test commands, and the step that failed.
 #
-# A side is a container of its own, without a network:
+# A machine is a container, without a network and with a few packages in a
+# repository of its own. A side of a case has one:
 #   ansible  ansible-playbook runs playbook.yml
 #   runcil   the program of the converted scenario
 #   direct   the program that runcil builds from playbook.yml as it is
@@ -12,9 +13,12 @@
 # A case is a directory of tests/effects/:
 #   playbook.yml  the playbook, for the hosts all. Every task has a name
 #   expect        what Ansible does, so that a case shows its subject
+#   systems       the systems of the machines: debian, alpine, rocky, and systemd,
+#                 which is Debian with systemd. Without the file it is debian
 #   known         differences that are known, each with a reason and an issue,
 #                 or docs/convert.md if it is described there. One that does
-#                 not occur any more is an error
+#                 not occur any more is an error. known.SYSTEM holds for one
+#                 system
 #   report        lines that the report of convert has to have
 #   commands      names of commands that only note how they are called. A
 #                 program bin/NAME of the case runs after the note
@@ -40,9 +44,9 @@
 # Remove the tasks that the difference does not need, and put the directory into
 # tests/effects/ with a name that says what it shows.
 #
-# EFFECTS_CASES is the directory of the cases. DOCKER is the docker command, and XTASK the command `cargo xtask`. With
-# EFFECTS_REPORT, the states and the logs of a case that fails go there. They
-# hold paths and hashes and no contents.
+# EFFECTS_CASES is the directory of the cases. DOCKER is the docker command,
+# and XTASK the command `cargo xtask`. With EFFECTS_REPORT, the states and the
+# logs of a case that fails go there. They hold paths and hashes and no contents.
 set -eu
 runcil=$1
 shift
@@ -51,7 +55,7 @@ tests=$(cd "$(dirname "$0")" && pwd)
 machine=$tests/effects/machine
 cases=$(cd "${EFFECTS_CASES:-$tests/effects}" && pwd)
 work=$(mktemp -d)
-image=runcil-effects:$$
+image=runcil-effects-$$
 clear() {
     for side in ansible runcil direct; do
         $docker rm -f "runcil-effects-$$-$side" >/dev/null 2>&1 || true
@@ -59,13 +63,15 @@ clear() {
 }
 cleanup() {
     clear
-    $docker image rm "$image" >/dev/null 2>&1 || true
+    for file in "$work"/image-*; do
+        if [ -f "$file" ]; then $docker image rm "$image:${file##*-}" >/dev/null 2>&1 || true; fi
+    done
     rm -rf "$work"
 }
 trap cleanup EXIT
 
 fail() {
-    echo "$name: $1" >&2
+    echo "$name on $system: $1" >&2
     exit 1
 }
 
@@ -77,20 +83,42 @@ xtask() {
     fi
 }
 
-$docker build --quiet --tag "$image" "$machine" >/dev/null
-target=$($docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
+# build: the image of the system, which a run makes once
+build() {
+    if [ ! -f "$work/image-$system" ]; then
+        $docker build --quiet --tag "$image:$system" --file "$machine/$system.Dockerfile" \
+            "$machine" >/dev/null
+        : >"$work/image-$system"
+    fi
+    target=$($docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image:$system")
+}
 
 # start SIDE: a machine with the files of the case, before its first run
 start() {
     container=runcil-effects-$$-$1
-    $docker create --name "$container" --hostname machine --network none --init \
+    # The first process: one that waits, or systemd, which needs the rights to
+    # mount file systems and to make control groups.
+    options=--init
+    first='sleep infinity'
+    if [ "$system" = systemd ]; then
+        options='--privileged --cgroupns private --tmpfs /run --tmpfs /tmp'
+        first=/usr/lib/systemd/systemd
+    fi
+    # shellcheck disable=SC2086
+    $docker create --name "$container" --hostname machine --network none \
         --memory 1g --memory-swap 1g --cpus 1 --pids-limit 256 \
-        "$image" sleep infinity >/dev/null
+        $options "$image:$system" $first >/dev/null
     $docker cp "$case/." "$container:/effects/case" >/dev/null
     if [ "$1" != ansible ]; then
         $docker cp "$work/$name.$1" "$container:/effects/program" >/dev/null
     fi
     $docker start "$container" >/dev/null
+    if [ "$system" = systemd ]; then
+        # A unit that does not start in a container makes it "degraded".
+        $docker exec "$container" timeout 60 sh -c \
+            'until [ -S /run/systemd/private ]; do sleep 0.1; done
+            systemctl is-system-running --wait >/dev/null || true'
+    fi
     if [ -f "$case/commands" ]; then
         while read -r command; do
             $docker exec "$container" ln -s /effects/call.sh "/usr/local/bin/$command" </dev/null
@@ -131,8 +159,9 @@ perform() {
 
 one() {
     clear
-    out=$work/out/$name
+    build
     mkdir -p "$out"
+    rm -rf "$work/$name.scenario"
     (cd "$case" && "$runcil" convert playbook.yml -o "$work/$name.scenario") 2>"$out/report" || {
         cat "$out/report" >&2
         fail "the playbook does not convert as a whole"
@@ -172,9 +201,10 @@ one() {
     broken=
     for job in $jobs; do wait "$job" || broken=1; done
     if [ -n "$broken" ]; then fail "a machine gives no result"; fi
+    cat "$case/known" "$case/known.$system" >"$out/known" 2>/dev/null || true
     # shellcheck disable=SC2086
     xtask effects "$case" "$out" $sides
-    echo "$name: the same effects as Ansible, but for the known differences"
+    echo "$name on $system: the same effects as Ansible, but for the known differences"
 }
 
 if [ $# -eq 0 ]; then
@@ -184,34 +214,41 @@ if [ $# -eq 0 ]; then
     done
     [ $# -gt 0 ] || { echo "compare-effects.sh: no case in $cases" >&2; exit 2; }
 fi
-failed=
 for name; do
+    if [ ! -f "$cases/$name/playbook.yml" ]; then
+        echo "compare-effects.sh: no case $name" >&2
+        exit 2
+    fi
+    { cat "$cases/$name/systems" 2>/dev/null || echo debian; } | sed "s/^/$name /"
+done >"$work/list"
+failed=
+while read -r name system; do
     case=$cases/$name
-    [ -f "$case/playbook.yml" ] || { echo "compare-effects.sh: no case $name" >&2; exit 2; }
+    out=$work/out/$name-$system
     # An error ends the case, and set -e has no effect in a condition.
     set +e
     (
         set -e
         one
-    )
+    ) </dev/null
     status=$?
     set -e
     if [ "$status" -eq 0 ]; then continue; fi
-    failed="$failed $name"
+    failed="$failed $name-$system"
     if [ -n "${EFFECTS_REPORT:-}" ]; then
         mkdir -p "$EFFECTS_REPORT"
-        cp -R "$work/out/$name" "$EFFECTS_REPORT/"
-        cp -R "$work/$name.scenario" "$EFFECTS_REPORT/$name/scenario" 2>/dev/null || true
-        cp -R "$case" "$EFFECTS_REPORT/$name/case"
+        cp -R "$out" "$EFFECTS_REPORT/"
+        cp -R "$work/$name.scenario" "$EFFECTS_REPORT/$name-$system/scenario" 2>/dev/null || true
+        cp -R "$case" "$EFFECTS_REPORT/$name-$system/case"
         {
             "$runcil" --version
-            $docker image inspect --format '{{.Id}}' "$image"
-            sed -n 's/^FROM //p; s/.*\(ansible-core==[0-9.]*\).*/\1/p' "$machine/Dockerfile"
-        } >"$EFFECTS_REPORT/$name/versions"
+            $docker image inspect --format '{{.Id}}' "$image:$system" || true
+            sed -n 's/^FROM //p; s/.*\(ansible-core==[0-9.]*\).*/\1/p' "$machine/$system.Dockerfile"
+        } >"$EFFECTS_REPORT/$name-$system/versions"
     fi
-done
+done <"$work/list"
 if [ -n "$failed" ]; then
     echo "compare-effects.sh: other effects than Ansible:$failed" >&2
     exit 1
 fi
-echo "compare-effects.sh: $# cases"
+echo "compare-effects.sh: $(wc -l <"$work/list") comparisons"

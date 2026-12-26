@@ -1,0 +1,12 @@
+[Unit]
+Description=The service app of a test
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/note app starts
+ExecReload=/usr/local/bin/note app reloads
+ExecStop=/usr/local/bin/note app stops
+
+[Install]
+WantedBy=multi-user.target

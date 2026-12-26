@@ -1,0 +1,16 @@
+# Ansible calls adduser of BusyBox on Alpine, and user calls useradd:
+# docs/convert.md, "Modules"
+runcil,direct 1 /etc/group: content
+runcil,direct 1 /etc/group-: content
+runcil,direct 1 /etc/passwd: content
+runcil,direct 1 /etc/passwd-: content
+runcil,direct 1 /etc/shadow: content
+runcil,direct 1 /etc/shadow-: content
+runcil,direct 2 /etc/group: content
+runcil,direct 2 /etc/group-: content
+runcil,direct 2 /etc/passwd: content
+runcil,direct 2 /etc/passwd-: content
+runcil,direct 2 /etc/shadow: content
+runcil,direct 2 /etc/shadow-: content
+runcil,direct 1 /srv/app: mode
+runcil,direct 2 /srv/app: mode
