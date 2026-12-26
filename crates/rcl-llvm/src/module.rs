@@ -1004,6 +1004,12 @@ impl<'a> Gen<'a> {
                 let p = self.base(body, base)?;
                 self.call(body, "rcl_rec_get", &[&p, &index, dest])?;
             }
+            ExprKind::Line { text } => {
+                let t = self.temp(body);
+                self.eval(body, text, &t)?;
+                let pos = self.pos(&expr.at).to_string();
+                self.call_checked(body, "rcl_one_line", &["%ctx", &pos, &t, dest])?;
+            }
             ExprKind::Neg { operand } => {
                 let t = self.temp(body);
                 self.eval(body, operand, &t)?;

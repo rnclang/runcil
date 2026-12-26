@@ -4,9 +4,6 @@
 use std::collections::HashSet;
 
 use rcl_plan::{BinaryOp, Expr, ExprKind, Pos, Type, VarId};
-use rcl_syntax::ast;
-
-use crate::{Checker, Place};
 
 /// The insertions of one template.
 #[derive(Clone, Default)]
@@ -46,7 +43,9 @@ impl Inserted {
             ExprKind::Match { arms, .. } => {
                 self.one_of(arms.iter().map(|arm| &arm.value), out);
             }
-            ExprKind::Narrow { value, .. } | ExprKind::Widen { value } => self.part(value, out),
+            ExprKind::Line { text: value }
+            | ExprKind::Narrow { value, .. }
+            | ExprKind::Widen { value } => self.part(value, out),
             ExprKind::Binary {
                 op: BinaryOp::Concat,
                 left,
@@ -103,16 +102,5 @@ impl Inserted {
         if text {
             out.push(expr.at.clone());
         }
-    }
-}
-
-impl Checker<'_> {
-    /// The text of a template or of a section.
-    pub(crate) fn template_text(&mut self, text: &ast::Expr, place: Place) -> Option<Expr> {
-        let value = self.value(text, place, Some(&Type::String));
-        if let Some(value) = &value {
-            self.inserted.text(value);
-        }
-        value
     }
 }

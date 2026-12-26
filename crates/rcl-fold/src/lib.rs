@@ -120,6 +120,7 @@ pub fn is_constant(expr: &Expr) -> bool {
                 && args.iter().all(is_constant)
         }
         ExprKind::Parse { text: operand }
+        | ExprKind::Line { text: operand }
         | ExprKind::Test { operand, .. }
         | ExprKind::Not { operand }
         | ExprKind::Neg { operand } => is_constant(operand),
@@ -290,6 +291,7 @@ fn evaluate(expr: &Expr, records: &Records, budget: &Budget) -> Result<Value, Di
             )
             .map_err(report)?
         }
+        ExprKind::Line { text } => ops::one_line(Pos::NONE, &evaluate(text)?).map_err(report)?,
         ExprKind::Neg { operand } => {
             let value = evaluate(operand)?;
             match operand.ty {
