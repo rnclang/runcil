@@ -1,0 +1,48 @@
+# Units of systemd: one that the playbook writes, starts and restarts through a
+# handler, one that it reloads, and one that it stops. Each unit notes what
+# happens to it.
+- name: Manage services
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Write the unit
+      copy:
+        src: app.service
+        dest: /etc/systemd/system/app.service
+        mode: "0644"
+      notify: restart app
+
+    - name: Start the service
+      systemd:
+        name: app
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Write the configuration
+      copy:
+        dest: /etc/web.conf
+        content: "port 80\n"
+      notify: reload web
+
+    - name: Stop the old service
+      service:
+        name: old
+        state: stopped
+        enabled: false
+
+    - name: Enable a service without a start
+      service:
+        name: later
+        enabled: true
+
+  handlers:
+    - name: restart app
+      service:
+        name: app
+        state: restarted
+
+    - name: reload web
+      service:
+        name: web
+        state: reloaded

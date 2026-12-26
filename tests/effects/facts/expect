@@ -1,0 +1,6 @@
+1 succeeds
+1 writes /srv/facts
+1 calls note 1
+2 succeeds
+2 keeps /srv/facts
+2 calls note 1

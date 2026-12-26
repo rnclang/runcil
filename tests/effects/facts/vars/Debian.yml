@@ -1,0 +1,2 @@
+config_name: debian.conf
+admin_group: sudo

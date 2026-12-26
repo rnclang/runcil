@@ -1,0 +1,29 @@
+# Paths that snapshot.sh leaves out, with everything below them.
+/proc
+/sys
+/dev
+# The tools of the test, the temporary files of Ansible and the program.
+/effects
+# Docker mounts these three into each container.
+/etc/hosts
+/etc/hostname
+/etc/resolv.conf
+# What systemd writes by itself.
+/var/lib/systemd
+/var/log/journal
+/var/log/wtmp
+# Logs and databases of the package managers, which hold the time of a change.
+# snapshot.sh asks the package manager itself which packages are there.
+/usr/lib/sysimage/rpm
+/var/cache/apt
+/var/cache/dnf
+/var/cache/ldconfig
+/var/lib/dnf
+/var/log/alternatives.log
+/var/log/apk.log
+/var/log/apt
+/var/log/dnf.librepo.log
+/var/log/dnf.log
+/var/log/dnf.rpm.log
+/var/log/dpkg.log
+/var/log/hawkey.log

@@ -6,6 +6,8 @@
 //! |---|---|
 //! | `N.files` | Every path of the machine before the first run (`0`) and after run `N`, as `find` prints it |
 //! | `N.hashes` | The SHA-256 of every regular file, as `sha256sum -z` prints it |
+//! | `N.attributes` | The path, the name and the value of every extended attribute, each with a NUL |
+//! | `N.lines` | What the programs of the machine say about it: a line for each package, and for each unit of systemd |
 //! | `N.calls` | The calls of the test commands during run `N`, in their order |
 //! | `N.outcome` | `success`, or `failed` and the title of the step that failed |
 //!
@@ -13,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The number of runs of a case.
 const RUNS: usize = 2;
@@ -21,7 +23,7 @@ const RUNS: usize = 2;
 type Result<T> = std::result::Result<T, String>;
 
 /// A path of a machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Entry {
     /// The letter of `find -printf %y`: `f`, `d`, `l`, ...
     kind: String,
@@ -34,10 +36,14 @@ struct Entry {
     target: String,
     /// The hash of a regular file.
     hash: String,
+    /// The extended attributes. An ACL is one of them.
+    attributes: BTreeMap<String, String>,
     /// The other names of the same file.
     names: BTreeSet<String>,
 }
 
+/// The paths of a machine, and the lines of its programs, such as `package tree
+/// 2.1`. No line starts with a slash.
 type State = BTreeMap<String, Entry>;
 
 /// What a machine did in one run.
@@ -85,7 +91,7 @@ fn fields(text: &str) -> Vec<&str> {
 /// Reads the list of `find` and the hashes. The format of the list is
 /// `%y\t%m\t%U\t%G\t%i\t%T@\0%l\0%p\0`, with a last field `end` that shows
 /// that the list is complete.
-fn state(files: &str, hashes: &str) -> Result<State> {
+fn state(files: &str, hashes: &str, attributes: &str, lines: &str) -> Result<State> {
     let mut parts = fields(files);
     if parts.pop() != Some("end") {
         return Err("the list of the files is not complete".into());
@@ -123,7 +129,7 @@ fn state(files: &str, hashes: &str) -> Result<State> {
             time: time.into(),
             target: (*target).to_owned(),
             hash,
-            names: BTreeSet::new(),
+            ..Entry::default()
         };
         if out.insert((*path).to_owned(), entry).is_some() {
             return Err(format!("{path}: the path is in the list twice"));
@@ -131,6 +137,17 @@ fn state(files: &str, hashes: &str) -> Result<State> {
     }
     if let Some(path) = known.keys().next() {
         return Err(format!("{path}: a hash without an entry"));
+    }
+    for attribute in fields(attributes).chunks(3) {
+        let [path, name, value] = attribute else {
+            return Err("the list of the attributes has a part of an entry".into());
+        };
+        let entry = out
+            .get_mut(*path)
+            .ok_or_else(|| format!("{path}: an attribute without an entry"))?;
+        entry
+            .attributes
+            .insert((*name).to_owned(), (*value).to_owned());
     }
     for (path, entry) in &mut out {
         if let Some(names) = inodes
@@ -140,6 +157,7 @@ fn state(files: &str, hashes: &str) -> Result<State> {
             entry.names = names.iter().filter(|n| *n != path).cloned().collect();
         }
     }
+    out.extend(lines.lines().map(|l| (l.to_owned(), Entry::default())));
     Ok(out)
 }
 
@@ -169,6 +187,7 @@ fn states(run: usize, ansible: &State, other: &State, times: &BTreeSet<String>) 
             continue;
         }
         let names = |e: &Entry| format!("{:?}", e.names);
+        let attributes = |e: &Entry| format!("{:?}", e.attributes);
         for (what, a, b) in [
             ("mode", &a.mode, &b.mode),
             ("owner", &a.uid, &b.uid),
@@ -176,6 +195,7 @@ fn states(run: usize, ansible: &State, other: &State, times: &BTreeSet<String>) 
             ("target", &a.target, &b.target),
             ("content", &a.hash, &b.hash),
             ("hard links", &names(a), &names(b)),
+            ("attributes", &attributes(a), &attributes(b)),
         ] {
             if a != b {
                 add(path, what, a, b);
@@ -411,8 +431,13 @@ fn machine(dir: &Path) -> Result<Machine> {
         fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
     };
     let state = |n: usize| {
-        state(&read(format!("{n}.files"))?, &read(format!("{n}.hashes"))?)
-            .map_err(|e| format!("{}, state {n}: {e}", dir.display()))
+        state(
+            &read(format!("{n}.files"))?,
+            &read(format!("{n}.hashes"))?,
+            &read(format!("{n}.attributes"))?,
+            &read(format!("{n}.lines"))?,
+        )
+        .map_err(|e| format!("{}, state {n}: {e}", dir.display()))
     };
     let mut runs = Vec::new();
     for n in 1..=RUNS {
@@ -430,22 +455,25 @@ fn machine(dir: &Path) -> Result<Machine> {
 }
 
 /// Compares the machines `dir/TARGET` with `dir/ansible` for the case in
-/// `case`, and prints each difference that the case does not expect.
+/// `case`, and prints each difference that `dir/known` does not name.
 pub fn effects(case: &Path, dir: &Path, targets: &[&str]) -> Result<()> {
-    let optional = |name: &str| match fs::read_to_string(case.join(name)) {
+    let optional = |path: PathBuf| match fs::read_to_string(&path) {
         Ok(text) => Ok(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(format!("{}: {e}", case.join(name).display())),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     };
-    let times = optional("times")?.lines().map(str::to_owned).collect();
-    let known = known(&optional("known")?)?;
+    let times = optional(case.join("times"))?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let known = known(&optional(dir.join("known"))?)?;
     let ansible = machine(&dir.join("ansible"))?;
-    let mut problems = expectations(&optional("expect")?, &ansible)?;
+    let mut problems = expectations(&optional(case.join("expect"))?, &ansible)?;
     for target in targets {
         let found = compare(&ansible, &machine(&dir.join(target))?, &times);
         problems.extend(verdict(target, &found, &known));
     }
-    let name = case.file_name().unwrap_or_default().to_string_lossy();
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
     for problem in &problems {
         eprintln!("{name}: {problem}");
     }
@@ -538,7 +566,7 @@ mod tests {
             }
         }
         files += "end\0";
-        state(&files, &hashes).expect("a state")
+        state(&files, &hashes, "", "").expect("a state")
     }
 
     const BASE: [&str; 3] = ["/a f 644 0 1 5", "/b f 644 0 1 5", "/d d 755 0 3 5"];
@@ -655,6 +683,21 @@ mod tests {
     }
 
     #[test]
+    fn attributes_and_lines_count() {
+        let entry = "f\t644\t0\t0\t1\t5\0\0/a\0end\0";
+        let hash = "aa  /a\0";
+        let state = |attributes, lines| state(entry, hash, attributes, lines);
+        let ansible = state("/a\0user.x\0aa\0", "package tree 1\n").expect("a state");
+        let other = state("/a\0user.x\0bb\0", "package tree 2\n").expect("a state");
+        let found = states(1, &ansible, &other, &BTreeSet::new());
+        let effects: Vec<&str> = found.iter().map(|d| d.effect.as_str()).collect();
+        let packages = ["package tree 1: exists", "package tree 2: exists"];
+        assert_eq!(effects, [&["/a: attributes"][..], &packages].concat());
+        assert!(state("/b\0user.x\0aa\0", "").is_err());
+        assert!(state("/a\0user.x\0", "").is_err());
+    }
+
+    #[test]
     fn an_incomplete_list_is_an_error() {
         let entry = "f\t644\t0\t0\t1\t5\0\0/a\0";
         for (files, hashes) in [
@@ -663,7 +706,10 @@ mod tests {
             (format!("{entry}end\0"), "aa  /a\0aa  /b\0"),
             (format!("{entry}{entry}end\0"), "aa  /a\0"),
         ] {
-            assert!(state(&files, hashes).is_err(), "{files:?} {hashes:?}");
+            assert!(
+                state(&files, hashes, "", "").is_err(),
+                "{files:?} {hashes:?}"
+            );
         }
     }
 

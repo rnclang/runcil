@@ -1,0 +1,19 @@
+# The package manager of each system, with a repository on the machine. less is
+# there before the first run, and jq brings a library with it.
+- name: Install packages
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Install packages
+      package:
+        name: [tree, jq]
+        state: present
+
+    - name: Install one that is there
+      package:
+        name: tree
+
+    - name: Remove a package
+      package:
+        name: less
+        state: absent

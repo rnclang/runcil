@@ -1,0 +1,12 @@
+[Unit]
+Description=The service web of a test
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/note web starts
+ExecReload=/usr/local/bin/note web reloads
+ExecStop=/usr/local/bin/note web stops
+
+[Install]
+WantedBy=multi-user.target

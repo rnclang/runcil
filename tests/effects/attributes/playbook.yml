@@ -1,0 +1,35 @@
+# Files that have an ACL and an extended attribute before a task writes them.
+- name: Write files with attributes
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Replace a file
+      copy:
+        dest: /srv/replaced
+        content: "new\n"
+
+    - name: Keep a file that is right
+      copy:
+        dest: /srv/right
+        content: "right\n"
+
+    - name: Edit a line
+      lineinfile:
+        path: /srv/edited
+        line: "more"
+
+    - name: Change a mode
+      file:
+        path: /srv/mode
+        mode: "0600"
+
+    - name: Write a file below a directory with a default ACL
+      copy:
+        dest: /srv/shared/file
+        content: "x\n"
+        mode: "0640"
+
+    - name: Create a directory below it
+      file:
+        path: /srv/shared/dir
+        state: directory

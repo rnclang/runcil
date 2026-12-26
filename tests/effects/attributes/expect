@@ -1,0 +1,7 @@
+1 succeeds
+1 writes /srv/replaced
+1 keeps /srv/right
+1 writes /srv/edited
+2 succeeds
+2 keeps /srv/replaced
+2 keeps /srv/edited
