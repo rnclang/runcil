@@ -6,9 +6,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use rcl_cache::{Cache, Inputs, Key};
-use rcl_llvm::{LinkMode, Pack, Stop, Tools};
+use rcl_llvm::{Library, LinkMode, Pack, Stop, Tools};
 use rcl_toolchain::{Parts, Target, Toolchain};
 
+use crate::library::Named;
 use crate::provenance::manifest;
 use crate::source::{checked_plan, count_notes, unreadable};
 use crate::{Failure, status, toolchain};
@@ -28,6 +29,7 @@ enum Emit {
     Ir,
     Bitcode,
     Bin,
+    Library,
 }
 
 impl Emit {
@@ -37,17 +39,21 @@ impl Emit {
             "llvm-ir" => Some(Emit::Ir),
             "llvm-bc" => Some(Emit::Bitcode),
             "bin" => Some(Emit::Bin),
+            "library" => Some(Emit::Library),
             _ => None,
         }
     }
 
-    /// The extension of the default output.
-    fn extension(self) -> &'static str {
+    /// What stands before and behind the name of the scenario in the default
+    /// output.
+    fn around(self, target: Target) -> (&'static str, &'static str) {
         match self {
-            Emit::Plan => ".plan.json",
-            Emit::Ir => ".ll",
-            Emit::Bitcode => ".bc",
-            Emit::Bin => "",
+            Emit::Plan => ("", ".plan.json"),
+            Emit::Ir => ("", ".ll"),
+            Emit::Bitcode => ("", ".bc"),
+            Emit::Bin => ("", ""),
+            Emit::Library if target.glibc().is_some() => ("lib", ".so"),
+            Emit::Library => ("lib", ".dylib"),
         }
     }
 }
@@ -59,6 +65,8 @@ struct Options {
     target: Target,
     emit: Emit,
     link: LinkMode,
+    /// The target with the pack for the C library of the host.
+    pack: Target,
     offline: bool,
     no_cache: bool,
     path: PathBuf,
@@ -85,8 +93,10 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
     let output = match (&options.output, stem) {
         (Some(output), _) => output.clone(),
         (None, Some(stem)) => {
-            let mut name = stem.to_os_string();
-            name.push(options.emit.extension());
+            let (before, after) = options.emit.around(options.target);
+            let mut name = std::ffi::OsString::from(before);
+            name.push(stem);
+            name.push(after);
             PathBuf::from(name)
         }
         // A role can be the working directory.
@@ -97,23 +107,28 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
             )));
         }
     };
-    check_output(&options.path, &output)?;
+    let library = match options.emit {
+        Emit::Library => Some(Named::of(&output)?),
+        _ => None,
+    };
+    let header = library.as_ref().map(|library| library.header(&output));
     count_notes(&options.path.to_string_lossy(), input.notes);
-    for file in &input.files {
-        check_output(&input.root.join(file), &output)?;
-    }
-    for name in [rcl_project::MANIFEST, rcl_project::LOCK] {
-        check_reserved(&input.root, name, &output)?;
-    }
-    if let Some(manifest) = &options.manifest {
-        check_output(&options.path, manifest)?;
+    for output in [Some(&output), options.manifest.as_ref(), header.as_ref()] {
+        let Some(output) = output else { continue };
+        check_output(&options.path, output)?;
         for file in &input.files {
-            check_output(&input.root.join(file), manifest)?;
+            check_output(&input.root.join(file), output)?;
         }
         for name in [rcl_project::MANIFEST, rcl_project::LOCK] {
-            check_reserved(&input.root, name, manifest)?;
+            check_reserved(&input.root, name, output)?;
         }
-        check_apart(&output, manifest)?;
+    }
+    if let Some(manifest) = &options.manifest {
+        check_apart(&output, manifest, MANIFEST)?;
+    }
+    if let Some(header) = &header {
+        check_apart(&output, header, HEADER)?;
+        Named::check_header(header)?;
     }
     let plan = input.checked.plan;
     if options.emit == Emit::Plan {
@@ -137,7 +152,24 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
         Emit::Bitcode => Stop::Bitcode,
         _ => Stop::Program,
     };
-    let set = Toolset::resolve(&toolchain, options.target)?;
+    let set = Toolset::resolve(&toolchain, options.pack)?;
+    if let (Some(library), Some(header)) = (&library, &header) {
+        let symbol = library.symbol();
+        let ir = rcl_llvm::generate_library(&plan, &set.pack, &input.store, &symbol);
+        let ir = ir.map_err(llvm)?;
+        let library = Library {
+            symbol: &symbol,
+            file: &library.file,
+        };
+        let bytes = cache.scratch(|work| {
+            let path = set.library(&ir, library, work)?;
+            std::fs::read(&path).map_err(|e| unreadable(&path, &e))
+        })?;
+        write(&output, &bytes, true)?;
+        check_apart(&output, header, HEADER)?;
+        write(header, crate::library::text(&symbol).as_bytes(), false)?;
+        return Ok(status::OK);
+    }
     if options.manifest.is_some() {
         set.verify()?;
     }
@@ -154,7 +186,7 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
     write(&output, &bytes, options.emit == Emit::Bin)?;
     if let Some(path) = &options.manifest {
         // Two names can be one file on a disk that ignores the case.
-        check_apart(&output, path)?;
+        check_apart(&output, path, MANIFEST)?;
         let text = manifest(&plan, &set, options.target, options.link, &bytes);
         write(path, text.as_bytes(), false)?;
     }
@@ -249,16 +281,23 @@ impl Toolset {
         stop: Stop,
         work: &Path,
     ) -> Result<PathBuf, Failure> {
-        // The scenario is right here. What the tool says, such as a full
-        // disk, comes first, because it is the reason more often than a bug.
-        rcl_llvm::build(ir, &self.pack, &self.tools, link, stop, work).map_err(|e| {
-            Failure::Error(format!(
-                "the build failed: {e}\n\
-                 The scenario is not the reason. If the lines above do not name one, this \
-                 is a bug of runcil or a broken toolchain."
-            ))
-        })
+        rcl_llvm::build(ir, &self.pack, &self.tools, link, stop, work).map_err(failed)
     }
+
+    /// Builds the module `ir` of a library in the directory `work`.
+    fn library(&self, ir: &str, library: Library<'_>, work: &Path) -> Result<PathBuf, Failure> {
+        rcl_llvm::build_library(ir, &self.pack, &self.tools, library, work).map_err(failed)
+    }
+}
+
+/// The scenario is right when a build starts. What the tool says, such as a
+/// full disk, comes first, because it is the reason more often than a bug.
+fn failed(e: rcl_llvm::Error) -> Failure {
+    Failure::Error(format!(
+        "the build failed: {e}\n\
+         The scenario is not the reason. If the lines above do not name one, this is a bug of \
+         runcil or a broken toolchain."
+    ))
 }
 
 /// The link mode: `option`, else the variable `RUNCIL_LINK`, else
@@ -281,6 +320,35 @@ pub fn parse_link(value: &str) -> Result<LinkMode, Failure> {
         .ok_or_else(|| Failure::Usage(format!("--link {value}: the mode is merged or objects")))
 }
 
+/// A C library of Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Libc {
+    Glibc,
+    Musl,
+}
+
+/// Reads the value of `--libc`.
+pub fn parse_libc(value: &str) -> Result<Libc, Failure> {
+    match value {
+        "glibc" => Ok(Libc::Glibc),
+        "musl" => Ok(Libc::Musl),
+        _ => Err(Failure::Usage(format!(
+            "--libc {value}: the C library is glibc or musl"
+        ))),
+    }
+}
+
+/// `target` with the pack for hosts with the C library `libc`.
+pub fn with_libc(target: Target, libc: Libc) -> Result<Target, Failure> {
+    match (target.glibc(), libc) {
+        (Some(glibc), Libc::Glibc) => Ok(glibc),
+        (Some(_), Libc::Musl) => Ok(target),
+        (None, _) => Err(Failure::Usage(format!(
+            "--libc is for Linux, and the target is {target}"
+        ))),
+    }
+}
+
 /// Reads the command line of `build`.
 fn options(args: &[&str]) -> Result<Options, Failure> {
     let mut output = None;
@@ -288,6 +356,7 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
     let mut target = None;
     let mut emit = Emit::Bin;
     let mut link = None;
+    let mut libc = None;
     let mut offline = false;
     let mut no_cache = false;
     let mut project = rcl_project::Options {
@@ -314,11 +383,12 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
                 let v = value()?;
                 emit = Emit::parse(v).ok_or_else(|| {
                     Failure::Usage(format!(
-                        "--emit {v}: the kind is plan, llvm-ir, llvm-bc or bin"
+                        "--emit {v}: the kind is plan, llvm-ir, llvm-bc, bin or library"
                     ))
                 })?;
             }
             "--link" => link = Some(parse_link(value()?)?),
+            "--libc" => libc = Some(parse_libc(value()?)?),
             key if crate::source::PROJECT_OPTIONS.contains(&key) => {
                 crate::source::project_option(&mut project, key, value()?)?
             }
@@ -353,14 +423,36 @@ fn options(args: &[&str]) -> Result<Options, Failure> {
             "--manifest describes a program, so it needs --emit bin".to_owned(),
         ));
     }
-    let link = link_mode(link, LinkMode::Merged)?;
+    let target = match target {
+        Some(target) => target,
+        None => Target::host()?,
+    };
+    let pack = match (emit, libc) {
+        (Emit::Library, _) if link.is_some() => {
+            return Err(Failure::Usage(
+                "--link is for a program: a library has one link mode".to_owned(),
+            ));
+        }
+        (Emit::Library, Some(libc)) => with_libc(target, libc)?,
+        // Most hosts for Linux have glibc.
+        (Emit::Library, None) => target.glibc().unwrap_or(target),
+        (_, Some(_)) => {
+            return Err(Failure::Usage(
+                "--libc names the C library of the host of a library, so it needs --emit library"
+                    .to_owned(),
+            ));
+        }
+        (_, None) => target,
+    };
+    let link = match emit {
+        Emit::Library => LinkMode::Merged,
+        _ => link_mode(link, LinkMode::Merged)?,
+    };
     Ok(Options {
         output,
         manifest,
-        target: match target {
-            Some(target) => target,
-            None => Target::host()?,
-        },
+        target,
+        pack,
         emit,
         link,
         offline,
@@ -418,14 +510,18 @@ fn check_reserved(root: &Path, name: &str, output: &Path) -> Result<(), Failure>
     Ok(())
 }
 
-/// The manifest of a build is another file than its program.
-fn check_apart(program: &Path, manifest: &Path) -> Result<(), Failure> {
-    let one =
-        program.file_name() == manifest.file_name() && same(parent(program), parent(manifest));
-    if one || same(program, manifest) {
+/// The two files that a build writes, for [`check_apart`].
+const MANIFEST: &str = "the program and its manifest";
+/// See [`MANIFEST`].
+const HEADER: &str = "the library and its header";
+
+/// The two files that a build writes are not one. `what` names them.
+fn check_apart(output: &Path, second: &Path, what: &str) -> Result<(), Failure> {
+    let one = output.file_name() == second.file_name() && same(parent(output), parent(second));
+    if one || same(output, second) {
         return Err(Failure::Input(format!(
-            "{}: the program and its manifest are the same file",
-            manifest.display()
+            "{}: {what} are the same file, choose another path",
+            second.display()
         )));
     }
     Ok(())

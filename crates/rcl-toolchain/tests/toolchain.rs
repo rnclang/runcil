@@ -96,6 +96,47 @@ fn write_archives(dir: &Path) {
     fs::write(dir.join(host().kit_archive()), bytes).expect("write a kit");
 }
 
+/// A pack for glibc belongs to a target of its own name, and no target of a
+/// program takes it.
+#[test]
+fn a_pack_for_glibc_has_another_name() {
+    let linux = Target::parse("linux/amd64").expect("a target");
+    let glibc = linux.glibc().expect("Linux has glibc");
+    assert_eq!(glibc.name(), "linux/amd64");
+    assert_eq!(glibc.label(), "linux/amd64-glibc");
+    assert_eq!(linux.label(), "linux/amd64");
+    assert_eq!(glibc.pack_archive(), "pack-linux-amd64-gnu.tar.zst");
+    assert_eq!(glibc.kit_archive(), linux.kit_archive());
+    assert_eq!(Target::by_rust("x86_64-unknown-linux-gnu"), Some(glibc));
+    assert!(Target::all().all(|t| t != glibc));
+    assert!(Target::parse("linux/amd64-glibc").is_err());
+    let mac = Target::parse("darwin/arm64").expect("a target");
+    assert_eq!(mac.glibc(), None);
+
+    // A damaged one is repaired with the option that names it.
+    let archives = Temp::new("glibc-archives");
+    let rt: &[u8] = b"runtime bitcode";
+    let pack = manifest(Kind::Pack, glibc.rust(), "23.1.5", &[("rt.bc", rt)]);
+    let bytes = archive(&[("pack.json", &pack, 0o644), ("rt.bc", rt, 0o644)]);
+    fs::write(archives.0.join(glibc.pack_archive()), bytes).expect("write a pack");
+    let lock = Toolchain::lock_from_dir(&archives.0).expect("a lock");
+    let cache = Temp::new("glibc-cache");
+    let toolchain = toolchain(lock, &cache.0);
+    let part = toolchain.pack(glibc).expect("the pack");
+    assert_eq!(part.label(), "linux/amd64-glibc");
+    let error = toolchain
+        .pack(linux)
+        .expect_err("the lock has no such pack");
+    assert!(error.0.contains("(pack-linux-amd64.tar.zst)"), "{error}");
+    damage(&part.dir, "change");
+    let parts = toolchain.verify().expect("verify");
+    let repair = parts[0].repair.as_deref().expect("a way out");
+    assert!(
+        repair.contains("fetch --target linux/amd64 --libc glibc`"),
+        "{repair}"
+    );
+}
+
 /// Serves files at `http://127.0.0.1:<port>/<name>` and gives the address.
 fn serve(files: HashMap<String, Vec<u8>>) -> String {
     answer(move |name, stream| {

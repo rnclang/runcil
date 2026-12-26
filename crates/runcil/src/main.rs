@@ -16,6 +16,7 @@ mod descriptors;
 mod doc;
 mod history;
 mod inventory;
+mod library;
 mod licenses;
 mod lint;
 mod output;
@@ -79,7 +80,7 @@ Commands:
                         runcil itself
   toolchain list        Show the packs and kits that are present, and the
                         archives of toolchain.lock that are missing
-  toolchain fetch [--target os/arch | --all] [--offline]
+  toolchain fetch [--target os/arch [--libc name] | --all] [--offline]
                         Fetch the kit of this machine and the pack of a
                         target, by default this machine, into the cache
   toolchain install <file>...
@@ -318,19 +319,25 @@ the scenario runs. The command does not wait for that. runcil attach shows it.
     (
         "build",
         "usage: runcil build [-o file] [--target os/arch] [--emit kind]
-                    [--link mode] [--manifest file] [--offline] scenario.rcl
+                    [--link mode] [--libc name] [--manifest file] [--offline]
+                    scenario.rcl
 
 Selects the source for the target, checks it with the profile of the target
 and builds a program.
 
   -o file            The output. Without it, the name of the scenario
                      without .rcl in the working directory, with .plan.json,
-                     .ll or .bc for the kinds plan, llvm-ir and llvm-bc
+                     .ll or .bc for the kinds plan, llvm-ir and llvm-bc, and
+                     as libNAME.so or libNAME.dylib for a library
   --target os/arch   linux/amd64, linux/arm64, darwin/arm64 or darwin/amd64.
                      Without it, this machine
-  --emit kind        plan, llvm-ir, llvm-bc or bin, the default
+  --emit kind        plan, llvm-ir, llvm-bc, library or bin, the default.
+                     A library is a shared library with the header NAME.h
+                     next to it, for a program that runs the scenario itself
   --link mode        merged, the default, or objects. RUNCIL_LINK sets
                      another default
+  --libc name        The C library of the program that loads a library for
+                     Linux: glibc, the default, or musl
   --manifest file    Also write what the program is and what it was built
                      from, as JSON: digests of the program, of the pack and
                      of the files of the project. The same build gives the
@@ -480,10 +487,15 @@ the result stays then.
     (
         "toolchain",
         "usage: runcil toolchain list
-       runcil toolchain fetch [--target os/arch | --all] [--offline]
+       runcil toolchain fetch [--target os/arch [--libc name] | --all]
+                              [--offline]
        runcil toolchain install <file>...
        runcil toolchain verify
        runcil toolchain clean [--all]
+
+fetch --libc glibc fetches the pack that build --emit library takes for a
+Linux target. The pack without the option is for programs, and for libraries
+with --libc musl.
 
 fetch and install replace a part of the cache that is damaged. clean removes
 the parts from the cache that toolchain.lock of this runcil does not name and

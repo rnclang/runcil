@@ -130,15 +130,22 @@ pub struct Pack {
 
 /// The `link` object of `pack.json`: the flavor of `lld` and its arguments
 /// for each link mode. `{pack}`, `{input}` and `{output}` stand for the
-/// directory of the pack, the bitcode of the scenario and the program.
+/// directory of the pack, the bitcode of the scenario and the program. A list
+/// is empty if the pack cannot link this kind.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Link {
     /// The flavor of `lld`: `gnu` or `darwin`.
     pub flavor: String,
     /// The arguments with the runtime as bitcode, `rt.bc`.
+    #[serde(default)]
     pub merged: Vec<String>,
     /// The arguments with the runtime as native objects, `rt.a`.
+    #[serde(default)]
     pub objects: Vec<String>,
+    /// The arguments for a shared library. `{symbol}` stands for the function
+    /// that it exports, and `{name}` for its file name.
+    #[serde(default)]
+    pub library: Vec<String>,
 }
 
 #[derive(Deserialize)]

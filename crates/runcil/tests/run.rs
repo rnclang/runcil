@@ -216,6 +216,111 @@ fn build_takes_the_program_of_run_from_the_cache() {
 }
 
 #[test]
+fn a_library_stands_next_to_its_header() {
+    let world = World::new("library");
+    let linux = cfg!(target_os = "linux");
+    // The pack of the world is the one for programs.
+    let library = |args: &[&'static str]| {
+        let mut all = vec!["build", "--emit", "library"];
+        if linux {
+            all.push("--libc=musl");
+        }
+        all.extend(args);
+        let out = world.runcil(&all);
+        (out.status.code().expect("a status"), text(&out.stderr))
+    };
+    let read = |name: &str| fs::read_to_string(world.dir.join(name)).expect("read");
+
+    assert_eq!(library(&["hello.rcl"]).0, 0);
+    let file = if linux {
+        "libhello.so"
+    } else {
+        "libhello.dylib"
+    };
+    assert!(world.dir.join(file).exists());
+    assert!(read("hello.h").contains("\nconst runcil_library *hello_library(void);\n"));
+    assert_eq!(library(&["-o", "one.so", "hello.rcl"]).0, 0);
+    // A header of runcil can be replaced.
+    assert_eq!(library(&["-o", "one.so", "hello.rcl"]).0, 0);
+    assert!(read("one.h").contains("*one_library(void)"));
+    let one = "llvm-as\nlld library one_library:one.so\n";
+    assert_eq!(
+        world.calls(),
+        format!("llvm-as\nlld library hello_library:{file}\n{one}{one}")
+    );
+    assert_eq!(world.entries().len(), 0, "the cache holds programs");
+
+    // Each row: the arguments and the message. Nothing is built.
+    fs::write(world.dir.join("mine.h"), "int mine;\n").expect("write");
+    fs::write(world.dir.join("my-site.rcl"), "message \"x\"\n").expect("write");
+    let rows: [(&[&str], &str); 6] = [
+        (
+            &["-o", "libmine.so", "hello.rcl"],
+            "mine.h: the header of the library would replace this file, which runcil did not write",
+        ),
+        (
+            &["my-site.rcl"],
+            "the library has the name \"my-site\", which is no identifier of C",
+        ),
+        (
+            &["-o", "runcil.so", "hello.rcl"],
+            "\"runcil\", which the header uses itself",
+        ),
+        (
+            &["-o", "x.h", "hello.rcl"],
+            "x.h: the library and its header are the same file",
+        ),
+        (
+            &["--link=merged", "hello.rcl"],
+            "--link is for a program: a library has one link mode",
+        ),
+        (
+            &["--manifest=m", "hello.rcl"],
+            "--manifest describes a program, so it needs --emit bin",
+        ),
+    ];
+    for (args, message) in rows {
+        let (status, error) = library(args);
+        assert_eq!(status, 2, "{args:?}: {error}");
+        assert!(error.contains(message), "{args:?}: {error}");
+    }
+    assert_eq!(read("mine.h"), "int mine;\n");
+    assert_eq!(world.calls().matches("lld").count(), 3);
+
+    let rows: [(&[&str], &str); 4] = [
+        (
+            &["build", "--libc=musl", "hello.rcl"],
+            "so it needs --emit library",
+        ),
+        (
+            &["build", "--emit=library", "--libc=uclibc", "hello.rcl"],
+            "--libc uclibc: the C library is glibc or musl",
+        ),
+        (
+            &[
+                "toolchain",
+                "fetch",
+                "--target",
+                "darwin/arm64",
+                "--libc",
+                "musl",
+            ],
+            "--libc is for Linux, and the target is darwin/arm64",
+        ),
+        (
+            &["toolchain", "fetch", "--all", "--libc", "glibc"],
+            "toolchain fetch takes --all, or --target and --libc, not both",
+        ),
+    ];
+    for (args, message) in rows {
+        let out = world.runcil(args);
+        let error = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {error}");
+        assert!(error.contains(message), "{args:?}: {error}");
+    }
+}
+
+#[test]
 fn a_manifest_of_a_build_describes_its_program() {
     use sha2::{Digest, Sha256};
     let world = World::new("manifest");

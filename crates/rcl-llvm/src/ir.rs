@@ -185,8 +185,13 @@ impl Body {
 
     /// `main` with this body. It returns `status`.
     pub fn finish_main(self, status: &str) -> String {
+        self.finish_plain("i32 @main(i32 %argc, ptr %argv)", &format!("i32 {status}"))
+    }
+
+    /// A function with the head `head` and this body, which returns `result`.
+    pub fn finish_plain(self, head: &str, result: &str) -> String {
         format!(
-            "define i32 @main(i32 %argc, ptr %argv) {{\nentry:\n{}  ret i32 {status}\n}}\n",
+            "define {head} {{\nentry:\n{}  ret {result}\n}}\n",
             self.code
         )
     }

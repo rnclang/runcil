@@ -33,4 +33,5 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-pro
 
 [dev-dependencies]
 rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pem", "crypto"] }
+rcl-spec.workspace = true
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }

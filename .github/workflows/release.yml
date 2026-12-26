@@ -94,8 +94,12 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            packs: x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+            packs: x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu
             kits: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin
+          # A pack with glibc needs a machine of its target.
+          - os: ubuntu-24.04-arm
+            packs: aarch64-unknown-linux-gnu
+            kits: ""
           # The compiler of Xcode builds for both processors.
           - os: macos-15-intel
             packs: x86_64-apple-darwin aarch64-apple-darwin

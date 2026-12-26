@@ -1,0 +1,11 @@
+## Lists the hosts of an inventory.
+##
+## A scenario for tests/run-library.sh.
+
+param inventory: Inventory
+secret token: string
+
+exec ["sh", "-c", 'test "${#TOKEN}" = 6']:
+    env: "TOKEN": token
+
+output: [host.name for host in inventory.hosts]

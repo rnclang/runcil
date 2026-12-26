@@ -100,7 +100,7 @@ impl Fixture {
         fs::write(root.join("toolchain.lock"), BEFORE).expect("write");
         fs::write(root.join("spec.lock"), spec_lock('2')).expect("write");
 
-        for target in Target::all() {
+        for target in Target::packs() {
             let files = match change {
                 Change::Contracts(files) if target.name() == "darwin/arm64" => *files,
                 _ => &[(CORE, '1'), (NET, '2')],
@@ -110,6 +110,8 @@ impl Fixture {
                 "spec": { "contracts": contracts(files) },
             });
             archive(&packs.join(target.pack_archive()), Kind::Pack, &pack);
+        }
+        for target in Target::all() {
             let llvm = match change {
                 Change::KitLlvm if target.name() == "linux/arm64" => "23.1.4",
                 _ => LLVM,
@@ -119,7 +121,11 @@ impl Fixture {
         }
         for (dir, kind) in [(&packs, Kind::Pack), (&kits, Kind::Kit)] {
             let mut text = String::new();
-            for target in Target::all() {
+            let targets: Vec<Target> = match kind {
+                Kind::Pack => Target::packs().collect(),
+                Kind::Kit => Target::all().collect(),
+            };
+            for target in targets {
                 let name = archive_name(kind, target);
                 if matches!(change, Change::MissingPack) && name == "pack-linux-amd64.tar.zst" {
                     continue;

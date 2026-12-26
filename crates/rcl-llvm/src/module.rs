@@ -1,6 +1,7 @@
 //! The generator: a plan and a pack give the text of a module.
 
 mod cases;
+mod library;
 mod resource;
 mod selection;
 mod steps;
@@ -8,6 +9,7 @@ mod suite;
 mod template;
 
 pub use cases::{Case, generate_cases};
+pub use library::generate_library;
 pub use suite::{TestFile, generate_tests};
 
 use std::borrow::Cow;
@@ -47,22 +49,36 @@ pub fn generate_with_resources(
     pack: &Pack,
     store: &ResourceStore,
 ) -> Result<String, Error> {
-    let mut g = generator(plan, pack, store)?;
-    let entry = g.entry("")?;
-    let positions = positions(&mut g)?;
-    let files = g.source_files()?;
-    g.program("program", entry, &positions, files)?;
-    // Only a program that takes an inventory holds the code for it.
-    let takes_inventory = plan.scenario.params.iter().any(
-        |p| matches!(&plan.variables[p.var as usize].ty, Type::Record(name) if name == INVENTORY),
-    );
-    let run = match takes_inventory {
+    let g = scenario(plan, pack, store)?;
+    let run = match takes_inventory(plan) {
         true => "rcl_run_inventory",
         false => "rcl_run",
     };
     let main = g.main(run, &["%argc", "%argv", "@program"])?;
 
     Ok(finish(g, &main))
+}
+
+/// The generator with the table `@program` of the scenario of `plan`.
+fn scenario<'a>(
+    plan: &'a Plan,
+    pack: &'a Pack,
+    store: &'a ResourceStore,
+) -> Result<Gen<'a>, Error> {
+    let mut g = generator(plan, pack, store)?;
+    let entry = g.entry("")?;
+    let positions = positions(&mut g)?;
+    let files = g.source_files()?;
+    g.program("program", entry, &positions, files)?;
+    Ok(g)
+}
+
+/// Whether the scenario runs over the hosts of an inventory. Only then its
+/// program or library holds the code that reads one.
+fn takes_inventory(plan: &Plan) -> bool {
+    plan.scenario.params.iter().any(
+        |p| matches!(&plan.variables[p.var as usize].ty, Type::Record(name) if name == INVENTORY),
+    )
 }
 
 fn generator<'a>(
