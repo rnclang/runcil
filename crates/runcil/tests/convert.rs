@@ -7361,6 +7361,30 @@ const ROWS: &[Row] = &[
         ],
         lacks: &[],
     },
+    Row {
+        name: "a directory with a mode below one that can be missing",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  tasks:\n    - file: {path: /srv/web, state: directory, mode: \"0700\"}\n    - file: {path: /srv/web/a/b, state: directory, mode: \"0755\"}\n    - file: {path: /srv/web/c, state: directory, mode: \"0700\"}\n    - file: {path: /srv/web/d, state: directory, owner: app}\n",
+            ),
+            (
+                "q.yml",
+                "- hosts: all\n  vars: {dir: /srv}\n  tasks:\n    - file: {path: \"{{ dir }}\", state: directory, group: app}\n",
+            ),
+        ],
+        paths: &["p.yml", "q.yml"],
+        status: 0,
+        has: &[
+            "p.yml:5: note: mode, owner and group of a directory do not reach the directories that the step creates above it",
+        ],
+        lacks: &[
+            "p.yml:3: note: mode",
+            "p.yml:4: note: mode",
+            // The report has the note once.
+            "p.yml:6: note: mode",
+        ],
+    },
 ];
 
 #[test]

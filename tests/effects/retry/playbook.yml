@@ -1,0 +1,20 @@
+# One command succeeds at the third try. The other one always fails, and its
+# condition is true after the first try.
+- name: Try commands again
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Wait for the service
+      command: ask-service
+      register: service
+      until: service.rc == 0
+      retries: 5
+      delay: 0
+
+    - name: Expect a refusal
+      command: ask-locked
+      register: locked
+      until: locked.rc == 1
+      retries: 3
+      delay: 0
+      ignore_errors: true

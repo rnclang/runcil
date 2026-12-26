@@ -1,4 +1,5 @@
 config-files.yml:12: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
 config-files.yml:19: note: if regexp of lineinfile finds several lines of the file, the step fails, and Ansible replaces the last of them
+config-files.yml:40: note: mode, owner and group of a directory do not reach the directories that the step creates above it, which get the mode 0o755, and in Ansible they do: this holds for every directory
 config-files.yml:40: note: a loop ends at the first item that fails, and in Ansible the other items run before the task fails: this holds for every loop. maxFailures lets more items run
 config-files.yml:63: not converted: the mode 644 is a decimal number; write it as "0644"

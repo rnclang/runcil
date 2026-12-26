@@ -1,0 +1,6 @@
+1 succeeds
+1 calls ask-service 3
+1 calls ask-locked 1
+2 succeeds
+2 calls ask-service 3
+2 calls ask-locked 1

@@ -1,0 +1,10 @@
+1 fails Migrate the data
+1 writes /srv/service.conf
+1 calls stop-workers 1
+1 calls migrate-data 1
+1 calls mark-data 0
+1 calls start-workers 1
+1 calls restart-service 0
+2 fails Migrate the data
+2 keeps /srv/service.conf
+2 calls start-workers 1

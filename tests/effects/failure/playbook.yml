@@ -1,0 +1,32 @@
+# A task fails and nothing rescues it: the tasks of always run, the later ones
+# do not, and the notified handler does not run.
+- name: Fail in the middle
+  hosts: all
+  gather_facts: false
+  handlers:
+    - name: Restart the service
+      command: restart-service
+  tasks:
+    - name: Write the configuration
+      copy:
+        dest: /srv/service.conf
+        content: "port 80\n"
+        mode: "0600"
+      notify: Restart the service
+
+    - name: Migrate
+      block:
+        - name: Stop the workers
+          command: stop-workers
+        - name: Migrate the data
+          command: migrate-data
+        - name: Mark the data
+          command: mark-data
+      always:
+        - name: Start the workers
+          command: start-workers
+
+    - name: Write the marker
+      copy:
+        dest: /srv/migrated
+        content: "yes\n"

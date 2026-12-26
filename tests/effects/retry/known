@@ -1,0 +1,4 @@
+# Ansible stops where the condition is true, also after a failure. The step is
+# tried until it succeeds: https://github.com/rnclang/runcil/issues/734
+runcil,direct 1 call "ask-locked": count
+runcil,direct 2 call "ask-locked": count

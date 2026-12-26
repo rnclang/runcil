@@ -1,0 +1,5 @@
+1 succeeds
+1 writes /srv/current
+1 keeps /opt/app/config
+2 succeeds
+2 keeps /srv/current

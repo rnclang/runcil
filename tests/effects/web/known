@@ -1,0 +1,4 @@
+# Ansible gives the mode of a directory also to those that it creates above it:
+# https://github.com/rnclang/runcil/issues/740
+runcil,direct 1 /srv/web: mode
+runcil,direct 2 /srv/web: mode

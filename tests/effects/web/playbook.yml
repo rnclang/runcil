@@ -1,0 +1,31 @@
+# Two files notify one handler. The second run changes nothing, so the server
+# is not told again.
+- name: Configure the web server
+  hosts: all
+  gather_facts: false
+  vars:
+    root: /srv/web
+    port: 8080
+    sites: [shop, blog]
+  handlers:
+    - name: Reload the server
+      command: reload-web --graceful
+  tasks:
+    - name: Create the directory of the sites
+      file:
+        path: "{{ root }}/conf.d"
+        state: directory
+        mode: "0750"
+
+    - name: Write the list of the sites
+      template:
+        src: sites.conf.j2
+        dest: "{{ root }}/conf.d/sites.conf"
+        mode: "0640"
+      notify: Reload the server
+
+    - name: Write the main configuration
+      template:
+        src: main.conf.j2
+        dest: "{{ root }}/main.conf"
+      notify: Reload the server

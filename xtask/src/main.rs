@@ -3,6 +3,7 @@
 //! Run them with `cargo xtask <task>`.
 
 mod archive;
+mod effects;
 #[cfg(test)]
 mod fixture;
 mod kit;
@@ -47,6 +48,12 @@ Tasks:
                        archives of toolchain.lock. It refuses the variable
                        RUNCIL_SPEC_DIR, parts that lock would refuse, and a
                        tag of another version. It needs zstd
+  outcome <ansible|program> <status> <log>
+                       Print how a run of ansible-playbook or of a program
+                       ended, from its exit status and its output
+  effects <case> <dir> <target>...
+                       Compare the machines <dir>/<target> with the one of
+                       Ansible, <dir>/ansible, for a case of tests/effects/
   help                 Print this text
 ";
 
@@ -60,6 +67,8 @@ fn main() -> ExitCode {
         Some("spec") => spec(&args[1..]),
         Some("lock") => lock(&args[1..]),
         Some("release") => release(&args[1..]),
+        Some("outcome") => outcome(&args[1..]),
+        Some("effects") => effects(&args[1..]),
         Some("kit") => match args.get(1..).unwrap_or_default() {
             [flag, host] if flag == "--host" => kit::kit(host),
             other => Err(format!("unknown arguments of kit: {other:?}\n\n{USAGE}")),
@@ -114,6 +123,36 @@ fn release(args: &[String]) -> Result<()> {
         ["--target", target] => release::release(&root(), target, None),
         ["--target", target, "--tag", tag] => release::release(&root(), target, Some(tag)),
         _ => Err(format!("unknown arguments of release: {args:?}\n\n{USAGE}")),
+    }
+}
+
+/// The arguments of `outcome`.
+fn outcome(args: &[String]) -> Result<()> {
+    let [tool, status, log] = args else {
+        return Err(format!("unknown arguments of outcome: {args:?}\n\n{USAGE}"));
+    };
+    let status = status
+        .parse()
+        .map_err(|_| format!("no exit status: {status:?}"))?;
+    let bytes = std::fs::read(log).map_err(|e| format!("{log}: {e}"))?;
+    let log = String::from_utf8_lossy(&bytes);
+    let outcome = match tool.as_str() {
+        "ansible" => effects::of_ansible(status, &log)?,
+        "program" => effects::of_program(status, &log)?,
+        _ => return Err(format!("unknown tool {tool:?}\n\n{USAGE}")),
+    };
+    println!("{outcome}");
+    Ok(())
+}
+
+/// The arguments of `effects`.
+fn effects(args: &[String]) -> Result<()> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [case, dir, targets @ ..] if !targets.is_empty() => {
+            effects::effects(Path::new(case), Path::new(dir), targets)
+        }
+        _ => Err(format!("unknown arguments of effects: {args:?}\n\n{USAGE}")),
     }
 }
 

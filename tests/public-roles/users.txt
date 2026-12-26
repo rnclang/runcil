@@ -17,6 +17,7 @@ users/tasks/manage_user_home.yml:3: not converted: a mode that a text gives is n
 users/tasks/manage_user_home.yml:11: note: the variable users_home became the parameter users_home
 users/tasks/manage_user_home.yml:11: note: the variable user became the parameter user
 users/tasks/manage_user_home.yml:11: note: the variable users_group became the parameter users_group
+users/tasks/manage_user_home.yml:11: note: mode, owner and group of a directory do not reach the directories that the step creates above it, which get the mode 0o755, and in Ansible they do: this holds for every directory
 users/tasks/manage_user_home.yml:19: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
 users/tasks/manage_user_home.yml:29: not converted: the loop with_dict is not converted
 users/tasks/manage_user_home.yml:39: not converted: exclusive that a variable decides is not converted

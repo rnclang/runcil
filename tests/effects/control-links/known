@@ -1,0 +1,7 @@
+# Injected by inject.sh, and the comparison has to find it:
+# https://github.com/rnclang/runcil/issues/738
+runcil,direct 1 /srv/one: hard links
+runcil,direct 1 /srv/two: hard links
+runcil,direct 1 /srv/two: written
+runcil,direct 2 /srv/one: hard links
+runcil,direct 2 /srv/two: hard links

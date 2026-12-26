@@ -1,0 +1,5 @@
+restart-service
+stop-workers
+migrate-data
+mark-data
+start-workers

@@ -1,3 +1,4 @@
 roles/webserver/tasks/main.yml:2: note: these files are for no system that the converter knows, and are left out: FreeBSD.yml
+roles/webserver/tasks/main.yml:10: note: mode, owner and group of a directory do not reach the directories that the step creates above it, which get the mode 0o755, and in Ansible they do: this holds for every directory
 roles/webserver/tasks/main.yml:17: note: a loop ends at the first item that fails, and in Ansible the other items run before the task fails: this holds for every loop. maxFailures lets more items run
 roles/webserver/tasks/main.yml:23: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes

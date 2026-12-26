@@ -10,6 +10,7 @@ roles/nginx/defaults/main.yml:13: note: no file of the role reads the default ng
 roles/nginx/tasks/install.yml:1: note: the variable nginx_package became the parameter nginx_package
 roles/nginx/tasks/install.yml:6: note: the variable nginx_log_dir became the parameter nginx_log_dir
 roles/nginx/tasks/install.yml:6: note: the variable nginx_user became the parameter nginx_user
+roles/nginx/tasks/install.yml:6: note: mode, owner and group of a directory do not reach the directories that the step creates above it, which get the mode 0o755, and in Ansible they do: this holds for every directory
 roles/nginx/tasks/site.yml:1: note: the variable item became the parameter item
 roles/nginx/tasks/site.yml:6: note: the variable nginx_conf_dir became the parameter nginx_conf_dir
 roles/app/tasks/release.yml:1: note: the variable app_version became the parameter app_version
