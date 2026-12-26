@@ -2,7 +2,7 @@
 # Writes the state of this machine to /effects/state/: every path with its
 # metadata (N.files), the hash of every regular file (N.hashes), the extended
 # attributes (N.attributes), and in lines (N.lines) the packages and, with
-# systemd, the units and what they do.
+# systemd, the units with what they do, and the file systems below /srv.
 # xtask/src/effects.rs describes the formats. /effects/ignore names the paths
 # that are left out.
 #
@@ -36,5 +36,7 @@ rm "$out.list"
         systemctl list-unit-files --no-legend --no-pager | awk '{ print "unit", $1, "is", $2 }'
         systemctl list-units --all --plain --no-legend --no-pager --type service,socket,timer |
             awk '{ print "unit", $1, $2, $3, $4 }'
+        findmnt --noheadings --raw --output TARGET,FSTYPE,OPTIONS |
+            awk '$1 ~ "^/srv/" { print "mount", $0 }'
     fi
 } | sort >"$out.lines"

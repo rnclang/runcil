@@ -1,0 +1,1 @@
+Ansible also removes the empty directory of the mount, and the step leaves it

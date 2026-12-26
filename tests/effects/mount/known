@@ -1,0 +1,4 @@
+# Ansible also removes the directory of a mount that goes away:
+# docs/convert.md, "Modules"
+runcil,direct 1 /srv/old: exists
+runcil,direct 2 /srv/old: exists

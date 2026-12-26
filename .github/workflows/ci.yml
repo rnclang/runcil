@@ -298,15 +298,16 @@ jobs:
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
           sh tests/run-converted.sh "$PWD/target/debug/runcil" linux/amd64
 
-      # A few cases show that a pull request keeps the effects. The other
-      # ones run at night and by label (effects.yml).
+      # A few cases on one system show that a pull request keeps the effects.
+      # The other ones run at night and by label (effects.yml).
       - name: Compare the effects of playbooks with Ansible
         if: runner.os == 'Linux'
         env:
           EFFECTS_REPORT: ${{ runner.temp }}/effects
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
-          sh tests/compare-effects.sh "$PWD/target/debug/runcil" web link retry control-file
+          EFFECTS_SYSTEMS=debian sh tests/compare-effects.sh "$PWD/target/debug/runcil" \
+            web link retry control-file
 
       - name: Keep the states of a case that failed
         if: failure() && runner.os == 'Linux'

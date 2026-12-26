@@ -572,6 +572,12 @@ pub fn playbooks(seed: u64, count: u64, dir: &Path) -> Result<(), String> {
             ("bin/say", "#!/bin/sh\nprintf '%s\\n' \"$1\"\n", 0o755),
             ("bin/fail-it", "#!/bin/sh\nexit 3\n", 0o755),
             ("no-direct", "the conversion is the same\n", 0o644),
+            // Some of them work on their machine from another one.
+            (
+                "systems",
+                if seed % 4 == 0 { "ssh\n" } else { "debian\n" },
+                0o644,
+            ),
         ];
         let others = others.iter().map(|(name, text)| (&**name, &**text, 0o644));
         for (name, text, mode) in files.into_iter().chain(others) {

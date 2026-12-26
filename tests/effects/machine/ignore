@@ -12,6 +12,11 @@
 /var/lib/systemd
 /var/log/journal
 /var/log/wtmp
+# What a login over SSH writes. Ansible asks for a terminal, and only then a
+# login is in the first of them.
+/var/log/wtmp.db
+/var/lib/lastlog
+/var/log/lastlog
 # Logs and databases of the package managers, which hold the time of a change.
 # snapshot.sh asks the package manager itself which packages are there.
 /usr/lib/sysimage/rpm

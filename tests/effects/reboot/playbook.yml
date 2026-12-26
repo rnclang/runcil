@@ -1,0 +1,21 @@
+# A restart in the middle of a play. The machine notes each of its starts.
+- name: Restart after a change
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Write a setting of the kernel
+      copy:
+        dest: /etc/modules-load.d/app.conf
+        content: "loop\n"
+      register: setting
+
+    - name: Note the change
+      command: note changed
+      when: setting is changed
+
+    - name: Restart the machine
+      reboot:
+      when: setting is changed
+
+    - name: Go on
+      command: note goes on

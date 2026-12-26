@@ -1,0 +1,5 @@
+1 succeeds
+1 writes /etc/fstab
+1 has /srv/data
+2 succeeds
+2 keeps /etc/fstab

@@ -13,5 +13,9 @@ RUN apt-get update \
     && python3 -m venv /opt/ansible \
     && /opt/ansible/bin/pip install --no-cache-dir ansible-core==2.22.1
 
+# Version 2.2.2, for mount, from its source as in alpine.Dockerfile
+ADD https://github.com/ansible-collections/ansible.posix.git#e98d9a0756458be1ac710988498000973889075c \
+    /usr/share/ansible/collections/ansible_collections/ansible/posix
+
 COPY attributes.py call.sh ignore run.sh serve.py snapshot.sh /effects/
 RUN mkdir /effects/state /effects/tmp && : >/effects/calls
