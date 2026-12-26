@@ -1,0 +1,5 @@
+- name: check second
+  command: note check-second
+
+- name: restart second
+  command: note restart-second

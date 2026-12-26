@@ -223,8 +223,10 @@ fn calls(run: usize, ansible: &[String], other: &[String]) -> Vec<Difference> {
     if out.is_empty() && ansible != other {
         out.push(Difference {
             run,
-            effect: "calls: order".into(),
-            values: format!("ansible {ansible:?}, runcil {other:?}"),
+            // The order is a part of the effect, so that a known difference
+            // accepts this order and no other one.
+            effect: format!("calls: order {}", other.join(", ")),
+            values: format!("ansible {}", ansible.join(", ")),
         });
     }
     out
@@ -268,7 +270,8 @@ fn compare(ansible: &Machine, other: &Machine, times: &BTreeSet<String>) -> Vec<
 }
 
 /// Reads the known differences of a case: `TARGET[,TARGET] RUN EFFECT` in a
-/// line, below a comment with the reason and the address of an issue.
+/// line, below a comment with the reason and the address of an issue, or the
+/// document that describes the difference.
 fn known(text: &str) -> Result<Vec<Known>> {
     let mut out = Vec::new();
     let mut reason = String::new();
@@ -287,9 +290,12 @@ fn known(text: &str) -> Result<Vec<Known>> {
         if line.trim().is_empty() {
             continue;
         }
-        if !reason.contains("/issues/") {
+        if !["/issues/", "docs/convert.md"]
+            .iter()
+            .any(|a| reason.contains(a))
+        {
             return Err(format!(
-                "known:{number}: a comment above gives the reason and the address of an issue"
+                "known:{number}: a comment above gives the reason, and the address of an issue or docs/convert.md"
             ));
         }
         used = true;
@@ -643,7 +649,7 @@ mod tests {
         let list = |calls: &[&str]| calls.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
         let found = calls(1, &list(&["a", "b"]), &list(&["b", "a"]));
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].effect, "calls: order");
+        assert_eq!(found[0].effect, "calls: order b, a");
     }
 
     #[test]

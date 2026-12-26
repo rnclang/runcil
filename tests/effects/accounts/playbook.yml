@@ -1,0 +1,47 @@
+# Real accounts: both sides call the tools of the system, so the databases of
+# the users and the groups have to be alike.
+- name: Create the accounts
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Create the group
+      group:
+        name: deploy
+        gid: 2100
+
+    - name: Create the user
+      user:
+        name: app
+        uid: 2101
+        group: deploy
+        groups: [adm, mail]
+        shell: /bin/bash
+        home: /srv/app
+
+    - name: Create a user of the system
+      user:
+        name: worker
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+
+    - name: Give the user a directory
+      file:
+        path: /srv/data
+        state: directory
+        owner: app
+        group: deploy
+        mode: "0750"
+
+    - name: Write a file of the user
+      copy:
+        dest: /srv/data/config
+        content: "x\n"
+        owner: app
+        group: deploy
+        mode: "0640"
+
+    - name: Remove an account
+      user:
+        name: former
+        state: absent
