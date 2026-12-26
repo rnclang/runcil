@@ -311,12 +311,16 @@ fn reason(error: &ureq::Error) -> String {
 }
 
 /// A URL with the scheme `http` or `https`, a host, and no user.
-fn parse(url: &str) -> Option<Uri> {
+fn place(url: &str) -> Option<Uri> {
     let uri: Uri = url.parse().ok()?;
     let known = matches!(uri.scheme_str(), Some("http" | "https"));
     let authority = uri.authority()?.as_str();
-    (known && !authority.contains('@') && uri.query().is_none() && !uri.host()?.is_empty())
-        .then_some(uri)
+    (known && !authority.contains('@') && !uri.host()?.is_empty()).then_some(uri)
+}
+
+/// A URL that this tool puts together. It has no query either.
+fn parse(url: &str) -> Option<Uri> {
+    place(url).filter(|uri| uri.query().is_none())
 }
 
 /// The place that a server sends the tool to. The token goes there too, so
@@ -329,9 +333,9 @@ fn follow(from: &Uri, to: &str) -> Result<Uri, String> {
     ) {
         (true, Some(host)) => {
             let scheme = if secure(from) { "https" } else { "http" };
-            parse(&format!("{scheme}://{host}{to}"))
+            place(&format!("{scheme}://{host}{to}"))
         }
-        _ => parse(to),
+        _ => place(to),
     };
     let to = to.ok_or("it was sent to a place that is no URL")?;
     if secure(from) && !secure(&to) {
@@ -397,8 +401,8 @@ fn read(path: &std::path::Path, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 /// What the certificate of the server has to lead to: a certificate of
-/// `VAULT_CACERT`, or without it one of the store of the machine. A machine
-/// without a store gets the roots that the tool carries.
+/// `VAULT_CACERT`, or without it one of the store of the machine or one that
+/// the tool carries (network.md, section 3.1).
 fn roots(variables: Variables<'_>) -> Result<RootCerts, String> {
     let given = |name| {
         variables(name)
@@ -421,10 +425,10 @@ fn roots(variables: Variables<'_>) -> Result<RootCerts, String> {
         .chain(stores)
         .find(|path| path.exists());
     let found = store.and_then(|path| read(&path, LARGEST_STORE).ok());
-    Ok(match certificates(&found.unwrap_or_default()) {
-        found if found.is_empty() => RootCerts::WebPki,
-        found => found.into(),
-    })
+    let own = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter();
+    let mut all: Vec<_> = own.map(|root| Certificate::from_der(root)).collect();
+    all.extend(certificates(&found.unwrap_or_default()));
+    Ok(all.into())
 }
 
 /// The certificates of a text in PEM. One that cannot be read is passed over.

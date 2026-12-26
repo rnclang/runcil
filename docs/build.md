@@ -160,7 +160,9 @@ runcil build -o site --target linux/amd64 --manifest site.manifest.json site.rcl
 | `entry`, `files` | The entry file, and the SHA-256 of every file of the project that is in the program, as in the [record of a run](https://github.com/rnclang/rnclang/blob/master/spec/tool.md) |
 
 With `--manifest`, `runcil` compares the files of the kit and of the pack with
-their digests before it builds, and a damaged one ends the command.
+their digests before it builds, and a damaged one ends the command. It takes no
+program from the build cache then: the cache does not know which files a
+program was made of.
 
 The manifest has no time, no path of the machine that built it and no digest of
 the kit, which is another one on each system. So a second build gives the same

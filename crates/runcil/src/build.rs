@@ -175,8 +175,10 @@ pub fn build(args: &[&str]) -> Result<u8, Failure> {
     }
     let ir = rcl_llvm::generate_with_resources(&plan, &set.pack, &input.store).map_err(llvm)?;
     let read = |path: &Path| std::fs::read(path).map_err(|e| unreadable(path, &e));
-    // Only a program goes into the cache.
-    let bytes = if options.emit == Emit::Bin && !options.no_cache {
+    // Only a program goes into the cache. A manifest vouches for the parts of
+    // this build, and the cache does not know which files a program came from.
+    let known = options.emit == Emit::Bin && !options.no_cache && options.manifest.is_none();
+    let bytes = if known {
         let key = set.key(&ir, options.link);
         let (program, _held) = cache.hold(&key, |work| set.build(&ir, options.link, stop, work))?;
         read(&program)?

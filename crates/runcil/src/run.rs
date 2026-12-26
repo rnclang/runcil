@@ -161,7 +161,7 @@ pub fn run(args: &[&str]) -> Result<u8, Failure> {
         let interface = Interface::of(&input.checked.plan);
         let program = remote::Program {
             bytes: &program,
-            args: remote::Args::new(&interface, &args, input.inventory, show)?,
+            args: remote::Args::new(&interface, &input.manifest, &args, input.inventory, show)?,
         };
         return place.run(&program, show, &|| {
             crate::secrets::gather(&interface, &input.manifest, &input.root, &args)
@@ -372,7 +372,7 @@ fn built(path: &Path, options: &Options<'_>) -> Result<u8, Failure> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .map_err(|e| not_started(path, &e))?;
+        .map_err(|e| Failure::Input(format!("{} cannot be started: {e}", path.display())))?;
     let described = output.status.success().then_some(&output.stdout);
     let interface = described.and_then(|text| Interface::described(text));
     let interface = interface.ok_or_else(|| {
@@ -392,7 +392,7 @@ fn built(path: &Path, options: &Options<'_>) -> Result<u8, Failure> {
         let show = !events_json(&options.program) && !events_json(options.scenario);
         let program = remote::Program {
             bytes: &bytes,
-            args: remote::Args::new(&interface, &args, None, show)?,
+            args: remote::Args::new(&interface, &manifest, &args, None, show)?,
         };
         return place.run(&program, show, &|| {
             crate::secrets::gather(&interface, &manifest, &root, &args)

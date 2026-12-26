@@ -3,7 +3,8 @@
 # rr_files writes the files of the arguments, rr_program runs its own arguments
 # with those of the program, and rr_check does the same with those of the check.
 # rr_functions is the text of who.sh. rr_plain is 1 if the terminal of the
-# person has no colors.
+# person has no colors, and rr_prints is 1 if the program only prints a text
+# such as its help.
 rr_base make
 rr_run=$rr_dir/runs/$rr_id
 printf 'dir %s\n' "$rr_run"
@@ -13,7 +14,7 @@ if [ ! -e "$rr_run/report" ]; then
 	rr_e=$( (printf x >"programs/$rr_digest.used") 2>&1) || rr_fail "$rr_e"
 	[ -x "programs/$rr_digest" ] || rr_fail "the program is not there any longer"
 	rr_e=$(mkdir -p "$rr_run" 2>&1) || rr_fail "$rr_e"
-	rr_files || rr_fail "the directory $rr_run cannot be written"
+	rr_files && { [ "$rr_prints" != 1 ] || : >"$rr_run/prints"; } || rr_fail "the directory $rr_run cannot be written"
 	# rr_try ARGUMENT...: lets the program check its command line.
 	rr_try() {
 		rr_e=$(cd "${rr_home:-.}" 2>&1 && "$rr_dir/programs/$rr_digest" --runcil:check "$@" 2>&1 </dev/null)
@@ -70,8 +71,10 @@ umask '$rr_umask'
 if [ -n "$1" ]; then cd "$1" || exit; else cd || cd /; fi
 shift
 exec "$@"'
+		# A shell may close a descriptor that an earlier exec opened, and ksh93
+		# does it. So the last exec names it too.
 		[ "$rr_secrets" != 1 ] || rr_begin="exec 3<&0
-$rr_begin"
+$rr_begin 3<&3"
 		(
 			trap '' HUP
 			[ "$rr_plain" != 1 ] || export NO_COLOR=1

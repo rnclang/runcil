@@ -337,7 +337,7 @@ the secret in it, without `data/`. An engine of version 1 needs `kv: 1`.
 | `VAULT_SECRET_ID` or `VAULT_SECRET_ID_FILE` | The secret id for this login, or a file with it. A role can do without |
 | `VAULT_APPROLE_MOUNT` | The path of AppRole on the server. Without it `approle` |
 | `VAULT_NAMESPACE` | The namespace, if the server has them |
-| `VAULT_CACERT` | A file with the certificate of your authority, in PEM. Without it, `run` trusts the certificate store of the machine: the file that `SSL_CERT_FILE` names or the one of the system |
+| `VAULT_CACERT` | A file with the certificate of your authority, in PEM. Without it, `run` trusts the authorities of Mozilla, which it carries, and those in the certificate store of the machine: the file that `SSL_CERT_FILE` names or the one of the system |
 
 On macOS, an authority that is only in the keychain is not in that store.
 Name its file with `VAULT_CACERT`.

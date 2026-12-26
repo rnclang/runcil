@@ -3,6 +3,7 @@
 //! without `ssh`.
 
 use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
@@ -61,11 +62,15 @@ impl Host {
     }
 
     /// The program that takes a script, without its arguments, and what it
-    /// runs.
-    fn command(&self, words: &str, large: bool) -> Command {
+    /// runs. `hidden` are variables that a process of this machine does not
+    /// get. `ssh` passes none of them on.
+    fn command(&self, words: &str, large: bool, hidden: &[OsString]) -> Command {
         if self.local() {
             let mut command = Command::new("sh");
             command.args(["-c", words]);
+            for name in hidden {
+                command.env_remove(name);
+            }
             // The run and the shell that waits for it are in a session of
             // their own: no signal of this terminal reaches them.
             // SAFETY: setsid(2) is safe between fork and exec, and the child
@@ -97,8 +102,9 @@ impl Host {
     }
 
     /// Starts a call that runs `script`. `large` is for a call that sends a
-    /// program.
-    pub fn call(&self, script: &str, large: bool) -> Result<Call, Failure> {
+    /// program, and `hidden` names variables that hold secrets. The error is a
+    /// text for a person.
+    pub fn call(&self, script: &str, large: bool, hidden: &[OsString]) -> Result<Call, String> {
         let mark = mark();
         let script = format!("rr_mark={mark}\n{script}");
         // The shell must not read what comes behind the script. So it gets the
@@ -107,12 +113,12 @@ impl Host {
         let words = format!("eval \"$(dd bs=1 count={size} 2>/dev/null)\"");
         let program = if self.local() { "sh" } else { "ssh" };
         let mut child = self
-            .command(&words, large)
+            .command(&words, large, hidden)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| Failure::Error(format!("the program {program} did not start: {e}")))?;
+            .map_err(|e| format!("the program {program} did not start: {e}"))?;
         let mut said = child.stderr.take().expect("the errors are a pipe");
         let said = std::thread::spawn(move || {
             let mut text = Vec::new();
