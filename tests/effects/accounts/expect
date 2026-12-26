@@ -1,0 +1,8 @@
+1 succeeds
+1 writes /etc/passwd
+1 writes /etc/group
+1 writes /srv/data/config
+2 succeeds
+2 keeps /etc/passwd
+2 keeps /etc/shadow
+2 keeps /srv/data/config

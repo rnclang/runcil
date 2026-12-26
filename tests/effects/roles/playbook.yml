@@ -1,0 +1,17 @@
+# Two roles with defaults, handlers and an included file of tasks. A handler of
+# a role runs at the end of the play in Ansible.
+- name: Install two services
+  hosts: all
+  gather_facts: false
+  vars:
+    first_port: 81
+  pre_tasks:
+    - name: Say that it begins
+      command: note begin
+  roles:
+    - first
+    - role: second
+      second_name: other
+  post_tasks:
+    - name: Say that it ends
+      command: note end

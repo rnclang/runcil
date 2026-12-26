@@ -1,0 +1,7 @@
+1 succeeds
+1 writes /srv/first/conf
+1 writes /srv/other.conf
+1 calls note 6
+2 succeeds
+2 keeps /srv/first/conf
+2 calls note 2

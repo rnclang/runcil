@@ -1,0 +1,3 @@
+# The handlers of a role run at the end of its module, and in Ansible at the end
+# of the play: docs/convert.md, "Order"
+runcil,direct 1 calls: order

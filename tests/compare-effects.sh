@@ -12,13 +12,16 @@
 # A case is a directory of tests/effects/:
 #   playbook.yml  the playbook, for the hosts all. Every task has a name
 #   expect        what Ansible does, so that a case shows its subject
-#   known         differences that are known, each with a reason and an issue.
-#                 One that does not occur any more is an error
+#   known         differences that are known, each with a reason and an issue,
+#                 or docs/convert.md if it is described there. One that does
+#                 not occur any more is an error
 #   report        lines that the report of convert has to have
 #   commands      names of commands that only note how they are called. A
 #                 program bin/NAME of the case runs after the note
 #   setup.sh      prepares each machine before the first run
 #   times         paths whose modification time counts
+#   www           files that a server on 127.0.0.1:8080 of the machine has. A
+#                 request is a call, such as `GET /tool 200`
 #   no-direct     why the playbook does not run as it is
 #   inject.sh     for a control: it changes the sides of Runcil after run 1, and
 #                 known names what the comparison has to find
@@ -85,6 +88,12 @@ start() {
     fi
     if [ -f "$case/setup.sh" ]; then
         $docker exec "$container" sh -eu /effects/case/setup.sh </dev/null
+    fi
+    if [ -d "$case/www" ]; then
+        $docker exec --detach --env PYTHONDONTWRITEBYTECODE=1 "$container" \
+            python3 /effects/serve.py
+        $docker exec "$container" timeout 20 bash -c \
+            'until : </dev/tcp/127.0.0.1/8080; do sleep 0.1; done' 2>/dev/null
     fi
     $docker exec "$container" /effects/snapshot.sh 0
 }

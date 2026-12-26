@@ -1,0 +1,30 @@
+# Requests to a server on the machine: which ones a run sends, and what it does
+# with a file that it has.
+- name: Fetch files
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Fetch a file with a checksum
+      get_url:
+        url: http://127.0.0.1:8080/tool
+        dest: /srv/tool
+        mode: "0755"
+        checksum: sha256:bf664cf84f00f6ed76164c8457fdeaf8e4dee547226e9ffcf8274e2d2246fed9
+
+    - name: Ask for the state
+      uri:
+        url: http://127.0.0.1:8080/state
+        return_content: true
+      register: state
+
+    - name: Write the state
+      copy:
+        dest: /srv/state
+        content: "{{ state.content }}"
+
+    - name: Unpack an archive
+      unarchive:
+        src: /srv/in/app.tar.gz
+        dest: /srv/app
+        remote_src: true
+        creates: /srv/app/bin/run

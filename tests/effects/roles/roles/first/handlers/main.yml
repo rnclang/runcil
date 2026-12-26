@@ -1,0 +1,2 @@
+- name: restart first
+  command: note restart-first

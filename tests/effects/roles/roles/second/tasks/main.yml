@@ -1,0 +1,16 @@
+- name: Look for an old configuration
+  stat:
+    path: "/srv/{{ second_name }}.conf"
+  register: old
+
+- name: Tell about a new one
+  command: "note new {{ second_name }}"
+  when: not old.stat.exists
+
+- name: Write the second configuration
+  copy:
+    dest: "/srv/{{ second_name }}.conf"
+    content: "name {{ second_name }}\n"
+  notify:
+    - restart second
+    - check second

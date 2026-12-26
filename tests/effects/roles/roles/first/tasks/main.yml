@@ -1,0 +1,16 @@
+- name: Create the directory of the first service
+  file:
+    path: /srv/first
+    state: directory
+
+- name: Write the first configuration
+  template:
+    src: first.conf.j2
+    dest: /srv/first/conf
+  notify: restart first
+
+- name: Write the parts
+  include_tasks: part.yml
+  loop: "{{ first_parts }}"
+  loop_control:
+    loop_var: part

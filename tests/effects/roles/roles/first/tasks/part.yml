@@ -1,0 +1,4 @@
+- name: Write a part
+  copy:
+    dest: "/srv/first/{{ part }}"
+    content: "{{ part }} {{ first_port }}\n"

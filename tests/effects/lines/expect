@@ -1,0 +1,10 @@
+1 succeeds
+1 writes /etc/app.conf
+1 writes /etc/app.env
+1 writes /etc/hosts.extra
+1 writes /etc/hosts.old
+2 succeeds
+2 keeps /etc/app.conf
+2 keeps /etc/app.env
+2 keeps /etc/hosts.extra
+2 keeps /etc/hosts.old

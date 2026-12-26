@@ -1,0 +1,41 @@
+# Lines and blocks of files that other programs own, on a file that is there
+# and on one that is not.
+- name: Edit configuration files
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Replace a setting
+      lineinfile:
+        path: /etc/app.conf
+        regexp: "^#?port "
+        line: "port 8080"
+
+    - name: Add a setting at the end
+      lineinfile:
+        path: /etc/app.conf
+        line: "log /var/log/app.log"
+
+    - name: Remove a setting
+      lineinfile:
+        path: /etc/app.conf
+        regexp: "^debug"
+        state: absent
+
+    - name: Create a file with one line
+      lineinfile:
+        path: /etc/app.env
+        line: "MODE=production"
+        create: true
+        mode: "0600"
+
+    - name: Keep a block
+      blockinfile:
+        path: /etc/hosts.extra
+        block: |
+          10.0.0.1 one
+          10.0.0.2 two
+
+    - name: Remove a block
+      blockinfile:
+        path: /etc/hosts.old
+        state: absent

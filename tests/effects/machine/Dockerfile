@@ -8,5 +8,5 @@ RUN apt-get update \
     && python3 -m venv /opt/ansible \
     && /opt/ansible/bin/pip install --no-cache-dir ansible-core==2.22.1
 
-COPY snapshot.sh run.sh call.sh /effects/
+COPY snapshot.sh run.sh call.sh serve.py /effects/
 RUN mkdir /effects/state /effects/tmp && : >/effects/calls

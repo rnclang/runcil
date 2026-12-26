@@ -1,0 +1,7 @@
+1 succeeds
+1 writes /srv/tool
+1 writes /srv/app/bin/run
+1 calls GET 2
+2 succeeds
+2 keeps /srv/tool
+2 keeps /srv/app/bin/run
