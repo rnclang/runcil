@@ -634,6 +634,11 @@ pub fn moved<'a>(interface: &Interface, manifest: &Manifest, args: &[&'a str]) -
     moved
 }
 
+/// Whether the arguments ask the program for events as JSON.
+pub fn events_json(interface: &Interface, args: &[&str]) -> bool {
+    CommandLine::of(interface, args).json
+}
+
 /// What the command line of a program says about its secrets, and about the
 /// time to obtain them.
 struct CommandLine<'a> {
@@ -642,6 +647,8 @@ struct CommandLine<'a> {
     /// Whether the program prints its help, its version or its tags, and
     /// runs nothing.
     prints: bool,
+    /// Whether the report is a stream of events as JSON.
+    json: bool,
     /// Whether the arguments or the hosts come from something that can be
     /// read only once. Then the program cannot check them before its run.
     once: bool,
@@ -660,6 +667,7 @@ impl<'a> CommandLine<'a> {
         let mut line = CommandLine {
             secrets: HashMap::new(),
             prints: false,
+            json: false,
             once: false,
             more: None,
             options: Vec::new(),
@@ -711,6 +719,7 @@ impl<'a> CommandLine<'a> {
                     }
                 }
                 "args-file" | "inventory" => line.once |= value.is_some_and(read_once),
+                "events" => line.json = value == Some("json"),
                 _ => {}
             }
         }
@@ -722,7 +731,7 @@ impl<'a> CommandLine<'a> {
 mod tests {
     use std::io::Read;
 
-    use super::{CommandLine, Interface, LARGEST, held, output};
+    use super::{CommandLine, Interface, LARGEST, events_json, held, output};
 
     /// The description has what the tool needs to read the command line.
     #[test]
@@ -754,6 +763,16 @@ mod tests {
         );
         assert!(!line.prints);
         assert!(CommandLine::of(&program, &["--release", "x", "--help"]).prints);
+        // A value can be `--`, which then ends nothing.
+        for (args, json) in [
+            (&["--release", "--", "--events=json"][..], true),
+            (&["--release=--", "--events", "json"], true),
+            (&["--events=lines"], false),
+            (&["--release", "--events=json"], false),
+            (&["--", "--events=json"], false),
+        ] {
+            assert_eq!(events_json(&program, args), json, "{args:?}");
+        }
 
         for other in [
             "",
