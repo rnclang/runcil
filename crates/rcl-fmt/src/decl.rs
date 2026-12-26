@@ -23,7 +23,7 @@ impl Printer<'_> {
     }
 
     fn record(&mut self, record: &Record) {
-        self.attached(&record.directives, &[], 0);
+        self.attached(&record.annotations, &[], 0);
         let mut line = format!("type {}", record.name.name);
         if !record.formals.is_empty() {
             line.push('[');
@@ -56,7 +56,7 @@ impl Printer<'_> {
         self.unit(indent, head.start, head.end, "sessions:");
         let inner = indent + INDENT;
         for s in entries {
-            self.attached(&s.directives, &[], inner);
+            self.attached(&s.annotations, &[], inner);
             let head = format!("{}: {}", s.name.name, s.ty);
             let span = s.header;
             let Some(fields) = &s.settings else {
@@ -107,12 +107,12 @@ impl Printer<'_> {
             previous = kind;
             match decl {
                 Decl::Secret(secret) => {
-                    self.attached(&secret.directives, &[], indent);
+                    self.attached(&secret.annotations, &[], indent);
                     let line = format!("secret {}: {}", secret.name.name, secret.ty);
                     self.unit(indent, secret.span.start, secret.span.end, &line);
                 }
                 Decl::Import(import) => {
-                    self.attached(&import.directives, &[], 0);
+                    self.attached(&import.annotations, &[], 0);
                     let mut line = format!("import {}", self.src(import.path.span));
                     if import.alias.span != import.path.span {
                         line.push_str(" as ");
@@ -121,7 +121,7 @@ impl Printer<'_> {
                     self.unit(0, import.span.start, import.span.end, &line);
                 }
                 Decl::Params(params) => {
-                    self.attached(&params.directives, &[], indent);
+                    self.attached(&params.annotations, &[], indent);
                     let params = &params.entries;
                     let header = params.first().and_then(|entry| match entry {
                         ParamEntry::Named(p) => p.group,
@@ -141,12 +141,12 @@ impl Printer<'_> {
                     }
                 }
                 Decl::Handler(handler) => {
-                    self.attached(&handler.directives, &[], indent);
+                    self.attached(&handler.annotations, &[], indent);
                     let head = format!("handler {}", handler.name.name);
                     self.suite(&head, &handler.body, indent);
                 }
                 Decl::Operation(operation) => {
-                    self.attached(&operation.directives, &[], indent);
+                    self.attached(&operation.annotations, &[], indent);
                     let header = operation.header;
                     let line = format!("operation {}:", operation.name.name);
                     self.unit(indent, header.start, header.end, &line);
@@ -156,31 +156,16 @@ impl Printer<'_> {
                     self.block_end(self.column(header.start), inner);
                 }
                 Decl::Session(s) => {
-                    self.attached(&s.directives, &[], indent);
+                    self.attached(&s.annotations, &[], indent);
                     let head = format!("session {}: {}", s.name.name, s.ty);
                     self.unit(indent, s.header.start, s.header.end, &head);
                 }
                 Decl::Sessions(head, entries) => self.sessions(*head, entries, indent),
                 Decl::Record(record) => self.record(record),
-                Decl::Resources(resources) => {
-                    self.attached(&resources.directives, &[], 0);
-                    let head = resources.header;
-                    self.unit(0, head.start, head.end, "resources:");
-                    for asset in &resources.assets {
-                        let line = format!(
-                            "{}: {} {}",
-                            asset.name.name,
-                            asset.kind.name,
-                            self.src(asset.path.span)
-                        );
-                        self.unit(INDENT, asset.name.span.start, asset.path.span.end, &line);
-                    }
-                    self.block_end(self.column(head.start), INDENT);
-                }
                 Decl::Defaults(defaults) => self.defaults(defaults, indent),
                 Decl::Template(template) => self.template(template),
                 Decl::Test(test) => {
-                    self.attached(&test.directives, &[], 0);
+                    self.attached(&test.annotations, &[], 0);
                     let line = format!("test {}:", self.src(test.name.span));
                     self.unit(0, test.header.start, test.header.end, &line);
                     let end = test.target.last().expect("a template name").span.end;
@@ -197,7 +182,7 @@ impl Printer<'_> {
     }
 
     pub(super) fn defaults(&mut self, defaults: &Defaults, indent: usize) {
-        self.attached(&defaults.directives, &[], indent);
+        self.attached(&defaults.annotations, &[], indent);
         let mut head = String::from("defaults");
         if !defaults.operations.is_empty() {
             head.push_str(" for ");
@@ -238,7 +223,7 @@ impl Printer<'_> {
     }
 
     fn template(&mut self, template: &Template) {
-        self.attached(&template.directives, &[], 0);
+        self.attached(&template.annotations, &[], 0);
         let result = template
             .result
             .as_ref()

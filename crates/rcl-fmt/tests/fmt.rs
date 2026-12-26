@@ -212,14 +212,14 @@ fn inline_properties_get_canonical_commas() {
 }
 
 #[test]
-fn directives_and_prefixes_stay_with_their_owner() {
+fn annotations_and_prefixes_stay_with_their_owner() {
     for (source, want) in [
-        // Entries of params and values blocks take directives.
+        // Entries of params and values blocks take annotations.
         (
             "params:\n    ## Legacy.\n    @build(arch):\"arm64\"\n    legacy: bool = false\nvalues:\n    @nolint(hardcoded-path):'fixed'\n    dir: \"/etc\"\n    other: 1\n",
             "params:\n    ## Legacy.\n    @build(arch): \"arm64\"\n    legacy: bool = false\nvalues:\n    @nolint(hardcoded-path): 'fixed'\n    dir: \"/etc\"\n    other: 1\n",
         ),
-        // The empty line between declarations stands before the directives.
+        // The empty line between declarations stands before the annotations.
         (
             "import \"./lib.rcl\" as lib\n@build(os): \"linux\"\ntemplate motd:\n    text: \"hi\"\n",
             "import \"./lib.rcl\" as lib\n\n@build(os): \"linux\"\ntemplate motd:\n    text: \"hi\"\n",
@@ -385,7 +385,7 @@ fn comments_are_kept() {
             "exec [\n    \"a\",    # one\n    # two\n    \"b\",    # three\n    # four\n    # five\n]\n",
         ),
         (
-            "two comments around a comma of a directive",
+            "two comments around a comma of an annotation",
             "@nolint(a  # one\n,  # two\nb): \"r\"\nexec \"x\"\n",
             "@nolint(\n    a,    # one\n    # two\n    b,\n): \"r\"\nexec \"x\"\n",
         ),
@@ -513,10 +513,8 @@ fn declarations_keep_literals_and_comments_when_formatted_twice() {
     let source = r#"import "./lib.rcl" as lib  # module
 import 'std/apt' as pkg
 ## A file
-resources :
-  notice : text "./notice"
 template  greeting returns  string: # text
-  param  name : string="world"
+  param  name : string=@embed( "./name" )
   section lines:
     each: key,value in ["a","b"]
     when : true
@@ -532,11 +530,8 @@ test 'example' :
 import 'std/apt' as pkg
 
 ## A file
-resources:
-    notice: text "./notice"
-
 template greeting returns string:    # text
-    param name: string = "world"
+    param name: string = @embed("./name")
     section lines:
         each: key, value in ["a", "b"]
         when: true
@@ -1351,7 +1346,7 @@ fn braces_on_a_line_that_is_too_long_open_from_the_outside_in() {
 }
 
 #[test]
-fn directives_of_elements_and_outputs_keep_their_place() {
+fn annotations_of_elements_and_outputs_keep_their_place() {
     for (source, want) in [
         (
             "values:\n  items:\n    @nolint( rule1 ):'a'\n    - Server:\"foo\"\n    -\n      @nolint(rule1): 'b'\n      - 1\n@nolint(rule1,rule2): \"c\"\noutput:\n  @nolint(rule1): \"d\"\n  @nolint(rule2): \"e\"    # why\n  - 1\n",

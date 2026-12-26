@@ -79,7 +79,7 @@ impl Parser<'_> {
         // Groups can run steps in parallel without an iteration.
         self.check_properties(properties(), title.is_some(), true);
         Ok(Group {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             prefixes,
             title,
             alias,

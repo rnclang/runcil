@@ -140,8 +140,8 @@ impl<'a> Checker<'a> {
         if let Some(ty) = ty {
             self.set_type(var, ty);
         }
-        // The documentation stands before the directives.
-        let declared = secret.directives.first().map_or(secret.span, |d| d.span);
+        // The documentation stands before the annotations.
+        let declared = secret.annotations.first().map_or(secret.span, |d| d.span);
         let doc = self.entry.then(|| self.parsed.documentation(declared));
         self.secrets.push(rcl_plan::Secret {
             var,

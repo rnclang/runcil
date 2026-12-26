@@ -83,7 +83,7 @@ pub enum Kind {
     Pipe,
     /// `|>`
     PipeGt,
-    /// `@` directly before a letter, `_` or `[`: the start of a directive
+    /// `@` directly before a letter, `_` or `[`: the start of an annotation
     /// or a prefix property (language.md, section 33.14, rule 13).
     At,
     /// `NL`: the end of a logical line.

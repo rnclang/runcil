@@ -298,7 +298,7 @@ fn check(case: &CheckCase, standard: &[Contract]) -> Option<String> {
 }
 
 /// A lint case runs the rules of the case and the registered rules that it
-/// names, and applies the lint directives of the entry file. A case that
+/// names, and applies the lint annotations of the entry file. A case that
 /// names a registered rule that runcil does not implement yet fails.
 fn lint(case: &LintCase, standard: &[Contract]) -> Option<String> {
     use rcl_lint::{Finding, Level, Registry, UNUSED};

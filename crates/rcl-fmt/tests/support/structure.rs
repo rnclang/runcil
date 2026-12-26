@@ -75,47 +75,46 @@ macro_rules! records {
 }
 
 records! {
-    File { directives, declarations, items, output, span }
-    Directive { at, name, args, selector, payload, span; keep kind }
+    File { annotations, declarations, items, output, span }
+    Annotation { at, name, args, selector, payload, span; keep kind }
     Selector { parts, span }
     Symbols { symbols, span }
     Symbol { span; keep name }
     Prefix { at, key, property }
-    Operation { directives, name, header, body, span }
-    Params { directives, entries }
+    Operation { annotations, name, header, body, span }
+    Params { annotations, entries }
     Ident { span; keep name }
     TypeRef { name_span, args, span; keep name, nullable }
-    Param { directives, group, primary, marker, name, ty, default, span }
+    Param { annotations, group, primary, marker, name, ty, default, span }
     Marker { span; keep kind }
-    Session { directives, header, name, ty, settings }
+    Session { annotations, header, name, ty, settings }
     On { key, value }
-    Secret { directives, name, ty, span }
-    Record { directives, header, name, formals, members }
+    Secret { annotations, name, ty, span }
+    Record { annotations, header, name, formals, members }
     RecordField { name, optional, ty, default, span }
     Embed { ty, span }
-    Import { directives, path, alias, span; keep default_alias }
-    Defaults { directives, header, operations, entries; layout line }
-    Resources { directives, header, assets }
-    Asset { name, kind, path }
-    Template { directives, header, name, result, parts, body }
+    Import { annotations, path, alias, span; keep default_alias }
+    Defaults { annotations, header, operations, entries; layout line }
+    EmbeddedFile { path, args, span; keep bytes }
+    Template { annotations, header, name, result, parts, body }
     NamedValue { key, value }
     Section { header, name, parts, text }
-    Test { directives, header, name, key, target, input, expect }
-    Group { directives, prefixes, title, alias, header, parts, span }
-    Handler { directives, name, body }
+    Test { annotations, header, name, key, target, input, expect }
+    Group { annotations, prefixes, title, alias, header, parts, span }
+    Handler { annotations, name, body }
     Suite { header, items, span }
     Values { bindings, span; layout line }
-    Binding { directives, name, value, span }
-    MatchStep { directives, subject, alias, header, cases, span }
+    Binding { annotations, name, value, span }
+    MatchStep { annotations, subject, alias, header, cases, span }
     MatchValue { subject, arms, span }
     Arm { head, value }
     Case { head, items, output, span; layout line }
     CaseHead { patterns, span }
     Pattern { minus, literal }
     Each { key, names, items }
-    Output { directives, key, ty, value, span; keep fields }
+    Output { annotations, key, ty, value, span; keep fields }
     Elements { items, span }
-    Element { directives, value }
+    Element { annotations, value }
     Fields { forward, fields, span; layout line, dotted }
     Forward { source, names, brackets, span; keep except }
     Field { key, value, span }
@@ -142,7 +141,7 @@ macro_rules! variants {
 variants! {
     Decl {
         Import(i), Params(p), Session(s), Sessions(header, entries), Secret(s), Record(r),
-        Defaults(d), Resources(r), Template(t), Handler(h), Test(t), Operation(o)
+        Defaults(d), Template(t), Handler(h), Test(t), Operation(o)
     }
     ParamEntry { Named(p), Embed(head, e) }
     Member { Field(f), Embed(e) }
@@ -173,7 +172,7 @@ impl Normalize for ArgValue {
 impl Normalize for Invoke {
     fn normalize(&mut self, source: &mut Source<'_>) {
         let Self {
-            directives,
+            annotations,
             prefixes,
             head,
             primary,
@@ -184,7 +183,7 @@ impl Normalize for Invoke {
             span,
         } = self;
         *line = false;
-        directives.normalize(source);
+        annotations.normalize(source);
         prefixes.normalize(source);
         head.normalize(source);
         primary.normalize(source);
@@ -298,6 +297,7 @@ impl Normalize for Expr {
             Self::Bool(_, span) | Self::Null(span) => span.normalize(source),
             Self::Name(id) => id.normalize(source),
             Self::Call(call) => call.normalize(source),
+            Self::Embed(file) => file.normalize(source),
             Self::Collect(collect) => collect.normalize(source),
             Self::Match(m) => m.normalize(source),
             Self::Fields(fields) | Self::Record(fields) => fields.normalize(source),

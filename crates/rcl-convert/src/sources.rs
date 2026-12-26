@@ -1,5 +1,5 @@
 //! The `src` of `template` and `copy` with a name that is not literal. A
-//! template and a resource of Runcil have a fixed path, so one task becomes a
+//! template and `@embed` of Runcil have a fixed path, so one task becomes a
 //! task for each file that the input has for the name.
 
 use std::path::PathBuf;

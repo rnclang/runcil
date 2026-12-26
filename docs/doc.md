@@ -44,7 +44,7 @@ and needs no scripts or network connections.
 Review your comments before sharing a page. Defaults appear as hidden.
 `--show-defaults` publishes single-line scalar literals on the parameters
 of scenarios and of declared operations. Computed defaults, template
-defaults and resource contents stay private.
+defaults and the contents of embedded files stay private.
 
 With no paths, `doc` selects the current directory. Directories select
 regular `.rcl` files recursively. Use `--project-root DIR` if entries in

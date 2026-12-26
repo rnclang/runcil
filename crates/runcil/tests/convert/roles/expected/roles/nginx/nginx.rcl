@@ -24,9 +24,6 @@ param nginx_access_log: string = "$nginx_log_dir/access.log"
 ## The sites: name, root and, for a cache, its duration.
 param nginx_sites: list[NginxSite] = []
 
-resources:
-    mime_types: text "./files/mime.types"
-
 template nginx_conf:
     param nginx_user: string
     param nginx_workers: int
@@ -72,7 +69,7 @@ file "$nginx_conf_dir/nginx.conf":
 
 file "$nginx_conf_dir/mime.types":
     title: "Copy the types"
-    content: resources.mime_types
+    content: @embed("./files/mime.types")
     notify: reload_nginx
 
 site:

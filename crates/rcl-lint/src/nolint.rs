@@ -1,4 +1,4 @@
-//! The owners of advice and the lint directives that suppress it
+//! The owners of advice and the lint annotations that suppress it
 //! (language.md, section 40.6).
 //!
 //! Each piece of advice is about one owner, as a whole or about one of its
@@ -8,13 +8,13 @@
 //! block, and `timeout` in a block `policy:` all have the path
 //! `policy.timeout`. [`validate`] checks every `@nolint` of the owners
 //! against the registered rules, and [`suppress`] matches advice to the
-//! entries of the directives and reports the entries that matched nothing.
+//! entries of the annotations and reports the entries that matched nothing.
 
 use std::collections::HashSet;
 
 use rcl_diag::{Code, Diagnostic, Source, Span};
 use rcl_syntax::ast::{
-    ArgValue, Decl, Directive, DirectiveKind, Expr, Fields, GroupPart, Invoke, Item, Key, Output,
+    Annotation, AnnotationKind, ArgValue, Decl, Expr, Fields, GroupPart, Invoke, Item, Key, Output,
     ParamEntry, Property, Session, TemplatePart, Values,
 };
 
@@ -41,37 +41,37 @@ pub enum Kind {
     /// The output of a file or of a case.
     Output,
     /// An element of a list block. No advice is about an element, but an
-    /// entry of its directives matches the advice from its start to `end`.
+    /// entry of its annotations matches the advice from its start to `end`.
     Element {
         /// The end of its value.
         end: u32,
     },
 }
 
-/// An owner of advice and of lint directives.
+/// An owner of advice and of lint annotations.
 #[derive(Debug, Clone)]
 pub struct Owner {
     /// What it is.
     pub kind: Kind,
-    /// Its first token after its directives and prefix properties. For an
+    /// Its first token after its annotations and prefix properties. For an
     /// element, that is the first token after the dash.
     pub start: u32,
     /// The canonical path of each property that the source gives, with
     /// the first token of its value. A block gives its own path too.
     pub properties: Vec<(String, u32)>,
-    /// Its `@nolint` directives.
-    pub directives: Vec<Directive>,
+    /// Its `@nolint` annotations.
+    pub annotations: Vec<Annotation>,
 }
 
 impl Owner {
-    fn new(kind: Kind, start: u32, directives: &[Directive]) -> Self {
+    fn new(kind: Kind, start: u32, annotations: &[Annotation]) -> Self {
         Self {
             kind,
             start,
             properties: Vec::new(),
-            directives: directives
+            annotations: annotations
                 .iter()
-                .filter(|d| d.kind == DirectiveKind::NoLint)
+                .filter(|d| d.kind == AnnotationKind::NoLint)
                 .cloned()
                 .collect(),
         }
@@ -103,7 +103,7 @@ fn owners_of(tree: &Tree<'_>) -> Vec<Owner> {
             Decl::Import(import) => walk.owners.push(Owner::new(
                 Kind::Import,
                 import.span.start,
-                &import.directives,
+                &import.annotations,
             )),
             Decl::Params(params) => {
                 for entry in &params.entries {
@@ -111,23 +111,23 @@ fn owners_of(tree: &Tree<'_>) -> Vec<Owner> {
                         walk.owners.push(Owner::new(
                             Kind::Param,
                             param.span.start,
-                            &param.directives,
+                            &param.annotations,
                         ));
                     }
                 }
             }
             Decl::Secret(secret) => {
-                walk.declaration(secret.span, &secret.directives);
+                walk.declaration(secret.span, &secret.annotations);
             }
-            Decl::Record(record) => walk.declaration(record.header, &record.directives),
-            Decl::Session(session) => walk.declaration(session.header, &session.directives),
+            Decl::Record(record) => walk.declaration(record.header, &record.annotations),
+            Decl::Session(session) => walk.declaration(session.header, &session.annotations),
             Decl::Operation(operation) => {
-                walk.declaration(operation.header, &operation.directives);
+                walk.declaration(operation.header, &operation.annotations);
             }
             Decl::Sessions(_, sessions) => walk.sessions(sessions),
             Decl::Handler(handler) => walk.items(&handler.body.items),
             Decl::Template(template) => {
-                walk.declaration(template.header, &template.directives);
+                walk.declaration(template.header, &template.annotations);
                 for part in &template.parts {
                     if let TemplatePart::Values(values) = part {
                         walk.values(values);
@@ -142,17 +142,17 @@ fn owners_of(tree: &Tree<'_>) -> Vec<Owner> {
     walk.owners
 }
 
-/// Adds the elements of list blocks that have a directive.
+/// Adds the elements of list blocks that have an annotation.
 fn elements_of(tree: &Tree<'_>, owners: &mut Vec<Owner>) {
     roots(tree, &mut |root, _| {
         let Part::Expr(root) = root else { return };
         each(root, &mut |part| {
             let Part::Expr(expr) = part else { return };
             for element in elements(expr).iter().flat_map(|e| &e.items) {
-                if !element.directives.is_empty() {
+                if !element.annotations.is_empty() {
                     let span = element.value.span();
                     let kind = Kind::Element { end: span.end };
-                    owners.push(Owner::new(kind, span.start, &element.directives));
+                    owners.push(Owner::new(kind, span.start, &element.annotations));
                 }
             }
         });
@@ -165,14 +165,14 @@ struct Walk<'t, 'a> {
 }
 
 impl Walk<'_, '_> {
-    fn declaration(&mut self, span: Span, directives: &[Directive]) {
+    fn declaration(&mut self, span: Span, annotations: &[Annotation]) {
         self.owners
-            .push(Owner::new(Kind::Declaration, span.start, directives));
+            .push(Owner::new(Kind::Declaration, span.start, annotations));
     }
 
     fn sessions(&mut self, sessions: &[Session]) {
         for session in sessions {
-            self.declaration(session.header, &session.directives);
+            self.declaration(session.header, &session.annotations);
         }
     }
 
@@ -182,7 +182,7 @@ impl Walk<'_, '_> {
                 Item::Values(values) => self.values(values),
                 Item::Invoke(invoke) => self.invoke(invoke),
                 Item::Group(group) => {
-                    let mut owner = Owner::new(Kind::Group, group.header.start, &group.directives);
+                    let mut owner = Owner::new(Kind::Group, group.header.start, &group.annotations);
                     // S1: the title in the head of a group is title.
                     if let Some(title) = &group.title {
                         owner.properties.push(("title".into(), title.span().start));
@@ -226,7 +226,7 @@ impl Walk<'_, '_> {
             self.owners.push(Owner::new(
                 Kind::Binding,
                 binding.name.span.start,
-                &binding.directives,
+                &binding.annotations,
             ));
         }
     }
@@ -236,13 +236,13 @@ impl Walk<'_, '_> {
             self.owners.push(Owner::new(
                 Kind::Output,
                 output.span.start,
-                &output.directives,
+                &output.annotations,
             ));
         }
     }
 
     fn invoke(&mut self, invoke: &Invoke) {
-        let mut owner = Owner::new(Kind::Invoke, invoke.head[0].span.start, &invoke.directives);
+        let mut owner = Owner::new(Kind::Invoke, invoke.head[0].span.start, &invoke.annotations);
         // S12: exec.read gives readOnly, at the word read.
         if self.tree.operation(invoke) == "exec.read"
             && let Some(read) = invoke.operation_head().last()
@@ -312,10 +312,10 @@ fn block(path: &str, fields: &Fields, out: &mut Vec<(String, u32)>) {
     }
 }
 
-/// The errors of the lint directives of `owners` (language.md, section
+/// The errors of the lint annotations of `owners` (language.md, section
 /// 40.6): `RCL2010` for a symbol that names no registered rule, and for a
 /// selector that names a property that the owner does not have. Returns the
-/// diagnostics, and for each owner the indexes of its directives with an
+/// diagnostics, and for each owner the indexes of its annotations with an
 /// error, which suppress nothing.
 pub fn validate(
     owners: &[Owner],
@@ -326,7 +326,7 @@ pub fn validate(
     let mut failed = Vec::new();
     for owner in owners {
         let mut bad = HashSet::new();
-        for (index, directive) in owner.directives.iter().enumerate() {
+        for (index, annotation) in owner.annotations.iter().enumerate() {
             let mut error = |span: Span, message: String| {
                 diagnostics.push(Diagnostic::new(
                     Code::InvalidSuppression,
@@ -335,7 +335,7 @@ pub fn validate(
                 ));
                 bad.insert(index);
             };
-            for symbol in directive.args.iter().flat_map(|a| &a.symbols) {
+            for symbol in annotation.args.iter().flat_map(|a| &a.symbols) {
                 if !registry.names(&symbol.name) {
                     error(
                         symbol.span,
@@ -343,7 +343,7 @@ pub fn validate(
                     );
                 }
             }
-            if let Some(selector) = &directive.selector {
+            if let Some(selector) = &annotation.selector {
                 let mut path = String::new();
                 for part in &selector.parts {
                     if !path.is_empty() {
@@ -357,7 +357,7 @@ pub fn validate(
                     if !given {
                         error(
                             part.span,
-                            format!("the owner of the directive has no property {path}"),
+                            format!("the owner of the annotation has no property {path}"),
                         );
                         break;
                     }
@@ -401,21 +401,21 @@ pub fn locate(
 }
 
 /// The entry of `owner` that matches `finding`, as the indexes of the
-/// directive and of its symbol. An entry with the selector of the property
+/// annotation and of its symbol. An entry with the selector of the property
 /// matches before an entry without a selector.
 fn entry(owner: &Owner, failed: &HashSet<usize>, finding: &Finding) -> Option<(usize, usize)> {
     let entries = || {
         owner
-            .directives
+            .annotations
             .iter()
             .enumerate()
             .filter(|(d, _)| !failed.contains(d))
-            .flat_map(|(d, directive)| {
-                let symbols = directive.args.iter().flat_map(|a| &a.symbols);
+            .flat_map(|(d, annotation)| {
+                let symbols = annotation.args.iter().flat_map(|a| &a.symbols);
                 symbols
                     .enumerate()
                     .filter(|(_, symbol)| symbol.name == finding.rule)
-                    .map(move |(s, _)| (d, s, directive.selector.as_ref()))
+                    .map(move |(s, _)| (d, s, annotation.selector.as_ref()))
             })
     };
     finding
@@ -452,7 +452,7 @@ fn candidates(owners: &[Owner], finding: &Finding, source: &Source) -> Vec<usize
     found
 }
 
-/// Matches `findings` to the entries of the directives of `owners`, and
+/// Matches `findings` to the entries of the annotations of `owners`, and
 /// returns the advice that is reported, in the order of positions: the
 /// findings that no entry matches, and an advice of [`UNUSED`] at the
 /// symbol of each entry that matched nothing although its rule ran on its
@@ -465,11 +465,11 @@ pub fn suppress(
     runs: impl Fn(&str) -> bool,
     source: &Source,
 ) -> Vec<Finding> {
-    // Whether each entry, a symbol of a directive of an owner, matched.
+    // Whether each entry, a symbol of an annotation of an owner, matched.
     let mut used: Vec<Vec<Vec<bool>>> = owners
         .iter()
         .map(|o| {
-            o.directives
+            o.annotations
                 .iter()
                 .map(|d| vec![false; d.args.as_ref().map_or(0, |a| a.symbols.len())])
                 .collect()
@@ -487,11 +487,11 @@ pub fn suppress(
     }
     if runs(UNUSED) {
         for (i, owner) in owners.iter().enumerate() {
-            for (d, directive) in owner.directives.iter().enumerate() {
+            for (d, annotation) in owner.annotations.iter().enumerate() {
                 if failed[i].contains(&d) {
                     continue;
                 }
-                for (s, symbol) in directive.args.iter().flat_map(|a| &a.symbols).enumerate() {
+                for (s, symbol) in annotation.args.iter().flat_map(|a| &a.symbols).enumerate() {
                     if !used[i][d][s] && runs(&symbol.name) {
                         advice.push(Finding {
                             rule: UNUSED.into(),

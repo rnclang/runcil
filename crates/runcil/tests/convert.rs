@@ -1264,7 +1264,7 @@ const ROWS: &[Row] = &[
         paths: &["a/site.yml", "b/db.yml"],
         status: 1,
         has: &[
-            "resources.conf",
+            "content: @embed(\"./files/conf\")\n",
             "b/db.yml:3: not converted: two different files have the name files/conf",
         ],
         lacks: &[],
@@ -3556,8 +3556,8 @@ const ROWS: &[Row] = &[
             "file \"/etc/web.conf\" as written:\n    content: render(web_conf, web_name: web_name)\n",
             "file \"/etc/one\":\n    when: \"one\" != skipped\n    content: render(one, web_port: web_port)\n",
             "file \"/etc/two\":\n    when: \"two\" != skipped\n",
-            "file \"/etc/$(upper(\"a\"))\":\n    content: resources.a_txt\n    mode: 0o600\n",
-            "content: resources.b_txt\n    mode: 0o644\n",
+            "file \"/etc/$(upper(\"a\"))\":\n    content: @embed(\"./files/sub/a.txt\")\n    mode: 0o600\n",
+            "content: @embed(\"./files/sub/b.txt\")\n    mode: 0o644\n",
             "file \"/etc/family\":\n    when: system.os.family == \"debian\"\n",
             "fail \"template has no file for this system\":\n    when: system.os.family != \"debian\"\n",
             "main.yml:3: note: a loop ends at the first item that fails",
@@ -4270,7 +4270,7 @@ const ROWS: &[Row] = &[
         status: 0,
         has: &[
             "[main]\nport = 80 # http\nend\n",
-            "text \"./files/b\"",
+            "content: @embed(\"./files/b\")",
             "no line break ",
         ],
         lacks: &[
@@ -4554,8 +4554,8 @@ const ROWS: &[Row] = &[
         has: &[
             "import \"./v_12.rcl\" as v_12",
             "v_12:\n    when: system.os.id == \"debian\" and (system.os.major ?? 0) == 12\n",
-            "when: system.os.family == \"debian\"\n    content: resources.a\n",
-            "when: system.os.family != \"debian\"\n    content: resources.b\n",
+            "when: system.os.family == \"debian\"\n    content: @embed(\"./files/Debian/a\")\n",
+            "when: system.os.family != \"debian\"\n    content: @embed(\"./files/b\")\n",
         ],
         lacks: &[],
     },
@@ -5864,8 +5864,7 @@ const ROWS: &[Row] = &[
         has: &[
             "template for_var:",
             "render(for_var, ",
-            "if_var: text \"./files/if\"",
-            "content: resources.if_var",
+            "content: @embed(\"./files/if\")",
         ],
         lacks: &[],
     },

@@ -1,8 +1,8 @@
-//! Directives and prefix properties before their owner (format.md,
+//! Annotations and prefix properties before their owner (format.md,
 //! sections 9.12 and 10).
 
 use rcl_diag::Span;
-use rcl_syntax::ast::{ArgValue, Directive, Prefix, Property};
+use rcl_syntax::ast::{Annotation, ArgValue, EmbeddedFile, Prefix, Property};
 
 use super::{INDENT, Printer, Slot, paths};
 
@@ -13,17 +13,17 @@ fn bracket(line: &str) -> String {
 }
 
 impl Printer<'_> {
-    /// Prints the directives and the prefix properties of an owner, each at
+    /// Prints the annotations and the prefix properties of an owner, each at
     /// the indentation of the owner. Whether a prefix property has a block
     /// below its line, which makes its step a block.
     pub(super) fn attached(
         &mut self,
-        directives: &[Directive],
+        annotations: &[Annotation],
         prefixes: &[Prefix],
         indent: usize,
     ) -> bool {
-        for directive in directives {
-            self.directive(directive, indent);
+        for annotation in annotations {
+            self.annotation(annotation, indent);
         }
         let mut block = false;
         for prefix in prefixes {
@@ -43,17 +43,17 @@ impl Printer<'_> {
 
     /// `@name(args): payload`, or `@name(args)`. The arguments keep the one-line or the
     /// multi-line form of the source (format.md, section 10).
-    fn directive(&mut self, directive: &Directive, indent: usize) {
-        let span = directive.span;
-        let line = self.settle(indent, span.end, &|p| p.directive_text(directive));
+    fn annotation(&mut self, annotation: &Annotation, indent: usize) {
+        let span = annotation.span;
+        let line = self.settle(indent, span.end, &|p| p.annotation_text(annotation));
         self.unit(indent, span.start, span.end, &line);
     }
 
-    fn directive_text(&mut self, directive: &Directive) -> String {
+    fn annotation_text(&mut self, annotation: &Annotation) -> String {
         let mut line = String::from("@");
-        let name: Vec<&str> = directive.name.iter().map(|id| id.name.as_str()).collect();
+        let name: Vec<&str> = annotation.name.iter().map(|id| id.name.as_str()).collect();
         line.push_str(&name.join("."));
-        if let Some(args) = &directive.args {
+        if let Some(args) = &annotation.args {
             let parts = args
                 .symbols
                 .iter()
@@ -61,16 +61,24 @@ impl Printer<'_> {
                 .collect();
             line.push_str(&self.bracketed(args.span, '(', ')', parts));
         }
-        if let Some(selector) = &directive.selector {
+        if let Some(selector) = &annotation.selector {
             line.push('[');
             line.push_str(&selector.path());
             line.push(']');
         }
-        if let Some(payload) = &directive.payload {
+        if let Some(payload) = &annotation.payload {
             line.push_str(": ");
             line.push_str(&self.expr(payload));
         }
         line
+    }
+
+    /// `@embed("./x")`, with its argument in the one-line or the multi-line
+    /// form of the source, as that of an owner annotation.
+    pub(super) fn value_annotation(&mut self, file: &EmbeddedFile) -> String {
+        let name = if file.bytes { "@embed.bytes" } else { "@embed" };
+        let path = (file.path.span, self.src(file.path.span).to_owned());
+        format!("{name}{}", self.bracketed(file.args, '(', ')', vec![path]))
     }
 
     /// `@[key]: value`, with the value in the form that the property takes

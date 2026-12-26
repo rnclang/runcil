@@ -21,7 +21,7 @@ pub enum Needs {
 }
 
 /// The level of a rule. A level changes how advice is reported, and not
-/// what a directive matches.
+/// what an annotation matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     /// The rule does not run.

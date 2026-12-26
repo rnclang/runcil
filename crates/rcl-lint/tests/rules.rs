@@ -1,5 +1,5 @@
 //! The rules on sources that the conformance cases leave out or that the
-//! check does not accept yet, and the directives that suppress their
+//! check does not accept yet, and the annotations that suppress their
 //! advice. The rules run here without the check.
 
 use rcl_contract::Contract;
@@ -263,7 +263,7 @@ fn rules_that_read_a_contract() {
 }
 
 #[test]
-fn a_directive_suppresses_advice_at_another_position_than_its_owner() {
+fn a_annotation_suppresses_advice_at_another_position_than_its_owner() {
     // camel-case reports at the name, and its advice is about the
     // parameter, which starts at `param`.
     let source = "@nolint(camel-case): \"The name follows the API\"\nparam api_key: string\nparam other_key: string\n\nvalues:\n    @nolint(camel-case): \"The name follows the API\"\n    Base_url: \"https://example.com\"\n";
@@ -292,7 +292,7 @@ fn a_selector_names_an_argument_by_the_path_that_the_source_gives() {
 }
 
 #[test]
-fn a_directive_in_a_prefix_hook_has_its_owner() {
+fn a_annotation_in_a_prefix_hook_has_its_owner() {
     let source = "@[always]:\n    @nolint(shell-in-exec): \"The hook needs a shell\"\n    exec \"sh -c make\"\nexec \"make\"\n";
     assert_eq!(advice("shell-in-exec", source), []);
 }

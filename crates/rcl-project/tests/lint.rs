@@ -1,4 +1,4 @@
-//! The lint rules that read what the check found out, and the directives
+//! The lint rules that read what the check found out, and the annotations
 //! that name an argument of a module.
 
 use rcl_contract::{Contract, Profile, Profiles};

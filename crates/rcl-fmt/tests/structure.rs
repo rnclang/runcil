@@ -55,7 +55,7 @@ fn comments(parsed: &rcl_syntax::Parsed) -> Vec<&str> {
         .collect()
 }
 
-/// The source with a directive before each element of its list blocks, or
+/// The source with an annotation before each element of its list blocks, or
 /// `None` if it has no such element or does not parse then.
 fn directed(source: &str) -> Option<String> {
     let mut text = String::new();

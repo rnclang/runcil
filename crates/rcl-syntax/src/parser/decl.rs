@@ -1,10 +1,10 @@
 //! Parse module inputs, templates and tests before the first step.
 
 use super::{Parser, R, RESERVED, VAR_WORDS};
+use crate::annotation::Owner;
 use crate::ast::{
-    ArgValue, Asset, Collect, Defaults, Each, Embed, Expr, Ident, Import, Member, NamedValue,
-    Property, Record, RecordField, Resources, Section, SectionPart, Str, Template, TemplatePart,
-    Test,
+    ArgValue, Collect, Defaults, Each, Embed, Expr, Ident, Import, Member, NamedValue, Property,
+    Record, RecordField, Section, SectionPart, Str, Template, TemplatePart, Test,
 };
 use crate::ast::{Secret, Session};
 use crate::token::Kind;
@@ -39,7 +39,7 @@ impl Parser<'_> {
         let ty = self.type_name()?;
         self.expect(Kind::Newline, "the end of the secret")?;
         Ok(Secret {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             span: start.to(ty.span),
             name,
             ty,
@@ -57,10 +57,10 @@ impl Parser<'_> {
         self.expect(Kind::Newline, "a line break before the first session")?;
         let entries = self
             .block(header.end, |p| {
-                let directives = p.lint_directives("a session")?;
+                let annotations = p.annotations(Owner::SessionEntry)?;
                 let session = p.session_entry(None)?;
                 Ok(Session {
-                    directives,
+                    annotations,
                     ..session
                 })
             })
@@ -98,7 +98,7 @@ impl Parser<'_> {
             }
         };
         Ok(Session {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             name,
             ty,
             header,
@@ -136,7 +136,7 @@ impl Parser<'_> {
         self.expect(Kind::Newline, "a line break before the first member")?;
         let members = self.block(header.end, Self::member).unwrap_or_default();
         Ok(Record {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             name,
             formals,
             header,
@@ -225,7 +225,7 @@ impl Parser<'_> {
         };
         self.expect(Kind::Newline, "the end of the import")?;
         Ok(Import {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             span: start.to(alias.span),
             default_alias: default == Some(&alias.name),
             alias,
@@ -268,7 +268,7 @@ impl Parser<'_> {
         };
         self.group_keys(&mut entries);
         Ok(Defaults {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             header,
             operations,
             entries,
@@ -305,30 +305,6 @@ impl Parser<'_> {
         let colon = self.expect(Kind::Colon, "\":\" at the end of the header")?;
         self.expect(Kind::Newline, "the end of the opening line")?;
         Ok(start.to(colon.span))
-    }
-
-    pub(super) fn resources(&mut self) -> R<Resources> {
-        let key = self.bump().span;
-        let header = self.header(key)?;
-        let assets = self
-            .block(header.end, |p| {
-                let name = p.expect_ident("the name of a resource")?;
-                p.declared(&name);
-                p.expect(Kind::Colon, "\":\" after the resource name")?;
-                if !p.is_word(p.peek(), "text") && !p.is_word(p.peek(), "bytes") {
-                    return Err(p.unexpected(p.peek(), "\"text\" or \"bytes\""));
-                }
-                let kind = p.expect_ident("a resource kind")?;
-                let path = p.static_string("a resource path")?;
-                p.expect(Kind::Newline, "the end of the resource")?;
-                Ok(Asset { name, kind, path })
-            })
-            .unwrap_or_default();
-        Ok(Resources {
-            directives: Vec::new(),
-            header,
-            assets,
-        })
     }
 
     fn named_value(&mut self) -> R<NamedValue> {
@@ -398,7 +374,7 @@ impl Parser<'_> {
             );
         }
         Ok(body.map(|body| Template {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             header,
             name,
             result,
@@ -625,7 +601,7 @@ impl Parser<'_> {
             return Ok(None);
         };
         Ok(Some(Test {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             header,
             name,
             key,

@@ -77,7 +77,7 @@ impl Parser<'_> {
         self.declared(&name);
         let body = self.suite(start)?;
         Ok(Handler {
-            directives: Vec::new(),
+            annotations: Vec::new(),
             name,
             body,
         })

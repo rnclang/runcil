@@ -205,8 +205,6 @@ pub struct File {
     pub embeds: Vec<String>,
     /// Templates.
     pub templates: Vec<Template>,
-    /// Resources: the name, `text` or `bytes`, and the path.
-    pub resources: Vec<(String, String, String)>,
     /// Sessions of `sudo` as another user: the name and the user.
     pub sessions: Vec<(String, String)>,
     /// Handlers.
@@ -444,15 +442,6 @@ impl File {
             }
             sections.push(s);
         }
-        if !self.resources.is_empty() {
-            let mut s = String::new();
-            self.mark(&mut s, 0, "");
-            s.push_str("resources:\n");
-            for (name, kind, path) in &self.resources {
-                let _ = writeln!(s, "    {name}: {kind} {}", string(path));
-            }
-            sections.push(s);
-        }
         for t in &self.templates {
             let mut s = String::new();
             self.mark(&mut s, 0, &t.name);
@@ -583,7 +572,7 @@ fn comments(out: &mut String, level: usize, lines: &[String]) {
     }
 }
 
-/// The directive `@tags`, which touches the step or the group below it.
+/// The annotation `@tags`, which touches the step or the group below it.
 fn tags(out: &mut String, level: usize, tags: &[String]) {
     if !tags.is_empty() {
         indent(out, level);

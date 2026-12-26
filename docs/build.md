@@ -34,7 +34,7 @@ Pass an option value as the next argument. Long options also accept
 `=`, as in `--target=linux/amd64`. Use `-o program` for the output.
 
 The output must be a different file from the inputs: the source, its
-imports and resources, `runcil.yaml` and `runcil.lock`. For a source with
+imports, its templates and the files of `@embed`, `runcil.yaml` and `runcil.lock`. For a source with
 no extension in the working directory, choose a name with `-o`. The
 command writes a new file beside the output and renames it into place,
 so an error, such as a full disk, leaves the old output as it was. The new

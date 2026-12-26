@@ -247,7 +247,7 @@ impl Play<'_> {
                         _ => String::new(),
                     };
                     format!(
-                        "the lookup{plugin} is not converted: give the value as a parameter or a resource"
+                        "the lookup{plugin} is not converted: give the value as a parameter, or write the file with @embed"
                     )
                 }
                 Expr::Name(n) => unknown(format!("the function {n} of Jinja2")),

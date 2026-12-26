@@ -203,10 +203,7 @@ fn public_shapes_and_embedded_parameters_do_not_expose_source_data() {
     p.put("seed.txt", "private payload");
     p.put(
         "main.rcl",
-        r#"resources:
-    secretText: text "./seed.txt"
-
-type Options:
+        r#"type Options:
     ## Port in use.
     webPort: int = 8080
 
@@ -221,7 +218,7 @@ param count: int = 10 + 5
 exec ["touch", "ran"]
 
 output:
-    content: resources.secretText
+    content: @embed("./seed.txt")
     settings:
         port: webPort
         tls: secure

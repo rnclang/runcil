@@ -951,7 +951,7 @@ impl<'a> Checker<'a> {
         let limits = limits?;
         Some(Group {
             at: self.pos(group.header),
-            tags: self.plan_tags(&group.directives),
+            tags: self.plan_tags(&group.annotations),
             result_type,
             name: alias,
             each,
@@ -1112,7 +1112,7 @@ impl<'a> Checker<'a> {
         }
         Some(MatchStep {
             at: self.pos(step.header),
-            tags: self.plan_tags(&step.directives),
+            tags: self.plan_tags(&step.annotations),
             result_type,
             name: alias,
             subject: subject?,

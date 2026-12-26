@@ -646,7 +646,7 @@ impl Playbook {
         project.report(&mut play.st.lines);
         let mut done = play.done(&self.plays[index]);
         if let Some(file) = file {
-            for (path, bytes) in play.st.resources.drain(..) {
+            for (path, bytes) in play.st.embedded.drain(..) {
                 project.add(path, bytes)?;
             }
             project.write(name, &file)?;

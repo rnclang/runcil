@@ -6,7 +6,7 @@ use rcl_syntax::ast::{Case, CaseHead, Item, MatchStep};
 
 impl Printer<'_> {
     pub(super) fn match_step(&mut self, step: &MatchStep, indent: usize) {
-        self.attached(&step.directives, &[], indent);
+        self.attached(&step.annotations, &[], indent);
         let header = step.header;
         let line = self.settle(indent, header.end, &|p| {
             let mut line = format!("match {}", p.expr(&step.subject));

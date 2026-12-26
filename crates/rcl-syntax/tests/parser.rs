@@ -1070,11 +1070,9 @@ fn nested_types_stop_at_the_limit_and_the_parser_recovers() {
 fn templates_keep_their_own_names_and_source_positions() {
     use rcl_syntax::ast::{Decl, SectionPart, TemplatePart};
     let source = r#"import "./lib.rcl" as lib
-resources:
-    notice: text "./file"
 
 template greeting returns string:
-    param name: string = "world"
+    param name: string = @embed("./file")
     section lines:
         each: i, word in ["a", "b"]
         when: true
@@ -1092,7 +1090,6 @@ test "greeting":
     assert_eq!(errors(&p), []);
     let [
         Decl::Import(import),
-        Decl::Resources(files),
         Decl::Template(template),
         Decl::Test(test),
     ] = p.file.declarations.as_slice()
@@ -1101,7 +1098,11 @@ test "greeting":
     };
     assert!(p.file.params().next().is_none());
     assert_eq!(import.alias.name, "lib");
-    assert_eq!(files.assets[0].path.literal().as_deref(), Some("./file"));
+    let [file] = &p.embeds[..] else {
+        panic!("one file of the project: {:?}", p.embeds);
+    };
+    assert_eq!(file.path.literal().as_deref(), Some("./file"));
+    assert_eq!(text(&p, file.span), r#"@embed("./file")"#);
     assert_eq!(template.result.as_ref().unwrap().name, "string");
     let [TemplatePart::Param(param), TemplatePart::Section(section)] = template.parts.as_slice()
     else {
@@ -1157,7 +1158,7 @@ fn missing_repeated_and_dynamic_declaration_parts_have_positions() {
             9,
         ),
         ("template t:\n    source: \"$file\"\n", "RCL1204", 2, 13),
-        ("resources:\n    data: bytes \"$file\"\n", "RCL1204", 2, 17),
+        ("message @embed(\"$file\")\n", "RCL1204", 1, 16),
         (
             "test \"$name\":\n    template: t\n    expect: 1\n",
             "RCL1204",
@@ -1519,19 +1520,19 @@ fn a_name_and_a_colon_after_a_key_or_a_dash_are_a_field() {
 }
 
 #[test]
-fn directives_before_elements_and_outputs_belong_to_them() {
+fn annotations_before_elements_and_outputs_belong_to_them() {
     let source = "match os:\n    1:\n        @nolint(a): \"x\"\n        output: 1\n    else:\n        output: 2\n@nolint(b): \"x\"\n@nolint(c): \"x\"\noutput: list[int]:\n    - 1\n    @nolint(d): \"x\"\n    @nolint(e): \"x\"\n    - 2\n";
     let p = parse("main.rcl", source.as_bytes());
     assert_eq!(errors(&p), []);
     let output = p.file.output.as_ref().unwrap();
-    assert_eq!(output.directives.len(), 2);
+    assert_eq!(output.annotations.len(), 2);
     let Expr::Construct(typed) = &output.value else {
         panic!("{:?}", output.value)
     };
     let Body::Elements(list) = &typed.body else {
         panic!("{:?}", typed.body)
     };
-    let counts: Vec<_> = list.items.iter().map(|e| e.directives.len()).collect();
+    let counts: Vec<_> = list.items.iter().map(|e| e.annotations.len()).collect();
     assert_eq!(counts, [0, 2]);
     assert_eq!(
         text(&p, list.span),
@@ -2037,10 +2038,10 @@ fn dotted_arguments_group_adjacent_prefixes_at_each_level() {
 }
 
 #[test]
-fn forward_keeps_dotted_sources_filters_and_the_directive_span() {
+fn forward_keeps_dotted_sources_filters_and_the_span_of_the_entry() {
     for filter in ["", " only [host, port,]", " except [host, port]"] {
-        let directive = format!("forward config.server{filter}");
-        let source = format!("values:\n    x: Target:\n        {directive}\n        forward: 3\n");
+        let entry = format!("forward config.server{filter}");
+        let source = format!("values:\n    x: Target:\n        {entry}\n        forward: 3\n");
         let p = parse("f.rcl", source.as_bytes());
         assert_eq!(errors(&p), []);
         let Item::Values(block) = &p.file.items[0] else {
@@ -2052,13 +2053,13 @@ fn forward_keeps_dotted_sources_filters_and_the_directive_span() {
         let fields = construct.fields().unwrap();
         assert_eq!(fields.fields.len(), 1);
         let fwd = fields.forward.as_ref().unwrap();
-        assert_eq!(text(&p, fwd.span), directive);
+        assert_eq!(text(&p, fwd.span), entry);
         assert_eq!(text(&p, fwd.source.span()), "config.server");
         assert_eq!(fwd.names.len(), if filter.is_empty() { 0 } else { 2 });
         assert_eq!(fwd.except, filter.contains("except"));
         assert_eq!(
             text(&p, fields.span),
-            format!("{directive}\n        forward: 3")
+            format!("{entry}\n        forward: 3")
         );
     }
     for line in [
@@ -2091,7 +2092,7 @@ fn forward_keeps_dotted_sources_filters_and_the_directive_span() {
     );
 }
 
-/// The words of the directive are names in every other place (language.md,
+/// The words of the entry are names in every other place (language.md,
 /// appendix A.22).
 #[test]
 fn forward_on_a_line_and_between_braces_needs_a_name_after_it() {
@@ -2110,7 +2111,7 @@ fn forward_on_a_line_and_between_braces_needs_a_name_after_it() {
             ("", "forward only only [c]"),
         ),
     ];
-    for (source, (primary, directive)) in rows {
+    for (source, (primary, entry)) in rows {
         let p = parse("f.rcl", format!("{source}\n").as_bytes());
         assert_eq!(errors(&p), [], "{source}");
         let Item::Invoke(invoke) = &p.file.items[0] else {
@@ -2122,7 +2123,7 @@ fn forward_on_a_line_and_between_braces_needs_a_name_after_it() {
             Property::Forward(forward) => Some(text(&p, forward.span)),
             _ => None,
         });
-        assert_eq!(forward.unwrap_or_default(), directive, "{source}");
+        assert_eq!(forward.unwrap_or_default(), entry, "{source}");
     }
     let source = "output: T {forward, port: 1, forward a.b only [port]}\n";
     let p = parse("f.rcl", source.as_bytes());

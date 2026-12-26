@@ -2,7 +2,7 @@ unsupported.yml:3: not converted: serial is not converted: --forks and --max-fai
 unsupported.yml:4: not converted: strategy is not converted: --forks and --max-failures of the run choose how hosts run
 unsupported.yml:5: not converted: remote_user is not converted: the inventory and the sessions say how to reach a host
 unsupported.yml:7: not converted: the value of api_token is under !vault and is not converted: give it as the secret api_token
-unsupported.yml:10: not converted: the value of motd is not converted (the lookup file is not converted: give the value as a parameter or a resource, in {{ lookup('file', 'motd.txt') }}): give it as the parameter motd
+unsupported.yml:10: not converted: the value of motd is not converted (the lookup file is not converted: give the value as a parameter, or write the file with @embed, in {{ lookup('file', 'motd.txt') }}): give it as the parameter motd
 unsupported.yml:12: not converted: async and poll are not converted: Runcil has no tasks in the background
 unsupported.yml:17: not converted: run_once is not converted: a run over an inventory runs every step on every host; move the step into a scenario of its own and run it with --limit on one host
 unsupported.yml:21: not converted: delegate_to is converted only with localhost, on a task or a block: for another host declare an ssh session and write the step on it

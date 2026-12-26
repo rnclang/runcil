@@ -24,7 +24,7 @@ pub(super) struct Catalog {
     pub module: usize,
     /// Scenario names that a template cannot capture.
     pub hidden: HashSet<String>,
-    pub(super) resources: crate::resource::Resources,
+    pub(super) embeds: Rc<crate::embed::Embeds>,
     pub(super) local: Exports,
     /// A render call supplies only its declared result during this pass.
     resolving_inputs: bool,
@@ -133,7 +133,7 @@ impl<'a> Checker<'a> {
         parsed: &'a Parsed,
         imports: HashMap<String, Exports>,
         module: usize,
-        resources: &[rcl_plan::Resource],
+        embeds: &crate::embed::Embeds,
         external: &'a HashMap<String, rcl_syntax::TemplateFile>,
     ) -> (
         Vec<Template>,
@@ -150,7 +150,7 @@ impl<'a> Checker<'a> {
             first.first_pass = true;
             first.budget = Rc::new((*self.budget).clone());
             let (.., sources) =
-                first.declarations(parsed, imports.clone(), module, resources, external);
+                first.declarations(parsed, imports.clone(), module, embeds, external);
             let before = first.diags.len();
             first.scenario(file, &sources);
             self.param_types = Some(Rc::new(first.parameter_types()));
@@ -161,7 +161,7 @@ impl<'a> Checker<'a> {
         let mut catalog = Catalog {
             module,
             hidden: crate::parameter::names(file, &records),
-            resources: self.resources(file, module, resources),
+            embeds: Rc::new(embeds.clone()),
             imports,
             ..Catalog::default()
         };
@@ -224,11 +224,7 @@ impl<'a> Checker<'a> {
                 // The scenario checks its sessions after its names.
                 Decl::Session(_) | Decl::Sessions(..) | Decl::Secret(_) => {}
                 Decl::Record(_) | Decl::Params(_) => {}
-                Decl::Resources(_)
-                | Decl::Test(_)
-                | Decl::Defaults(_)
-                | Decl::Handler(_)
-                | Decl::Operation(_) => {}
+                Decl::Test(_) | Decl::Defaults(_) | Decl::Handler(_) | Decl::Operation(_) => {}
             }
         }
         // The type of a parameter can be one of an operation, which is

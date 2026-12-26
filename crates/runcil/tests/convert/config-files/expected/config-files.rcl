@@ -2,9 +2,6 @@
 ##
 ## Converted from config-files.yml:1. Ansible ran the play on the hosts all.
 
-resources:
-    v_99_tuning_conf: text "./files/99-tuning.conf"
-
 handler apply_sysctl:
     sudo.exec "sysctl --system":
         title: "apply sysctl"
@@ -15,7 +12,7 @@ handler restart_ssh:
 
 sudo.file "/etc/sysctl.d/99-tuning.conf":
     title: "Install the kernel settings"
-    content: resources.v_99_tuning_conf
+    content: @embed("./files/99-tuning.conf")
     backup: "/etc/sysctl.d/99-tuning.conf.bak"
     notify: apply_sysctl
 

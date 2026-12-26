@@ -121,24 +121,19 @@ fn total_size_counts_each_reached_name_once_and_the_limit_is_inclusive() {
 }
 
 #[test]
-fn a_resource_is_local_to_its_module_and_not_a_constant() {
+fn an_embedded_file_is_relative_to_its_source_and_not_a_constant() {
     let input = r#"import "./dir/lib.rcl"
 
-resources:
-    note: text "./note"
-    data: bytes "./dir/../note"
+param count: int = parse[int](@embed("./dir/../note"))
 
-param count: int = parse[int](resources.note)
-
-output: render(lib.show) + trim(resources.note)
+output: render(lib.show) + render(lib.page) + trim(@embed("./note"))
 "#;
-    let library = r#"resources:
-    note: text "./note"
+    // A path in a template file is relative to that file.
+    let library = r#"template show:
+    text: @embed("./note")
 
-template show:
-    values:
-        files: resources
-    text: files.note
+template page:
+    source: "./pages/page.txt.rclt"
 "#;
     let checked = check(
         input,
@@ -146,6 +141,11 @@ template show:
             ("note", "entry contents"),
             ("dir/lib.rcl", library),
             ("dir/note", "module contents"),
+            (
+                "dir/pages/page.txt.rclt",
+                "$(len(@embed.bytes(\"./data\")))",
+            ),
+            ("dir/pages/data", "page contents"),
         ],
     )
     .unwrap();
@@ -156,22 +156,45 @@ template show:
             .iter()
             .map(|r| r.path.as_str())
             .collect::<Vec<_>>(),
-        ["dir/note", "note"]
+        ["dir/note", "dir/pages/data", "note"]
     );
     let json = plan.to_json();
-    for hidden in ["entry contents", "module contents"] {
+    for hidden in ["entry contents", "module contents", "page contents"] {
         assert!(!json.contains(hidden));
     }
     assert_eq!(plan, rcl_plan::Plan::from_json(&json).unwrap());
     // The argument to parse is invalid. Evaluating it during checking
     // would have failed above.
     assert!(plan.scenario.params[0].default.is_some());
-    let errors = check(
-        "import \"./lib.rcl\"\noutput: resources.note\n",
-        &[("lib.rcl", library), ("note", "other")],
-    )
-    .unwrap_err();
-    assert_eq!(errors[0].code, Code::UnknownField);
+}
+
+/// The files that an owner holds are not read if the build target removes
+/// the owner.
+#[test]
+fn a_removed_owner_reads_no_file() {
+    let source = r#"@build(os): "darwin"
+param a: string = @embed("./absent-a")
+
+@build(os): "darwin"
+@nolint(missing-title): "A reason"
+@[env.A]: @embed("./absent-b")
+exec "make":
+    stdin: @embed("./absent-c")
+
+group "One":
+    steps:
+        @build(os): "darwin"
+        group "Two":
+            steps:
+                message @embed("./absent-d")
+        message @embed("./here")
+
+@build(os): "linux"
+message @embed("./here")
+"#;
+    let plan = check(source, &[("here", "text")]).unwrap().plan;
+    let paths: Vec<&str> = plan.resources.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["here"]);
 }
 
 /// A selected plan is the plan of the source that holds only the active
@@ -226,12 +249,12 @@ output: "$release $dir $(info.status)"
     assert_eq!(plan(selected), plan(active));
 }
 
-/// A lint directive is no property: it changes neither the plan nor the
+/// A lint annotation is no property: it changes neither the plan nor the
 /// help, the events or the progress, which the plan gives.
 #[test]
-fn a_lint_directive_leaves_the_plan_alone() {
+fn a_lint_annotation_leaves_the_plan_alone() {
     let with = "@nolint(missing-title)[cmd]: \"The command says it\"\nexec \"make\"\n";
-    let without = "# A comment in the place of the directive.\nexec \"make\"\n";
+    let without = "# A comment in the place of the annotation.\nexec \"make\"\n";
     assert_eq!(plan(with), plan(without));
 }
 
@@ -1062,7 +1085,7 @@ fn a_module_reads_the_record_run_and_no_alias_takes_its_name() {
         &[module],
     );
     plan.unwrap().plan.validate().unwrap();
-    for alias in ["args", "params", "resources", "result", "run"] {
+    for alias in ["args", "params", "result", "run"] {
         let source = format!("import \"./run.rcl\" as {alias}\n");
         let errors = check(&source, &[module]).unwrap_err();
         assert_eq!(errors.len(), 1, "{alias}: {errors:?}");
