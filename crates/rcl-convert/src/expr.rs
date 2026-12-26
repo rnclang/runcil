@@ -7,12 +7,26 @@ use rcl_value::func::regex::{Pattern, PatternError};
 use crate::args::Arg;
 use crate::by_system;
 use crate::jinja::{self, Args, Expr, Op, Piece};
+use crate::modules::ONLY_ASCII;
 use crate::play::{Found, Play, Reason};
 use crate::roles::{Give, Take};
 use crate::source;
 use crate::typed::{Absent, Field, Given, Kind, Part, Ty, Typed, level};
 use crate::uses::operand_type;
 use crate::value::{Scalar, is_name};
+
+/// The tests that ask how a task ended.
+pub(crate) const OF_RESULTS: [&str; 9] = [
+    "changed",
+    "change",
+    "failed",
+    "failure",
+    "succeeded",
+    "success",
+    "successful",
+    "skipped",
+    "skip",
+];
 
 /// The names of distributions in Ansible, and their `ID` in os-release.
 pub(crate) const DISTRIBUTIONS: [(&str, &str); 14] = [
@@ -1815,8 +1829,7 @@ impl Play<'_> {
                     }
                 }
             }
-            "changed" | "change" | "failed" | "failure" | "succeeded" | "success"
-            | "successful" | "skipped" | "skip" => {
+            _ if OF_RESULTS.contains(&name) => {
                 let t = self.expr(a, None, line)?;
                 let Ty::Result(kind) = t.ty else {
                     return Err(format!(
@@ -1855,6 +1868,28 @@ impl Play<'_> {
             }
             n => Err(unknown(format!("the test {n}"))),
         }
+    }
+
+    /// `lower` and `upper` change the letters of ASCII, and in Ansible those
+    /// of every language.
+    fn other_letters(&mut self, t: &Typed, name: &str, line: usize) -> Result<(), Reason> {
+        let changes = |c: &char| {
+            !c.is_ascii()
+                && match name {
+                    "lower" => !c.to_lowercase().eq([*c]),
+                    _ => !c.to_uppercase().eq([*c]),
+                }
+        };
+        let texts = t.known.iter().chain(&t.given.texts);
+        if let Some(c) = texts.flat_map(|text| text.chars()).find(changes) {
+            return Err(format!(
+                "Ansible changes the letter {c} too, and {name} changes only those of ASCII: write the text as it has to be"
+            ));
+        }
+        if t.known.is_none() && !t.given.all && !t.code.starts_with("system.") {
+            self.note(line, ONLY_ASCII.to_owned());
+        }
+        Ok(())
     }
 
     /// A pattern of Python as one of Runcil, and the number of its groups.
@@ -2048,6 +2083,9 @@ impl Play<'_> {
                     return Ok(lowered(&t.code));
                 }
                 let t = self.string_of(t)?;
+                if name != "trim" {
+                    self.other_letters(&t, name, line)?;
+                }
                 call(format!("{name}({})", t.code), Ty::Str)
             }
             ("replace", 2) => {

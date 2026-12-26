@@ -7385,6 +7385,56 @@ const ROWS: &[Row] = &[
             "p.yml:6: note: mode",
         ],
     },
+    Row {
+        name: "letters that upper and lower do not change",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {a: \"\u{e4}b\", b: \"\u{4e2d}b\", c: abc}\n  tasks:\n    - command: \"note {{ a | upper }}\"\n    - command: \"note {{ a | lower }}\"\n    - command: \"note {{ b | upper }}\"\n    - command: \"note {{ c | upper }}\"\n",
+            ),
+            (
+                "q.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - command: /opt/a\n      register: a\n    - command: \"note {{ a.stdout | upper }}\"\n    - command: \"note {{ a.stdout | lower }}\"\n",
+            ),
+        ],
+        paths: &["p.yml", "q.yml"],
+        status: 1,
+        has: &[
+            "p.yml:5: not converted: Ansible changes the letter \u{e4} too, and upper changes only those of ASCII",
+            "exec \"note $(lower(a))\"",
+            "exec \"note $(upper(b))\"",
+            "q.yml:6: note: lower and upper change only the letters of ASCII",
+        ],
+        // The report has the note once.
+        lacks: &[
+            "p.yml:6: not converted",
+            "p.yml:7: not converted",
+            "p.yml:8: note: lower and upper",
+            "q.yml:7: note: lower and upper",
+        ],
+    },
+    Row {
+        name: "a test of a result in a template",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - command: /opt/a\n      register: a\n      ignore_errors: true\n    - command: /opt/b\n      register: b\n      when: a is failed\n    - template: {src: t.j2, dest: /etc/t}\n",
+            ),
+            (
+                "templates/t.j2",
+                "{% if a is failed %}\nno a\n{% endif %}\n{{ 'b' if b is not skipped else 'no b' }}\n",
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 0,
+        has: &[
+            "param a_failed: bool\n",
+            "param b_skipped: bool\n",
+            "a_failed: a.failed",
+            "b_skipped: b.skipped",
+        ],
+        lacks: &["not converted"],
+    },
 ];
 
 #[test]

@@ -1,8 +1,8 @@
 name: Effects of playbooks
 
 # Compares what every playbook of tests/effects/ does with Ansible and with
-# Runcil. ci.yml runs a few of them for each change. A pull request with the
-# label test-ansible-full runs all of them here.
+# Runcil, and what random playbooks do. ci.yml runs a few of the cases for each
+# change. A pull request with the label test-ansible-full runs everything here.
 on:
   schedule:
     - cron: "40 3 * * *"
@@ -89,6 +89,21 @@ jobs:
           EFFECTS_REPORT: ${{ runner.temp }}/effects
         run: |
           export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          sh tests/compare-effects.sh "$PWD/target/debug/runcil"
+
+      # Each night has seeds of its own. A pull request has always the same
+      # ones, so that a difference comes from its change.
+      - name: Compare the effects of random playbooks with Ansible
+        if: success() || failure()
+        env:
+          EFFECTS_REPORT: ${{ runner.temp }}/effects
+          EFFECTS_CASES: ${{ runner.temp }}/random
+          SEED: ${{ github.event_name == 'pull_request' && '1' || format('{0}000', github.run_number) }}
+          COUNT: ${{ github.event_name == 'pull_request' && '40' || '120' }}
+        run: |
+          export RUNCIL_TOOLCHAIN="$PWD/runtime/target/packs:$PWD/target/kits"
+          echo "The seeds $SEED to $((SEED + COUNT - 1))"
+          cargo xtask playbooks "$SEED" "$COUNT" "$EFFECTS_CASES"
           sh tests/compare-effects.sh "$PWD/target/debug/runcil"
 
       - name: Keep the states of the cases that failed

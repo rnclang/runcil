@@ -11,3 +11,4 @@ unsupported.yml:30: not converted: group_by is not converted: write the hosts an
 unsupported.yml:34: not converted: the template app.conf.j2 is not in templates/ next to the playbook
 unsupported.yml:39: not converted: the role common is not in roles/ next to the playbook: put it there and convert again
 unsupported.yml:43: note: if dest is a symbolic link, the step writes the file behind it, and Ansible replaces the link: so does every get_url, and every copy and template without follow: yes
+unsupported.yml:53: note: lower and upper change only the letters of ASCII, and in Ansible those of every language: this holds for every lower and upper

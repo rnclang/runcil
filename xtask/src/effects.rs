@@ -359,6 +359,7 @@ fn verdict(target: &str, found: &[Difference], known: &[Known]) -> Vec<String> {
 ///
 /// - `RUN calls NAME COUNT`: the calls of a test command;
 /// - `RUN writes PATH` and `RUN keeps PATH`: whether the run wrote the file;
+/// - `RUN has PATH`: whether the path is there after the run;
 /// - `RUN succeeds` and `RUN fails TITLE`.
 fn expectations(text: &str, ansible: &Machine) -> Result<Vec<String>> {
     let mut out = Vec::new();
@@ -382,6 +383,7 @@ fn expectations(text: &str, ansible: &Machine) -> Result<Vec<String>> {
         let holds = match verb {
             "succeeds" => run.outcome == "success",
             "fails" => run.outcome == format!("failed {rest}"),
+            "has" => run.after.contains_key(rest),
             "writes" => written(before, &run.after).contains(rest),
             "keeps" => run.after.contains_key(rest) && !written(before, &run.after).contains(rest),
             "calls" => {
@@ -704,7 +706,7 @@ mod tests {
             &["/a f 644 0 1 6", "/b f 644 0 1 6", "/d d 755 0 3 5"],
             &["reload web"],
         );
-        let holds = "1 calls reload 1\n1 writes /a\n2 keeps /a\n1 succeeds\n";
+        let holds = "1 calls reload 1\n1 writes /a\n2 keeps /a\n1 has /d\n1 succeeds\n";
         assert_eq!(expectations(holds, &ansible), Ok(Vec::new()));
         let fails = "2 calls reload 0\n2 writes /a\n1 keeps /a\n1 fails Copy it\n";
         assert_eq!(expectations(fails, &ansible).map(|p| p.len()), Ok(4));

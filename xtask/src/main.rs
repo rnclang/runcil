@@ -9,6 +9,7 @@ mod fixture;
 mod kit;
 mod licenses;
 mod lock;
+mod playbooks;
 mod release;
 
 use std::path::{Path, PathBuf};
@@ -54,6 +55,9 @@ Tasks:
   effects <case> <dir> <target>...
                        Compare the machines <dir>/<target> with the one of
                        Ansible, <dir>/ansible, for a case of tests/effects/
+  playbooks <seed> <count> <dir>
+                       Write random cases for tests/compare-effects.sh, one
+                       for each seed from <seed> on
   help                 Print this text
 ";
 
@@ -69,6 +73,7 @@ fn main() -> ExitCode {
         Some("release") => release(&args[1..]),
         Some("outcome") => outcome(&args[1..]),
         Some("effects") => effects(&args[1..]),
+        Some("playbooks") => playbooks(&args[1..]),
         Some("kit") => match args.get(1..).unwrap_or_default() {
             [flag, host] if flag == "--host" => kit::kit(host),
             other => Err(format!("unknown arguments of kit: {other:?}\n\n{USAGE}")),
@@ -154,6 +159,20 @@ fn effects(args: &[String]) -> Result<()> {
         }
         _ => Err(format!("unknown arguments of effects: {args:?}\n\n{USAGE}")),
     }
+}
+
+/// The arguments of `playbooks`.
+fn playbooks(args: &[String]) -> Result<()> {
+    let [seed, count, dir] = args else {
+        return Err(format!(
+            "unknown arguments of playbooks: {args:?}\n\n{USAGE}"
+        ));
+    };
+    let number = |text: &String| {
+        let number = text.parse::<u32>();
+        number.map_err(|_| format!("no number: {text:?}"))
+    };
+    playbooks::playbooks(number(seed)?.into(), number(count)?.into(), Path::new(dir))
 }
 
 /// Runs a command and gives its standard output.
