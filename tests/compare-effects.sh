@@ -159,8 +159,8 @@ perform() {
 
 one() {
     clear
-    build
     mkdir -p "$out"
+    build
     rm -rf "$work/$name.scenario"
     (cd "$case" && "$runcil" convert playbook.yml -o "$work/$name.scenario") 2>"$out/report" || {
         cat "$out/report" >&2

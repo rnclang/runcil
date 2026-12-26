@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Writes the state of this machine to /effects/state/: every path with its
 # metadata (N.files), the hash of every regular file (N.hashes), the extended
 # attributes (N.attributes), and in lines (N.lines) the packages and, with
@@ -7,7 +7,7 @@
 # that are left out.
 #
 # usage: snapshot.sh N
-set -eu
+set -euo pipefail
 out=/effects/state/$1
 
 set -- -false
