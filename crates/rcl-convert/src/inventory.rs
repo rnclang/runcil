@@ -223,6 +223,7 @@ fn read<'a>(
         a == b || real(a).is_ok_and(|a| real(b).is_ok_and(|b| a == b))
     };
     dirs.extend(playbooks.iter().filter(|d| !same(d, own)).cloned());
+    project.has_variables(&dirs);
     let mut group_files = Vec::new();
     let mut host_files = Vec::new();
     let groups: HashSet<String> = inv.groups.keys().cloned().collect();

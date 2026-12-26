@@ -1477,6 +1477,7 @@ impl<'a> Play<'a> {
             self.skipped_results(node);
             return Ok(Vec::new());
         }
+        self.note_changes(node);
         if node.get("block").is_some() {
             return self.block(node, end, inh);
         }
@@ -1915,14 +1916,14 @@ impl<'a> Play<'a> {
             let judged = register
                 .as_deref()
                 .is_some_and(|r| implies_success(u, r, status));
-            if expected.as_deref() != Some(c.code.as_str())
-                && let Some(failed) = until_failed(&c, kind, judged)
-            {
+            if expected.as_deref() != Some(c.code.as_str()) {
+                let failed = until_failed(&c, kind, judged);
                 let runs = matches!(kind, typed::Kind::Process | typed::Kind::Http);
-                if runs && !judged && failed != "true" {
+                let holds = c.constant() == Some(true);
+                if runs && !judged && failed.as_deref().map_or(holds, |f| f != "true") {
                     self.note(line, modules::TRIES_AGAIN.to_owned());
                 }
-                policy.push(Prop::expr("failedWhen", failed));
+                policy.extend(failed.map(|failed| Prop::expr("failedWhen", failed)));
             }
         }
         if let Some(f) = node.get("failed_when").filter(|_| !never_fails) {

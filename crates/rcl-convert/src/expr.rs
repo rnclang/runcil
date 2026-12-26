@@ -779,7 +779,7 @@ impl Play<'_> {
         }
         let mut codes: Vec<String> = values.iter().map(|v| v.code.clone()).collect();
         if let Ty::Record(fields) = &ty
-            && (ty.open() || ty.varies())
+            && (ty.open() || values.iter().any(|v| v.ty != ty))
         {
             // Records with other fields have a common type only by name.
             if codes.iter().any(|c| !c.starts_with('{')) {

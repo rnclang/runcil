@@ -7266,6 +7266,102 @@ const ROWS: &[Row] = &[
             "p.yml:11: note: the step is tried",
         ],
     },
+    Row {
+        name: "a value of a role and a file of tasks that nothing runs",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {version: \"1\", path: \"/srv/{{ version }}\"}\n  roles: [{role: rb}]\n",
+            ),
+            ("roles/rb/tasks/main.yml", "- command: one {{ path }}\n"),
+            (
+                "roles/rb/tasks/unused.yml",
+                "- command: two {{ path }}\n  vars: {version: \"2\"}\n",
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 0,
+        has: &["rb:\n    path: path\n"],
+        lacks: &["another value inside"],
+    },
+    Row {
+        name: "a value for a role in a role that gives it another variable",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  vars: {version: \"1\", path: \"/srv/{{ version }}\"}\n  roles: [{role: ra}]\n",
+            ),
+            (
+                "roles/ra/tasks/main.yml",
+                "- include_role: {name: rb}\n  vars: {version: \"3\"}\n",
+            ),
+            (
+                "roles/rb/tasks/main.yml",
+                "- command: one {{ path }} {{ version }}\n",
+            ),
+        ],
+        paths: &["p.yml"],
+        status: 1,
+        has: &[
+            "p.yml:4: not converted: the value of path reads version, which has another value inside ra",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "variables next to an imported playbook that the inventory has",
+        files: &[
+            ("site.yml", "- import_playbook: env/deploy.yml\n"),
+            (
+                "env/deploy.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - command: x {{ g | default(1) }}\n",
+            ),
+            ("env/hosts.ini", "web1\n"),
+            ("env/group_vars/all.yml", "g: 2\n"),
+        ],
+        paths: &["site.yml", "env/hosts.ini"],
+        status: 0,
+        has: &["g: 2"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a list with a mapping that has a type",
+        files: &[(
+            "p.yml",
+            "- hosts: all\n  gather_facts: no\n  vars:\n    row: {children: [{a: 1}, {b: 2}]}\n  tasks:\n    - command: a\n      loop: \"{{ [row] }}\"\n",
+        )],
+        paths: &["p.yml"],
+        status: 0,
+        has: &["each: item in [row]\n"],
+        lacks: &[],
+    },
+    Row {
+        name: "until that is always true",
+        files: &[(
+            "p.yml",
+            "- hosts: all\n  gather_facts: no\n  tasks:\n    - command: a\n      until: true\n      retries: 3\n",
+        )],
+        paths: &["p.yml"],
+        status: 0,
+        has: &["p.yml:4: note: the step is tried again as long as it fails"],
+        lacks: &[],
+    },
+    Row {
+        name: "a loop with the name that an import would get",
+        files: &[
+            (
+                "p.yml",
+                "- hosts: all\n  gather_facts: no\n  tasks:\n    - command: a {{ user_role }}\n      loop: [b]\n      loop_control: {loop_var: user_role}\n    - include_role: {name: user}\n",
+            ),
+            ("roles/user/tasks/main.yml", "- command: c\n"),
+        ],
+        paths: &["p.yml"],
+        status: 0,
+        has: &[
+            "each: user_role in [\"b\"]\n",
+            "import \"./roles/user/user.rcl\" as user_role_2\n",
+        ],
+        lacks: &[],
+    },
 ];
 
 #[test]

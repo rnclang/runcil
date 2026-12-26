@@ -78,6 +78,8 @@ struct Shared {
     agreed: HashMap<String, Ty>,
     /// The variables that the tasks which were read set.
     facts: crate::plays::Facts,
+    /// The directories whose group_vars and host_vars went into an inventory.
+    with_variables: Vec<PathBuf>,
 }
 
 impl Project {
@@ -100,6 +102,17 @@ impl Project {
     /// The variables that the tasks set which were read up to now.
     pub(crate) fn facts(&self) -> crate::plays::Facts {
         self.shared.borrow().facts.clone()
+    }
+
+    /// Notes that an inventory has the variables of these directories.
+    pub(crate) fn has_variables(&self, dirs: &[PathBuf]) {
+        let real = dirs.iter().map(|dir| real_dir(dir));
+        self.shared.borrow_mut().with_variables.extend(real);
+    }
+
+    /// Whether an inventory has the variables of the directory.
+    pub(crate) fn knows_variables(&self, dir: &Path) -> bool {
+        self.shared.borrow().with_variables.contains(&real_dir(dir))
     }
 
     /// Notes variables that tasks set.
@@ -1149,6 +1162,15 @@ fn close(
         late: !file.handlers.is_empty() && !p.st.flushed_last,
         steps,
     })
+}
+
+/// The directory without links, or as it is if it cannot be read.
+fn real_dir(dir: &Path) -> PathBuf {
+    let dir = match dir == Path::new("") {
+        true => Path::new("."),
+        false => dir,
+    };
+    disk::canonicalize(dir).unwrap_or_else(|_| dir.to_owned())
 }
 
 /// Whether the task is `include_tasks` or `include_role`.
@@ -2464,6 +2486,11 @@ impl Play<'_> {
             ));
         }
         self.stays(module)?;
+        // The module has these values of the names, and nothing around it.
+        let read: HashSet<String> = module.takes.iter().map(|t| t.name.clone()).collect();
+        for name in names {
+            self.changes.hides(name, &read);
+        }
         let alias = self.module_alias(module);
         let free = |take: &Take| {
             !self.st.used.contains(&take.ident)
@@ -2948,7 +2975,10 @@ impl Play<'_> {
         {
             base = format!("{base}_{}", if module.role { "role" } else { "tasks" });
         }
-        let alias = self.free_ident(&base);
+        let mut alias = self.free_ident(&base);
+        while self.st.loops.contains(&alias) {
+            alias = self.free_ident(&base);
+        }
         self.st.file.imports.push((path, alias.clone()));
         alias
     }

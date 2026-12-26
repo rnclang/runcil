@@ -572,7 +572,8 @@ fn import(project: &Project, shown: &str, dir: &Path, node: &yaml::Node) -> Resu
             "the playbook {name} became scenarios of its own: run them in the order of this playbook"
         );
         project.report(&mut vec![line]);
-        if path.parent() != Some(dir) && plays::has_variables(&path) {
+        let own = path.parent().unwrap_or(Path::new(""));
+        if own != dir && plays::has_variables(&path) && !project.knows_variables(own) {
             project.report(&mut vec![Line {
                 file: shown.to_owned(),
                 line: node.line,
