@@ -593,11 +593,10 @@ struct Names<'a> {
 impl Names<'_> {
     fn fresh(&self, name: &str) -> String {
         let mut out = name.to_owned();
-        let mut number = 2;
-        // The name of a parameter has to form an option.
+        // The name of a parameter has to form an option. A number would give
+        // the name that the wrapper has for a play, such as `ready2`.
         while self.taken.contains(out.as_str()) {
-            out = format!("{name}{number}");
-            number += 1;
+            out.push_str("Own");
         }
         out
     }

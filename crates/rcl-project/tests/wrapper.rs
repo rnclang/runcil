@@ -131,7 +131,7 @@ fn the_wrapper_says_where_its_values_come_from() {
     assert_eq!(named(&Origin::MaxFailures), ["failureLimit"]);
     assert_eq!(named(&Origin::User), ["localUser"]);
     // The entry scenario has the names user and password.
-    let defaults = ["names", "hostParams", "user2", "verify", "becomeUser"];
+    let defaults = ["names", "hostParams", "userOwn", "verify", "becomeUser"];
     assert_eq!(named(&Origin::Default), defaults);
     let secrets = plan.scenario.secrets.iter();
     let docs: Vec<_> = secrets.clone().map(|s| s.doc.as_deref()).collect();
@@ -141,7 +141,10 @@ fn the_wrapper_says_where_its_values_come_from() {
         .map(|s| (&*plan.variables[s.var as usize].name, origins.get(&s.var)))
         .collect();
     assert_eq!(secrets[0], ("identity", None));
-    assert!(matches!(secrets[1], ("password2", Some(Origin::Prompt(_)))));
+    assert!(matches!(
+        secrets[1],
+        ("passwordOwn", Some(Origin::Prompt(_)))
+    ));
     assert!(matches!(
         secrets[2],
         ("becomePassword", Some(Origin::Prompt(_)))
@@ -210,7 +213,7 @@ fn a_playbook_with_several_plays() {
 - hosts: db
   tasks:
     - wait_for: {port: \"{{ service_port }}\"}
-    - command: \"echo {{ args }}\"
+    - command: \"echo {{ args }} {{ ready }} {{ failed }}\"
 ";
     let entry = dir.join("site.yml");
     std::fs::write(&entry, playbook).unwrap();
