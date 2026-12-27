@@ -73,7 +73,7 @@ impl Play<'_> {
         line: usize,
     ) -> Result<Typed, Reason> {
         if filter == "dict2items" {
-            return self.items_of(e, args, line);
+            return self.items_of(e, args, line, false);
         }
         let texts = Ty::strings();
         let list = self.expr(e, Some(&texts), line)?.present()?;
@@ -280,8 +280,14 @@ impl Play<'_> {
         })
     }
 
-    /// The filter `dict2items` for a mapping whose keys the input gives.
-    fn items_of(&mut self, e: &Expr, args: &Args, line: usize) -> Result<Typed, Reason> {
+    /// The filter `dict2items`. A loop can guard its input with `is defined`.
+    pub(crate) fn items_of(
+        &mut self,
+        e: &Expr,
+        args: &Args,
+        line: usize,
+        guarded: bool,
+    ) -> Result<Typed, Reason> {
         let folded = match args.named.as_slice() {
             [] => None,
             [(name, Expr::Bool(folded))] if name == FOLDED => Some(*folded),
@@ -290,7 +296,12 @@ impl Play<'_> {
         if !args.list.is_empty() {
             return Err("the filter dict2items with arguments is not converted".into());
         }
-        let map = self.expr(e, None, line)?.present()?;
+        let mut map = self.expr(e, None, line)?;
+        // The loop reads the keys before the step can test its condition.
+        if guarded && matches!(map.ty, Ty::Map(_)) && matches!(map.absent, Absent::Undefined(_)) {
+            map.absent = Absent::Null("{}");
+        }
+        let map = map.present()?;
         if let Ty::Map(value) = &map.ty {
             return self.items_of_map(&map, value, line);
         }

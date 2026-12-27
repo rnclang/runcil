@@ -319,23 +319,29 @@ pub(crate) const LOOPS: [&str; 4] = ["loop", "with_items", "with_list", "with_di
 /// Read a single mapping expression just as a loop with dict2items.
 /// The use analysis and the conversion must see the same filter.
 pub(crate) fn dict_items(node: &Node) -> Result<Expr, Reason> {
-    let reason = "with_dict needs a single mapping expression such as {{ labels }}";
-    let Some(Scalar::Template(text)) = value::scalar(node) else {
-        return Err(reason.into());
-    };
-    // A block can also parse as one insertion. Its result need not be a map.
-    if jinja::has_statements(&text) {
-        return Err(reason.into());
-    }
-    let mut pieces = jinja::pieces(&text).map_err(|e| e.0)?.into_iter();
-    let (Some(Piece::Insert(expr)), None) = (pieces.next(), pieces.next()) else {
-        return Err(reason.into());
-    };
+    let expr = loop_input(node)?
+        .ok_or("with_dict needs a single mapping expression such as {{ labels }}")?;
     Ok(Expr::Filter(
         Box::new(expr),
         "dict2items".into(),
         jinja::Args::default(),
     ))
+}
+
+/// Read a loop that consists of one insertion, without text or statements.
+fn loop_input(node: &Node) -> Result<Option<Expr>, Reason> {
+    let Some(Scalar::Template(text)) = value::scalar(node) else {
+        return Ok(None);
+    };
+    // A block can also parse as one insertion. Its result need not be a map.
+    if jinja::has_statements(&text) {
+        return Ok(None);
+    }
+    let mut pieces = jinja::pieces(&text).map_err(|e| e.0)?.into_iter();
+    let (Some(Piece::Insert(expr)), None) = (pieces.next(), pieces.next()) else {
+        return Ok(None);
+    };
+    Ok(Some(expr))
 }
 
 /// The keywords of a task that are converted.
@@ -1625,8 +1631,7 @@ impl<'a> Play<'a> {
             Some((keyword, l)) => {
                 let name = loop_name(node.get("loop_control"))?;
                 not_read("the loop sets", &name, &inh.reads)?;
-                let tested = node.get("when").is_some_and(|w| uses::tests(w, l));
-                Some(self.each(l, keyword, &name, tested, &inh.when)?)
+                Some(self.each(l, keyword, &name, node.get("when"), &inh.when)?)
             }
             None => None,
         };
@@ -1779,13 +1784,22 @@ impl<'a> Play<'a> {
         l: &Node,
         keyword: &str,
         name: &str,
-        tested: bool,
+        condition: Option<&Node>,
         when: &[Typed],
     ) -> Result<String, Reason> {
         let flatten = keyword == "with_items";
-        let list = match &Arg::of(l) {
-            _ if keyword == "with_dict" => self.expr(&dict_items(l)?, None, l.line)?.present()?,
-            Arg::List(items) => {
+        let input = match keyword {
+            "with_dict" => Some(dict_items(l)?),
+            _ if condition.is_some() => loop_input(l).ok().flatten(),
+            _ => None,
+        };
+        let tested = |e: &Expr| condition.is_some_and(|w| uses::tests(w, e));
+        let list = match (input.as_ref(), &Arg::of(l)) {
+            (Some(Expr::Filter(e, filter, args)), _) if filter == "dict2items" && tested(e) => {
+                self.items_of(e, args, l.line, true)?
+            }
+            (Some(e), _) if keyword == "with_dict" => self.expr(e, None, l.line)?.present()?,
+            (_, Arg::List(items)) => {
                 let mut values = Vec::new();
                 for item in items {
                     match item {
@@ -1804,10 +1818,10 @@ impl<'a> Play<'a> {
                     self.list_of(values, "item")?
                 }
             }
-            arg => match self.arg(arg, Some(&Ty::strings()), l.line)? {
+            (expr, arg) => match self.arg(arg, Some(&Ty::strings()), l.line)? {
                 // Ansible asks the condition of the task first, and then says
                 // that the list of the loop is undefined.
-                t if tested && matches!(t.absent, Absent::Undefined(_)) => {
+                t if expr.is_some_and(tested) && matches!(t.absent, Absent::Undefined(_)) => {
                     self.st.known.push(t.code.clone());
                     Typed {
                         code: format!("{} ?? []", t.at(level::OR)),

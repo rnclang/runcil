@@ -539,9 +539,8 @@ fn in_blocks(blocks: &[Block], want: Option<&Ty>, known: &Known, out: &mut HashM
     }
 }
 
-/// Whether the condition `when` holds only if the variable in `list`, such as
-/// `{{ users }}`, is defined.
-pub fn tests(when: &Node, list: &Node) -> bool {
+/// Whether the condition `when` holds only if the loop input is defined.
+pub fn tests(when: &Node, input: &Expr) -> bool {
     fn all(e: &Expr, path: &str) -> bool {
         match e {
             Expr::And(a, b) => all(a, path) || all(b, path),
@@ -549,13 +548,7 @@ pub fn tests(when: &Node, list: &Node) -> bool {
             _ => false,
         }
     }
-    let path = list
-        .text()
-        .and_then(|t| match jinja::pieces(t).ok()?.as_slice() {
-            [Piece::Insert(e)] => name(e),
-            _ => None,
-        });
-    let Some(path) = path else {
+    let Some(path) = name(input) else {
         return false;
     };
     let holds = |n: &Node| {

@@ -8669,6 +8669,66 @@ fn with_dict_binds_the_same_pairs_as_dict2items() {
 }
 
 #[test]
+fn guarded_dictionary_loops_skip_only_the_missing_input() {
+    let play = r#"- hosts: all
+  gather_facts: false
+  tasks:
+    - debug: {msg: "{{ pair.key }}={{ pair.value }}"}
+      with_dict: "{{ labels }}"
+      loop_control: {loop_var: pair}
+      when:
+        - labels is defined
+        - pair.key != 'skip'
+    - debug: {msg: "{{ item.key }}={{ item.value }}"}
+      loop: "{{ labels | dict2items }}"
+      when: labels is defined and item.key != 'skip'
+"#;
+    let (dir, status, scenario, report) = convert_text("guarded-map", play);
+    assert_eq!(status, 0, "{report}");
+    assert!(
+        scenario.contains("param labels: map[string]? = null"),
+        "{scenario}"
+    );
+    assert_eq!(
+        scenario.matches("keys(labels ?? {})").count(),
+        2,
+        "{scenario}"
+    );
+    for name in ["pair", "item"] {
+        assert!(
+            scenario.contains(&format!("each: {name} in ")),
+            "{scenario}"
+        );
+        assert!(
+            scenario.contains(&format!(r#"{name}.key != "skip""#)),
+            "{scenario}"
+        );
+    }
+    assert!(report.contains("order of their keys"));
+    let (status, report) = runcil(&dir, &["check", "--os", "linux", "out/a.rcl"]);
+    assert_eq!(status, 0, "{report}");
+
+    let other = play.replace("labels is defined", "other is defined");
+    let (_, status, scenario, report) = convert_text("required-map", &other);
+    assert_eq!(status, 0, "{report}");
+    assert!(
+        scenario.contains("param labels: map[string]\n"),
+        "{scenario}"
+    );
+    assert_eq!(scenario.matches("keys(labels)").count(), 2, "{scenario}");
+
+    for (i, guard) in ["labels is defined or enabled", "labels is not defined"]
+        .iter()
+        .enumerate()
+    {
+        let text = play.replace("labels is defined", guard);
+        let (_, status, scenario, report) = convert_text(&format!("unguarded-map-{i}"), &text);
+        assert_eq!(status, 1, "{text}\n{report}");
+        assert_eq!(scenario.matches("fail ").count(), 2, "{text}\n{scenario}");
+    }
+}
+
+#[test]
 fn two_loop_keywords_do_not_discard_an_input() {
     let loops = [
         "loop: [a]",
