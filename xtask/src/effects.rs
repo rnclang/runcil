@@ -523,8 +523,7 @@ pub fn of_ansible(status: i32, log: &str) -> Result<String> {
 pub fn of_program(status: i32, events: &str) -> Result<String> {
     match status {
         0 => Ok("success".into()),
-        // 3 is an error of the scenario that only a run shows, such as RCL4014.
-        1 | 3 => {
+        1 => {
             let events: Vec<serde_json::Value> = events
                 .lines()
                 .filter(|line| line.starts_with('{'))
@@ -538,6 +537,16 @@ pub fn of_program(status: i32, events: &str) -> Result<String> {
             let title = events
                 .iter()
                 .rfind(|e| e["event"] == "started" && e["at"] == *at)
+                // An error in a value has the position of the value. The
+                // innermost step that it ends is the first one that has it.
+                .or_else(|| {
+                    events.iter().find(|e| {
+                        let error = &e["result"]["error"];
+                        e["event"] == "finished"
+                            && error["code"] == end["error"]["code"]
+                            && error["message"] == end["error"]["message"]
+                    })
+                })
                 .and_then(|e| e["title"].as_str())
                 .ok_or_else(|| format!("no step with a title at {at}"))?;
             Ok(format!("failed {title}"))
@@ -782,11 +791,23 @@ mod tests {
             r#"{"event":"end","status":"failed","error":{"code":"RCL5101","at":"m.rcl:7:1"}}"#,
             "\n"
         );
-        for status in [1, 3] {
-            assert_eq!(of_program(status, events), Ok("failed Two".into()));
-        }
-        for status in [2, 6, 124] {
+        assert_eq!(of_program(1, events), Ok("failed Two".into()));
+        for status in [2, 3, 6, 124] {
             assert!(of_program(status, events).is_err());
         }
+        // An error in a value of the step.
+        let events = concat!(
+            r#"{"event":"started","at":"m.rcl:3:1","title":"One"}"#,
+            "\n",
+            r#"{"event":"finished","title":"One","result":{"error":null}}"#,
+            "\n",
+            r#"{"event":"finished","title":"Two","result":{"error":{"code":"RCL4014","message":"m"}}}"#,
+            "\n",
+            r#"{"event":"finished","title":"All","result":{"error":{"code":"RCL4014","message":"m"}}}"#,
+            "\n",
+            r#"{"event":"end","status":"failed","error":{"code":"RCL4014","message":"m","at":"t.rclt:2:6"}}"#,
+            "\n"
+        );
+        assert_eq!(of_program(1, events), Ok("failed Two".into()));
     }
 }
