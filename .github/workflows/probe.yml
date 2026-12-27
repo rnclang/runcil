@@ -1,0 +1,125 @@
+name: Probe of questions on a terminal
+on:
+  push:
+    branches: ["tmp/answers"]
+permissions: {}
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - shell: bash
+        run: |
+          cat > /tmp/probe.py <<'PROBE'
+          """A model of `answers` for design/answers.md. It runs a program on a terminal of
+          its own, answers its questions by the rules of section 4, and prints what the
+          step would give. Usage: `python3 model.py`, on Linux, as a user who may use sudo
+          without a password, with the user `tester` that the note describes."""
+          import os, pty, select, signal, struct, fcntl, sys, termios, time
+
+          SILENCE = 3.0  # 30 s in the note
+          PAUSE = 0.05
+
+          def step(argv, answers, env=None, limit=60, plain=True, pause=PAUSE):
+              """(outcome, the text of the terminal, the questions with their answers)"""
+              pid, fd = pty.fork()
+              if pid == 0:
+                  a = termios.tcgetattr(0)
+                  if plain:
+                      a[1] &= ~termios.ONLCR
+                      a[3] &= ~termios.ECHO
+                  termios.tcsetattr(0, termios.TCSANOW, a)
+                  os.environ.update({"TERM": "dumb"}, **(env or {}))
+                  try: os.execvp(argv[0], argv)
+                  except OSError as e: os.write(2, str(e).encode()); os._exit(127)
+              fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 200, 0, 0))
+              text, start, asked, outcome = "", 0, [], None
+              begin = last = time.time()
+              while outcome is None:
+                  ready, _, _ = select.select([fd], [], [], 0.05)
+                  now = time.time()
+                  if ready:
+                      try: data = os.read(fd, 65536)
+                      except OSError: data = b""
+                      if not data: break
+                      text += data.decode("utf-8", "replace"); last = now
+                  # The question is the last line, which has no line end yet.
+                  line = text[start:].rsplit("\n", 1)[-1].rsplit("\r", 1)[-1]
+                  known = [q for q in answers if q in line]
+                  if known:
+                      if asked and asked[-1][0] == line:
+                          outcome = f"asked again: {line!r}"; break
+                      question = max(known, key=len)
+                      # A script can turn the echo off behind its question.
+                      time.sleep(pause)
+                      os.write(fd, answers[question].encode() + b"\n")
+                      asked.append((line, question)); start = len(text)
+                  elif line.strip() and now - last > SILENCE:
+                      outcome = f"no answer: {line!r}"
+                  elif now - begin > limit: outcome = "timeout"
+              if outcome:
+                  try: os.killpg(os.tcgetpgrp(fd), signal.SIGKILL)
+                  except OSError: pass
+                  try: os.kill(pid, signal.SIGKILL)
+                  except OSError: pass
+              _, status = os.waitpid(pid, 0)
+              os.close(fd)
+              return outcome or f"status {os.waitstatus_to_exitcode(status)}", text, asked
+
+          S = "Sesame-1x"
+          def show(name, argv, answers, times=1, **more):
+              seen = {}
+              for _ in range(times):
+                  outcome, text, asked = step(argv, answers, **more)
+                  key = (outcome, S in text, "\r" in text, len(asked))
+                  seen[key] = seen.get(key, 0) + 1
+              for (outcome, leak, cr, count), n in seen.items():
+                  print(f"{name}: {outcome}, {count} answers{', the secret is in the text' if leak else ''}{', has carriage returns' if cr else ''}{f', {n} times' if times > 1 else ''}")
+              return text
+          REMOTE = ["ssh", "-tt", "-q", "-i", "/tmp/plain", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "tester@localhost"]
+          if __name__ == "__main__":
+              two = "for w in Password Again; do printf \"$w: \"; stty -echo; read a; stty echo; echo; done; echo n=${#a}"
+              show("read -p", ["bash", "-c", "read -p 'Continue? [y/N] ' a; echo got=$a"], {"Continue?": "y"})
+              show("stty -echo behind the question", ["sh", "-c", two], {"Password": S, "Again": S}, 30)
+              show("the same without a pause", ["sh", "-c", two], {"Password": S, "Again": S}, 30, pause=0)
+              show("the same without a pause, with the echo of a new terminal", ["sh", "-c", two], {"Password": S, "Again": S}, 30, plain=False, pause=0)
+              show("getpass", ["python3", "-c", "import getpass; print('n=%d' % len(getpass.getpass()))"], {"Password:": S}, 30)
+              show("ssh-keygen", ["sh", "-c", "rm -f /tmp/k1; ssh-keygen -q -t ed25519 -f /tmp/k1"], {"Enter passphrase": S, "again:": S}, 10)
+              show("openssl", ["openssl", "genrsa", "-aes256", "-out", "/tmp/k2", "2048"], {"Enter PEM pass phrase:": S, "Verifying": S}, 5)
+              show("openssl with one key", ["openssl", "genrsa", "-aes256", "-out", "/tmp/k2", "2048"], {"PEM pass phrase:": S}, 5)
+              show("passwd", ["sudo", "passwd", "tester"], {"New password:": S, "Retype": S}, 5)
+              show("su", ["su", "tester", "-c", "echo hello"], {"Password:": S}, 5)
+              show("sudo, a wrong answer", ["su", "tester", "-P", "-c", "sudo -k; sudo id -u"], {"Password:": S, "[sudo] password": "wrong"})
+              show("sudo", ["su", "tester", "-P", "-c", "sudo -k; sudo id -u"], {"Password:": S, "[sudo] password": S}, 5)
+              show("ssh", ["sh", "-c", "rm -f ~/.ssh/known_hosts; exec ssh -o PubkeyAuthentication=no tester@localhost echo hello"], {"continue connecting": "yes", "password:": S}, 5)
+              show("cryptsetup", ["sudo", "cryptsetup", "luksFormat", "--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000", "/tmp/disk"], {"Are you sure?": "YES", "Enter passphrase": S, "Verify passphrase": S})
+              show("cryptsetup, another text", ["sudo", "cryptsetup", "luksFormat", "/tmp/disk"], {"Continue?": "YES"})
+              show("fdisk", ["fdisk", "/tmp/disk2"], {"Command (m for help):": "q"})
+              show("whiptail", ["whiptail", "--yesno", "Go on?", "8", "40"], {"Go on": ""})
+              show("one question for each file", ["sh", "-c", "mkdir -p /tmp/o; cd /tmp/o; touch a b c; rm -i a b c; ls"], {"rm: remove": "y"})
+              show("a pause inside a question", ["sh", "-c", "printf 'Pass'; sleep 1; printf 'word: '; read a; echo got"], {"Password:": "x"})
+              show("a line that grows", ["sh", "-c", "printf 'Loading '; for i in 1 2 3 4 5; do sleep 1; printf .; done; echo; echo done"], {"Password:": "x"})
+              show("a line that rests", ["sh", "-c", "printf 'Loading '; sleep 5; echo; echo done"], {"Password:": "x"})
+              show("a question that does not come", ["true"], {"Password:": "x"})
+              remote = lambda script: REMOTE + ["stty -echo -onlcr; " + script]
+              show("over ssh, stty -echo", remote("printf 'Password: '; stty -echo; read a; echo n=${#a}"), {"Password:": S}, 10)
+              show("over ssh, passwd", remote("passwd"), {"Current password:": S, "New password:": S + "y", "Retype": S + "y"})
+              show("over ssh, sudo", remote("sudo -k; sudo id -u"), {"[sudo] password": S + "y"}, 5)
+          PROBE
+      - shell: bash
+        run: |
+          sudo useradd -m -s /bin/bash tester
+          echo 'tester ALL=(ALL) ALL' | sudo tee /etc/sudoers.d/tester >/dev/null
+          printf 'PasswordAuthentication yes\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-probe.conf >/dev/null
+          sudo mkdir -p /run/sshd; sudo systemctl restart ssh
+          ssh-keygen -q -t ed25519 -N '' -f /tmp/plain
+          sudo install -d -o tester -g tester -m 700 /home/tester/.ssh
+          sudo install -o tester -g tester -m 600 /tmp/plain.pub /home/tester/.ssh/authorized_keys
+          truncate -s 32M /tmp/disk; truncate -s 32M /tmp/disk2
+          sudo apt-get update -qq >/dev/null; sudo apt-get install -y -qq cryptsetup-bin whiptail >/dev/null 2>&1
+          rm -f ~/.ssh/known_hosts
+          sudo passwd -d tester >/dev/null; echo 'tester:Sesame-1x' | sudo chpasswd
+          python3 -I /tmp/probe.py
