@@ -597,8 +597,10 @@ the cache. `runcil cache trim` does it at once:
 
 A trim never removes an entry that was used in the last hour.
 `runcil cache clean` removes every entry. Both wait for a run that starts the
-program of an entry at that moment. On macOS this takes up to 2 seconds,
-because the system still needs the file of a program that has just started.
+program of an entry at that moment. On macOS the system still needs the
+file after the program starts. A cleanup that waited for a reader keeps
+the file for another 2 seconds after it gets the lock. A cleanup that
+waited for another cleanup leaves a newly built replacement in place.
 If the entry goes away before, `run` builds it once more. The packs and kits
 stay; [`runcil toolchain clean`](build.md#the-toolchain) removes them.
 

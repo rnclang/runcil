@@ -292,8 +292,8 @@ impl Cache {
 
     /// The program of `key`, as [`Cache::program`] gives it, which stays in
     /// its place while the file next to it is open. The file is closed when
-    /// the program replaces the process. Its time tells a removal when that
-    /// was.
+    /// the program replaces the process. Its modification time records
+    /// when the process took the lock.
     ///
     /// # Errors
     ///
@@ -445,10 +445,30 @@ fn hold(program: &Path) -> Option<fs::File> {
 fn evict(dir: &Path) -> io::Result<()> {
     let used = fs::File::open(dir.join(USED));
     if let Ok(used) = &used {
-        let _ = used.lock();
-        let age = used.metadata()?.modified()?.elapsed();
-        // The time can be in the future after a change of the clock.
-        std::thread::sleep(START.saturating_sub(age.unwrap_or(START)));
+        // A reader may have held the entry for longer than START. If we
+        // waited for it, count the whole interval from the handoff.
+        let waited = match used.try_lock() {
+            Ok(()) => false,
+            Err(fs::TryLockError::WouldBlock) => {
+                used.lock()?;
+                true
+            }
+            // Some file systems have no locks, as in hold.
+            Err(fs::TryLockError::Error(_)) => false,
+        };
+        let meta = used.metadata()?;
+        // Another cleaner may have removed the entry while we waited.
+        // The same path can now belong to a new build.
+        if meta.nlink() == 0 {
+            return Ok(());
+        }
+        let age = if waited {
+            Duration::ZERO
+        } else {
+            // A clock change can put the time in the future.
+            meta.modified()?.elapsed().unwrap_or_default()
+        };
+        std::thread::sleep(START.saturating_sub(age));
     }
     remove(dir)
 }
