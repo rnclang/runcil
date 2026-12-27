@@ -2769,7 +2769,7 @@ impl<'a> Validator<'a> {
                 self.expr_in(text, scope)
             }
             ExprKind::Line { text } => {
-                if text.ty != Type::String || expr.ty != Type::String {
+                if !text.ty.is_text() || expr.ty != text.ty {
                     fail!("{} has a line of a template that is no string", expr.at);
                 }
                 self.expr_in(text, scope)

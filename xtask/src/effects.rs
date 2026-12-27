@@ -523,7 +523,8 @@ pub fn of_ansible(status: i32, log: &str) -> Result<String> {
 pub fn of_program(status: i32, events: &str) -> Result<String> {
     match status {
         0 => Ok("success".into()),
-        1 => {
+        // 3 is an error of the scenario that only a run shows, such as RCL4014.
+        1 | 3 => {
             let events: Vec<serde_json::Value> = events
                 .lines()
                 .filter(|line| line.starts_with('{'))

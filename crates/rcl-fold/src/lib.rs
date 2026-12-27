@@ -291,7 +291,14 @@ fn evaluate(expr: &Expr, records: &Records, budget: &Budget) -> Result<Value, Di
             )
             .map_err(report)?
         }
-        ExprKind::Line { text } => ops::one_line(Pos::NONE, &evaluate(text)?).map_err(report)?,
+        ExprKind::Line { text } => {
+            let value = evaluate(text)?;
+            match value.as_str() {
+                Some(_) => ops::one_line(Pos::NONE, &value).map_err(report)?,
+                // An absent value goes to the operator that waits for it.
+                None => value,
+            }
+        }
         ExprKind::Neg { operand } => {
             let value = evaluate(operand)?;
             match operand.ty {

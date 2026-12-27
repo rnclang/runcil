@@ -1570,47 +1570,66 @@ fn an_insertion_beside_other_text_takes_one_line() {
         expr.children().into_iter().for_each(|e| lines(e, out));
     }
     // Each row: the lines of the text, and the dollar signs of the insertions
-    // that are checked. The text starts at line 7 and column 9.
-    let rows: [(&str, &[(u32, u32)]); 30] = [
+    // that are checked. The text starts at line 8 and column 9.
+    let rows: [(&str, &[(u32, u32)]); 43] = [
         ("$a", &[]),
         ("  $(a)  ", &[]),
         ("x\n$a\ny", &[]),
-        ("x$a", &[(7, 10)]),
-        ("$(a).", &[(7, 9)]),
-        ("$a$b", &[(7, 9), (7, 11)]),
-        ("\t$a", &[(7, 10)]),
-        ("$$$a", &[(7, 11)]),
+        ("x$a", &[(8, 10)]),
+        ("$(a).", &[(8, 9)]),
+        ("$a$b", &[(8, 9), (8, 11)]),
+        ("\t$a", &[(8, 10)]),
+        ("$$$a", &[(8, 11)]),
         ("n = $n", &[]),
-        ("x$(a if c else b)", &[(7, 10), (7, 10)]),
+        ("x$(a if c else b)", &[(8, 10), (8, 10)]),
         // The literal ends the line before its insertion.
-        ("x$(\"\\n$a\" if c else \"-$b\")", &[(7, 31)]),
+        ("x$(\"\\n$a\" if c else \"-$b\")", &[(8, 31)]),
         // A literal that an operator or `join` puts together with others.
         ("$(a + b)", &[]),
-        ("x$(a + b)", &[(7, 10), (7, 10)]),
-        ("$(\"u=\" + a)", &[(7, 9)]),
+        ("x$(a + b)", &[(8, 10), (8, 10)]),
+        ("$(\"u=\" + a)", &[(8, 9)]),
         ("$(a + \"\\n\")", &[]),
         ("x$(\"\\n\" + a)", &[]),
-        ("x$(\"\\n\" + a)y", &[(7, 10)]),
-        ("x$(join([\"\\nn $a\" for i in [n]], \"\"))", &[(7, 23)]),
-        ("x$(join([\"$a\\n\" for i in [n]], \"\"))", &[(7, 19)]),
+        ("x$(\"\\n\" + a)y", &[(8, 10)]),
+        ("x$(join([\"\\nn $a\" for i in [n]], \"\"))", &[(8, 23)]),
+        ("x$(join([\"$a\\n\" for i in [n]], \"\"))", &[(8, 19)]),
         ("$(join([\"$a\\n\" for i in [n]], \"\"))", &[]),
         ("$(join([a, b], \"\\n\"))", &[]),
         ("$([a, b] |> join(\"\\n\"))", &[]),
-        ("$(join([a, b], \", \"))", &[(7, 9), (7, 9)]),
+        ("$(join([a, b], \", \"))", &[(8, 9), (8, 9)]),
         ("x$(join([\"a\\n\" if c else \"b\"], \"\"))", &[]),
-        ("x$(join([a, b] if c else [], \"\"))", &[(7, 10)]),
+        ("x$(join([a, b] if c else [], \"\"))", &[(8, 10)]),
         // Fragments have lines of their own.
         ("$[[b]]\n  $a\n$[[b]]", &[]),
-        ("$[[b]]\nx$a", &[(8, 10)]),
+        ("$[[b]]\nx$a", &[(9, 10)]),
         // The author asks for the lines of `json`.
         ("x$(json([a], indent: 2))", &[]),
         ("x$([a] |> json(indent: 2))", &[]),
-        ("x$(yaml(a))", &[(7, 10)]),
+        ("x$(yaml(a))", &[(8, 10)]),
+        // The nearest text of the neighbors decides, in the order of the list.
+        ("$(join([a, \"\\nx\"], \"\"))", &[]),
+        ("$(join([\"x\\n\", a, \"\\ny\"], \"\"))", &[]),
+        ("$(join([\"x\", a, \"\\ny\"], \"\"))", &[(8, 9)]),
+        ("$(join([\"\\nx\", b, a], \"\"))", &[(8, 9), (8, 9)]),
+        ("$(join([a], \"x\"))", &[]),
+        ("x$(join([a, b], \"\\n\"))", &[(8, 10)]),
+        // The names of the arguments.
+        ("$(join(items: [\"k=$a\"], separator: \"\"))", &[(8, 27)]),
+        (
+            "$(join(separator: \", \", items: [a, b]))",
+            &[(8, 9), (8, 9)],
+        ),
+        ("$([a, b] |> join(separator: \", \"))", &[(8, 9), (8, 9)]),
+        // An operand of `??`, and what stands beside it.
+        ("$(o ?? \"none\")", &[]),
+        ("x$(o ?? \"none\")", &[(8, 10)]),
+        ("$(a + (o ?? \"=\"))", &[(8, 9)]),
+        ("$((o ?? \"=\") + a)", &[(8, 9)]),
     ];
     for (text, want) in rows {
         let text = text.replace('\n', "\n        ");
         let source = format!(
-            "template t:\n    param a: string\n    param b: string\n    param c: bool\n    param n: int\n    text: f|\n        {text}\n\noutput: render(t, \"\", \"\", true, 1)\n"
+            "template t:\n    param a: string\n    param b: string\n    param c: bool\n    param n: int\n    param o: string?\n    text: f|\n        {text}\n\noutput: render(t, \"\", \"\", true, 1, null)\n"
         );
         let plan = check_all(&source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
         round_trip(&source, &plan);

@@ -65,24 +65,7 @@ fn part(expr: &ast::Expr, dollar: Span, beside: Beside, out: &mut HashMap<Span, 
         }
         other if encodes(other) => {}
         other => match joined(other) {
-            Some((items, separator)) => {
-                // Text of the line can come from a neighbor of an element,
-                // and the first and the last one have the text around the
-                // call beside them.
-                let near = |backward| {
-                    let all =
-                        |found, item: &&ast::Expr| found || edge(item, backward) == Some(true);
-                    edge(separator, backward).unwrap_or_else(|| items.iter().fold(false, all))
-                };
-                let inside = Beside {
-                    before: beside.before || near(true),
-                    after: beside.after || near(false),
-                };
-                for item in items {
-                    part(item, dollar, inside, out);
-                }
-                part(separator, dollar, inside, out);
-            }
+            Some(list) => list.parts(dollar, beside, out),
             None => mark(other.span(), dollar, beside, out),
         },
     }
@@ -103,34 +86,81 @@ fn encodes(expr: &ast::Expr) -> bool {
     matches!(&*call.path, [name] if name.name == "json")
 }
 
-/// The elements and the separator of a call of `join`, also as a stage of a
-/// pipeline, if the template writes the elements: in a list display or in a
-/// comprehension.
-fn joined(expr: &ast::Expr) -> Option<(Vec<&ast::Expr>, &ast::Expr)> {
+/// A call of `join` whose elements the template writes.
+struct Joined<'a> {
+    items: Vec<&'a ast::Expr>,
+    separator: &'a ast::Expr,
+    /// The one element is that of a comprehension, which gives any number.
+    repeated: bool,
+}
+
+impl Joined<'_> {
+    /// The elements and the separator as parts of the text. Each of them has
+    /// the nearest text of its neighbors beside it, and the first and the last
+    /// one have the text around the call.
+    fn parts(&self, dollar: Span, around: Beside, out: &mut HashMap<Span, Span>) {
+        // The parts in their order: an index of the elements, or `None` for
+        // the separator. Three rounds of a comprehension have every neighbor.
+        let rounds = if self.repeated { 3 } else { 1 };
+        let items = (0..rounds).flat_map(|_| 0..self.items.len());
+        let mut order: Vec<Option<usize>> = items.flat_map(|i| [Some(i), None]).collect();
+        order.pop();
+        let at = |part: Option<usize>| part.map_or(self.separator, |i| self.items[i]);
+        let mut beside = vec![Beside::default(); self.items.len() + 1];
+        let place = |part: Option<usize>| part.unwrap_or(self.items.len());
+        let mut before = None;
+        for part in &order {
+            beside[place(*part)].before |= before.unwrap_or(around.before);
+            before = edge(at(*part), true).or(before);
+        }
+        let mut after = None;
+        for part in order.iter().rev() {
+            beside[place(*part)].after |= after.unwrap_or(around.after);
+            after = edge(at(*part), false).or(after);
+        }
+        for (item, beside) in self.items.iter().zip(&beside) {
+            part(item, dollar, *beside, out);
+        }
+        part(self.separator, dollar, beside[self.items.len()], out);
+    }
+}
+
+/// The parts of a call of `join`, also as a stage of a pipeline, if the
+/// template writes the elements: in a list display or in a comprehension.
+fn joined(expr: &ast::Expr) -> Option<Joined<'_>> {
     let named = |call: &ast::Call| matches!(&*call.path, [name] if name.name == "join");
-    let (list, separator) = match expr {
-        ast::Expr::Call(call) if named(call) => match &*call.args {
-            [list, separator] if list.name.is_none() => (&list.value, &separator.value),
-            _ => return None,
-        },
+    let (input, call) = match expr {
+        ast::Expr::Call(call) if named(call) => (None, &**call),
         ast::Expr::Pipeline { input, stages, .. } => match &**stages {
-            [stage] if named(&stage.call) => match &*stage.call.args {
-                [separator] => (&**input, &separator.value),
-                _ => return None,
-            },
+            [stage] if named(&stage.call) => (Some(&**input), &stage.call),
             _ => return None,
         },
         _ => return None,
     };
-    let items = match ungroup(list) {
-        ast::Expr::List { items, .. } => items.iter().collect(),
+    let (mut list, mut separator) = (input, None);
+    for arg in &call.args {
+        let place = match &arg.name {
+            Some(name) if name.name == "items" => &mut list,
+            Some(name) if name.name == "separator" => &mut separator,
+            Some(_) => return None,
+            None if list.is_none() => &mut list,
+            None => &mut separator,
+        };
+        *place = Some(&arg.value);
+    }
+    let (items, repeated) = match ungroup(list?) {
+        ast::Expr::List { items, .. } => (items.iter().collect(), false),
         ast::Expr::Collect(collect) => match collect.item.as_deref() {
-            Some(ArgValue::Expr(item)) => vec![item],
+            Some(ArgValue::Expr(item)) => (vec![item], true),
             _ => return None,
         },
         _ => return None,
     };
-    Some((items, separator))
+    Some(Joined {
+        items,
+        separator: separator?,
+        repeated,
+    })
 }
 
 /// Whether the line of the text that `expr` gives has anything but spaces at
@@ -155,6 +185,12 @@ fn edge(expr: &ast::Expr, backward: bool) -> Option<bool> {
             .map(|arm| edge(&arm.value, backward))
             .reduce(both)
             .flatten(),
+        ast::Expr::Binary {
+            op: BinOp::Coalesce,
+            left,
+            right,
+            ..
+        } => both(edge(left, backward), edge(right, backward)),
         ast::Expr::Binary {
             op: BinOp::Add,
             left,
@@ -232,11 +268,12 @@ impl Checker<'_> {
     }
 
     /// The value at `span`, with the check of its line breaks if it stands
-    /// beside other text of a template.
+    /// beside other text of a template. A value that can be absent, such as
+    /// one before `??`, stays absent.
     pub(crate) fn one_line(&self, span: Span, value: Expr) -> Expr {
         match self.lines.get(&span) {
-            Some(dollar) if value.ty == Type::String => Expr {
-                ty: Type::String,
+            Some(dollar) if value.ty.is_text() => Expr {
+                ty: value.ty.clone(),
                 at: self.pos(*dollar),
                 level: value.level,
                 kind: ExprKind::Line {
