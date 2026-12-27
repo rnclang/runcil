@@ -403,7 +403,7 @@ dependencies = [
  "rcl-syntax",
  "rcl-toolchain",
  "rcl-value",
- "saphyr-parser",
+ "saphyr-parser 0.5.0",
  "serde_json",
 ]
 
@@ -412,7 +412,7 @@ name = "rcl-contract"
 version = "0.0.0"
 dependencies = [
  "rcl-spec",
- "saphyr-parser",
+ "saphyr-parser 0.5.0",
 ]
 
 [[package]]
@@ -421,7 +421,7 @@ version = "0.0.0"
 dependencies = [
  "rcl-fmt",
  "rcl-value",
- "saphyr-parser",
+ "saphyr-parser 0.5.0",
 ]
 
 [[package]]
@@ -429,7 +429,7 @@ name = "rcl-diag"
 version = "0.0.0"
 dependencies = [
  "rcl-spec",
- "saphyr-parser",
+ "saphyr-parser 0.5.0",
 ]
 
 [[package]]
@@ -498,7 +498,7 @@ dependencies = [
  "rcl-lint",
  "rcl-plan",
  "rcl-syntax",
- "saphyr-parser",
+ "saphyr-parser 0.5.0",
  "serde_json",
 ]
 
@@ -539,7 +539,7 @@ version = "0.0.0"
 source = "git+https://github.com/rnclang/runtime?rev=59dd6b77afdfb76dd03df947db6bada131402f9e#59dd6b77afdfb76dd03df947db6bada131402f9e"
 dependencies = [
  "regex-lite",
- "saphyr-parser",
+ "saphyr-parser 0.4.1",
  "sha2",
 ]
 
@@ -650,6 +650,16 @@ name = "saphyr-parser"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
+dependencies = [
+ "arraydeque",
+ "thiserror",
+]
+
+[[package]]
+name = "saphyr-parser"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27fbff2b37a9ac0b496eff9046f702203a77d64c5364f7ada7191ed0d02d9b07"
 dependencies = [
  "arraydeque",
  "thiserror",

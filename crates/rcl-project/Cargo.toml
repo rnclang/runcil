@@ -19,7 +19,7 @@ rcl-diag.workspace = true
 rcl-lint.workspace = true
 rcl-plan.workspace = true
 rcl-syntax.workspace = true
-saphyr-parser = "0.4.1"
+saphyr-parser = "0.5.0"
 
 [dev-dependencies]
 serde_json = "1.0.157"
