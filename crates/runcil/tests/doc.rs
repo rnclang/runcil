@@ -712,3 +712,154 @@ group "local":
         assert!(!text.contains("<db>"), "{text}");
     }
 }
+
+#[test]
+fn required_bindings_belong_to_their_caller_and_never_show_values() {
+    let p = Project::new("bindings");
+    p.put(
+        "worker.rcl",
+        r#"secret importedOnly: string
+
+session upstream: host
+
+upstream.exec ["cat"], stdin: importedOnly
+"#,
+    );
+    p.put(
+        "main.rcl",
+        r#"import "./worker.rcl"
+
+## Send <data> | never publish it.
+@build: true
+secret payload: string
+@build: false
+secret excluded: string
+
+## Second machine.
+session extra: host
+
+sessions:
+    managed: ssh:
+        host: "hidden.example"
+        user: "hiddenUser"
+        agent: true
+
+operation store:
+    ## Job bytes.
+    secret data: bytes
+
+    ## Destination <host>.
+    session sink: ssh
+
+    sink.exec ["cat"], stdin: data
+
+operation quiet:
+    message "ready"
+
+worker:
+    using:
+        importedOnly: payload
+        upstream: extra
+"#,
+    );
+
+    for format in ["json", "md", "html"] {
+        let out = p
+            .command(&["--format", format, "--show-defaults", "main.rcl"])
+            .env("RUNCIL_SECRET_payload", "fixture-value")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        for absent in [
+            "fixture-value",
+            "excluded",
+            "importedOnly",
+            "upstream",
+            "hidden.example",
+            "hiddenUser",
+            "managed",
+        ] {
+            assert!(!text.contains(absent), "{absent}: {text}");
+        }
+        if format == "json" {
+            let doc: Value = serde_json::from_str(&text).unwrap();
+            let entry = &doc["entries"][0];
+            assert_eq!(doc["version"], 1);
+            assert_eq!(
+                entry["secrets"],
+                serde_json::json!([
+                    {"name":"payload","type":"string","doc":"Send <data> | never publish it."}
+                ])
+            );
+            assert_eq!(
+                entry["sessions"],
+                serde_json::json!([
+                    {"name":"extra","type":"host","doc":"Second machine."}
+                ])
+            );
+            let store = &entry["operations"][0];
+            assert_eq!(
+                store["secrets"],
+                serde_json::json!([
+                    {"name":"data","type":"bytes","doc":"Job bytes."}
+                ])
+            );
+            assert_eq!(
+                store["sessions"],
+                serde_json::json!([
+                    {"name":"sink","type":"ssh","doc":"Destination <host>."}
+                ])
+            );
+            for key in ["secrets", "sessions"] {
+                assert!(entry["operations"][1].get(key).is_none());
+            }
+        } else {
+            assert!(!text.contains("<data>") && !text.contains("<host>"));
+            let marker = if format == "md" {
+                "<a id=\""
+            } else {
+                "<section aria-labelledby=\""
+            };
+            let section = |id: &str| {
+                text.split(marker)
+                    .find(|part| part.starts_with(&format!("{id}\"")))
+                    .unwrap_or_else(|| panic!("missing section {id}: {text}"))
+            };
+            let entry = section("d-main_2Ercl");
+            let store = section("d-main_2Ercl--operation--store");
+            let quiet = section("d-main_2Ercl--operation--quiet");
+            assert!(!quiet.contains("Required in"), "{quiet}");
+            for (owner, md, html) in [
+                (
+                    entry,
+                    "| Secret | `payload` | `string` | Send &#60;data&#62; &#124; never publish it. |",
+                    r#"Secret <code>payload: string</code><p class="prose">Send &lt;data&gt; | never publish it.</p>"#,
+                ),
+                (
+                    entry,
+                    "| Session | `extra` | `host` | Second machine. |",
+                    r#"Session <code>extra: host</code><p class="prose">Second machine.</p>"#,
+                ),
+                (
+                    store,
+                    "| Secret | `data` | `bytes` | Job bytes. |",
+                    r#"Secret <code>data: bytes</code><p class="prose">Job bytes.</p>"#,
+                ),
+                (
+                    store,
+                    "| Session | `sink` | `ssh` | Destination &#60;host&#62;. |",
+                    r#"Session <code>sink: ssh</code><p class="prose">Destination &lt;host&gt;.</p>"#,
+                ),
+            ] {
+                let row = if format == "md" { md } else { html };
+                assert!(owner.contains(row), "missing {row}: {owner}");
+                assert_eq!(text.matches(row).count(), 1, "{row}: {text}");
+            }
+        }
+    }
+}

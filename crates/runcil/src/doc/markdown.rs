@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use super::model::{DefaultValue, Document, Handler, Output, Parameter};
+use super::model::{Bindings, DefaultValue, Document, Handler, Output, Parameter};
 
 pub(super) fn render(document: &Document) -> String {
     let names = document.template_names();
@@ -19,6 +19,7 @@ pub(super) fn render(document: &Document) -> String {
             let _ = writeln!(out, "\n{line}");
         }
         signature(&mut out, &entry.params, entry.output.as_ref());
+        bindings(&mut out, &entry.bindings);
         if !entry.tags.is_empty() {
             let tags: Vec<_> = entry.tags.iter().map(|tag| code(tag)).collect();
             let _ = writeln!(out, "\nTags: {}.", tags.join(", "));
@@ -49,6 +50,7 @@ pub(super) fn render(document: &Document) -> String {
             let doc = operation.doc.as_deref();
             heading(&mut out, "###", &operation.id, &operation.name, doc);
             signature(&mut out, &operation.params, operation.output.as_ref());
+            bindings(&mut out, &operation.bindings);
             handlers(&mut out, &operation.handlers);
         }
     }
@@ -63,6 +65,29 @@ pub(super) fn render(document: &Document) -> String {
         signature(&mut out, &t.params, Some(&t.output));
     }
     out
+}
+
+fn bindings(out: &mut String, bindings: &Bindings) {
+    if bindings.secrets.is_empty() && bindings.sessions.is_empty() {
+        return;
+    }
+    out.push_str(
+        "\n| Required in `using` | Name | Type | Description |\n| --- | --- | --- | --- |\n",
+    );
+    for (kind, list) in [
+        ("Secret", &bindings.secrets),
+        ("Session", &bindings.sessions),
+    ] {
+        for binding in list {
+            let _ = writeln!(
+                out,
+                "| {kind} | {} | {} | {} |",
+                code(&binding.name),
+                code(&binding.ty),
+                binding.doc.as_deref().map_or_else(|| "—".to_owned(), prose)
+            );
+        }
+    }
 }
 
 fn handlers(out: &mut String, list: &[Handler]) {

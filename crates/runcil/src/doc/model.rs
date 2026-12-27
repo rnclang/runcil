@@ -38,6 +38,8 @@ pub(super) struct Entry {
     pub usage: Option<String>,
     pub params: Vec<Parameter>,
     pub imports: Vec<Import>,
+    #[serde(flatten)]
+    pub bindings: Bindings,
     /// The tags that the annotations of the file write.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
@@ -57,10 +59,31 @@ pub(super) struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
     pub params: Vec<Parameter>,
+    #[serde(flatten)]
+    pub bindings: Bindings,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub handlers: Vec<Handler>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Output>,
+}
+
+/// Only what the caller supplies in `using`. A configured session is local
+/// to the declaration and its settings never reach a renderer.
+#[derive(Default, Serialize)]
+pub(super) struct Bindings {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<Binding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<Binding>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Binding {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -227,6 +250,37 @@ struct Signature<'a> {
 }
 
 impl Signature<'_> {
+    /// Read only the selected declarations of this signature. Both kinds
+    /// have simple named types, with no aliases or inferred fields.
+    fn bindings(&self, source: &Parsed) -> Bindings {
+        let mut bindings = Bindings::default();
+        for declaration in &self.file.declarations {
+            let (list, name, ty, annotations, span) = match declaration {
+                Decl::Secret(s) => (
+                    &mut bindings.secrets,
+                    &s.name,
+                    &s.ty,
+                    &s.annotations,
+                    s.span,
+                ),
+                Decl::Session(s) => (
+                    &mut bindings.sessions,
+                    &s.name,
+                    &s.ty,
+                    &s.annotations,
+                    s.header,
+                ),
+                _ => continue,
+            };
+            list.push(Binding {
+                name: name.name.clone(),
+                ty: ty.name.clone(),
+                doc: source.documentation(annotations.first().map_or(span, |a| a.span)),
+            });
+        }
+        bindings
+    }
+
     /// The parameters, without the names of command-line options.
     fn parameters(&self, options: &[rcl_plan::CliOption]) -> Result<Vec<Parameter>, &'static str> {
         let named = |name: &str| prelude_type(name, self.file);
@@ -335,6 +389,7 @@ impl Selection {
                         .map_or(operation.header, |d| d.span),
                 ),
                 params: signature.parameters(&facts.parameters)?,
+                bindings: signature.bindings(source),
                 handlers: handlers(project, checked, &module.scenario),
                 output: returned(module.scenario.output.as_ref())?,
                 id,
@@ -364,6 +419,7 @@ impl Selection {
         let output = returned(plan.scenario.output.as_ref())?;
         let scenario = !params.is_empty() || !source.file.items.is_empty() || output.is_some();
         let usage = scenario.then(|| usage(path, plan));
+        let bindings = entry.bindings(source);
         self.entries.insert(
             path.to_owned(),
             Entry {
@@ -373,6 +429,7 @@ impl Selection {
                 usage,
                 params,
                 imports,
+                bindings,
                 tags: rcl_check::tags_of(&source.file).into_iter().collect(),
                 operations,
                 handlers: handlers(project, checked, &plan.scenario),
