@@ -202,15 +202,29 @@ impl Play<'_> {
             }
             Expr::Dict(entries) => {
                 let mut fields = Vec::new();
+                let element = match want {
+                    Some(Ty::Map(t)) => Some(t.as_ref()),
+                    _ => None,
+                };
                 for (k, v) in entries {
-                    let Expr::Str(k) = k else {
-                        return Err("a mapping with a computed key is not converted".into());
+                    let key = match k {
+                        Expr::Str(k) => MapKey::Name(k.clone()),
+                        _ if element.is_none() => {
+                            return Err("a mapping with a computed key is not converted".into());
+                        }
+                        k => {
+                            let key = self.expr(k, Some(&Ty::Str), line)?;
+                            if key.ty != Ty::Str {
+                                return Err(NON_STRING_KEY.into());
+                            }
+                            MapKey::Code(crate::typed::quoted(&key.into_parts()?))
+                        }
                     };
-                    fields.push((k.clone(), self.expr(v, None, line)?));
+                    fields.push((key, self.expr(v, element, line)?));
                 }
-                match want {
-                    Some(Ty::Map(t)) => self.map_of(fields, t),
-                    _ => record_of(fields),
+                match element {
+                    Some(t) => self.map_of(fields, t),
+                    None => record_of(fields.into_iter().map(|(k, v)| (k.name(), v)).collect()),
                 }
             }
             Expr::Attr(base, name) => self.attr(base, name, line),
@@ -679,7 +693,11 @@ impl Play<'_> {
                     fields.push((k.text.clone(), self.arg(v, want, line)?));
                 }
                 if let Some(Ty::Map(t)) = want {
-                    return self.map_of(fields, t);
+                    if entries.iter().any(|(key, _)| !key.string) {
+                        return Err(NON_STRING_KEY.into());
+                    }
+                    let named = fields.into_iter().map(|(k, v)| (MapKey::Name(k), v));
+                    return self.map_of(named.collect(), t);
                 }
                 let mut record = record_of(fields)?;
                 let others = entries.iter().filter(|(k, _)| !k.string);
@@ -857,11 +875,95 @@ impl Play<'_> {
         })
     }
 
+    /// The filter `combine` for mappings whose values have one type.
+    fn combined(
+        &mut self,
+        e: &Expr,
+        args: &Args,
+        want: Option<&Ty>,
+        line: usize,
+    ) -> Result<Typed, Reason> {
+        let parts: Vec<&Expr> = std::iter::once(e).chain(&args.list).collect();
+        let map = match want {
+            Some(ty @ Ty::Map(_)) => Some(ty.clone()),
+            _ => parts.iter().find_map(|e| self.map_type(e)).or_else(|| {
+                parts
+                    .iter()
+                    .all(|e| matches!(e, Expr::Dict(_)))
+                    .then(|| Ty::Map(Box::new(Ty::Any)))
+            }),
+        };
+        let map = map.filter(crate::uses::flat).ok_or(COMBINED_MAP)?;
+        let Ty::Map(value) = &map else {
+            return Err(COMBINED_MAP.into());
+        };
+        for (name, given) in &args.named {
+            let plain = match (name.as_str(), given) {
+                ("recursive", Expr::Bool(false) | Expr::Int(0)) => true,
+                // Only a mapping in a mapping shows the difference.
+                ("recursive", Expr::Bool(true) | Expr::Int(1)) => value.is_scalar(),
+                _ => false,
+            };
+            if !plain {
+                return Err(format!("the filter combine with {name} is not converted"));
+            }
+        }
+        let mut codes = Vec::new();
+        let mut ty = map.clone();
+        let mut secret = false;
+        for (i, e) in parts.into_iter().enumerate() {
+            let texts = std::mem::replace(&mut self.texts, true);
+            let part = self.expr(e, Some(&map), line);
+            self.texts = texts;
+            let part = part?.present()?;
+            if !crate::uses::flat(&part.ty) {
+                return Err(COMBINED_MAP.into());
+            }
+            let common = match i {
+                0 => Some(part.ty.clone()),
+                _ => ty.common(&part.ty),
+            };
+            ty = common.ok_or("the mappings of combine have values of different types")?;
+            secret |= part.secret;
+            codes.push(part.code);
+        }
+        // An empty mapping adds nothing.
+        if codes.len() > 1 {
+            codes.retain(|code| code != "{}");
+        }
+        let code = match codes.as_slice() {
+            [] => format!("merge[{}]({{}})", self.type_text(value, "item")?),
+            codes => format!("{}({})", ty.merge(), codes.join(", ")),
+        };
+        Ok(Typed {
+            secret,
+            ..Typed::new(code, ty, level::ATOM)
+        })
+    }
+
+    /// The type of a mapping whose keys only a run knows, if the uses of the
+    /// variable show that it is one.
+    fn map_type(&self, e: &Expr) -> Option<Ty> {
+        match e {
+            Expr::Filter(e, filter, args) if filter == "combine" => {
+                let mut parts = std::iter::once(e.as_ref()).chain(&args.list);
+                parts.find_map(|e| self.map_type(e))
+            }
+            Expr::Filter(e, filter, _) if matches!(filter.as_str(), "default" | "d") => {
+                self.map_type(e)
+            }
+            e => {
+                let uses = self.uses.get(&crate::uses::name(e)?)?;
+                uses.ty.clone().filter(|ty| matches!(ty, Ty::Map(_)))
+            }
+        }
+    }
+
     /// A map. Its values have one type: where the input has texts, numbers and
     /// Booleans, they are the texts that Ansible writes.
     pub(crate) fn map_of(
         &mut self,
-        entries: Vec<(String, Typed)>,
+        entries: Vec<(MapKey, Typed)>,
         element: &Ty,
     ) -> Result<Typed, Reason> {
         let mut names = Vec::new();
@@ -870,8 +972,16 @@ impl Play<'_> {
             names.push(name);
             values.push(value.present()?);
         }
+        if self.texts && values.iter().any(|v| !crate::uses::flat_value(&v.ty)) {
+            return Err("a mapping in a combined mapping is not converted".into());
+        }
         let mut types = values.iter().map(|v| v.ty.clone());
         let common = match types.next() {
+            _ if self.texts && *element == Ty::Str && values.iter().all(|v| v.ty.is_scalar()) => {
+                None
+            }
+            // The values are the parts of a document, each with its own type.
+            _ if *element == Ty::Any && values.iter().all(|v| data(&v.ty)) => Some(Ty::Any),
             None => Some(element.clone()),
             Some(first) => types.try_fold(first, |a, b| a.common(&b)),
         };
@@ -887,22 +997,32 @@ impl Play<'_> {
             None => return Err("the values of the mapping have different types".into()),
         };
         let secret = values.iter().any(|v| v.secret);
-        let codes = names.iter().zip(&values).map(|(name, v)| {
-            let key = if is_name(name) {
-                name.clone()
-            } else {
-                source::string(name)
+        // A computed key can equal any other key at run time. Jinja keeps
+        // the last value. A single map literal would reject the duplicate.
+        let mut seen = std::collections::HashSet::new();
+        let separate = names.len() > 1
+            && names.iter().any(|key| match key {
+                MapKey::Code(_) => true,
+                MapKey::Name(name) => !seen.insert(name),
+            });
+        let codes = names.into_iter().zip(&values).map(|(name, v)| {
+            let key = match name {
+                MapKey::Name(name) if is_name(&name) => name,
+                MapKey::Name(name) => source::string(&name),
+                MapKey::Code(code) => code,
             };
             format!("{key}: {}", v.code)
         });
         let codes: Vec<String> = codes.collect();
+        let ty = Ty::Map(Box::new(ty.closed()));
+        let code = if separate {
+            format!("{}({{{}}})", ty.merge(), codes.join("}, {"))
+        } else {
+            format!("{{{}}}", codes.join(", "))
+        };
         Ok(Typed {
             secret,
-            ..Typed::new(
-                format!("{{{}}}", codes.join(", ")),
-                Ty::Map(Box::new(ty.closed())),
-                level::ATOM,
-            )
+            ..Typed::new(code, ty, level::ATOM)
         })
     }
 
@@ -910,6 +1030,17 @@ impl Play<'_> {
     /// else says what the elements of the list are.
     pub(crate) fn closed(&mut self, t: Typed, hint: &str) -> Result<Typed, Reason> {
         match &t.ty {
+            // A standalone binding has no parameter type to tell the
+            // checker that braces stand for a map, especially an empty one.
+            Ty::Map(value)
+                if !self.defaults && t.code.starts_with('{') && t.level == level::ATOM =>
+            {
+                let element = self.type_text(value, hint)?;
+                Ok(Typed {
+                    code: format!("merge[{element}]({})", t.code),
+                    ..t
+                })
+            }
             Ty::Record(fields) if t.ty.open() && t.code.starts_with('{') => {
                 let name = self.declare_type(hint, fields)?;
                 Ok(Typed {
@@ -1414,6 +1545,16 @@ impl Play<'_> {
                     return Err("none is converted only with == and !=".into());
                 }
                 let test = self.is(other, "none", &Args::default(), line)?;
+                return Ok(if op == Op::Eq { test } else { test.negated() });
+            }
+            // An empty mapping says nothing about the values of the other one.
+            if equality && matches!(value, Expr::Dict(entries) if entries.is_empty()) {
+                let map = self.expr(other, None, line)?.present()?;
+                if !matches!(map.ty, Ty::Map(_)) {
+                    return Err("an empty mapping is not converted".into());
+                }
+                let test = |sign: &str| format!("len({}) {sign} 0", map.code);
+                let test = Typed::test(test("=="), level::TEST, test(">"), level::TEST);
                 return Ok(if op == Op::Eq { test } else { test.negated() });
             }
         }
@@ -2095,6 +2236,9 @@ impl Play<'_> {
         if name == "split" {
             return self.method(e, name, args, line);
         }
+        if name == "combine" {
+            return self.combined(e, args, want, line);
+        }
         if DATA.contains(&name) {
             return self.data_text(e, name, args, line);
         }
@@ -2614,6 +2758,12 @@ impl Play<'_> {
         if omit {
             return self.omitted(e, want, line);
         }
+        let map = match other {
+            Expr::Dict(entries) if entries.is_empty() => self.map_type(e),
+            _ => None,
+        };
+        let want = want.filter(|t| map.is_none() || matches!(t, Ty::Map(_)));
+        let want = want.or(map.as_ref());
         let d = self.expr(other, want, line)?.present()?;
         let hint = if d.ty == Ty::Empty {
             want.cloned().or(Some(Ty::strings()))
@@ -2651,7 +2801,7 @@ impl Play<'_> {
                     secret: t.secret || d.secret,
                     given: t.given.clone().or(d.given.clone()),
                     ..Typed::new(
-                        format!("{} ?? {}", t.at(level::OR), d.at(level::ELSE)),
+                        format!("{} ?? {}", t.at(level::OR), d.beside().at(level::ELSE)),
                         ty,
                         level::ELSE,
                     )
@@ -2858,9 +3008,9 @@ fn choice(test: &Typed, then: Typed, other: Typed) -> Option<Typed> {
     let ty = then.ty.same(&other.ty)?;
     let code = format!(
         "{} if {} else {}",
-        then.at(level::ELSE),
+        then.beside().at(level::ELSE),
         test.at(level::ELSE),
-        other.at(level::IF)
+        other.beside().at(level::IF)
     );
     Some(Typed {
         secret: test.secret || then.secret || other.secret,
@@ -3017,6 +3167,26 @@ fn data(ty: &Ty) -> bool {
         Ty::List(t) | Ty::Map(t) => data(t),
         Ty::Record(fields) => fields.iter().all(|f| data(&f.ty)),
         _ => false,
+    }
+}
+
+/// A combine input or result needs a flat map.
+pub(crate) const COMBINED_MAP: &str = "the filter combine is converted only for mappings that are read as a whole, such as by a loop, and that hold no other mappings";
+
+const NON_STRING_KEY: &str = "a mapping with a non-string key is not converted";
+
+/// The key of a mapping.
+pub(crate) enum MapKey {
+    /// The input gives it.
+    Name(String),
+    /// A string with insertions.
+    Code(String),
+}
+
+impl MapKey {
+    fn name(self) -> String {
+        let (MapKey::Name(name) | MapKey::Code(name)) = self;
+        name
     }
 }
 

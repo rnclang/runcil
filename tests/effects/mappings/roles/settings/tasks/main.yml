@@ -1,0 +1,17 @@
+- name: Write the settings
+  template:
+    src: settings.j2
+    dest: /srv/mappings/settings
+- name: Write the document
+  copy:
+    dest: /srv/mappings/document.json
+    content: "{{ settings_document | to_nice_json }}\n"
+- name: Say the environment
+  command: note {{ item.key }} {{ item.value }}
+  loop: "{{ settings_environment | combine({'ZONE': 'here'}, recursive=True) | dict2items }}"
+- name: Say the labels
+  command: note labels
+  when: settings_labels | length > 0
+- name: Say that there are no labels
+  command: note no-labels
+  when: settings_labels == {}

@@ -26,6 +26,9 @@ pub struct Uses {
     pub truth: bool,
     /// The variable stands in a text or a list.
     pub shown: bool,
+    /// The filter `combine` joins the variable with other mappings, so the
+    /// values of all of them have one type.
+    pub combined: bool,
 }
 
 impl Uses {
@@ -50,6 +53,7 @@ impl Uses {
         self.tested |= other.tested;
         self.truth |= other.truth;
         self.shown |= other.shown;
+        self.combined |= other.combined;
         self.omitted |= other.omitted;
         for d in other.defaults {
             if !self.defaults.contains(&d) {
@@ -66,6 +70,8 @@ pub fn joined(a: &Ty, b: &Ty) -> Ty {
         (Ty::List(a), Ty::List(b)) => Ty::List(Box::new(joined(a, b))),
         (Ty::Str, r @ (Ty::Record(_) | Ty::Map(_))) => r.clone(),
         (Ty::Map(a), Ty::Map(b)) => Ty::Map(Box::new(joined(a, b))),
+        // A use that knows the values says more than one that does not.
+        (Ty::Any, b) => b.clone(),
         // A loop over the entries says that the keys can be others.
         (Ty::Record(_) | Ty::Bool, m @ Ty::Map(_)) => m.clone(),
         (Ty::Record(a), Ty::Record(b)) => {
@@ -158,6 +164,102 @@ pub fn record(name: &str, uses: &HashMap<String, Uses>) -> Option<Ty> {
         .map(|(k, u)| (k.clone(), u.clone()))
         .collect();
     Some(element(name, &mut own)).filter(|ty| matches!(ty, Ty::Record(_)))
+}
+
+/// Whether the type is that of a mapping that holds no other mapping. `merge`
+/// takes maps of one type, and two records have two types.
+pub fn flat(ty: &Ty) -> bool {
+    matches!(ty, Ty::Map(t) if flat_value(t))
+}
+
+/// A value that can occur in a flat mapping.
+pub fn flat_value(ty: &Ty) -> bool {
+    match ty {
+        Ty::List(t) => flat_value(t),
+        ty => ty.is_scalar() || matches!(ty, Ty::Any | Ty::Empty),
+    }
+}
+
+/// Finds the mappings that the input reads only as a whole, and gives their type
+/// to the variables that stand in their values, such as those of the filter
+/// `combine`. `vars` has the variables that the input sets.
+pub fn flow(vars: &[&Node], known: &Known, out: &mut HashMap<String, Uses>) {
+    let entries = vars.iter().filter_map(|v| v.entries()).flatten();
+    let entries: Vec<(&str, &Node)> = entries.filter_map(|(k, v)| Some((k.text()?, v))).collect();
+    let values: Vec<(&str, Expr)> = entries
+        .iter()
+        .filter_map(|(name, v)| {
+            let pieces = jinja::pieces(v.text()?).ok()?;
+            match <[Piece; 1]>::try_from(pieces).ok()? {
+                [Piece::Insert(e)] => Some((*name, e)),
+                _ => None,
+            }
+        })
+        .collect();
+    let whole = |out: &HashMap<String, Uses>, name: &str| {
+        let prefix = format!("{name}.");
+        !out.keys().any(|k| k.starts_with(&prefix))
+    };
+    // An empty mapping, or a combined one, whose values nothing reads.
+    let empty = |e: &Expr| matches!(e, Expr::Dict(entries) if entries.is_empty());
+    let mut open: Vec<String> = Vec::new();
+    for (name, v) in &entries {
+        if v.entries().is_some_and(<[_]>::is_empty) {
+            open.push((*name).to_owned());
+        }
+    }
+    for (name, e) in &values {
+        if empty(e) || matches!(e, Expr::Filter(_, filter, _) if filter == "combine") {
+            open.push((*name).to_owned());
+        }
+    }
+    let defaults = out
+        .iter()
+        .filter(|(_, u)| u.combined || u.defaults.iter().any(empty));
+    open.extend(defaults.map(|(name, _)| name.clone()));
+    for name in open {
+        if !name.contains('.') && whole(out, &name) {
+            let uses = out.entry(name).or_default();
+            uses.ty.get_or_insert_with(|| Ty::Map(Box::new(Ty::Any)));
+        }
+    }
+    let mut done: HashMap<&str, (Ty, bool)> = HashMap::new();
+    // One round for each step of a chain of variables.
+    for _ in 0..10 {
+        let mut more = false;
+        for (name, e) in &values {
+            let Some(uses) = out.get(*name) else {
+                continue;
+            };
+            let Some(ty) = uses.ty.clone().filter(flat) else {
+                continue;
+            };
+            let combined = uses.combined;
+            if done
+                .get(name)
+                .is_some_and(|(t, c)| *t == ty && *c == combined)
+            {
+                continue;
+            }
+            // A field of a mapping needs a record.
+            let mut read = HashMap::new();
+            walk(e, Some(&ty), known, &mut read);
+            if read.keys().all(|n| whole(out, n)) {
+                walk(e, Some(&ty), known, out);
+                // A name alone is the same mapping.
+                if let Expr::Name(n) = e
+                    && combined
+                {
+                    out.entry(n.clone()).or_default().combined = true;
+                }
+                more = true;
+            }
+            done.insert(name, (ty, combined));
+        }
+        if !more {
+            break;
+        }
+    }
 }
 
 /// The files that a playbook or a role names.
@@ -556,7 +658,16 @@ fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Us
         }
         Expr::Str(_) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::None => {}
         Expr::List(items) => items.iter().for_each(|i| walk(i, None, known, out)),
-        Expr::Dict(entries) => entries.iter().for_each(|(_, v)| walk(v, None, known, out)),
+        Expr::Dict(entries) => {
+            let want = match want {
+                Some(Ty::Map(t)) => Some(t.as_ref()),
+                _ => None,
+            };
+            for (key, value) in entries {
+                walk(key, Some(&Ty::Str), known, out);
+                walk(value, want, known, out);
+            }
+        }
         Expr::Attr(a, _) | Expr::Neg(a) => walk(a, None, known, out),
         Expr::Index(a, b) => {
             walk(a, None, known, out);
@@ -615,6 +726,20 @@ fn walk(e: &Expr, want: Option<&Ty>, known: &Known, out: &mut HashMap<String, Us
         // The other value is the whole mapping, so the field is always read.
         Expr::Filter(a, filter, args) if stands_for(a, filter, args) => {
             walk(a, want.or(Some(&Ty::Str)), known, out);
+        }
+        // The mappings have the type of the result.
+        Expr::Filter(a, filter, args) if filter == "combine" => {
+            let want = want.filter(|t| matches!(t, Ty::Map(_)));
+            for e in std::iter::once(a.as_ref()).chain(&args.list) {
+                walk(e, want, known, out);
+                let e = match e {
+                    Expr::Filter(e, filter, _) if matches!(filter.as_str(), "default" | "d") => e,
+                    e => e,
+                };
+                if let Expr::Name(n) = e {
+                    out.entry(n.clone()).or_default().combined = true;
+                }
+            }
         }
         Expr::Filter(a, filter, args) => {
             let want = filter_type(filter, args, want);

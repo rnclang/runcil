@@ -88,6 +88,15 @@ impl Ty {
         matches!(self, Ty::Str | Ty::Int | Ty::Bool | Ty::Float)
     }
 
+    /// The function that joins maps of the type. Values of different types
+    /// do not say themselves that they are `any`.
+    pub fn merge(&self) -> &'static str {
+        match self {
+            Ty::Map(t) if **t == Ty::Any => "merge[any]",
+            _ => "merge",
+        }
+    }
+
     /// Whether an empty list in it has elements of an unknown type.
     pub fn open(&self) -> bool {
         match self {
@@ -548,6 +557,19 @@ impl Typed {
         }
     }
 
+    /// The value next to one of the same type, such as after `??`. Braces alone
+    /// are a record there, and a function for maps makes them a map.
+    pub fn beside(&self) -> Typed {
+        let braces = self.code.starts_with('{') && self.code != "{}" && self.level == level::ATOM;
+        if !braces || !matches!(self.ty, Ty::Map(_)) {
+            return self.clone();
+        }
+        Typed {
+            code: format!("{}({})", self.ty.merge(), self.code),
+            ..self.clone()
+        }
+    }
+
     /// The negated condition.
     pub fn negated(&self) -> Typed {
         let (code, level) = self
@@ -714,7 +736,7 @@ pub fn shown(parts: &[Part]) -> String {
 }
 
 /// A string literal with these parts.
-fn quoted(parts: &[Part]) -> String {
+pub(crate) fn quoted(parts: &[Part]) -> String {
     match parts {
         [] => "\"\"".to_owned(),
         [Part::Text(t)] => source::string(t),

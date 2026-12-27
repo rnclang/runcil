@@ -1,0 +1,9 @@
+settings_default:
+  AllowUsers: admin
+  Port: "22"
+settings_custom: {}
+settings_all: "{{ settings_default | combine(settings_custom) }}"
+settings_environment: {}
+settings_labels: {}
+settings_data: {}
+settings_document: "{{ {'debug': false, 'names': ['a', 'b'], 'workers': 4} | combine(settings_data) }}"

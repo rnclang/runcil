@@ -1074,6 +1074,9 @@ fn module_of(project: &Project, role: &Role, outer: Outer, out: &Path) -> Rc<Mod
         });
         read.extend(words);
     }
+    let vars = [&role.defaults, &role.vars].into_iter().flatten();
+    let vars: Vec<&Node> = vars.map(|(_, node)| node).collect();
+    p.flow_types(&vars);
     for path in files_below(&role.dir.join("templates")) {
         if let Some(text) = disk::words(path) {
             let mut words = Vec::new();
@@ -1238,6 +1241,12 @@ impl Play<'_> {
         self.uses = uses;
     }
 
+    /// Gives the types of the mappings in `vars` to the variables that stand
+    /// in their values.
+    fn flow_types(&mut self, vars: &[&Node]) {
+        crate::uses::flow(vars, &self.literals, &mut self.uses);
+    }
+
     /// Remembers the types of the plain values in `vars`.
     fn read_types(&mut self, vars: Option<&Node>) {
         for (k, v) in vars.and_then(Node::entries).unwrap_or_default() {
@@ -1275,6 +1284,9 @@ impl Play<'_> {
                     todo.push((input, node));
                 }
             }
+        }
+        if let Some(vars) = node.get("vars") {
+            self.flow_types(&[vars]);
         }
     }
 
@@ -2569,7 +2581,10 @@ impl Play<'_> {
                         Some(Found::Hidden(reason)) => return Err(reason),
                         Some(Found::Value(v)) => {
                             self.typed = true;
+                            // The parameter has its type already.
+                            let texts = std::mem::replace(&mut self.texts, true);
                             let t = self.arg(&v, Some(&take.ty), line);
+                            self.texts = texts;
                             self.typed = false;
                             let code = self.fitting(module, take, t?)?;
                             given.push((take.ident.clone(), code));
