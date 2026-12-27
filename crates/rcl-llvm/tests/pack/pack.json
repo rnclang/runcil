@@ -229,7 +229,7 @@
     "licenses/crates/subtle-2.6.1/LICENSE": "d1fc1bc0d155df60b2e7705b6b2ae02a05c96f948e1cec6e2fb86360b09f346b",
     "licenses/crates/thiserror-2.0.21/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
     "licenses/crates/thiserror-2.0.21/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
-    "licenses/crates/tokio-1.55.0/LICENSE": "253cd04c6714889df2d32f3f64d669179a1c95c76ac43c40882c52eb06bc3552",
+    "licenses/crates/tokio-1.55.1/LICENSE": "253cd04c6714889df2d32f3f64d669179a1c95c76ac43c40882c52eb06bc3552",
     "licenses/crates/typenum-1.20.1/LICENSE": "db11fec9946737df39ca3898d9cd8c10ec6f6c3a884a6802b0ad0b81b4e8f23a",
     "licenses/crates/typenum-1.20.1/LICENSE-APACHE": "516b24e051bf5630880ebbd55c40a25ce9552ebaf8970a53e8976eb70e522406",
     "licenses/crates/typenum-1.20.1/LICENSE-MIT": "a825bd853ab71619a4923d7b4311221427848070ff44d990da39b0b274c1683f",
@@ -255,8 +255,8 @@
     "licenses/rust/licenses/OFL-1.1.txt": "8eea8287e5876b539670cadb82e99f9a7afddec6f6730811be1daf25d2e9bcfd",
     "licenses/rust/licenses/Unicode-3.0.txt": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
     "rt-native.a": "574050c3e356f4e35d84090ce2a9b6d96172314ff9af24dfe90f7286ae1218d9",
-    "rt.a": "5a023707dacf468a28ef8a1141a5c1b9150517c2bc13a92aa033b890f7bf7522",
-    "rt.bc": "998f97d2753f3a0624f45ec297c02767f0f199f4e251dd57d789e6d63ef62685"
+    "rt.a": "641568aaa4c74ad65e7009579cc299d8a0e007880970ffcd081cedf3cf3bd4f6",
+    "rt.bc": "6a6f818f947d90503903890b530e9e368b8a00d77072ef924c70506116045dd9"
   },
   "link": {
     "flavor": "darwin",
@@ -329,7 +329,7 @@
   "llvm": "23.1.8",
   "rust": "1.101.0",
   "spec": {
-    "commit": "c6e993586ecaa68d717cdbcc90dba52acf174071",
+    "commit": "62353502255bd16e0ab370724d97e3e2418a8669",
     "contracts": {
       "spec/contracts/README.md": "7bab83aee867057b69683b2467de46bb444c125c2d333d4942b2517986ff38c3",
       "spec/contracts/core.yaml": "f3c07b1b52cb55a07071817eb0d63159be5c2418d6885d479d9b48bc1d27f28a",

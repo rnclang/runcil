@@ -511,6 +511,18 @@ fn others(places: &Places<'_>) -> Vec<Scenario> {
         false,
         "exec [\"sh\", \"-c\", \"cat DIR/key; cat DIR/key >&2; exit 3\"], sensitive: true\n",
     );
+    // A public string can identify an account. Even the reason of a
+    // failure must leave it out when the author marks the whole step.
+    add(
+        "a private program and its separately marked hook",
+        true,
+        "exec [\"DIR/zq7Walk9MissingProgram\"]:\n    title: \"Checking the account\"\n    sensitive: true\n    always:\n        exec [\"DIR/zq7Walk9MissingHook\"]:\n            title: \"Finishing the check\"\n            sensitive: true\n",
+    );
+    add(
+        "a private path in a failed read",
+        true,
+        "fs.read \"DIR/zq7Walk9MissingFile\", sensitive: true\n",
+    );
     add(
         "a response that the author marks",
         true,
