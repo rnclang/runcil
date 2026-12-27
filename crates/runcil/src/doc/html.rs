@@ -3,7 +3,7 @@
 
 use std::fmt::{self, Write as _};
 
-use super::model::{DefaultValue, Document, Output, Parameter};
+use super::model::{DefaultValue, Document, Handler, Output, Parameter};
 
 struct Text<'a>(&'a str);
 
@@ -92,6 +92,7 @@ pub(super) fn render(document: &Document) -> String {
             }
             page.push_str("</p>\n");
         }
+        handlers(&mut page, &entry.handlers);
         page.push_str("</section>\n");
         for operation in &entry.operations {
             heading(
@@ -102,6 +103,7 @@ pub(super) fn render(document: &Document) -> String {
                 operation.doc.as_deref(),
             );
             signature(&mut page, &operation.params, operation.output.as_ref());
+            handlers(&mut page, &operation.handlers);
             page.push_str("</section>\n");
         }
     }
@@ -118,6 +120,26 @@ pub(super) fn render(document: &Document) -> String {
     }
     page.push_str("</main>\n</div>\n</body>\n</html>\n");
     page
+}
+
+fn handlers(page: &mut String, list: &[Handler]) {
+    if list.is_empty() {
+        return;
+    }
+    page.push_str("<h3>Handlers</h3>\n<ol>\n");
+    for handler in list {
+        let _ = write!(
+            page,
+            "<li><code>{}</code> in <code>{}</code>",
+            Text(&handler.name),
+            Text(&handler.path)
+        );
+        if let Some(doc) = &handler.doc {
+            let _ = write!(page, r#"<p class="prose">{}</p>"#, Text(doc));
+        }
+        page.push_str("</li>\n");
+    }
+    page.push_str("</ol>\n");
 }
 
 fn link(page: &mut String, id: &str, title: &str) {

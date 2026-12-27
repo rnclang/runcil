@@ -41,6 +41,7 @@ struct Table<'a> {
     modules: Vec<Checked<'a>>,
     diags: Vec<Diagnostic>,
     template_refs: HashMap<String, HashSet<String>>,
+    handler_docs: HashMap<rcl_plan::Pos, String>,
     notes: Notes,
 }
 
@@ -216,6 +217,7 @@ impl<'a> Checker<'a> {
         }
         self.notes.exposed.append(&mut table.notes.exposed);
         self.notes.single.append(&mut table.notes.single);
+        self.handler_docs.extend(table.handler_docs.drain());
         self.next_module = table.next;
     }
 
@@ -328,6 +330,7 @@ impl<'a> Checker<'a> {
         }
         table.notes.exposed.append(&mut checker.notes.exposed);
         table.notes.single.append(&mut checker.notes.single);
+        table.handler_docs.extend(checker.handler_docs.drain());
         let (options, literal_defaults) = checker.options(&sources);
         let row = &mut table.rows[index];
         row.records = std::mem::take(&mut checker.records);

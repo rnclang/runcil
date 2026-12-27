@@ -92,6 +92,9 @@ pub struct Checked {
     pub literal_defaults: HashSet<VarId>,
     /// The operations that the file declares, in source order.
     pub operations: Vec<DeclaredOperation>,
+    /// Handler comments by declaration, including those in imported files.
+    /// These stay out of the executable plan.
+    pub handler_docs: HashMap<Pos, String>,
     /// What the lint rules cannot read in the tree of this file.
     pub notes: Notes,
 }
@@ -407,6 +410,7 @@ struct Checker<'a> {
     handler_scopes: Vec<HashMap<String, rcl_plan::HandlerId>>,
     /// Every handler of the file, by its identifier.
     handlers: Vec<step::HandlerInfo>,
+    handler_docs: HashMap<Pos, String>,
     /// The handlers whose steps are being checked, the innermost last.
     current_handler: Vec<rcl_plan::HandlerId>,
     catalog: Rc<template::Catalog>,
@@ -516,6 +520,7 @@ impl<'a> Checker<'a> {
             bound: HashSet::new(),
             handler_scopes: Vec::new(),
             handlers: Vec::new(),
+            handler_docs: HashMap::new(),
             current_handler: Vec::new(),
             catalog: Rc::default(),
             scope: 0,
@@ -989,6 +994,7 @@ impl<'a> Checker<'a> {
         let notes = std::mem::take(&mut self.notes);
         let (command_line, literal_defaults) = self.options(sources);
         Checked {
+            handler_docs: std::mem::take(&mut self.handler_docs),
             plan: self.plan(scenario, command_line),
             tests,
             template_refs,

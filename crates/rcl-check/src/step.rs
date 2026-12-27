@@ -654,6 +654,13 @@ impl<'a> Checker<'a> {
             );
             self.current_handler.pop();
             self.bound = saved;
+            let header = handler
+                .annotations
+                .first()
+                .map_or(handler.body.header, |a| a.span);
+            if let Some(doc) = self.parsed.documentation(header) {
+                self.handler_docs.insert(steps.at.clone(), doc);
+            }
             handlers.push(Handler {
                 id,
                 name: handler.name.name.clone(),
