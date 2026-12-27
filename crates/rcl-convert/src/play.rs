@@ -606,6 +606,9 @@ pub struct Play<'a> {
     pub(crate) hushed: HashSet<String>,
     /// What the handler that is converted cannot notify: [`Known::closing`].
     pub(crate) closing: Vec<String>,
+    /// The values of a map of strings are written as texts, also if all of
+    /// them are numbers: `combine` joins the map with others.
+    pub(crate) texts: bool,
     /// The state.
     pub st: State,
     pub(crate) handlers: Vec<crate::flush::Known>,
@@ -670,6 +673,7 @@ impl<'a> Play<'a> {
             outer: Outer::default(),
             hushed: HashSet::new(),
             closing: Vec::new(),
+            texts: false,
             st,
             handlers: Vec::new(),
             handler_inherit: Inherit::default(),
@@ -1093,6 +1097,10 @@ impl<'a> Play<'a> {
         Ok((t.to_value(), t))
     }
 
+    fn is_combined(&self, name: &str) -> bool {
+        self.uses.get(name).is_some_and(|u| u.combined)
+    }
+
     /// The value of a variable that is data and always there. An empty list
     /// has no type yet.
     pub(crate) fn plain_value(
@@ -1109,11 +1117,15 @@ impl<'a> Play<'a> {
                 }
                 self.list_of(values, name)?
             }
-            Arg::Map(_) if self.defaults => {
-                // A loop over its entries makes it a map.
+            // A loop over its entries makes it a map.
+            _ if self.defaults || self.is_combined(name) => {
                 let used = self.uses.get(name).and_then(|u| u.ty.clone());
                 let map = used.filter(|t| matches!(t, Ty::Map(_)));
-                self.arg(a, map.as_ref(), line)?
+                let combined = self.is_combined(name);
+                let texts = std::mem::replace(&mut self.texts, combined);
+                let t = self.arg(a, map.as_ref(), line);
+                self.texts = texts;
+                t?
             }
             _ => self.arg(a, None, line)?,
         };
@@ -1578,14 +1590,24 @@ impl<'a> Play<'a> {
                 let name = loop_name(node.get("loop_control"))?;
                 not_read("the loop sets", &name, &inh.reads)?;
                 let tested = node.get("when").is_some_and(|w| uses::tests(w, l));
-                Some(self.each(l, node.get("with_items").is_some(), &name, tested)?)
+                let flatten = node.get("with_items").is_some();
+                Some(self.each(l, flatten, &name, tested, &inh.when)?)
             }
             None => None,
         };
         // The condition tells what has a value in the rest of the task.
         let mut when = inh.when.clone();
         if let Some(w) = node.get("when") {
-            let own = self.cond(&Arg::of(w), node.line)?;
+            let listed = self.st.known.split_off(inh.known.len());
+            self.st.known.extend_from_slice(&listed);
+            let mut own = self.cond(&Arg::of(w), node.line)?;
+            // The loop runs no step for a list without a value, so the test
+            // for it is left out, unless the condition reads the list too.
+            if listed.iter().any(|name| reads_ident(&own.code, name)) {
+                self.st.known.clone_from(&inh.known);
+                own = self.cond(&Arg::of(w), node.line)?;
+                self.st.known.extend_from_slice(&listed);
+            }
             self.st.known.extend_from_slice(&own.yes);
             when.push(own);
         }
@@ -1715,13 +1737,15 @@ impl<'a> Play<'a> {
         Ok(source::string(raw))
     }
 
-    /// The property `each` of a loop, with the variable `name` bound.
+    /// The property `each` of a loop, with the variable `name` bound. `when`
+    /// has the conditions of the blocks around the task.
     fn each(
         &mut self,
         l: &Node,
         flatten: bool,
         name: &str,
         tested: bool,
+        when: &[Typed],
     ) -> Result<String, Reason> {
         let arg = Arg::of(l);
         let list = match &arg {
@@ -1763,20 +1787,32 @@ impl<'a> Play<'a> {
             Ty::List(t) if flatten && matches!(*t, Ty::List(_)) => {
                 return Err("with_items over a list of lists is not converted: use flatten".into());
             }
-            Ty::List(t) => *t,
+            Ty::List(ref t) => t.as_ref().clone(),
             Ty::Empty => return Err("the loop is over an empty list".into()),
             _ => return Err("the loop is not over a list".into()),
         };
         let ident = self.fresh(name, l.line, "loop variable");
         self.st.used.remove(&ident);
         self.st.loops.insert(ident.clone());
+        // A step reads its list before its condition.
+        let mut tests: Vec<String> = Vec::new();
+        for known in when.iter().flat_map(|w| &w.yes) {
+            let test = format!("{known} has value");
+            if reads_ident(&list.code, known) && !tests.contains(&test) {
+                tests.push(test);
+            }
+        }
+        let code = match tests.is_empty() {
+            true => list.code.clone(),
+            false => format!("{} if {} else []", list.at(level::OR), tests.join(" and ")),
+        };
         let binding = Binding {
             secret: list.secret,
             given: list.given.element(),
             ..Binding::new(ident.clone(), ty)
         };
         self.st.item = Some((name.to_owned(), binding));
-        Ok(format!("{ident} in {}", list.code))
+        Ok(format!("{ident} in {code}"))
     }
 
     /// The lists and the single values of `with_items` as one list.
@@ -3296,7 +3332,7 @@ impl<'a> Play<'a> {
         self.document(&param.ident, line);
         let ident = self.fresh(name, line, "variable");
         self.remember(&ident, arg, true);
-        let code = format!("{} ?? {}", param.ident, t.at(level::ELSE));
+        let code = format!("{} ?? {}", param.ident, t.beside().at(level::ELSE));
         let binding = Binding {
             given: t.given.open(),
             ..Binding::new(ident.clone(), ty)

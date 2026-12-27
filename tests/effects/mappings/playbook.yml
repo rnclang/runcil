@@ -1,0 +1,11 @@
+# Mappings that a role combines, and empty ones: what a loop reads, what stands
+# in a file, and what decides a condition.
+---
+- name: Combined mappings
+  hosts: all
+  vars:
+    more_environment: {LANG: C, TIER: test}
+  roles:
+    - role: settings
+      settings_custom: {Port: 2222, UseDNS: "no"}
+      settings_environment: "{{ more_environment }}"

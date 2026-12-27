@@ -1140,6 +1140,171 @@ const ROWS: &[Row] = &[
         lacks: &[],
     },
     Row {
+        name: "combined mappings that a loop reads",
+        files: &[
+            (
+                "r/defaults/main.yml",
+                "base: {A: 1, B: two}\nmore: {}\nall: \"{{ base | combine(more | default({}), {'C': 'three'}, recursive=True) }}\"\n",
+            ),
+            (
+                "r/tasks/main.yml",
+                "- command: a {{ item.key }} {{ item.value }}\n  loop: '{{ all | dict2items }}'\n- command: b {{ item.key }}\n  loop: \"{{ labels | d({}) | combine({zone: 1, 'x-' ~ zone: 2}) | dict2items }}\"\n",
+            ),
+        ],
+        paths: &["r"],
+        status: 0,
+        has: &[
+            "param base: map[string] = {A: \"1\", B: \"two\"}\n",
+            "param more: map[string] = {}\n",
+            "param all: map[string] = merge(base, more, {C: \"three\"})\n",
+            "param labels: map[string] = {}\n",
+            "merge(labels, {\"$zone\": \"1\", \"x-$zone\": \"2\"})",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "combine reports list_merge even when the defaults hold only strings",
+        files: &[
+            (
+                "r/defaults/main.yml",
+                "base: {x: 'one'}\nmore: {x: 'two'}\n",
+            ),
+            (
+                "r/tasks/main.yml",
+                "- command: a {{ item.key }} {{ item.value }}\n  loop: \"{{ base | combine(more, list_merge='append_rp') | dict2items }}\"\n- command: b {{ item.key }} {{ item.value }}\n  loop: \"{{ base | combine(more, list_merge='typo') | dict2items }}\"\n",
+            ),
+        ],
+        paths: &["r"],
+        status: 1,
+        has: &[
+            "main.yml:1: not converted: the filter combine with list_merge is not converted",
+            "main.yml:3: not converted: the filter combine with list_merge is not converted",
+        ],
+        lacks: &["keys(merge(base, more))"],
+    },
+    Row {
+        name: "a play gives a role a mapping of numbers",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  roles:\n    - {role: r, more: {Port: 2222}}\n",
+            ),
+            (
+                "roles/r/defaults/main.yml",
+                "base: {Port: '22', Banner: none}\nmore: {}\nall: '{{ base | combine(more) }}'\n",
+            ),
+            (
+                "roles/r/tasks/main.yml",
+                "- command: a {{ item.key }} {{ item.value }}\n  loop: '{{ all | dict2items }}'\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["    more: {Port: \"2222\"}\n"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "mappings that are read only as a whole",
+        files: &[
+            (
+                "r/defaults/main.yml",
+                "data: {}\nmore: {}\ndocument: \"{{ {'a': 1, 'b': 'x'} | combine(more) }}\"\n",
+            ),
+            (
+                "r/tasks/main.yml",
+                "- copy: {dest: /a, content: '{{ data | to_nice_json }}'}\n  when: data != {}\n- copy: {dest: /b, content: '{{ document | to_json }}'}\n  when: more == {} or data | length > 1\n",
+            ),
+        ],
+        paths: &["r"],
+        status: 0,
+        has: &[
+            "param data: map[any] = {}\n",
+            "param document: map[any] = merge[any]({a: 1, b: \"x\"}, more)\n",
+            "    when: len(data) > 0\n",
+            "    when: len(more) == 0 or len(data) > 1\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "combined mappings that are read by field or hold others",
+        files: &[
+            (
+                "r/defaults/main.yml",
+                "base: {port: 1}\nmore: {}\nall: '{{ base | combine(more) }}'\nsites: {a: {port: 1}}\nothers: {}\n",
+            ),
+            (
+                "r/tasks/main.yml",
+                "- command: a {{ all.port }}\n- command: b {{ item.key }} {{ item.value.port }}\n  loop: '{{ sites | combine(others) | dict2items }}'\n- command: c {{ item.key }}\n  loop: \"{{ words | combine(names, list_merge='append') | dict2items }}\"\n",
+            ),
+        ],
+        paths: &["r"],
+        status: 1,
+        has: &[
+            "main.yml:3: not converted: the value of all is not converted (the filter combine is converted only for mappings that are read as a whole",
+            "main.yml:2: not converted: the filter combine is converted only for mappings",
+        ],
+        lacks: &[],
+    },
+    Row {
+        name: "a computed default that is a mapping",
+        files: &[
+            (
+                "r/defaults/main.yml",
+                "aliases: {localhost: '{{ ansible_hostname }}'}\nwords: \"{{ {'a': 'b'} if short else aliases }}\"\n",
+            ),
+            (
+                "r/tasks/main.yml",
+                "- command: a {{ item.key }}\n  loop: '{{ aliases | dict2items }}'\n- command: b {{ item.key }}\n  loop: '{{ words | dict2items }}'\n",
+            ),
+        ],
+        paths: &["r"],
+        status: 0,
+        has: &[
+            "aliases ?? merge({localhost: ",
+            "words ?? (merge({a: \"b\"}) if short else aliases_2)\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a list that needs the condition of the block around it",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - block:\n        - command: a {{ item.b }}\n          loop: [{a: 'x', b: 'l={{ locale }}'}]\n          when: item.a == 'x'\n      when: locale is defined\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &["    each: item in [{a: \"x\", b: \"l=$locale\"}] if locale has value else []\n"],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a loop reads a defaulted list from an optional record",
+        files: &[(
+            "r/tasks/main.yml",
+            "- block:\n    - command: a {{ item.name }}\n      loop: \"{{ config.global | default([]) }}\"\n  when: config is defined\n",
+        )],
+        paths: &["r"],
+        status: 0,
+        has: &[
+            "param config: Config? = null\n",
+            "    each: item in (config.global ?? []) if config has value else []\n",
+        ],
+        lacks: &["not converted"],
+    },
+    Row {
+        name: "a list that the condition reads too",
+        files: &[(
+            "a.yml",
+            "- hosts: all\n  tasks:\n    - command: a {{ item.name }}\n      loop: '{{ disks }}'\n      when: [disks is defined, disks | length > 1, item.size is undefined]\n    - command: b {{ item }}\n      loop: '{{ words }}'\n      when: words is defined\n",
+        )],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "    when: disks has value and len(disks) > 1 and item.size is missing\n",
+            "    each: item in words ?? []\n",
+        ],
+        lacks: &["not converted", "words has value"],
+    },
+    Row {
         name: "handlers that notify each other",
         files: &[(
             "a.yml",

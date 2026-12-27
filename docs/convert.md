@@ -494,7 +494,8 @@ and so is one that reads a variable which a task sets again. A default that
 reads a secret becomes a value of the module, with a note.
 
 An empty list or mapping as the default does not say what it holds. The loops
-over it do:
+over it do, and for a mapping `combine` with others (see
+[Mappings](#types-and-values)):
 `item.name` gives its elements a field `name`, and `item.state |
 default('present')` an optional field `state`. The converter declares a type
 with these fields. A field that nothing gives a type is a string. A default with
@@ -674,6 +675,7 @@ in templates, and writes them as expressions of Runcil. It evaluates nothing.
 | `select`, `reject`, `selectattr`, `rejectattr` | `[x for x in list when x.admin]`, for each test that is converted alone and for `equalto`, `in`, `>` and the other comparisons |
 | `flatten`, `flatten(levels=1)` | `flatten`, once for each level. Ansible also leaves out the texts `null` and `None` |
 | `union`, `intersect`, `difference` | `unique` of `concat`, or of a list expression. Ansible gives the elements in any order, and a note says so |
+| `combine` | `merge(a, b)`, for mappings that are read only as a whole. A computed key becomes an insertion: `{"$zone": value}` |
 | `dict2items` | A list of `{key: ..., value: ...}`, for a mapping whose values have one type: in the order of the input where the input gives the keys, and else in the order of the keys |
 | `item.name \| default(item)` | `item.name`: an element is a mapping, and a note says that a text is not accepted. For a list of texts it is `item` |
 | `basename`, `dirname` | `regex.replace` with a pattern |
@@ -712,6 +714,14 @@ role that a loop reads with `.items()`, `dictsort` or `dict2items` becomes a
 Where the default has texts, numbers and Booleans, they become the texts that
 Ansible writes. A list or a mapping without a value, such as `options:`, becomes
 a parameter that can be null and counts as an empty one.
+
+`combine` becomes `merge` for mappings that the role or the play reads only as a
+whole: in a loop over their keys, as JSON or YAML, or in a condition. The
+variables in it become maps of one type, so an empty one gets a type too:
+`param options_custom: map[string] = {}`. If nothing reads the values one by one,
+the type is `map[any]`. The converter reports nested mappings and mappings read
+by field, such as `options.port`. It also reports an explicit `list_merge`
+option. The defaults can hold only strings even when a caller supplies lists.
 
 A map has no order of its own: a loop goes through its keys in ascending order.
 Ansible keeps the order of the input, and a note says so. The values of a play
