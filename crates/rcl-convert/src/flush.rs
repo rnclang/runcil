@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::play::{Binding, Inherit, Input, Play, Reason, State};
+use crate::play::{Binding, Inherit, Input, Play, Reason};
 use crate::source::{self, Group, Handler, Item, Prop, Value};
 use crate::yaml::Node;
 
@@ -328,26 +328,29 @@ impl Play<'_> {
         }
     }
 
-    /// Whether the step that was just converted, with the result `done`, has
-    /// `flush_handlers` in a module while handlers of the segment wait. In
-    /// Ansible that runs them too, and a module cannot, so they run before the
-    /// step. Then the steps of the segment are a group, the state is that
-    /// `before` the step, and the caller converts it again.
-    pub(crate) fn runs_before(
+    /// Converts a step with `convert`. If it has `flush_handlers` in a module
+    /// while handlers of the segment wait, Ansible runs them there too, and a
+    /// module cannot. So the steps of the segment become a group, which runs
+    /// them before the step, and the step is converted again. It stays as it
+    /// was, with a note, if it reads a name that the group keeps. Gives the
+    /// segment that starts at the step.
+    pub(crate) fn step_after(
         &mut self,
-        done: &Result<Vec<Item>, Reason>,
-        before: &State,
         segment: &mut Option<Segment>,
         out: &mut Vec<Item>,
-    ) -> bool {
+        convert: impl Fn(&mut Self) -> Result<Vec<Item>, Reason>,
+    ) -> (Segment, Result<Vec<Item>, Reason>) {
+        let before = self.st.clone();
+        let start = self.segment_at(out);
+        let done = convert(self);
         if done.is_err() || self.st.flushing.len() <= before.flushing.len() {
-            return false;
+            return (start, done);
         }
-        let (Some(waiting), Some(module)) = (segment.take(), self.st.flushing.last().cloned())
+        let (Some(waiting), Some(module)) = (segment.clone(), self.st.flushing.last().cloned())
         else {
-            return false;
+            return (start, done);
         };
-        self.st = before.clone();
+        let first = (out.clone(), std::mem::replace(&mut self.st, before));
         self.note(
             module.line,
             format!(
@@ -357,7 +360,17 @@ impl Play<'_> {
         );
         let title = format!("Run the handlers before {}", module.name);
         self.run_handlers(&title, Vec::new(), &module.name, waiting, out);
-        true
+        let grouped = self.segment_at(out);
+        match convert(self) {
+            Ok(items) => {
+                *segment = None;
+                (grouped, Ok(items))
+            }
+            Err(_) => {
+                (*out, self.st) = first;
+                (start, done)
+            }
+        }
     }
 
     /// Notes the modules with `flush_handlers` for which that was not possible.

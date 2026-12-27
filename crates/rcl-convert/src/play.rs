@@ -1287,16 +1287,11 @@ impl<'a> Play<'a> {
                 }
                 continue;
             }
-            let mut start = self.segment_at(&out);
             let outer = self.st.on_request;
             self.st.on_request = inh.on_request();
             let hushed = self.hush(node, &inh);
-            let mut result = self.task_or_fail(node, next, &inh);
-            if self.runs_before(&result, &before, &mut segment, &mut out) {
-                start = self.segment_at(&out);
-                self.st.on_request = inh.on_request();
-                result = self.task_or_fail(node, next, &inh);
-            }
+            let (start, result) =
+                self.step_after(&mut segment, &mut out, |p| p.task_or_fail(node, next, &inh));
             match result {
                 Ok(items) => out.extend(items),
                 Err(reason) => {

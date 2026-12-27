@@ -576,8 +576,8 @@ pub enum Property {
         key: Span,
         /// The value.
         value: bool,
-        /// From the keyword through the value.
-        span: Span,
+        /// The word of the value.
+        at: Span,
     },
     /// Redaction of the result or some of its fields.
     Sensitive {
@@ -635,7 +635,8 @@ impl Property {
             Property::Hook { body, .. } => body.span,
             Property::Each(each) => each.key.to(each.items.span()),
             Property::Limit { name, value } => name.span.to(value.span()),
-            Property::Notify { span, .. } | Property::DeferHandlers { span, .. } => *span,
+            Property::Notify { span, .. } => *span,
+            Property::DeferHandlers { key, at, .. } => key.to(*at),
             Property::Sensitive { key, value } => key.to(value.span()),
             Property::Fields { name, fields, .. } => name.span.to(fields.span),
             Property::Output(output) => output.span,

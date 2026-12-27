@@ -161,8 +161,8 @@ impl Parser<'_> {
                 if !value && !self.is_word(token, "false") {
                     return Err(self.unexpected(token, "true or false"));
                 }
-                let span = key.to(self.bump().span);
-                Property::DeferHandlers { key, value, span }
+                let at = self.bump().span;
+                Property::DeferHandlers { key, value, at }
             }
             "sensitive" => Property::Sensitive {
                 key,

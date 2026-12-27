@@ -539,14 +539,18 @@ says so.
 The invocation of a role that notifies a handler has `deferHandlers: true`: the
 scenario runs its handlers at its own end, with the variables of the role. So
 has a block that is a `group` with such a role inside. The handlers of a role
-that ends with `flush_handlers` run at its end, as in Ansible.
+whose last task is `flush_handlers` run at its end, as in Ansible.
 
 These differences stay:
 
 - `flush_handlers` inside a role also runs the handlers that wait before the
   role. A module does not see them, so the steps that notified them become a
   `group`, and they run just before that role. A note says so. Where these steps
-  stand outside the block of the role, they run at the end of their own scope.
+  stand outside the block of the role, or the role reads a name that the group
+  would keep, they run at the end of their own scope.
+- `flush_handlers` as the last task of a role, in a block with a condition: the
+  handlers run after the tasks of the play, also where the condition is true. A
+  note says so.
 - Ansible runs the handlers of the play before those of a role that
   `include_role` or `import_role` names, and the scenario runs them in the order
   in which they are notified. A note says so where a task after the role

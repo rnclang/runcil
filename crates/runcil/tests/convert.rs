@@ -909,6 +909,26 @@ const ROWS: &[Row] = &[
         lacks: &["not converted", "deferHandlers"],
     },
     Row {
+        name: "flush_handlers of a role that reads a result of the task that notified",
+        files: &[
+            (
+                "a.yml",
+                "- hosts: all\n  tasks:\n    - command: cat /tmp/state\n      register: r\n      notify: one\n    - include_role:\n        name: web\n      when: r.stdout == 'x'\n  handlers:\n    - name: one\n      command: run one\n",
+            ),
+            (
+                "roles/web/tasks/main.yml",
+                "- command: b\n- meta: flush_handlers\n- command: c\n",
+            ),
+        ],
+        paths: &["a.yml"],
+        status: 0,
+        has: &[
+            "\nweb:\n    when: r.text == \"x\"\n",
+            "the role web has flush_handlers, which runs the handlers of the tasks before it too in Ansible: here they run at the end of their own scope",
+        ],
+        lacks: &["not converted", "group"],
+    },
+    Row {
         name: "a role whose handlers all run at flush_handlers",
         files: &[
             (

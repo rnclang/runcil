@@ -237,13 +237,9 @@ impl Normalize for Property {
                 names.normalize(source);
                 span.normalize(source);
             }
-            Self::DeferHandlers {
-                key,
-                value: _,
-                span,
-            } => {
+            Self::DeferHandlers { key, value: _, at } => {
                 key.normalize(source);
-                span.normalize(source);
+                at.normalize(source);
             }
             Self::Fields {
                 name,

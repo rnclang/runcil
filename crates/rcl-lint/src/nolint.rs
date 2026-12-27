@@ -287,10 +287,12 @@ fn property_paths(property: &Property, out: &mut Vec<(String, u32)>) {
         },
         Property::Fields { name, fields, .. } => block(&name.name, fields, out),
         Property::Each(each) => out.push(("each".into(), each.items.span().start)),
-        Property::Hook { .. }
-        | Property::Notify { .. }
-        | Property::DeferHandlers { .. }
-        | Property::Forward(_) => {}
+        Property::Notify { names, .. } => {
+            let first = names.first().expect("notify names a handler");
+            out.push(("notify".into(), first.span.start));
+        }
+        Property::DeferHandlers { at, .. } => out.push(("deferHandlers".into(), at.start)),
+        Property::Hook { .. } | Property::Forward(_) => {}
     }
 }
 

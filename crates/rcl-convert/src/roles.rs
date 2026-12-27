@@ -1814,13 +1814,10 @@ impl Play<'_> {
             let mut inh = inh.clone();
             self.tags(node, &mut inh);
             let before = self.st.clone();
-            let mut start = self.segment_at(&out);
             let hushed = self.hush(node, &inh);
-            let mut result = self.role_entry(node, &inh, dependencies);
-            if self.runs_before(&result, &before, &mut segment, &mut out) {
-                start = self.segment_at(&out);
-                result = self.role_entry(node, &inh, dependencies);
-            }
+            let (start, result) = self.step_after(&mut segment, &mut out, |p| {
+                p.role_entry(node, &inh, dependencies)
+            });
             match result {
                 Ok(items) => out.extend(items),
                 Err(reason) => {
