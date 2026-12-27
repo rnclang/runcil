@@ -10,19 +10,39 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 
+mod metadata;
+
 /// Gives the source file `path` new content, and changes nothing else: a
 /// link still points to the file, and the file keeps its mode, its owner and
 /// its other names. A file that the user may not write is an error, although
 /// a rename would replace it.
 pub fn rewrite(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    rewrite_with(path, bytes, metadata::copy)
+}
+
+fn rewrite_with(
+    path: &Path,
+    bytes: &[u8],
+    keep: fn(&File, &File) -> io::Result<()>,
+) -> io::Result<()> {
     let _held = Held::new();
     let path = path.canonicalize()?;
-    let mut file = OpenOptions::new().write(true).open(&path)?;
+    let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
     let old = file.metadata()?;
     let mut temp = Temp::new(&path, old.mode() & 0o700)?;
+    // macOS can grant access through a directory ACL even with mode 0600.
+    #[cfg(target_os = "macos")]
+    metadata::clear_inherited(&temp.file)?;
     temp.write(bytes)?;
     if old.nlink() == 1 && temp.belong_to(&old).is_ok() {
+        keep(&file, &temp.file).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("cannot keep the ACL and extended attributes: {e}"),
+            )
+        })?;
         temp.set_mode(old.mode() & 0o777)?;
+        temp.file.sync_all()?;
         return temp.publish(&path);
     }
     // A rename would take the file from its other names, or give it to
@@ -244,6 +264,24 @@ impl Drop for Held {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_metadata_error_leaves_the_original_in_place() {
+        let dir = std::env::temp_dir().join(format!("runcil-attributes-{}", unique_name()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("source");
+        fs::write(&path, "original").unwrap();
+        let inode = fs::metadata(&path).unwrap().ino();
+        let error = rewrite_with(&path, b"formatted", |_, _| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// The file system of a test has hard links, so no command reaches this
     /// way there.

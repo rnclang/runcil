@@ -448,6 +448,111 @@ fn fmt_keeps_what_belongs_to_a_file() {
     assert_eq!(mode("locked.rcl"), 0o444);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn fmt_does_not_add_an_acl_from_the_parent_directory() {
+    let temp = Temp::new("inherited");
+    // Only files created from now on inherit the entry.
+    let dir = temp.0.join("dir");
+    assert!(
+        Command::new("chmod")
+            .args(["+a", "everyone allow execute,file_inherit"])
+            .arg(&dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (status, out, err) = runcil(&temp.0, &["fmt", "dir/ugly.rcl"], "");
+    assert_eq!((status, out.as_str()), (0, "dir/ugly.rcl\n"), "{err}");
+    let acl = Command::new("ls")
+        .arg("-le")
+        .arg(dir.join("ugly.rcl"))
+        .output()
+        .unwrap();
+    assert!(acl.status.success());
+    assert!(!String::from_utf8_lossy(&acl.stdout).contains("inherited allow execute"));
+}
+
+#[test]
+fn fmt_keeps_extended_attributes_on_changed_and_unchanged_files() {
+    use std::os::unix::fs::MetadataExt;
+    let temp = Temp::new("attributes");
+    let file = temp.0.join("dir/ugly.rcl");
+    let inode = || fs::metadata(&file).unwrap().ino();
+    let original = inode();
+    #[cfg(target_os = "macos")]
+    {
+        assert!(
+            Command::new("xattr")
+                .args(["-w", "user.runcil", "value"])
+                .arg(&file)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("chmod")
+                .args(["+a", "everyone deny execute"])
+                .arg(&file)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = fs::File::open(&file).unwrap();
+        // SAFETY: the name is terminated and the value has five bytes.
+        let result = unsafe {
+            libc::fsetxattr(
+                fd.as_raw_fd(),
+                c"user.runcil".as_ptr(),
+                b"value".as_ptr().cast(),
+                5,
+                0,
+            )
+        };
+        assert_eq!(result, 0, "{}", std::io::Error::last_os_error());
+    }
+    let mut last = original;
+    for changed in [true, false] {
+        let (status, _, err) = runcil(&temp.0, &["fmt", "dir/ugly.rcl"], "");
+        assert_eq!(status, 0, "{err}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "message \"hi\"\n");
+        assert_eq!(inode() != last, changed);
+        last = inode();
+        #[cfg(target_os = "macos")]
+        {
+            let attr = Command::new("xattr")
+                .args(["-p", "user.runcil"])
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert_eq!(attr.stdout, b"value\n");
+            let acl = Command::new("ls").arg("-le").arg(&file).output().unwrap();
+            assert!(String::from_utf8_lossy(&acl.stdout).contains("everyone deny execute"));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let fd = fs::File::open(&file).unwrap();
+            let mut value = [0u8; 5];
+            // SAFETY: the name is terminated and the buffer has five bytes.
+            let n = unsafe {
+                libc::fgetxattr(
+                    fd.as_raw_fd(),
+                    c"user.runcil".as_ptr(),
+                    value.as_mut_ptr().cast(),
+                    value.len(),
+                )
+            };
+            assert_eq!(n, 5);
+            assert_eq!(&value, b"value");
+        }
+    }
+}
+
 #[test]
 fn build_replaces_the_file_of_its_output() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
