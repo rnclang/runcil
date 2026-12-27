@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{IsTerminal, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
@@ -252,7 +252,7 @@ impl Program {
         let ir = emit(&set.pack).map_err(llvm)?;
         let build = |work: &Path| set.build(&ir, self.link, Stop::Program, work);
         let start = |program: &Path| {
-            Command::new(program)
+            crate::vault::scenario_command(program)
                 .arg0(arg0)
                 .args(args)
                 .stdin(Stdio::inherit())
@@ -318,7 +318,7 @@ fn replace(
         return Failure::Error(format!("the pipe of a secret: {e}"));
     }
     crate::descriptors::restore();
-    let mut command = Command::new(program);
+    let mut command = crate::vault::scenario_command(program);
     command.arg0(arg0).args(&secrets.options).args(args);
     if let Some(file) = file {
         crate::descriptors::inherit(&mut command, file);
@@ -359,7 +359,7 @@ fn built(path: &Path, options: &Options<'_>) -> Result<u8, Failure> {
     options.hosts.without_scenario()?;
     // A name without a slash would be looked up in PATH.
     let program = std::path::absolute(path).map_err(|e| source::unreadable(path, &e))?;
-    let output = Command::new(&program)
+    let output = crate::vault::scenario_command(&program)
         .arg("--describe")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -400,7 +400,7 @@ fn built(path: &Path, options: &Options<'_>) -> Result<u8, Failure> {
 /// Lets the program check its command line and do nothing else
 /// (design/architecture.md, section 3.3). The option is no option for users.
 fn check(program: &Path, arg0: &str, args: &[&str], file: Option<&File>) -> Result<(), Failure> {
-    let mut command = Command::new(program);
+    let mut command = crate::vault::scenario_command(program);
     if let Some(file) = file {
         crate::descriptors::inherit(&mut command, file);
     }

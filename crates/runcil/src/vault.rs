@@ -19,6 +19,16 @@ use ureq::Proxy;
 use ureq::http::Uri;
 use ureq::tls::{Certificate, PemItem, RootCerts, parse_pem};
 
+/// Start a program on behalf of a scenario without passing the login
+/// variables of the tool. The tool can still use them for later requests.
+pub(crate) fn scenario_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command
+        .env_remove("VAULT_TOKEN")
+        .env_remove("VAULT_SECRET_ID");
+    command
+}
+
 /// The time for one request, from the search of the address to the last byte
 /// of the answer.
 const LIMIT: Duration = Duration::from_secs(30);

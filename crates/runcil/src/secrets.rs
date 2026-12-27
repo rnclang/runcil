@@ -14,7 +14,7 @@ use std::io::{self, PipeReader, Read, Write};
 use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use rcl_plan::{Origin, Plan, Scenario, Type, Variable};
 use rcl_project::{Manifest, SecretSource, VaultField};
@@ -327,7 +327,7 @@ fn output(words: &[String], root: &Path) -> Result<PipeReader, String> {
         true => root.join(name),
         false => name.into(),
     };
-    let mut child = Command::new(program)
+    let mut child = crate::vault::scenario_command(program)
         .args(args)
         .current_dir(root)
         .stdin(Stdio::null())

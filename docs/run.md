@@ -128,12 +128,16 @@ runcil run --reconnect-timeout 30m deploy.rcl
 
 - `file`, `directory`, `link` and a command with `readOnly: true` run again, up
   to three times. This needs no `policy`.
-- Every other command of `exec` or `sh` goes on while the machine is away. When
-  it is back, the step has everything that the command printed, and its exit
-  code.
-- `timeout` of a command goes on while the run waits, because the command does
-  too. For every other step it stands still. `timeout` of a group around the
-  step goes on in both cases.
+- A machine that can keep an `exec` or `sh` command lets it continue while
+  disconnected. On reconnect the step collects the output and exit code
+  of that same command. If the command might have started and its result
+  is lost, the engine reports an unknown outcome. Even `creates` and
+  `removes` cannot justify another copy of a command that might still run.
+- The timeout of a command that continues on the machine keeps running.
+  The timeout of a step waiting to retry pauses while reconnecting.
+  The timeout of the enclosing group keeps running in both cases.
+  A group deadline or cancellation ends the wait. Check the target
+  before manually restarting a command with an unknown outcome.
 - If the machine does not come back in time, the step fails with `RCL5304`. The
   command can still run there.
 - The first connection to a machine gets only three tries, with waits of 1 and
@@ -145,19 +149,21 @@ runcil run --reconnect-timeout 30m deploy.rcl
   closed terminal cancels the run. A run with `--remote`, in the next section,
   goes on without it.
 
-Some commands cannot go on without their connection. Such a command runs again
-if it has `creates` or `removes`. Without them it fails with `RCL5304`, because
-nobody knows how far it got:
+Some commands run without this protection. If their outcome is unknown,
+the engine can retry only when it is safe to repeat them, for example
+with `creates` or `removes`. Otherwise the step fails with `RCL5304`.
+These commands include the following cases.
 
-- One with `stdin`.
+- One with `stdin`, or a probe.
 - Every one in a run with `--reconnect-timeout 0s`. It runs again only if its
   `policy` also has tries left.
-- One on a machine without `dd`, `tee`, `wc` or the other usual tools.
+- One on a machine without `dd`, `tee`, `wc`, a private output directory
+  or a shell that leads a process group.
 - One whose output is secret, on macOS. The output waits in a file on the
   machine, and for a secret one that has to be a file in memory, below
   `/dev/shm`.
 
-The output of every other command waits in a directory below `/tmp` that only
+The public output of a command the machine keeps waits below `/tmp` in a directory that only
 its user can read. It is gone as soon as the run has it. If nobody asks for it,
 the machine removes it after the command has ended and `reconnectTimeout` plus
 one minute has passed. If a computer sleeps so long that the output is gone, the
@@ -350,6 +356,14 @@ such as a certificate or the identity of a cloud, start a proxy of Vault on the
 machine and name it with `VAULT_ADDR`. Without any token, `run` sends its
 requests without one, and the proxy adds its own if `use_auto_auth_token` is
 set.
+
+`run` uses `VAULT_TOKEN` and `VAULT_SECRET_ID` for its own login. Scenario
+programs and secret source commands in the manifest do not inherit
+either variable, even on a run without Vault. Use a separate variable
+for a secret that a local program reads with `--secret-env`.
+If a command needs a credential, give the step its own secret and name
+it explicitly in the command's `env`. Other settings, such as
+`VAULT_NAMESPACE`, keep their usual behavior.
 
 `run` reads all secrets before the first step, so a token that expires during
 the run does no harm. It neither renews nor revokes a token. A lease is not

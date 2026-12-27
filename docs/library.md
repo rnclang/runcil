@@ -1,5 +1,10 @@
 # A scenario as a library
 
+**Experimental interface.** Version 0 can change in a later release.
+A failed step gives the host a result. A runtime fault such as running
+out of memory can end the host process. If the application must survive
+such a fault, build a standalone program and run it in a separate process.
+
 `runcil build --emit library` builds a scenario as a shared library. Another
 program, the host, links or loads it and runs the scenario in its own process.
 The host gives the arguments and the secrets, gets every event of the run in a
@@ -7,7 +12,7 @@ function of its own, and reads the result as JSON. It needs neither `runcil`
 nor a process for the scenario.
 
 The specification has the [whole interface](https://github.com/rnclang/rnclang/blob/master/spec/library.md)
-and its rules. The interface has the version 0: a later release can change it.
+and its rules.
 
 ## Build
 
