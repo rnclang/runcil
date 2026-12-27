@@ -1,5 +1,5 @@
 //! A repository and two releases on the disk for the tests of the tasks:
-//! a release of the runtime with four packs, and a release with four kits.
+//! a release of the runtime with six packs, and a release with four kits.
 //! Each part holds its manifest only.
 
 use std::fs;

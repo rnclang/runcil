@@ -213,8 +213,8 @@ dependencies = [
 
 [[package]]
 name = "rcl-spec"
-version = "0.0.0"
-source = "git+https://github.com/rnclang/runtime?rev=9710d2e3772e8ad49ff08b80e3c05af1493a5547#9710d2e3772e8ad49ff08b80e3c05af1493a5547"
+version = "0.1.0"
+source = "git+https://github.com/rnclang/runtime?rev=1a1ac49faaa50d8d55c10a11d00ad1e369cf5bd4#1a1ac49faaa50d8d55c10a11d00ad1e369cf5bd4"
 dependencies = [
  "sha2",
 ]
@@ -228,8 +228,8 @@ dependencies = [
 
 [[package]]
 name = "rcl-value"
-version = "0.0.0"
-source = "git+https://github.com/rnclang/runtime?rev=9710d2e3772e8ad49ff08b80e3c05af1493a5547#9710d2e3772e8ad49ff08b80e3c05af1493a5547"
+version = "0.1.0"
+source = "git+https://github.com/rnclang/runtime?rev=1a1ac49faaa50d8d55c10a11d00ad1e369cf5bd4#1a1ac49faaa50d8d55c10a11d00ad1e369cf5bd4"
 dependencies = [
  "regex-lite",
  "saphyr-parser",
@@ -258,9 +258,9 @@ dependencies = [
 
 [[package]]
 name = "saphyr-parser"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
+checksum = "27fbff2b37a9ac0b496eff9046f702203a77d64c5364f7ada7191ed0d02d9b07"
 dependencies = [
  "arraydeque",
  "thiserror",
